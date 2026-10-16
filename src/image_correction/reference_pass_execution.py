@@ -17,7 +17,11 @@ from image_correction.auto_references import PreparedAutoReferences, editor_entr
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.correction_jobs import CorrectionArtifactKind
-from image_correction.correction_pipeline import CorrectionPipelineResult, PipelineStatus
+from image_correction.correction_pipeline import (
+    CorrectionPipelineResult,
+    PipelineStatus,
+    StageTiming,
+)
 from image_correction.edit_batching import (
     EditGroup,
     coupling_groups,
@@ -63,7 +67,48 @@ def run_reference_passes(
     cancelled: Callable[[], bool],
     select_transport_source: Callable[[bytes, float], None],
 ) -> CorrectionPipelineResult | None:
-    """Return None for the exact single-pass path; never send a partial refused plan."""
+    """Return None for the exact single-pass path; never send a partial refused plan.
+
+    The region-drop probe (B4a) is an extra SAM run outside every pipeline attempt, so it is
+    timed here and its stage joins the returned chain's timings (decision 386).
+    """
+
+    probe_timings: list[StageTiming] = []
+    result = _run_reference_passes(
+        composer=composer,
+        registry=registry,
+        authorization=authorization,
+        resolved=resolved,
+        support=support,
+        service_id=service_id,
+        visual=visual,
+        deadline_monotonic=deadline_monotonic,
+        cancelled=cancelled,
+        select_transport_source=select_transport_source,
+        probe_timings=probe_timings,
+    )
+    if result is None or not probe_timings:
+        return result
+    fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
+    fields["stage_timings"] = (*probe_timings, *result.stage_timings)
+    # Construction re-runs every result validator (the timing count limit included).
+    return CorrectionPipelineResult(**fields)
+
+
+def _run_reference_passes(
+    *,
+    composer: ReviewedCorrectionComposer,
+    registry: ReviewedExecutionRegistry,
+    authorization: ReviewedExecutionAuthorization,
+    resolved: ResolvedRuntimeSettings,
+    support: SupportAssemblyRequest,
+    service_id: str,
+    visual: PipelineVisualVerifier,
+    deadline_monotonic: float,
+    cancelled: Callable[[], bool],
+    select_transport_source: Callable[[bytes, float], None],
+    probe_timings: list[StageTiming],
+) -> CorrectionPipelineResult | None:
 
     correction = resolved.settings.correction
     settings = None if correction is None else correction.references
@@ -78,12 +123,20 @@ def run_reference_passes(
     if support.user_mask is not None and len(plan.edits) > 1 and support.dropped_edit_ids is None:
         # B4a: a masked job plans its passes from the edits the mask leaves, so a dropped edit
         # is never grouped, batched or sent. A refusal here is the single-pass path's to answer.
+        probe_started = time.monotonic()
         dropped = composer.region_drop(
             support,
             external_cancel_requested=cancelled,
             placement_authority=registry.resolve_placement(
                 authorization.job_id, actor_id=authorization.actor_id
             ),
+        )
+        probe_timings.append(
+            StageTiming(
+                stage="region_drop",
+                seconds=max(0.0, time.monotonic() - probe_started),
+                outcome="completed",
+            )
         )
         if dropped is None:
             return None

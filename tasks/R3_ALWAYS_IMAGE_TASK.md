@@ -2086,24 +2086,117 @@ Options (recommendation first):
 3. **Re-entry cost.** The reviewed plan is baked into the stored `support_request` (`candidate_coordinator.py:1807, 3187`), so a re-plan must build a new reviewed plan, a new support request and a new artifact, as the ADD placement replan does. Proposal: follow that precedent with a new artifact kind `REGION_REPLAN_EVIDENCE`. If you want a smaller B4 (permission drop and the `N = 0` path only, with the re-plan loop in a second batch), say so; the loop is the largest and riskiest part.
 4. Does a re-plan in the automatic mode need the F4 review bundle path (`_await_plan_review`)? Proposal: yes, the same acceptance as a first plan, with no new authority.
 
-## AUTO PROGRESS 2026-10-16T16:54:20+07:00 (PreCompact, trigger=auto)
+## Review (fresh reviewer Sonnet 5.5, git diff 23f0989c 4005b02f)
+
+**Step 0 (read-only role).** Unknowns: none blocking. Plan: read the diff end to end; probe the six focus items with scratch tests under `.tmp/b4a-rev/` (deleted at the end); mutate three risky lines in a scratch copy; write one single-pass verdict. Finish line: every focus item has a probe or a named read path, and each finding has severity, file:line, probe, observed vs expected.
+
+**Verdict: ACCEPT.** No P0-P2 defect. Two P3 residuals (F1, F2) go to B4b or the PM; none blocks.
+
+### Findings index
+
+| ID | Sev | Where | Claim | Evidence |
+|---|---|---|---|---|
+| F1 | P3 | `candidate_coordinator.py` NOT_COMPLETED retry (~1347-1360), `region_scope.py` | In the automatic mode a job with a drop tries every remaining route although it can never pass: the drop comes from the plan and the mask, so each further route repeats the same editor run, verification and the same `not_met` | reproduced (probe 8) |
+| F2 | P3 | `reference_pass_execution.py` ~78-92 (`region_drop` pre-step) | The extra SAM run is bounded (one per masked job with more than one edit) but I found no timed stage for it among the `_timed(...)` labels in `correction_pipeline.py`, so its cost is not visible in the latency breakdown (decision 386) | read path; not measured (no GPU) |
+| F3 | info | probe 9 | A requirement shared by a dropped and a kept edit stays in the editor request (correct); only requirements served solely by dropped edits are withheld | reproduced, expected behaviour |
+
+### Probes (scratch, `.tmp/b4a-rev/`; commands ran through `test_slot`, CPU, no network)
+
+| # | Focus | Probe | Observed | Expected | Result |
+|---|---|---|---|---|---|
+| 1-3 | Leak | Two-edit masked plan where `ed2` lies wholly outside the user mask; build the request through `assemble_correction_pipeline_input`; dump edit ids, instructions, requirement text, regions, references of the editor request and of every pass/batch/round input | the request has `ed1`/`q1` only; `ed2`, `q2`, its region and its instruction text are absent everywhere an editor reads | no dropped instruction or region reaches an editor call | clean |
+| 4 | Leak | A drop plus an automatic reference, a relation envelope, PLACEMENT and EDITOR_PLACED regions | each returns `out_of_region_unsupported` and the source (`not_edited`); no editor call | fail-closed refusal | clean |
+| 5 | Binding | A declared drop tuple that differs from the computed set | `out_of_region_scope_mismatch`, no request | refused | clean |
+| 6 | Binding | Replay identity with and without a drop (`_support_identity_sha256`) | digest differs only when the drop is non-empty; the authorization wire never stores the drop (`dropped_edit_ids=None`, refused and popped) | drop bound in evidence and digest, no new authority in the wire | clean |
+| 7 | Labels | Coordinator and `correction_jobs` with `dropped_edit_ids=("ed2",)` for none-mode, automatic and human accept | the record carries `out_of_region_dropped`; the label defect forbids `passed`; the G22 automatic exit applies only under `automatic_exits` and `PASSED` | no path to `passed` | clean |
+| 8 | Cost | `test_probe_routes.py`: automatic job, routes `sdxl` then `flux`, both return `NOT_COMPLETED` with a drop | `calls ['sdxl', 'flux']`, state `completed_unverified`, reason `candidate_routes_exhausted`, label `('unverified', ('candidate_routes_exhausted', 'out_of_region_dropped'))` | the label is right; the second route is futile | F1 |
+| 9 | Binding | `test_probe_shared.py`: `ed2` carries `q1` and `q2`, `ed1` carries `q1` | status `ready`, dropped `('ed2',)`, dropped requirements `('q2',)`, request keeps `ed1` and `q1` | `q1` stays in the request, `q2` is withheld | F3 (correct) |
+
+### Mutants (scratch copy `.tmp/b4a-rev/mut`, the four `test_out_of_region_*` files, 68 tests)
+
+| Mutant | Result |
+|---|---|
+| `if relation:` -> `if False and relation:` in `_out_of_region_scope` | killed (`test_a_relation_envelope_beside_a_drop_is_refused_by_name`) |
+| Drop `RegionKind.EDITOR_PLACED` from the refusal set | killed (`test_a_placement_family_region_beside_a_drop_is_refused_by_name[editor_placed]`) |
+| Leak a withheld requirement into the request (earlier run) | killed |
+| An earlier note in my own log said "M1 survived"; its mutant text was lost when my context was compacted and the two mutants I could re-create were both killed | not reproduced; I record no finding for it |
+
+### Coverage table (focus items 1-6 and the pre-mortem B4a items)
+
+| Dimension | Verdict | Evidence |
+|---|---|---|
+| 1 Leak (instruction, region, reference to an editor) | clean | probes 1-4; the narrowed plan is a subset view, pass planners, batches and rounds read it (`edit_rounds.round_scope`, `reference_pass_execution`) |
+| 2 Labels (`passed` or a pass-shaped field with a drop) | clean | probe 7; withheld requirements stay in `work.requirements` and the visual request; the label defect is added in `correction_jobs` ~2045-2051 |
+| 3 Binding (evidence, digest, resume, retry) | clean | probes 5-6; the reviewed plan stays whole and hash-bound; the recomputed set must equal the declared one on every entry |
+| 4 Permissions (narrowing widens nothing; allowlist fail-closed) | clean | `SOURCE_DELIVERY_REASONS` is a two-token allowlist with `len(reason_codes)==1`; any other combination is not a source delivery; `SUPPORT_TRIGGERS` unchanged |
+| 5 Tests and Hypothesis properties | clean, one gap | the geometry and label properties state real invariants (drop set equals the computed empty-support set; a label with a drop is never `passed`); gap: no store-level multi-route `not_met` test (implementer lists it as `not_run`; F1 shows what it would find) |
+| 6 Configuration (decision 315) | clean | no new key; `diff` shows no new literal choice; the extra SAM run reuses the configured executor; F2 only asks for visibility |
+| Lifecycle / cleanup | clean | no new process, handle or temp file in product code |
+| Docs | not reviewed in depth | the implementer defers docs to acceptance (decision 113) |
+
+### Checks
+
+- Changed test files (`test_out_of_region_{drop,labels,passes,pipeline}.py`): 68 passed in this session, through `test_slot`.
+- `not_run`: full suite (rule 111, Ubuntu CI is canonical); ruff and mypy (the author ran them once); GPU or live runs (no hardware); a Windows plus Linux dispatch (PM batch).
+
+### Minimal fixes (nonblocking)
+
+- F1: in the retry decision, treat a `NOT_COMPLETED` result with non-empty `dropped_edit_ids` as final for the job (the drop is route-independent), or record the choice for B4b with the re-plan, which changes the plan between routes.
+- F2: wrap the `region_drop` SAM run in a named timing stage and count it against the job deadline.
+
+### Four labels
+
+- user requirements: keep in-region edits, drop only out-of-region ones; a dropped edit is never `passed`; no edit left returns the source.
+- PM proposals: none added by this review; F1 and F2 are suggestions for B4b.
+- agent findings: F1, F2, F3.
+- live evidence: none; CPU unit tests and scratch probes with labelled doubles only.
+
+## AUTO PROGRESS 2026-10-16T17:17:37+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
   - `## r3-always-image-20261015`
-  - `M src/image_correction/candidate_coordinator.py`
-  - `M src/image_correction/correction_composition.py`
-  - `M src/image_correction/correction_jobs.py`
-  - `M src/image_correction/correction_pipeline.py`
-  - `M src/image_correction/edit_rounds.py`
-  - `M src/image_correction/reference_pass_execution.py`
-  - `M src/image_correction/reviewed_authorizations.py`
-  - `M src/image_correction/support_assembly.py`
-  - `M src/image_correction/user_mask.py`
-  - `M src/image_correction/visual_composition.py`
-  - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
-  - `M tests/unit/test_edit_batching_execution.py`
-  - `M tests/unit/test_reviewed_authorization_bindings.py`
-  - `?? src/image_correction/region_scope.py`
-  - `... 5 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_out_of_region_pipeline.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b4/run_mutant.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_pipeline.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_out_of_region_drop.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_out_of_region_passes.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_out_of_region_labels.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/out_of_region_fixtures.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_reviewed_authorization_bindings.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_edit_batching_execution.py`
-- last assistant text: Now the mutants, one at a time (M1: invert the per-edit out-of-region test).
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b4a-rev/mut/src/image_correction/support_assembly.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b4a-rev/mut/src/image_correction/region_scope.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b4a-rev/test_probe_shared.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b4a-rev/origin_check.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b4a-rev/test_probe_routes.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b4a-rev/test_probe_b4a.py`
+- last assistant text: The guard blocked the heredoc, so I'll make the edit with the Edit tool.
+
+## B4a fix round (implementer Sonnet 5.5, on `4005b02f`, not committed; R-261; decisions 112, 130, 375-378, 384, 386)
+
+**Fix log** (Gemini RETURN G-P1..P3, Sonnet S-F2; one round, full list).
+| ID | Fix | Test (red before, green after) |
+|---|---|---|
+| G-P1 (P1) | `candidate_coordinator.py`: new `_never_passes(route, job_id, result)` (a drop, or an unattesting soft-guide result on a masked job). The COMPLETED/`candidate_accepted_automatically` branch adds `and not self._never_passes(...)`. The unfrozen mode (no exits) now takes its existing non-accepted path, `AWAITING_CANDIDATE_REVIEW` / `candidate_review_required`; no new state. | `test_each_mode_settles_a_result_with_a_drop_without_accepting_it[None-...]` (mutant M13 turns it red); soft guide: `test_automatic_and_none_mode_soft_guide_results_are_never_accepted[None]`; control: a hard-mask result without a drop is still accepted in the unfrozen mode |
+| G-P2 (P2) | `support_assembly.py`: `_DROP_NARROWABLE_REGION_KINDS = {EXISTING, HOST_SUBREGION}` (safety-bound allowlist); every other kind beside a drop is `out_of_region_unsupported` | `test_only_an_allowlisted_region_kind_may_sit_beside_a_drop[<every RegionKind>]` iterates the enum, so a future kind fails closed until allowlisted; `test_the_narrowable_region_kind_allowlist_is_exactly_the_two_plain_kinds` |
+| G-P3 | `test_out_of_region_labels.py`: exact state and reason per mode (frozen automatic -> `completed_unverified` / `out_of_region_dropped`; unfrozen -> `awaiting_candidate_review` / `candidate_review_required`); never `COMPLETED`, never `candidate_accepted_automatically`; label never a pass | same tests as G-P1 (the former `in {COMPLETED, COMPLETED_UNVERIFIED}` assert is gone) |
+| S-F2 (P3) | New `TimedStage` `"region_drop"`. `run_reference_passes` times the probe and the returned chain carries it in `stage_timings`; `attempt_stage_timings` reads it once with scope `probe` (the leaf branch skips it). The probe is outside every pipeline attempt, so it cannot use `_timed`. | `test_the_region_drop_probe_is_a_timed_stage_of_the_returned_chain`, `test_a_chain_without_a_probe_records_no_region_drop_stage` |
+
+**Existing assert that changed (old -> new).** `test_user_mask_soft_guide.py::test_automatic_and_none_mode_soft_guide_results_are_unverified[None]` accepted `COMPLETED` for an unfrozen soft-guide result (label `unverified`). The PM named the soft guide in the bug class, so it now expects `AWAITING_CANDIDATE_REVIEW` / `candidate_review_required` (renamed `..._are_never_accepted`).
+
+**`automatic_exits` sweep** (bug class: a result-carried never-pass defect that only an exit gated by `automatic_exits` stops, so the unfrozen mode accepts it at the COMPLETED branch; sibling forms probed).
+| Exit | Gate | Unfrozen-mode result | Decision |
+|---|---|---|---|
+| G22 soft guide (`:1283`) | `automatic_exits` | accepted at COMPLETED (same defect) | fixed by `_never_passes` |
+| G22 drop (`:1294`) | `automatic_exits` | accepted at COMPLETED (G-P1) | fixed by `_never_passes` |
+| G21 composite evidence (`:1252`) | `automatic_exits`, with an else branch | `AWAITING_CANDIDATE_REVIEW` / `NEEDS_REVIEW` | clean |
+| G15 persistence (`:1049`) | `automatic_exits`, with an else branch | `NEEDS_REVIEW` | clean |
+| G16 relation, G17 count (`:1074`, `:1106`) | `automatic_exits`; then ungated pauses (`:1125`, `:1132`) | `AWAITING_CANDIDATE_REVIEW` | clean |
+| G18/G19 global structure (`:1142`, `:1222`) | `automatic_exits`, with else branches | `NEEDS_REVIEW` / `COMPLETED_UNVERIFIED` | clean |
+| G38 editor-placed (`:1332`) | `automatic_exits`; the result is not `PASSED` | reaches the review path | clean |
+| G20 global pass policy (`:1236`) | `automatic_exits` and the deployment key `automatic_global_pass` | accepted when the global evidence is bound | **not changed, PM question**: it is a deployment policy, not a result-carried defect, and the unfrozen mode has no policy value (settings value is `None`). A clause for it would block every legacy global pass. If the PM wants it, it is one more clause in `_never_passes` plus a test. |
+
+**Checks (once on the final bytes).**
+- `test_slot` focused: 4 `test_out_of_region_*` files + `test_user_mask_soft_guide` (65 passed on the scratch baseline; also green in the run below). Neighbouring run: 996 passed (`test_candidate_coordinator`, `test_automatic_{coordinator,mode,dispatch,p3_lifecycle,recovery_and_stops,ranking_and_store,native_resolution}`, `test_user_mask_{routes,soft_guide}`, `test_stage_timings`, `test_reference_pass_execution`, `test_reference_multipass_a2`, `test_edit_batching_execution`, `test_editor_placed_coordinator`, `test_best_effort_flow`, `test_deliverable_label`, `test_correction_deliverable`, and the four B4a files). An earlier broader run (883 tests) found only the soft-guide assert above.
+- `ruff check` -> "All checks passed!"; `ruff format --check src tests` -> "1063 files already formatted"; flake8 clean; mypy win32 and linux "Success: no issues found in 344 source files". (One E501 on `_never_passes` was fixed before the final run.)
+- Mutants (scratch `.tmp/b4a2/mut`, focused tests): 6 of 6 KILLED. M13 accept gate ignores `_never_passes` (the unfrozen drop test), M14 `_never_passes` ignores the drop, M15 allowlist admits PLACEMENT, M16 back to the denylist (GLOBAL), M17 probe timing not attached, M18 probe read twice.
+
+**Configuration audit delta.** No new configuration key; no setting ignored. Literals: `_DROP_NARROWABLE_REGION_KINDS` safety-bound (a drop narrows only observed or host-bound areas); the `"region_drop"` stage name protocol-bound (wire name of a timing observation, never a gate input); `probe` scope protocol-bound. The probe's cost is an observation, not a new budget.
+
+**B4b inputs added.**
+- S-F1 (P3, not fixed by PM decision): a job with a drop still tries every remaining route (`candidate_routes_exhausted`), although the drop is route-independent. Decision 384 lets a later route give a better unverified candidate, so stopping early is a product choice. B4b's re-plan changes the plan between routes; decide it there.
+- G20 policy for the unfrozen mode (above), if the PM wants it.
+
+**Four labels.**
+- user requirements: none new in this round (a drop is never `passed`; split B4; fix list from the PM).
+- PM proposals: the fix list G-P1..P3 and S-F2; S-F1 deferred to B4b.
+- agent findings: the unfrozen soft-guide result had the same defect as the drop (fixed, one existing assert changed); G20 is a policy exit, left for a PM decision; the probe cannot use `_timed` because it runs outside a pipeline attempt.
+- live evidence: none; CPU tests with labelled doubles only.
+
+**`not_run`.** Full suite (rule 111); GPU or live runs; a store-level multi-route masked job end to end; Windows+Linux dispatch (PM batch). **Git.** No writes; the PM commits.

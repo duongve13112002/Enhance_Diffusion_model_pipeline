@@ -56,7 +56,9 @@ def batching(maximum: int) -> CorrectionEditBatchingSettings:
     )
 
 
-def run(composer: ComposerDouble, support: Any, *, maximum: int = 1) -> Any:
+def run(
+    composer: ComposerDouble, support: Any, *, maximum: int = 1, service_id: str = "route"
+) -> Any:
     references = _references(
         mode="off",
         knowledge=None,
@@ -89,7 +91,7 @@ def run(composer: ComposerDouble, support: Any, *, maximum: int = 1) -> Any:
         authorization=authorization,
         resolved=resolved,
         support=support,
-        service_id="route",
+        service_id=service_id,
         visual=None,  # type: ignore[arg-type]
         deadline_monotonic=time.monotonic() + 60,
         cancelled=lambda: False,
@@ -179,6 +181,46 @@ def test_a_later_edit_round_carries_the_first_rounds_drop_scope() -> None:
     # The re-edit owns the kept edit only, and it declares the same scope the first round used.
     assert execution.scope.edit_ids == ("ed1",)
     assert round_request.dropped_edit_ids == ("ed2",)
+
+
+class RefusingComposerDouble(ComposerDouble):
+    """Answers the unconfigured-route refusal with a prepared result, as the real runner does."""
+
+    def __init__(self, probe: tuple[str, ...] | None, result: Any) -> None:
+        super().__init__(probe)
+        self.result = result
+
+    def compose(self, _execution_id: str, request: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(runner=lambda _work: self.result, work=None)
+
+
+def _refused(probe: tuple[str, ...], user_mask: bytes | None) -> Any:
+    from test_out_of_region_pipeline import run as run_pipeline
+
+    from image_correction.correction_pipeline import attempt_stage_timings
+
+    request, sam = masked_request(user_mask, count=3)
+    editor_free = run_pipeline(masked_request(USER_A_C, count=3)[0], sam, {"q1": "satisfied"})[0]
+    composer = RefusingComposerDouble(probe, editor_free)
+    result = run(composer, request, maximum=1, service_id="unconfigured-route")
+    return result, composer, attempt_stage_timings
+
+
+def test_the_region_drop_probe_is_a_timed_stage_of_the_returned_chain() -> None:
+    result, composer, attempt_stage_timings = _refused(("ed2",), USER_A_C)
+    assert len(composer.probed) == 1
+    probes = [item for item in result.stage_timings if item.stage == "region_drop"]
+    assert len(probes) == 1 and probes[0].outcome == "completed" and probes[0].seconds >= 0
+    scoped = attempt_stage_timings(result)
+    assert scoped[0] == ("probe", probes[0])
+    # The probe is read once: not again as an attempt stage of the chain's own result.
+    assert [scope for scope, item in scoped if item.stage == "region_drop"] == ["probe"]
+
+
+def test_a_chain_without_a_probe_records_no_region_drop_stage() -> None:
+    result, composer, _ = _refused(("ed2",), None)
+    assert composer.probed == []
+    assert all(item.stage != "region_drop" for item in result.stage_timings)
 
 
 def test_the_fixture_boxes_match_the_mask_used_here() -> None:

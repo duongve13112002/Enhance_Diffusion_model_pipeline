@@ -103,10 +103,21 @@ def assert_unverified_delivery(store, job_id: str) -> None:  # type: ignore[no-u
     assert OUT_OF_REGION_DROPPED in record.label.reason_codes
 
 
+ACCEPTED_AUTOMATICALLY = "candidate_accepted_automatically"
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("frozen_mode", ["automatic", None])
-async def test_automatic_and_none_mode_results_with_a_drop_are_unverified(
-    project_tmp, frozen_mode: str | None
+@pytest.mark.parametrize(
+    ("frozen_mode", "state", "reason"),
+    [
+        # A frozen automatic job settles through its exit and names the drop.
+        ("automatic", CorrectionJobState.COMPLETED_UNVERIFIED, OUT_OF_REGION_DROPPED),
+        # An unfrozen job has no exits: the legacy non-accepted path, a person decides.
+        (None, CorrectionJobState.AWAITING_CANDIDATE_REVIEW, "candidate_review_required"),
+    ],
+)
+async def test_each_mode_settles_a_result_with_a_drop_without_accepting_it(
+    project_tmp, frozen_mode: str | None, state: CorrectionJobState, reason: str
 ) -> None:
     store = job_store(project_tmp)
     job = queue_candidate(store, f"drop-{frozen_mode}", "sdxl", candidate_review_mode=frozen_mode)
@@ -116,12 +127,33 @@ async def test_automatic_and_none_mode_results_with_a_drop_are_unverified(
         settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
     )
     outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
-    assert outcome.state in {
-        CorrectionJobState.COMPLETED,
-        CorrectionJobState.COMPLETED_UNVERIFIED,
-    }
+    assert (outcome.state, outcome.reason_code) == (state, reason)
+    assert outcome.state is not CorrectionJobState.COMPLETED
+    assert outcome.reason_code != ACCEPTED_AUTOMATICALLY
     assert OUT_OF_REGION_DROPPED in recorded_reasons(store, job.job_id)
-    assert_unverified_delivery(store, job.job_id)
+    delivered = store.read_deliverable(job.job_id)
+    if frozen_mode is None:
+        assert delivered is None or not delivered[0].label.is_pass
+    else:
+        assert_unverified_delivery(store, job.job_id)
+
+
+@pytest.mark.asyncio
+async def test_an_unfrozen_masked_hard_mask_result_without_a_drop_is_still_accepted(
+    project_tmp,
+) -> None:
+    store = job_store(project_tmp)
+    job = masked_source_job(store, "hard-none")
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(route("sdxl", lambda ctx: passed_result(ctx.job_id), lambda: None),),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert (outcome.state, outcome.reason_code) == (
+        CorrectionJobState.COMPLETED,
+        ACCEPTED_AUTOMATICALLY,
+    )
 
 
 @pytest.mark.asyncio

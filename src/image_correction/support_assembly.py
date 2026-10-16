@@ -2016,6 +2016,11 @@ def _clip_to_user_mask(request: SupportAssemblyRequest, support: ValidatedMask) 
     return clipped
 
 
+# Safety-bound allowlist (B4a): only regions whose support is a plain observed or host-bound
+# area may sit beside a drop; every other kind, including a future one, is refused by name.
+_DROP_NARROWABLE_REGION_KINDS = frozenset({RegionKind.EXISTING, RegionKind.HOST_SUBREGION})
+
+
 def _out_of_region_scope(
     request: SupportAssemblyRequest,
     source: ImagePayload,
@@ -2078,7 +2083,7 @@ def _out_of_region_scope(
         # Nothing left to edit in scope: the existing, named refusal (the source is answered).
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, USER_MASK_EXCLUDES_PLAN)
     if request.auto_references is not None or any(
-        region.kind in {RegionKind.PLACEMENT, RegionKind.EDITOR_PLACED} for region in plan.regions
+        region.kind not in _DROP_NARROWABLE_REGION_KINDS for region in plan.regions
     ):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, OUT_OF_REGION_UNSUPPORTED)
     return dropped

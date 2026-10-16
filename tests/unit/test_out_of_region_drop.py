@@ -342,8 +342,13 @@ def test_automatic_references_beside_a_drop_are_refused_by_name() -> None:
     assert outcome.reason == OUT_OF_REGION_UNSUPPORTED
 
 
-@pytest.mark.parametrize("kind", [RegionKind.PLACEMENT, RegionKind.EDITOR_PLACED])
-def test_a_placement_family_region_beside_a_drop_is_refused_by_name(kind: RegionKind) -> None:
+NARROWABLE_KINDS = frozenset({RegionKind.EXISTING, RegionKind.HOST_SUBREGION})
+
+
+@pytest.mark.parametrize("kind", list(RegionKind))
+def test_only_an_allowlisted_region_kind_may_sit_beside_a_drop(kind: RegionKind) -> None:
+    # Fail closed: iterating the enum means a kind added later is refused until it is
+    # deliberately allowlisted here and in ``_DROP_NARROWABLE_REGION_KINDS``.
     request, _ = masked_request(USER_ON_A)
     plan = request.reviewed_plan.plan
     regions = (plan.regions[0].model_copy(update={"kind": kind}), *plan.regions[1:])
@@ -351,7 +356,16 @@ def test_a_placement_family_region_beside_a_drop_is_refused_by_name(kind: Region
     outcome = _out_of_region_scope(
         stub(reviewed_plan=changed), source_payload(), region_masks(), (), None
     )
-    assert outcome.reason == OUT_OF_REGION_UNSUPPORTED
+    if kind in NARROWABLE_KINDS:
+        assert outcome == ("ed2",)
+    else:
+        assert outcome.reason == OUT_OF_REGION_UNSUPPORTED
+
+
+def test_the_narrowable_region_kind_allowlist_is_exactly_the_two_plain_kinds() -> None:
+    from image_correction.support_assembly import _DROP_NARROWABLE_REGION_KINDS
+
+    assert _DROP_NARROWABLE_REGION_KINDS == NARROWABLE_KINDS
 
 
 def test_those_branches_stay_silent_when_nothing_is_dropped() -> None:

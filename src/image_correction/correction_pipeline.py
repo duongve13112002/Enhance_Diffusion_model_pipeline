@@ -191,6 +191,8 @@ TimedStage = Literal[
     "whole_visual_verify",
     # The automatic reference identity judge calls of one finalization, summed.
     "identity_verify",
+    # B4a: the SAM probe that finds the edits the user's mask leaves out (a masked chain).
+    "region_drop",
 ]
 
 
@@ -816,19 +818,29 @@ def attempt_stage_timings(
     identity judgement of pass N against the chain's final). A chain's own result copies
     its terminal pass, round, whole check or final verification, so it contributes only the
     whole-check stages, which no pass or round run makes; each final verification copies
-    the whole check, so only its own ``identity_verify`` stage is read.
+    the whole check, so only its own ``identity_verify`` stage is read. The B4a region-drop
+    probe runs once before the chain and is read from the chain's result with scope ``probe``.
     """
 
+    probe = tuple(("probe", item) for item in result.stage_timings if item.stage == "region_drop")
+    return (*probe, *_attempt_stage_timings(result))
+
+
+def _attempt_stage_timings(
+    result: CorrectionPipelineResult,
+) -> tuple[tuple[str, StageTiming], ...]:
     if result.multipass:
         name, children = "pass", result.multipass
     elif result.edit_rounds:
         name, children = "round", result.edit_rounds
     else:
-        return tuple(("attempt", item) for item in result.stage_timings)
+        return tuple(
+            ("attempt", item) for item in result.stage_timings if item.stage != "region_drop"
+        )
     nested = (
         (f"{name}-{index}" if scope == "attempt" else f"{name}-{index}/{scope}", item)
         for index, child in enumerate(children, start=1)
-        for scope, item in attempt_stage_timings(child)
+        for scope, item in _attempt_stage_timings(child)
     )
     whole = (("whole", item) for item in result.stage_timings if item.stage in _WHOLE_STAGES)
     finals = (

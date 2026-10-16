@@ -1308,6 +1308,9 @@ class CandidateCoordinator:
                     and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
                     and route.production_eligible
                     and not route.evaluation_only
+                    # An unfrozen job (no automatic exits) must not accept what a frozen one
+                    # delivers as unverified; it follows the review path below instead.
+                    and not self._never_passes(route, job_id, result)
                 ):
                     passed = self._store.transition(
                         job_id,
@@ -2632,6 +2635,22 @@ class CandidateCoordinator:
         return any(
             item.kind is CorrectionArtifactKind.USER_MASK
             for item in self._store.artifacts_for_job(job_id)
+        )
+
+    def _never_passes(
+        self, route: CandidateRoute, job_id: str, result: CorrectionPipelineResult
+    ) -> bool:
+        """True when the result carries a defect no automatic check may accept as passed.
+
+        The frozen automatic mode delivers these as unverified through its exits; this is
+        the same rule for the unfrozen mode, which has no exits and would accept them.
+        """
+
+        return bool(result.dropped_edit_ids) or (
+            route.soft_mask
+            and route.production_eligible
+            and not route.evaluation_only
+            and self._has_user_mask(job_id)
         )
 
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
