@@ -18,7 +18,7 @@ from PIL import Image
 from test_editor_contracts import capabilities
 
 from image_correction import best_effort_edit as effort
-from image_correction.contracts import ImageSize
+from image_correction.contracts import CorrectionPolicy, ImageSize
 from image_correction.deliverable_label import (
     REASON_EDITOR_MASK_REQUIRED,
     REASON_MASK_FREE_BEST_EFFORT,
@@ -178,7 +178,11 @@ def facts_of(data: bytes) -> effort.RequestFacts:
 
 def test_request_facts_read_the_policy_and_references() -> None:
     assert facts_of(request_bytes()) == effort.RequestFacts(
-        allow_cloud=False, semantic=True, has_references=False
+        allow_cloud=False,
+        semantic=True,
+        has_references=False,
+        allow_pose_change=False,
+        allow_layout_change=False,
     )
     assert facts_of(request_bytes(allow_cloud=True)).allow_cloud is True
     assert facts_of(request_bytes(preservation_mode="strict")).semantic is False
@@ -203,6 +207,29 @@ def test_request_facts_read_the_policy_and_references() -> None:
 )
 def test_an_unreadable_request_has_no_facts(data: bytes) -> None:
     assert effort.request_facts(data) is None
+
+
+@pytest.mark.parametrize("key", ["allow_pose_change", "allow_layout_change"])
+def test_the_pose_and_layout_permissions_are_read_from_the_stored_policy(key: str) -> None:
+    other = "allow_layout_change" if key == "allow_pose_change" else "allow_pose_change"
+    allowed = facts_of(request_bytes(**{key: True}))
+    assert getattr(allowed, key) is True and getattr(allowed, other) is False
+    assert getattr(facts_of(request_bytes(**{key: False})), key) is False
+
+
+@pytest.mark.parametrize("key", ["allow_pose_change", "allow_layout_change"])
+def test_a_missing_permission_is_the_request_models_default_which_keeps_it(key: str) -> None:
+    """Decision 409: ``CorrectionPolicy`` defaults both flags to ``False`` (keep), so an absent
+    key is that stored default and never an allowance."""
+
+    assert CorrectionPolicy.model_fields[key].default is False
+    assert getattr(facts_of(request_bytes()), key) is False
+
+
+@pytest.mark.parametrize("key", ["allow_pose_change", "allow_layout_change"])
+@pytest.mark.parametrize("value", ["yes", 1, 0, None, "false", []])
+def test_a_non_boolean_permission_makes_the_request_unreadable(key: str, value: Any) -> None:
+    assert effort.request_facts(request_bytes(**{key: value})) is None
 
 
 # --- route choice -------------------------------------------------------------------------------
@@ -281,7 +308,12 @@ def test_the_delivery_token_names_the_mask_or_its_absence() -> None:
 
 
 def build(
-    transport: MaskTransport, user_mask: bytes | None, prompt: str = "Make the sky purple."
+    transport: MaskTransport,
+    user_mask: bytes | None,
+    prompt: str = "Make the sky purple.",
+    *,
+    allow_pose_change: bool = True,
+    allow_layout_change: bool = True,
 ) -> Any:
     return effort.build_edit_request(
         job_id="job-1",
@@ -290,7 +322,43 @@ def build(
         capabilities=capabilities(mask_transport=transport),
         user_mask=user_mask,
         max_image_pixels=1_000_000,
+        allow_pose_change=allow_pose_change,
+        allow_layout_change=allow_layout_change,
     )
+
+
+KEEP_POSE = effort._KEEP_POSE_TEXT
+KEEP_LAYOUT = effort._KEEP_LAYOUT_TEXT
+
+
+@pytest.mark.parametrize(
+    ("pose", "layout"), [(True, True), (False, True), (True, False), (False, False)]
+)
+def test_a_forbidden_pose_or_layout_change_is_asked_to_be_kept_in_the_instruction(
+    pose: bool, layout: bool
+) -> None:
+    """Decision 409: each false permission adds its keep text to the compiled instruction."""
+
+    request = build(MaskTransport.NONE, None, allow_pose_change=pose, allow_layout_change=layout)
+    text = compile_edit_instruction(request).text
+    assert (KEEP_POSE in text) is (not pose)
+    assert (KEEP_LAYOUT in text) is (not layout)
+    assert "Make the sky purple." in text
+    bound = {item.text for item in request.preservation}
+    assert (KEEP_POSE in bound) is (not pose) and (KEEP_LAYOUT in bound) is (not layout)
+    # Every preservation binding is referenced by the edit, so none is editor-inert.
+    assert {item.preservation_id for item in request.preservation} == set(
+        request.edits[0].preservation_ids
+    )
+    assert all(item.mandatory for item in request.preservation)
+
+
+def test_the_pose_and_layout_texts_reach_a_hard_mask_request_too() -> None:
+    request = build(
+        MaskTransport.NATIVE_MASK, mask_png(), allow_pose_change=False, allow_layout_change=False
+    )
+    text = compile_edit_instruction(request).text
+    assert KEEP_POSE in text and KEEP_LAYOUT in text
 
 
 def test_a_mask_free_request_carries_the_prompt_and_no_mask() -> None:
@@ -382,6 +450,8 @@ def output(
         source_size=ImageSize(width=SIZE[0], height=SIZE[1]),
         user_mask_sha256=None,
         instruction_sha256=None,
+        allow_pose_change=False,
+        allow_layout_change=True,
     )
 
 
@@ -421,3 +491,6 @@ def test_the_summary_binds_the_candidate_and_never_claims_a_pass() -> None:
     assert summary["technical_report"]["outcome"] != "passed"
     assert summary["status"] != "passed_automated_checks"
     assert summary["best_effort"]["trigger"] == "planner_incomplete"
+    # Decision 409: the permissions the instruction was built with are recorded on the job.
+    assert summary["best_effort"]["allow_pose_change"] is False
+    assert summary["best_effort"]["allow_layout_change"] is True

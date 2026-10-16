@@ -121,7 +121,7 @@ PM decisions taken here (pending review, not questions):
 | Edit | G15/G21, or composite verify `FAILED` with a raw candidate | **raw** candidate, never the composite | `unverified` + `composite_not_certified` |
 | Edit | G01/G04, planner or VLM or SAM down (G30), instruction-capable route | mask-free best-effort candidate | `unverified` + `mask_free_best_effort` |
 | Edit | the same with SDXL and no user mask; E6 nothing in region after re-plans | source | `not_edited` + `editor_mask_required` / `out_of_region_dropped` |
-| Edit | G39 best-effort edit without a trusted plan (B3b-2: planner, audit, VLM or SAM down; production routes only) | raw candidate, never a composite; E8 (SDXL, no mask): source | `unverified` + `mask_free_best_effort` / `user_mask_best_effort` (never `passed`); E8 `not_edited` + `editor_mask_required` |
+| Edit | G39 best-effort edit without a trusted plan (B3b-2: planner, audit, VLM or SAM down; production routes only; automatic job; no reference; decision 409: a false `allow_pose_change` / `allow_layout_change` adds a keep-it preservation line to the instruction and the permissions are recorded in the candidate summary) | raw candidate, never a composite; E8 (SDXL, no mask): source | `unverified` + `mask_free_best_effort` / `user_mask_best_effort` (never `passed`: the store refuses a candidate record that names a best-effort token on every transition except its own `best_effort` one); E8 `not_edited` + `editor_mask_required`. A refused E5/E7/E8 run keeps its old terminal and names `best_effort_*` in the disposition |
 | Edit | `awaiting_candidate_review` | candidate, viewable | `awaiting_review` |
 | Edit | G28/G29/G31/G32/G34/G35/G36 (permission, capability, authorizer) with no candidate | source (no editor run) | `not_edited` + gate reason (rights refusals are unchanged by 376a) |
 | Edit | editor down or no candidate (G12/G14 with none), `cancelled`, refusals before work | none | none (E13) |
@@ -1787,6 +1787,126 @@ The exact-mask property is pinned by `test_a_hard_mask_route_sends_exactly_the_r
 - **What was already done:** everything under Changes; the neighbour suite, lint, mypy (both platforms) and 10 mutants ran once on these bytes.
 - **What the next agent must do:** the PM commits; a reviewer checks the delta (store guards in `_plan_candidate_deliverable`, `choose_route`, `_run_best_effort`); a B6 task registers `concept_model_pool.py` and `entailment_check.py` in the config-effect and depth inventories; at acceptance the docs are written (README/AGENTS/CLAUDE, gate table, config docs); B4 owns region re-plan and `user_mask_excludes_plan`.
 - **What must not be repeated:** the red-at-head and mutant runs; putting the PLANNING edge into `_AUTOMATIC_EXTRA_TRANSITIONS`; an `isinstance` on the executor class in `correction_production.py`.
+
+## Review (fresh reviewer Sonnet 5.5, git diff d16798d6 4d71022d)
+
+Read-only review, one pass (R-261; decisions 112, 130, 377, 384, 404). Worktree head `4d71022d`. Step 0 (read-only role): scope = labels, trigger allowlist, failure paths, F1-F3, configuration audit, known gap; no product edit, no Git write, no network or GPU.
+
+**Checks run (via `test_slot`, 2 workers, `image_correction` origin asserted to be the worktree `src`).** The changed test files `test_best_effort_edit`, `_flow`, `_executor`, `_store`, `test_generation_first_intact`, `test_best_effort_edit_config`, `test_automatic_mode`: 259 passed. My probes (20 tests, scratch `.tmp/b3b2-rev/`, deleted): see below. No mutants (cap 3 not needed; the implementer's 10 cover the risky lines). Lint/mypy not rerun (author ran them once on these bytes).
+
+**Findings.** No P0-P2. All three are P3 (never block).
+
+| # | Sev | File:line | Finding | Probe, observed vs expected | Fix |
+|---|---|---|---|---|---|
+| 1 | P3 | `correction_jobs.py:1960-1975`, `:2016-2021`; claim in `deliverable_label.py:219-222` | Defense in depth: the pass gate for a non-`best_effort` transition does not read the candidate record's own best-effort token. The label guard checks only `reason_code`/`defect_reasons`. The B3b-2 comment "the store also never completes one" is true only because the coordinator writes best-effort records `reviewable=False` and for automatic jobs only | `forged_candidate(reviewable=True, reasons=(mask_free_best_effort,))` in a job with `candidate_review_mode="always_review"`, then `transition(AWAITING_CANDIDATE_REVIEW)` and `transition(COMPLETED, candidate_index=0)`: deliverable label `passed`, no reasons. Expected `unverified`. In an automatic job the same forge gives `unverified` (`candidate_report_unreadable`), and a non-reviewable record is refused for `awaiting_candidate_review`. Not reachable through the coordinator or `review_candidate` (needs a hand-written reviewable record) | In `_plan_candidate_deliverable`, when `effort_tokens` is non-empty and `best_effort` is false, return `None` (or pass the tokens as `defects`); one test |
+| 2 | P3 | `candidate_coordinator.py:2684-2689`, `best_effort_edit.py:254` | `choose_route(cloud_calls)` can never refuse for budget in production: the coordinator settings refuse `max_editor_logical_calls < 1` at construction, and the OpenAI Images Edit route has no call ledger (a cloud call is bounded by the one `_calls` slot per job). The PM answer and the report speak of "the ledger at the existing reserve point"; for this executor that reserve point does not exist. The gate that does work is `allow_cloud` (route choice, `_best_effort_assets`, `load_request_assets(cloud_editor=...)`, and the executor's constructor against the deployment `policy.allow_cloud`) | `test_e7_cloud_route_needs_allow_cloud_and_budget`: only the `allow_cloud` half is exercised; the report itself says the budget half is a settings refusal | Wording only at acceptance: the cloud gate is `allow_cloud` plus one call per job; no ledger exists on this route |
+| 3 | P3 | `best_effort_edit.py:178-199`, `openai_images_correction_route.py:864-878` | The plan-less edit reads `allow_cloud` and `preservation_mode` only. `allow_pose_change` and `allow_layout_change` (both default `false`) are not read and cannot be enforced without a plan. Decision 378 settles `allow_global_edit`; the pose and layout flags are not named in the PM answers. The result is labelled `unverified` and not checked, so no pass is possible; this is a semantics gap for the PM, not a defect | By reading; no probe | PM records that best-effort ignores them (or refuses when a stored request says otherwise); no code change needed to stay safe |
+
+Also noted, not findings: `CandidateCoordinator.best_effort_enabled` (`:2640`) and `best_effort_edit.planned_summary_mask` (`:493`) have no caller (dead code, remove at acceptance); `REFUSED_PLACEMENT` had no test (my probe: a job with an `AUTOMATIC_PLACEMENT` artifact returns `(None, ("best_effort_placement_job",))`, 0 calls, so the behaviour is right and a test would pin it).
+
+**Known gap (item 6), rated.** E7 with SAM down and no runnable route (chain without a hooked production route, or a cloud route without `allow_cloud`) falls through to the old G23 exit and its record carries no named best-effort reason, where E5 and E8 refusals are named. Rating **P3, accept**: the outcome is the unchanged old terminal (no new image, no pass, no extra call), only the explanation in the disposition is missing. Not reported as new.
+
+**Probes (adversarial; all passed, scratch deleted).**
+
+| Focus | Probe | Observed |
+|---|---|---|
+| 1 Labels | `edit_label_for` matrix over `completed`/`completed_unverified` x reason (none, `accepted`, the token) x defects (none, the token) | never `passed` when the token is anywhere (as expected) |
+| 1 Labels | Store: a non-reviewable best-effort record, `transition` to `completed`, `completed_unverified`, `awaiting_candidate_review`, each with and without `uncertified_composite` | `completed_unverified` raw delivery: `unverified` (`composite_not_certified`, `unmet_list_unavailable`); `awaiting_candidate_review` refused; `completed` without a deliverable (head behaviour for any non-reviewable record, not B3b-2; reachable by no caller). Never `passed` |
+| 1 Labels | Forged reviewable record, human-gated job (finding 1) | `passed`; automatic job: `unverified` |
+| 2 Trigger | Reasons `planner_incomplete\n`, accented, upper-case, leading space, `audit_error:x\n`, empty/over-long `audit_error:` detail, mixed planning+SAM codes, a bad-detail companion | all `None` (fail closed); `audit_error:` alone `None` |
+| 2 Trigger | Request with explicit reference, with `reference_bundle`, `pixel_exact`, a missing `preservation_mode` key | all refused by name, 0 editor calls |
+| 2 Trigger | Queued job (`best_effort_edit_queued`) whose stored planning evidence holds a non-allowlisted reason | `failed` / `best_effort_trigger_unproven`, 0 calls, no image |
+| 2 Trigger | Mask role mix-up: masked job with a mask-free route listed first and a hard-mask route second | hard-mask route called once, mask-free route 0 calls |
+| 2 Trigger | SAM outage mixed with a non-allowlisted code at a planned job | 0 editor calls (old exit) |
+| 2 Trigger | Placement job | refused by name, 0 calls |
+| 3 Failures | Store write fails at `record_candidate`, at the report `add_artifact` (OSError), at the `best_effort` delivery transition | `failed` each time, `current_deliverable` and `read_deliverable` both `None` |
+| 3 Failures | `cancel_requested` set inside the editor call | `cancelled`, no image |
+| 3 Failures | Editor raises `TimeoutError` | `timed_out` / `candidate_deadline_exceeded`, no image |
+| 3 Failures | Second `run_until_pause` on the settled job | `CandidateCoordinatorError`, editor calls stay 1 |
+
+**Coverage table.**
+
+| Dimension | Result |
+|---|---|
+| 1 Labels (store, jobs API, digest, label, served evidence) | Clean for every reachable path. `passed` needs `to_state=completed`, which a best-effort record cannot reach (`reviewable=False`, automatic only, `best_effort` store flag demands exactly one token and an automatic job). Disposition `passed_automated_checks` is the constant false; `partial_result` stays `passed: false`. Finding 1 is the only gap and is unreachable |
+| 2 Trigger allowlist | Clean. All-codes allowlist, `status needs_review`, no placement proposal, setting read in `settle_without_plan`, `_run_admitted` (both hooks) and `_run_best_effort`; references, non-semantic, placement, unreadable request, evaluation-only/Gemini, `editor_placed_only`, cloud without `allow_cloud` all refuse. Restart resumes a queued job through the same hook (`correction_jobs_api.py:624-626`); `recover_interrupted` never re-dispatches a `candidate_running` job |
+| 3 Failure paths | Clean. Editor error/unsupported/wrong size/wrong source/wrong mask, timeout, cancel, deadline, cleanup failure (G13), authority revoked, and three store write failures end `failed`/`timed_out`/`cancelled` with no deliverable; route owned-call slot and domain gate are released in `finally` (`_calls.pop`, `release`, `_cleanup_route`) |
+| 4 F1-F3 | Complete for the bug class. `_finalize_incident` takes `_first_intact` for both `FAILED` and `COMPLETED_UNVERIFIED`; `_incident_terminal` yields `COMPLETED_UNVERIFIED` only with `candidates > 0`, so an imageless completed state is not possible; no other `candidates[0]`/`ranking[0]` pick exists in `generation_*.py` (the `_restored_timer` pick is re-checked and falls to `_restored_failed`, which loops in ranking order and keeps `caps`) |
+| 5 Configuration audit | Clean. No new key; `correction.best_effort_edit.enabled` stays required and strict, declared in all 10 profiles, with override (`[False]`, off-after-queue) and refusal tests (missing block, non-bool, extra key); the two `documented-unused` rows are removed with an effect test. `CandidateCoordinatorSettings.best_effort_edit=False` default is safety-bound (fail closed) and production wiring always passes the profile value. Allowlists and tokens are protocol-bound. Finding 2 is wording |
+| 6 Known gap | Rated P3 above |
+| Tests/docs | 259 passed on the changed files. Gate table entry and acceptance docs are the implementer's stated plan; not reviewed beyond the task file |
+
+**Verdict: ACCEPT.** No P0-P2. Optional hardening at acceptance, not blocking: finding 1 (one guard and one test), the dead code, a `REFUSED_PLACEMENT` test, and the PM note for finding 3.
+
+## P3 round (implementer Sonnet 5.5, on `91d3c383`, R-261; decisions 112, 375-378, 384, 404, 409)
+
+**Result.** All five items are fixed in one attempt. Best-effort stays `unverified` and is now unreachable as `passed` from any store transition; decision 409 is honoured; the E7 refusal is named; the dead code is gone; the wording is corrected.
+
+| # | Item | Fix | Tests |
+|---|---|---|---|
+| 1 | Pass gate (finding 1) | `correction_jobs.py` `_plan_candidate_deliverable`: a candidate record that names a best-effort token refuses (`CorrectionJobConflictError`) every transition into `completed`, `completed_unverified` and `awaiting_candidate_review` that is not `best_effort=True`. **Refusing, not demoting**: an unplanned, unranked result has one legal delivery; a demoted label would still serve it through a path that assumes a plan or a human accept, while a refused automatic settle ends the job `failed` with no image (`candidate_not_deliverable`) and a refused human `completed` leaves the job where it was | `test_a_token_record_is_refused_by_every_transition_that_is_not_the_best_effort_one` (2 modes x reviewable x 3 targets x 2 tokens), the reviewer's forged reviewable record in an `always_review` job, and a control (a record without a token still completes) |
+| 2 | Decision 409 (finding 3) | `best_effort_edit.py`: each false `allow_pose_change` / `allow_layout_change` adds a mandatory preservation binding (`_KEEP_POSE_TEXT`, `_KEEP_LAYOUT_TEXT`, prompt-template values beside `_PRESERVATION_TEXT`, so every projection that renders preservation puts them into the instruction). The flags travel `RequestFacts` -> executor (`assets.request.policy`) -> `BestEffortOutput` -> candidate summary (`best_effort.allow_pose_change/allow_layout_change`, on the job's report artifact). The coordinator's `_best_effort_unbound` refuses an output whose flags differ from the stored request. **Missing flag = the request model's default** (`CorrectionPolicy`: `False`, i.e. keep), read from the model, not hard-coded; a non-boolean value is an unreadable request (`best_effort_request_unreadable`). The label stays `unverified` | both true, each false, both false, missing (both and one), non-boolean (6 values x 2 keys), instruction compile for all four combinations and a hard-mask request, the wire prompt of a real mock FLUX route for all four, the planning (E5) and SAM (E7) paths, and a labelled `wrong_pose` output refused |
+| 3 | Known gap (E7) | `candidate_coordinator.py`: an allowlisted SAM outage with no runnable route keeps its old G23/G34 exit and now adds `best_effort_no_route` / `best_effort_cloud_not_allowed` to the disposition `reason_codes` | `test_e7_sam_down_with_no_runnable_route_names_the_refusal_in_the_old_record` (hookless hard-mask route with a mask, hookless route, cloud route without `allow_cloud`), and the setting-off case names nothing |
+| 4 | Cleanup | Removed `CandidateCoordinator.best_effort_enabled` and `best_effort_edit.planned_summary_mask` (grep: no caller in `src`, `tests`, `tools`, `scripts`, `docs`) | `test_a_placement_job_gets_no_best_effort_and_the_refusal_is_named` (`REFUSED_PLACEMENT`) |
+| 5 | Wording (finding 2) | The cloud gate is `allow_cloud` plus one call per job; the Images Edit route has no call ledger, and `choose_route(cloud_calls)` is a second guard that the settings (`max_editor_logical_calls >= 1`) already imply. Written in `implementation-notes.md`; the B3b-2 report text above stays as history | n/a |
+
+**Sweep of "a `passed` label from a candidate record" (finding 1 class).**
+
+| Site | Result |
+|---|---|
+| `_plan_candidate_deliverable` -> `edit_label_for` (the only candidate-derived label) | fixed (the guard above) |
+| `_plan_source_deliverable` -> `edit_label_for` | no candidate record (`candidates_for_job` must be empty) |
+| `edit_label_for("completed")` | already contradicts a token anywhere (B3b-2); unchanged |
+| `record_automatic_pass`, `write_disposition(passed_automated_checks=True)` | need state `completed`, which a token record can no longer reach |
+| `rank_candidates` | excludes non-reviewable records (best-effort writes `reviewable=False`); a forged reviewable one can no longer be delivered |
+| `_settle_once` store refusal | already maps a refused delivery to `candidate_not_deliverable` / `failed` |
+| generation flow (`generation_correction.py`) | reads the stored deliverable label through `demote_unbound`; no candidate record is read |
+
+**Checks (each run once on these bytes).**
+
+| Check | Result |
+|---|---|
+| Required set via `test_slot`, 2 workers: `test_best_effort_edit`, `_store`, `_flow`, `_executor`, `_edit_config`, `test_generation_first_intact`, `test_automatic_mode`, `test_config_key_effect`, `test_json_depth` | `509 passed, 1 warning` (the warning is a starlette/anyio deprecation) |
+| Neighbours via `test_slot`: `test_correction_jobs*`, `test_candidate_coordinator*`, `test_openai_images_correction_route`, `test_automatic_*`, `test_deliverable*`, `test_b3_best_effort` | `1197 passed, 1 skipped` (the skip is a directory-link test unavailable on this host) |
+| `ruff check` / `ruff format --check` / `flake8` on the 8 touched Python files | `All checks passed!` / `8 files already formatted` (after formatting two test files) / no output |
+| `mypy --platform win32` and `--platform linux` | `Success: no issues found in 343 source files` (both) |
+| `eol_check --fix` | `eol_check: clean` |
+
+**Mutants (6 on changed lines; scratch copy, `image_correction.__file__` asserted inside the scratch tree, focused tests, 2 workers; none survived).**
+
+| Mutant | Killed by |
+|---|---|
+| M1 store guard off | `test_a_token_record_is_refused_by_every_transition_that_is_not_the_best_effort_one` (+1) |
+| M2 pose flag ignored | `test_a_forbidden_pose_or_layout_change_is_asked_to_be_kept_in_the_instruction[False-True]` |
+| M3 layout condition inverted | the same test `[True-True]` |
+| M4 coordinator no longer proves the pose flag | `test_an_editor_failure_or_unbound_result_ends_failed_with_no_image[wrong_pose-...]` |
+| M5 E7 refusal reason dropped | `test_e7_sam_down_with_no_runnable_route_names_the_refusal_in_the_old_record[masked_hard_route_without_a_hook-...]` |
+| M6 missing flag defaults to allowed | `test_request_facts_read_the_policy_and_references` |
+
+**Honest limits.**
+- The `sdxl_clip_v1` projection omits preserved content by design (it pulls the masked region toward it), so an SDXL best-effort edit records the permissions but sends no keep line; its mask bounds the change. Prompt-quality effect of the keep lines on FLUX / Qwen is not measured (`not_run`: live inference; the executor test checks only the wire prompt of a loopback mock).
+- No GPU, network, paid call or model load was made; the executor tests use the test-owned loopback mock and labelled doubles.
+
+**Docs, once (113).** `tasks/R3_ALWAYS_IMAGE_TASK.md` gate table row G39; `docs/note/N075-automatic-mode-gate-map.md` (G01-G39, G39 row); `docs/note/README.md` index line; `prompts/README.md` (code-owned keep texts); `implementation-notes.md` (pending PM acceptance). `AGENTS.md` / `CLAUDE.md` need no change.
+
+**Configuration impact.** No new setting and no change to a setting's meaning. `correction.best_effort_edit.enabled` is unchanged. The pose and layout behaviour reads the request's own `policy.allow_pose_change` / `allow_layout_change` (existing per-request permissions, validated by `CorrectionPolicy`), with the model default for an absent key.
+
+**Configuration audit.**
+
+| Value | Source | Profile / example | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| `policy.allow_pose_change`, `policy.allow_layout_change` (per request) | `CorrectionPolicy` (validated, default `False`) | every request, default keep | both true, each false, missing | non-boolean refused (`best_effort_request_unreadable`) | configurable (per request) |
+| `correction.best_effort_edit.enabled` | validated `CorrectionBestEffortEditSettings` | every committed profile | existing `[False]` tests | existing missing / non-bool tests | configurable, unchanged |
+| `_KEEP_POSE_TEXT`, `_KEEP_LAYOUT_TEXT`, their binding ids | source (prompt-template values) | n/a | the four-combination instruction test | n/a | protocol-bound |
+| `best_effort_no_route`, `best_effort_cloud_not_allowed` in the E7 record | existing named constants | n/a | named-refusal test | n/a | protocol-bound |
+| Store guard (token record -> only `best_effort=True`) | source | n/a | n/a | the refusal matrix | safety-bound |
+| Other literals in the changed path | none found | | | | no `defect` row |
+
+**Handoff.**
+- **Current status:** the P3 round is implemented, tested and documented in the worktree; NOT committed: `git add` / `git commit` were blocked by the worker git guard (read-only git for workers), so the PM commits. Scratch `.tmp/b3b2-p3/` is deleted.
+- **What was already done:** everything above; every check ran once on these bytes.
+- **What the next agent must do:** the PM reviews the delta (store guard, `build_edit_request`, `_best_effort_unbound`, the E7 branch) and records the decision-409 `applied` mark in `tasks/DECISIONS_INDEX.md` (PM-owned, not edited here).
+- **What must not be repeated:** the mutants, the neighbour run and the type checks above.
 
 ## AUTO PROGRESS 2026-10-16T14:07:18+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
