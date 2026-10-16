@@ -341,6 +341,74 @@ R-258, R-261; decisions 359-362, 386-388, 399-403, 406, 407, 315, 364(3). Implem
 
 **Four labels.** User requirements: R-258, R-261 and decisions 359-362, 386-388, 399-403, 406, 407 as the brief states them. PM decisions: Q1-Q5 (route plus client, catalogue from records, required `sent_concepts`, unbound span-less candidates, C2/C3 split). Agent findings: items 1-6 above and the 110-failure finding behind item 3. Live evidence: none (CPU tests with labelled doubles only).
 
+## C1-C3 review (Sonnet)
+
+Reviewer: Sonnet 5.5 (`claude-sonnet-5-5`), fresh, single pass (decision 112), read-only. Range `b0321642..7e352767`. Probes ran in scratch `.tmp/review-c1c3/` (removed afterwards). No product edit, no Git write.
+
+**Verdict: RETURN** (one P2, F1; everything else P3 or a ruling).
+
+### Findings
+
+| ID | Sev | Where | Evidence |
+|---|---|---|---|
+| F1 | P2 | `src/image_correction/concept_catalog.py:97-104` (`_active_approved`, `build_concept_catalogue`) | `reproduced` |
+| F2 | P3 | `src/image_correction/correction_gate.py:178`, `:361` | `reasoned` |
+| F3 | P3 | `src/image_correction/generation_pipeline_runtime.py:1094` | `reasoned` |
+| F4 | P3 | pre-mortem items (client label check, homoglyph test, `ledger_untrusted`) | `reasoned` |
+
+**F1 (P2, reproduced): the concept catalogue ignores the rights gate that production text indexing applies.**
+- *Input/probe:* scratch test `.tmp/review-c1c3/test_probe_rights.py`. It takes `simple_records()` from `tests/unit/test_concept_catalog.py`, appends a `RightsPolicy(policy_id="rights-1", permissions={})` (an explicit policy that grants nothing), and calls `build_concept_catalogue(records, text_projection="semantic_text_v3")`.
+- *Observed:* the catalogue still lists `["pho-bo"]` with its asset ids. The probe's assertion passed.
+- *Expected:* a concept whose asset (or source-asset) rights do not grant INDEX_TEXT, or whose grant has expired, is not retrievable text. Production applies this in `knowledge_index.py:442` (`class_permits(rights, RightsClassUse.TEXT_INDEX, ...)`), `:595` (`_may_index_text(source_rights, evaluated_at)` plus `class_permits`) and `:875` (`_may_index_text`: INDEX_TEXT granted, expiry). The catalogue only filters on active/approved/non-withdrawn status.
+- *Impact:* a rights-denied or expired asset's mention text and its asset id become retrievable. Its concept can be sent to the VLM and bound as a generation reference through `generation_inputs`, which reaches the editor/generator. That is a wrong-authorization defect, and it contradicts the fit-parity claim in `docs/note/R3-concept-wiring.md` (the catalogue was checked for scoring parity, not for admission parity). Separately, `simple_records()` carries a dangling `rights_policy_id="rights-1"` and no test covers rights, so the gap is invisible to the suite.
+- *Minimal fix:* in `build_concept_catalogue`, resolve the asset's `rights_policy_id` (and the source asset's) and reuse the production predicates from `knowledge_index` (`_may_index_text` and `class_permits(TEXT_INDEX)`) with an `evaluated_at` taken from the service clock. Do not copy them. A missing or unresolvable policy is refused (concept excluded). Add tests: denied, expired, missing policy (excluded) and granted (kept). Mutate the predicate once.
+- *Bug class:* sibling form of "second projection of an authorization gate". Also check that `forget_lexical`/window scoring never receives text of an excluded concept. The cache is text-keyed, so this follows from the fix.
+
+**F2 (P3, reasoned): `merged_retrieval` is carried but never consumed.** `PreEditorOutcome.merged_retrieval` (`correction_gate.py:178`, set at `:361`, `exclude=True`) has no reader in `src`. The observation reaches the job record only through the generation `retrieval` sibling key. Either consume it for the edit record or drop the field. No wrong result.
+
+**F3 (P3, reasoned): stale wording.** `generation_pipeline_runtime.py:1094` still says "with an injected concept source", although the product source is now the knowledge client. Operator-facing error text only.
+
+**F4 (P3, reasoned): three pre-mortem items are not implemented.** See ruling 4.
+
+### Rulings on the four requested points
+
+1. **Reranker and restorer as in-process pool members of the knowledge host: not a conflict, a documented deviation.** Decision 364(3) forbids hosting an *embedding* model in the knowledge service. The embedder stays external (`RuntimeEmbedder` over `embed-serve`, identity checked per batch), and I found no embedding weights loaded in the host. Gap 4/Q3 (task lines 49 and 112) wanted served `rerank-v1`/restorer processes, but none exist, and decisions 388/399 explicitly define the in-process `ConceptModelPool` under the host GPU lease. Harm assessment:
+   - *8 GB:* members load on demand under the host lease and unload on queue drain (`unload_when_idle`); use is sequential with no hold-and-wait, so there is no co-residency with the editor beyond the lease. The cost is a cold load per burst, within the (unmeasured) 150 s overlay deadline. No wrong result.
+   - *H200:* `warm_pool` keeps both resident, a user-approved profile in the overlay. The harm is coupling: a restart or OOM of the knowledge host loses the reranker too, and the knowledge deployment now needs the GPU stack. This is acceptable only because the failure path is closed (`restorer_failed`/`reranker_failed` give no concepts and the cap).
+   - Keep the item pending user review in `tasks/STATUS.md` as the PM already logged. Not blocking.
+2. **`sent_concepts` counting failed-check candidates: acceptable, P3 at most.** A `failed` check keeps the concept visible to the VLM, and the rule net records `structural_failed`, so a failed candidate cannot survive M2 (rule net exclusion). The cost is that one failed candidate can displace a passing one inside the cap. That is a recall effect, not a pass hazard. A profile switch is optional follow-up.
+3. **Both blocks `default=None` instead of required (decision 315): acceptable, with a condition.** Decision 315 forbids hidden *material defaults*. `None` means the feature is off and `merged_vlm.mode: on` without `concepts` is refused by `validate_concept_source`, so nothing material is defaulted. The condition (met): every committed profile declares both keys as null (`test_concept_wiring_config`) and every enabled field is required inside the block. Required-explicit would have moved nine pinned digests.
+4. **The three unimplemented pre-mortem items: non-blocking.**
+   - *Client-side label check:* the strict wire model already refuses unknown fields and the service owns the vocabulary, so a client-side label check would only duplicate it. P3.
+   - *Homoglyph test:* spans are taken over `normalize_query(text).text` and `_hydrate` refuses a span past the text or with no alphanumeric character. Binding is by substring over normalized excerpts. A homoglyph can only miss a bind (a drop plus cap), never create one. Add the test as hardening; P3.
+   - *`ledger_untrusted` on a missing digest:* a missing digest already fails `request_sha256` verification (`_verified`) and yields no concepts and the cap, so it fails closed. P3.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| C1 parity: golden pre-move? delegates hold no copies? | **Clean.** The scripts layer rebuilt from `git show b0321642:` (five base files over the HEAD tree) reproduced `parity_golden.json` exactly: shared, scripts rows and stopped all equal, with the overlay and the absence of `fused_group_top` asserted. Scripts delegate to the `src` modules. |
+| Wire evidence, refusal of missing/malformed fields | **Clean.** `extra="forbid"`, strict float/int, finite checks, duplicate keys refused, response `check_response` invariants, `request_sha256` and job id verified. |
+| Bounds, HTTPS, service key | **Clean.** Bounded streaming read, no redirect, `trust_env=False`, scope `concepts:retrieve`, HTTPS off loopback, key and CA read per call. |
+| Deadlines, cancellation | **Clean.** One `asyncio.timeout(retrieval_seconds)`, client single attempt, `CancelledError` re-raised, cross-field budget in `validate_merged_vlm`. |
+| Failure gives no concepts and the cap; no pass; no cloud fallback | **Clean.** Every failure returns `()`, and the M2 rule drops and caps. |
+| Lifecycle (8 GB lease, H200 warm pool) | **Clean on reading.** Load on demand, unload on drain, sequential members. Live behaviour `not_run`. |
+| Unicode | **Clean, P3 hardening.** See ruling 4. |
+| Catalogue admission and rights | **F1 (P2).** |
+| Tests fail on old code | Mutants X1-X3 (below) killed; no old-code replay needed beyond that. |
+| Configuration audit (decision 315) | **Clean** apart from ruling 3. Profile values, overlays and refusals are covered. The overlay deadlines are unmeasured proposals and say so. |
+| Docs | **Clean** apart from F3, and the note needs the F1 fix recorded. |
+
+### Checks run (reviewer)
+
+- C1 parity probe: shared, rows and stopped all equal to the tracked golden (probe `probe_base_parity.py`).
+- F1 probe: reproduced (above).
+- Hypothesis `--hypothesis-profile=explore` on the three new property test files: 89 passed.
+- Extra mutants, focused tests only, `-x`: **X1** (`merged_concept_source.py`, span-past-text check set to `if False`) killed; **X2** (`concept_retrieval_client.py`, `request_sha256` comparison set to `if False`) killed; **X3** (`concept_retrieval_contracts.py`, plain-vs-`not_required` check) killed. Each failed on a real assertion.
+- `not_run`: full suite (worktree rule), GPU, live models, network, H200, 8 GB measurement, Windows/Linux CI, Ruff/mypy rerun (author's run not repeated, decision 111).
+
+Scratch `.tmp/review-c1c3/` removed. No process left running.
+
 ## Handoff
 
 - **Current status:** C1 committed (`5b2538d9`); C2 and C3 implemented, checked and documented, uncommitted; see `## C2-C3 report`. No Git write, no GPU, network or paid call.
