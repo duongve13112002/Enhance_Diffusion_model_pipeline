@@ -141,6 +141,36 @@ No user or deployment value exists in the changed path, so there is no override 
 - **What the next agent must do:** review the delta (gap restriction and clitic guard are the new judgement calls); the PM decides whether to adopt tightening (a)-(c) for the 8 docs over-refusals and the short-capital residuals; commit.
 - **What must not be repeated:** the red run at `9c33dff5`, the 12 mutants, the 111-prompt measurement (0 changes), the 14-file gate set (green on the final source bytes; only a test row changed afterwards).
 
+## Fix 1 review
+
+Reviewer: Sonnet 5.5 (fresh, read-only; delta review round 2 of 2, decisions 112, 130). Read-only role, so Step 0 is this scope: the brief's checks on `git diff e349521d 9166546e`, evidence by `test_slot` probes in a scratch dir.
+
+**Verdict: RETURN** (one P2: the new gap restriction compares raw characters, so every Unicode hyphen or dash and every fullwidth form of `-`, `.`, `_` lets a split cue through; the R1 inputs themselves are fixed).
+
+### Findings
+
+| # | Sev | Where | Input | Observed vs expected | Fix | Evidence |
+|---|---|---|---|---|---|---|
+| D1 | P2 (bug class: Unicode compatibility forms of the allowed separators) | `generation_keyword_gate.py:1121-1127` (`_separator`), `:1082` (`_PIECE_GAP`) | `draw a man kh‐ông có mũ` (U+2010), `with‐out hat`, `wi‐thout hat`, `n–ot hat` (U+2013), `kh—ông`, `kh‑ông` (U+2011), `kh－ông` (U+FF0D), `kh．ông` (U+FF0E), `kh＿ông` (U+FF3F), U+2012, U+FE63, U+2212; also `ch‐ưa`, `n‐ot` | `denial_refusal` is `None` (admitted) for all 5 split cues x all 10 listed characters (50 of 50); the ASCII `-`, `.`, `_` and a space refuse. Expected `negation_cue`: these characters render as the accepted hyphen, a line-wrapped hyphenated word pasted from a PDF carries U+2010, and the gate folds NFKC everywhere else (`_is_apostrophe` uses `_shown`). The gap test reads `character in _PIECE_GAP` on the raw character. Not a regression against `9c33dff5` (admitted there too), but the fix claims the class and its property test draws separators only from ASCII (`_PIECE_SEPARATORS`). | In `_separator` test `_shown(character)` against `_PIECE_GAP` and `extra`, and accept `unicodedata.category(character) == "Pd"`; add U+2212 if wanted. Add the Unicode separators to `_PIECE_SEPARATORS` so the Hypothesis property covers them. | Reproduced (probe1 matrix, probe4). Scratch patch of exactly that shape: all 5 inputs refuse for U+2010-2014, FE63, FF0D, FF0E, FF3F (U+2212 still admitted, it is Sm). |
+| D2 | P3 (fail-open by design, accepted) | `:1082` | `n/ot hat`, `kh/ông có mũ`, `kh,ông`, `kh·ông`, `k*hông`, `n:ot`, `with|out` | Admitted for every other punctuation mark between a longer piece and its neighbour (all 31 probed gap strings except space, tab, NBSP, ideographic space, newline, ZWSP beside a space, `-._`, apostrophes). Single-letter runs still refuse all of them (`n/o/t`). Apostrophe and look-alikes refuse through the joined view (`kh'ông`, `đ’ừng`, `n’ot` all refuse). | None required: a comma, slash, bullet or `*` inside a word is not read as the joined word, and the author measured 14 docs sentences wrongly refused without the restriction. Record it as the accepted residual next to R3 in `docs/generation-pipeline.md`. | Reproduced. |
+| D3 | P3 | `:1190` | `a man w ／ o hat` (fullwidth slash U+FF0F), `w ⁄ o`, `w ∕ o` | `None`; the unspaced `w／o` refuses (folded) and the ASCII `w / o` refuses. U+2044 and U+2215 are admitted spaced and unspaced (pre-existing). The slash test is `"/" in text[...]` on the raw text. | Same root cause as D1: compare `_shown(character)`; fix with D1. | Reproduced (probe4). |
+| D4 | P3 | `:1130-1141` (`_clitic_tail`) | `he x'd ont hat`, `he x'd eny hat`, 51 cue words whose first piece is `d`, `s`, `t`, `m`, `re`, `ve` or `ll`, after any apostrophe look-alike glued to the previous word | `None`; `'t hiếu` (apostrophe at the start) refuses. Expected: a cue behind a glued `x'd` is not a clitic. Narrower than "any apostrophe" as designed; `x'n ot` and `it's n ot` refuse. Unrealistic text, no known real phrase. | Optional: restrict `_CLITIC_TAILS` to the case where the previous word is a pronoun or a stem, or accept and record. | Reproduced. |
+| D5 | P3 (report accuracy) | task file, "Over-refusal measurement" | `data/requirement_experiment/note.txt` and `extra_cases.txt` | The report counts 111 numbered items and 122 non-empty lines; the files hold 70 numbered items and 90 non-empty lines (39 + 51). The count cannot be reproduced from those files. The conclusion holds: old (`9c33dff5` gate) versus new on all 90 non-empty lines: 32 refused, 0 verdict changes; on the 90 lines with numbering and the trailing `(...)` note stripped: 22 refused, 0 changes. | Correct the counts in the report or name the source of the other items. | Read, then one cheap recount; the brief asked not to rerun, so the recount only settles the numbers. |
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| R1 split cues (brief inputs) | Fixed: `kh ô n g có mũ`, `k hông`, `ch ư a`, `đ ừng`, `n ot`, `w ithout`, `wi thout`, `kh ô ng`, `k h ông`, `a void`, `with out` refuse in NFC and NFD with space, tab, NBSP, ideographic space, newline, ZWSP beside a space, `-`, `.`, `_`. Upper case and three or more pieces covered by the 29 rows and the property (explore: 3 passed in 29 s, `-k property`, spaced_vi file). Gaps from other characters: D1, D2. |
+| R2 slash and contraction | `w / o`, `w / out`, `w//o`, `s h a n ' t`, `shan ' t` refuse. Look-alike slash: D3. |
+| R3 over-refusal | 0 changes on the experiment set (D5 for the counts); the 8 docs changes are named in the report with their cue spans, all non-negations, accepted fail-closed. |
+| New restriction as a fail-open path | D1 (P2), D2 and D4 (P3). No realistic negation with ASCII separators slips through. |
+| Clitic guard | `it's in`, `he's in`, `I'm`, `they'd`, `we'll`, `we're`, `we've` admitted; `it's n ot hat`, `x'n ot hat`, `n’ot hat` refuse; D4 for the glued-clitic form. |
+| Run time | Linear. Doubling 2,000 to 16,000 repeats of `n x`, `kh ôn`, `wi thou`, `a`, `n ' t`, `x's in`, `s h a n '`, `ch ư`, `w /`, `k h ô n`, and 50k to 400k units of a long gap, apostrophe run, ZWSP run, mark run, `n' ` and `n 漢`: ratios 1.4-2.6 per doubling, no quadratic growth. |
+| Tests | Not rerun beyond Hypothesis `explore` (3 passed, 206 deselected). Mutants: `not_run` (round-2 delta review, the author killed 12; D1 needs a test row, not a mutant). Lint, mypy, full suite: `not_run` (brief). |
+
+Scratch `.tmp/spaced-vi-rev2/` removed after writing this section.
+
 ## AUTO PROGRESS 2026-10-16T11:27:58+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-gate-spaced-vi):
