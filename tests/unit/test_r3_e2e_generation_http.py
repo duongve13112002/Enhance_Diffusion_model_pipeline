@@ -22,6 +22,7 @@ from fastapi import FastAPI
 from image_correction.generation_http_client import HttpGenerationService
 from image_correction.generation_jobs_api import mount_generation_routes
 from image_correction.generation_pipeline import GenerationPipelineError
+from image_correction.generation_references import reference_trim_record
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import make_service, pipeline_settings
 from tests.unit.gpu_preflight_support import DOUBLE_PROFILE
@@ -730,9 +731,10 @@ def test_a_selected_candidate_that_was_never_verified_is_incomplete_not_a_pass(
 def test_a_record_with_no_deliverable_and_a_hidden_selected_candidate_is_incomplete(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """B1 fix round 1 (F4): the script's ``selected_candidate_unverified`` branch, reached by a
-    job record that declares no deliverable (a job that is imageless for now) while its
-    selected candidate was never downloaded and verified. Nothing is written as a deliverable."""
+    """B1 fix round 1 (F4), re-pointed by B6: the script's ``selected_candidate_unverified``
+    branch is gone. A record whose result selects a candidate but that declares no deliverable
+    breaks the always-image contract: ``no_deliverable``, nothing is written as a deliverable
+    (the hidden candidate is never filled in)."""
 
     service, wiring, _runtime = _setup(
         monkeypatch,
@@ -755,15 +757,17 @@ def test_a_record_with_no_deliverable_and_a_hidden_selected_candidate_is_incompl
     case = tmp_path / RUN_DIR / "e2e-a"
     terminal = _read(case / "terminal.json")
     assert code != 0 and terminal["status"] == "evidence_incomplete"
-    assert terminal["deliverable_error"] == "selected_candidate_unverified"
+    assert terminal["deliverable_error"] == "no_deliverable"
     assert not list(case.glob("deliverable.*"))
 
 
-def test_a_record_with_no_deliverable_delivers_the_verified_selected_candidate(
+def test_a_record_with_no_deliverable_never_delivers_even_a_verified_selected_candidate(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The sibling branch: no declared deliverable, and the selected candidate was downloaded
-    and bound to the record's digest, so that candidate is the deliverable."""
+    """The sibling branch, re-pointed by B6 (was: the verified selected candidate is the
+    deliverable): the candidate is downloaded and bound to the record's digest and kept as a
+    candidate file, but a record that declares no deliverable is ``no_deliverable`` and the
+    case is ``evidence_incomplete``; the driver does not decide what the image is."""
 
     service, wiring, _runtime = _setup(
         monkeypatch,
@@ -778,10 +782,152 @@ def test_a_record_with_no_deliverable_delivers_the_verified_selected_candidate(
         body["record"].pop("deliverable", None)
 
     wiring.transport = RecordRewriter(wiring.transport, drop_deliverable)
+    code, _summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    case = tmp_path / RUN_DIR / "e2e-a"
+    terminal = _read(case / "terminal.json")
+    assert code != 0 and terminal["status"] == "evidence_incomplete"
+    assert terminal["deliverable_error"] == "no_deliverable"
+    assert not list(case.glob("deliverable.*"))
+    assert terminal["deliverable_sha256"] is None and terminal["deliverable_label"] is None
+    assert len(terminal["candidate_files"]) == 2  # both produced candidates are still kept
+
+
+def _uncorrected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Any, Wiring]:
+    service, wiring, _runtime = _setup(
+        monkeypatch,
+        tmp_path,
+        server_pipeline=pipeline_settings(),
+        profile=_pipeline("off"),
+        identity=_identity(correction_mode="off"),
+        corrector=None,
+    )
+    return service, wiring
+
+
+def _failed_with_candidate(**changes: Any) -> Any:
+    """A record shaped like a FAILED job that kept a candidate: no ``result``, a generation
+    deliverable bound to the digest the record states for that candidate."""
+
+    def edit(body: dict[str, Any]) -> None:
+        record = body["record"]
+        declared = record.get("deliverable")
+        if declared is None:  # a job still in flight declares nothing yet
+            return
+        stated = record["generation"]["candidates"][declared["candidate_index"]]["sha256"]
+        record.pop("result", None)
+        declared.update({"kind": "generation", "state": "failed", "sha256": stated, **changes})
+
+    return edit
+
+
+def test_a_job_without_a_result_is_read_from_the_deliverable_route_and_bound_to_its_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """B2 F8: no candidate route serves a job without a result (409 ``job_has_no_result``), so
+    the driver reads ``/deliverable`` on its own, bound to the digest the record states."""
+
+    service, wiring = _uncorrected(monkeypatch, tmp_path)
+    wiring.transport = RecordRewriter(wiring.transport, _failed_with_candidate())
     _http_run(tmp_path)
     asyncio.run(service.aclose())
     case = tmp_path / RUN_DIR / "e2e-a"
     terminal = _read(case / "terminal.json")
-    assert terminal["deliverable_error"] is None and terminal["deliverable_kind"] == "generation"
-    assert len(list(case.glob("deliverable.*"))) == 1
+    assert terminal["deliverable_error"] is None and terminal["error"] is None
+    assert terminal["candidate_files"] == []  # the candidate route was never called
+    assert terminal["deliverable_kind"] == "generation"
     assert terminal["deliverable_sha256"] == terminal["raw_candidate_sha256"] is not None
+    assert len(list(case.glob("deliverable.*"))) == 1
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"sha256": "0" * 64}, "deliverable_source_mismatch"),
+        ({"state": "completed"}, "deliverable_selection_mismatch"),
+        ({"state": None}, "deliverable_selection_mismatch"),
+        ({"kind": "correction"}, "deliverable_selection_mismatch"),
+        ({"candidate_index": 5}, "deliverable_selection_mismatch"),
+        ({"candidate_index": None}, "deliverable_selection_mismatch"),
+    ],
+)
+def test_a_deliverable_without_a_result_is_refused_unless_it_is_a_failed_generation_candidate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, changes: dict[str, Any], expected: str
+) -> None:
+    service, wiring = _uncorrected(monkeypatch, tmp_path)
+    wiring.transport = RecordRewriter(wiring.transport, _failed_with_candidate(**changes))
+    code, _summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    case = tmp_path / RUN_DIR / "e2e-a"
+    terminal = _read(case / "terminal.json")
+    assert code != 0 and terminal["status"] == "evidence_incomplete"
+    assert terminal["deliverable_error"] == expected
+    assert not list(case.glob("deliverable.*"))
+
+
+def test_the_case_row_states_the_deliverables_label_reasons_and_unmet_ids(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service, _wiring = _uncorrected(monkeypatch, tmp_path)
+    _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    terminal = _read(tmp_path / RUN_DIR / "e2e-a" / "terminal.json")
+    declared = terminal["deliverable"]
+    assert terminal["deliverable_label"] == declared["label"] is not None
+    assert terminal["deliverable_reason_codes"] == declared["reason_codes"]
+    assert terminal["deliverable_unmet_requirement_ids"] == declared["unmet_requirement_ids"]
+
+
+def _with_trim(edit: Any = None, *, keep: bool = True) -> Any:
+    """Give the record a stored bundle digest and a trim record, optionally edited or removed."""
+
+    def change(body: dict[str, Any]) -> None:
+        retrieval = body["record"].setdefault("retrieval", {})
+        retrieval["bundle_sha256"] = "ab" * 32
+        retrieval.pop("reference_trim", None)
+        if keep:
+            trim = reference_trim_record(
+                bundle_sha256="ab" * 32, limit=1, sent=["asset-1"], allocations=()
+            )
+            if edit is not None:
+                edit(trim)
+            retrieval["reference_trim"] = trim
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("rewrite", "error"),
+    [
+        (_with_trim(), None),
+        (_with_trim(keep=False), "reference_trim_missing"),
+        (_with_trim(lambda t: t["sent"].append("forged")), "reference_trim_digest_mismatch"),
+        (_with_trim(lambda t: t.update(bundle_sha256="cd" * 32)), "reference_trim_bundle_mismatch"),
+        (_with_trim(lambda t: t.pop("limit")), "reference_trim_malformed"),
+    ],
+    ids=["valid", "missing", "tampered", "foreign_bundle", "malformed"],
+)
+def test_the_case_row_carries_the_trim_record_and_refuses_one_that_does_not_verify(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rewrite: Any, error: str | None
+) -> None:
+    service, wiring = _uncorrected(monkeypatch, tmp_path)
+    wiring.transport = RecordRewriter(wiring.transport, rewrite)
+    code, _summary = _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    terminal = _read(tmp_path / RUN_DIR / "e2e-a" / "terminal.json")
+    assert terminal["reference_trim_error"] == error
+    if error is None:
+        assert terminal["reference_trim"]["sent"] == ["asset-1"]
+        assert terminal["status"] == "completed" and code == 0
+    else:
+        assert terminal["status"] == "evidence_incomplete" and code != 0
+
+
+def test_a_run_without_retrieval_has_no_trim_and_no_trim_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service, _wiring = _uncorrected(monkeypatch, tmp_path)
+    _http_run(tmp_path)
+    asyncio.run(service.aclose())
+    terminal = _read(tmp_path / RUN_DIR / "e2e-a" / "terminal.json")
+    assert terminal["reference_trim"] is None and terminal["reference_trim_error"] is None

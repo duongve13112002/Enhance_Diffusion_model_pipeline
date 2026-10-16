@@ -69,6 +69,7 @@ from image_correction.config import (
     load_runtime_settings,
 )
 from image_correction.contracts import CorrectionPolicy, RegistryId
+from image_correction.deliverable_label import NO_VERDICT_JOB_STATES
 from image_correction.edit_e2e_service import (
     EditJob,
     EditOutputs,
@@ -92,6 +93,7 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     StageFailureError,
 )
+from image_correction.generation_references import reference_trim_problem
 from image_correction.generation_registry import ASPECT_RATIO_PATTERN, SIZE_PATTERN
 from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.method_comparison import method_labels
@@ -837,13 +839,17 @@ async def _write_candidates(
     count = produced if type(produced) is int else 0
     result = job.record.get("result")
     selected = result.get("selected_candidate") if isinstance(result, Mapping) else None
+    if http and not isinstance(result, Mapping):
+        # A job that ended without a result (failed or timed out after a candidate existed)
+        # serves no candidate route (409 ``job_has_no_result``); ``/deliverable`` is the only
+        # route to its image, so it is read on its own and bound to the record (B2 F8).
+        count = 0
     written: list[str] = []
     deliverable: str | None = None
     error_code: str | None = None
     directory = case_dir / "candidates"
     stated = _record_digests(job)
     hashes: dict[int, str] = {}
-    chosen: tuple[bytes, str] | None = None
     for index in range(count):
         try:
             data, media_type = await service.candidate_bytes(ACTOR_ID, job.job_id, index)
@@ -863,19 +869,17 @@ async def _write_candidates(
         _write_new(directory / f"candidate-{index}.{extension}", data)
         written.append(f"candidates/candidate-{index}.{extension}")
         hashes[index] = digest
-        if selected == index:
-            chosen = (data, extension)
-            if not http:
-                name = f"deliverable.{extension}"
-                _write_new(case_dir / name, data)
-                deliverable = name
+        if selected == index and not http:
+            name = f"deliverable.{extension}"
+            _write_new(case_dir / name, data)
+            deliverable = name
     files: dict[str, Any] = {
         "candidate_files": written,
         "deliverable_file": deliverable,
         "error": error_code,
     }
     if isinstance(service, DeliverableService) and error_code is None:
-        files.update(await _write_deliverable(service, job, case_dir, selected, hashes, chosen))
+        files.update(await _write_deliverable(service, job, case_dir, selected, hashes, stated))
     return files
 
 
@@ -885,19 +889,27 @@ async def _write_deliverable(
     case_dir: Path,
     selected: object,
     raw_hashes: Mapping[int, str],
-    chosen: tuple[bytes, str] | None,
+    stated: Mapping[int, str],
 ) -> dict[str, Any]:
     """Download the job's deliverable (HTTP mode) and bind it to the record's own digest.
 
     The deliverable is the corrected image when the record names a correction as the pass,
     otherwise the selected generation candidate; either way the digest the record states must
-    equal the bytes received, and the raw selected candidate is reported beside it. A record
-    without a ``deliverable`` (correction off) delivers the already verified selected candidate."""
+    equal the bytes received, and the raw candidate is reported beside it. Every job with a
+    result declares its deliverable (R3-ALWAYS-IMAGE): a record that selects a candidate but
+    declares none is ``no_deliverable``, never filled in from a downloaded candidate. A job
+    with no result (failed or timed out with a stored candidate) is bound through the digests
+    its own record states (``stated``), since no candidate route serves it."""
 
     declared = job.record.get("deliverable")
     digest = declared.get("sha256") if isinstance(declared, Mapping) else None
     kind = declared.get("kind") if isinstance(declared, Mapping) else None
-    raw = raw_hashes.get(selected) if type(selected) is int else None
+    raw: str | None
+    if type(selected) is int:
+        raw = raw_hashes.get(selected)
+    else:
+        index = declared.get("candidate_index") if isinstance(declared, Mapping) else None
+        raw = stated.get(index) if type(index) is int else None
     document: dict[str, Any] = {
         "deliverable_kind": kind,
         "deliverable_sha256": None,
@@ -905,15 +917,8 @@ async def _write_deliverable(
         "deliverable_error": None,
     }
     if not isinstance(declared, Mapping):
-        if chosen is not None:
-            name = f"deliverable.{chosen[1]}"
-            _write_new(case_dir / name, chosen[0])
-            document["deliverable_kind"] = "generation"
-            document["deliverable_file"] = name
-            document["deliverable_sha256"] = raw
-        elif type(selected) is int:
-            # The record selects a candidate that was not downloaded and verified.
-            document["deliverable_error"] = "selected_candidate_unverified"
+        if type(selected) is int:
+            document["deliverable_error"] = "no_deliverable"
         return document
     if not isinstance(digest, str):
         document["deliverable_error"] = "deliverable_digest_missing"
@@ -941,15 +946,44 @@ async def _write_deliverable(
     return document
 
 
+def _label_fields(declared: object) -> dict[str, Any]:
+    """The label, reason codes and unmet requirement ids of the record's deliverable, flat on
+    the case row (``None`` for a job that is imageless by contract). They are the record's own
+    values: the HTTP client already refused a response whose headers disagree with them."""
+
+    if not isinstance(declared, Mapping):
+        return {
+            "deliverable_label": None,
+            "deliverable_reason_codes": None,
+            "deliverable_unmet_requirement_ids": None,
+        }
+    return {
+        "deliverable_label": declared.get("label"),
+        "deliverable_reason_codes": declared.get("reason_codes"),
+        "deliverable_unmet_requirement_ids": declared.get("unmet_requirement_ids"),
+    }
+
+
 def _deliverable_binding_error(
     declared: Mapping[str, Any], kind: object, digest: str, selected: object, raw: str | None
 ) -> str | None:
     """Why the record's deliverable does not belong to its selected candidate, else ``None``.
 
     The server builds both documents, so a mismatch means a buggy or lying server: the pair
-    written beside each other must be one candidate and its correction."""
+    written beside each other must be one candidate and its correction. A job with no result
+    (failed or timed out with a stored candidate) delivers that generation candidate itself,
+    bound to the digest its own record states."""
 
-    if type(selected) is not int or declared.get("candidate_index") != selected or raw is None:
+    if type(selected) is not int:
+        if (
+            kind != "generation"
+            or declared.get("state") not in NO_VERDICT_JOB_STATES
+            or type(declared.get("candidate_index")) is not int
+            or raw is None
+        ):
+            return "deliverable_selection_mismatch"
+        return None if digest == raw else "deliverable_source_mismatch"
+    if declared.get("candidate_index") != selected or raw is None:
         return "deliverable_selection_mismatch"
     if kind == "generation":
         return None if digest == raw else "deliverable_source_mismatch"
@@ -1038,12 +1072,17 @@ async def _run_case(
     claude_job = await _claude_job(claude, job.job_id)
     result = job.record.get("result")
     status = job.state.value if how == "terminal" else f"{how}_{deadline_kind}"
+    retrieval = job.record.get("retrieval")
+    trim_problem = reference_trim_problem(retrieval)
     if isinstance(service, DeliverableService) and (
         files["error"] is not None
         or files.get("deliverable_error") is not None
         or (job.record.get("deliverable") is not None and files.get("deliverable_file") is None)
     ):
         # A result whose bytes could not be bound to the record's digests is never a pass.
+        status = "evidence_incomplete"
+    if trim_problem is not None:
+        # A trim record that is missing or does not match its own digest is no evidence.
         status = "evidence_incomplete"
     row = {
         "case_id": case.case_id,
@@ -1063,12 +1102,19 @@ async def _run_case(
         "gemini_successful_calls": successes,
         "gemini_unfinished_or_failed_calls": unfinished,
         "claude_job_escalation": claude_job,
+        # R-225 trim record (E12): sent, dropped and why, as the service stored it; the error
+        # names a missing or digest-mismatched record.
+        "reference_trim": (
+            retrieval.get("reference_trim") if isinstance(retrieval, Mapping) else None
+        ),
+        "reference_trim_error": trim_problem,
         **files,
     }
     if isinstance(service, DeliverableService):
         # The pipeline's own correction and deliverable documents, as the service stored them.
         row["correction"] = job.record.get("correction")
         row["deliverable"] = job.record.get("deliverable")
+        row.update(_label_fields(job.record.get("deliverable")))
     _write_json(case_dir / "job.json", job_document(job))
     _write_json(case_dir / "terminal.json", row)
     _write_json(case_dir / "timing.json", timing_document(job.record, wall))

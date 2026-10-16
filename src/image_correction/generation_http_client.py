@@ -52,10 +52,14 @@ from image_correction.deliverable_label import (
     HEADER_SHA256,
     HEADER_STATUS,
     HEADER_UNMET_REQUIREMENTS,
+    HEADER_UNMET_TRUNCATED,
     LABEL_NOT_MET,
-    MAX_HEADER_UNMET_REQUIREMENTS,
+    MAX_HEADER_VALUE_BYTES,
+    MAX_UNMET_REQUIREMENTS,
+    REASON_UNMET_LIST_TRUNCATED,
     SHA256_HEX,
     DeliverableLabel,
+    header_unmet_ids,
 )
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
@@ -129,8 +133,16 @@ _TERMINAL_STATES: Final = frozenset(
 _JSON: Final = frozenset({"application/json"})
 _LABEL_HEADERS: Final = tuple(
     name.lower()
-    for name in (HEADER_STATUS, HEADER_SHA256, HEADER_REASON_CODES, HEADER_UNMET_REQUIREMENTS)
+    for name in (
+        HEADER_STATUS,
+        HEADER_SHA256,
+        HEADER_REASON_CODES,
+        HEADER_UNMET_REQUIREMENTS,
+        HEADER_UNMET_TRUNCATED,
+    )
 )
+# Protocol-bound: the decimal count of the truncated-header, no sign, no leading zero.
+_TRUNCATED_COUNT: Final = re.compile(r"^[1-9][0-9]{0,5}$")
 Sleep = Callable[[float], Awaitable[None]]
 Monotonic = Callable[[], float]
 
@@ -640,11 +652,11 @@ class HttpGenerationService:
             media_types=_IMAGE_MEDIA_TYPES,
         )
         digest = hashlib.sha256(reply.body).hexdigest()
-        label = _label_from_headers(reply.headers)
+        label, truncated = _label_from_headers(reply.headers)
         if reply.headers.get(HEADER_SHA256.lower()) != digest:
             raise GenerationPipelineError("deliverable_digest_mismatch", 502)
         if declared is not None:
-            _require_declared(declared, digest, label)
+            _require_declared(declared, digest, label, truncated)
         return RemoteDeliverable(reply.body, reply.media_type, digest, label)
 
     # --- transport --------------------------------------------------------------------
@@ -751,13 +763,15 @@ class HttpGenerationService:
         raise GenerationPipelineError(last_code, 503)
 
 
-def _label_from_headers(headers: Mapping[str, str]) -> DeliverableLabel:
-    """The label the ``X-Image-*`` headers state, or a refusal when they are not exactly one
-    valid label (missing, malformed or inconsistent headers are never guessed at)."""
+def _label_from_headers(headers: Mapping[str, str]) -> tuple[DeliverableLabel, int | None]:
+    """The label the ``X-Image-*`` headers state and the full unmet count a cut list states
+    (``None`` when the list is whole), or a refusal when they are not exactly one valid label
+    (missing, malformed or inconsistent headers are never guessed at)."""
 
     status = headers.get(HEADER_STATUS.lower())
     reasons = headers.get(HEADER_REASON_CODES.lower())
     unmet = headers.get(HEADER_UNMET_REQUIREMENTS.lower())
+    truncated = headers.get(HEADER_UNMET_TRUNCATED.lower())
     if (
         status is None
         or reasons is None
@@ -766,18 +780,39 @@ def _label_from_headers(headers: Mapping[str, str]) -> DeliverableLabel:
         raise GenerationPipelineError("deliverable_label_invalid", 502)
     if (unmet is not None) != (status == LABEL_NOT_MET):
         raise GenerationPipelineError("deliverable_label_invalid", 502)
+    if unmet is not None and len(unmet.encode("utf-8")) > MAX_HEADER_VALUE_BYTES:
+        raise GenerationPipelineError("deliverable_label_invalid", 502)
+    kept = tuple(unmet.split(",")) if unmet else ()
+    full: int | None = None
+    if truncated is not None:
+        # A cut list says so in three places that must agree: the header with the full count,
+        # a count above what the header carries, and the record's reason token.
+        if (
+            unmet is None
+            or _TRUNCATED_COUNT.fullmatch(truncated) is None
+            or not len(kept) < int(truncated) <= MAX_UNMET_REQUIREMENTS
+            or REASON_UNMET_LIST_TRUNCATED not in (reasons.split(",") if reasons else ())
+        ):
+            raise GenerationPipelineError("deliverable_label_invalid", 502)
+        full = int(truncated)
     try:
-        return DeliverableLabel(
-            status,
-            tuple(reasons.split(",")) if reasons else (),
-            tuple(unmet.split(",")) if unmet else (),
-        )
+        label = DeliverableLabel(status, tuple(reasons.split(",")) if reasons else (), kept)
     except ValueError:
         raise GenerationPipelineError("deliverable_label_invalid", 502) from None
+    return label, full
 
 
-def _require_declared(declared: Mapping[str, Any], digest: str, label: DeliverableLabel) -> None:
-    """The response must carry the digest and label the receipt's ``deliverable`` states."""
+def _require_declared(
+    declared: Mapping[str, Any],
+    digest: str,
+    label: DeliverableLabel,
+    truncated: int | None = None,
+) -> None:
+    """The response must carry the digest and label the receipt's ``deliverable`` states.
+
+    The unmet header must be exactly the whole-id prefix the server rule cuts from the record
+    list (``header_unmet_ids``), with ``X-Image-Unmet-Truncated`` equal to the record's full
+    count when the list was cut and absent when it was not."""
 
     if declared.get("sha256") != digest:
         raise GenerationPipelineError("deliverable_digest_mismatch", 502)
@@ -785,12 +820,13 @@ def _require_declared(declared: Mapping[str, Any], digest: str, label: Deliverab
         recorded = DeliverableLabel.from_record(declared)
     except ValueError:
         raise GenerationPipelineError("deliverable_label_mismatch", 502) from None
-    # The unmet header carries at most the first ids of a longer record list.
+    full = recorded.unmet_requirement_ids
+    kept = header_unmet_ids(full)
     if (
         recorded.label != label.label
         or recorded.reason_codes != label.reason_codes
-        or recorded.unmet_requirement_ids[:MAX_HEADER_UNMET_REQUIREMENTS]
-        != label.unmet_requirement_ids
+        or kept != label.unmet_requirement_ids
+        or truncated != (len(full) if len(kept) < len(full) else None)
     ):
         raise GenerationPipelineError("deliverable_label_mismatch", 502)
 

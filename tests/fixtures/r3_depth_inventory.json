@@ -629,6 +629,16 @@
   },
   {
     "file": "correction_review_operator.py",
+    "function": "region_verdict_from_preview",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(FrozenSupportPreview, payload, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_review_operator.py",
     "function": "parse_relation_proposal_request",
     "parser": "validate_json_bounded",
     "ordinal": 1,

@@ -34,7 +34,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
-from typing import Final, Literal, Self
+from typing import Final, Literal, Self, get_args
 
 from pydantic import (
     BaseModel,
@@ -951,6 +951,95 @@ def generation_bundle_sha256(bundle: GenerationReferenceBundle) -> str:
     return _body_sha256(bundle.model_dump(mode="json", exclude={"sha256"}))
 
 
+_ALLOCATION_OUTCOMES: Final = frozenset(get_args(AllocationOutcome))
+_TRIM_KEYS: Final = frozenset({"bundle_sha256", "limit", "sent", "dropped", "sha256"})
+_TRIM_DROP_KEYS: Final = frozenset({"keyword_id", "reference_asset_id", "outcome"})
+
+
+def reference_trim_record(
+    *,
+    bundle_sha256: str,
+    limit: int | None,
+    sent: Sequence[str],
+    allocations: Sequence[GenerationAllocationRecord],
+) -> dict[str, object]:
+    """What was sent, what was dropped and why (R-225 trim record, R3-ALWAYS-IMAGE E12).
+
+    ``sent`` lists the asset ids in roster order; ``dropped`` lists every allocation whose
+    outcome is not ``sent``, in bundle order, with its outcome token. ``dropped_by_cap`` is a
+    plain trim (not a cap, not a label input). The ``sha256`` binds the four other fields,
+    including the bundle digest, so a record that is edited after the write no longer matches.
+    """
+
+    body: dict[str, object] = {
+        "bundle_sha256": bundle_sha256,
+        "limit": limit,
+        "sent": list(sent),
+        "dropped": [
+            {
+                "keyword_id": item.keyword_id,
+                "reference_asset_id": item.reference_asset_id,
+                "outcome": item.outcome,
+            }
+            for item in allocations
+            if item.outcome != "sent"
+        ],
+    }
+    return {**body, "sha256": _body_sha256(body)}
+
+
+def reference_trim_of(bundle: GenerationReferenceBundle) -> dict[str, object]:
+    """The trim record the frozen bundle states (the only writer of a job's record field)."""
+
+    return reference_trim_record(
+        bundle_sha256=bundle.sha256,
+        limit=bundle.cap,
+        sent=[item.reference_asset_id for item in bundle.references],
+        allocations=bundle.allocations,
+    )
+
+
+def reference_trim_problem(retrieval: object) -> str | None:
+    """Why a job record's ``retrieval.reference_trim`` cannot be trusted, else ``None``.
+
+    Checked from the record alone (a reader without the bundle): present, exactly the known
+    fields and types, every dropped outcome a known non-``sent`` token, and the digest equal
+    to the recomputed one and bound to the record's own ``bundle_sha256``. A record with no
+    stored bundle has no trim to check."""
+
+    if not isinstance(retrieval, Mapping) or "bundle_sha256" not in retrieval:
+        return None
+    value = retrieval.get("reference_trim")
+    if value is None:
+        return "reference_trim_missing"
+    if not isinstance(value, Mapping) or set(value) != _TRIM_KEYS:
+        return "reference_trim_malformed"
+    sent, dropped, limit = value["sent"], value["dropped"], value["limit"]
+    if (
+        not isinstance(sent, list)
+        or not all(isinstance(item, str) for item in sent)
+        or not isinstance(dropped, list)
+        or not (limit is None or (type(limit) is int and limit >= 0))
+        or not isinstance(value["sha256"], str)
+    ):
+        return "reference_trim_malformed"
+    for item in dropped:
+        if (
+            not isinstance(item, Mapping)
+            or set(item) != _TRIM_DROP_KEYS
+            or not all(isinstance(entry, str) for entry in item.values())
+            or item["outcome"] == "sent"
+            or item["outcome"] not in _ALLOCATION_OUTCOMES
+        ):
+            return "reference_trim_malformed"
+    if value["bundle_sha256"] != retrieval["bundle_sha256"]:
+        return "reference_trim_bundle_mismatch"
+    body = {key: value[key] for key in _TRIM_KEYS - {"sha256"}}
+    if _body_sha256(body) != value["sha256"]:
+        return "reference_trim_digest_mismatch"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class GenerationRoster:
     """The compiled roster text and the image indexes it names."""
@@ -1049,4 +1138,7 @@ __all__ = [
     "frozen_bundle_withheld",
     "generation_bundle_sha256",
     "prompt_conflicts_with_roster",
+    "reference_trim_of",
+    "reference_trim_problem",
+    "reference_trim_record",
 ]

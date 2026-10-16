@@ -15,7 +15,7 @@ Owner of the generation job stage machine, terminals, interruption policy, enhan
 
 | State | Reason (examples) | Meaning |
 |---|---|---|
-| `completed` | `all_automated_checks_passed`, `corrected_checks_passed` | Full automatic pass; `deliverable` names the generation or the corrected image |
+| `completed` | `all_automated_checks_passed`, `corrected_checks_passed` | Full automatic pass; `deliverable` names the generation or the corrected image (label `passed`) |
 | `completed_unverified` | `candidate_unverified`, `deadline_exceeded`, any cap | A candidate exists, no pass. Never reported as passed |
 | `needs_review` | `candidate_needs_review` | Verdict asks for review |
 | `not_completed` | `candidate_not_completed` | Known failure of the best candidate |
@@ -23,7 +23,7 @@ Owner of the generation job stage machine, terminals, interruption policy, enhan
 | `cancelled` | `cancelled_by_caller` | Caller cancel |
 | `timed_out` | `deadline_exceeded` | Job deadline with no candidate |
 
-Caps (`CAP_*` in `generation_pipeline.py`): `deadline_exceeded`, `n_incomplete`, `retrieval_unavailable`, `reference_not_assignable`, `references_not_verified`, `enhancement_timeout`, `verification_timeout`, `identity_unreferenced` (a bound correction cannot rescue it; [retrieval](retrieval.md#numeral-names-and-unreferenced-identity)); the hosted route adds `cloud_references_forbidden`, a frozen expired bundle adds `bundle_expired`. A capped job cannot end `completed` by its own verdict. With `correction.mode: after_generation` a capped generation can still end `completed` when the bound correction passes with no cap (recorded residual, [GEN-ENHANCE-DEADLINE](../tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md)).
+Caps (`CAP_*` in `generation_pipeline.py`): `deadline_exceeded`, `n_incomplete`, `retrieval_unavailable`, `reference_not_assignable`, `references_not_verified`, `enhancement_timeout`, `verification_timeout`, `identity_unreferenced` (a bound correction cannot rescue it; [retrieval](retrieval.md#numeral-names-and-unreferenced-identity)); the hosted route adds `cloud_references_forbidden`, a frozen expired bundle adds `bundle_expired`. A capped job is never `completed` and a correction pass cannot lift a cap. Every terminal that has an image delivers it with a label (`passed`, `unverified`, `not_met`, `not_edited`, `awaiting_review`); a cap, including `identity_unreferenced`, gives `unverified`. State-to-label map and open point: [R3-always-image](note/R3-always-image.md).
 
 ## Interruption policy (R-241, decisions 245, 246, 253, 255)
 
@@ -104,7 +104,7 @@ Cause attribution: each job record carries `planner_attribution` (`planner_provi
 
 `generation_pipeline.correction.mode: after_generation` runs correction on the selected candidate's exact bytes with the job's trusted ledger and frozen bundle (no second planner or retrieval call). A bound, uncapped automatic pass completes the job; the generation verdict is kept beside it. See [N077](note/N077-generate-then-correct-flow.md) and [configs/README.md](../configs/README.md). Task: [GEN-CORRECT](../tasks/R3_GEN_CORRECT_TASK.md). Orchestrator, store and routes: [GEN-PIPELINE](../tasks/R3_GEN_PIPELINE_TASK.md).
 
-Over HTTP (R3-CORRECT-HTTP, [note](note/R3-correct-http.md)): `GET /v1/generation/jobs/{id}/deliverable` serves the image the record's `deliverable` names (the corrected image or the selected candidate), re-hashed against the record's digest (`job_has_no_result` / `job_has_no_deliverable` 409, `deliverable_unavailable` 410, `deliverable_digest_mismatch` 500); the receipt carries `request_sha256` and `config_sha256`; the authenticated `GET /v1/generation/service-info` reports the contract (`generation-jobs/2`), `service_id`, runtime digest and correction route. `generation_http_client.HttpGenerationService` is the client (settings in a client config such as `configs/evaluation/r3-gen-8gb-correction-client.example.yaml`; every setting required; non-loopback needs HTTPS and a key, decision 265) and `scripts/r3_e2e/run_generation_e2e.py --service-client` drives a running `correction-serve` with it.
+Over HTTP (R3-CORRECT-HTTP, [note](note/R3-correct-http.md)): `GET /v1/generation/jobs/{id}/deliverable` serves the image the record's `deliverable` names (the corrected image or the selected candidate, also for a job without a correction stage and for a failed job that kept a candidate), re-hashed against the record's digest and sent with `X-Image-*` label headers; 200 is not a pass, read `X-Image-Status` ([R3-always-image](note/R3-always-image.md)) (`job_has_no_result` / `job_has_no_deliverable` 409, `deliverable_unavailable` 410, `deliverable_digest_mismatch` 500); the receipt carries `request_sha256` and `config_sha256`; the authenticated `GET /v1/generation/service-info` reports the contract (`generation-jobs/2`), `service_id`, runtime digest and correction route. `generation_http_client.HttpGenerationService` is the client (settings in a client config such as `configs/evaluation/r3-gen-8gb-correction-client.example.yaml`; every setting required; non-loopback needs HTTPS and a key, decision 265) and `scripts/r3_e2e/run_generation_e2e.py --service-client` drives a running `correction-serve` with it.
 
 ## Request contract `generation-jobs/2` (R-260, F-13, decision 355 Phase A)
 

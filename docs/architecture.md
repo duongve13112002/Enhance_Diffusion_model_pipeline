@@ -194,3 +194,5 @@ Native masks, visual hints, diagnostic masks, preservation verification and dete
 ## Generation pipeline (R3)
 
 Text-to-image jobs run a durable stage machine (accepted, planning, retrieving, enhancing, generating, verifying, optional awaiting_selection and correcting) with immutable terminals, owned by [generation-pipeline.md](generation-pipeline.md). It reuses the VLM planner, knowledge retrieval, generators, the verifier and correction through their existing contracts; `completed` has one writer.
+
+An image is delivered unless the diffusion or edit service is down (decisions 375-378): every generation and edit job that produced an image serves it with one label (`passed`, `unverified`, `not_met`, `not_edited`, `awaiting_review`) and reason codes, and only `passed` means verified. Contract, routes and open points: [R3-always-image](note/R3-always-image.md).

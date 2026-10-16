@@ -346,6 +346,17 @@ Durable correction reaches a managed SDXL, FLUX.2 Klein or Qwen-Image-2.1 editor
 - `vision.reasoning_evidence.on_write_failure` (decision 26): `linux-h200.yaml` uses `warn_and_continue`; the development profile keeps `fail`.
 - `vision.weight_quantization` (decisions 31-33): see [Qwen VLM](../docs/qwen-vlm.md). llama.cpp profiles declare `null`; the vLLM and SGLang examples declare `fp8`.
 
+## Always-image correction keys (R3-ALWAYS-IMAGE, decisions 378, 411)
+
+Both live under `correction:` and are required in every committed profile (a missing or mistyped value is refused at load; there is no source default):
+
+| Key | Type | Committed | Effect |
+|---|---|---|---|
+| `correction.region_replan_max_attempts` | integer >= 0, no source ceiling | `1` | How many times the planning gate asks for a plan inside the user's region when every edit lies outside it (`out_of_region_dropped`); `0` turns the re-plan off; when attempts run out the source is returned (`not_edited`) |
+| `correction.best_effort_edit.enabled` | boolean | `true` | Lets a job with no trusted plan try one best-effort editor call (automatic job, production route, no reference); its result is never `passed`. Cloud routes still need `allow_cloud` and budget |
+
+Behaviour, labels and reason tokens: [R3-always-image](../docs/note/R3-always-image.md). The header list limit (8000 bytes) is a protocol-bound wire limit, not a setting.
+
 ## Switching recipe
 
 Switching the managed editor route, or which routes durable correction tries and in what order, is configuration plus a restart; it never requires a code change. See the [capability table](../docs/editors.md#capability-table) for what each backend can do before switching to it.
