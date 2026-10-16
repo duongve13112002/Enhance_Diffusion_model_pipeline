@@ -1094,7 +1094,7 @@ def merged_generation_step(
     if service is None or source is None:
         raise ValueError(
             "merged_vlm.mode on needs the requirement runtime to compose the merged service "
-            "with an injected concept source"
+            "and a concept source (the knowledge client of merged_vlm.concepts or an injected one)"
         )
     if merged.candidate_check == "structured_then_vlm" and (
         enhancer is None or not enhancer.can_check_with_vlm

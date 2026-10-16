@@ -581,20 +581,8 @@ def _join_assertion(
     publisher_record = _required_record(by_id, source.publisher_id, PublisherPayload, asset_record)
     if publisher_record.domain not in {asset_record.domain, KnowledgeDomain.OTHER}:
         raise KnowledgeIndexError("publisher crosses knowledge domains")
-    source_asset = _required_record(by_id, source.asset_id, AssetPayload, asset_record)
-    if source_asset.domain is not asset_record.domain:
-        raise KnowledgeIndexError("source asset crosses knowledge domains")
-    source_asset_payload = cast(AssetPayload, source_asset.payload)
-    source_rights_record = _required_record(
-        by_id,
-        source_asset_payload.asset.rights_policy_id,
-        RightsPolicyPayload,
-        source_asset,
-    )
-    source_rights = cast(RightsPolicyPayload, source_rights_record.payload).rights_policy
-    if not _may_index_text(source_rights, evaluated_at) or not class_permits(
-        source_rights, RightsClassUse.TEXT_INDEX, rights_class_uses
-    ):
+    source_rights = source_evidence_rights(by_id, asset_record, assertion)
+    if not text_index_permitted(source_rights, evaluated_at, rights_class_uses):
         raise KnowledgeIndexError("source evidence is not permitted for text indexing")
     activity_record = _required_record(
         by_id, assertion.extraction_activity_id, ProvenanceActivityPayload, asset_record
@@ -872,6 +860,41 @@ def _assertion_fact(assertion: ReferenceAssertion) -> str:
     return f"{assertion.predicate}={encoded}"
 
 
+def resolve_rights_policy(
+    by_id: Mapping[str, KnowledgeRecord], policy_id: str, owner: KnowledgeRecord
+) -> RightsPolicy:
+    """The rights policy ``owner`` links to; a missing, inactive or foreign one raises."""
+
+    record = _required_record(by_id, policy_id, RightsPolicyPayload, owner)
+    return cast(RightsPolicyPayload, record.payload).rights_policy
+
+
+def source_evidence_rights(
+    by_id: Mapping[str, KnowledgeRecord], owner: KnowledgeRecord, assertion: ReferenceAssertion
+) -> RightsPolicy:
+    """The rights policy of the asset that holds the source document of ``assertion``."""
+
+    source_record = _required_record(
+        by_id, assertion.source_document_id, SourceDocumentPayload, owner
+    )
+    source = cast(SourceDocumentPayload, source_record.payload)
+    source_asset = _required_record(by_id, source.asset_id, AssetPayload, owner)
+    if source_asset.domain is not owner.domain:
+        raise KnowledgeIndexError("source asset crosses knowledge domains")
+    asset_payload = cast(AssetPayload, source_asset.payload)
+    return resolve_rights_policy(by_id, asset_payload.asset.rights_policy_id, source_asset)
+
+
+def text_index_permitted(
+    policy: RightsPolicy, evaluated_at: datetime, rights_class_uses: RightsClassUses
+) -> bool:
+    """Whether ``policy`` lets its text be indexed at ``evaluated_at`` (grant, expiry, class)."""
+
+    return _may_index_text(policy, evaluated_at) and class_permits(
+        policy, RightsClassUse.TEXT_INDEX, rights_class_uses
+    )
+
+
 def _may_index_text(policy: RightsPolicy, evaluated_at: datetime) -> bool:
     if policy.decision_for(RightsAction.INDEX_TEXT) is not RightsDecision.GRANTED:
         return False
@@ -904,4 +927,7 @@ __all__ = [
     "build_and_activate_knowledge_index",
     "finalize_knowledge_index_build",
     "prepare_knowledge_index_build",
+    "resolve_rights_policy",
+    "source_evidence_rights",
+    "text_index_permitted",
 ]

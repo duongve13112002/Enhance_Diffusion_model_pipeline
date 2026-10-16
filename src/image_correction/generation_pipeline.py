@@ -3049,6 +3049,9 @@ class GenerationPipelineService:
             if plan.ledger.enhanced_prompt_id is not None:
                 raise StageFailureError("ledger_binding_mismatch")
             trusted = is_trusted_generation_ledger(plan.ledger)
+            if plan.merged is not None and plan.merged.concepts_unbound:
+                # The concept evidence has no complete identity, so nothing may build on the plan.
+                trusted = False
             run.record["ledger_sha256"] = plan.ledger.sha256
             run.record["original_prompt_sha256"] = plan.ledger.original_prompt_sha256
             run.record["planner"] = {

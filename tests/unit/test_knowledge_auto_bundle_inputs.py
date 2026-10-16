@@ -64,7 +64,10 @@ def test_every_knowledge_profile_declares_the_route_disabled(project_root: Path)
     declared = 0
     for path in sorted((project_root / "configs").rglob("*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        knowledge = raw.get("knowledge") if isinstance(raw, dict) else None
+        # Overlay fragments (no schema_version) enable a route on purpose and never load alone.
+        if not isinstance(raw, dict) or "schema_version" not in raw:
+            continue
+        knowledge = raw.get("knowledge")
         if not isinstance(knowledge, dict):
             continue
         auto = knowledge.get("auto_bundle")

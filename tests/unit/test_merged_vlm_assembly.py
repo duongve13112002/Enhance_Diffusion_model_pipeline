@@ -1,9 +1,10 @@
 """Assembly of the merged VLM step and its eight keys on the served path (R3-MERGED-VLM M3a).
 
-Pre-mortem attack class 6 (configuration): ``merged_vlm.mode: on`` without the injected concept
-source, the prompt target or a local-only planner chain is refused at assembly (no empty fallback,
-no silent ``off``), and each of the eight keys changes what the assembled runtime does. The Qwen
-transport is the labelled ``TransportDouble``; nothing here is a live call.
+Pre-mortem attack class 6 (configuration): ``merged_vlm.mode: on`` without a concept source
+(neither injected nor composed from ``merged_vlm.concepts``), the prompt target or a local-only
+planner chain is refused at assembly (no empty fallback, no silent ``off``), and each of the eight
+keys changes what the assembled runtime does. The Qwen transport is the labelled
+``TransportDouble``; nothing here is a live call.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from typing import Any
 import pytest
 
 from image_correction.config import MergedVlmSettings, ResolvedRuntimeSettings
+from image_correction.merged_concept_source import KnowledgeConceptSource
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_service import (
     MergedStep,
@@ -88,9 +90,31 @@ def _step(count: int = 1, text: str = "a red cat") -> MergedStep:
 # ----------------------------------------------------------------------------- refusals
 
 
+def _without_concepts_block(resolved: ResolvedRuntimeSettings) -> ResolvedRuntimeSettings:
+    """A mode-on block that skipped validation and lacks ``concepts`` (never loadable from YAML)."""
+
+    block = resolved.settings.merged_vlm
+    assert block is not None
+    broken = block.model_copy(update={"concepts": None})
+    return replace(resolved, settings=resolved.settings.model_copy(update={"merged_vlm": broken}))
+
+
 def test_mode_on_without_a_concept_source_is_refused_at_assembly(project_tmp: Path) -> None:
-    with pytest.raises(ValueError, match="needs an injected concept source"):
-        _assemble(_on(_resolved(project_tmp)), source=None)
+    with pytest.raises(ValueError, match=r"merged_vlm\.concepts is required"):
+        _assemble(_without_concepts_block(_on(_resolved(project_tmp))), source=None)
+
+
+def test_mode_on_composes_the_product_source_when_none_is_injected(project_tmp: Path) -> None:
+    runtime = _assemble(_on(_resolved(project_tmp)), source=None)
+
+    assert isinstance(runtime.merged_concept_source, KnowledgeConceptSource)
+    assert runtime.merged_concept_source is not None
+    # Assembly is inert: the key file does not exist and the first retrieval, not the assembly,
+    # reports it as the closed failure that caps the job.
+    found = _run(runtime.merged_concept_source.concepts(original=natural("a red cat"), job_id="j"))
+    assert tuple(found) == ()
+    assert found.retrieval is not None and found.retrieval.failure == "client_unavailable"
+    runtime.close()
 
 
 def test_mode_on_without_the_prompt_target_is_refused_at_assembly(project_tmp: Path) -> None:
@@ -105,9 +129,10 @@ def test_mode_on_over_a_cloud_planner_chain_is_refused_at_assembly(project_tmp: 
 
 def test_a_refused_assembly_leaves_no_runtime_to_close(project_tmp: Path) -> None:
     # The refusal comes before any pool or ledger is built: nothing is half-owned.
-    for kwargs in ({"source": None}, {"target": None}):
-        with pytest.raises(ValueError):
-            _assemble(_on(_resolved(project_tmp)), **kwargs)
+    with pytest.raises(ValueError):
+        _assemble(_without_concepts_block(_on(_resolved(project_tmp))), source=None)
+    with pytest.raises(ValueError):
+        _assemble(_on(_resolved(project_tmp)), target=None)
 
 
 # ----------------------------------------------------------------------------- mode
@@ -116,7 +141,7 @@ def test_a_refused_assembly_leaves_no_runtime_to_close(project_tmp: Path) -> Non
 def test_mode_off_builds_no_merged_service_even_when_a_source_is_supplied(
     project_tmp: Path,
 ) -> None:
-    resolved = _on(_resolved(project_tmp), mode="off")
+    resolved = _on(_resolved(project_tmp), mode="off", concepts=None)
 
     runtime = _assemble(resolved)
 

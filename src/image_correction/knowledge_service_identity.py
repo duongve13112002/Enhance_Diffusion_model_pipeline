@@ -39,7 +39,9 @@ _CURATOR_ACTOR_STATE_KEY = "gateway_actor_id"
 SCOPE_CREATE = "auto_bundles:create"
 SCOPE_READ = "auto_bundles:read"
 SCOPE_BLOBS_READ = "auto_bundles:blobs:read"
+SCOPE_CONCEPTS_RETRIEVE = "concepts:retrieve"
 AUTO_BUNDLE_ROUTE_PREFIX = "/knowledge-v1/auto-bundles"
+CONCEPT_RETRIEVAL_ROUTE = "/knowledge-v1/concept-retrieval"
 # Safety-bound allowlist: exact method, full-match path pattern and required scope.
 # Identifiers are hex-only, so no encoded separator or traversal can match.
 _SERVICE_ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = (
@@ -56,6 +58,7 @@ _SERVICE_ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = (
         ),
         SCOPE_BLOBS_READ,
     ),
+    ("POST", re.compile(re.escape(CONCEPT_RETRIEVAL_ROUTE)), SCOPE_CONCEPTS_RETRIEVE),
 )
 _FORBIDDEN_BODY = json.dumps(
     {
@@ -156,7 +159,9 @@ async def _send_forbidden(send: Send) -> None:
 
 __all__ = [
     "AUTO_BUNDLE_ROUTE_PREFIX",
+    "CONCEPT_RETRIEVAL_ROUTE",
     "SCOPE_BLOBS_READ",
+    "SCOPE_CONCEPTS_RETRIEVE",
     "SCOPE_CREATE",
     "SCOPE_READ",
     "SERVICE_PRINCIPAL_STATE_KEY",

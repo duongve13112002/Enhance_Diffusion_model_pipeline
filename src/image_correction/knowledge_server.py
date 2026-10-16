@@ -2,14 +2,33 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import hmac
 import ipaddress
-from collections.abc import Mapping
+import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 import uvicorn
 
+from image_correction.concept_model_pool import ConceptModelPool, load_concept_model_pool
+from image_correction.concept_pool_loaders import (
+    BackendFactory,
+    PoolModelLender,
+    default_factories,
+    load_pool_profiles,
+    pool_loaders,
+)
+from image_correction.concept_retrieval_service import (
+    ConceptRetrievalService,
+    RuntimeEmbedder,
+    ServiceDigests,
+    profile_digest,
+    stack_settings,
+)
 from image_correction.config import (
     KnowledgeApiSettings,
     ResolvedRuntimeSettings,
@@ -22,6 +41,7 @@ from image_correction.gpu_lease import (
     leased_embedding_backend_factory,
 )
 from image_correction.knowledge_api import (
+    ConceptRetrievalPort,
     GatewayAuthContext,
     GatewayPrincipal,
     KnowledgeAutoBundleService,
@@ -39,6 +59,7 @@ from image_correction.knowledge_production import (
 )
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
+    KnowledgeRuntimeSettings,
     assemble_knowledge_runtime_settings,
 )
 from image_correction.knowledge_service_identity import KnowledgeServiceIdentityMiddleware
@@ -60,6 +81,14 @@ IN_PROCESS_EMBEDDING_REFUSAL = (
     "the knowledge service does not host a managed embedding model; run embed-serve and bind "
     "knowledge.embedding to it as an external openai_embeddings service"
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ConceptBackendFactories:
+    """The restorer and reranker backend factories of the concept pool (None: Transformers)."""
+
+    restorer: BackendFactory
+    reranker: BackendFactory
 
 
 class KnowledgeServerRunner(Protocol):
@@ -130,12 +159,16 @@ def compose_curator_service(
     managed_embedding_backend_factory: ManagedEmbeddingBackendFactory | None = None,
     external_embedding_client_factory: ExternalEmbeddingClientFactory | None = None,
     auto_bundle_service: KnowledgeAutoBundleService | None = None,
+    concept_retrieval_service: ConceptRetrievalPort | None = None,
+    concept_backend_factories: ConceptBackendFactories | None = None,
 ) -> CuratorServiceComposition:
     """Create the configured store/API and explicitly selected production capabilities.
 
     With ``knowledge.auto_bundle.enabled`` the listener also authenticates the scoped
     ``correction_retrieval`` principal by its own key (R3-A2); the default is the
     concrete production service, and a disabled section leaves composition unchanged.
+    With ``knowledge.concept_retrieval`` the default concept service is composed over the
+    owned production embedding runtime; ``concept_retrieval_service`` replaces it (tests).
     """
 
     project_service_secret_loader(resolved)
@@ -183,6 +216,7 @@ def compose_curator_service(
     )
     production_enabled = api.enable_index and api.enable_retrieval and api.enable_bundles
     owned_embeddings: object = None
+    concrete: ConcreteKnowledgeProductionService | None = None
     declaration: GpuLeaseManager | None = None
     if production_enabled and production_service is None:
         if runtime.managed_embedding is not None:
@@ -216,6 +250,18 @@ def compose_curator_service(
     if not auto.enabled and auto_bundle_service is not None:
         raise KnowledgeRuntimeConfigurationError(
             "an automatic bundle service was supplied for a disabled route"
+        )
+    if runtime.concept_retrieval is None and concept_retrieval_service is not None:
+        raise KnowledgeRuntimeConfigurationError(
+            "a concept retrieval service was supplied for a disabled route"
+        )
+    if runtime.concept_retrieval is not None and concept_retrieval_service is None:
+        if concrete is None or owned_embeddings is None:
+            raise KnowledgeRuntimeConfigurationError(
+                "concept retrieval requires the owned production embedding runtime"
+            )
+        concept_retrieval_service = compose_concept_retrieval_service(
+            resolved, runtime, store, concrete, owned_embeddings, concept_backend_factories
         )
 
     public_runtime = KnowledgePublicRuntimeConfig(
@@ -253,6 +299,7 @@ def compose_curator_service(
         # failed backend close on /health, as ``embed-serve`` does.
         health_reason=lambda: production_embedding_health_reason(owned_embeddings),
         auto_bundle_service=auto_bundle_service,
+        concept_retrieval_service=concept_retrieval_service,
     )
     curator_app = wrap_inbound_app(app, security, bearer=True, actor_id=api.gateway_actor_id)
     served_app = curator_app
@@ -274,6 +321,114 @@ def compose_curator_service(
         api_settings=api,
         security=security,
         declaration=declaration,
+    )
+
+
+def compose_concept_retrieval_service(
+    resolved: ResolvedRuntimeSettings,
+    runtime: KnowledgeRuntimeSettings,
+    store: KnowledgeStore,
+    production: ConcreteKnowledgeProductionService,
+    embeddings: object,
+    factories: ConceptBackendFactories | None,
+) -> ConceptRetrievalService:
+    """The concept service over the production embedding runtime and an on-demand pool.
+
+    Nothing loads here: the pool loads the reranker and the restorer on first use under the
+    host GPU lease, and the embedding runtime is the external ``embed-serve`` client.
+    """
+
+    settings = runtime.concept_retrieval
+    directory = runtime.concept_catalogue_directory
+    if settings is None or directory is None:
+        raise KnowledgeRuntimeConfigurationError("concept retrieval is not configured")
+    root = resolved.project_paths.root
+    pool_settings, pool_path = load_concept_model_pool(root, Path(settings.model_pool_profile))
+    profiles = load_pool_profiles(
+        root,
+        pool_settings,
+        documents_per_call=settings.pool.documents,
+        max_prompt_characters=settings.max_prompt_characters,
+    )
+    if factories is None:
+        restorer_factory, reranker_factory = default_factories(root, root)
+    else:
+        restorer_factory, reranker_factory = factories.restorer, factories.reranker
+
+    def initialize_precision(allow_tf32: bool) -> None:
+        from image_correction.resources import initialize_owned_torch_precision
+
+        initialize_owned_torch_precision((allow_tf32,), "knowledge_server")
+
+    loaders = pool_loaders(
+        profiles,
+        restorer_factory=restorer_factory,
+        reranker_factory=reranker_factory,
+        initialize_precision=initialize_precision,
+    )
+    pool = ConceptModelPool(pool_settings, resolved.project_paths, loaders, code_root=root)
+    managed = runtime.managed_embedding
+    external = runtime.external_embedding
+    if managed is not None:
+        family = managed.family
+        max_batch, max_characters = managed.max_batch_inputs, managed.max_total_characters
+    elif external is not None:
+        family = external.family
+        max_batch, max_characters = external.config.max_batch_size, external.max_total_characters
+    else:
+        raise KnowledgeRuntimeConfigurationError("concept retrieval needs an embedding provider")
+    embedder = RuntimeEmbedder(
+        embeddings,
+        family=family,
+        model=runtime.retrieval.embedding_model,
+        dimensions=runtime.retrieval.dimensions,
+        max_batch_inputs=max_batch,
+        max_total_characters=max_characters,
+    )
+    reranker = profiles.reranker.service
+    restorer = profiles.restorer
+    restorer_identity = hashlib.sha256(
+        json.dumps(
+            {
+                "identity": restorer.identity.model_dump(mode="json"),
+                "manifest": restorer.manifest_sha256,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    pool_bytes = hashlib.sha256(pool_path.read_bytes()).hexdigest()
+    digests = ServiceDigests(
+        reranker_identity_sha256=reranker.identity.digest(),
+        restorer_identity_sha256=restorer_identity,
+        profile_sha256=profile_digest(
+            settings, pool_bytes, reranker.identity.digest(), restorer_identity
+        ),
+    )
+    # The scan bound the production index build reads the same heads with.
+    max_records = runtime.api.record_scan_limit
+
+    async def load_records() -> Sequence[Any]:
+        return await asyncio.to_thread(store.list_current, max_records, require_complete=True)
+
+    async def index_revision() -> str | None:
+        return (await production.get_index_status()).active_revision
+
+    return ConceptRetrievalService(
+        settings=settings,
+        retrieval=runtime.retrieval,
+        catalogue_directory=directory,
+        load_records=load_records,
+        index_revision=index_revision,
+        embedder=embedder,
+        models=PoolModelLender(pool),
+        digests=digests,
+        stack=stack_settings(
+            settings,
+            reranker_timeout_seconds=reranker.request_timeout_seconds,
+            restorer_timeout_seconds=restorer.request_timeout_seconds,
+        ),
+        max_document_characters=reranker.max_document_characters,
     )
 
 
@@ -365,10 +520,12 @@ def serve_curator_service(
 
 
 __all__ = [
+    "ConceptBackendFactories",
     "CuratorServiceComposition",
     "DevelopmentLoopbackAuthorizer",
     "KnowledgeServerRunner",
     "TrustedGatewayIntegrationRequiredError",
+    "compose_concept_retrieval_service",
     "compose_curator_service",
     "serve_curator_service",
 ]
