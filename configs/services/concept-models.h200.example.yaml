@@ -1,0 +1,42 @@
+# Concept-retrieval model pool on the H200 (R3-CONCEPT-RETRIEVAL; R-261; user decision
+# 388(1)). Every key is required; validated by
+# image_correction.concept_model_pool.load_concept_model_pool. The restorer, reranker and
+# embedder stay resident under one host lease while used, within the approved budgets
+# (12 GiB VRAM, 16 GiB RAM, 4 CPU threads), and unload after 900 s without a request or at
+# once when a declared peer waits for the GPU. The pool is refused on a host whose GPU total
+# is below its VRAM budget (configs/hosts), so the 8 GB host cannot load it.
+concept_model_pool:
+  device_id: cuda:0
+  members:
+    # Footprints are what the pool charges against the budgets: the VRAM and RAM budgets of
+    # each member's own profile (restorer measured 1.0 GiB reserved, reranker 1.84 GiB).
+    restorer:
+      profile: configs/services/diacritics-restorer.example.yaml
+      footprint: {ram_bytes: 4294967296, vram_bytes: 2147483648, cpu_threads: 1}
+    reranker:
+      profile: configs/services/reranker.example.yaml
+      footprint: {ram_bytes: 6442450944, vram_bytes: 3221225472, cpu_threads: 1}
+    # The embedder is the EmbeddingGemma 2 service; 2 CPU threads fit the approved 4-thread
+    # budget (PM decision pending user review: its 8 GB example declares 4).
+    embedder:
+      profile: configs/services/embedding-gemma2.example.yaml
+      footprint: {ram_bytes: 6442450944, vram_bytes: 3221225472, cpu_threads: 2}
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: configs/hosts/gpu-host.example.yaml
+  resource_residency: warm_pool
+  idle_grace_seconds: 900.0
+  allow_warm_pool: true
+  teardown_seconds: 10.0
+  warm_pool:
+    approval_decision: '388'
+    profile_label: h200-concept-models
+    max_resident_workers: 3
+    ram_budget_bytes: 17179869184
+    vram_budget_bytes: 12884901888
+    cpu_threads_budget: 4
+    shared_gpu_residency: allow
+    # PM decision pending user review (batch 6 part B Q1): a waiting peer is seen within 5 s.
+    contention_poll_seconds: 5.0

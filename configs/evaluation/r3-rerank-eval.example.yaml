@@ -26,6 +26,25 @@ rerank_eval:
     flagged_only: restored_check_v1
     whole_only: structural_check_v1
     restored_only: restored_check_v1
+  # Lever (d), decisions 315, 393: a second reranker pass with this instruction scores the
+  # accept-eligible candidates in the first entailment_top_k slots of the pass-1 order; it
+  # never reorders and may only veto (fit-entailment-floor fits the floor on the fit side).
+  # English and task-specific, as the Qwen3-Reranker card advises; no template field.
+  entailment_instruction: Given an image prompt, judge whether the prompt asks for the concept the document describes to appear in the image; answer no if the prompt excludes, removes or replaces it, or names a different concept
+  entailment_top_k: 5
+  # max_of_original_and_restored | original_only (PM, batch 6 part B): a restored_only
+  # candidate is judged on the original prompt only, whatever this says.
+  entailment_prompt_scoring: max_of_original_and_restored
+  # Floor fit (D2): the lowest floor with at most allowed_false_concepts accepted
+  # negatives on the fit side, plus the margin; refused below the unit minimums.
+  entailment_floor_fit:
+    allowed_false_concepts: 0
+    floor_margin: 0.02
+    min_positive_units: 100
+    min_negative_units: 100
+    messy_slices: [no_diacritics, typo_glued]
+  # Decision 388(1): the model pool profile holding the reranker (load-on-demand on 8 GB).
+  model_pool_profile: configs/services/concept-models.dev-8gb.example.yaml
   # The pool run's report must carry this query identity.
   pool_embedder:
     family: embeddinggemma2

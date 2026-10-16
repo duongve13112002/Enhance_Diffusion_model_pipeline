@@ -21,7 +21,9 @@ Subcommands:
   ``evaluate-windows`` run; writes ``acceptance/<id>/acceptance.yaml`` bound to the run.
 - ``leak-check``: word n-grams shared by a reference text file and generated rows.
 - ``rerank-pool``: the reranker over one stage's candidate pool of an ``evaluate-windows``
-  run, in-process under the host GPU lease (``rerank_pool``).
+  run, in-process under the host GPU lease (``rerank_pool``), with the (d) entailment pass.
+- ``fit-entailment-floor``: the (d) floor fitted on a fit-side ``rerank-pool`` run, with
+  acceptance, false concepts and abstention at it (``entailment_fit``).
 - ``restore-prompts``: diacritics restoration of the unaccented prompts of one side, in
   process under the host GPU lease (``restore_prompts``); ``embed`` and
   ``evaluate-windows`` read it with ``--restorations``.
@@ -1618,6 +1620,16 @@ def build_parser() -> argparse.ArgumentParser:
     rerank.add_argument("--side", choices=SIDE_CHOICES, required=True)
     rerank.add_argument("--k", type=_positive_int, action="append", required=True)
     rerank.set_defaults(handler=command_rerank_pool)
+
+    from .entailment_fit import command_fit_entailment_floor
+
+    entail = commands.add_parser(
+        "fit-entailment-floor", help="fit the (d) floor on a fit-side rerank-pool run"
+    )
+    entail.add_argument("--project-root", type=Path, required=True)
+    entail.add_argument("--rerank-run-id", type=_identifier, required=True)
+    entail.add_argument("--run-id", type=_identifier, required=True)
+    entail.set_defaults(handler=command_fit_entailment_floor)
 
     from .restore_prompts import SIDE_CHOICES as RESTORE_SIDES
     from .restore_prompts import command_restore_prompts

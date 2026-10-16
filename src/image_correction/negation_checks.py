@@ -22,9 +22,10 @@ plus the forms the gate does not list:
   dash ("-hat", the negative-prompt token), and a mistoned "khong" that is no real word;
 - edit markers whose second part follows the first later in the prompt ("change a hat to",
   "thay áo bằng", "chuyển áo sang"), across any punctuation;
-- glued typings: a table skeleton of four or more letters inside a word that is no
-  Vietnamese syllable ("photaikhonghanh", "withoutadog"). It also refuses real words that
-  hold such a skeleton ("vietnamien" holds "mien"): over-refusal is the fail-closed side.
+- glued typings: a gate-cue or table skeleton of four or more letters inside a word that is
+  no Vietnamese syllable ("photaikhonghanh", "exceptadog"). It also refuses real words that
+  hold such a skeleton ("vietnamien" holds "mien", "blessing" holds "less"): over-refusal is
+  the fail-closed side.
 
 The lists are closed, so a negator nobody listed still passes (residual fail-open, stated
 in the docs); the entailment check (d) and the sealed false-pass count are the second
@@ -63,7 +64,7 @@ from image_correction.concept_mentions import (
     word_spans,
 )
 from image_correction.diacritics_restoration import RESTORATION_STATUSES, restoration_integrity
-from image_correction.generation_keyword_gate import denial_cues, skeleton_text
+from image_correction.generation_keyword_gate import cue_skeletons, denial_cues, skeleton_text
 
 StructuralCheck = Literal["passed", "failed"]
 # The ``concept_decision.NegationCheck`` states a check can report.
@@ -201,17 +202,21 @@ _DASHES: Final = "".join(map(chr, (0x2D, *range(0x2010, 0x2016), 0x2212, 0xFE63,
 _NEGATIVE_TOKEN: Final = re.compile(rf"(?<![^\W_])[{re.escape(_DASHES)}]+(?=[^\W\d_])")
 # Safety-bound: privative suffixes of a closed compound word ("hatless", "sugarfree").
 _PRIVATIVE_SUFFIXES: Final = ("less", "free")
-# Safety-bound (review F2): the skeletons scanned inside a glued word ("photaikhonghanh",
-# "withoutadog"): the table cues and slang of four or more letters, the words of the
-# replacement runs joined ("thayvi") and the English core negators. A word that is one
-# Vietnamese syllable is no glued word ("chuan" holds "chua").
+# Safety-bound (review F2; generated in batch 6 part B, review G1): the skeletons of four or
+# more letters scanned inside a glued word ("photaikhonghanh", "exceptadog"): every gate
+# cue skeleton (``cue_skeletons``), the table cues and slang, the replacement and removal
+# runs joined ("thayvi", "instead", "loaibo") and the English removal words. The marked
+# removal verbs stay out: their skeletons are content syllables ("thoi" of "thời trang").
+# A word that is one Vietnamese syllable is no glued word ("chuan" holds "chua"); a real
+# word holding a skeleton is refused ("blessing" holds "less"), the fail-closed side.
 _GLUED_SKELETONS: Final = frozenset(
     skeleton
     for skeleton in (
+        *cue_skeletons(),
         *(trigram_fold(cue) for cue in VIETNAMESE_MARKED_CUES | _MARKED_SLANG),
         *_UNMARKED_SLANG,
-        *("".join(run) for run in _REPLACEMENT_RUNS if len(run) > 1),
-        *("without", "never", "neither", "unless"),
+        *("".join(run) for run in (*_REPLACEMENT_RUNS, *_REMOVAL_RUNS)),
+        *_ENGLISH_REMOVAL,
     )
     if len(skeleton) >= 4
 )

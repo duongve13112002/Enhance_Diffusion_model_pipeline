@@ -1,0 +1,28 @@
+# Concept-retrieval model pool on the 8 GB development GPU (R3-CONCEPT-RETRIEVAL; R-261;
+# user decision 388(1)): load-on-demand. Every key is required; validated by
+# image_correction.concept_model_pool.load_concept_model_pool. Each member loads on first use
+# under its own host lease and unloads as soon as it is returned (decision 383: one heavy
+# model at a time on this board). A warm pool here is refused: its VRAM budget would exceed
+# the declared board total of configs/hosts/dev-8gb.example.yaml.
+concept_model_pool:
+  device_id: cuda:0
+  members:
+    restorer:
+      profile: configs/services/diacritics-restorer.example.yaml
+      footprint: {ram_bytes: 4294967296, vram_bytes: 2147483648, cpu_threads: 1}
+    reranker:
+      profile: configs/services/reranker.example.yaml
+      footprint: {ram_bytes: 6442450944, vram_bytes: 3221225472, cpu_threads: 1}
+    embedder:
+      profile: configs/services/embedding-gemma2.example.yaml
+      footprint: {ram_bytes: 8589934592, vram_bytes: 3221225472, cpu_threads: 4}
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: configs/hosts/dev-8gb.example.yaml
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0.0
+  allow_warm_pool: false
+  teardown_seconds: 10.0
+  warm_pool: null

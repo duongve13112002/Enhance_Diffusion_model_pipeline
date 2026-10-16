@@ -78,8 +78,13 @@ class _Tokenizer:
         self._answers = {"yes": yes, "no": no}
         self.pairs: list[list[str]] = []
 
+    all_special_tokens: ClassVar[list[str]] = ["<|endoftext|>", "<|im_end|>"]
+
     def convert_tokens_to_ids(self, token: str) -> int:
         return self._answers[token]
+
+    def get_added_vocab(self) -> dict[str, int]:
+        return {"<|im_start|>": 1, "<|im_end|>": 2, "<think>": 3}
 
     def encode(self, text: str, *, add_special_tokens: bool) -> list[int]:
         assert add_special_tokens is False
@@ -236,6 +241,26 @@ async def test_scores_are_the_yes_probability_in_document_order(project_tmp: Pat
     with pytest.raises(QwenRerankerBackendError) as closed:
         await backend.score("q", ["d"])
     assert closed.value.code == "reranker_backend_closed"
+
+
+@pytest.mark.asyncio
+async def test_a_call_may_use_another_instruction_without_a_reload(project_tmp: Path) -> None:
+    # Batch 6 part B (d), D7: the entailment pass reuses the loaded model with its own
+    # instruction; the identity instruction stays the default of every other call.
+    settings = cpu_settings()
+    backend = await _factory(project_tmp)(settings, device_id="cpu")
+    await backend.score("q", ["d"], instruction="Judge entailment")
+    await backend.score("q", ["d"])
+    pairs = _TokenizerLoader.tokenizer.pairs
+    assert pairs[0][0] == format_qwen_reranker_pair("Judge entailment", "q", "d")
+    assert pairs[-1][0] == format_qwen_reranker_pair(settings.identity.instruction, "q", "d")
+    for bad in ("", "  ", 3, "i" * 65):
+        with pytest.raises(QwenRerankerBackendError) as caught:
+            await backend.score("q", ["d"], instruction=bad)  # type: ignore[arg-type]
+        assert caught.value.code == "reranker_request_invalid"
+    # The tokenizer's special and added tokens, which (d) refuses inside a prompt (D1).
+    assert backend.special_tokens() == ("<think>", "<|endoftext|>", "<|im_end|>", "<|im_start|>")
+    await backend.aclose()
 
 
 @pytest.mark.asyncio

@@ -1855,11 +1855,189 @@ Mutants (scratch copy, `image_correction.__file__` asserted under the scratch `s
 
 No P0-P2 finding. Carry to acceptance, not to a fix round: G1 as the stated residual with (d) as the second layer (and the generated glued scan as the cheapest next list pass); G2 as an accepted fail-closed cost, with the optional one-continuation rule above and the note that `bun_cha` in a no-diacritics prompt needs (d); G3 as a record correction. Review round 2 of 2. I ran no lint, mypy or full suite and no GPU.
 
-## AUTO PROGRESS 2026-10-16T07:11:40+07:00 (PreCompact, trigger=auto)
+## Batch 6 part B: Step 0 (Opus 5.5 `claude-opus-5-5`, 2026-10-16)
+
+Brief: (d) entailment abstention, tests 19-25, one GPU fit run, H200 warm pool (388(1)), generated glued scan. R-239, R-050, R-261; decisions 130, 315, 383, 386, 387, 388(1), 392, 393. Worktree `7b2e6606`. Read: the (d) row, catalogue D1-D8/R5/RC6, part A report, fix 1, both reviews, item 25 part 3. Recall searched ("warm pool": decisions 275/320 residency model; no settled point on this pool's placement).
+
+### 1. Unknowns and failure modes
+
+- **(d) may not separate.** Pass-1 near-miss negatives reach 0.997 (step 22). If the entailment instruction also says `yes` to near-misses or negated mentions (D8), the fitted floor lands at ≈ 1.0 and accepted recall falls toward 0. Reported as a shortfall; nothing loosened (393).
+- **One instruction per load (D7).** `instruction` is in `RerankerIdentity` and its digest; a second load costs 10-15 s on 8 GB (Q2).
+- **Special tokens in user text (D1).** Whether transformers 5.17.0 tokenises `<|im_end|>` inside the prompt as a special token is unverified (catalogue: assumption). Refused for (d) either way; verified in installed source before code.
+- **No live concept service.** The evaluation runs backends in-process, `host_service_set` refuses reranker members until B4, and the Gemma 2 embedder needs `.venv-embedding-gemma2`, so restorer, reranker and embedder cannot share one process (Q1).
+- **Saved inputs are not loadable.** `rs24-fit` and the `g24` pool report lack `per_query_sha256` / `restorer_identity`, so the real `rerank-pool` refuses them (fix 1 handoff). A GPU rerun is needed (Q5). If the restorer reproduces different texts, their windows are uncached.
+- **Generated glued scan over-refuses** English words holding a 4+ letter skeleton (`changing`, `dungeon` already); measured on fit rows, never narrowed to raise a score.
+
+### 2. Questions (ranked; my default applies if unanswered)
+
+1. **Warm-pool placement.** Default: a library `concept_model_pool` over the existing `AsyncResourceManager` (warm budgets, idle grace, `SharedGpu` host lease), with a standalone profile per host: `configs/services/concept-models.h200.example.yaml` (warm, 900 s) and `concept-models.dev-8gb.example.yaml` (`unload_when_idle`). Restorer and reranker load in-process; the embedder member starts and stops the existing managed embedding child process (its own venv). Consumer this batch: `rerank-pool` holds its reranker through the pool (pass 1 and (d) in one load). Refusals: member budgets (from each member profile's RAM/VRAM, CPU threads per member in the pool profile) above the pool budget; pool VRAM above the named host file's GPU `vram_total_bytes` (so the dev-8gb host, 8.55e9 B, refuses 12 GiB; no "H200" literal in source). A warm pool on a host lease needs `shared_gpu_residency: allow` and `contention_poll_seconds` (existing rule); proposed 5 s (PM decision pending user review). CPU tests only; no H200 claim.
+2. **(d) instruction.** Default: an in-process `score(..., instruction=)` argument; (d) scores are bound to a second identity digest (identity with the entailment instruction), the report carries both digests. The HTTP service is unchanged (it refuses a foreign instruction). Alternative: a second load per prompt batch (+10-15 s cold on 8 GB).
+3. **Text (d) reads.** Default: required key `entailment_prompt_scoring` (`original_only` | `max_of_original_and_restored`; committed `max_…`, as 387), plus a safety-bound rule: a `restored_only` candidate is judged on the original prompt only (R5: a wrong restoration must not vouch for its own candidate). Both variants reported from the same run.
+4. **False concept and floor fit.** Default: the unit is a candidate in the accept-eligible top k. Accepted = (a)-eligible ∧ scored ∧ finite ∧ not truncated ∧ no marker ∧ score > floor (strict). False concept = an accepted non-gold candidate (no-gold rows, forbidden, wrong concept). One global floor (slices are eval labels, unknown at runtime): the lowest floor with accepted false concepts ≤ `allowed_false_concepts` (0), plus `floor_margin` (0.02, the N059 SD bound); refused below `min_positive_units` / `min_negative_units` (100 / 100) or at a floor ≥ 1.0 ("weak separation"). Per-slice floors, recall and abstain rate reported (D8); `nx-0083` `big_ben` is a fit negative.
+5. **GPU inputs.** Default: rerun `restore-prompts --side fit` (≈ 8 min) and `evaluate-windows` on cached vectors (if a restored text changed and is uncached: STOP and report, no CPU embedding), then one `rerank-pool` with (d). Pass-1 scores are compared with `b25-levers-fit` (expected equal). Alternative: a labelled scratch harness scoring (d) only on the saved rows (≈ 5 min GPU).
+
+### 3. Plan (two task-file lines per step)
+
+1. **Research** (local, no network): card lines 50-51/263 (instructions in English, task-specific) and the template; transformers 5.17.0 special-token splitting in installed source; the N059 fit in `acceptance.py`; `AsyncResourceManager` and managed-embedding lifecycle. Evidence table in this file.
+2. **Red tests**: ranks 19-25 (`test_entailment_*` new file, `test_retrieval_eval_cli.py`), the veto-only Hypothesis properties (accepted ⊆ eligible top k; relative order unchanged; unscored, non-finite, truncated or marked never accepted; floor monotone), pool tests (idle unload after 900 s on a fake clock, budget refusal, 8 GB refusal, lease held while resident and released on unload, contention yield), profile refusal and override tests, generated-glued tests. Run red.
+3. **(d) core** in `src/image_correction/entailment_check.py` (pure: marker refusal, prompt splice, top-k, veto, floor fit) and the backend instruction argument.
+4. **Wiring** in `rerank_pool`: the (d) pass after pass 1 under the same load, row fields (scores, status per candidate, both digests, (d) latency), summaries; `fit-entailment-floor` writes a hash-bound floor file under `runs/`.
+5. **Pool**: module, two profiles, loader; `rerank-pool` acquires the reranker through it.
+6. **Glued scan** generated from every gate-cue skeleton ≥ 4 letters; cost on fit rows (queries changed, admissions and gold lost).
+7. **Checks**: one `test_slot` run of the touched files; Hypothesis `ci` and `explore`; ruff, format, flake8, mypy win32/linux once; 3-10 mutants (veto direction, `>` vs `>=`, top-k bound, marker refusal, restored-only original rule, idle unload, budget sum, 8 GB refusal).
+8. **GPU run** (below), floor fit, re-measure, latency (8 GB measured, H200 reasoned).
+9. **Audit and `## Batch 6 part B report`** with the four labels; scratch `.tmp/concept-b6b/` deleted. No commit.
+
+**Finish line:** tests 19-25, properties and pool tests red then green; the GPU evidence under `runs/` hash-bound; the fit table (accept-eligible r@5 clean/messy, drop, forbidden top-1, accepted recall, false concepts, abstain rate, per slice); (d) latency; glued-scan cost; checks once each; 3-10 mutants; the audit; the report.
+
+### 4. Configuration impact
+
+| Key | Where (committed value) | Refusal / override tests |
+|---|---|---|
+| `rerank_eval.entailment_instruction` | `r3-rerank-eval.example.yaml` and the ignored `…b25-baseline.local.yaml`: "Given an image prompt, judge whether the prompt asks for the concept the document describes to appear in the image; answer no if the prompt excludes, removes or replaces it, or names a different concept" (English, card 50-51) | missing, empty, non-string, a template marker inside; override text reaches the backend |
+| `rerank_eval.entailment_top_k` | 5 | missing, 0, -1, 1.0, None, > pool cap; override 2 |
+| `rerank_eval.entailment_prompt_scoring` | `max_of_original_and_restored` | missing, unknown; override `original_only` |
+| `rerank_eval.entailment_floor_fit.{allowed_false_concepts, floor_margin, min_positive_units, min_negative_units}` | 0, 0.02, 100, 100 | missing, negative, NaN, bool; override |
+| Pool profile: `host_profile`, `gpu_id`, member profile paths, member `cpu_threads`, `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`, `warm_pool{approval_decision 388, profile_label, max_resident_workers 3, ram 16 GiB, vram 12 GiB, cpu 4, shared_gpu_residency allow, contention_poll_seconds 5}`, `gpu_sharing` | h200 example: warm, 900 s; dev-8gb example: `unload_when_idle`, 0, false, null | every key missing/invalid; budget sum over; 8 GB host with the warm block; override idle 1 s |
+| Retained literals | template markers and the card's special-token strings (artifact-bound); the restored-only-on-original rule and strict `>` (safety-bound); generated glued skeleton set (safety-bound) | classified in the audit |
+
+### 5. GPU plan (8 GB board; decision 383; lease `./.tmp/gpu-leases`; `gpu-live-run` skill)
+
+| Step | Model, VRAM | Time |
+|---|---|---|
+| `restore-prompts --side fit` | ViT5 restorer fp32, ≈ 1.0 GiB reserved (`rs24-fit`) | ≈ 8 min |
+| `evaluate-windows` (cached vectors) | none (CPU window stage only, no model) | ≈ 2 min |
+| `rerank-pool` pass 1 + (d), chunks 200 / 30 s | Qwen3-Reranker-0.6B fp16, ≈ 1.9 GiB peak | ≈ 30 min (+ ≈ 1,142 × 5 pairs) |
+
+One model at a time; `nvidia-smi` sampler stopped by PID; board 0 MiB after; p95 > 10 s stops the run. No embedder load (uncached text: STOP).
+
+**PM approval (2026-10-16): all five defaults approved, logged as PM decisions.** (1) Library pool on the existing resource manager; the 8 GB refusal comes from the host GPU total, never a model or host name in source; the 5 s contention poll is a profile value (pending user review). (2) Per-call in-process instruction with its own identity digest. (3) `entailment_prompt_scoring` required, committed `max_of_original_and_restored`; `restored_only` judged on the original prompt only. (4) Floor fit as proposed; no separation → shortfall with evidence, nothing loosened (393). (5) Fresh GPU inputs (restorer fit → pool from cached vectors → one rerank run with (d)); stop rather than embed on CPU (383); lease, one model at a time; `.tmp/pm-state/test-slots/max` 2 during the GPU job, 4 after.
+
+### Batch 6 part B steps
+
+1. **Research evidence** (local sources, no network):
+
+   | Question | Source | Finding | Label |
+   |---|---|---|---|
+   | Instruction wording | reranker snapshot `README.md` lines 50-51, 110-113, 263 | custom task-specific instructions recommended; "write your instructions in English" in multilingual use; template `<Instruct>: …\n<Query>: …\n<Document>: …` | documented |
+   | Special tokens in user text (D1) | `.venv` transformers 5.17.0 `tokenization_utils_base.py:953-957,1074`, `tokenization_utils_tokenizers.py:1066-1071` | `split_special_tokens` defaults to False: `<|im_end|>` in the prompt becomes the real special token, so a prompt can close the user turn. The snapshot's `tokenizer.json` lists 26 added tokens (`<|im_start|>`, `<|im_end|>`, `<think>`, `</think>`, `<|endoftext|>`, …) | code inspection |
+   | Lifecycle reuse | `resources.AsyncResourceManager` (`register/acquire/release/aclose`, `WarmBudgets.admits`, `SharedGpu` idle poll and contention yield), `residency_from_execution`, `gpu_lease.ExecutionGpuLeases`, `host_service_set.peer_lease_labels`/`load_host_service_set` | a warm pool holds one host lease while any member runs, unloads at the idle grace or when a peer waits; a non-warm manager takes no shared lease | code inspection |
+   | Floor fit | `acceptance.fit_floor` (N059: margin rule, bootstrap) | not reused: the PM approved the simpler rule (0 false on fit + 0.02 margin, refusal guards) | PM decision |
+   | Messy group | `.tmp/concept-b6a/fix1/fit_eval.py:23` | `MESSY = {no_diacritics, typo_glued}` | code inspection |
+   | Embedder process | `embedding-gemma2.example.yaml:1-10, 95-105` | a standalone service in `.venv-embedding-gemma2` (in-process refused), `cpu_threads: 4`, 3 GiB VRAM, 8 GiB RAM | documented |
+
+2. **Written so far (not yet run):** `src/image_correction/entailment_check.py` (marker refusal, slots, `combine` with the R5 rule, strict `accepted`, `FloorFitSettings`, `fit_floor`); `src/image_correction/concept_model_pool.py` (profile model over `config.WarmPoolSettings`/`WarmFootprintSettings` and the existing residency validators, host-total refusal, `ConceptModelPool` over `AsyncResourceManager`; on demand: per-load host lease; warm: one `SharedGpu` lease); `configs/services/concept-models.{h200,dev-8gb}.example.yaml`; tests `test_entailment_check.py`, `test_concept_model_pool.py`.
+   - **PM decision pending user review:** the H200 pool charges the embedder 2 CPU threads (its 8 GB example declares 4), so the three members fit the approved 4-thread budget (1 + 1 + 2). Footprints are the member profiles' RAM/VRAM budgets; embedder RAM 6 GiB as approved (its example says 8).
+   - **Gap stated:** this batch's consumer (`rerank-pool`) supplies only the reranker loader; the embedder member's loader (start/stop of the `embedding-serve` process) belongs to the live concept service, which does not exist yet.
+3. **Written (not yet run):** backend `score(..., instruction=)` and `special_tokens()` (+ test in `test_qwen_reranker_backend.py`); `rerank_pool`: keys, `_EntailmentPass`/`_Entailment`, `entail()` in `_rerank` (slots of the reranked order, marker refusal on prompt/restored/documents, R5 rule, combine), row fields `entailment_prompt/slots/entailment/latency_entailment_seconds`, summary `entailment`, report `entailment_identity(_sha256)`, `model_pool_profile(_sha256)`, `pool_residency`; reranker held through `ConceptModelPool` (pool must name the same reranker profile, device and lease mode/directory); `scripts/retrieval_eval/entailment_fit.py` + CLI `fit-entailment-floor`; CLI tests (ranks 19, 20, 22, 23, 25, refusals, overrides, fit). Committed profile keys NOT yet added to `r3-rerank-eval.example.yaml` / b25 local.
+4. **Glued scan, profiles, checks (done):** `generation_keyword_gate.cue_skeletons()`; `_GLUED_SKELETONS` generated (23 → 246 skeletons); the five keys in both rerank profiles; red run, green run, Hypothesis, lint, mutants: see the report.
+5. **GPU (done; results in the report below):** `rs26-fit` exit 0. `g26` was refused twice before loading anything: the batch sync's schema (decision 371 `scaling.max_replicas`; svcres B1 `resources`/`gpu_lease`) rejects the `-wt` profile, and `--restorations` now needs `--restorer-profile` under the root `configs/`. Fixed with two ignored root files: `configs/evaluation/r3-concept-eval-gemma2-gpu-wt2.local.yaml` (the `-wt` profile migrated: `service_profile: knowledge`, `scaling`, `resources`/`gpu_lease` with the same values) and `configs/evaluation/diacritics-restorer-wt.local.yaml` (the worktree restorer block). **PM decision pending user review:** migrating an ignored evaluation profile to run on cached vectors; the vector identities are unchanged, and an uncached text is refused.
+
+## AUTO PROGRESS 2026-10-16T09:27:18+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
-- git status (D:\Project_github\Enhance_Diffusion_model_pipeline):
-  - `## r3-batch-20261011...origin/r3-batch-20261011 [ahead 1]`
-  - `?? configs/artifacts/qwen3-reranker-0.6b-e61197ed45024b0ed8a2d74b80b4d909f1255473.json`
-  - `?? powershell`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/b6a-fix1/cost.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/b6a-fix1/fit_eval.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/tests/unit/test_retrieval_eval_cli.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/configs/evaluation/r3-rerank-eval-b25-baseline.local.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/configs/evaluation/r3-rerank-eval.example.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/scripts/retrieval_eval/evaluate_concept_retrieval.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/scripts/retrieval_eval/restore_prompts.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/scripts/retrieval_eval/rerank_pool.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/tests/unit/test_negation_checks.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/src/image_correction/negation_checks.py`
-- last assistant text: Red run: new negation tests against unchanged source.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval):
+  - `## r3-concept-retrieval-20261015`
+  - `M scripts/retrieval_eval/evaluate_concept_retrieval.py`
+  - `M scripts/retrieval_eval/rerank_pool.py`
+  - `M src/image_correction/qwen_reranker_backend.py`
+  - `M tasks/R3_CONCEPT_RETRIEVAL_TASK.md`
+  - `M tests/unit/test_negation_checks.py`
+  - `M tests/unit/test_qwen_reranker_backend.py`
+  - `M tests/unit/test_retrieval_eval_cli.py`
+  - `?? configs/services/concept-models.dev-8gb.example.yaml`
+  - `?? configs/services/concept-models.h200.example.yaml`
+  - `?? scripts/retrieval_eval/entailment_fit.py`
+  - `?? src/image_correction/concept_model_pool.py`
+  - `?? src/image_correction/entailment_check.py`
+  - `?? tests/unit/test_concept_model_pool.py`
+  - `?? tests/unit/test_entailment_check.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_negation_checks.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tasks\R3_CONCEPT_RETRIEVAL_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_retrieval_eval_cli.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\src\image_correction\qwen_reranker_backend.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\scripts\retrieval_eval\evaluate_concept_retrieval.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\scripts\retrieval_eval\entailment_fit.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\scripts\retrieval_eval\rerank_pool.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_qwen_reranker_backend.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\tests\unit\test_concept_model_pool.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-concept-retrieval\configs\services\concept-models.dev-8gb.example.yaml`
+- last assistant text: Now the generated glued scan. Checking the negation test helpers.
+
+## Batch 6 part B report (Opus 5.5 `claude-opus-5-5`, 2026-10-16; R-239, R-050, R-261)
+
+### Result
+
+- **(d) entailment abstention: implemented, but it does not separate, so this is a shortfall (decision 393; nothing loosened).** On the fit split (`d26-entail-fit`), 5,384 slot candidates were scored, with 0 `not_run` and 0 truncated. Gold scores: median 0.901, p95 0.996. Non-gold scores: median 0.014, p95 0.752, max 0.9948. The committed fit (0 false, margin 0.02, at least 100 units per side) is **refused** (`weak_separation`: candidate floor 1.015). At that candidate floor everything abstains: accepted recall 0, false concepts 0, abstain rate 1.0 (clean and messy).
+  - Labelled diagnostic (`diag.py`; floors with no margin, not fits):
+
+    | Allowed false | Floor | Accepted recall (all / clean / messy) | Forbidden accepted |
+    |---|---|---|---|
+    | 0 | 0.9948 | 0.069 / 0.084 / 0.000 | 0 |
+    | ≤ 1 | 0.9930 | 0.114 / 0.136 / 0.013 | 0 |
+    | 10 | 0.9908 | 0.151 / 0.177 / 0.033 | 1 |
+    | 100 | 0.9047 | 0.478 / 0.508 / 0.342 | 7 |
+
+  - Cause: the top negatives are sibling concepts the prompt plausibly asks for, not negations. Examples: `khan_xep_co_truyen` for `khan_dong`; `luc_quan_da_chien_nu` vs `_nam`; `den_ngoc_son` in a Cầu Thê Húc prompt that names the temple; `toa_nha_trung_tam_hanh_chinh_da_nang` for Landmark 81. Several `neg_*` rows score their own named concept above 0.99 (`nx-0162` `lang_tu_duc`, `nx-0150` `chieu_coi_nga_son`).
+  - Model limit: a 0.6B pointwise yes/no judge scores "does the prompt ask for this concept" near 1 for close siblings, so no floor separates them. Several `neg_*` labels may need a curator's look; that is not my call.
+  - Per slice (D8): only `generic_single` (0.985) and `multi_concept` (0.906) fit alone; the rest are refused (`too_few_units` or `weak_separation`).
+- **`nx-0083` `big_ben`** (`whole_only`, near-miss): (d) scores it **0.003**, so any floor above it vetoes it. The other four slots score 0.003-0.010.
+- **Pass 1 unchanged:** `d26` vs `b25-levers-fit`: same order on 1,142/1,142 rows; 57,966 pairs, max |diff| 0. `rs26-fit` = `rs24-fit` (1,142 rows), and `g26` = `g24` (4,638 rows) outside latency.
+- **Accept-eligible (wired; generated glued scan):** r@5 0.9344 / clean 0.9544 / messy 0.8421, messy drop **11.2** points (part A fix 1: 0.9356 / 0.9558 / 0.8421, 11.4). Forbidden top-1: **31** (`glued_cost.out` on the same pass-1 scores). Both are above target: the messy drop target is ≤ 10 (R-261), and (d) cannot gate them.
+- **(d) latency (decision 386):** 8 GB measured (RTX 5070 Laptop, fp16, ≤ 5 pairs per prompt): p50 0.099 s, p95 0.202 s, max 0.269 s. Per prompt with both passes: p50 1.24 s, p95 2.66 s.
+  - H200 (reasoned, not measured): the same 5-pair call on a faster board should be at or below the 8 GB figure. That is under 1% of the 40 s budget.
+  - Run: load 10.9 s, unload 0.36 s, total 1,810 s; peak reserved 1,839,202,304 B; p95 stop never hit.
+- **Generated glued scan:** 23 → 246 skeletons (`cue_skeletons()` plus the table, run and removal words; ≥ 4 letters). Fit cost: 36 of 1,142 queries change checks; 31 top-10 admissions are lost, 1 of them gold in the top 5; r@5 −0.0012; messy unchanged; forbidden top-1 unchanged.
+  - Causes: `lack` (black) 16, `aint` (painted) 9, `cant` (cantilever) 3, `arent`, `noch`, `except`/`exception` (exceptionally), `free` 2 each, `erase`, `drop` 1 each. Accepted as the fail-closed cost (393).
+- **H200 warm pool:** `ConceptModelPool` over `AsyncResourceManager`. The H200 profile has 3 members resident under one host lease: 12 GiB VRAM, 16 GiB RAM, 4 CPU, 900 s idle, 5 s contention poll. The 8 GB profile loads on demand. The 8 GB host refuses the warm pool from its declared GPU total. CPU scheduling tests only; no H200 execution is claimed.
+
+### Checks (final bytes unless stated)
+
+- **Red** (`red.out`; HEAD source plus the new tests, scratch copy): 4 files fail collection (missing modules or `cue_skeletons`); `test_a_call_may_use_another_instruction_without_a_reload` fails.
+- **Green** (`test_slot`, `-n 2`): `green1` had 9 failed and 806 passed; all 9 were fixed (test premises, a lazily built lease manager, the latency count, the margin bound). `green2`: 255 passed. **Final run** of the five touched files: **817 passed**.
+- **Hypothesis:** `ci` within these runs. `explore`: `test_entailment_check` 3 passed; negation and CLI properties 6 passed.
+- **Lint:** ruff check "All checks passed!". `ruff format --check`: "13 files already formatted" (after the fixes; the first run said "7 files would be reformatted"). flake8 exit 0. mypy on the configured target `src/image_correction` (5 changed files): "Success: no issues found" on win32 and linux.
+  - mypy over scripts and tests (not a configured target): 20 errors on win32 and 21 on linux, in lines outside this diff. One error of mine (`_run_entail` SimpleNamespace) was fixed afterwards and not rerun.
+- **Mutants** (`mutants.json`, scratch copy): **10/10 killed**. They cover the veto direction, `>=` floor, top_k off by one, field tags as no marker, restored_only vouched by the restored prompt, the (d) call without its instruction, no idle unload, no budget sum, the doubled host total, and dropped generated skeletons.
+- **GPU live** (`gpu-live-run` skill). Lease `./.tmp/gpu-leases`, one model at a time, slot max 2 during the run and 4 after.
+  - Baseline: 0 MiB, no compute app.
+  - Peaks: restorer 1,060 MiB; windows stage 0 MiB (CPU only); reranker 1,906 MiB; max 80 °C.
+  - Teardown: sampler PID 18964 stopped by PID; board 0 MiB; no compute app.
+- **Evidence:** `runs/concept-b6b/` (16 files; `SHA256SUMS` sha256 `04dc02a66cb8b9467df274138f6938734cc625743a1b99abf7db255d9c442d1d`).
+  - Reports: `rs26-fit` `4e886a29…`, `g26-gemma2-gpu` `f0cb36e9…`, `d26-entail-fit` `3b4a1ea2…`, `f26-entail-floor` `9eee66b5…` (full digests in `compare.out`).
+- **`not_run`:**
+  - Full suite: worktree rule; the PM's CI.
+  - Confirm side: not authorized.
+  - H200 execution: no hardware.
+  - Embedder member loader: no live concept service (stated gap).
+  - Windows/Ubuntu dispatch: PM.
+
+### Configuration audit
+
+| Item | Config / profile | Validated | Override test | Refusal test | Result |
+|---|---|---|---|---|---|
+| `entailment_instruction` | both rerank profiles | one stripped line, no template field, ≤ `max_query_characters`, ≠ the pass-1 instruction | per-call instruction reaches the backend | missing, empty, marker, equal, too long | pass |
+| `entailment_top_k` 5 | both | ≥ 1, ≤ the largest pool | 2 and 1 | 0, −1, float, None, over the pool | pass |
+| `entailment_prompt_scoring` | example `max_…`, b25 `original_only` | enum; max needs restorations | `original_only` | missing, unknown, max without restorations | pass |
+| `entailment_floor_fit` {0, 0.02, 100, 100, [no_diacritics, typo_glued]} | both | ints ≥ 0/1, margin 0 ≤ m < 1 finite, unique slices | min units 1 (tests) | negative, NaN, 1.0, bool/float, empty or duplicate slices, extra, missing | pass |
+| `model_pool_profile` | both → `concept-models.dev-8gb.example.yaml` | under `configs/`; same reranker profile, device, lease mode and directory | GPU pool in the lease test | outside path, other reranker or device or lease | pass |
+| Pool: device, members, footprints, `gpu_sharing`, residency, idle, `allow_warm_pool`, `warm_pool` (approval 388, budgets, poll 5 s), teardown | `concept-models.{h200,dev-8gb}.example.yaml` | `config` residency validators, budget sum, host-file GPU total | idle 1 s, poll 2.5 s; a fitting small warm pool on 8 GB | 24 invalid params, every key missing, budget over, 8 GB host total | pass |
+| Ignored run profiles (`…-gpu-wt2.local.yaml`, `diacritics-restorer-wt.local.yaml`) | root `configs/evaluation/` | the runtime loader and the restorer loader | n/a (evaluation copies) | n/a | pass (PM decision pending user review) |
+
+- **Retained literals:**
+  - `ENTAILMENT_PROMPT_SCORING`, statuses and reasons, `PROFILE_KEY`, `MEMBERS`, `CONCEPT_POOL_LEASE_LABEL`, `RERANKER_MEMBER`, the 64 KB profile cap, `floor_margin < 1`: `protocol-bound`.
+  - `TEMPLATE_FIELDS` (card template): `artifact-bound`.
+  - `ORIGINAL_ONLY_ORIGINS`, strict `>`, the generated glued set and ≥ 4 letters, `cue_skeletons` exclusions (CJK, `w/o`): `safety-bound`.
+  - Fixtures: `test-only`. No `defect`.
+
+### Handoff
+
+- **Current status:** part B complete; not committed.
+  - (d) runs, vetoes only, and binds to its own digest, but its committed fit is refused (shortfall above).
+  - Pool and glued scan done. Messy drop 11.2 and forbidden top-1 31 remain above target.
+- **What was already done:**
+  - Code: `entailment_check.py`, `concept_model_pool.py`, `entailment_fit.py`/`fit-entailment-floor`, backend `score(..., instruction=)`/`special_tokens()`, `rerank_pool` wiring, `cue_skeletons()` plus the generated `_GLUED_SKELETONS`.
+  - Two pool examples; the five profile keys.
+  - Tests, checks, mutants, and the GPU fit run with evidence.
+- **What the next agent must do:**
+  - PM: decide on the (d) shortfall without loosening anything. Options:
+    - per-concept sibling contrast (score the gold-candidate set jointly);
+    - a larger reranker on H200;
+    - curator review of the `neg_*` labels that score their named concept above 0.99.
+  - PM: review the two ignored profile migrations (pending user review).
+  - Docs at acceptance: `docs/`, README and implementation notes for (d), the pool and the glued scan.
+- **What must not be repeated:**
+  - The GPU fit run (`d26`/`f26` are bound).
+  - Re-deriving pass 1: it equals `b25-levers-fit`.
+  - Measuring the glued-scan cost (`glued_cost.out`).
+  - Using the `-wt` profile on this code: it is refused (decision 371 and svcres B1).

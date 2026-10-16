@@ -22,6 +22,7 @@ from image_correction.concept_mentions import (
     word_windows,
 )
 from image_correction.diacritics_restoration import RESTORATION_STATUSES, restoration_integrity
+from image_correction.generation_keyword_gate import cue_skeletons
 
 # Invisible or look-alike characters, built from code points so the source shows them.
 _FULLWIDTH_ZERO = chr(0xFF10)
@@ -662,6 +663,50 @@ def test_a1_glued_negators_fail(text: str) -> None:
 @pytest.mark.parametrize("text", ["photaihanh", "tieu chuan", "phở tái chuẩn", "hanoi pho"])
 def test_a1_a_glued_word_check_leaves_plain_words_alone(text: str) -> None:
     assert _a1(text) == "passed"
+
+
+# Batch 6 part B (review G1): the glued scan is generated from every gate-cue skeleton and
+# every closed-list word of four or more letters, not from a hand list.
+_GENERATED = sorted(
+    {skeleton for skeleton in cue_skeletons() if len(skeleton) >= 4}
+    | {"".join(run) for run in checks._REPLACEMENT_RUNS if len("".join(run)) >= 4}
+    | {"".join(run) for run in checks._REMOVAL_RUNS if len("".join(run)) >= 4}
+)
+
+
+def test_the_glued_scan_holds_every_cue_skeleton_of_four_or_more_letters() -> None:
+    # Every gate table feeds it: an English cue, a marked cue folded, a bigram joined.
+    assert {"except", "ninguem", "otherthan", "nothing", "khong"} <= cue_skeletons()
+    assert all(skeleton.isascii() and skeleton.isalpha() for skeleton in cue_skeletons())
+    assert set(_GENERATED) <= checks._GLUED_SKELETONS
+    assert all(len(skeleton) >= 4 for skeleton in checks._GLUED_SKELETONS)
+    # The review's G1 members are inside it.
+    assert {"except", "minus", "remove", "excluding", "missing", "instead", "replace"} <= set(
+        checks._GLUED_SKELETONS
+    )
+
+
+@pytest.mark.parametrize("skeleton", _GENERATED)
+def test_a1_every_generated_glued_skeleton_fails_inside_a_glued_word(skeleton: str) -> None:
+    assert _a1(f"a cat zq{skeleton}zq") == "failed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a cat exceptadog",
+        "a cat minusadog",
+        "a cat removeadog",
+        "a cat excludingadog",
+        "a cat missingadog",
+        "a cat insteadofadog",
+        "a cat replacethedog",
+        "pho tai thaythehanh",
+        "a cat avoidingdogs",
+    ],
+)
+def test_a1_the_review_g1_glued_forms_fail(text: str) -> None:
+    assert _a1(text) == "failed"
 
 
 # Mistoned khong: a marked token with the skeleton of khong refuses unless it is a real word

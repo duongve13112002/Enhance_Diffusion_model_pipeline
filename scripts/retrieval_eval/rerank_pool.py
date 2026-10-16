@@ -29,11 +29,24 @@ prompt: ``max_of_original_and_restored`` scores the pool against the original an
 restored prompt and keeps the higher score per candidate; ``original_only`` scores the
 original prompt only. Either way the original-prompt order is reported too.
 
-The run loads the in-process reranker backend once under the host GPU lease, scores the
+(d) entailment abstention (``image_correction.entailment_check``): after the pass above,
+the same loaded reranker scores, with the profile's ``entailment_instruction``, the
+admitted candidates among the first ``entailment_top_k`` slots of the reranked order. It
+never reorders and never admits; the scores are only recorded here, and
+``fit-entailment-floor`` fits the floor and measures acceptance on them. A prompt holding a
+template field or a special token of the loaded tokenizer is ``not_run`` for (d).
+``entailment_prompt_scoring`` reads the restored prompt like ``restored_prompt_scoring``
+(the higher score counts), except for ``restored_only`` candidates, which only the
+original prompt may vouch for. The (d) scores are bound to their own identity digest (the
+reranker identity with the entailment instruction), never mixed with the first pass.
+
+The run holds the in-process reranker through the profile's concept model pool
+(``model_pool_profile``; on demand, the pool's host GPU lease covers the load), scores the
 queries of one side in chunks with a cool-down between them, stops when the cumulative
 per-prompt p95 exceeds the profile's limit (the partial report is still written), and
-unloads in every case. Committed profiles and the artifact manifest come from
-``--code-root``; data, runs and model weights from ``--project-root``.
+unloads in every case. A failed or timed-out (d) call ends the run like a failed first
+pass: no row ever falls back to the first pass alone. Committed profiles and the artifact
+manifest come from ``--code-root``; data, runs and model weights from ``--project-root``.
 """
 
 from __future__ import annotations
@@ -61,6 +74,22 @@ from pydantic import (
     ValidationError,
     ValidationInfo,
     field_validator,
+    model_validator,
+)
+
+from image_correction.entailment_check import (
+    ENTAILMENT_PROMPT_SCORING,
+    NOT_RUN,
+    ORIGINAL_ONLY_ORIGINS,
+    REASON_MARKER,
+    SCORED,
+    CandidateEntailment,
+    FloorFitSettings,
+    PairScore,
+    combine,
+    entailment_slots,
+    not_run,
+    template_marker,
 )
 
 from .evaluate_concept_retrieval import (
@@ -78,10 +107,9 @@ from .store import load_queries, parse_jsonl, resolve_root, sha256_bytes, store_
 from .vectors import concept_text
 from .window_stage import STAGES, WindowSettings, plan_windows
 
-# Protocol-bound: the profile's single top-level key, and the lease label this run
-# writes into the host lease markers (gpu_lease label grammar).
+# Protocol-bound: the profile's single top-level key and the pool member this run uses.
 PROFILE_KEY = "rerank_eval"
-RERANKER_LEASE_LABEL = "reranker"
+RERANKER_MEMBER = "reranker"
 SIDE_CHOICES = ("fit", "confirm", "all")
 PASSED = "passed"
 # Protocol-bound: the names of the negation checks a profile may assign to an added origin
@@ -156,10 +184,43 @@ class RerankEvalProfile(BaseModel):
     restored_pool_size: StrictInt = Field(ge=0)
     restored_prompt_scoring: StrictStr
     added_candidate_checks: AddedCandidateChecks
+    # (d) entailment abstention (module docstring): the second instruction, the slots it
+    # scores, how it reads a restored prompt and how its floor is fitted.
+    entailment_instruction: StrictStr = Field(min_length=1)
+    entailment_top_k: StrictInt = Field(ge=1)
+    entailment_prompt_scoring: StrictStr
+    entailment_floor_fit: FloorFitSettings
+    # The concept model pool profile the reranker is held through (decision 388(1)).
+    model_pool_profile: StrictStr = Field(min_length=1)
     pool_embedder: PoolEmbedder
     query_chunk_size: StrictInt = Field(ge=1)
     cool_down_seconds: StrictFloat = Field(ge=0)
     stop_p95_seconds: StrictFloat = Field(gt=0)
+
+    @field_validator("entailment_instruction")
+    @classmethod
+    def plain_instruction(cls, value: str) -> str:
+        # The instruction is spliced into the pair template: one stripped line, no field tag.
+        if value != value.strip() or "\n" in value or "\r" in value or template_marker(value, ()):
+            raise ValueError(
+                "entailment_instruction must be one stripped line without a template field"
+            )
+        return value
+
+    @field_validator("entailment_prompt_scoring")
+    @classmethod
+    def known_entailment_scoring(cls, value: str) -> str:
+        if value not in ENTAILMENT_PROMPT_SCORING:
+            raise ValueError(
+                f"entailment_prompt_scoring must be one of {', '.join(ENTAILMENT_PROMPT_SCORING)}"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def top_k_within_the_pool(self) -> RerankEvalProfile:
+        if self.entailment_top_k > self.documents_per_query:
+            raise ValueError("entailment_top_k exceeds the largest pool of one query")
+        return self
 
     @field_validator("pool_stage")
     @classmethod
@@ -285,6 +346,11 @@ def _check_pool_run(
             f"restored_prompt_scoring {profile.restored_prompt_scoring} needs a pool run "
             "with restorations"
         )
+    if profile.entailment_prompt_scoring != "original_only" and restorations is None:
+        raise EvaluationError(
+            f"entailment_prompt_scoring {profile.entailment_prompt_scoring} needs a pool run "
+            "with restorations"
+        )
 
 
 def _added_summary(
@@ -373,6 +439,15 @@ def _summary(rows: Sequence[Mapping[str, Any]], ks: Sequence[int]) -> dict[str, 
     }
     summary["added"] = {origin: _added_summary(rows, gold, origin) for origin in ADDED_ORIGINS}
     summary["restored_scored_queries"] = sum(1 for row in rows if row["restored_scored"])
+    results = [row["entailment"][c] for row in rows for c in row["entailment_slots"]]
+    reasons = [item["reason"] for item in results if item["status"] == NOT_RUN]
+    prompts = [str(row["entailment_prompt"]) for row in rows]
+    summary["entailment"] = {
+        "prompts": {value: prompts.count(value) for value in sorted(set(prompts))},
+        "slot_candidates": len(results),
+        "scored": sum(1 for item in results if item["status"] == SCORED),
+        "not_run": {reason: reasons.count(reason) for reason in sorted(set(reasons))},
+    }
     return summary
 
 
@@ -405,6 +480,29 @@ class _Work:
     documents: list[str]
     # The negation check result per added origin for this prompt (``negation_checks``).
     checks: Mapping[str, str]
+    # The restored prompt (d) also reads (``entailment_prompt_scoring``), or None.
+    entailment_restored_text: str | None = None
+
+
+@dataclass(frozen=True)
+class _EntailmentPass:
+    """What the (d) pass needs: its instruction, slots, text policy and the loaded
+    tokenizer's special tokens (refused inside a prompt)."""
+
+    instruction: str
+    top_k: int
+    scoring: str
+    special_tokens: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _Entailment:
+    """The (d) outcome of one prompt."""
+
+    prompt: str  # "scored", "not_run" (a marker) or "no_slots"
+    slots: list[str]
+    results: dict[str, CandidateEntailment]
+    latency: float | None
 
 
 def _pool_window_settings(report: Mapping[str, Any]) -> tuple[WindowSettings, Any]:
@@ -502,16 +600,11 @@ def _eligible(
     ]
 
 
-def _row(
-    item: _Work,
-    result: Any | None,
-    restored_result: Any | None,
-    latencies: tuple[float, float | None] | None,
-    ks: Sequence[int],
-) -> dict[str, Any]:
-    """One report row; an empty pool has no ``result`` and no latency."""
+def _scores(
+    pool: Sequence[str], result: Any | None, restored_result: Any | None
+) -> tuple[dict[str, float], dict[str, float] | None, dict[str, float]]:
+    """The original, restored and final (higher of the two) score of each candidate."""
 
-    pool_row, pool, origins = item.pool_row, item.pool, item.origins
     original = dict(zip(pool, result.scores if result is not None else (), strict=True))
     restored = (
         None if restored_result is None else dict(zip(pool, restored_result.scores, strict=True))
@@ -521,12 +614,31 @@ def _row(
         if restored is None
         else {concept: max(original[concept], restored[concept]) for concept in pool}
     )
+    return original, restored, final
+
+
+def _row(
+    item: _Work,
+    result: Any | None,
+    restored_result: Any | None,
+    latencies: tuple[float, float | None] | None,
+    ks: Sequence[int],
+    entailment: _Entailment | None = None,
+) -> dict[str, Any]:
+    """One report row; an empty pool has no ``result`` and no latency. ``entailment`` is
+    the (d) outcome (None: the pass did not run for this row)."""
+
+    pool_row, pool, origins = item.pool_row, item.pool, item.origins
+    original, restored, final = _scores(pool, result, restored_result)
     reranked = _order(pool, final)
     original_order = _order(pool, original)
     results = [r for r in (result, restored_result) if r is not None]
     tokens = [count for r in results for count in r.token_counts]
     gold, optional = pool_row["gold"], pool_row["optional"]
     added = {origin: [c for c in pool if origins[c] == origin] for origin in ADDED_ORIGINS}
+    entailment_seconds = (
+        entailment.latency if entailment is not None and entailment.latency is not None else 0.0
+    )
     row: dict[str, Any] = {
         key: pool_row[key]
         for key in (
@@ -572,9 +684,16 @@ def _row(
             "truncated_pairs": sum(sum(r.truncated) for r in results),
             "latency_seconds": None
             if latencies is None
-            else sum(value for value in latencies if value is not None),
+            else sum(value for value in latencies if value is not None) + entailment_seconds,
             "latency_original_seconds": None if latencies is None else latencies[0],
             "latency_restored_seconds": None if latencies is None else latencies[1],
+            # (d): the slots in reranked order and each slot's result; never an order.
+            "entailment_prompt": None if entailment is None else entailment.prompt,
+            "entailment_slots": [] if entailment is None else list(entailment.slots),
+            "entailment": {}
+            if entailment is None
+            else {c: entailment.results[c].as_json() for c in entailment.slots},
+            "latency_entailment_seconds": None if entailment is None else entailment.latency,
         }
     )
     if gold:
@@ -597,24 +716,80 @@ async def _rerank(
     request_timeout: float,
     ks: Sequence[int],
     sleep: Callable[[float], Awaitable[None]],
+    *,
+    entailment: _EntailmentPass,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     latencies: list[float] = []
     stopped: dict[str, Any] = {"stopped": False, "chunks": 0}
 
-    async def score(item: _Work, text: str) -> tuple[Any, float]:
+    async def score(
+        item: _Work, text: str, documents: Sequence[str], instruction: str | None = None
+    ) -> tuple[Any, float]:
         started = time.perf_counter()
+        call = (
+            backend.score(text, documents)
+            if instruction is None
+            else backend.score(text, documents, instruction=instruction)
+        )
         try:
-            result = await asyncio.wait_for(
-                backend.score(text, item.documents), timeout=request_timeout
-            )
+            result = await asyncio.wait_for(call, timeout=request_timeout)
         except TimeoutError:
             raise EvaluationError(
                 f"query {item.pool_row['query_id']} exceeded the reranker request timeout"
             ) from None
-        if len(result.scores) != len(item.pool):
+        if len(result.scores) != len(documents):
             raise EvaluationError("the reranker returned another number of scores")
         return result, time.perf_counter() - started
+
+    async def entail(item: _Work, order: Sequence[str]) -> _Entailment:
+        """(d) for one prompt: the slots of ``order``, each scored or ``not_run``."""
+
+        slots = entailment_slots(
+            order, lambda concept: _admitted(concept, item.origins, item.checks), entailment.top_k
+        )
+        if not slots:
+            return _Entailment("no_slots", [], {}, None)
+        restored = (
+            item.entailment_restored_text
+            if entailment.scoring == "max_of_original_and_restored"
+            else None
+        )
+        texts = [item.text] if restored is None else [item.text, restored]
+        if any(template_marker(text, entailment.special_tokens) for text in texts):
+            return _Entailment(NOT_RUN, slots, {c: not_run(REASON_MARKER) for c in slots}, None)
+        document = dict(zip(item.pool, item.documents, strict=True))
+        results = {
+            c: not_run(REASON_MARKER)
+            for c in slots
+            if template_marker(document[c], entailment.special_tokens)
+        }
+        asked = [c for c in slots if c not in results]
+        if not asked:
+            return _Entailment(SCORED, slots, results, None)
+        first, seconds = await score(
+            item, item.text, [document[c] for c in asked], entailment.instruction
+        )
+        original = {
+            c: PairScore(value, cut)
+            for c, value, cut in zip(asked, first.scores, first.truncated, strict=True)
+        }
+        on_restored: dict[str, PairScore] = {}
+        vouched = [c for c in asked if item.origins[c] not in ORIGINAL_ONLY_ORIGINS]
+        if restored is not None and vouched:
+            second, more = await score(
+                item, restored, [document[c] for c in vouched], entailment.instruction
+            )
+            seconds += more
+            on_restored = {
+                c: PairScore(value, cut)
+                for c, value, cut in zip(vouched, second.scores, second.truncated, strict=True)
+            }
+        for c in asked:
+            results[c] = combine(
+                item.origins[c], original[c], on_restored.get(c), entailment.scoring
+            )
+        return _Entailment(SCORED, slots, results, seconds)
 
     for offset in range(0, len(work), profile.query_chunk_size):
         if offset:
@@ -622,14 +797,17 @@ async def _rerank(
         for item in work[offset : offset + profile.query_chunk_size]:
             if not item.pool:
                 # Nothing to score: the row stays in the report as a miss.
-                rows.append(_row(item, None, None, None, ks))
+                rows.append(_row(item, None, None, None, ks, _Entailment("no_slots", [], {}, None)))
                 continue
-            result, first = await score(item, item.text)
+            result, first = await score(item, item.text, item.documents)
             restored_result, second = None, None
             if item.restored_text is not None:
-                restored_result, second = await score(item, item.restored_text)
-            latencies.append(first + (second or 0.0))
-            rows.append(_row(item, result, restored_result, (first, second), ks))
+                restored_result, second = await score(item, item.restored_text, item.documents)
+            # (d) reads the order this pass produced; a failure here ends the run.
+            _, _, final = _scores(item.pool, result, restored_result)
+            outcome = await entail(item, _order(item.pool, final))
+            latencies.append(first + (second or 0.0) + (outcome.latency or 0.0))
+            rows.append(_row(item, result, restored_result, (first, second), ks, outcome))
         stopped["chunks"] += 1
         p95 = nearest_rank(latencies, 0.95)
         if p95 is not None and p95 > profile.stop_p95_seconds:
@@ -678,7 +856,11 @@ def run(
 ) -> dict[str, Any]:
     """Rerank one side of a pool run; ``inner_factory`` replaces the Transformers loader."""
 
-    from image_correction.gpu_lease import LeasedBackendFactory, gpu_lease_manager_from_settings
+    from image_correction.concept_model_pool import (
+        ConceptModelPool,
+        ConceptModelPoolError,
+        load_concept_model_pool,
+    )
     from image_correction.paths import ProjectPaths
     from image_correction.reranker import load_reranker_profile
 
@@ -694,6 +876,31 @@ def run(
         raise EvaluationError(
             "pool_size plus the added pool sizes exceeds the reranker max_documents_per_request"
         )
+    pool_path = _under_configs(code_root, Path(profile.model_pool_profile))
+    try:
+        model_pool, _ = load_concept_model_pool(code_root, pool_path)
+    except ConceptModelPoolError as error:
+        raise EvaluationError(str(error)) from None
+    member_path = _under_configs(code_root, Path(model_pool.members.reranker.profile))
+    if member_path != reranker_path:
+        raise EvaluationError("the model pool names another reranker profile")
+    if model_pool.device_id != service.device_ids[0]:
+        raise EvaluationError("the model pool runs on another device than the reranker")
+
+    def lease_terms(sharing: Any) -> Any:
+        return None if sharing is None else (sharing.mode, sharing.lease_directory)
+
+    # The pool holds the reranker's GPU lease, so both must name the same lease protocol.
+    if lease_terms(model_pool.gpu_sharing) != lease_terms(service.gpu_sharing):
+        raise EvaluationError("the model pool and the reranker use different GPU leases")
+    # D7: (d) scores carry their own identity digest, so they can never pass for the first's.
+    entailment_identity = service.identity.model_copy(
+        update={"instruction": profile.entailment_instruction}
+    )
+    if profile.entailment_instruction == service.identity.instruction:
+        raise EvaluationError("entailment_instruction must differ from the reranker instruction")
+    if len(profile.entailment_instruction) > service.max_query_characters:
+        raise EvaluationError("entailment_instruction exceeds the reranker max_query_characters")
     ks = sorted(set(arguments.k))
     if max(ks) > profile.pool_size:
         raise EvaluationError("a reported k exceeds pool_size")
@@ -713,14 +920,14 @@ def run(
     restorations = _restorations(
         root, pool_report, base_manifest["sha256"], query_manifest["sha256"], texts
     )
-    restored_prompts = (
-        {}
-        if profile.restored_prompt_scoring == "original_only"
-        else {
-            query_id: row["restored_text"]
-            for query_id, row in restorations.items()
-            if row["status"] == "restored"
-        }
+    restored_texts = {
+        query_id: row["restored_text"]
+        for query_id, row in restorations.items()
+        if row["status"] == "restored"
+    }
+    restored_prompts = {} if profile.restored_prompt_scoring == "original_only" else restored_texts
+    entailment_restored = (
+        {} if profile.entailment_prompt_scoring == "original_only" else restored_texts
     )
     documents = {concept.concept_id: concept_text(concept, projection) for concept in concepts}
     work: list[_Work] = []
@@ -730,16 +937,20 @@ def run(
         if text is None or any(concept not in documents for concept in pool):
             raise EvaluationError(f"pool row {pool_row['query_id']} is not in the base or set")
         restored = restored_prompts.get(pool_row["query_id"])
+        entailment_text = entailment_restored.get(pool_row["query_id"])
         pool_documents = [documents[concept] for concept in pool]
         # Refuse before the model loads; the backend applies the same bounds per request.
         if any(
-            len(prompt) > service.max_query_characters for prompt in (text, restored or "")
+            len(prompt) > service.max_query_characters
+            for prompt in (text, restored or "", entailment_text or "")
         ) or any(len(document) > service.max_document_characters for document in pool_documents):
             raise EvaluationError(f"query {pool_row['query_id']} exceeds the reranker bounds")
         checks = negation_checks(
             text, restorations.get(pool_row["query_id"]), windows, policy, assignment
         )
-        work.append(_Work(pool_row, text, restored, pool, origins, pool_documents, checks))
+        work.append(
+            _Work(pool_row, text, restored, pool, origins, pool_documents, checks, entailment_text)
+        )
     empty = sum(1 for item in work if not item.pool)
 
     # The precision baseline must be set before anything imports Torch.
@@ -750,27 +961,53 @@ def run(
         from image_correction.qwen_reranker_backend import TransformersQwenRerankerBackendFactory
 
         inner_factory = TransformersQwenRerankerBackendFactory(root, manifest_root=code_root)
-    manager = gpu_lease_manager_from_settings(
-        ProjectPaths(root), service.gpu_sharing, label=RERANKER_LEASE_LABEL
-    )
-    factory = inner_factory if manager is None else LeasedBackendFactory(inner_factory, manager)
     device_id = service.device_ids[0]
+    factory = inner_factory
+
+    class _Bounded:
+        """The loaded backend, closed within the reranker profile's close timeout."""
+
+        def __init__(self, backend: Any) -> None:
+            self.backend = backend
+
+        async def aclose(self) -> None:
+            await asyncio.wait_for(self.backend.aclose(), timeout=service.close_timeout_seconds)
+
+    async def load() -> _Bounded:
+        loaded = await asyncio.wait_for(
+            factory(service, device_id=device_id), timeout=service.load_timeout_seconds
+        )
+        return _Bounded(loaded)
 
     async def execute() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
         started = time.perf_counter()
-        backend = await asyncio.wait_for(
-            factory(service, device_id=device_id), timeout=service.load_timeout_seconds
-        )
-        timing: dict[str, Any] = {"load_seconds": time.perf_counter() - started}
-        try:
+        timing: dict[str, Any] = {}
+        pool = ConceptModelPool(model_pool, ProjectPaths(root), {RERANKER_MEMBER: load})
+        # Returning the member unloads it on demand; closing the pool unloads a warm one.
+        async with pool, pool.use(RERANKER_MEMBER) as bounded:
+            backend = bounded.backend
+            timing["load_seconds"] = time.perf_counter() - started
+            special = getattr(backend, "special_tokens", None)
+            tokens = special() if callable(special) else None
+            if not tokens or not all(isinstance(t, str) and t for t in tokens):
+                raise EvaluationError("the reranker reports no special tokens for (d)")
             rows, stopped = await _rerank(
-                backend, work, profile, service.request_timeout_seconds, ks, sleep
+                backend,
+                work,
+                profile,
+                service.request_timeout_seconds,
+                ks,
+                sleep,
+                entailment=_EntailmentPass(
+                    profile.entailment_instruction,
+                    profile.entailment_top_k,
+                    profile.entailment_prompt_scoring,
+                    tuple(tokens),
+                ),
             )
             timing["peak_vram_reserved_bytes"] = backend.peak_vram_bytes()
-        finally:
             closing = time.perf_counter()
-            await asyncio.wait_for(backend.aclose(), timeout=service.close_timeout_seconds)
-            timing["unload_seconds"] = time.perf_counter() - closing
+        timing["unload_seconds"] = time.perf_counter() - closing
         timing["total_seconds"] = time.perf_counter() - started
         return rows, stopped, timing
 
@@ -786,6 +1023,11 @@ def run(
         for row in rows
         if row["latency_restored_seconds"] is not None
     ]
+    entailment_latencies = [
+        row["latency_entailment_seconds"]
+        for row in rows
+        if row["latency_entailment_seconds"] is not None
+    ]
     tokens = [float(row["max_pair_tokens"]) for row in rows if row["max_pair_tokens"] is not None]
     sizes = [float(len(row["pool_order"])) for row in rows]
     report = {
@@ -799,6 +1041,11 @@ def run(
             "reranker_profile_sha256": _file_sha256(reranker_path),
             "reranker_identity": service.identity.model_dump(mode="json"),
             "reranker_identity_sha256": service.identity.digest(),
+            # D7: the (d) scores' own identity; never equal to the first pass's.
+            "entailment_identity": entailment_identity.model_dump(mode="json"),
+            "entailment_identity_sha256": entailment_identity.digest(),
+            "model_pool_profile": pool_path.relative_to(code_root).as_posix(),
+            "model_pool_profile_sha256": _file_sha256(pool_path),
             "manifest_sha256": service.manifest_sha256,
             "pool_run_id": arguments.pool_run_id,
             "pool_report_sha256": pool_report_sha,
@@ -829,6 +1076,11 @@ def run(
             "latency_seconds": latency_summary(latencies),
             "latency_original_seconds": latency_summary(original_latencies),
             "latency_restored_seconds": latency_summary(restored_latencies),
+            "latency_entailment_seconds": {
+                **latency_summary(entailment_latencies),
+                "count": len(entailment_latencies),
+            },
+            "pool_residency": model_pool.resource_residency,
             "pool_size": {
                 "p50": nearest_rank(sizes, 0.5),
                 "p95": nearest_rank(sizes, 0.95),

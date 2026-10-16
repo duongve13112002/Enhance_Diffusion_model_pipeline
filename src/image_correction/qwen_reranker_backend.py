@@ -288,7 +288,29 @@ class QwenRerankerBackend:
         cuda = self._libraries.torch.cuda
         return int(cuda.max_memory_reserved(self._device.inventory_id))
 
-    async def score(self, query: str, documents: Sequence[str]) -> RerankBackendResult:
+    def special_tokens(self) -> tuple[str, ...]:
+        """The tokenizer's special and added token strings, sorted.
+
+        The tokenizer reads such a string typed inside a prompt as the token itself
+        (transformers ``split_special_tokens`` is False by default), so a caller that
+        must not let user text close the template refuses prompts holding one.
+        """
+
+        tokenizer = cast(Any, self._tokenizer)
+        if self._closed or tokenizer is None:
+            raise QwenRerankerBackendError("reranker_backend_closed", "Reranker is closed.")
+        special = list(getattr(tokenizer, "all_special_tokens", None) or ())
+        added = getattr(tokenizer, "get_added_vocab", None)
+        if callable(added):
+            special.extend(added())
+        return tuple(sorted({token for token in special if isinstance(token, str) and token}))
+
+    async def score(
+        self, query: str, documents: Sequence[str], *, instruction: str | None = None
+    ) -> RerankBackendResult:
+        """Score ``documents`` for ``query``; ``instruction`` replaces the identity's
+        instruction for this call only (the caller binds such scores to their own digest)."""
+
         if self._closed:
             raise QwenRerankerBackendError("reranker_backend_closed", "Reranker is closed.")
         settings = self._settings
@@ -297,6 +319,14 @@ class QwenRerankerBackend:
             not isinstance(query, str)
             or not query.strip()
             or len(query) > settings.max_query_characters
+            or (
+                instruction is not None
+                and (
+                    not isinstance(instruction, str)
+                    or not instruction.strip()
+                    or len(instruction) > settings.max_query_characters
+                )
+            )
             or not texts
             or len(texts) > settings.max_documents_per_request
             or any(
@@ -307,23 +337,28 @@ class QwenRerankerBackend:
             )
         ):
             raise QwenRerankerBackendError("reranker_request_invalid", "Rerank request is invalid.")
+        chosen = settings.identity.instruction if instruction is None else instruction
         return await asyncio.get_running_loop().run_in_executor(
-            self._executor, self._score_sync, query, texts
+            self._executor, self._score_sync, query, texts, chosen
         )
 
-    def _score_sync(self, query: str, documents: tuple[str, ...]) -> RerankBackendResult:
+    def _score_sync(
+        self, query: str, documents: tuple[str, ...], instruction: str
+    ) -> RerankBackendResult:
         scores: list[float] = []
         counts: list[int] = []
         truncated: list[bool] = []
         step = self._settings.max_batch_pairs
         for offset in range(0, len(documents), step):
-            batch = self._score_batch(query, documents[offset : offset + step])
+            batch = self._score_batch(query, documents[offset : offset + step], instruction)
             scores.extend(batch.scores)
             counts.extend(batch.token_counts)
             truncated.extend(batch.truncated)
         return RerankBackendResult(tuple(scores), tuple(counts), tuple(truncated))
 
-    def _score_batch(self, query: str, documents: tuple[str, ...]) -> RerankBackendResult:
+    def _score_batch(
+        self, query: str, documents: tuple[str, ...], instruction: str
+    ) -> RerankBackendResult:
         identity = self._settings.identity
         torch = self._libraries.torch
         with torch_tf32_scope(torch, identity.allow_tf32):
@@ -331,7 +366,7 @@ class QwenRerankerBackend:
             tokenizer = cast(Any, self._tokenizer)
             if self._closed or model is None or tokenizer is None:
                 raise QwenRerankerBackendError("reranker_backend_closed", "Reranker is closed.")
-            pairs = [format_qwen_reranker_pair(identity.instruction, query, d) for d in documents]
+            pairs = [format_qwen_reranker_pair(instruction, query, d) for d in documents]
             budget = identity.max_length_tokens - len(self._prefix_ids) - len(self._suffix_ids)
             try:
                 full = tokenizer(

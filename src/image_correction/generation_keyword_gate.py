@@ -908,6 +908,26 @@ def denial_cue_spans(text: str) -> tuple[tuple[int, int], ...]:
     return tuple(sorted({(start, end) for start, end, _ in denial_cues(text)}))
 
 
+def cue_skeletons() -> frozenset[str]:
+    """The ASCII skeleton of every Latin-script word cue and cue bigram of the gate.
+
+    The word tables are already skeletons; a marked cue is folded by ``skeleton_text`` and a
+    bigram is joined ("otherthan"). CJK runs and the "w/o" pattern are matched by their own
+    rules and are left out. Callers scan these inside glued words.
+    """
+
+    words = (
+        _ENGLISH_NEGATION
+        | _LIFTABLE_CUES
+        | _ZERO_WORDS
+        | _FOREIGN_PLAIN
+        | _FOREIGN_NEVER_LIFTED
+        | {skeleton_text(cue).replace(" ", "") for cue in _ACCENTED_CUES}
+        | {"".join(bigram) for bigram in _CUE_BIGRAMS}
+    )
+    return frozenset(word for word in words if word)
+
+
 CueLift = Callable[[int, int, str], bool]
 
 
@@ -1895,6 +1915,7 @@ __all__ = [
     "KeywordScript",
     "NameDigitWaiver",
     "NumberWaiver",
+    "cue_skeletons",
     "denial_cue_spans",
     "denial_cues",
     "denial_refusal",
