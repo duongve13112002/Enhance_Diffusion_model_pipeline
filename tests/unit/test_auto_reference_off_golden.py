@@ -212,7 +212,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-MERGED-VLM M4: claude.escalation.roles.merged_vlm (off) added to dev and linux-h200;
     # only those two pins change (175e6559... and 99fc429f... are the M3c digests) and the
     # other seven pinned profiles are unchanged.
-    "configs/dev.yaml": "f492e35f340f7fa6cf7102d113f4cc4daf03e483f1ac2aee2118611543bb36a1",
+    # R3-HAIKU-ARM (decision 412): roles.merged_vlm_primary (off) and the all-null
+    # claude.primary_vlm_arm block added to dev and linux-h200 only (f492e35f... and 436add65...
+    # are the M4 digests); the other seven pinned profiles are unchanged.
+    "configs/dev.yaml": "055ef8320c684c31ed163fbc8691b4c68353410606fe4198db8496e5fcce1029",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -234,7 +237,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # Batch sync: the same union of batch and branch keys (c55633fb... is the branch-only digest).
     # Concept-retrieval sync: roles.concept_card (off) on top of the batch digest (a4b71c54... is
     # the batch-only digest; 3fad574a... the concept-branch digest before the sync).
-    "configs/linux-h200.yaml": "436add65a810618bc75e77487e8b6af70a9190f1efc9acd6c722af7c0cc2e2dc",
+    "configs/linux-h200.yaml": "df0bba42f6cb8adcadddbd36df1bdf0d6092f412f944d1c7418d0438bd33481b",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
