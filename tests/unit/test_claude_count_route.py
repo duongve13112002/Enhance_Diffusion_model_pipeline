@@ -194,7 +194,8 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
     role: str, trigger: str
 ) -> None:
     # Decision 130: the pairing as a property against an independent oracle.
-    known = role in {"planner", "prompt_enhancement", "verification", "count"} and trigger in {
+    roles = {"planner", "prompt_enhancement", "verification", "count", "concept_card"}
+    known = role in roles and trigger in {
         "per_request",
         "failure_rate_window",
         "primary_count_route",

@@ -188,7 +188,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # Batch sync (R3-SERVICE-RESOURCES with r3-batch-20261011): the merged profile carries both
     # the batch keys (generator output_geometry, retrieval.name_numerals) and the branch keys
     # (scaling, resources); 439970f5... is the branch-only digest.
-    "configs/dev.yaml": "ea095636d3f1bada268319e88cfdfddd0a3b2e2d733db4749bcf06db7bc73284",
+    # Concept-retrieval sync (R3-CONCEPT-RETRIEVAL, decision 372): adds claude.escalation.roles.
+    # concept_card (off) and the concept_cards stage binding on top of the batch digest
+    # (ea095636... is the batch-only digest; e3a3b157... the concept-branch digest before the sync).
+    "configs/dev.yaml": "c3fb90f4d3d2f981ebb67ed0f66ac4b18b926aeb6dd3b8ea134c61f9debe9711",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -208,7 +211,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-COUNT-ROUTES slice 2a: approved_model_ids and roles.count (7894673d... is the
     # pre-change digest).
     # Batch sync: the same union of batch and branch keys (c55633fb... is the branch-only digest).
-    "configs/linux-h200.yaml": "a4b71c54b20c41778b9acfb5f5630998a86b9a8628ddbd8d1df991fd489d0945",
+    # Concept-retrieval sync: roles.concept_card (off) on top of the batch digest (a4b71c54... is
+    # the batch-only digest; 3fad574a... the concept-branch digest before the sync).
+    "configs/linux-h200.yaml": "87f3e51a6221047b097bbf9b290bcaae972c251d3f19dd4982a22efaa4a94b14",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

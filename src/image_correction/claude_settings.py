@@ -39,22 +39,29 @@ CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
 # upper limit is the signed 64-bit range, not a policy ceiling (decision 315).
 CLAUDE_ESCALATION_STORAGE_BOUND = 2**63 - 1
 # ``count`` is the primary Claude count route (R-256, decision 316(3)): one labelled reading
-# per COUNT row, never a fallback of a local call.
-ClaudeEscalationRole = Literal["planner", "prompt_enhancement", "verification", "count", "audit"]
+# per COUNT row, never a fallback of a local call. ``concept_card`` is the decision-236
+# escalation of a failed local concept card (R3-CONCEPT-RETRIEVAL, decision 372).
+ClaudeEscalationRole = Literal[
+    "planner", "prompt_enhancement", "verification", "count", "concept_card", "audit"
+]
 CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
     "planner",
     "prompt_enhancement",
     "verification",
     "count",
+    "concept_card",
     "audit",
 )
 # Roles the ledger may record for an escalation call; audit is refused (R-093, 202j).
-ClaudeCallRole = Literal["planner", "audit", "verification", "prompt_enhancement", "count"]
+ClaudeCallRole = Literal[
+    "planner", "audit", "verification", "prompt_enhancement", "count", "concept_card"
+]
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
     "prompt_enhancement",
     "verification",
     "count",
+    "concept_card",
 )
 ClaudeEscalationTrigger = Literal["per_request", "failure_rate_window", "primary_count_route"]
 # The decision-236 fallback triggers: every escalation label except the count route's.
@@ -179,6 +186,8 @@ class ClaudeEscalationRoles(ClaudeConfigModel):
     verification: ClaudeRoleSwitch
     # The primary Claude count route (R-256); on exactly when count_verification uses claude.
     count: ClaudeRoleSwitch
+    # Haiku concept cards for concepts whose local card failed (evaluation runner only).
+    concept_card: ClaudeRoleSwitch
     audit: ClaudeRoleSwitch
 
     @model_validator(mode="after")

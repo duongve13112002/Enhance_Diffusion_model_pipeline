@@ -26,7 +26,7 @@ from .model_artifacts import (
     APPROVED_VLM_GGUF_IDENTITIES,
 )
 
-VlmRole = Literal["planner", "prompt_enhancer"]
+VlmRole = Literal["planner", "prompt_enhancer", "concept_cards"]
 # Protocol-bound role names; audit shares planner selection. The verification stage
 # has no role here: its model and provider selection belongs to R3-VERIFIER-SELECT, and
 # until then the verifier keeps the primary connection (``VERIFICATION_STAGE``).
@@ -35,6 +35,7 @@ STAGE_TO_ROLE: Mapping[str, VlmRole] = {
     "planner": "planner",
     "audit": "planner",
     "prompt_enhancer": "prompt_enhancer",
+    "concept_cards": "concept_cards",
 }
 VERIFICATION_STAGE = "verification"
 # Validation-context key: the settings were derived from a validated profile for one role call.
@@ -197,6 +198,9 @@ class UnsupportedVlmSetupError(ValueError):
 class VlmRoleSelection(SelectionModel):
     planner: StrictStr
     prompt_enhancer: StrictStr
+    # Offline concept-card builder (R3-CONCEPT-RETRIEVAL F2). Optional: only a profile that
+    # builds cards names it, and ``descriptor("concept_cards")`` refuses a profile without it.
+    concept_cards: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod
@@ -274,14 +278,19 @@ class VlmSelectionSettings(SelectionModel):
                 raise ValueError("VLM registry key must equal descriptor provider_id")
             if descriptor.connection != "vision" and descriptor.connection not in self.connections:
                 raise ValueError("VLM descriptor connection is not configured")
-        if any(key not in self.providers for key in self.roles.model_dump().values()):
+        if any(
+            key not in self.providers for key in self.roles.model_dump().values() if key is not None
+        ):
             raise ValueError("VLM role references an unknown provider")
         return self
 
     def descriptor(self, stage: str) -> VlmProviderDescriptor:
         if stage not in STAGE_TO_ROLE:
             raise ValueError("unknown VLM role")
-        return self.providers[getattr(self.roles, STAGE_TO_ROLE[stage])]
+        provider = getattr(self.roles, STAGE_TO_ROLE[stage])
+        if provider is None:
+            raise UnsupportedVlmSetupError(f"{STAGE_TO_ROLE[stage]}_role_not_configured")
+        return self.providers[provider]
 
 
 def identity_digest(value: Any) -> str:

@@ -2462,6 +2462,9 @@ claude:
       # count_verification uses claude.
       count:
         enabled: false
+      # Haiku cards for failed local concept cards (R3-CONCEPT-RETRIEVAL evaluation runner).
+      concept_card:
+        enabled: false
       audit:
         enabled: false
     triggers:
@@ -2549,6 +2552,8 @@ vlm:
   roles:
     planner: qwen-requirement-planner
     prompt_enhancer: qwen-requirement-planner
+    # Offline knowledge concept cards (R3-CONCEPT-RETRIEVAL); optional, absent = refused.
+    concept_cards: qwen-requirement-planner
   connections: {}
   enhancement:
     mode: "off"  # off | caller_supplied | vlm (R-184, R-187, R-188); quote off

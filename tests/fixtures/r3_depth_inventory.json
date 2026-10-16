@@ -698,6 +698,16 @@
     "reason": "Re-encoded subtree of a stored authorization artifact, itself read by loads_bounded at MAX_STORED_JSON_DEPTH; the same ceiling bounds the revalidating CountSourceRecord parse (decision 304, mirrors count_removal.stored_removal_source)."
   },
   {
+    "file": "diacritics_restoration.py",
+    "function": "load_restorer_profile",
+    "parser": "yaml.load",
+    "ordinal": 1,
+    "call": "yaml.load(data.decode('utf-8'), Loader=UniqueKeySafeLoader)",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned evaluation profile read through UniqueKeySafeLoader (duplicates refused, container depth capped at 64, cycles refused); the file must lie under configs/ and is refused empty or above _MAX_PROFILE_BYTES before decoding. R3-CONCEPT-RETRIEVAL tool document, no served path."
+  },
+  {
     "file": "dino_artifacts.py",
     "function": "verify_fp16_evidence",
     "parser": "json_depth.loads_bounded",
@@ -2311,6 +2321,36 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Explicit MAX_STORED_JSON_DEPTH guard before validating the managed receipt; the response body is byte-bounded and strictly decoded first."
+  },
+  {
+    "file": "reranker.py",
+    "function": "load_reranker_profile",
+    "parser": "yaml.load",
+    "ordinal": 1,
+    "call": "yaml.load(data.decode('utf-8'), Loader=UniqueKeySafeLoader)",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned reranker profile read through UniqueKeySafeLoader (duplicates refused, container depth capped at 64, cycles refused); the file must lie under configs/ and is refused empty or above _MAX_PROFILE_BYTES before decoding."
+  },
+  {
+    "file": "reranker.py",
+    "function": "_read_error_code",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Error body of a rerank answer: _read_bounded stops at _MAX_ERROR_BYTES before decoding and loads_bounded caps the depth at MAX_REQUEST_JSON_DEPTH; a failure maps to the fixed code rerank_error."
+  },
+  {
+    "file": "reranker.py",
+    "function": "parse_rerank_response",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "rerank-v1 answer body: the client reads at most the profile's max_response_bytes (response_too_large above it) and loads_bounded caps the depth at MAX_REQUEST_JSON_DEPTH; a failure maps to response_invalid."
   },
   {
     "file": "reviewed_authorizations.py",

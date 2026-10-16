@@ -1346,10 +1346,15 @@ class VisionSettings(FrozenConfigModel):
     def request_parameters(self, stage: VlmStageRole) -> VlmRequestParameters:
         """Return the effective request settings for one stage (overrides over base)."""
 
+        # The enhancer and the concept-card builder have no override slot of their own; they
+        # take the planner's.
         override: VisionStageOverrides | None = (
             None
             if stage == "base"
-            else getattr(self.stage_overrides, "planner" if stage == "prompt_enhancer" else stage)
+            else getattr(
+                self.stage_overrides,
+                "planner" if stage in {"prompt_enhancer", "concept_cards"} else stage,
+            )
         )
 
         def pick[T](name: str, base: T) -> T:

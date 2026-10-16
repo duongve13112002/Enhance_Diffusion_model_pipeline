@@ -1,0 +1,41 @@
+# Vietnamese diacritics restorer (R3-CONCEPT-RETRIEVAL lever (c); R-258, R-261). Every key is
+# required; validated by image_correction.diacritics_restoration.load_restorer_profile.
+# The pinned snapshot (Apache-2.0 weights; the card asks to treat output text as
+# CC-BY-SA-4.0) is acquired once into models/ and verified offline against
+# configs/artifacts/vn-diacritic-vit5-base-30ea5a9e4a0b9436e18915fd4dbb5876eaee7325.json.
+# In-process evaluation backend only; no network service exists yet.
+diacritics_restorer:
+  identity:
+    family: vit5_diacritics
+    model: nrl-ai/vn-diacritic-vit5-base
+    revision: 30ea5a9e4a0b9436e18915fd4dbb5876eaee7325
+    # The weights are stored in float32 (config.json) and were trained in bf16; float16 is
+    # not used (T5 activations are known to overflow in float16).
+    dtype: float32
+    allow_tf32: false
+    # The card's training length: longer prompts are refused, never truncated.
+    max_input_tokens: 256
+    # The card's generation length (max_length=256 in its example).
+    max_new_tokens: 256
+    # Greedy decoding (the card's example uses the generation defaults).
+    num_beams: 1
+  snapshot_path: ./models/restorers/vn-diacritic-vit5-base-30ea5a9e4a0b9436e18915fd4dbb5876eaee7325
+  manifest_sha256: f6681af2bb8bb96d2af97acd34ca270928e8cc2a439e3ec81ecd476c6dab3796
+  allow_download: false
+  device_ids:
+  - cuda:0
+  attention_implementation: sdpa
+  max_batch_prompts: 8
+  max_prompt_characters: 2000
+  request_timeout_seconds: 60.0
+  load_timeout_seconds: 300.0
+  close_timeout_seconds: 60.0
+  resource_probe_timeout_seconds: 10.0
+  max_ram_bytes: 4294967296
+  max_vram_bytes_per_worker: 2147483648
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+  cache_path: ./.cache/restorer
+  temp_path: ./.tmp/restorer

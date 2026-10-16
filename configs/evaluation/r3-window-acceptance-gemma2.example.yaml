@@ -1,0 +1,97 @@
+# Window acceptance profile (schema window_acceptance_v1) for evaluate-windows --acceptance-profile.
+# Fitted by `evaluate_concept_retrieval fit-floors` on the fit side (75 %) of split s1 (tune set
+# tune-g1) of run w20-gemma2-seg-05 (phrase_v1, prompt_and_segments, lexical weight 0.5).
+# Every key is required. Verdict: weak separation, not_useful at every stage (recall at the
+# floor 0.12 < min_recall 0.5); the floors bound false accepts but do not reach R-261.
+fit:
+  bootstrap_samples: 2000
+  bootstrap_seed: 20261015
+  confidence: 0.95
+  far_upper_bound: 0.05
+  gap_minimum: 0.05
+  max_bootstrap_sd: 0.02
+  min_recall: 0.5
+  per_query_sha256: 05e40874645cc0625e98a698475f6bf5994505012c94e5c88789ba3eaf495d8d
+  placement: 0.6
+  procedure: n059_step5_step7_v1
+  report_sha256: b466b36c460fc12ee2a52654f99f104ed500aee274ee73899889af1786584506
+  run_id: w20-gemma2-seg-05
+  split_sha256: 183b51a2d50d29cb18712f9f2e5c1027ae02b29dac459b8748ad78dc0605dc3a
+  stages:
+    dense:
+      bootstrap:
+        median: 0.8263054593742161
+        p5: 0.8234110175761667
+        p95: 0.8288776045858427
+        refused: 0
+        samples: 2000
+        sd: 0.0019998441741150112
+        stable: true
+      false_accepts_at_floor: 7
+      far_upper_at_floor: 0.0461171320499237
+      floor: 0.8262231792061812
+      gap: null
+      n95: 0.8213241014027485
+      negatives: 282
+      not_useful: true
+      p10: null
+      positives: 854
+      recall_at_floor: 0.11943793911007025
+      rule: weak_separation
+    fused:
+      bootstrap:
+        median: 0.8263054593742161
+        p5: 0.8234110175761667
+        p95: 0.8288776045858427
+        refused: 0
+        samples: 2000
+        sd: 0.0019998441741150112
+        stable: true
+      false_accepts_at_floor: 7
+      far_upper_at_floor: 0.0461171320499237
+      floor: 0.8262231792061812
+      gap: -0.13154153166321692
+      n95: 0.8213241014027485
+      negatives: 282
+      not_useful: true
+      p10: 0.6897825697395316
+      positives: 854
+      recall_at_floor: 0.11943793911007025
+      rule: weak_separation
+    lexical:
+      bootstrap:
+        median: 0.8259816605167601
+        p5: 0.8213499282190714
+        p95: 0.8286861119912123
+        refused: 0
+        samples: 2000
+        sd: 0.0021030749277067104
+        stable: true
+      false_accepts_at_floor: 7
+      far_upper_at_floor: 0.0461171320499237
+      floor: 0.8259816605167601
+      gap: null
+      n95: 0.8211010523107112
+      negatives: 282
+      not_useful: true
+      p10: null
+      positives: 854
+      recall_at_floor: 0.11943793911007025
+      rule: weak_separation
+floors:
+  dense: 0.8262231792061812
+  fused: 0.8262231792061812
+  lexical: 0.8259816605167601
+query_identity:
+  allow_tf32: false
+  device_kind: cpu
+  dimensions: 768
+  dtype: float32
+  family: embeddinggemma2
+  input_kind: query
+  instruction_sha256: 0b4b90d5762100122b845ab9906074f49eef17834ddf0e2a254c1d08bf3fa2de
+  max_length_tokens: 8192
+  model: google/embeddinggemma-2
+  revision: 914f7f89142e33e77833254d9c9b90c3cef7303b
+  text_form: prompt_nfc_v1
+schema_id: window_acceptance_v1

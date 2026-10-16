@@ -40,6 +40,9 @@ claude:
       # count_verification uses claude.
       count:
         enabled: false
+      # Haiku cards for failed local concept cards (R3-CONCEPT-RETRIEVAL evaluation runner).
+      concept_card:
+        enabled: false
       # Refused at load until a provider-neutral audit receipt exists (R-093, 202j).
       audit:
         enabled: false

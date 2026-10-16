@@ -84,6 +84,15 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         "wp8.example.yaml",
         # Generation-jobs HTTP client settings for the driver (R3-CORRECT-HTTP), not a profile.
         "r3-gen-8gb-correction-client.example.yaml",
+        # R3-CONCEPT-RETRIEVAL tool settings, none a runtime profile: the card runner block, the
+        # reranker and diacritics-restorer service documents (own loaders), the rerank-pool
+        # evaluation settings and the two fitted window-acceptance profiles.
+        "r3-concept-cards.example.yaml",
+        "reranker.example.yaml",
+        "diacritics-restorer.example.yaml",
+        "r3-rerank-eval.example.yaml",
+        "r3-window-acceptance-gemma2.example.yaml",
+        "r3-window-acceptance-qwen3.example.yaml",
         # Evaluation tools only (R3-E2E collector settings), not a profile.
         "r3-e2e-collector.example.yaml",
     }

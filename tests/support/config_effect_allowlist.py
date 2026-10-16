@@ -261,6 +261,16 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     *((module, _RECORD) for module in _RECORD_TOOL_MODULES),
     *((name, _RECORD) for name in _RECORD_CLASSES),
     (
+        "reranker.RerankerProfile",
+        "R3-CONCEPT-RETRIEVAL evaluation reranker profile; no served path reaches the module and "
+        "tests/unit/test_reranker.py covers its override and refusal rows",
+    ),
+    (
+        "diacritics_restoration.RestorerSettings",
+        "R3-CONCEPT-RETRIEVAL evaluation diacritics-restorer profile; no served path reaches the "
+        "module and tests/unit/test_diacritics_restoration.py covers its override and refusal rows",
+    ),
+    (
         "evaluation case manifests (tests/evaluation, runs/)",
         "data fixtures consumed by evaluation tools, not profile settings",
     ),
@@ -285,12 +295,18 @@ _PREFLIGHT = (
     "enforce_preflight; no served path imports it"
 )
 _WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served path imports it"
+_RETRIEVAL = "R3-CONCEPT-RETRIEVAL evaluation, driven by scripts/retrieval_eval; no served path"
 _SERVICE_RESOURCES = (
     "R3-SERVICE-RESOURCES B0/S0 shared types and pure checks; services adopt them in later "
     "batches (remove the row when a served path imports the module)"
 )
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
+    ("concept_cards", _RETRIEVAL),
+    ("concept_decision", _RETRIEVAL),
+    ("concept_mentions", _RETRIEVAL),
+    ("diacritics_restoration", _RETRIEVAL),
+    ("diacritics_restorer_backend", _RETRIEVAL),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
     (
         "ocr_worker_core",
@@ -300,7 +316,11 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("gpu_preflight", _PREFLIGHT),
     ("gpu_preflight_profile", _PREFLIGHT),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
+    ("negation_checks", _RETRIEVAL),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
+    ("qwen_reranker_artifacts", _RETRIEVAL),
+    ("qwen_reranker_backend", _RETRIEVAL),
+    ("reranker", "R3-CONCEPT-RETRIEVAL reranker stage; only its tests construct it so far"),
     ("sam_count_dump", _SWEEP),
     ("sam_count_dump_records", _SWEEP),
     ("sam_count_sweep", _SWEEP),
@@ -493,6 +513,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         "the role switch is read by role name (getattr(self.roles, role)) by the escalation gate",
         (
             "claude_settings.ClaudeEscalationRoles.audit",
+            "claude_settings.ClaudeEscalationRoles.concept_card",
             "claude_settings.ClaudeEscalationRoles.count",
             "claude_settings.ClaudeEscalationRoles.planner",
             "claude_settings.ClaudeEscalationRoles.prompt_enhancement",
@@ -578,6 +599,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         (
             "vlm_selection.VlmRoleSelection.planner",
             "vlm_selection.VlmRoleSelection.prompt_enhancer",
+            "vlm_selection.VlmRoleSelection.concept_cards",
         ),
     ),
     *_mapping(

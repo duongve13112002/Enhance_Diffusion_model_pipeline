@@ -1,0 +1,55 @@
+# Pool reranking evaluation (R3-CONCEPT-RETRIEVAL step 22; R-258, R-261). Every key is
+# required; validated by scripts.retrieval_eval.rerank_pool.load_rerank_eval_profile.
+# Values are the PM's step 22 answers: the EmbeddingGemma 2 fused top 50 is the pool,
+# chunks of 200 queries with a cool-down, and the run stops when the per-prompt p95
+# exceeds 10 s.
+rerank_eval:
+  reranker_profile: configs/services/reranker.example.yaml
+  pool_stage: fused
+  pool_size: 50
+  # Added candidates, appended in this order after the plain pool (0 adds none); each needs
+  # a negation check before acceptance. pool_size + the three sizes must not exceed the
+  # reranker max_documents_per_request (50 + 10 + 5 + 10 = 75 <= 80).
+  # Step 23: rule-6 flagged windows (the pool run must use keep_flagged cue spans).
+  flagged_pool_size: 10
+  # Lever (b): the whole-prompt dense top k (the pool run must carry whole_top rows).
+  whole_prompt_pool_size: 5
+  # Lever (c): the restored prompt's windows (the pool run must read a restorations run).
+  restored_pool_size: 10
+  # Decision 387: max_of_original_and_restored | original_only.
+  restored_prompt_scoring: max_of_original_and_restored
+  # Decision 386, 315: the negation check that may attest each added origin; a candidate is
+  # accept-eligible only on a passed check. structural_check_v1 | restored_check_v1 | none
+  # (none withholds every credit from the origin). structural_check_v1 reads the original
+  # prompt only, so it is refused for flagged_only and restored_only.
+  added_candidate_checks:
+    flagged_only: restored_check_v1
+    whole_only: structural_check_v1
+    restored_only: restored_check_v1
+  # Lever (d), decisions 315, 393: a second reranker pass with this instruction scores the
+  # accept-eligible candidates in the first entailment_top_k slots of the pass-1 order; it
+  # never reorders and may only veto (fit-entailment-floor fits the floor on the fit side).
+  # English and task-specific, as the Qwen3-Reranker card advises; no template field.
+  entailment_instruction: Given an image prompt, judge whether the prompt asks for the concept the document describes to appear in the image; answer no if the prompt excludes, removes or replaces it, or names a different concept
+  entailment_top_k: 5
+  # max_of_original_and_restored | original_only (PM, batch 6 part B): a restored_only
+  # candidate is judged on the original prompt only, whatever this says.
+  entailment_prompt_scoring: max_of_original_and_restored
+  # Floor fit (D2): the lowest floor with at most allowed_false_concepts accepted
+  # negatives on the fit side, plus the margin; refused below the unit minimums.
+  entailment_floor_fit:
+    allowed_false_concepts: 0
+    floor_margin: 0.02
+    min_positive_units: 100
+    min_negative_units: 100
+    messy_slices: [no_diacritics, typo_glued]
+  # Decision 388(1): the model pool profile holding the reranker (load-on-demand on 8 GB).
+  model_pool_profile: configs/services/concept-models.dev-8gb.example.yaml
+  # The pool run's report must carry this query identity.
+  pool_embedder:
+    family: embeddinggemma2
+    model: google/embeddinggemma-2
+    revision: 914f7f89142e33e77833254d9c9b90c3cef7303b
+  query_chunk_size: 200
+  cool_down_seconds: 30.0
+  stop_p95_seconds: 10.0
