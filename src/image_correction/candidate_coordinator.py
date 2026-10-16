@@ -987,6 +987,7 @@ class CandidateCoordinator:
                     ),
                 }
             )
+            best_effort_refusal: tuple[str, ...] = ()
             if (
                 automatic_exits
                 and self._settings.best_effort_edit
@@ -997,13 +998,13 @@ class CandidateCoordinator:
             ):
                 # E7: SAM (or its provenance) is down, so the plan cannot be turned into a
                 # support. No editor ran; a plan-less edit may still answer, else the old
-                # exit below stands unchanged.
+                # exit below stands, now naming why best-effort could not run (as E5 and E8).
                 support_trigger = effort.support_trigger(result.reason_codes)
-                if (
-                    support_trigger is not None
-                    and self.best_effort_decision(job_id).action != "none"
-                ):
-                    return await self._run_best_effort(current, trigger=support_trigger)
+                if support_trigger is not None:
+                    choice = self.best_effort_decision(job_id)
+                    if choice.action != "none":
+                        return await self._run_best_effort(current, trigger=support_trigger)
+                    best_effort_refusal = (choice.reason or effort.REFUSED_NO_ROUTE,)
             if (
                 result.status is PipelineStatus.NEEDS_REVIEW
                 and result.terminal_stage is PipelineStage.SUPPORT
@@ -1378,7 +1379,7 @@ class CandidateCoordinator:
                             "G34",
                             result.reason_codes[0],
                             expected_etag=current.etag,
-                            extra_reasons=result.reason_codes,
+                            extra_reasons=(*result.reason_codes, *best_effort_refusal),
                         )
                     # A reference or other support refusal never rests the job: it ends
                     # terminal here, with the stage's precise reasons in the disposition.
@@ -1387,7 +1388,7 @@ class CandidateCoordinator:
                         "G23",
                         "candidate_outcome_not_retry_safe",
                         expected_etag=current.etag,
-                        extra_reasons=result.reason_codes,
+                        extra_reasons=(*result.reason_codes, *best_effort_refusal),
                     )
                 state = (
                     CorrectionJobState.CANCELLED
@@ -2636,11 +2637,6 @@ class CandidateCoordinator:
         # stays eligible; a route runs only after the earlier ones ended uncompleted.
         return routes
 
-    @property
-    def best_effort_enabled(self) -> bool:
-        """The deployment's ``correction.best_effort_edit.enabled`` choice."""
-        return self._settings.best_effort_edit
-
     def _artifact_bytes(self, job_id: str, kind: CorrectionArtifactKind) -> list[tuple[str, bytes]]:
         """Every stored artifact of one kind as ``(sha256, bytes)``; unreadable ones are absent."""
 
@@ -2959,15 +2955,21 @@ class CandidateCoordinator:
         return self._automatic_exit(job_id, effort.BEST_EFFORT_GATE, refusal, extra_reasons=reasons)
 
     def _best_effort_unbound(self, job_id: str, output: effort.BestEffortOutput) -> str | None:
-        """A refusal token unless the output names exactly this job's stored source and mask."""
+        """A refusal token unless the output names exactly this job's stored source and mask and
+        was built with the stored request's pose and layout permissions (decision 409)."""
 
         sources = self._artifact_bytes(job_id, CorrectionArtifactKind.SOURCE_IMAGE)
         masks = self._artifact_bytes(job_id, CorrectionArtifactKind.USER_MASK)
+        requests = self._artifact_bytes(job_id, CorrectionArtifactKind.REQUEST)
+        facts = effort.request_facts(requests[0][1]) if len(requests) == 1 else None
         if (
             len(sources) != 1
             or sources[0][0] != output.source_sha256
             or len(masks) > 1
             or (masks[0][0] if masks else None) != output.user_mask_sha256
+            or facts is None
+            or facts.allow_pose_change != output.allow_pose_change
+            or facts.allow_layout_change != output.allow_layout_change
         ):
             return effort.FAILED_CANDIDATE
         return None

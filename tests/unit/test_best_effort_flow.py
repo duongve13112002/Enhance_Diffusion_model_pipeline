@@ -140,6 +140,7 @@ class Editor:
         self.mode = mode
         self.contexts: list[effort.BestEffortContext] = []
         self.seen_masks: list[bytes | None] = []
+        self.permissions: list[tuple[bool, bool]] = []
 
     def __call__(self, context: effort.BestEffortContext) -> effort.BestEffortOutput:
         self.contexts.append(context)
@@ -160,6 +161,11 @@ class Editor:
             result = completed_result(candidate_png((4, 4)), (4, 4))
         else:
             result = completed_result(candidate_png())
+        request_bytes = stored(self.store, context.job_id, CorrectionArtifactKind.REQUEST)
+        assert request_bytes is not None
+        facts = effort.request_facts(request_bytes)
+        assert facts is not None
+        self.permissions.append((facts.allow_pose_change, facts.allow_layout_change))
         return effort.BestEffortOutput(
             result=result,
             source_sha256=(
@@ -174,6 +180,10 @@ class Editor:
                 else hashlib.sha256(mask).hexdigest()
             ),
             instruction_sha256=None,
+            # Like the real executor: the permissions the instruction is built with are the
+            # stored request's own; ``wrong_pose`` is a labelled lie the coordinator must catch.
+            allow_pose_change=facts.allow_pose_change != (self.mode == "wrong_pose"),
+            allow_layout_change=facts.allow_layout_change,
         )
 
     @property
@@ -639,6 +649,149 @@ async def test_e7_sam_down_with_the_setting_off_keeps_the_old_exit(project_tmp: 
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "refusal"),
+    [
+        ("masked_hard_route_without_a_hook", effort.REFUSED_NO_ROUTE),
+        ("route_without_a_hook", effort.REFUSED_NO_ROUTE),
+        ("cloud_route_without_allow_cloud", effort.REFUSED_CLOUD),
+    ],
+)
+async def test_e7_sam_down_with_no_runnable_route_names_the_refusal_in_the_old_record(
+    project_tmp: Path, scenario: str, refusal: str
+) -> None:
+    """Known gap closed: E7 records its best-effort refusal reason as E5 and E8 do."""
+
+    store = job_store(project_tmp)
+    masked = scenario == "masked_hard_route_without_a_hook"
+    mask = MASK if masked else None
+    job = make_job(
+        store,
+        "e7-named",
+        stage="queued_authorized",
+        mask=mask,
+        document=request_document(allow_cloud=False),
+    )
+    editor = Editor(store)
+    route = make_route(
+        None if scenario.endswith("without_a_hook") else editor,
+        mask_free=not masked,
+        cloud=scenario == "cloud_route_without_allow_cloud",
+        planned=sam_down(("sam_execution_failed",)),
+    )
+    coordinator = make_coordinator(store, (route,))
+    final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert editor.calls == 0 and final.state.is_terminal
+    assert final.state is not State.COMPLETED_UNVERIFIED
+    assert_no_image(store, job.job_id)
+    record = disposition(store, job.job_id)
+    assert record["gate_id"] in {"G23", "G34"}
+    assert "sam_execution_failed" in record["reason_codes"]
+    assert refusal in record["reason_codes"]
+
+
+@pytest.mark.asyncio
+async def test_e7_sam_down_with_the_setting_off_names_no_best_effort_reason(
+    project_tmp: Path,
+) -> None:
+    store = job_store(project_tmp)
+    job = make_job(store, "e7-off-named", stage="queued_authorized", mask=MASK)
+    coordinator = make_coordinator(
+        store,
+        (make_route(Editor(store), planned=sam_down(("sam_execution_failed",))),),
+        enabled=False,
+    )
+    await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert not any(
+        str(code).startswith("best_effort_")
+        for code in disposition(store, job.job_id)["reason_codes"]
+    )
+
+
+def test_a_placement_job_gets_no_best_effort_and_the_refusal_is_named(project_tmp: Path) -> None:
+    """``REFUSED_PLACEMENT``: a plan-less edit cannot add an object (SAM cannot ground it)."""
+
+    store = job_store(project_tmp)
+    job = make_job(store, "placement")
+    store.add_artifact(
+        job.job_id, CorrectionArtifactKind.AUTOMATIC_PLACEMENT, "application/json", b"{}"
+    )
+    editor = Editor(store)
+    coordinator = make_coordinator(store, (make_route(editor),))
+    assert coordinator.settle_without_plan(job.job_id, ("planner_incomplete",)) == (
+        None,
+        (effort.REFUSED_PLACEMENT,),
+    )
+    current = store.get_job(job.job_id)
+    assert current is not None and current.state is State.PLANNING and editor.calls == 0
+
+
+# --- decision 409: pose and layout permissions ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy", "expected"),
+    [
+        ({"allow_pose_change": True, "allow_layout_change": True}, (True, True)),
+        ({"allow_pose_change": False, "allow_layout_change": True}, (False, True)),
+        ({"allow_pose_change": True, "allow_layout_change": False}, (True, False)),
+        ({"allow_pose_change": False, "allow_layout_change": False}, (False, False)),
+        # A missing flag is the request model's default (``False``: keep it).
+        ({}, (False, False)),
+        ({"allow_pose_change": True}, (True, False)),
+        ({"allow_layout_change": True}, (False, True)),
+    ],
+)
+@pytest.mark.parametrize("planning", [True, False])
+async def test_a_plan_less_edit_honours_the_pose_and_layout_permissions_and_stays_unverified(
+    project_tmp: Path, policy: dict[str, bool], expected: tuple[bool, bool], planning: bool
+) -> None:
+    store = job_store(project_tmp)
+    job = make_job(
+        store,
+        "perm",
+        stage="planning" if planning else "queued_authorized",
+        document=request_document(**policy),
+    )
+    editor = Editor(store)
+    route = make_route(editor, planned=None if planning else sam_down())
+    coordinator = make_coordinator(store, (route,))
+    if planning:
+        queued, _ = coordinator.settle_without_plan(job.job_id, ("planner_incomplete",))
+        assert queued is not None
+        final = await coordinator.run_until_pause(job.job_id, expected_etag=queued.etag)
+    else:
+        final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert final.state is State.COMPLETED_UNVERIFIED
+    assert_unverified_candidate(store, job.job_id, (REASON_MASK_FREE_BEST_EFFORT,))
+    assert editor.permissions == [expected]
+    summary = json.loads(
+        store.read_artifact(store.candidates_for_job(job.job_id)[0].result_artifact_id)
+    )
+    assert (
+        summary["best_effort"]["allow_pose_change"],
+        summary["best_effort"]["allow_layout_change"],
+    ) == expected
+
+
+@pytest.mark.parametrize("key", ["allow_pose_change", "allow_layout_change"])
+@pytest.mark.parametrize("value", ["yes", 1, None])
+def test_a_non_boolean_pose_or_layout_flag_refuses_the_plan_less_edit(
+    project_tmp: Path, key: str, value: Any
+) -> None:
+    store = job_store(project_tmp)
+    job = make_job(store, "perm-bad", document=request_document(**{key: value}))
+    editor = Editor(store)
+    coordinator = make_coordinator(store, (make_route(editor),))
+    assert coordinator.settle_without_plan(job.job_id, ("planner_incomplete",)) == (
+        None,
+        (effort.REFUSED_REQUEST_UNREADABLE,),
+    )
+    assert editor.calls == 0
+
+
 # --- the cloud gate ------------------------------------------------------------------------------
 
 
@@ -711,6 +864,7 @@ async def test_e7_a_gemini_only_chain_keeps_the_refusal_with_zero_cloud_calls(
         ("wrong_size", effort.FAILED_CANDIDATE),
         ("wrong_source", effort.FAILED_CANDIDATE),
         ("wrong_mask", effort.FAILED_CANDIDATE),
+        ("wrong_pose", effort.FAILED_CANDIDATE),
     ],
 )
 async def test_an_editor_failure_or_unbound_result_ends_failed_with_no_image(

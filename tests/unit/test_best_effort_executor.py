@@ -66,10 +66,14 @@ class AssetsRuntime:
         allow_cloud: bool = False,
         preservation_mode: str = "semantic",
         references: tuple[str, ...] = (),
+        allow_pose_change: bool = False,
+        allow_layout_change: bool = False,
     ) -> None:
         self.source, self.user_mask = source, user_mask
         self.allow_cloud, self.preservation_mode = allow_cloud, preservation_mode
         self.references = references
+        # The request model's defaults (``CorrectionPolicy``): both changes are forbidden.
+        self.allow_pose_change, self.allow_layout_change = allow_pose_change, allow_layout_change
         self.loads = 0
 
     def load_request_assets(self, job_id: str, *, cloud_editor: bool, evaluated_at: Any) -> Any:
@@ -79,7 +83,10 @@ class AssetsRuntime:
                 original_prompt=PROMPT,
                 explicit_reference_ids=self.references,
                 policy=SimpleNamespace(
-                    allow_cloud=self.allow_cloud, preservation_mode=self.preservation_mode
+                    allow_cloud=self.allow_cloud,
+                    preservation_mode=self.preservation_mode,
+                    allow_pose_change=self.allow_pose_change,
+                    allow_layout_change=self.allow_layout_change,
                 ),
             ),
             references=SimpleNamespace(editor_references=()),
@@ -131,6 +138,32 @@ def test_a_mask_free_route_sends_the_prompt_and_the_source_and_no_mask(
     # The caller's lifecycle contract: nothing stays owned or leased after the call.
     assert executor._calls == {} and executor._transport_slots._active == 0
     assert assets.loads == 2  # loaded once, re-verified once immediately before dispatch
+
+
+@pytest.mark.parametrize(
+    ("pose", "layout"), [(True, True), (False, True), (True, False), (False, False)]
+)
+def test_the_sent_prompt_asks_to_keep_a_forbidden_pose_or_layout(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, pose: bool, layout: bool
+) -> None:
+    """Decision 409 end to end on a real route: the wire prompt carries the keep texts."""
+
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, _registry, _runtime, _capabilities = build_executor(
+            project_tmp, mock, monkeypatch
+        )
+        executor._runtime_loader = lambda: AssetsRuntime(  # type: ignore[assignment]
+            source=png(), allow_pose_change=pose, allow_layout_change=layout
+        )
+        output = executor.best_effort(context_for(executor, "be-keep"))
+    (received,) = mock.requests
+    prompt = received.fields()["prompt"][0]
+    assert (effort._KEEP_POSE_TEXT in prompt) is (not pose)
+    assert (effort._KEEP_LAYOUT_TEXT in prompt) is (not layout)
+    assert PROMPT in prompt
+    assert (output.allow_pose_change, output.allow_layout_change) == (pose, layout)
 
 
 @pytest.mark.parametrize(

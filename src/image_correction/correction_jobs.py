@@ -1966,6 +1966,15 @@ class CorrectionJobStore:
             for item in (() if record is None else record.reason_codes)
             if item in BEST_EFFORT_TOKENS
         )
+        if effort_tokens and not best_effort:
+            # Safety-bound, fail closed: a record that names a best-effort token is a plan-less
+            # result that no plan, ranking or human accept ever checked. Its only legal delivery
+            # is the best-effort transition below, so any other label state refuses (refusing
+            # beats demoting: no ordinary path can then serve it under a label that assumes a
+            # plan, and a refused automatic settle ends the job failed with no image).
+            raise CorrectionJobConflictError(
+                "a best-effort candidate is delivered only by a best-effort transition"
+            )
         if best_effort and (
             len(effort_tokens) != 1 or current.candidate_review_mode != "automatic"
         ):

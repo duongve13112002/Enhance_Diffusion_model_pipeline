@@ -819,6 +819,8 @@ class OpenAIImagesCorrectionRouteExecutor:
                 capabilities=self._capabilities,
                 user_mask=assets.user_mask,
                 max_image_pixels=self._config.max_input_pixels,
+                allow_pose_change=assets.request.policy.allow_pose_change,
+                allow_layout_change=assets.request.policy.allow_layout_change,
             )
             instruction = self._compile_instruction(request)
 
@@ -851,6 +853,8 @@ class OpenAIImagesCorrectionRouteExecutor:
                     else hashlib.sha256(assets.user_mask).hexdigest()
                 ),
                 instruction_sha256=instruction.sha256,
+                allow_pose_change=assets.request.policy.allow_pose_change,
+                allow_layout_change=assets.request.policy.allow_layout_change,
             )
         finally:
             try:

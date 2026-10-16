@@ -27,7 +27,7 @@ from typing import Any, Final
 
 from PIL import Image
 
-from image_correction.contracts import ImageSize
+from image_correction.contracts import CorrectionPolicy, ImageSize
 from image_correction.deliverable_label import (
     REASON_EDITOR_MASK_REQUIRED,
     REASON_MASK_FREE_BEST_EFFORT,
@@ -114,6 +114,16 @@ _PRESERVATION_ID: Final = "best-effort-preservation"
 _REGION_ID: Final = "best-effort-region"
 _EDIT_ID: Final = "best-effort-edit"
 _PRESERVATION_TEXT: Final = "Preserve what the request does not ask to change."
+# Decision 409: prompt-template values for the request's pose and layout permissions. A
+# permission that is false adds its text as one more mandatory preservation binding, so the
+# route's own projection puts it into the instruction (the same way as the text above).
+_KEEP_POSE_ID: Final = "best-effort-keep-pose"
+_KEEP_POSE_TEXT: Final = "Keep the pose of every person, animal and object as in the source."
+_KEEP_LAYOUT_ID: Final = "best-effort-keep-layout"
+_KEEP_LAYOUT_TEXT: Final = (
+    "Keep the layout of the scene as in the source: the position, size and arrangement of "
+    "everything in it."
+)
 _GLOBAL_REGION_TEXT: Final = "The whole image."
 _MASK_REGION_TEXT: Final = "The editable region the user selected."
 _MAX_PROMPT_CHARACTERS: Final = 4_096  # editor_contracts.MAX_TEXT: one binding text
@@ -173,6 +183,20 @@ class RequestFacts:
     allow_cloud: bool
     semantic: bool
     has_references: bool
+    allow_pose_change: bool
+    allow_layout_change: bool
+
+
+def _policy_flag(policy: Mapping[str, Any], key: str) -> bool | None:
+    """A stored boolean permission; an absent key is the request model's own default (decision
+    409: ``CorrectionPolicy`` defaults both pose and layout to ``False``, i.e. keep them), a
+    non-boolean value is unreadable (``None``)."""
+
+    if key not in policy:
+        default = CorrectionPolicy.model_fields[key].default
+        return default if type(default) is bool else None
+    value = policy[key]
+    return value if type(value) is bool else None
 
 
 def request_facts(request_bytes: bytes) -> RequestFacts | None:
@@ -192,10 +216,16 @@ def request_facts(request_bytes: bytes) -> RequestFacts | None:
         or not isinstance(references, list)
     ):
         return None
+    pose = _policy_flag(policy, "allow_pose_change")
+    layout = _policy_flag(policy, "allow_layout_change")
+    if pose is None or layout is None:
+        return None
     return RequestFacts(
         allow_cloud=policy["allow_cloud"],
         semantic=policy.get("preservation_mode") == "semantic",
         has_references=bool(references) or raw.get("reference_bundle") is not None,
+        allow_pose_change=pose,
+        allow_layout_change=layout,
     )
 
 
@@ -296,6 +326,10 @@ class BestEffortOutput:
     source_size: ImageSize
     user_mask_sha256: str | None
     instruction_sha256: str | None
+    # The permissions the instruction was built with (decision 409); the coordinator proves
+    # them against the stored request and records them in the candidate summary.
+    allow_pose_change: bool
+    allow_layout_change: bool
 
 
 BestEffortExecutor = Callable[[BestEffortContext], BestEffortOutput]
@@ -332,12 +366,16 @@ def build_edit_request(
     capabilities: EditorCapabilities,
     user_mask: bytes | None,
     max_image_pixels: int,
+    allow_pose_change: bool,
+    allow_layout_change: bool,
 ) -> EditRequest:
     """The plan-less editor request: the user's prompt is its one mandatory repair requirement.
 
     The route's own projection compiles the instruction from these bindings, so no text is
     forwarded as a transport prompt. A mask-free capability gets no mask and a global region;
     a mask-bound one gets exactly the request mask (hard: ``native_mask``; soft: the guide).
+    A request that does not allow a pose or layout change adds a mandatory preservation
+    binding asking to keep it (decision 409); the result is still unchecked and never passes.
     """
 
     if not prompt.strip() or len(prompt) > _MAX_PROMPT_CHARACTERS:
@@ -366,6 +404,21 @@ def build_edit_request(
             region_guide = RegionGuideBinding(
                 image=payload, region_ids=(_REGION_ID,), edit_ids=(_EDIT_ID,)
             )
+    preservation = [
+        PreservationBinding(
+            preservation_id=_PRESERVATION_ID, text=_PRESERVATION_TEXT, mandatory=True
+        )
+    ]
+    if not allow_pose_change:
+        preservation.append(
+            PreservationBinding(preservation_id=_KEEP_POSE_ID, text=_KEEP_POSE_TEXT, mandatory=True)
+        )
+    if not allow_layout_change:
+        preservation.append(
+            PreservationBinding(
+                preservation_id=_KEEP_LAYOUT_ID, text=_KEEP_LAYOUT_TEXT, mandatory=True
+            )
+        )
     try:
         return EditRequest(
             schema_version="0.1",
@@ -381,11 +434,7 @@ def build_edit_request(
                     mandatory=True,
                 ),
             ),
-            preservation=(
-                PreservationBinding(
-                    preservation_id=_PRESERVATION_ID, text=_PRESERVATION_TEXT, mandatory=True
-                ),
-            ),
+            preservation=tuple(preservation),
             regions=(
                 RegionBinding(
                     region_id=_REGION_ID,
@@ -403,7 +452,7 @@ def build_edit_request(
                     edit_id=_EDIT_ID,
                     requirement_ids=(_REQUIREMENT_ID,),
                     region_ids=(_REGION_ID,),
-                    preservation_ids=(_PRESERVATION_ID,),
+                    preservation_ids=tuple(item.preservation_id for item in preservation),
                     change_instruction=prompt,
                 ),
             ),
@@ -473,6 +522,9 @@ def candidate_summary(
             "reasons": list(reasons),
             "user_mask_sha256": output.user_mask_sha256,
             "instruction_sha256": output.instruction_sha256,
+            # Decision 409: the pose and layout permissions the instruction was built with.
+            "allow_pose_change": output.allow_pose_change,
+            "allow_layout_change": output.allow_layout_change,
         },
         "candidate": {
             "sha256": digest,
@@ -488,9 +540,3 @@ def candidate_summary(
             "checks": ["decoded", "source_size", "sha256"],
         },
     }
-
-
-def planned_summary_mask(summary: Mapping[str, Any]) -> bool:
-    """Whether a stored report is a best-effort summary (used by the label reader)."""
-
-    return isinstance(summary.get("best_effort"), dict)

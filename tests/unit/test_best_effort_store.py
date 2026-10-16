@@ -55,6 +55,7 @@ def retain(
     *,
     reasons: tuple[str, ...] = (REASON_MASK_FREE_BEST_EFFORT,),
     production: bool = True,
+    reviewable: bool = False,
     mutate: Callable[[dict[str, Any]], None] | None = None,
 ) -> CandidateAttemptRecord:
     data = candidate_png()
@@ -64,6 +65,8 @@ def retain(
         source_size=ImageSize(width=8, height=8),
         user_mask_sha256=None,
         instruction_sha256=None,
+        allow_pose_change=False,
+        allow_layout_change=False,
     )
     raw, _ = store.add_artifact(job_id, CorrectionArtifactKind.RAW_CANDIDATE, "image/png", data)
     summary = effort.candidate_summary(
@@ -91,7 +94,7 @@ def retain(
         reason_codes=reasons,
         production_eligible=production,
         evaluation_only=not production,
-        reviewable=False,
+        reviewable=reviewable,
         created_at=datetime.now(UTC),
     )
     store.record_candidate(record)
@@ -270,6 +273,81 @@ def test_a_non_boolean_flag_is_refused(project_tmp: Path) -> None:
             candidate_index=0,
             best_effort="yes",  # type: ignore[arg-type]
         )
+
+
+# --- a token-bearing record has one legal delivery (P3 round, finding 1) -----------------------
+
+
+def human_running_job(store: CorrectionJobStore, job_id: str) -> Any:
+    """An ``always_review`` job at ``candidate_running`` (the human-gated path)."""
+
+    job = store.create_job(
+        job_id,
+        actor_id="actor-1",
+        idempotency_key=f"submit-{job_id}",
+        request_sha256="a" * 64,
+        deadline_at=datetime(2999, 1, 1, tzinfo=UTC),
+        candidate_review_mode="always_review",
+    )[0]
+    for state in (
+        State.QUEUED,
+        State.PLANNING,
+        State.AWAITING_PLAN_REVIEW,
+        State.CANDIDATE_QUEUED,
+        State.CANDIDATE_RUNNING,
+    ):
+        job = store.transition(job_id, state, expected_etag=job.etag)
+    return job
+
+
+@pytest.mark.parametrize("mode", ["automatic", "always_review"])
+@pytest.mark.parametrize("reviewable", [False, True])
+@pytest.mark.parametrize(
+    "target", [State.COMPLETED, State.COMPLETED_UNVERIFIED, State.AWAITING_CANDIDATE_REVIEW]
+)
+@pytest.mark.parametrize("token", sorted(BEST_EFFORT_TOKENS))
+def test_a_token_record_is_refused_by_every_transition_that_is_not_the_best_effort_one(
+    project_tmp: Path, mode: str, reviewable: bool, target: State, token: str
+) -> None:
+    """Finding 1: a forged reviewable record in a human-gated job must not reach ``passed``.
+
+    The store refuses (fail closed) rather than demoting the label: an unplanned, unranked
+    result is delivered only by ``best_effort=True`` (automatic job, exactly one token).
+    """
+
+    store = job_store(project_tmp)
+    job = (
+        running_job(store, "forged") if mode == "automatic" else human_running_job(store, "forged")
+    )
+    retain(store, "forged", reasons=(token,), reviewable=reviewable)
+    with pytest.raises(CorrectionJobConflictError, match="best-effort"):
+        store.transition(
+            "forged", target, expected_etag=job.etag, reason_code="accepted", candidate_index=0
+        )
+    unchanged(store, "forged", job.etag)
+
+
+def test_a_token_record_in_a_human_gated_job_is_never_served_as_passed(project_tmp: Path) -> None:
+    """The reviewer's probe: ``completed`` after a forged reviewable record, no deliverable."""
+
+    store = job_store(project_tmp)
+    job = human_running_job(store, "probe")
+    retain(store, "probe", reviewable=True)
+    with pytest.raises(CorrectionJobConflictError):
+        store.transition("probe", State.COMPLETED, expected_etag=job.etag, candidate_index=0)
+    assert store.read_deliverable("probe") is None
+    current = store.current_deliverable("probe")
+    assert current is None or not current.label.is_pass
+
+
+def test_a_record_without_a_token_still_completes_in_a_human_gated_job(project_tmp: Path) -> None:
+    """The guard is keyed on the token only: an ordinary reviewed candidate is unchanged."""
+
+    store = job_store(project_tmp)
+    job = human_running_job(store, "ordinary")
+    retain(store, "ordinary", reasons=("some_other_reason",), reviewable=True)
+    done = store.transition("ordinary", State.COMPLETED, expected_etag=job.etag, candidate_index=0)
+    assert done.state is State.COMPLETED
 
 
 # --- the label ----------------------------------------------------------------------------------
