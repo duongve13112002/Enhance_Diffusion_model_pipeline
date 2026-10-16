@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -246,6 +246,8 @@ def label(**updates: Any) -> MergedEscalation:
         "repaired": False,
         "claude_failure": None,
     }
+    if updates.get("repaired") is True:
+        values.setdefault("repair_baseline", "first_verdicts")
     values.update(updates)
     return MergedEscalation(**values)
 
@@ -266,6 +268,9 @@ def label(**updates: Any) -> MergedEscalation:
         {"claude_failure": "has spaces"},
         {"claude_failure": "x" * 65},
         {"surplus": 1},
+        {"repair_baseline": "none"},  # a baseline without a repair
+        {"claude_calls": 2, "repaired": True, "repair_baseline": None},  # a repair without one
+        {"claude_calls": 2, "repaired": True, "repair_baseline": "first_reply"},  # not closed
     ],
 )
 def test_a_forged_label_is_refused(updates: dict[str, Any]) -> None:
@@ -276,8 +281,13 @@ def test_a_forged_label_is_refused(updates: dict[str, Any]) -> None:
 def test_a_window_label_names_no_local_failure_and_a_repair_is_the_second_call() -> None:
     window = label(trigger="failure_rate_window", local_failure=None)
     repaired = label(claude_calls=2, repaired=True)
+    unreadable = label(claude_calls=2, repaired=True, repair_baseline="none")
 
     assert window.local_failure is None and repaired.claude_calls == MAX_ESCALATION_CALLS
+    assert (repaired.repair_baseline, unreadable.repair_baseline) == ("first_verdicts", "none")
+    # Not repaired: the field is omitted, so the label keeps its M4 bytes.
+    assert "repair_baseline" not in label().model_dump(mode="json")
+    assert unreadable.model_dump(mode="json")["repair_baseline"] == "none"
 
 
 @given(
@@ -285,10 +295,16 @@ def test_a_window_label_names_no_local_failure_and_a_repair_is_the_second_call()
     local_failure=st.one_of(st.none(), st.sampled_from(["provider_failure", "bad code"])),
     calls=st.integers(-1, 4),
     repaired=st.booleans(),
+    baseline=st.sampled_from([None, "first_verdicts", "none", "first_reply"]),
     failure=st.one_of(st.none(), st.sampled_from(["plan_untrusted", "Bad"])),
 )
 def test_property_a_label_is_valid_exactly_when_it_says_something_consistent(
-    trigger: str, local_failure: str | None, calls: int, repaired: bool, failure: str | None
+    trigger: str,
+    local_failure: str | None,
+    calls: int,
+    repaired: bool,
+    baseline: str | None,
+    failure: str | None,
 ) -> None:
     # Catalogue 3.1: an independent oracle of the closed rules.
     valid = (
@@ -297,6 +313,8 @@ def test_property_a_label_is_valid_exactly_when_it_says_something_consistent(
         and (local_failure is None or local_failure == "provider_failure")
         and 0 <= calls <= MAX_ESCALATION_CALLS
         and not (repaired and calls < MAX_ESCALATION_CALLS)
+        and repaired == (baseline in ("first_verdicts", "none"))
+        and baseline in (None, "first_verdicts", "none")
         and (failure is None or failure == "plan_untrusted")
     )
     try:
@@ -305,6 +323,7 @@ def test_property_a_label_is_valid_exactly_when_it_says_something_consistent(
             local_failure=local_failure,
             claude_calls=calls,
             repaired=repaired,
+            repair_baseline=baseline,  # type: ignore[arg-type]
             claude_failure=failure,
         )
     except ValidationError:
@@ -336,6 +355,95 @@ def test_a_claude_reply_needs_a_label_and_a_label_needs_a_settled_claude_reply()
         check_escalation_label(
             label(claude_failure="plan_untrusted"), route="claude", applied=False, calls=2
         )
+    with pytest.raises(ValueError, match="no accepted route"):
+        check_escalation_label(None, route="local", applied=False, calls=1)
+
+
+def window_failed_label(**updates: Any) -> MergedEscalation:
+    """The only label a local reply may carry: a window-routed Claude call that did not settle."""
+
+    values: dict[str, Any] = {
+        "trigger": "failure_rate_window",
+        "local_failure": None,
+        "claude_failure": "claude_deadline_exceeded",
+    }
+    values.update(updates)
+    return label(**values)
+
+
+def test_a_local_reply_carries_a_label_only_after_a_window_routed_claude_failure() -> None:
+    # Sonnet F2 / Gemini F1: the one local-route label is the window trigger with a Claude failure.
+    check_escalation_label(window_failed_label(), route="local", applied=True, calls=2)
+    check_escalation_label(
+        window_failed_label(claude_calls=0, claude_failure="claude_budget_exhausted"),
+        route="local",
+        applied=True,
+        calls=1,
+    )
+    with pytest.raises(ValueError, match="only after a window-routed Claude failure"):
+        check_escalation_label(
+            label(claude_failure="plan_untrusted"), route="local", applied=True, calls=2
+        )
+    with pytest.raises(ValueError, match="exactly when Claude did not settle"):
+        check_escalation_label(
+            window_failed_label(claude_failure=None), route="local", applied=True, calls=2
+        )
+    # A per-request escalation starts after every local attempt failed: no local reply follows it.
+    with pytest.raises(ValueError, match="only after a window-routed Claude failure"):
+        check_escalation_label(
+            label(claude_failure="claude_deadline_exceeded"), route="local", applied=True, calls=2
+        )
+
+
+_LABELS = st.builds(
+    lambda trigger, calls, repaired, baseline, failure: label(
+        trigger=trigger,
+        local_failure="provider_failure" if trigger == "per_request" else None,
+        claude_calls=2 if repaired else calls,
+        repaired=repaired,
+        repair_baseline=baseline if repaired else None,
+        claude_failure=failure,
+    ),
+    trigger=st.sampled_from(["per_request", "failure_rate_window"]),
+    calls=st.integers(0, MAX_ESCALATION_CALLS),
+    repaired=st.booleans(),
+    baseline=st.sampled_from(["first_verdicts", "none"]),
+    failure=st.one_of(st.none(), st.just("plan_untrusted")),
+)
+
+
+@given(
+    escalation=st.one_of(st.none(), _LABELS),
+    route=st.sampled_from([None, "local", "claude"]),
+    applied=st.booleans(),
+    calls=st.integers(0, 4),
+)
+def test_property_a_route_and_label_agree_exactly_by_the_outcome_table(
+    escalation: MergedEscalation | None, route: str | None, applied: bool, calls: int
+) -> None:
+    # Sonnet F2 / Gemini F1: an independent table over (route, applied, label), written by outcome.
+    # An accepted reply always names its route, so (applied, no route) is outside the domain.
+    assume(not (applied and route is None))
+    if route is not None and not applied:
+        valid = False  # an unavailable call has no accepted route
+    elif escalation is None:
+        valid = route != "claude"  # a Claude reply is always labelled; local or none never was
+    elif escalation.claude_calls > calls:
+        valid = False
+    elif route == "claude":
+        valid = escalation.claude_failure is None and escalation.claude_calls >= 1
+    elif route == "local":
+        valid = escalation.trigger == "failure_rate_window" and (
+            escalation.claude_failure is not None
+        )
+    else:  # unavailable: the label names the Claude failure
+        valid = escalation.claude_failure is not None
+    try:
+        check_escalation_label(escalation, route=route, applied=applied, calls=calls)
+    except ValueError:
+        assert not valid
+    else:
+        assert valid
 
 
 def _result(**updates: Any) -> MergedCallResult:

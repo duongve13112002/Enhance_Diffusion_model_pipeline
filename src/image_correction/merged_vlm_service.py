@@ -28,7 +28,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, Protocol, cast
 
 from image_correction.auto_reference_artifacts import StoredReply
-from image_correction.merged_concept_evidence import EscalationTrigger, MergedEscalation
+from image_correction.merged_concept_evidence import (
+    EscalationTrigger,
+    MergedEscalation,
+    RepairBaseline,
+)
 from image_correction.merged_vlm_contract import (
     MergedMode,
     MergedReply,
@@ -573,6 +577,26 @@ class MergedVlmService:
     def descriptor(self) -> PlannerProviderDescriptor:
         return self._transport.descriptor
 
+    def authoring_descriptor(self, call: MergedCallResult) -> PlannerProviderDescriptor:
+        """The identity of the route whose reply ``call`` accepted (the local one if none was).
+
+        A Claude-accepted reply names the Claude route, never the local service: a record or a
+        verifier that read the local descriptor would take a Claude-authored ledger for a Qwen
+        one and overstate independence (decision 309). A call with no accepted reply authored
+        nothing, so the nominal local descriptor stands (its ledger is capped untrusted). The
+        accepted model must be the descriptor's own model, else the call is refused.
+        """
+
+        if call.route == "claude":
+            if self._escalation is None:
+                raise ValueError("a Claude reply needs the Claude route that accepted it")
+            descriptor = self._escalation.descriptor
+        else:
+            descriptor = self._transport.descriptor
+        if call.reply is not None and call.model != descriptor.model_id:
+            raise ValueError("the accepted reply's model is not its route's model")
+        return descriptor
+
     @property
     def stage_seconds(self) -> float:
         return self._stage_seconds
@@ -983,6 +1007,13 @@ class MergedVlmService:
             state.calls += 1
             state.claude_calls += 1
             state.repaired = repair
+            # A repair of an unreadable first reply has no verdicts to be held to: it is judged by
+            # the same parse, plan binding and survival checks as a first reply, and no more.
+            state.repair_baseline = (
+                None if not repair else ("first_verdicts" if first is not None else "none")
+            )
+            # The first reply's code stands if a repair is refused before it is sent (F5).
+            prior_failure = state.claude_failure
             state.claude_failure = None
             try:
                 completion = await route.complete(
@@ -1009,6 +1040,7 @@ class MergedVlmService:
                     state.calls -= 1
                     state.claude_calls -= 1
                     state.repaired = False
+                    state.repair_baseline = None
                 state.attempts.append(
                     PlannerAttemptEvidence(
                         provider_id=descriptor.provider_id,
@@ -1021,7 +1053,11 @@ class MergedVlmService:
                         escalation_failure_code=error.escalation_failure_code,
                     )
                 )
-                state.claude_failure = state.failure = error.code
+                # A repair the ledger or setup refused never reached Claude, so the first reply's
+                # code still names why the call has no reply (the refusal stays in the attempts).
+                state.claude_failure = state.failure = (
+                    prior_failure if repair and not error.sent else error.code
+                )
                 return
             state.replies.append(
                 StoredReply(
@@ -1202,6 +1238,7 @@ class MergedVlmService:
                 local_failure=state.local_failure,
                 claude_calls=state.claude_calls,
                 repaired=state.repaired,
+                repair_baseline=state.repair_baseline,
                 claude_failure=(
                     None
                     if accepted and state.route == "claude"
@@ -1256,6 +1293,7 @@ class _CallState:
         "local_failure",
         "model",
         "parsed",
+        "repair_baseline",
         "repaired",
         "replies",
         "reply",
@@ -1280,6 +1318,7 @@ class _CallState:
         self.claude_calls = 0
         self.claude_failure: str | None = None
         self.repaired = False
+        self.repair_baseline: RepairBaseline | None = None
 
     @property
     def escalation_open(self) -> bool:

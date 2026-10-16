@@ -40,6 +40,8 @@ MergedStatus = Literal["applied", "unavailable"]
 MergedRoute = Literal["local", "claude"]
 # The decision-236 labels of an escalated merged call (the count route's label is not one).
 EscalationTrigger = Literal["per_request", "failure_rate_window"]
+# What a repair was held to: the first reply's verdicts, or nothing (the first reply never parsed).
+RepairBaseline = Literal["first_verdicts", "none"]
 _CODE_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
 # Protocol-bound: the merged call and its one strict repair are the most Claude calls a job may
 # spend on it (the repair count is 0 or 1, ``triggers.per_request.repair_attempts``).
@@ -114,8 +116,11 @@ class MergedEscalation(_Model):
     ``local_failure``; ``failure_rate_window`` routed the job, so no local failure belongs to it).
     ``claude_calls`` counts the calls actually sent (the first and at most one repair; a call the
     ledger refused is not a call) and ``claude_failure`` is the closed code of the Claude side
-    when it did not produce the accepted reply. The label adds nothing to the verdicts: it only
-    names the route.
+    when it did not produce the accepted reply. ``repair_baseline`` names what a repair was held
+    to: ``first_verdicts`` (the first reply parsed, so no verdict may loosen) or ``none`` (it did
+    not parse, so the repaired reply stands on the same parse, plan binding and survival checks as
+    any first reply, and no more); it is omitted when nothing was repaired. The label adds
+    nothing to the verdicts: it only names the route.
     """
 
     trigger: EscalationTrigger
@@ -123,6 +128,9 @@ class MergedEscalation(_Model):
     claude_calls: StrictInt = Field(ge=0, le=MAX_ESCALATION_CALLS)
     repaired: StrictBool
     claude_failure: str | None = Field(pattern=_CODE_PATTERN)
+    repair_baseline: RepairBaseline | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_label(self) -> Self:
@@ -130,6 +138,8 @@ class MergedEscalation(_Model):
             raise ValueError("only a per-request escalation names the local failure it follows")
         if self.repaired and self.claude_calls < MAX_ESCALATION_CALLS:
             raise ValueError("a repair is the second Claude call")
+        if self.repaired != (self.repair_baseline is not None):
+            raise ValueError("a repair names its baseline and nothing else does")
         return self
 
 
@@ -142,13 +152,21 @@ def check_escalation_label(
 ) -> None:
     """The route and label of one call agree (shared by the call result and the record).
 
-    ``route`` is the route of the accepted reply. A Claude reply carries a label with no Claude
-    failure; a label with a Claude failure belongs to a call the Claude side did not settle
-    (unavailable, or accepted from the local route after a window-routed Claude failure); a
-    local reply with no label was never escalated; and the label never counts more calls than
-    the call made.
+    ``route`` is the route of the accepted reply. The allowed pairs are exhaustive:
+
+    * no label: a local reply or an unavailable call (a Claude reply always has one);
+    * a Claude reply: a label with no Claude failure and at least one Claude call;
+    * an unavailable call: a label with the Claude failure (the Claude side did not settle it);
+    * a local reply: a label only after a window-routed Claude failure (trigger
+      ``failure_rate_window`` with the Claude failure set), because that route asks Claude first
+      and then runs the local attempts; a per-request escalation starts after every local attempt
+      failed, so a local reply never follows it.
+
+    The label never counts more calls than the call made.
     """
 
+    if route is not None and not applied:
+        raise ValueError("an unavailable call has no accepted route")
     if escalation is None:
         if route == "claude":
             raise ValueError("a Claude reply carries its escalation label")
@@ -158,8 +176,8 @@ def check_escalation_label(
     claude_settled = applied and route == "claude"
     if claude_settled != (escalation.claude_failure is None):
         raise ValueError("a label names a Claude failure exactly when Claude did not settle it")
-    if route == "claude" and not applied:
-        raise ValueError("an unavailable call has no accepted route")
+    if applied and route == "local" and escalation.trigger != "failure_rate_window":
+        raise ValueError("a local reply carries a label only after a window-routed Claude failure")
     if claude_settled and escalation.claude_calls < 1:
         raise ValueError("a Claude reply follows at least one Claude call")
 
@@ -348,6 +366,7 @@ __all__ = [
     "MergedEscalation",
     "MergedRoute",
     "MergedStatus",
+    "RepairBaseline",
     "RowDropCode",
     "RowVerdict",
     "RuleReason",

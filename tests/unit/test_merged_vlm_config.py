@@ -34,7 +34,8 @@ from tests.unit.test_auto_reference_config import _references as reference_block
 from tests.unit.test_auto_reference_config import _with_references
 
 ROOT = Path(__file__).resolve().parents[2]
-BLOCK_MARKER = "# R3-MERGED-VLM"
+# The top-level block's own heading; the M4 role comment inside ``claude:`` starts the same way.
+BLOCK_MARKER = "# R3-MERGED-VLM (decisions"
 BASE: dict[str, Any] = {
     "mode": "off",
     "local_attempts": 1,

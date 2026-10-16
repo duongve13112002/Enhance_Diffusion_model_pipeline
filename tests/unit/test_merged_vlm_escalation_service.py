@@ -421,7 +421,64 @@ def test_an_unreadable_first_reply_is_repaired_and_the_repair_stands_on_its_own_
     assert outcome.failure is None and outcome.call.route == "claude"
     label = outcome.call.escalation
     assert label is not None and (label.claude_calls, label.repaired) == (2, True)
+    assert label.repair_baseline == "none"  # recorded: nothing parsed, so nothing to be held to
     assert json.loads(route.calls[1].user_text)["issues"] == ["not_json"]
+
+
+def test_the_label_names_what_a_repair_was_held_to() -> None:
+    held = RouteDouble(steps=(answering(GOLD, bad_plan=True), answering(GOLD)))
+    unheld = RouteDouble(steps=("not json at all", answering(GOLD)))
+    single = RouteDouble(default=answering(GOLD, bad_plan=True), repair_attempts=0)
+
+    labels = [run(execute(outage(), route)).call.escalation for route in (held, unheld, single)]
+
+    assert [(item.repaired, item.repair_baseline) for item in labels if item is not None] == [
+        (True, "first_verdicts"),
+        (True, "none"),
+        (False, None),
+    ]
+
+
+def _with_surplus_field(call: Any) -> str:
+    return json.dumps({**json.loads(oracle_reply(call, GOLD)), "surplus": "x"})
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        answering(GOLD),
+        answering(GOLD, bad_plan=True),
+        answering({"cat_c": "wanted", "hat_c": "wanted"}),
+        answering(GOLD, prompt="a red cat sitting"),
+        _with_surplus_field,
+        "not json either",
+    ],
+    ids=["good", "bad_plan", "keeps_every_concept", "new_prompt", "surplus_field", "unreadable"],
+)
+def test_a_repair_of_an_unreadable_reply_is_judged_exactly_like_a_first_reply(later: Any) -> None:
+    # Sonnet F4 / Gemini F3: with no baseline the repaired reply stands on the same parse, plan
+    # binding and survival checks as a first reply (never fewer): the same text gives the same
+    # outcome whether it arrives first or as the repair of an unreadable reply.
+    repaired = run(execute(outage(), RouteDouble(steps=("not json at all", later))))
+    first = run(execute(outage(), RouteDouble(steps=(later,), repair_attempts=0)))
+
+    def seen(outcome: MergedStepOutcome) -> tuple[Any, ...]:
+        return (
+            outcome.failure if outcome.failure != "repair_loosened_verdict" else "loosened",
+            outcome.ledger_trusted,
+            outcome.reply,
+            outcome.prompt,
+            outcome.planning.decision,
+        )
+
+    assert seen(repaired) == seen(first)
+    assert (repaired.call.route, repaired.call.escalation is not None) == (
+        first.call.route,
+        True,
+    )
+    if repaired.reply is not None:
+        label = repaired.call.escalation
+        assert label is not None and label.repair_baseline == "none"
 
 
 # ----------------------------------------------------------------------------- failures
@@ -450,6 +507,73 @@ def test_budget_exhaustion_fails_closed_and_is_not_counted_as_a_call() -> None:
     last = outcome.attempts[-1]
     assert last.attempt is PlannerAttemptKind.FALLBACK
     assert last.escalation_failure_code is PlannerEscalationFailureCode.BUDGET_EXHAUSTED
+
+
+@pytest.mark.parametrize(
+    ("error", "failure"),
+    [
+        (
+            MergedEscalationError(
+                CLAUDE_BUDGET_EXHAUSTED,
+                PlannerAttemptOutcome.RATE_LIMITED,
+                sent=False,
+                escalation_failure_code=PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+            ),
+            CLAUDE_BUDGET_EXHAUSTED,
+        ),
+        (
+            MergedEscalationError(
+                CLAUDE_USD_BUDGET_EXHAUSTED,
+                PlannerAttemptOutcome.RATE_LIMITED,
+                sent=False,
+                escalation_failure_code=PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+            ),
+            CLAUDE_USD_BUDGET_EXHAUSTED,
+        ),
+        (
+            MergedEscalationError(
+                "claude_setup_refused", PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False
+            ),
+            "claude_setup_refused",
+        ),
+    ],
+    ids=["budget", "usd", "setup"],
+)
+def test_a_repair_that_is_never_sent_leaves_the_first_replys_code_standing(
+    error: MergedEscalationError, failure: str
+) -> None:
+    # Sonnet F5: the first reply was readable but refused; the repair was not admitted. Why the
+    # call has no reply is still the first reply's code, and the refusal stays in the attempts.
+    route = RouteDouble(steps=(answering(GOLD, bad_plan=True), error))
+
+    outcome = run(execute(outage(), route))
+
+    assert len(route.calls) == 2 and outcome.reply is None and not outcome.ledger_trusted
+    assert outcome.failure == PLAN_UNTRUSTED
+    label = outcome.call.escalation
+    assert label is not None and label.claude_failure == PLAN_UNTRUSTED
+    assert (label.claude_calls, label.repaired, label.repair_baseline) == (1, False, None)
+    assert outcome.call.calls == 2  # the local attempt and the one Claude call that was sent
+    last = outcome.attempts[-1]
+    assert (last.attempt, last.outcome) == (PlannerAttemptKind.REPAIR, error.outcome)
+    assert last.escalation_failure_code is error.escalation_failure_code
+    assert failure not in (label.claude_failure, outcome.failure)
+
+
+def test_a_repair_that_was_sent_and_failed_reports_its_own_code() -> None:
+    # The contrast to F5: a sent repair that failed is the standing failure.
+    error = MergedEscalationError(
+        "claude_response_failure", PlannerAttemptOutcome.RESPONSE_FAILURE, sent=True
+    )
+    route = RouteDouble(steps=(answering(GOLD, bad_plan=True), error))
+
+    outcome = run(execute(outage(), route))
+
+    assert outcome.failure == "claude_response_failure"
+    label = outcome.call.escalation
+    assert label is not None and label.claude_failure == "claude_response_failure"
+    assert (label.claude_calls, label.repaired) == (2, True)
+    assert label.repair_baseline == "first_verdicts"
 
 
 def test_the_usd_guard_refusal_keeps_its_own_code() -> None:

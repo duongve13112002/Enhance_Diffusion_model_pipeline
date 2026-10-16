@@ -47,6 +47,8 @@ class MergedGenerationPlan:
 
     outcome: MergedStepOutcome
     concepts: tuple[RetrievedConcept, ...]
+    # The route that authored the accepted reply (Claude after an escalation), never the local
+    # service by default: the plan's provider and model identity come from here.
     descriptor: PlannerProviderDescriptor
     # ``merged_vlm.reference_leak_min_span_bytes``: the shortest copied span that is a leak.
     leak_min_span_bytes: int
@@ -167,7 +169,7 @@ class MergedGenerationStep:
         return MergedGenerationPlan(
             outcome=outcome,
             concepts=retrieved,
-            descriptor=self._service.descriptor,
+            descriptor=self._service.authoring_descriptor(outcome.call),
             leak_min_span_bytes=self._leak_min_span_bytes,
         )
 
