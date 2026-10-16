@@ -1177,6 +1177,53 @@ async def test_concrete_production_retrieval_requests_overlap(
 
 
 @pytest.mark.asyncio
+async def test_public_retrieval_deadline_is_independent_of_the_loop_clock_origin(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = _production_runtime(project_root, project_tmp, public_request_timeout_ms=30_000)
+    store = KnowledgeStore(
+        project_tmp,
+        runtime.database_path,
+        runtime.blob_root,
+        runtime.store_limits,
+    )
+    _write(store, _corpus())
+    service = ConcreteKnowledgeProductionService(
+        store=store,
+        runtime=runtime,
+        embeddings=_ProductionEmbedding(),
+        now=lambda: NOW,
+    )
+    await service.start_index_build(actor_id="curator-1", idempotency_key="clock-build")
+    ready = await _wait_until_ready(service)
+    await service.activate_index(
+        build_id=ready.build_id,
+        actor_id="curator-1",
+        expected_etag=ready.etag,
+    )
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    monkeypatch.setattr(loop, "time", lambda: real_time() + 1_000_000.0)
+    ledger = _ledger()
+    result = await service.retrieve(
+        RetrievalRequest(
+            requirementId=ledger.requirements[0].id,
+            query=ledger.requirements[0].text,
+            language="en",
+            domain="vietnamese_uniform",
+            limit=1,
+            ledger=ledger,
+            applicabilityContext=_context(),
+        )
+    )
+    assert result.snapshot_id
+    monkeypatch.undo()
+    await service.close()
+
+
+@pytest.mark.asyncio
 async def test_public_retrieval_deadline_includes_embedding_work(
     project_root: Path,
     project_tmp: Path,
