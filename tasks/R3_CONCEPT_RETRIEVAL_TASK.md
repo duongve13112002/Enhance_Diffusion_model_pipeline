@@ -2041,3 +2041,64 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - Re-deriving pass 1: it equals `b25-levers-fit`.
   - Measuring the glued-scan cost (`glued_cost.out`).
   - Using the `-wt` profile on this code: it is refused (decision 371 and svcres B1).
+
+## Batch 6 part B review (Sonnet 5.5 `claude-sonnet-5-5`, 2026-10-16; fresh reviewer; read-only; `git diff 7b2e6606 4f286b5b`)
+
+**Step 0 (read-only role).** Unknowns: none blocking. Finish line: the five brief checks, one test run, `explore`, at most 3 mutants, findings and a verdict. No GPU, network, lint or Git writes.
+
+**Verdict: RETURN** (one P2, fixed in a few lines; three P3 nonblocking). Everything else holds: the (d) shortfall is reported truthfully and nothing is loosened.
+
+### Findings
+
+| # | Sev | Where | Input / probe | Observed vs expected | Minimal fix | Evidence |
+|---|---|---|---|---|---|---|
+| F1 | P2 | `src/image_correction/concept_model_pool.py:329-339` (`_stopper`) | A warm pool holds `reranker`. `backend.aclose()` raises (a child that did not exit). `pool.aclose()` is called twice, as `AsyncResourceManager` itself does when a `STOP_FAILED` member is re-acquired (`resources.py:728-743`) or the pool is closed again. Probe with a labelled lease double. | Observed log: `lease:acquire, aclose, aclose#1:ResourceLifecycleError, lease:release, aclose#2:ok`. The second stop finds `_backends` already popped (line 331), skips `aclose`, settles `STOPPED` and releases the host lease, so a peer gets the GPU while the backend whose close failed is never closed again. Expected: a failed or overrun close keeps the member and its lease until a close succeeds (the comment at line 333 states this). The on-demand path is identical (`_held` lease is released on the retry). | Pop the backend only after `aclose` succeeds (`get`, `await wait_for(...)`, then `pop`); release the lease after that. Add a test: failed `aclose`, second `pool.aclose()` calls `aclose` again and the lease is released only after it succeeds. `test_a_slow_unload_fails_and_keeps_its_state` (`test_concept_model_pool.py:455`) checks only the first stop. | reproduced (probe, deleted) |
+| F2 | P3 | `tests/unit/test_negation_checks.py:669-690` | Mutant: `cue_skeletons()` without `\| _FOREIGN_PLAIN` (scratch copy). | 528 passed (3 fewer parametrized cases: `menos`, `personne`, `salvo`). The generated cases come from the function under test (`_GENERATED` uses `cue_skeletons()`), so only the 5 hand-picked members (`except`, `ninguem`, `otherthan`, `nothing`, `khong`) check the tables. Expected: each gate table named separately by an independent assertion, so a dropped table fails. (Dropping `_FOREIGN_NEVER_LIFTED` is an equivalent mutant: 0 skeletons unique to it.) Per-table skeletons unique to one table: `_ENGLISH_NEGATION` 30, `_LIFTABLE_CUES` 76, `_ZERO_WORDS` 11, `_FOREIGN_PLAIN` 3, `_ACCENTED_CUES` 1, `_CUE_BIGRAMS` 7. | Assert, per table, that every member of 4+ ASCII letters (after `skeleton_text`/joining) is in `_GLUED_SKELETONS`. | reproduced |
+| F3 | P3 | `configs/services/concept-models.h200.example.yaml:21-23`; `concept_model_pool.py` (no cross-check) | Footprints are free declarations. The embedder profile declares `ram_budget_bytes` 8 GiB, `cpu_threads` 4 (`embedding-gemma2.example.yaml:102-103`); the pool charges 6 GiB and 2. | With the members' own budgets: RAM 4+6+8 = 18 GiB > 16 GiB, CPU 1+1+4 = 6 > 4, so the three do not fit the approved budget; they "fit" only through the under-declared embedder. Disclosed in the report as a PM decision pending user review. Also only the reranker has a loader; `use("restorer")` and `use("embedder")` raise the named `ConceptModelPoolError` ("has no loader"), which is an honest refusal, not a stub. The Result line "3 members resident" is true of the profile and of the doubles, not of any real run. | PM decision before the embedder loader exists: lower the embedder's own cap to a measured value, or raise the pool budget; consider a check that a footprint is not below its member profile's budget. | code inspection |
+| F4 | P3 | `concept_model_pool.py:234`, `:180-204` | `ConceptModelPoolSettings.model_validate(...)` then `ConceptModelPool(settings, ...)`. | The host-total refusal (`_check_host`) runs only inside `load_concept_model_pool`; the constructor does not repeat it. Today's only consumer (`rerank_pool`) uses the loader. | Document that settings must come from the loader, or call the host check in the constructor. | code inspection |
+
+Notes (nonblocking):
+
+- **Coupling with R3-GATE-SPACED-VI** (worktree `r3-gate-spaced-vi`, commits `9c33dff5`, `e349521d`): it changes `_SPACED_CUES` (now `_ZERO_WORDS | _ENGLISH_NEGATION | _LIFTABLE_CUES | _FOREIGN_PLAIN | _ACCENTED_CUES`) and `_token_skeleton`/`skeleton_text` (strips U+0345). It does not touch the tables, so a textual merge with `cue_skeletons()` should be clean. Two risks: (a) `cue_skeletons()` reads seven private tables, so a rename there breaks the import of `negation_checks` (loud, fail-closed); (b) after both merge there are two separate unions of the same tables (`_SPACED_CUES` and `cue_skeletons()`), which can drift. Prefer one derived source after both land. A U+0345 change in `skeleton_text` can alter only accented Greek cues in `_ACCENTED_CUES`; `cue_skeletons` keeps its ASCII-alpha assertion.
+- Report wording: "non-gold median 0.014, p95 0.752" is the 4,427 `other` units (`compare.out:20`); the 102 forbidden units (median 0.134, p95 0.934, max 0.9916) are separate. The fit negatives are both (4,529), so the max 0.9948 and the refusal are unaffected.
+- The fit command hashes the bytes it reads (`entailment_fit.py:165-167`); the rerank report does not carry its own rows hash. This is the repository's existing pattern (`fit-acceptance`), not new.
+- The pass-1 prompt is still spliced without the marker refusal; only (d) refuses markers (stated scope; pass 1 orders, never accepts).
+- A warm GPU pool whose host file declares peers that have not published `gpu-lease/2` unloads at once (tested, fail closed); the 900 s residency only applies while declared peers are live.
+
+### Check results
+
+1. **(d) fit:** correct and truthful.
+   - The committed fit is refused: `f26-entail-floor.out` shows `weak_separation`, base 0.9948, floor 1.0148, 855 positives, 4,529 negatives. At that candidate floor accepted recall is 0 and the abstain rate 1.0, labelled not admissible. `fit_floor` (`entailment_check.py:211-240`) applies 0 false + 0.02 margin; it checks too-few units first, then floor ≥ 1.0. Nothing is loosened.
+   - Figures match the evidence: 5,384 slot candidates (855 + 4,529), 0 `not_run`, 0 truncated pairs; gold median 0.9012, p95 0.9962; the diagnostic table rows (0.9948 / 0.069 / 0.084 / 0.000; 0.9930 / 0.114; 0.9908 with 1 forbidden; 0.9047 / 0.478 / 0.508 / 0.342 with 7 forbidden) equal `diag.out`; per-slice fits equal `compare.out:44-59`; accept-eligible r@5 0.9344 / 0.9544 / 0.8421, drop 11.2.
+   - `SHA256SUMS` checks out (16 files OK; its own digest `04dc02a6…`).
+   - The identity hash is bound: `d26` report `inputs.entailment_identity_sha256 = 1e71a369…` (differs from the first pass `0ce0f168…`), repeated in `f26`; the profile, pool profile and reranker profile hashes equal the committed files (`sha256sum`: `5c93a85f…`, `65c32e71…`, `8ba07eec…`).
+   - `entailment_prompt_scoring` is a required key (`rerank_pool.py` `RerankEvalProfile`); tests: missing key (`test_rerank_pool_refuses_a_profile_without_an_entailment_key`), unknown value, `max…` without restorations, override `original_only` (`test_retrieval_eval_cli.py:1302, 2489`, 2991-2995).
+   - `restored_only` is judged on the original prompt only: code (`entail`, `vouched`; `combine`) and test (`:2942-2974`); the author's mutant M5 and my read agree.
+2. **Warm pool (388):**
+   - Budgets are right: VRAM 12,884,901,888 (12 GiB), RAM 17,179,869,184 (16 GiB), CPU 4, 3 resident, idle 900 s, poll 5 s (profile value; override test with 1 s and 2.5 s). Member sum 8 GiB VRAM, 16 GiB RAM, 4 CPU.
+   - The 8 GB refusal comes from the host file's GPU `vram_total_bytes` (`_check_host`); no model or host name in source; tested with the 8 GB host and a fitting small warm pool.
+   - Unload: on idle (fake-clock-free test with real 0.3 s), on contention, on `aclose`, on failed load (lease released), on a slow close (state `stop_failed`). Cancellation relies on `AsyncResourceLease.release` (shielded) and the starter's `except BaseException`; no cancellation test in the pool file. Retry after a failed close is F1.
+   - The embedder (and restorer) loader is absent: an honest named refusal, not a stub (no success-shaped body); see F3 for the claim limits.
+3. **Glued scan:** 23 → 246 skeletons confirmed (probe); derived from the gate tables through `cue_skeletons()` plus the replacement/removal runs, not a copied list; nothing from the old hand list is dropped. The cost is reported honestly: 36 of 1,142 queries change checks, 31 top-10 admissions lost, 1 gold (top 5), r@5 −0.0012, causes `lack` (black) 16, `aint` 9, `cant` 3. Weak test oracle: F2. Coupling: note above.
+4. **Ignored local profiles:** `configs/evaluation/r3-concept-eval-gemma2-gpu-wt2.local.yaml` and `diacritics-restorer-wt.local.yaml` exist in the root checkout (not the worktree); `git check-ignore` matches `.gitignore:20` (`configs/evaluation/*.local.yaml`) for both; neither is tracked; no committed file under `src`, `scripts`, `tests`, `configs`, `docs`, `tools` names them. They hold no secret value: only empty `*_file:` keys and the existing path `./.secrets/huggingface.token` (a path, not read by me).
+5. **First-pass identity:** `compare.out:14-15`: d26 vs `b25-levers-fit`, 1,142/1,142 rows, same reranked order on all 1,142, 57,966 pairs, max |diff| 0. `rs26` = `rs24` outside latency (1,142 rows) and `g26` = `g24` (4,638 rows) at `compare.out:11-13`. Claim holds.
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| Correctness, edge and failure paths | one P2 (F1); (d) veto, strict `>`, top-k slots, marker refusal, restored-only rule read and tested clean |
+| Security, secrets | clean (no secret in ignored profiles; special-token and template-field injection refused for (d)) |
+| Evidence binding | clean for (d): identity, report, rows, profile hashes; pre-existing rows-hash pattern noted |
+| Configuration audit | clean: five (d) keys and pool keys required with override and refusal tests; F3 and F4 are P3 |
+| Lifecycle, cleanup | F1; load failure, idle, contention, close, test end otherwise clean; no cancellation test (P3 gap, inside F1's test addition) |
+| Tests and mutants | F2 |
+| Docs | deferred to acceptance by the batch rule |
+
+### Checks run (once each)
+
+- `test_slot.py`: `test_concept_model_pool`, `test_entailment_check`, `test_negation_checks`, `test_qwen_reranker_backend`, `test_retrieval_eval_cli`, `-n 2`, `-o pythonpath=<worktree>/src`: **817 passed** (59 s).
+- Hypothesis `explore` (2000 examples): the four `test_property_*` tests plus floor, marker and glued selections: **395 passed**, no property failure.
+- Mutants (4 runs, one over the limit of 3: M-a proved equivalent only after I probed the tables; scratch copies, import origin asserted; deleted): **M-a** `cue_skeletons` without `_FOREIGN_NEVER_LIFTED`: equivalent (0 unique); **M-b** without `_FOREIGN_PLAIN`: survived (F2); **M-c** `_folded` without Cf stripping: killed (`test_entailment_refuses_template_markers_and_special_tokens[...​...]`); **M-d** `entail` marker check without the special tokens: killed (2 failed). The probe for F1 was a labelled-double script (deleted).
+- `not_run`: lint and mypy (brief), GPU/H200 (brief), full suite (worktree rule).
+- Scratch `.tmp/b6b-rev/` removed; nothing left running; no Git writes.
