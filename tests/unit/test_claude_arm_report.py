@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +29,10 @@ from image_correction.vlm_arm import (
     ARM_HAIKU_PRIMARY,
     ARM_LABELS,
     ARM_UNLABELLED,
+    RunArmError,
     VlmArm,
+    bound_identity,
+    run_arm_identity,
 )
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_arm_ledger import admission, reserve
@@ -97,15 +102,18 @@ def completed(*prompts: str) -> FakeService:
     )
 
 
-def attributed(provider: str) -> dict[str, Any]:
+def attributed(provider: str, *entries: str) -> dict[str, Any]:
     record = _completed_record()
     record["planner_attribution"] = {
         "planner_provider": provider,
-        "attempt_sequence": [],
+        "attempt_sequence": list(entries),
         "reason_code": None,
         "untrusted_cause": None,
     }
     return record
+
+
+ARM_ENTRY = "escalation:normal:succeeded"
 
 
 def test_a_haiku_run_writes_its_arm_beside_the_environment_and_stamps_every_row(
@@ -150,8 +158,10 @@ def test_a_haiku_job_authored_by_the_local_planner_is_a_conflict_and_fails_the_r
 ) -> None:
     service = FakeService(
         {
-            "prompt a": FakeScript([_State.COMPLETED], attributed("claude_haiku")),
-            "prompt b": FakeScript([_State.COMPLETED], attributed("local")),
+            "prompt a": FakeScript([_State.COMPLETED], attributed("claude_haiku", ARM_ENTRY)),
+            "prompt b": FakeScript(
+                [_State.COMPLETED], attributed("local", "local:normal:succeeded")
+            ),
         }
     )
 
@@ -161,6 +171,11 @@ def test_a_haiku_job_authored_by_the_local_planner_is_a_conflict_and_fails_the_r
     rows = {row["case_id"]: row for row in summary["cases"]}
     assert "vlm_arm_conflict" not in rows["e2e-a"]
     assert rows["e2e-b"]["vlm_arm_conflict"] == "planner_not_claude"
+    # The row's label is the route that planned it: the local job is not Haiku evidence (F5).
+    assert (rows["e2e-a"]["vlm_arm"], rows["e2e-b"]["vlm_arm"]) == (
+        ARM_HAIKU_PRIMARY,
+        ARM_DEFAULT_ROUTE,
+    )
 
 
 def test_a_failed_arm_job_stays_in_the_denominator(tmp_path: Path) -> None:
@@ -216,26 +231,82 @@ def test_the_counter_reads_the_arm_window_of_the_decision(project_tmp: Path) -> 
 # ----------------------------------------------------------------------------- the unblinder
 
 
+def write_run(
+    root: Path,
+    name: str,
+    record: dict[str, Any],
+    case_ids: list[str],
+    *,
+    summary_record: dict[str, Any] | None = None,
+    row_label: str | None = None,
+) -> str:
+    """A finished evaluation run directory (arm file and summary) as ``run_plan`` writes it."""
+
+    run = root / "runs/e2e-test" / name
+    run.mkdir(parents=True)
+    (run / "vlm-arm.json").write_text(json.dumps(record), encoding="utf-8")
+    rows = [
+        {"case_id": case_id, "status": "completed", "vlm_arm": row_label or record["arm"]}
+        for case_id in case_ids
+    ]
+    summary = {"vlm_arm": summary_record or record, "cases": rows}
+    (run / "run-summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    return f"runs/e2e-test/{name}"
+
+
 def labelled_environment(
     tmp_path: Path, arms: dict[int, str | None], *, roles: Any = None
 ) -> dict[str, Any]:
-    """The tiny synthetic dataset with ``vlm_arm`` (and ``vlm_roles``) on the given cases."""
+    """The tiny synthetic dataset whose given cases ran in a run directory of the given arm.
+
+    The manifest names only the run (``run_directory``); the label and role table come from the
+    run's own files. ``unlabelled_legacy`` is the one label that needs no run record.
+    """
 
     env = _create_synthetic_environment(tmp_path)
+    cases = env["manifest_cases"]
+    by_label: dict[str, list[int]] = {}
     for index, label in arms.items():
-        identity = env["manifest_cases"][index - 1]["hidden_arm_identity"]
         if label is not None:
-            identity["vlm_arm"] = label
+            by_label.setdefault(label, []).append(index)
+    for label, indexes in by_label.items():
+        if label == ARM_UNLABELLED:
+            for index in indexes:
+                cases[index - 1]["hidden_arm_identity"]["vlm_arm"] = label
+            continue
+        record = (HAIKU if label == ARM_HAIKU_PRIMARY else DEFAULT).as_record()
         if roles is not None:
-            identity["vlm_roles"] = roles
-    env["manifest_file"].write_text(json.dumps(env["manifest_cases"]), encoding="utf-8")
+            record = {**record, "roles": roles}
+        run = write_run(
+            env["root_dir"], f"run-{label}", record, [cases[i - 1]["case_id"] for i in indexes]
+        )
+        for index in indexes:
+            cases[index - 1]["hidden_arm_identity"]["run_directory"] = run
+    env["manifest_file"].write_text(json.dumps(cases), encoding="utf-8")
     return env
 
 
+def page(env: dict[str, Any], name: str = "page") -> tuple[Path, Path]:
+    return generate_label_page(
+        manifest_path=env["manifest_file"],
+        seed=SEED,
+        output_dir=env["root_dir"] / name,
+        key_dir=env["root_dir"] / (name + "_keys"),
+        page_version="1.0.0",
+        root_dir=env["root_dir"],
+    )
+
+
 def unblind(
-    env: dict[str, Any], *, usable: dict[int, str] | None = None
+    env: dict[str, Any],
+    *,
+    usable: dict[int, str] | None = None,
+    edit_key: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Generate the page, rate every case satisfied, and unblind; ``usable`` overrides per case."""
+    """Generate the page, rate every case satisfied, and unblind; ``usable`` overrides per case.
+
+    ``edit_key`` changes the private key between the two steps (a stale or tampered key).
+    """
 
     output_dir = env["root_dir"] / "label_page"
     _, key_path = generate_label_page(
@@ -247,6 +318,9 @@ def unblind(
         root_dir=env["root_dir"],
     )
     key = json.loads(key_path.read_text(encoding="utf-8"))
+    if edit_key is not None:
+        edit_key(key)
+        key_path.write_text(json.dumps(key), encoding="utf-8")
     responses = []
     for index in range(1, 51):
         case_id = f"e2e-{index:03d}"
@@ -391,13 +465,11 @@ def test_the_haiku_section_prints_the_role_to_provider_table(tmp_path: Path) -> 
     assert "| verification | local_vlm | n/a |" in report
 
 
-def test_a_haiku_section_without_a_recorded_table_says_so(tmp_path: Path) -> None:
-    payload, report = unblind(
-        labelled_environment(tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY))
-    )
+def test_a_haiku_section_without_a_recorded_table_says_so() -> None:
+    lines = _unblind_mod._role_table_lines(None, required=True)
 
-    assert payload["arms"][ARM_HAIKU_PRIMARY]["roles"] is None
-    assert "Role-to-provider table**: not recorded" in report
+    assert lines == ["- **Role-to-provider table**: not recorded in the case identities."]
+    assert _unblind_mod._role_table_lines(None, required=False) == []
 
 
 def test_the_role_table_is_never_hidden_from_the_key_or_shown_to_the_rater(
@@ -424,7 +496,12 @@ def test_the_cases_of_one_arm_must_record_the_same_table(tmp_path: Path) -> None
         tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY), roles=ROLES
     )
     other = [{**ROLES[0], "model": "claude-other-9"}, ROLES[1]]
-    env["manifest_cases"][0]["hidden_arm_identity"]["vlm_roles"] = other
+    first = env["manifest_cases"][0]
+    # Case 1 ran in another Haiku run that recorded another table: each run is consistent, but
+    # the cases of one arm must not mix tables.
+    first["hidden_arm_identity"]["run_directory"] = write_run(
+        env["root_dir"], "run-other", {**HAIKU.as_record(), "roles": other}, [first["case_id"]]
+    )
     env["manifest_file"].write_text(json.dumps(env["manifest_cases"]), encoding="utf-8")
 
     with pytest.raises(_unblind_mod.ValidationError, match="different role tables"):
@@ -443,7 +520,7 @@ def test_the_cases_of_one_arm_must_record_the_same_table(tmp_path: Path) -> None
         [{"role": "merged vlm", "provider": "claude-api", "model": None}],
         [{"role": "merged_vlm", "provider": "claude-api", "model": None, "extra": 1}],
         [{"role": "<b>", "provider": "claude-api", "model": None}],
-        [ROLES[0]] * 9,
+        [ROLES[0]] * 13,
     ],
 )
 def test_a_malformed_role_table_is_refused_by_the_page_and_the_unblinder(
@@ -451,15 +528,8 @@ def test_a_malformed_role_table_is_refused_by_the_page_and_the_unblinder(
 ) -> None:
     env = labelled_environment(tmp_path, {1: ARM_HAIKU_PRIMARY}, roles=roles)
 
-    with pytest.raises(ValueError, match="not a role table"):
-        generate_label_page(
-            manifest_path=env["manifest_file"],
-            seed=SEED,
-            output_dir=env["root_dir"] / "page",
-            key_dir=env["root_dir"] / "page_keys",
-            page_version="1.0.0",
-            root_dir=env["root_dir"],
-        )
+    with pytest.raises(ValueError, match="role table"):
+        page(env)
     case = {"case_id": "e2e-001", "hidden_arm_identity": {"vlm_roles": roles}}
     with pytest.raises(_unblind_mod.ValidationError, match="not a role table"):
         _unblind_mod.arm_role_table([case])
@@ -514,6 +584,376 @@ def test_a_case_without_a_label_is_partitioned_as_legacy() -> None:
 
     assert sorted(parts) == [ARM_HAIKU_PRIMARY, ARM_UNLABELLED]
     assert [case["case_id"] for case in parts[ARM_UNLABELLED]] == ["a", "b"]
+
+
+# ----------------------------------------------------------------------------- run-bound labels
+# F2 (bug class: a label that reaches a report by hand-copying). Invariant: the arm of every
+# reported case is derived by code from its run directory's arm file and summary, and a manifest
+# or key that omits, contradicts or invents it is refused; sibling forms are swept below.
+
+HAIKU_RUN = "runs/e2e-test/run-haiku_primary"
+
+
+def edit_manifest(env: dict[str, Any], edit: Callable[[list[dict[str, Any]]], None]) -> None:
+    edit(env["manifest_cases"])
+    env["manifest_file"].write_text(json.dumps(env["manifest_cases"]), encoding="utf-8")
+
+
+def move_images_into_run(env: dict[str, Any], index: int, run: str) -> None:
+    case = env["manifest_cases"][index - 1]
+    case_dir = env["root_dir"] / run / case["case_id"]
+    case_dir.mkdir(parents=True)
+    for field in ("generation_image_path", "corrected_image_path"):
+        source = env["root_dir"] / case[field]
+        shutil.copyfile(source, case_dir / source.name)
+        case[field] = (case_dir / source.name).relative_to(env["root_dir"]).as_posix()
+    env["manifest_file"].write_text(json.dumps(env["manifest_cases"]), encoding="utf-8")
+
+
+def test_the_page_fills_the_label_and_the_table_from_the_run_by_code(tmp_path: Path) -> None:
+    env = labelled_environment(
+        tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY), roles=ROLES
+    )
+    assert all("vlm_arm" not in case["hidden_arm_identity"] for case in env["manifest_cases"])
+
+    _, key_path = page(env)
+
+    identity = json.loads(key_path.read_text(encoding="utf-8"))["hidden_arm_identity"]["e2e-001"]
+    assert identity["vlm_arm"] == ARM_HAIKU_PRIMARY and identity["vlm_roles"] == ROLES
+    assert identity["run_directory"] == HAIKU_RUN
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        {"vlm_arm": ARM_DEFAULT_ROUTE},
+        {"vlm_arm": ARM_UNLABELLED},
+        {"vlm_roles": [{"role": "merged_vlm", "provider": "local_vlm", "model": None}]},
+    ],
+)
+def test_a_hand_written_claim_that_contradicts_the_run_is_refused(
+    tmp_path: Path, claim: dict[str, Any]
+) -> None:
+    env = labelled_environment(tmp_path, {1: ARM_HAIKU_PRIMARY})
+    edit_manifest(env, lambda cases: cases[0]["hidden_arm_identity"].update(claim))
+
+    with pytest.raises(ValueError, match="contradicts its run"):
+        page(env)
+
+
+@pytest.mark.parametrize("label", [ARM_HAIKU_PRIMARY, ARM_DEFAULT_ROUTE])
+def test_an_arm_claimed_by_hand_with_no_run_record_is_refused(tmp_path: Path, label: str) -> None:
+    env = _create_synthetic_environment(tmp_path)
+    edit_manifest(env, lambda cases: cases[0]["hidden_arm_identity"].update({"vlm_arm": label}))
+
+    with pytest.raises(ValueError, match="no run record backs"):
+        page(env)
+
+
+def test_a_role_table_claimed_by_hand_with_no_run_record_is_refused(tmp_path: Path) -> None:
+    env = _create_synthetic_environment(tmp_path)
+    edit_manifest(env, lambda cases: cases[0]["hidden_arm_identity"].update({"vlm_roles": ROLES}))
+
+    with pytest.raises(ValueError, match="no run record backs"):
+        page(env)
+
+
+def test_a_manifest_may_not_omit_the_run_of_images_that_sit_inside_it(tmp_path: Path) -> None:
+    env = labelled_environment(tmp_path, {1: ARM_HAIKU_PRIMARY})
+    move_images_into_run(env, 1, HAIKU_RUN)
+    edit_manifest(env, lambda cases: cases[0]["hidden_arm_identity"].pop("run_directory"))
+
+    with pytest.raises(ValueError, match="must name that run"):
+        page(env)
+
+
+def test_a_manifest_may_not_name_another_run_for_images_that_sit_inside_a_run(
+    tmp_path: Path,
+) -> None:
+    env = labelled_environment(tmp_path, {1: ARM_HAIKU_PRIMARY, 2: ARM_DEFAULT_ROUTE})
+    move_images_into_run(env, 1, HAIKU_RUN)
+    other = "runs/e2e-test/run-default_route"
+    edit_manifest(
+        env, lambda cases: cases[0]["hidden_arm_identity"].update({"run_directory": other})
+    )
+
+    with pytest.raises(ValueError, match="must name that run"):
+        page(env)
+
+
+def test_images_inside_the_run_that_the_manifest_names_are_accepted(tmp_path: Path) -> None:
+    env = labelled_environment(tmp_path, {1: ARM_HAIKU_PRIMARY})
+    move_images_into_run(env, 1, HAIKU_RUN)
+
+    _, key_path = page(env)
+
+    key = json.loads(key_path.read_text(encoding="utf-8"))
+    assert key["hidden_arm_identity"]["e2e-001"]["vlm_arm"] == ARM_HAIKU_PRIMARY
+
+
+def test_a_run_before_the_label_existed_is_legacy_and_claims_nothing(tmp_path: Path) -> None:
+    env = _create_synthetic_environment(tmp_path)
+    legacy = env["root_dir"] / "runs/e2e-test/run-legacy"
+    legacy.mkdir(parents=True)
+    (legacy / "run-summary.json").write_text(
+        json.dumps({"vlm_arm": {"arm": ARM_UNLABELLED}, "cases": []}), encoding="utf-8"
+    )
+    edit_manifest(
+        env,
+        lambda cases: cases[0]["hidden_arm_identity"].update(
+            {"run_directory": "runs/e2e-test/run-legacy"}
+        ),
+    )
+
+    _, key_path = page(env)
+
+    identity = json.loads(key_path.read_text(encoding="utf-8"))["hidden_arm_identity"]["e2e-001"]
+    assert arm_label(identity) == ARM_UNLABELLED and "vlm_roles" not in identity
+
+
+def arm_label(identity: dict[str, Any]) -> str:
+    return str(identity.get("vlm_arm", ARM_UNLABELLED))
+
+
+def test_the_arm_file_and_the_summary_must_agree_before_any_case_is_bound(tmp_path: Path) -> None:
+    record = HAIKU.as_record()
+    cases = ["e2e-001"]
+    runs = {
+        "ok": write_run(tmp_path, "ok", record, cases),
+        "summary-arm-differs": write_run(
+            tmp_path, "summary-arm-differs", record, cases, summary_record=DEFAULT.as_record()
+        ),
+        "case-missing": write_run(tmp_path, "case-missing", record, ["e2e-002"]),
+        "row-label-differs": write_run(
+            tmp_path, "row-label-differs", record, cases, row_label=ARM_DEFAULT_ROUTE
+        ),
+        "arm-file-missing": write_run(tmp_path, "arm-file-missing", record, cases),
+        "summary-missing": write_run(tmp_path, "summary-missing", record, cases),
+        "arm-file-corrupt": write_run(tmp_path, "arm-file-corrupt", record, cases),
+        "role-table-bad": write_run(
+            tmp_path, "role-table-bad", {**record, "roles": [{"role": "x"}]}, cases
+        ),
+        "decision-missing": write_run(
+            tmp_path,
+            "decision-missing",
+            {key: value for key, value in record.items() if key != "authorizing_decision"},
+            cases,
+        ),
+    }
+    (tmp_path / runs["arm-file-missing"] / "vlm-arm.json").unlink()
+    (tmp_path / runs["summary-missing"] / "run-summary.json").unlink()
+    (tmp_path / runs["arm-file-corrupt"] / "vlm-arm.json").write_text("{", encoding="utf-8")
+
+    assert run_arm_identity(tmp_path / runs["ok"], "e2e-001") == {
+        "vlm_arm": ARM_HAIKU_PRIMARY,
+        "vlm_roles": record["roles"],
+    }
+    for name, relative in runs.items():
+        if name == "ok":
+            continue
+        with pytest.raises(RunArmError):
+            run_arm_identity(tmp_path / relative, "e2e-001")
+
+
+def test_bound_identity_is_a_closed_decision_over_claim_and_record() -> None:
+    record = {"vlm_arm": ARM_HAIKU_PRIMARY, "vlm_roles": ROLES}
+
+    assert bound_identity({}, record, require_claim=False) == record
+    assert bound_identity(dict(record), record, require_claim=True) == record
+    assert bound_identity({"route_id": "r"}, None, require_claim=True) == {"route_id": "r"}
+    assert bound_identity({"vlm_arm": ARM_UNLABELLED}, None, require_claim=True)
+    with pytest.raises(RunArmError, match="omits"):
+        bound_identity({}, record, require_claim=True)
+    with pytest.raises(RunArmError, match="contradicts"):
+        bound_identity({"vlm_arm": ARM_DEFAULT_ROUTE}, record, require_claim=False)
+    with pytest.raises(RunArmError, match="no run record"):
+        bound_identity({"vlm_arm": ARM_HAIKU_PRIMARY}, None, require_claim=False)
+
+
+@pytest.mark.parametrize("run_directory", ["../outside", "runs/e2e-test/absent", "", 3, " "])
+def test_a_run_directory_outside_the_project_or_absent_is_refused(
+    tmp_path: Path, run_directory: Any
+) -> None:
+    env = labelled_environment(tmp_path, {})
+    edit_manifest(
+        env,
+        lambda cases: cases[0]["hidden_arm_identity"].update({"run_directory": run_directory}),
+    )
+
+    with pytest.raises(ValueError):
+        page(env)
+
+
+def test_a_key_that_dropped_the_label_of_a_labelled_run_is_refused_not_reported_as_legacy(
+    tmp_path: Path,
+) -> None:
+    env = labelled_environment(tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY))
+
+    def drop(key: dict[str, Any]) -> None:
+        for identity in key["hidden_arm_identity"].values():
+            identity.pop("vlm_arm")
+            identity.pop("vlm_roles")
+
+    with pytest.raises(_unblind_mod.ValidationError, match="omits vlm_arm"):
+        unblind(env, edit_key=drop)
+
+
+def test_a_key_that_relabels_a_run_is_refused(tmp_path: Path) -> None:
+    env = labelled_environment(tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY))
+
+    def relabel(key: dict[str, Any]) -> None:
+        for identity in key["hidden_arm_identity"].values():
+            identity["vlm_arm"] = ARM_DEFAULT_ROUTE
+
+    with pytest.raises(_unblind_mod.ValidationError, match="contradicts"):
+        unblind(env, edit_key=relabel)
+
+
+def test_a_labelled_key_case_with_no_run_directory_is_refused(tmp_path: Path) -> None:
+    env = labelled_environment(tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY))
+
+    def unlink(key: dict[str, Any]) -> None:
+        key["hidden_arm_identity"]["e2e-001"].pop("run_directory")
+
+    with pytest.raises(_unblind_mod.ValidationError, match="needs its run_directory"):
+        unblind(env, edit_key=unlink)
+
+
+def test_a_run_whose_arm_record_changed_after_the_key_was_made_is_refused(tmp_path: Path) -> None:
+    env = labelled_environment(tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY))
+
+    def rewrite(key: dict[str, Any]) -> None:
+        arm_file = env["root_dir"] / HAIKU_RUN / "vlm-arm.json"
+        arm_file.write_text(json.dumps(DEFAULT.as_record()), encoding="utf-8")
+
+    with pytest.raises(_unblind_mod.ValidationError, match="does not record the run's arm"):
+        unblind(env, edit_key=rewrite)
+
+
+def test_a_run_that_lost_its_arm_file_is_refused_when_its_summary_names_an_arm(
+    tmp_path: Path,
+) -> None:
+    env = labelled_environment(tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY))
+
+    def lose(key: dict[str, Any]) -> None:
+        (env["root_dir"] / HAIKU_RUN / "vlm-arm.json").unlink()
+
+    with pytest.raises(_unblind_mod.ValidationError, match=r"no vlm-arm\.json"):
+        unblind(env, edit_key=lose)
+
+
+@pytest.mark.parametrize("run_directory", ["../outside", " ", 4])
+def test_a_key_run_directory_outside_the_project_is_refused(
+    tmp_path: Path, run_directory: Any
+) -> None:
+    env = labelled_environment(tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY))
+
+    def point(key: dict[str, Any]) -> None:
+        key["hidden_arm_identity"]["e2e-001"]["run_directory"] = run_directory
+
+    with pytest.raises(_unblind_mod.ValidationError):
+        unblind(env, edit_key=point)
+
+
+def test_a_key_with_no_run_link_at_all_is_legacy_the_named_residual(tmp_path: Path) -> None:
+    # Residual (named in the task report): a key hand-edited to carry neither a label nor a run
+    # directory cannot be tied to a run by the key alone; only the generator, which refuses an
+    # unlinked case whose images sit in a labelled run, closes that gap by code.
+    env = labelled_environment(tmp_path, dict.fromkeys(range(1, 51), ARM_HAIKU_PRIMARY))
+
+    def strip(key: dict[str, Any]) -> None:
+        key["hidden_arm_identity"] = {cid: {} for cid in key["hidden_arm_identity"]}
+
+    payload, report = unblind(env, edit_key=strip)
+
+    assert "arms" not in payload and ARM_HAIKU_BANNER not in report
+
+
+def test_a_row_of_another_arm_in_the_run_keeps_its_case_out_of_the_arm(tmp_path: Path) -> None:
+    # A job the run summary stamped as another arm (a route conflict) cannot be bound as Haiku.
+    env = labelled_environment(tmp_path, {})
+    run = write_run(
+        env["root_dir"], "run-conflict", HAIKU.as_record(), ["e2e-001"], row_label=ARM_DEFAULT_ROUTE
+    )
+    edit_manifest(env, lambda cases: cases[0]["hidden_arm_identity"].update({"run_directory": run}))
+
+    with pytest.raises(ValueError, match="no row of this case in the run's arm"):
+        page(env)
+
+
+# ---- every producer of a run or report carries the arm (F2 sweep, F6d)
+
+SCRIPTS = ROOT / "scripts"
+RUNTIME_ENTRY_POINTS = (
+    "requirement_audit_runtime_from_settings",
+    "generation_service_from_runtime",
+    "CorrectionEditService",
+)
+
+
+def test_every_script_that_builds_the_runtime_from_a_profile_stamps_the_arm() -> None:
+    # Sibling-form sweep: a runner that can run the merged step (hence the arm) writes the arm
+    # and the role table it ran, so no unlabelled artifact of an arm run exists.
+    runners = sorted(
+        path
+        for path in SCRIPTS.rglob("*.py")
+        if any(name in path.read_text(encoding="utf-8") for name in RUNTIME_ENTRY_POINTS)
+    )
+
+    assert [path.name for path in runners] == [
+        "edit_capacity.py",
+        "planner_only.py",
+        "run_generation_e2e.py",
+        "wp10_vlm_live_requalification.py",
+        "wp13_qwen_live.py",
+    ]
+    for path in runners:
+        assert "vlm_arm_from_settings" in path.read_text(encoding="utf-8"), path.name
+
+
+def test_the_http_run_carries_the_arm_of_the_profile_the_server_was_checked_against(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    seen: dict[str, Any] = {}
+
+    async def fake_start(*args: Any, **kwargs: Any) -> Any:
+        service = SimpleNamespace(aclose=_noop)
+        return service, SimpleNamespace(base_url="https://203.0.113.9:1"), {"mode": "http"}
+
+    async def fake_run_plan(*args: Any, **kwargs: Any) -> tuple[int, dict[str, Any]]:
+        seen.update(kwargs)
+        return 0, {}
+
+    monkeypatch.setattr(drv, "_start_http_service", fake_start)
+    monkeypatch.setattr(drv, "run_plan", fake_run_plan)
+    monkeypatch.setattr(drv, "vlm_arm_from_settings", lambda settings: HAIKU)
+    monkeypatch.setattr(drv, "probe_gpu", lambda: None)
+    monkeypatch.setattr(drv, "loopback_endpoint", lambda url: False)
+    monkeypatch.setattr(drv, "environment_document", lambda *a, **k: {})
+
+    asyncio.run(
+        drv._run_http(
+            SimpleNamespace(settings=object()),
+            ProjectPaths(tmp_path),
+            drv.parse_plan(_plan_dict()),
+            "c" * 64,
+            "run-1",
+            Path("client.yaml"),
+            correction=None,
+            config_path=Path("configs/profile.yaml"),
+            config_sha256="a" * 64,
+            runtime_sha256="b" * 64,
+            methods={},
+        )
+    )
+
+    assert seen["vlm_arm"] is HAIKU
+
+
+async def _noop() -> None:
+    return None
 
 
 # ----------------------------------------------------------------------------- registration

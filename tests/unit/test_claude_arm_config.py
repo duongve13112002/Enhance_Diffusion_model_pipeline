@@ -153,6 +153,63 @@ def test_the_arm_is_labelled_by_its_profile() -> None:
     assert providers["merged_vlm"] == "claude-api" and providers["verification"] != "claude-api"
 
 
+# Every VLM role of the pipeline a profile can serve; the table must name each (F6c), so "only the
+# merged call moved" is read off the report and not assumed.
+VLM_ROLES = ("verification", "count", "placement", "candidate_check", "diagnostic")
+
+
+def test_the_role_table_names_every_vlm_role_of_the_profile() -> None:
+    on = vlm_arm_from_settings(RuntimeSettings.model_validate(overlaid()))
+    off = vlm_arm_from_settings(
+        RuntimeSettings.model_validate(
+            yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+        )
+    )
+
+    assert [role for role, _, _ in on.roles] == ["merged_vlm", *VLM_ROLES]
+    assert [role for role, _, _ in off.roles][1:] == list(VLM_ROLES)
+    assert next(role for role, _, _ in off.roles) in {"merged_vlm", "planner"}
+    # Under the arm the candidate check is structured only: it makes no VLM call.
+    assert {role: provider for role, provider, _ in on.roles}["candidate_check"] == "none"
+    assert on.as_record()["roles"] and len(on.as_record()["roles"]) == len(VLM_ROLES) + 1
+
+
+def test_the_role_table_reads_each_role_from_the_settings_that_serve_it() -> None:
+    served = {role: provider for role, provider, _ in vlm_arm_from_settings(_settings()).roles}
+    assert served == {
+        "merged_vlm": "profile_vlm",
+        "verification": "qwen",
+        "count": "none",
+        "placement": "none",
+        "candidate_check": "profile_vlm",
+        "diagnostic": "gemini_developer_api",
+    }
+    quiet = _settings(placement=True, check="structured_only", diagnostic=False)
+    served = {role: provider for role, provider, _ in vlm_arm_from_settings(quiet).roles}
+    assert (served["placement"], served["candidate_check"], served["diagnostic"]) == (
+        "profile_vlm",
+        "none",
+        "none",
+    )
+
+
+def _settings(
+    *, placement: bool = False, check: str = "structured_then_vlm", diagnostic: bool = True
+) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        claude=None,
+        verification=SimpleNamespace(provider_id="qwen", model_id="qwen35-2b"),
+        count_verification=None,
+        merged_vlm=SimpleNamespace(mode="on", candidate_check=check),
+        vlm_diagnostic=SimpleNamespace(
+            enabled=diagnostic, provider="gemini_developer_api", model="gemini-x"
+        ),
+        placement_planning=SimpleNamespace(enabled=placement),
+    )
+
+
 # ----------------------------------------------------------------------------- the arm switch
 
 
@@ -208,6 +265,73 @@ def test_the_example_values_validate_at_the_settings_layer() -> None:
 
     assert configured.escalation.allows(ARM_ROLE)
     assert configured.escalation.primary_vlm_arm.max_window_calls == 40
+
+
+# ----------------------------------------------------------------------------- the ledger pin
+# F1: the window is counted in one ledger file, so a profile that declares the arm must name
+# exactly the ledger the registry granted it in (override: the spellings of that one file;
+# refusal: any other file, case, alias or stream).
+
+PINNED_SPELLINGS = (
+    "runs/claude-provider/call-ledger.sqlite3",
+    "./runs/claude-provider/call-ledger.sqlite3",
+    "runs//claude-provider/./call-ledger.sqlite3",
+    "runs\\claude-provider\\call-ledger.sqlite3",
+)
+OTHER_LEDGERS = (
+    "runs/claude-provider/other-ledger.sqlite3",
+    "./runs/claude-provider/call-ledger-2.sqlite3",
+    "runs/other-provider/call-ledger.sqlite3",
+    "runs/call-ledger.sqlite3",
+    "runs/claude-provider/Call-Ledger.sqlite3",
+    "runs/claude-provider/call-ledger.sqlite3.",
+    "runs/claude-provider/call-ledger.sqlite3 ",
+    "runs/claude-provider/call-ledger.sqlite3:stream",
+    ".tmp/call-ledger.sqlite3",
+    "/runs/claude-provider/call-ledger.sqlite3",
+    "runs/claude-provider/../claude-provider/call-ledger.sqlite3",
+)
+
+
+@pytest.mark.parametrize("path", PINNED_SPELLINGS)
+def test_the_arm_accepts_the_registered_ledger_in_any_plain_spelling(path: str) -> None:
+    raw = arm_raw()
+    raw["ledger"]["path"] = path
+
+    assert ClaudeSettings.model_validate(raw).escalation.allows(ARM_ROLE)
+
+
+@pytest.mark.parametrize("path", OTHER_LEDGERS)
+def test_the_arm_refuses_any_other_ledger(path: str) -> None:
+    raw = arm_raw()
+    raw["ledger"]["path"] = path
+
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_a_profile_without_the_arm_keeps_its_free_choice_of_ledger() -> None:
+    raw = escalation_raw()
+    raw["ledger"]["path"] = "./runs/claude-provider/other-ledger.sqlite3"
+
+    assert ClaudeSettings.model_validate(raw).ledger.path.endswith("other-ledger.sqlite3")
+
+
+def test_the_arm_refuses_the_pin_message_by_name() -> None:
+    raw = arm_raw()
+    raw["ledger"]["path"] = "./runs/claude-provider/other-ledger.sqlite3"
+
+    with pytest.raises(ValidationError, match=r"claude\.ledger\.path"):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_the_overlay_composes_only_with_the_committed_ledger() -> None:
+    raw = overlaid()
+    assert RuntimeSettings.model_validate(raw).claude is not None
+    raw["claude"]["ledger"]["path"] = "./runs/claude-provider/second.sqlite3"
+
+    with pytest.raises(ValidationError, match=r"claude\.ledger\.path"):
+        RuntimeSettings.model_validate(raw)
 
 
 # ----------------------------------------------------------------------------- the leaf rows

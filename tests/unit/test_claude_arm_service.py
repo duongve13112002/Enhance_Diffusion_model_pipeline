@@ -129,7 +129,7 @@ def test_the_arm_answers_from_claude_alone_and_the_reply_is_labelled() -> None:
     (sent,) = route.calls
     assert (sent.trigger, sent.job_id, sent.repair) == ("primary_vlm_route", JOB, False)
     assert [(item.attempt, item.escalation_trigger) for item in outcome.attempts] == [
-        (PlannerAttemptKind.FALLBACK, "primary_vlm_route")
+        (PlannerAttemptKind.NORMAL, "primary_vlm_route")
     ]
     assert not outcome.planning.fallback_used
 
@@ -284,7 +284,7 @@ def test_a_repair_is_a_second_claude_call_under_the_same_label() -> None:
     assert (first.repair, repaired.repair) == (False, True)
     assert (first.trigger, repaired.trigger) == ("primary_vlm_route", "primary_vlm_route")
     assert [item.attempt for item in outcome.attempts] == [
-        PlannerAttemptKind.FALLBACK,
+        PlannerAttemptKind.NORMAL,
         PlannerAttemptKind.REPAIR,
     ]
 

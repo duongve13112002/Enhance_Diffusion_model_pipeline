@@ -29,8 +29,11 @@ from image_correction.vlm_arm import (
     ARM_HAIKU_BANNER,
     ARM_HAIKU_PRIMARY,
     ARM_UNLABELLED,
+    RunArmError,
     arm_of,
     arm_roles_of,
+    bound_identity,
+    run_arm_identity,
 )
 
 if TYPE_CHECKING or __package__:
@@ -657,6 +660,44 @@ def compute_protocol_metrics(
     return metrics
 
 
+def verify_arm_bindings(hidden_identities: Any, root: Path) -> None:
+    """Re-read every case's run record and refuse a key that disagrees with it (decision 412).
+
+    The key states each case's arm, role table and ``run_directory``; the run directory's
+    ``vlm-arm.json`` and ``run-summary.json`` are the authority. A key that omits the label of a
+    run that recorded one, that contradicts it, or that labels a case with no run behind it is
+    refused, so a labelled run is never reported as the single legacy result.
+    """
+
+    if not isinstance(hidden_identities, dict):
+        return
+    for cid, identity in hidden_identities.items():
+        if not isinstance(identity, dict):
+            continue
+        try:
+            label = arm_of(identity)
+        except ValueError:
+            raise ValidationError(
+                f"Case '{cid}': hidden_arm_identity.vlm_arm is not a known arm."
+            ) from None
+        declared = identity.get("run_directory")
+        if declared is None and label != ARM_UNLABELLED:
+            raise ValidationError(f"Case '{cid}': a labelled case needs its run_directory.")
+        if declared is not None and (not isinstance(declared, str) or not declared.strip()):
+            raise ValidationError(f"Case '{cid}': run_directory must be text.")
+        try:
+            run_arm = (
+                None
+                if declared is None
+                else run_arm_identity(validate_path_containment(root / declared, root), cid)
+            )
+            bound_identity(identity, run_arm, require_claim=True)
+        except RunArmError as error:
+            raise ValidationError(f"Case '{cid}': {error}.") from None
+        except PathContainmentError:
+            raise ValidationError(f"Case '{cid}': run_directory is refused.") from None
+
+
 def partition_cases_by_arm(
     unblinded_cases: list[dict[str, Any]],
 ) -> dict[str, list[dict[str, Any]]]:
@@ -945,6 +986,9 @@ def unblind_and_evaluate(
     else:
         with open(res_prompts, encoding="utf-8") as f:
             prompts_data = json.load(f)
+
+    # Decision 412: the arm of every case is re-read from its run directory before any report.
+    verify_arm_bindings(blinding_key.get("hidden_arm_identity", {}), effective_root)
 
     # Stages 1, 2, 3 Verifications
     verify_evaluation_integrity(

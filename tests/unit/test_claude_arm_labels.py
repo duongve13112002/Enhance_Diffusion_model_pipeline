@@ -8,6 +8,7 @@ fallback, a count or a Qwen outcome, and the arm vocabulary is closed.
 
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -15,16 +16,30 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction.claude_merged_escalation import _BUDGET_CODES
 from image_correction.claude_settings import (
+    AUTHORIZED_ARM_CEILINGS,
+    AUTHORIZED_ARM_WINDOWS,
     CLAUDE_COUNT_ROLE,
     CLAUDE_COUNT_TRIGGER,
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_ESCALATION_TRIGGERS,
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VLM_TRIGGER,
+    ArmAuthorization,
     escalation_label_admitted,
 )
 from image_correction.merged_concept_evidence import MergedEscalation, check_escalation_label
+from image_correction.planner_attribution import (
+    LEDGER_CAUSE_TABLE,
+    classify_ledger_failure_cause,
+)
+from image_correction.requirement_ledger import (
+    PlannerAttemptEvidence,
+    PlannerAttemptKind,
+    PlannerAttemptOutcome,
+    PlannerEscalationFailureCode,
+)
 from image_correction.vlm_arm import (
     ARM_DEFAULT_ROUTE,
     ARM_HAIKU_BANNER,
@@ -35,6 +50,7 @@ from image_correction.vlm_arm import (
     arm_of,
     arm_roles_of,
     arm_row_conflict,
+    row_arm_label,
 )
 
 FALLBACKS = {"per_request", "failure_rate_window"}
@@ -193,30 +209,148 @@ def test_an_unknown_case_label_is_refused_not_inferred(bad: Any) -> None:
         arm_of({"vlm_arm": bad})
 
 
+def attribution(provider: str, *entries: str) -> dict[str, Any]:
+    return {
+        "planner_attribution": {"planner_provider": provider, "attempt_sequence": list(entries)}
+    }
+
+
+ARM_CALL = "escalation:normal:succeeded"
+
+
 @pytest.mark.parametrize(
-    ("row", "conflict"),
+    ("row", "label_", "conflict"),
     [
-        ({}, None),
-        ({"planner_attribution": None}, None),
-        ({"planner_attribution": {"planner_provider": "claude_haiku"}}, None),
-        ({"planner_attribution": {"planner_provider": "none"}}, None),
-        ({"planner_attribution": {"planner_provider": "local"}}, "planner_not_claude"),
-        ({"planner_attribution": {"planner_provider": "mixed"}}, "planner_not_claude"),
-        ({"planner_attribution": "claude_haiku"}, "planner_not_claude"),
+        ({}, ARM_HAIKU_PRIMARY, None),
+        ({"planner_attribution": None}, ARM_HAIKU_PRIMARY, None),
+        (attribution("claude_haiku", ARM_CALL), ARM_HAIKU_PRIMARY, None),
+        (
+            attribution("claude_haiku", ARM_CALL, "escalation:repair:succeeded"),
+            ARM_HAIKU_PRIMARY,
+            None,
+        ),
+        # A failed arm job authored nothing and stays in the arm, whether or not it called Claude.
+        (attribution("none"), ARM_HAIKU_PRIMARY, None),
+        (attribution("none", "escalation:normal:provider_failure"), ARM_HAIKU_PRIMARY, None),
+        # The route that planned the row decides its label, not the run's profile.
+        (attribution("local", "local:normal:succeeded"), ARM_DEFAULT_ROUTE, "planner_not_claude"),
+        (
+            attribution("mixed", "local:normal:response_failure", ARM_CALL),
+            ARM_DEFAULT_ROUTE,
+            "planner_not_claude",
+        ),
+        (
+            attribution("none", "local:normal:response_failure"),
+            ARM_DEFAULT_ROUTE,
+            "planner_not_claude",
+        ),
+        # Claude authored it, but not through the arm route (no normal escalation attempt).
+        (attribution("claude_haiku"), ARM_DEFAULT_ROUTE, "route_not_primary"),
+        (
+            attribution("claude_haiku", "escalation:fallback:succeeded"),
+            ARM_DEFAULT_ROUTE,
+            "route_not_primary",
+        ),
+        (
+            attribution("claude_haiku", "claude:normal:succeeded"),
+            ARM_DEFAULT_ROUTE,
+            "route_not_primary",
+        ),
+        ({"planner_attribution": "claude_haiku"}, ARM_DEFAULT_ROUTE, "planner_not_claude"),
+        (
+            {"planner_attribution": {"planner_provider": "claude_haiku"}},
+            ARM_DEFAULT_ROUTE,
+            "route_not_primary",
+        ),
     ],
 )
-def test_a_haiku_row_authored_by_another_planner_is_a_conflict(
-    row: dict[str, Any], conflict: str | None
+def test_a_haiku_rows_label_comes_from_the_route_that_planned_it(
+    row: dict[str, Any], label_: str, conflict: str | None
 ) -> None:
+    assert row_arm_label(haiku(), row) == (label_, conflict)
     assert arm_row_conflict(haiku(), row) == conflict
 
 
-def test_the_default_route_makes_no_claim_a_row_can_contradict() -> None:
+@pytest.mark.parametrize(
+    ("row", "label_", "conflict"),
+    [
+        ({}, ARM_DEFAULT_ROUTE, None),
+        (attribution("local", "local:normal:succeeded"), ARM_DEFAULT_ROUTE, None),
+        (attribution("claude_haiku", "escalation:fallback:succeeded"), ARM_DEFAULT_ROUTE, None),
+        # A default-route run cannot hold a row the arm route planned.
+        (attribution("claude_haiku", ARM_CALL), ARM_HAIKU_PRIMARY, "route_is_primary"),
+    ],
+)
+def test_the_default_route_cannot_hold_a_row_the_arm_route_planned(
+    row: dict[str, Any], label_: str, conflict: str | None
+) -> None:
     other = VlmArm(ARM_DEFAULT_ROUTE, None, None, None, ())
 
-    assert (
-        arm_row_conflict(other, {"planner_attribution": {"planner_provider": "claude_haiku"}})
-        is None
+    assert row_arm_label(other, row) == (label_, conflict)
+
+
+def test_every_closed_failure_code_has_a_row_in_the_cause_table() -> None:
+    # F3 (sibling-vocabulary class): each closed Claude failure label that an escalation attempt
+    # can carry must classify, so an arm job that ran out of window is never ``unclassified``.
+    for code in PlannerEscalationFailureCode:
+        key = f"escalation_{code.value}"
+        assert key in LEDGER_CAUSE_TABLE, key
+        assert classify_ledger_failure_cause(key) != "unclassified", key
+    assert classify_ledger_failure_cause("escalation_arm_window_exhausted") == "prompt_or_system"
+
+
+def test_the_budget_refusal_labels_map_one_to_one_onto_the_service_codes() -> None:
+    budget_like = {
+        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED,
+    }
+    assert set(_BUDGET_CODES) == budget_like
+    assert sorted(_BUDGET_CODES.values()) == [
+        "claude_arm_window_exhausted",
+        "claude_budget_exhausted",
+        "claude_usd_budget_exhausted",
+    ]
+    assert set(PlannerEscalationFailureCode) - budget_like == {
+        PlannerEscalationFailureCode.OUTPUT_TRUNCATED
+    }
+
+
+def evidence(attempt: PlannerAttemptKind, trigger: str) -> PlannerAttemptEvidence:
+    return PlannerAttemptEvidence(
+        provider_id="claude-api",
+        model_id="claude-haiku-5-5",
+        attempt=attempt,
+        outcome=PlannerAttemptOutcome.SUCCEEDED,
+        escalation_trigger=trigger,  # type: ignore[arg-type]
+    )
+
+
+def test_the_arm_call_is_a_normal_attempt_and_no_other_label_may_be() -> None:
+    for kind in (PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR):
+        evidence(kind, "primary_vlm_route")
+    for kind in (PlannerAttemptKind.FALLBACK, PlannerAttemptKind.REEVALUATION):
+        with pytest.raises(ValidationError):
+            evidence(kind, "primary_vlm_route")
+    for trigger in sorted(FALLBACKS):
+        for kind in (PlannerAttemptKind.FALLBACK, PlannerAttemptKind.REPAIR):
+            evidence(kind, trigger)
+        with pytest.raises(ValidationError):
+            evidence(PlannerAttemptKind.NORMAL, trigger)
+
+
+def test_the_arm_registry_is_read_only_and_names_one_pinned_ledger() -> None:
+    assert isinstance(AUTHORIZED_ARM_WINDOWS, MappingProxyType)
+    assert isinstance(AUTHORIZED_ARM_CEILINGS, MappingProxyType)
+    with pytest.raises(TypeError):
+        AUTHORIZED_ARM_WINDOWS["413"] = ArmAuthorization(1, "runs/x.sqlite3")  # type: ignore[index]
+    with pytest.raises(TypeError):
+        AUTHORIZED_ARM_CEILINGS["412"] = 400  # type: ignore[index]
+    assert dict(AUTHORIZED_ARM_WINDOWS) == {
+        "412": ArmAuthorization(40, "runs/claude-provider/call-ledger.sqlite3")
+    }
+    assert {key: grant.ceiling for key, grant in AUTHORIZED_ARM_WINDOWS.items()} == dict(
+        AUTHORIZED_ARM_CEILINGS
     )
 
 

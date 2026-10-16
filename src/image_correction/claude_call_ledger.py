@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -21,13 +22,13 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import tzinfo
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 from uuid import uuid4
 
 from image_correction import claude_usd_budget as usd_budget
 from image_correction.claude_settings import (
-    AUTHORIZED_ARM_CEILINGS,
+    AUTHORIZED_ARM_WINDOWS,
     CLAUDE_ARM_DECISION,
     CLAUDE_ARM_ID,
     CLAUDE_ESCALATION_CALL_ROLES,
@@ -39,6 +40,7 @@ from image_correction.claude_settings import (
     ClaudeEscalationWindow,
     ClaudeLedgerSettings,
     ClaudeUsdBudget,
+    arm_ledger_path_pinned,
     escalation_label_admitted,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall, UsdRefusal, UsdSpend, UsdStatus
@@ -74,6 +76,9 @@ _WEIGHT = "COALESCE(SUM(COALESCE(s.attempts, 1)), 0)"
 _WEIGHTED_JOIN = (
     "FROM claude_call_reservations r LEFT JOIN claude_escalation_spend s ON s.call_id = r.call_id "
 )
+# Artifact-bound size of the arm window witness (one compact object of four fields); a
+# larger file is not ours and is refused before it is read.
+_MAX_WITNESS_BYTES = 4096
 # Protocol-bound ledger schema revision written by this module's own migration.
 _SCHEMA_VERSION = "2"
 _USAGE_KEYS = (
@@ -127,18 +132,18 @@ class ClaudeArmAdmission:
     ceiling: int
 
     def __post_init__(self) -> None:
-        granted = (
-            AUTHORIZED_ARM_CEILINGS.get(self.authorizing_decision)
+        grant = (
+            AUTHORIZED_ARM_WINDOWS.get(self.authorizing_decision)
             if isinstance(self.authorizing_decision, str)
             else None
         )
         if (
-            granted is None
+            grant is None
             or not CLAUDE_ARM_DECISION.fullmatch(self.authorizing_decision)
             or not isinstance(self.arm_id, str)
             or not CLAUDE_ARM_ID.fullmatch(self.arm_id)
             or type(self.ceiling) is not int
-            or not 1 <= self.ceiling <= granted
+            or not 1 <= self.ceiling <= grant.ceiling
         ):
             raise ClaudeLedgerError()
 
@@ -560,6 +565,13 @@ class ClaudeCallLedger:
                     "INSERT INTO claude_arm_calls (call_id, authorizing_decision) VALUES (?, ?)",
                     (call_id, arm.authorizing_decision),
                 )
+                # Inside the transaction, so every read and write of the witness is serialized by
+                # the same lock. A write that fails rolls the reservation back; a commit that
+                # fails after it leaves the witness one admission ahead, which refuses the next
+                # call (fail closed) instead of ever lagging behind.
+                self._write_arm_witness(
+                    arm, self._arm_admitted(connection, arm.authorizing_decision)
+                )
             return reservation
 
     @staticmethod
@@ -575,9 +587,95 @@ class ClaudeCallLedger:
             ).fetchone()[0]
         )
 
+    def _arm_witness_path(self, authorizing_decision: str) -> Path:
+        return self._path.with_name(f"{self._path.name}.arm-{authorizing_decision}.witness")
+
+    def _require_pinned_ledger(self, arm: ClaudeArmAdmission) -> None:
+        """Refuse a window counted anywhere but in the one ledger the decision granted it in.
+
+        The settings path must be the registry's, and the file this ledger really opened must be
+        that path under the project root with no link or junction in between, so no spelling,
+        alias or redirected directory can give the same decision a second, empty window.
+        """
+
+        grant = AUTHORIZED_ARM_WINDOWS[arm.authorizing_decision]
+        pinned = self._paths.root.joinpath(*PurePosixPath(grant.ledger_path).parts)
+        if not arm_ledger_path_pinned(arm.authorizing_decision, self._settings.path) or (
+            self._path != pinned
+        ):
+            raise ClaudeLedgerError()
+
+    def _check_arm_witness(
+        self, connection: SqliteConnection, arm: ClaudeArmAdmission, admitted: int
+    ) -> None:
+        """Refuse a ledger that is behind the witness file written after each admission.
+
+        The witness lives beside the ledger and records the window's id, this ledger's identity
+        and the admissions made. A deleted or replaced ledger (new identity, no window) or an
+        older copy restored over it (fewer admissions) is then refused instead of opening a fresh
+        window. A witness that is absent is accepted (the ledger is the authority); deleting
+        the ledger and its witness together is not detectable here.
+        """
+
+        witness = self._arm_witness_path(arm.authorizing_decision)
+        try:
+            if not witness.exists():
+                return
+            if witness.stat().st_size > _MAX_WITNESS_BYTES:
+                raise ClaudeLedgerError()
+            raw = witness.read_text(encoding="utf-8")
+        except OSError:
+            raise ClaudeLedgerError() from None
+        try:
+            record = loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)
+        except ValueError:
+            raise ClaudeLedgerError() from None
+        if (
+            not isinstance(record, dict)
+            or set(record) != {"authorizing_decision", "arm_id", "ledger_instance_id", "admitted"}
+            or record["authorizing_decision"] != arm.authorizing_decision
+            or record["arm_id"] != arm.arm_id
+            or record["ledger_instance_id"] != self._instance_id
+            or type(record["admitted"]) is not int
+            or admitted < record["admitted"]
+        ):
+            raise ClaudeLedgerError()
+
+    def _write_arm_witness(self, arm: ClaudeArmAdmission, admitted: int) -> None:
+        """Record the admissions made so far (called inside the reservation's transaction)."""
+
+        witness = self._arm_witness_path(arm.authorizing_decision)
+        scratch = witness.with_name(witness.name + ".tmp")
+        record = {
+            "authorizing_decision": arm.authorizing_decision,
+            "arm_id": arm.arm_id,
+            "ledger_instance_id": self._instance_id,
+            "admitted": admitted,
+        }
+        try:
+            scratch.write_text(json.dumps(record, sort_keys=True), encoding="utf-8", newline="\n")
+            os.replace(scratch, witness)
+        except OSError:
+            raise ClaudeLedgerError() from None
+
+    @staticmethod
+    def _arm_admitted(connection: SqliteConnection, authorizing_decision: str) -> int:
+        """Every admission ever made under the decision, whatever its state."""
+
+        return int(
+            connection.execute(
+                "SELECT COUNT(*) FROM claude_arm_calls WHERE authorizing_decision=?",
+                (authorizing_decision,),
+            ).fetchone()[0]
+        )
+
     def _admit_arm(self, connection: SqliteConnection, arm: ClaudeArmAdmission, now: float) -> None:
         """Open the decision's window on first use, bind it, and refuse when it is spent."""
 
+        self._require_pinned_ledger(arm)
+        self._check_arm_witness(
+            connection, arm, self._arm_admitted(connection, arm.authorizing_decision)
+        )
         row = connection.execute(
             "SELECT arm_id, ceiling FROM claude_arm_windows WHERE authorizing_decision=?",
             (arm.authorizing_decision,),

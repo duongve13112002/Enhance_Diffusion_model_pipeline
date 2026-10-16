@@ -743,6 +743,8 @@ def _settings(
         verification=SimpleNamespace(provider_id="local_vlm", model_id=None),
         count_verification=None,
         merged_vlm=None,
+        vlm_diagnostic=None,
+        placement_planning=None,
     )
 
 

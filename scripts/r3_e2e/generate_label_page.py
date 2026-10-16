@@ -23,7 +23,14 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageOps
 
-from image_correction.vlm_arm import arm_of, arm_roles_of
+from image_correction.vlm_arm import (
+    RUN_ARM_FILE,
+    RunArmError,
+    arm_of,
+    arm_roles_of,
+    bound_identity,
+    run_arm_identity,
+)
 
 if TYPE_CHECKING or __package__:
     from .display_binding import binding_destination, new_binding_id, persist_binding
@@ -1448,6 +1455,53 @@ script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
     return target
 
 
+def enclosing_run_directory(image: Path, root: Path) -> Path | None:
+    """The nearest directory above ``image``, inside ``root``, that holds an arm record."""
+
+    for parent in image.parents:
+        if not parent.is_relative_to(root):
+            return None
+        if (parent / RUN_ARM_FILE).is_file():
+            return parent
+    return None
+
+
+def bind_run_identity(
+    root: Path, identity: dict[str, Any], case_id: str, images: tuple[Path, ...]
+) -> dict[str, Any]:
+    """The case's hidden identity with its VLM arm taken from its run directory (decision 412).
+
+    ``run_directory`` (project-relative) names the evaluation run that produced the case; the
+    label and role table are read from that run's ``vlm-arm.json`` and ``run-summary.json`` and
+    written into the key by code. A hand-written label must equal them, a label with no run
+    record behind it is refused, and a case whose images sit inside a run that recorded an arm
+    must name that run, so no manifest can omit or change the label of such a case.
+    """
+
+    declared = identity.get("run_directory")
+    run_dir: Path | None = None
+    if declared is not None:
+        if not isinstance(declared, str) or not declared.strip():
+            raise ValueError(f"Case {case_id}: hidden_arm_identity.run_directory must be text.")
+        try:
+            run_dir = validate_path_containment(root / declared, root)
+        except PathContainmentError as error:
+            raise ValueError(f"Case {case_id}: run_directory is refused: {error}") from None
+        if not run_dir.is_dir():
+            raise ValueError(f"Case {case_id}: run_directory is not a directory.")
+    enclosing = {run for image in images if (run := enclosing_run_directory(image, root))}
+    if enclosing and enclosing != {run_dir}:
+        raise ValueError(
+            f"Case {case_id}: its images are inside a run that recorded a VLM arm; "
+            "hidden_arm_identity.run_directory must name that run."
+        )
+    try:
+        run_arm = None if run_dir is None else run_arm_identity(run_dir, case_id)
+        return bound_identity(identity, run_arm, require_claim=False)
+    except RunArmError as error:
+        raise ValueError(f"Case {case_id}: {error}.") from None
+
+
 def generate_label_page(
     manifest_path: Path | str,
     seed: int,
@@ -1507,6 +1561,7 @@ def generate_label_page(
         return result
 
     seen: set[str] = set()
+    bound_identities: dict[str, dict[str, Any]] = {}
     for case in manifest_data:
         if not isinstance(case, dict):
             raise ValueError("Every manifest row must be an object.")
@@ -1533,8 +1588,10 @@ def generate_label_page(
             or any(not isinstance(req, str) or not req.strip() for req in reqs)
         ):
             raise ValueError(f"Case {cid}: checkable_requirements must be nonempty text list.")
-        image_path(case.get("generation_image_path"))
-        image_path(case.get("corrected_image_path"))
+        case_images = (
+            image_path(case.get("generation_image_path")),
+            image_path(case.get("corrected_image_path")),
+        )
         refs = case.get("reference_images", [])
         if not isinstance(refs, list):
             raise ValueError(f"Case {cid}: reference_images must be a list.")
@@ -1571,6 +1628,7 @@ def generate_label_page(
             raise ValueError(
                 f"Case {cid}: hidden_arm_identity.vlm_roles is not a role table."
             ) from None
+        bound_identities[cid] = bind_run_identity(effective_root, identity, cid, case_images)
 
     rng = random.Random(seed)
     cases = sorted(manifest_data, key=lambda case: case["case_id"])
@@ -1594,7 +1652,7 @@ def generate_label_page(
         blind_id = f"blind_{idx + 1:03d}"
         key["case_order"].append(cid)
         key["blind_ids"][cid] = blind_id
-        key["hidden_arm_identity"][cid] = case.get("hidden_arm_identity", {})
+        key["hidden_arm_identity"][cid] = bound_identities[cid]
         gen = image_path(case["generation_image_path"])
         corr = image_path(case["corrected_image_path"])
         roles = ("generation", "correction")

@@ -11,9 +11,14 @@ arm id and ceiling and counted fewer than the ceiling of non-cancelled arm calls
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import itertools
+import json
+import shutil
 import sqlite3
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
@@ -34,7 +39,7 @@ from image_correction.claude_call_ledger import (
     ClaudeCallState,
     ClaudeLedgerError,
 )
-from image_correction.claude_settings import AUTHORIZED_ARM_CEILINGS
+from image_correction.claude_settings import AUTHORIZED_ARM_CEILINGS, arm_ledger_path_pinned
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import USD_CALL, escalation_budget
 from tests.unit.test_claude_escalation import Clock, ledger_at
@@ -413,6 +418,295 @@ def test_the_window_survives_a_restart_of_the_process(project_tmp: Path) -> None
 
     with pytest.raises(ClaudeArmWindowExhaustedError):
         reserve(ledger_at(project_tmp), 1, arm)
+
+
+# One window, one ledger.
+# F1 (bug class: a second place to count the same grant). Invariant: calls of the decision are
+# counted only in the ledger file the registry names, and a ledger that was deleted, replaced or
+# rolled back is refused by the witness instead of opening a fresh window. Sibling forms swept:
+# another path, another spelling of the path, a redirected directory, a copy of the ledger, a
+# deleted or restored ledger, a tampered or unwritable witness. No setting or environment value
+# selects a window table or file: the table names and the path are source constants.
+
+PINNED = "runs/claude-provider/call-ledger.sqlite3"
+
+
+def witness_of(store: ClaudeCallLedger) -> Path:
+    return store._arm_witness_path("412")
+
+
+def wipe(path: Path) -> None:
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        sibling = path.with_name(path.name + suffix)
+        if sibling.exists():
+            sibling.unlink()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "./runs/claude-provider/other-ledger.sqlite3",
+        "runs/other/call-ledger.sqlite3",
+        "runs/call-ledger.sqlite3",
+        "Runs/claude-provider/call-ledger.sqlite3",
+        "runs/claude-provider/Call-Ledger.sqlite3",
+        "runs/claude-provider/call-ledger.sqlite3.",
+        "runs/claude-provider/call-ledger.sqlite3 ",
+        "runs/claude-provider/../claude-provider/call-ledger.sqlite3",
+    ],
+)
+def test_a_ledger_at_another_path_cannot_open_a_window_for_the_decision(
+    project_tmp: Path, path: str
+) -> None:
+    try:
+        store = ledger_at(project_tmp, path=path)
+    except Exception:  # the settings or the path check refused the spelling outright
+        return
+
+    with pytest.raises(ClaudeLedgerError):
+        reserve(store, 0)
+    assert reservation_count(store) == 0 and arm_rows(store) == 0
+    with contextlib.suppress(ClaudeLedgerError):  # a path the ledger itself cannot keep stable
+        assert store.arm_window_status("412") is None
+
+
+def test_a_second_ledger_path_does_not_grant_a_second_window(project_tmp: Path) -> None:
+    # The Sonnet probe of the first review: 40 calls on the default ledger, then another path.
+    first = ledger_at(project_tmp)
+    for index in range(3):
+        reserve(first, index, admission(ceiling=3))
+    other = ledger_at(project_tmp, path="./runs/claude-provider/other-ledger.sqlite3")
+
+    with pytest.raises(ClaudeLedgerError):
+        reserve(other, 3, admission(ceiling=3))
+    assert reservation_count(other) == 0 and window_used(first) == 3
+
+
+@pytest.mark.parametrize(
+    ("path", "pinned"),
+    [
+        ("runs/claude-provider/call-ledger.sqlite3", True),
+        ("./runs/claude-provider/call-ledger.sqlite3", True),
+        ("runs//claude-provider/./call-ledger.sqlite3", True),
+        ("runs\\claude-provider\\call-ledger.sqlite3", True),
+        ("runs/claude-provider/call-ledger.sqlite3/", True),
+        ("RUNS/claude-provider/call-ledger.sqlite3", False),
+        ("runs/claude-provider/call-ledger.sqlite3.", False),
+        ("runs/claude-provider/call-ledger.sqlite3:stream", False),
+        ("runs/claude-provider/other.sqlite3", False),
+        ("", False),
+    ],
+)
+def test_only_the_registered_ledger_path_is_the_pinned_one(path: str, pinned: bool) -> None:
+    assert arm_ledger_path_pinned("412", path) is pinned
+
+
+def test_an_unregistered_decision_pins_no_ledger() -> None:
+    assert not arm_ledger_path_pinned("413", PINNED)
+    assert not arm_ledger_path_pinned("", PINNED)
+    assert not arm_ledger_path_pinned("412", None)  # type: ignore[arg-type]
+
+
+def test_a_redirected_ledger_directory_is_refused(project_tmp: Path) -> None:
+    # The path string is the pinned one, but the directory is a link elsewhere: another file,
+    # hence another window. The ledger must be the pinned path under the root, link-free.
+    target = project_tmp / "runs" / "elsewhere"
+    target.mkdir(parents=True)
+    link = project_tmp / "runs" / "claude-provider"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        # Windows without the symlink privilege: a junction redirects a directory the same way.
+        junction = (
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True,
+                check=False,
+            )
+            if sys.platform == "win32"
+            else None
+        )
+        if junction is None or junction.returncode != 0:
+            pytest.skip("this host cannot create a directory link")
+    try:
+        store = ledger_at(project_tmp)
+    except Exception:  # the project path check may refuse the link first; both are refusals
+        return
+
+    with pytest.raises(ClaudeLedgerError):
+        reserve(store, 0)
+    assert not (target / "call-ledger.sqlite3").exists() or arm_rows(store) == 0
+
+
+def test_the_file_really_opened_must_be_the_pinned_path_under_the_root(project_tmp: Path) -> None:
+    # Defence in depth behind the path checks of the project: even with the settings string
+    # pinned, a ledger whose resolved file is anywhere else (a link target) admits nothing.
+    store = ledger_at(project_tmp)
+    pinned = store._path
+    store._require_pinned_ledger(admission())
+
+    store._path = project_tmp / "runs" / "elsewhere" / "call-ledger.sqlite3"
+    with pytest.raises(ClaudeLedgerError):
+        store._require_pinned_ledger(admission())
+    store._path = pinned
+    store._require_pinned_ledger(admission())
+
+
+def test_the_witness_records_every_admission_beside_the_ledger(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    assert not witness_of(store).exists()
+    for index in range(3):
+        reserve(store, index)
+        record = json.loads(witness_of(store).read_text(encoding="utf-8"))
+        assert record == {
+            "authorizing_decision": "412",
+            "arm_id": "arm-one",
+            "ledger_instance_id": store._instance_id,
+            "admitted": index + 1,
+        }
+    assert witness_of(store).parent == store._path.parent
+
+
+def test_a_refused_admission_does_not_move_the_witness(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    arm = admission(ceiling=1)
+    reserve(store, 0, arm)
+    before = witness_of(store).read_text(encoding="utf-8")
+
+    with pytest.raises(ClaudeArmWindowExhaustedError):
+        reserve(store, 1, arm)
+    assert witness_of(store).read_text(encoding="utf-8") == before
+
+
+def test_a_deleted_ledger_does_not_reopen_a_spent_window(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    arm = admission(ceiling=3)
+    for index in range(3):
+        reserve(store, index, arm)
+    wipe(store._path)
+
+    fresh = ledger_at(project_tmp)
+
+    assert fresh.arm_window_status("412") is None
+    with pytest.raises(ClaudeLedgerError):
+        reserve(fresh, 3, arm)
+    assert reservation_count(fresh) == 0 and arm_rows(fresh) == 0
+
+
+def test_an_older_copy_restored_over_the_ledger_is_refused(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    arm = admission(ceiling=5)
+    reserve(store, 0, arm)
+    reserve(store, 1, arm)
+    backup = project_tmp / "ledger-backup.sqlite3"
+    shutil.copyfile(store._path, backup)
+    for index in range(2, 5):
+        reserve(store, index, arm)
+    wipe(store._path)
+    shutil.copyfile(backup, store._path)
+
+    restored = ledger_at(project_tmp)
+
+    assert window_used(restored) == 2  # the old file is internally consistent...
+    with pytest.raises(ClaudeLedgerError):  # ...but behind the witness, so no call is admitted
+        reserve(restored, 5, arm)
+    assert reservation_count(restored) == 2
+
+
+def test_a_missing_witness_is_rebuilt_from_the_ledger_which_stays_the_authority(
+    project_tmp: Path,
+) -> None:
+    store = ledger_at(project_tmp)
+    arm = admission(ceiling=3)
+    reserve(store, 0, arm)
+    witness_of(store).unlink()
+
+    reserve(store, 1, arm)
+
+    assert json.loads(witness_of(store).read_text(encoding="utf-8"))["admitted"] == 2
+    assert window_used(store) == 2
+
+
+def test_deleting_the_ledger_and_its_witness_together_is_the_named_residual(
+    project_tmp: Path,
+) -> None:
+    # What code cannot see: both files gone looks like a first use. Named in the task report and
+    # the note; the day and USD caps live in the same ledger and reset with it.
+    store = ledger_at(project_tmp)
+    arm = admission(ceiling=1)
+    reserve(store, 0, arm)
+    witness = witness_of(store)
+    wipe(store._path)
+    witness.unlink()
+
+    reserve(ledger_at(project_tmp), 1, arm)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "{",
+        "[]",
+        '{"authorizing_decision": "412"}',
+        '{"authorizing_decision": "412", "arm_id": "arm-one", "ledger_instance_id": "x", '
+        '"admitted": 1, "extra": 1}',
+        '{"authorizing_decision": "413", "arm_id": "arm-one", "ledger_instance_id": "{id}", '
+        '"admitted": 1}',
+        '{"authorizing_decision": "412", "arm_id": "other-arm", "ledger_instance_id": "{id}", '
+        '"admitted": 1}',
+        '{"authorizing_decision": "412", "arm_id": "arm-one", "ledger_instance_id": "other", '
+        '"admitted": 1}',
+        '{"authorizing_decision": "412", "arm_id": "arm-one", "ledger_instance_id": "{id}", '
+        '"admitted": true}',
+        '{"authorizing_decision": "412", "arm_id": "arm-one", "ledger_instance_id": "{id}", '
+        '"admitted": "1"}',
+        '{"authorizing_decision": "412", "arm_id": "arm-one", "ledger_instance_id": "{id}", '
+        '"admitted": 2}',
+    ],
+)
+def test_a_tampered_or_ahead_witness_refuses_the_next_call(project_tmp: Path, content: str) -> None:
+    store = ledger_at(project_tmp)
+    reserve(store, 0)
+    witness_of(store).write_text(content.replace("{id}", str(store._instance_id)), encoding="utf-8")
+
+    with pytest.raises(ClaudeLedgerError):
+        reserve(store, 1)
+    assert reservation_count(store) == 1
+
+
+def test_a_witness_larger_than_ours_is_refused_before_it_is_read(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    reserve(store, 0)
+    witness_of(store).write_text(" " * 5000, encoding="utf-8")
+
+    with pytest.raises(ClaudeLedgerError):
+        reserve(store, 1)
+    assert reservation_count(store) == 1
+
+
+def test_a_witness_that_cannot_be_read_or_written_refuses_the_call(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    witness_of(store).mkdir()
+
+    with pytest.raises(ClaudeLedgerError):
+        reserve(store, 0)
+    assert reservation_count(store) == 0 and arm_rows(store) == 0
+
+
+def test_a_witness_that_cannot_be_written_rolls_the_reservation_back(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ledger_at(project_tmp)
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr("image_correction.claude_call_ledger.os.replace", refuse)
+
+    with pytest.raises(ClaudeLedgerError):
+        reserve(store, 0)
+    assert reservation_count(store) == 0 and arm_rows(store) == 0
 
 
 # ----------------------------------------------------------------------------- concurrency

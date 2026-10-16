@@ -170,10 +170,14 @@ class PlannerAttemptEvidence(LedgerModel):
 
     @model_validator(mode="after")
     def validate_schema_error_evidence(self) -> Self:
-        if self.escalation_trigger is not None and self.attempt not in {
-            PlannerAttemptKind.FALLBACK,
-            PlannerAttemptKind.REPAIR,
-        }:
+        # The primary VLM arm (decision 412) has no attempt before its call: its first call is
+        # the normal attempt, every other escalation label is a fallback after a local failure.
+        escalated_kinds = (
+            {PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR}
+            if self.escalation_trigger == "primary_vlm_route"
+            else {PlannerAttemptKind.FALLBACK, PlannerAttemptKind.REPAIR}
+        )
+        if self.escalation_trigger is not None and self.attempt not in escalated_kinds:
             raise ValueError("an escalated planner attempt must be the fallback or repair attempt")
         if not escalation_failure_code_matches_outcome(self.escalation_failure_code, self.outcome):
             raise ValueError("escalation failure code does not match planner outcome")

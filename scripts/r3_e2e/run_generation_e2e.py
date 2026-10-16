@@ -103,7 +103,7 @@ from image_correction.planner_attribution import summarize_attributions
 from image_correction.vlm_arm import (
     ARM_UNLABELLED,
     VlmArm,
-    arm_row_conflict,
+    row_arm_label,
     vlm_arm_from_settings,
 )
 
@@ -1520,10 +1520,11 @@ def _summary(
         if row.get("vlm_arm", label) != label:
             # One run is one arm: a row of another arm never joins this summary.
             raise E2EError("run_mixed_arms")
-        conflict = None if vlm_arm is None else arm_row_conflict(vlm_arm, row)
+        # The row's label is the route that planned it (planner attribution), not the profile's.
+        row_label, conflict = (label, None) if vlm_arm is None else row_arm_label(vlm_arm, row)
         conflicts += conflict is not None
         stamped.append(
-            {**row, "vlm_arm": label, **({"vlm_arm_conflict": conflict} if conflict else {})}
+            {**row, "vlm_arm": row_label, **({"vlm_arm_conflict": conflict} if conflict else {})}
         )
     rows = stamped
     return {
@@ -1814,6 +1815,8 @@ async def _run_http(
             run_id=run_id,
             environment=environment,
             plan_sha256=plan_sha256,
+            # The server runs this profile (the digest was checked above), so it runs this arm.
+            vlm_arm=vlm_arm_from_settings(resolved.settings),
         )
     finally:
         await service.aclose()

@@ -5,7 +5,9 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import PurePosixPath
+from types import MappingProxyType
 from typing import Annotated, Final, Literal, Self
 from urllib.parse import urlsplit
 
@@ -104,11 +106,31 @@ CLAUDE_COUNT_ROLE: Final = "count"
 CLAUDE_COUNT_TRIGGER: Final = "primary_count_route"
 CLAUDE_PRIMARY_VLM_ROLE: Final = "merged_vlm_primary"
 CLAUDE_PRIMARY_VLM_TRIGGER: Final = "primary_vlm_route"
+
+
+@dataclass(frozen=True, slots=True)
+class ArmAuthorization:
+    """What the user granted for one authorizing decision of the primary Haiku VLM arm.
+
+    The window lives in one ledger file, so the grant names that file: another path would be
+    another window and another ``ceiling`` of calls.
+    """
+
+    ceiling: int
+    ledger_path: str
+
+
 # Safety-bound spend authorization (decision 412), not a deployment choice: the call ceiling the
-# user granted for each authorizing decision of the primary Haiku VLM arm. A profile may lower its
-# window below this ceiling, never raise it, and a decision absent here grants nothing; a new
-# window needs a new user decision, recorded in tasks/DECISIONS_INDEX.md and added here.
-AUTHORIZED_ARM_CEILINGS: Final[Mapping[str, int]] = {"412": 40}
+# user granted for each authorizing decision of the primary Haiku VLM arm and the one ledger that
+# counts it. A profile may lower its window below the ceiling, never raise it, must name exactly
+# this ledger, and a decision absent here grants nothing; a new window needs a new user decision,
+# recorded in tasks/DECISIONS_INDEX.md and added here. Read-only at runtime (a mapping proxy).
+AUTHORIZED_ARM_WINDOWS: Final[Mapping[str, ArmAuthorization]] = MappingProxyType(
+    {"412": ArmAuthorization(ceiling=40, ledger_path="runs/claude-provider/call-ledger.sqlite3")}
+)
+AUTHORIZED_ARM_CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
+    {decision: grant.ceiling for decision, grant in AUTHORIZED_ARM_WINDOWS.items()}
+)
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
 CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
@@ -506,6 +528,20 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
         return self.enabled and bool(getattr(self.roles, role).enabled)
 
 
+def arm_ledger_path_pinned(authorizing_decision: str, path: str) -> bool:
+    """Whether ``path`` names, exactly, the ledger the decision's window was granted in.
+
+    Compared as a normalized project path with the case kept, so a spelling that only a
+    case-insensitive or alias-tolerant file system folds onto the same file (``Runs/...``,
+    ``runs/./...``, a trailing dot) is not accepted as the pinned one either.
+    """
+
+    grant = AUTHORIZED_ARM_WINDOWS.get(authorizing_decision)
+    if grant is None or not isinstance(path, str):
+        return False
+    return PurePosixPath(path.replace("\\", "/")).as_posix() == grant.ledger_path
+
+
 def _under(value: str, directory: str) -> None:
     path = PurePosixPath(value.replace("\\", "/"))
     if (
@@ -641,6 +677,14 @@ class ClaudeSettings(ClaudeConfigModel):
                 "its repair with sdk_max_retries"
             )
         arm = escalation.primary_vlm_arm
+        if arm.authorizing_decision is not None and not arm_ledger_path_pinned(
+            arm.authorizing_decision, self.ledger.path
+        ):
+            # The window is counted in one ledger file; another path would open a fresh window.
+            raise ValueError(
+                "claude.ledger.path must be the ledger the authorizing decision of the primary "
+                "VLM arm granted its window in"
+            )
         if (
             escalation.allows(CLAUDE_PRIMARY_VLM_ROLE)
             and arm.repair_attempts is not None

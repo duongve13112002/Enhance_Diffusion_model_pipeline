@@ -366,3 +366,58 @@ Reviewer: Sonnet 5.5 (`claude-sonnet-5-5`), fresh, single pass (decision 112), d
 1. F1: bind the arm's ledger location in the registry and refuse another `claude.ledger.path` under the arm; add the refusal test and name the deleted-file residual in the report and note.
 2. F2: derive `hidden_arm_identity.vlm_arm`/`vlm_roles` from the run's `vlm-arm.json`/summary in `generate_label_page.py`, refuse a labelled run with an unlabelled or different manifest, test it through the unblinder.
 3. Optional P3: F3 table row and an enumeration test; F4 wording in CLAUDE.md = AGENTS.md; F6a `MappingProxyType`.
+
+## Fix round 1 report
+
+Fresh implementer, Sonnet 5.5 (effort not stated by the brief). Requirements R-258, R-261; decisions 112, 130, 315, 365, 412. No paid call, key read, GPU, network, download or full suite.
+
+### Findings
+
+| # | Bug class | Fix | Tests | Sweep | Result |
+|---|---|---|---|---|---|
+| F1 P2 | A second place to count one grant (another ledger path = another empty window) | `AUTHORIZED_ARM_WINDOWS` (immutable) carries the ceiling and the pinned `ledger_path`; `ClaudeSettings.coherent_profile` refuses any other `claude.ledger.path` under the arm; `ClaudeCallLedger._require_pinned_ledger` also requires the file really opened to be that path under the root (links, junctions, spelling); a witness file `<ledger>.arm-412.witness` (decision, arm_id, ledger instance id, admitted count; written inside the reservation transaction, size-bounded, checked at admission) refuses a deleted or older-copy ledger | `test_claude_arm_ledger.py` (pin, spelling, trailing dot/space, redirected directory incl. Windows junction, opened-file pin, witness: ahead, tampered, oversized, unreadable, deleted ledger, restored copy), `test_claude_arm_config.py` (override of the pinned path refused, both `ClaudeSettings` and `RuntimeSettings`) | Fresh-window routes swept: other path spelling, case, `./`, `..`, trailing dot/space, link/junction directory, new `arm_id`, renamed window, deleted ledger, restored older ledger, second profile | fixed |
+| F2 P2 | Evidence label supplied by hand instead of derived from the run | `vlm_arm.run_arm_identity` reads the run's `vlm-arm.json` and `run-summary.json` (depth-bounded); `bound_identity` fills or verifies `vlm_arm` and `vlm_roles`; `generate_label_page.py` binds every case to its run via `hidden_arm_identity.run_directory`; `unblind_e2e_results.verify_arm_bindings` re-reads the run before integrity checks and refuses a missing, contradicting, run-less or label-less key (never the single-report branch for a run with an arm file); `run_generation_e2e._run_http` and the runners `planner_only`, `edit_capacity`, `wp10_vlm_live_requalification`, `wp13_qwen_live` stamp `vlm_arm` | `test_claude_arm_report.py`, `test_claude_arm_labels.py`, `test_r3_e2e_{generation,edit}_driver.py`, `test_wp13_qwen_live.py` (stamp asserted) | Every producer of a case identity and every runner that can run the arm; key with the label dropped; key naming another run | fixed |
+| F3 P3 | A closed code missing from a table | `escalation_arm_window_exhausted` row in `LEDGER_CAUSE_TABLE` (system cause) | `test_haiku_escalation.py::test_every_possible_attempt_reason_is_in_the_table_or_explicitly_unclassified`: the outcome for each closed code now comes from `escalation_failure_code_matches_outcome`, so no hand-kept list can omit a new code | Every `PlannerEscalationFailureCode` against the table, the matcher and the merged-escalation map | fixed (the old test had hard-coded the two budget codes and failed on the new one) |
+| F4 P3 | Rule text lists fewer paths than the code has | CLAUDE.md section 10 lists the labelled Haiku escalation, the `claude` count route and the Haiku primary arm; AGENTS.md is a byte-identical copy | `cmp CLAUDE.md AGENTS.md` identical, 26,350 characters (budget file unchanged) | Both files | fixed |
+| F5 P3 | Label read from configuration instead of the accepted reply | `row_arm_label` derives the row label from the planner attribution (only the arm route writes the `escalation:normal:*` attempt); conflicts are `planner_not_claude`, `route_not_primary`, `route_is_primary`; a malformed attribution fails closed | `test_claude_arm_labels.py` | Failed job, local, mixed, fallback and malformed rows | fixed |
+| F6 P3 | Mutable registry, first arm call recorded as FALLBACK, short role table | `MappingProxyType` registries; the first arm call and the setup refusal are `PlannerAttemptKind.NORMAL` and `PlannerAttemptEvidence` admits NORMAL/REPAIR only for `primary_vlm_route`; the role table lists six roles (`merged_vlm`, `verification`, `count`, `placement`, `candidate_check`, `diagnostic`) | `test_claude_arm_service.py`, `test_claude_arm_labels.py`, `test_claude_arm_config.py` | Every call site of `PlannerAttemptKind` | fixed |
+
+Gemini P3s: F-01 documentation header version bump is left to the PM (PM-owned). F-02 placeholder manifest is the PM's `register_arm_jobs.py` step, not an implementer artifact. F-03 `sent=True` on a renamed-window ledger error is the documented conservative invariant (a call that may have left is counted). No code change for these three.
+
+### Checks (once, on the final bytes unless noted)
+
+- Focused set, 26 pattern groups (claude, merged_vlm, planner, requirement_ledger, r3, label tooling, wp10, wp13, json depth, config gates, haiku escalation, vlm selection): first run 10,932 passed, 11 skipped, 7 failed. The 7 were my own fallout and are fixed: the wp13 settings double lacked the attributes `vlm_arm_from_settings` reads (6 cases) and the haiku sweep test (1). Re-run of those and wp10, r3_a0: 231 passed; after the final format, 91 passed.
+- `ruff format --check` (20 changed files, after `ruff format` on four): `20 files already formatted`; `test_haiku_escalation.py` and `test_wp13_qwen_live.py` after their last edit: `2 files already formatted`. `ruff check`: `All checks passed!`.
+- flake8: two E402 in `scripts/r3_a0/edit_capacity.py:37` and `planner_only.py:30` (the `sys.path` insert before an import); both lines are outside my diff and predate it. Everything else clean.
+- mypy (project config): win32 `Success: no issues found in 370 source files`; linux `Success: no issues found in 370 source files`.
+- Mutants (scratch copy, focused tests, 2 workers), all killed: M1 pin check on the opened file, M2 witness behind-count comparison, M3 witness instance id, M4 `bound_identity` contradiction, M5 `bound_identity` omitted claim, M6 unblinder label without run, M7 row-label primary-route detection.
+
+### not_run
+
+Full suite and Ubuntu CI; multi-process admission race; live calls; Hypothesis `explore` profile; the 8 skipped real-child tests in `test_r3_precision_a2_fix1.py` (the checkout lacks the integrated source and venv in one root).
+
+### Audit delta
+
+| Item | Class | Evidence |
+|---|---|---|
+| `AUTHORIZED_ARM_WINDOWS[...].ledger_path` (`runs/claude-provider/call-ledger.sqlite3`) | safety-bound (a spend cap cannot depend on where it is counted) | pin and override-refusal tests; every committed profile uses it |
+| `claude.ledger.path` under the arm | configurable, constrained to the pin | override and refusal tests |
+| `_MAX_WITNESS_BYTES` = 4096 | artifact-bound | oversized-witness test; depth-inventory row |
+| `hidden_arm_identity.run_directory` | new optional manifest field, validated for containment | report tests |
+| `_MAX_ROLE_ROWS` = 12 | protocol-bound parser limit | labels tests |
+| Role table (six rows) and runner stamps | derived by code from the settings | service, labels and wp13 tests |
+
+### Residuals
+
+- Ledger and witness deleted together cannot be detected; the caps then restart for that project root.
+- Another project root has its own ledger and window.
+- The day and USD caps reset with the ledger.
+- A key hand-edited to carry neither a label nor a `run_directory` reads as legacy; the generator sets both by code, so only a hand-edited key has that gap.
+- A witness one ahead after a failed commit refuses further calls (fail closed).
+
+### Handoff
+
+- **Current status:** fix round 1 complete, uncommitted in the worktree (the PM commits). Scratch removed; no process left running.
+- **What was already done:** all findings above, tests, lint, types, mutants, docs (note, implementation-notes, scripts README, overlay comment, CLAUDE.md = AGENTS.md).
+- **What the next agent must do:** review only the delta (each finding fixed, no regression on the changed lines); the PM keeps the document header bump and the manifest registration.
+- **What must not be repeated:** the ruff, mypy and focused runs on these bytes; the seven mutants; re-deriving the residuals.

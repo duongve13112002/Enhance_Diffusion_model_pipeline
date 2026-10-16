@@ -899,7 +899,7 @@ class MergedVlmService:
                     provider_id=descriptor.provider_id,
                     model_id=descriptor.model_id,
                     runtime_revision=descriptor.runtime_revision,
-                    attempt=PlannerAttemptKind.FALLBACK,
+                    attempt=PlannerAttemptKind.NORMAL,
                     outcome=PlannerAttemptOutcome.PROVIDER_FAILURE,
                     escalation_trigger="primary_vlm_route",
                 )
@@ -1087,7 +1087,13 @@ class MergedVlmService:
                 if not repair:
                     state.claude_failure = state.failure = CLAUDE_DEADLINE_EXCEEDED
                 return
-            kind = PlannerAttemptKind.REPAIR if repair else PlannerAttemptKind.FALLBACK
+            # The arm's call is its first attempt, not a fallback after a local one (decision 412).
+            first_kind = (
+                PlannerAttemptKind.NORMAL
+                if trigger == "primary_vlm_route"
+                else PlannerAttemptKind.FALLBACK
+            )
+            kind = PlannerAttemptKind.REPAIR if repair else first_kind
             # Counted before the await: a cancelled call was still reserved by the ledger.
             state.calls += 1
             state.claude_calls += 1

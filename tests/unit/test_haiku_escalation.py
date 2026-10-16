@@ -56,6 +56,7 @@ from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
     PlannerEscalationFailureCode,
     PlannerQwenFailureCode,
+    escalation_failure_code_matches_outcome,
 )
 from image_correction.requirement_planner import (
     REPAIR_DROPPED_REQUIREMENT_CODE,
@@ -431,15 +432,15 @@ def test_every_possible_attempt_reason_is_in_the_table_or_explicitly_unclassifie
     for qwen in PlannerQwenFailureCode:
         keys.add(attempt_reason_code(attempt(PlannerAttemptOutcome.RESPONSE_FAILURE, qwen=qwen)))
     for code in PlannerEscalationFailureCode:
+        # The outcome comes from the ledger's own pairing rule, so a new closed code cannot be
+        # paired with the wrong outcome here and escape the sweep (decision 412, F3).
         keys.add(
             attempt_reason_code(
                 attempt(
                     PlannerAttemptOutcome.RATE_LIMITED
-                    if code
-                    in {
-                        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
-                        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
-                    }
+                    if escalation_failure_code_matches_outcome(
+                        code, PlannerAttemptOutcome.RATE_LIMITED
+                    )
                     else PlannerAttemptOutcome.RESPONSE_FAILURE,
                     trigger="per_request",
                     code=code,

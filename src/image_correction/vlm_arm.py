@@ -6,7 +6,9 @@ existed has no arm and is ``unlabelled_legacy``. The label is evidence, not a sw
 changes what a job does, and the reports built on it never pool one arm with another, so a Haiku
 result can never be read as Qwen 2B evidence. The label of a result comes from the profile and is
 cross-checked against the planner attribution of each job, so a job whose ledger was authored by
-the local VLM cannot sit in a Haiku arm.
+the local VLM cannot sit in a Haiku arm. A report never takes the label from a hand-written field:
+the blind-page and unblinding tools read it from the run directory's ``vlm-arm.json`` and refuse
+a manifest or key that omits or contradicts it.
 """
 
 from __future__ import annotations
@@ -14,9 +16,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from image_correction.claude_settings import CLAUDE_PRIMARY_VLM_ROLE, CLAUDE_PROVIDER_ID
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 if TYPE_CHECKING:
     from image_correction.config import RuntimeSettings
@@ -33,7 +37,16 @@ ARM_HAIKU_BANNER: Final = "Haiku 5.5 primary VLM arm (decision 412), not Qwen 2B
 _HAIKU_ARM_PROVIDERS: Final = frozenset({"claude_haiku", "none"})
 # Parser bounds of a recorded role table (protocol-bound): a short identifier per cell, few rows.
 _ROLE_TEXT: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
-_MAX_ROLE_ROWS: Final = 8
+_MAX_ROLE_ROWS: Final = 12
+# The files an evaluation run writes beside its cases (protocol-bound names) and the parser bound
+# of reading them back (artifact-bound: a run summary of a few thousand cases is far smaller).
+RUN_ARM_FILE: Final = "vlm-arm.json"
+RUN_SUMMARY_FILE: Final = "run-summary.json"
+_MAX_RUN_FILE_BYTES: Final = 16 * 1024 * 1024
+# The attempt-sequence entries (``planner_attribution``) that only the primary arm writes: its
+# first call is the "normal" escalation attempt, every other escalation label is a fallback.
+_PRIMARY_ROUTE_ENTRY: Final = "escalation:normal:"
+_ESCALATION_ENTRY: Final = "escalation:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +94,35 @@ def vlm_arm_from_settings(settings: RuntimeSettings) -> VlmArm:
         settings.verification.model_id,
     )
     count = settings.count_verification
-    count_row = ("count", "none" if count is None else count.route, None)
+    merged = settings.merged_vlm
+    diagnostic = settings.vlm_diagnostic
+    placement = settings.placement_planning
+    diagnostic_on = diagnostic is not None and diagnostic.enabled
+    # Every other VLM role of the pipeline, so "only the merged call moved" is read off the table
+    # and not assumed: the role is served by the profile's own VLM, a named provider, or not run.
+    others = (
+        verification,
+        ("count", "none" if count is None else count.route, None),
+        (
+            "placement",
+            "profile_vlm" if placement is not None and placement.enabled else "none",
+            None,
+        ),
+        (
+            "candidate_check",
+            "profile_vlm"
+            if merged is not None
+            and merged.mode == "on"
+            and merged.candidate_check != "structured_only"
+            else "none",
+            None,
+        ),
+        (
+            "diagnostic",
+            diagnostic.provider if diagnostic is not None and diagnostic_on else "none",
+            diagnostic.model if diagnostic is not None and diagnostic_on else None,
+        ),
+    )
     if claude is not None and claude.escalation.allows(CLAUDE_PRIMARY_VLM_ROLE):
         arm = claude.escalation.primary_vlm_arm
         return VlmArm(
@@ -89,37 +130,55 @@ def vlm_arm_from_settings(settings: RuntimeSettings) -> VlmArm:
             arm.authorizing_decision,
             arm.arm_id,
             arm.max_window_calls,
-            (
-                ("merged_vlm", CLAUDE_PROVIDER_ID, claude.escalation.model_id),
-                verification,
-                count_row,
-            ),
+            (("merged_vlm", CLAUDE_PROVIDER_ID, claude.escalation.model_id), *others),
         )
-    merged = settings.merged_vlm
     role = "merged_vlm" if merged is not None and merged.mode == "on" else "planner"
-    return VlmArm(
-        ARM_DEFAULT_ROUTE,
-        None,
-        None,
-        None,
-        ((role, "profile_vlm", None), verification, count_row),
+    return VlmArm(ARM_DEFAULT_ROUTE, None, None, None, ((role, "profile_vlm", None), *others))
+
+
+def row_arm_label(arm: VlmArm, row: Mapping[str, Any]) -> tuple[str, str | None]:
+    """The arm a job row belongs to by the route that planned it, with the conflict if any.
+
+    The route comes from the row's planner attribution, not from the profile: only the primary arm
+    writes a ``normal`` escalation attempt, so a row authored by Claude through it is Haiku
+    evidence and a row with any local or fallback attempt is not. A row with no attribution (the
+    job never reached planning) or none authored (a failed job) has no route to contradict and
+    keeps its run's label. A contradiction is returned as ``(label by route, code)``.
+    """
+
+    attribution = row.get("planner_attribution")
+    if attribution is None:
+        return arm.arm, None
+    # A malformed attribution names no author, so it is read as not the arm route (fail closed).
+    fields: Mapping[str, Any] = attribution if isinstance(attribution, Mapping) else {}
+    provider = fields.get("planner_provider")
+    sequence = fields.get("attempt_sequence")
+    entries = (
+        [item for item in sequence if isinstance(item, str)] if isinstance(sequence, list) else []
     )
+    primary = any(item.startswith(_PRIMARY_ROUTE_ENTRY) for item in entries)
+    only_escalation = all(item.startswith(_ESCALATION_ENTRY) for item in entries)
+    if provider == "none" and only_escalation:
+        # Nothing was authored: a failed job keeps its run's label unless it called the arm route.
+        by_route = ARM_HAIKU_PRIMARY if primary else arm.arm
+    elif provider == "claude_haiku" and only_escalation and primary:
+        by_route = ARM_HAIKU_PRIMARY
+    else:
+        by_route = ARM_DEFAULT_ROUTE
+    if by_route == arm.arm:
+        return by_route, None
+    if arm.arm == ARM_HAIKU_PRIMARY:
+        claude_only = provider in _HAIKU_ARM_PROVIDERS and not any(
+            item.startswith("local:") for item in entries
+        )
+        return by_route, ("route_not_primary" if claude_only else "planner_not_claude")
+    return by_route, "route_is_primary"
 
 
 def arm_row_conflict(arm: VlmArm, row: Mapping[str, Any]) -> str | None:
-    """Why a job row contradicts its run's arm, else ``None``.
+    """Why a job row contradicts its run's arm, else ``None`` (see ``row_arm_label``)."""
 
-    Only the Haiku arm makes a claim a row can contradict: a job whose planner attribution names a
-    local or mixed author did not get its plan from the Haiku route.
-    """
-
-    if arm.arm != ARM_HAIKU_PRIMARY:
-        return None
-    attribution = row.get("planner_attribution")
-    if attribution is None:
-        return None
-    provider = attribution.get("planner_provider") if isinstance(attribution, Mapping) else None
-    return None if provider in _HAIKU_ARM_PROVIDERS else "planner_not_claude"
+    return row_arm_label(arm, row)[1]
 
 
 def arm_of(identity: Mapping[str, Any]) -> str:
@@ -160,15 +219,105 @@ def arm_roles_of(identity: Mapping[str, Any]) -> tuple[tuple[str, str, str | Non
     return tuple(table)
 
 
+class RunArmError(ValueError):
+    """A run directory, its arm record and a case's identity do not agree."""
+
+
+def _read_run_json(path: Path) -> Any:
+    try:
+        if path.is_symlink() or path.stat().st_size > _MAX_RUN_FILE_BYTES:
+            raise RunArmError(f"{path.name} is a link or too large")
+        text = path.read_text(encoding="utf-8")
+        return loads_bounded(text, max_depth=MAX_STORED_JSON_DEPTH)
+    except RunArmError:
+        raise
+    except (OSError, ValueError):
+        raise RunArmError(f"{path.name} is unreadable") from None
+
+
+def run_arm_identity(run_dir: Path, case_id: str) -> dict[str, Any] | None:
+    """The identity ``{vlm_arm, vlm_roles}`` a run directory records for ``case_id``, else ``None``.
+
+    ``None`` means the run predates the label (no ``vlm-arm.json`` and a summary that names no
+    arm): an honest ``unlabelled_legacy``. A run with an arm file must have a summary that records
+    the same arm and a row for the case stamped with it; a run summary that names an arm without
+    the arm file is refused. Nothing here trusts a hand-written field.
+    """
+
+    arm_path = run_dir / RUN_ARM_FILE
+    summary_path = run_dir / RUN_SUMMARY_FILE
+    summary = _read_run_json(summary_path) if summary_path.is_file() else None
+    stated = summary.get("vlm_arm") if isinstance(summary, dict) else None
+    stated_arm = stated.get("arm") if isinstance(stated, dict) else None
+    if not arm_path.is_file():
+        if stated_arm in {ARM_HAIKU_PRIMARY, ARM_DEFAULT_ROUTE}:
+            raise RunArmError("the run summary names an arm but the run has no vlm-arm.json")
+        return None
+    record = _read_run_json(arm_path)
+    if (
+        not isinstance(record, dict)
+        or record.get("arm") not in {ARM_HAIKU_PRIMARY, ARM_DEFAULT_ROUTE}
+        or (record["arm"] == ARM_HAIKU_PRIMARY) != ("authorizing_decision" in record)
+    ):
+        raise RunArmError("vlm-arm.json is not an arm record")
+    try:
+        roles_ok = arm_roles_of({"vlm_roles": record.get("roles")}) is not None
+    except ValueError:
+        roles_ok = False
+    if not roles_ok:
+        raise RunArmError("vlm-arm.json has no valid role table")
+    if not isinstance(summary, dict) or summary.get("vlm_arm") != record:
+        raise RunArmError("the run summary does not record the run's arm")
+    rows = summary.get("cases")
+    row = None
+    if isinstance(rows, list):
+        row = next(
+            (item for item in rows if isinstance(item, dict) and item.get("case_id") == case_id),
+            None,
+        )
+    if row is None or row.get("vlm_arm") != record["arm"]:
+        raise RunArmError("the run has no row of this case in the run's arm")
+    return {"vlm_arm": record["arm"], "vlm_roles": record["roles"]}
+
+
+def bound_identity(
+    identity: Mapping[str, Any], run_arm: Mapping[str, Any] | None, *, require_claim: bool
+) -> dict[str, Any]:
+    """A case identity made consistent with its run's recorded arm, or refused.
+
+    ``run_arm`` is ``run_arm_identity``'s result. A hand-written ``vlm_arm`` or ``vlm_roles`` must
+    equal it; without a run record any arm other than ``unlabelled_legacy`` is unverifiable and
+    refused. The blind-page generator fills the fields (``require_claim`` false); the unblinder
+    requires the key to state them already, so a key that dropped the label is refused.
+    """
+
+    if run_arm is None:
+        if identity.get("vlm_arm", ARM_UNLABELLED) != ARM_UNLABELLED or "vlm_roles" in identity:
+            raise RunArmError("the case names an arm that no run record backs")
+        return dict(identity)
+    for field in ("vlm_arm", "vlm_roles"):
+        if field in identity and identity[field] != run_arm[field]:
+            raise RunArmError(f"the case's {field} contradicts its run's recorded arm")
+        if require_claim and field not in identity:
+            raise RunArmError(f"the case omits {field} although its run recorded an arm")
+    return {**identity, **run_arm}
+
+
 __all__ = [
     "ARM_DEFAULT_ROUTE",
     "ARM_HAIKU_BANNER",
     "ARM_HAIKU_PRIMARY",
     "ARM_LABELS",
     "ARM_UNLABELLED",
+    "RUN_ARM_FILE",
+    "RUN_SUMMARY_FILE",
+    "RunArmError",
     "VlmArm",
     "arm_of",
     "arm_roles_of",
     "arm_row_conflict",
+    "bound_identity",
+    "row_arm_label",
+    "run_arm_identity",
     "vlm_arm_from_settings",
 ]

@@ -15,8 +15,10 @@
 # the rest keep the providers the base profile names.
 #
 # The window: the user granted at most 40 calls for it (decision 412, registry
-# AUTHORIZED_ARM_CEILINGS). The ledger counts calls (a strict repair is one, SDK retries are not)
-# under the authorizing decision, so a new arm_id never grants calls; the day, job, API-error and
+# AUTHORIZED_ARM_WINDOWS). The ledger counts calls (a strict repair is one, SDK retries are not)
+# under the authorizing decision, so a new arm_id never grants calls, and the window is counted in
+# the one ledger the decision names (claude.ledger.path must stay ./runs/claude-provider/
+# call-ledger.sqlite3: another path is refused at load); the day, job, API-error and
 # USD caps below still apply (the 8 GB host share is 15 a day, so 40 calls take at least three
 # days). The jobs are pre-registered in a manifest pinned by digest: the example manifest is a
 # placeholder, so replace job_manifest_path and job_manifest_sha256 with the PM's registered one.

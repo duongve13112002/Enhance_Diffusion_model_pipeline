@@ -394,6 +394,7 @@ def command_stages(args: argparse.Namespace) -> int:
     from image_correction.config import load_runtime_settings
     from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
     from image_correction.visual_composition import visual_pipeline_verifier_from_settings
+    from image_correction.vlm_arm import vlm_arm_from_settings
 
     config = _inside_project(args.config, under="configs")
     job_dir = _inside_project(args.job_dir, under="runs")
@@ -451,6 +452,8 @@ def command_stages(args: argparse.Namespace) -> int:
         "evidence_class": "gpu_live (managed llama.cpp; production stage seams)",
         "config": config.relative_to(ROOT).as_posix(),
         "config_sha256": _sha(config.read_bytes()),
+        # Decision 412: the VLM arm and role-to-provider table of the profile that ran.
+        "vlm_arm": vlm_arm_from_settings(resolved.settings).as_record(),
         "run_token": run_token,
         "owner_ids": {
             "planner_audit": {"stored": stored_request_id, "run": run_request_id},
