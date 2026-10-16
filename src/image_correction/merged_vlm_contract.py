@@ -217,6 +217,12 @@ def _text_is_safe(text: object, *, layout: str, invisible: bool) -> bool:
     return True
 
 
+def text_is_safe(text: object, *, layout: str, invisible: bool) -> bool:
+    """The public name of the one text-safety check, for the sibling M3c equivalence contract."""
+
+    return _text_is_safe(text, layout=layout, invisible=invisible)
+
+
 def _name_is_safe(name: str) -> bool:
     """A concept name is one visible line: no separators, and at least one visible character.
 
@@ -738,5 +744,6 @@ __all__ = [
     "parse_merged_reply",
     "project_merged_reply_schema",
     "render_merged_request",
+    "text_is_safe",
     "validate_merged_payload",
 ]

@@ -311,6 +311,7 @@ IMPLEMENTATION_FILES = (
     "merged_reference_leak.py",
     "merged_vlm_contract.py",
     "merged_vlm_edit.py",
+    "merged_vlm_equivalence.py",
     "merged_vlm_references.py",
     "merged_vlm_service.py",
     "region_replan.py",

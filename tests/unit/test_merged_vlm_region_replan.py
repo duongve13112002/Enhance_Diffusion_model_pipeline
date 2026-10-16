@@ -54,6 +54,7 @@ def _run_merged_replan(
         concepts=source,
         target=TARGET,
         leak_min_span_bytes=LEAK_SPAN,
+        candidate_check="structured_only",
     )
     gate = RequirementAuditCoordinator(
         planner=_base_planner(),  # its provider double fails the test if the planner is called

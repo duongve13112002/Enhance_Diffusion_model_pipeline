@@ -143,12 +143,21 @@ def merged_gate(
     source: ConceptSourceDouble | None = None,
     stage: AutoReferenceStage | None = None,
     planning: Any = None,
+    candidate_check: Any = "structured_only",
     **updates: Any,
 ) -> tuple[RequirementAuditCoordinator, MergedEditPlanner, ConceptSourceDouble]:
-    service = service_for(transport, planning=planning or fast_planning(), **{**FAST, **updates})
+    service = service_for(
+        transport,
+        planning=planning or fast_planning(),
+        **{**FAST, "candidate_check": candidate_check, **updates},
+    )
     source = source or ConceptSourceDouble(concepts)
     step = MergedEditPlanner(
-        service=service, concepts=source, target=TARGET, leak_min_span_bytes=LEAK_SPAN
+        service=service,
+        concepts=source,
+        target=TARGET,
+        leak_min_span_bytes=LEAK_SPAN,
+        candidate_check=candidate_check,
     )
     gate = RequirementAuditCoordinator(
         planner=_base_planner(), auditor=auditor, auto_references=stage, merged=step

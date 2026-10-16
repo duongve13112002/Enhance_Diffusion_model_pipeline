@@ -45,6 +45,7 @@ BASE: dict[str, Any] = {
     "max_reason_characters": 160,
     "reference_leak_min_span_bytes": 24,
     "candidate_check": "structured_only",
+    "edit_check_timeout_seconds": 15.0,
 }
 
 
@@ -141,6 +142,7 @@ OVERRIDES: dict[str, Any] = {
     "max_reason_characters": 9,
     "reference_leak_min_span_bytes": 7,
     "candidate_check": "structured_then_vlm",
+    "edit_check_timeout_seconds": 4.5,
 }
 
 
@@ -215,6 +217,13 @@ def test_a_missing_key_is_refused(key: str) -> None:
         ("reference_leak_min_span_bytes", "24"),
         ("candidate_check", "always"),
         ("candidate_check", None),
+        ("edit_check_timeout_seconds", 0.0),
+        ("edit_check_timeout_seconds", -1.0),
+        ("edit_check_timeout_seconds", float("inf")),
+        ("edit_check_timeout_seconds", float("nan")),
+        ("edit_check_timeout_seconds", "15"),
+        ("edit_check_timeout_seconds", None),
+        ("edit_check_timeout_seconds", True),
         ("mode", "auto"),
         ("mode", None),
     ],
@@ -312,6 +321,54 @@ def test_a_runtime_profile_refuses_a_stage_budget_over_the_planning_deadlines() 
     ceiling = float(wide["correction"]["service"]["planning_timeout_seconds"])
     with pytest.raises(ValueError, match=r"correction\.service\.planning_timeout_seconds"):
         RuntimeSettings.model_validate(_on(wide, local_timeout_seconds=ceiling))
+
+
+def test_the_rewrite_check_cap_adds_to_the_edit_stage_only_under_the_vlm_check() -> None:
+    only = MergedVlmSettings.model_validate({**BASE, "mode": "on"})
+    checked = MergedVlmSettings.model_validate(
+        {
+            **BASE,
+            "mode": "on",
+            "candidate_check": "structured_then_vlm",
+            "edit_check_timeout_seconds": 4.5,
+        }
+    )
+
+    assert only.edit_stage_seconds(25.0) == only.stage_seconds(25.0)
+    # The cap is a work budget; the check carries its own cleanup reserve like the merged call.
+    assert checked.edit_stage_seconds(25.0) == checked.stage_seconds(25.0) + 4.5 + 25.0
+
+
+def test_a_runtime_profile_bounds_the_rewrite_check_by_the_correction_planning_deadline() -> None:
+    base = _payload("configs/dev.yaml")
+    cleanup = base["requirement_planner"]["cleanup_timeout_seconds"]
+    wide = _payload("configs/dev.yaml")
+    wide["generation_pipeline"]["deadlines"].update(planning_seconds=1_500, job_seconds=14_400)
+    ceiling = float(wide["correction"]["service"]["planning_timeout_seconds"])
+    stage = MergedVlmSettings.model_validate({**BASE, "mode": "on"}).stage_seconds(cleanup)
+    exact = ceiling - stage - cleanup
+
+    ok = _on(wide, candidate_check="structured_then_vlm", edit_check_timeout_seconds=exact)
+    assert RuntimeSettings.model_validate(ok).merged_vlm is not None
+    over = _on(wide, candidate_check="structured_then_vlm", edit_check_timeout_seconds=exact + 0.5)
+    with pytest.raises(ValueError, match=r"edit_check_timeout_seconds"):
+        RuntimeSettings.model_validate(over)
+    # Under structured_only the cap is not read, so the same large value is not a budget error.
+    ignored = _on(wide, candidate_check="structured_only", edit_check_timeout_seconds=exact + 0.5)
+    assert RuntimeSettings.model_validate(ignored).merged_vlm is not None
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["configs/dev.yaml", "configs/linux-h200.yaml", "configs/services/correction.example.yaml"],
+)
+def test_the_committed_cap_fits_when_the_vlm_check_is_switched_on(path: str) -> None:
+    # The committed 15.0 s cap is unmeasured, but it must at least be a usable value: turning the
+    # option on in a profile that can host the merged call may not be refused for budget reasons.
+    payload = _on(_payload(path), candidate_check="structured_then_vlm")
+    payload["merged_vlm"]["edit_check_timeout_seconds"] = 15.0
+
+    assert RuntimeSettings.model_validate(payload).merged_vlm is not None
 
 
 def test_mode_off_ignores_the_cross_field_rules() -> None:

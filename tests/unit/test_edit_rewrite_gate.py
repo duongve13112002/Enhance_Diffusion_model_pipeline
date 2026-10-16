@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -74,13 +74,17 @@ def gate_for(
     span: int = LEAK_SPAN,
     fit: Any = None,
     mode: str = "edit",
+    candidate_check: Any = "structured_only",
 ) -> tuple[RequirementAuditCoordinator, ScriptedAuditor]:
     auditor = ScriptedAuditor(mode=mode)
     step = MergedEditPlanner(
-        service=service_for(transport, planning=fast_planning(), **FAST),
+        service=service_for(
+            transport, planning=fast_planning(), candidate_check=candidate_check, **FAST
+        ),
         concepts=ConceptSourceDouble(concepts),
         target=TARGET,
         leak_min_span_bytes=span,
+        candidate_check=candidate_check,
     )
     gate = RequirementAuditCoordinator(
         planner=_base_planner(), auditor=auditor, merged=step, rewrite_fit_check=fit
@@ -175,6 +179,27 @@ def test_a_bundle_whose_rewrite_belongs_to_another_ledger_or_prompt_is_refused(
             _validate_bundle_integrity(forged)
 
 
+def test_a_rewrite_beside_automatic_reference_evidence_is_refused_by_the_integrity_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F5: no rewrite is ever bound beside automatic reference synthesis (defence in depth)."""
+
+    from image_correction import correction_gate
+
+    bundle = run_gate(tmp_path, ORIGINAL).review_bundle
+    assert bundle is not None and bundle.edit_rewrite is not None
+    # The auto-reference binding check is out of scope here: it returns the audited plan digest.
+    monkeypatch.setattr(
+        correction_gate, "_validate_auto_reference_binding", lambda *_a: bundle.audit_plan_sha256
+    )
+    with_auto = bundle.model_copy(update={"auto_references": object()})
+    without_rewrite = with_auto.model_copy(update={"edit_rewrite": None})
+
+    _validate_bundle_integrity(without_rewrite)
+    with pytest.raises(ValueError, match="edit rewrite does not match the bundle"):
+        _validate_bundle_integrity(with_auto)
+
+
 @pytest.mark.parametrize(
     "mutate",
     [
@@ -267,7 +292,9 @@ def test_a_rewrite_that_is_not_equivalent_to_the_ledger_is_refused_with_its_clos
 
     evidence = outcome.merged_edit_rewrite
     assert evidence is not None and evidence.status == NOT_ADMITTED
-    assert evidence.reason.startswith("candidate_ledger_")
+    # F2: the candidate is read in the original's declared tag format, so the structured check
+    # reaches the requirement comparison instead of stopping at an incomplete natural-language read.
+    assert evidence.reason == "candidate_requirements_differ"
     assert outcome.review_bundle is not None and outcome.review_bundle.edit_rewrite is None
 
 
@@ -387,6 +414,7 @@ def test_the_planner_refuses_an_invalid_leak_span(span: Any) -> None:
             concepts=ConceptSourceDouble(()),
             target=TARGET,
             leak_min_span_bytes=span,
+            candidate_check="structured_only",
         )
 
 
@@ -535,11 +563,50 @@ def test_apply_rewrite_fit_and_withdraw_never_invent_an_admission() -> None:
 # ----------------------------------------------------------------------------- properties
 
 
-@settings(deadline=None, max_examples=40)
+# F3: random text is never equivalent, so the strong assertions need replies built from the
+# original: whitespace around and inside it (which collapses and stays equivalent) and one
+# injected piece (invisible, bidi, tag, line-breaking characters, an image index, braces).
+INJECTED = (
+    "",
+    "",
+    " ",
+    chr(0x200B),
+    chr(0x202E),
+    chr(0x2028),
+    chr(0xE0041),
+    chr(0x034F),
+    chr(0xFE0F),
+    chr(0x2065),
+    "{{",
+    "}}",
+    " image 2",
+    "<image2>",
+)
+
+
+@st.composite
+def replies_from_the_original(draw: st.DrawFn) -> str:
+    cut = draw(st.integers(min_value=0, max_value=len(ORIGINAL)))
+    padding = st.sampled_from(["", " ", "\t", "  ", "\n"])
+    return (
+        draw(padding)
+        + ORIGINAL[:cut]
+        + draw(st.sampled_from(INJECTED))
+        + ORIGINAL[cut:]
+        + draw(padding)
+    )
+
+
+@settings(deadline=None, max_examples=60)
+@example(reply="  entity:cat\t")  # reaches the bound branch on every run
+@example(reply="entity:cat" + chr(0x034F))  # an invisible mark is refused, not collapsed
 @given(
-    reply=st.text(
-        alphabet=st.characters(blacklist_categories=("Cs",), max_codepoint=0xE007F),
-        max_size=30,
+    reply=st.one_of(
+        replies_from_the_original(),
+        st.text(
+            alphabet=st.characters(blacklist_categories=("Cs",), max_codepoint=0xE007F),
+            max_size=30,
+        ),
     )
 )
 def test_property_a_reply_is_bound_only_when_it_is_safe_unindexed_and_equivalent(
@@ -556,6 +623,9 @@ def test_property_a_reply_is_bound_only_when_it_is_safe_unindexed_and_equivalent
 
     evidence = outcome.merged_edit_rewrite
     bundle = outcome.review_bundle
+    if reply == "  entity:cat\t":
+        # The bound branch is certain to run (and its strong assertions below are certain to hold).
+        assert evidence is not None and evidence.status == BOUND
     if evidence is None or evidence.status != BOUND:
         assert bundle is None or bundle.edit_rewrite is None
         return
