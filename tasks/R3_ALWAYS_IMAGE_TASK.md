@@ -1339,3 +1339,84 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `... 23 more lines`
 - last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\ai-b3b\test_where.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\ai-b3b\mutate.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\ai-b3b\append_api_t.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_gemini_correction_route.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_user_mask_routes.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_user_mask_editor_spy.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_user_mask_api.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tests\unit\test_user_mask.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\.tmp\ai-b3b\fix_lint.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image\tasks\R3_ALWAYS_IMAGE_TASK.md`
 - last assistant text: Writing the mutation runner while the test run finishes.
+
+## B3b-1 review (fresh reviewer Sonnet 5.5, `git diff c15bf6c8 6386af00`; R-261, R-258, decisions 112, 130, 375, 384)
+
+Read-only review, single pass. Step 0 skipped by the read-only rule (the brief fixes scope and checks). Model: Sonnet 5.5 as set by the brief; no effort level was set.
+
+**Verdict: RETURN.** One P1 and two P2 defects, all in the path from the API to a real editor call. The parser, digest, store and coordinator halves are sound and well tested; the operator half of the same flow was missed, and no test crosses it.
+
+### Findings (most severe first)
+
+**F1 (P1, reproduced) Operator `_request_hash` omits the mask, so no masked job reaches an editor.**
+- Where: `src/image_correction/correction_review_operator.py:3146-3165` hand-rolls the old digest (`b"correction-request-v1\0" + ...`) and ignores the `USER_MASK` artifact. It is compared with `job.request_sha256` at `:1269` (`register_human_reviewed_plan`) and `:2643` (fork parent). `register_automatic_plan` mints every route authorization through `register_human_reviewed_plan` (`:1973-1990`).
+- Input: any job submitted with a valid mask (`DurableCorrectionRuntime.submit(..., user_mask=mask)`).
+- Observed: probe `.tmp/b3b1-rev/probes/test_probe_operator_hash.py` (deleted): `_request_hash(comp, "probe-plain") == job.request_sha256` holds; for the masked job it gives `238ce17b...` against the job digest `e626365a...`. So `register_human_reviewed_plan` raises `OperatorReviewError("job request hash changed")` on the first route, `register_automatic_plan` maps that to `AutomaticRefusal("G36", AUTOMATIC_AUTHORIZATION_REFUSED)` (`:1985`), and the masked job ends without an editor call. In a human-review mode the reviewer's decision is refused the same way.
+- Expected: the digest the job was admitted with. Decision 384 says the mask reaches the editor; today it cannot in the real wiring. Fail-closed, so no unsafe edit, but the feature is dead end to end.
+- Same class (sibling recompute sites that omit the mask): `src/image_correction/reviewed_placement.py:783-786` (`correction_request_sha256(request, source_bytes=..., reference_bundle=None)` against `proposal.parent_request_sha256`, which is stored from `job.request_sha256` at `:897`) refuses a masked ADD parent with `placement request or source digest changed`. The sweep for `correction-request-v1` and `_request_digest(` found these two; all other sites use `correction_request_digest` and were updated.
+- Fix: make `_request_hash` call `correction_request_digest(request, source, bundle, mask)` with the `USER_MASK` bytes (at most one record), and let `validate_stored_proposal` pass the parent's mask (or refuse a masked parent by name like the fork guard). Add an operator-level test: submit a masked job, mint the automatic authorization, assert the mask reaches the executor's support request.
+- Root cause: the new tests drive the coordinator with route doubles (`test_user_mask_routes.py`) and the executors with stubbed `load_request_assets`, so nothing runs `register_automatic_plan` on a masked job.
+
+**F2 (P2, reasoned) The operator's route order ignores the mask, the coordinator's does not.**
+- Where: `candidate_coordinator.py:2571-2590` (`_eligible_routes`) reorders hard routes first, soft second, drops mask-free routes, and `candidate_index` indexes that list. The operator mirror `correction_review_operator.py:2295-2307` (`_route_window`), `:2310-2367` (`_first_eligible_service_id`), `:2370-2395` (`_require_first_eligible_route`) and `_placement_route_index` still use the configured `route_chain` order and know nothing of the mask.
+- Input: a masked job in a human-review mode, chain `[mask-free or soft route, hard route]`; or an automatic ADD job with per-route re-plan (`candidate_index` is the coordinator's reordered index, the operator reads it as a configured index).
+- Observed (code path): the operator authorizes only "the first eligible route" in configured order (`first != service_id` -> `OperatorReviewError`), so the hard route the coordinator wants first cannot be authorized; the coordinator then parks in `AWAITING_ROUTE_AUTHORIZATION` / G09. In per-route re-plan the cursor names a different service in each list. Fail-closed, but decision 384's "hard-mask routes first" is not reachable in those modes. Plain automatic mint of non-ADD jobs mints every eligible service, so it is not affected by this finding (it is by F1).
+- Fix: one shared helper (route list for a job) used by `_eligible_routes` and by the operator's three functions, with a test that runs both on the same masked job and chain.
+
+**F3 (P2, reasoned) `mask_dilation_px` lets a composite change pixels outside the user mask.**
+- Where: `support_assembly.py:1885` clips the union to the user mask, then `composite_transport.py:219-226` dilates that clipped mask by `strategy.mask_dilation_px` and makes the dilated mask the composite's support (`support_mask_png`). The final-pixel check is against the same dilated mask.
+- Input: a `deterministic_composite` route profile with `mask_dilation_px > 0` (configurable, 0 in every shipped profile) and a user mask.
+- Observed (code path): the delivered composite can differ from the source up to `mask_dilation_px` pixels outside the user mask, and verification passes because it measures against the dilated support. Expected: decision 384 makes the mask the allowed region ("never widens", the docstring of `_clip_to_user_mask`).
+- Fix: re-clip the dilated support to the user mask (or refuse a masked job on a dilating composite route by name) and add a test with `mask_dilation_px=2`.
+
+**F4 (P3, answer to the open point) Human accept of a soft-guide result is `passed`.**
+- Under the review-mode rules a person's accept is the attestation (S0.4 maps `completed` to `passed`), and the pipeline still measured the clipped support. It is therefore not a pass without proof. It does contradict the letter of 384 ("the result is labelled `unverified`") and it is stricter in automatic mode (G22) than in review modes. Recommendation, PM decision: carry `user_mask_soft_guide` into the accept path so a masked soft-guide accept is `unverified`, or record in 384 that a human accept lifts the hold. Not blocking.
+- Related weak test: `test_mask_reasons_never_yield_passed` (`tests/unit/test_user_mask.py:296`) passes `defect_reasons` itself, so it proves nothing about `edit_label_for("completed", reason_code="user_mask_soft_guide")`, which returns `passed`.
+
+**F5 (P3) Surviving mutant on the leakage-check mask.** Removing `diagnostic_support = _clip_to_user_mask(request, diagnostic_support)` (`support_assembly.py:626`) leaves all 153 user-mask, OpenAI-route and Gemini-route tests green. The clip decides which pixels the leakage check treats as allowed to change; a regression would let an edit outside the user mask but inside the plan pass verification. Add a pipeline-level test asserting `diagnostic_support_mask_png` equals plan AND mask.
+
+**F6 (P3) `DurableCorrectionDispatcher.submit(envelope, source, actor, user_mask=None)` (`correction_jobs_api.py:365-377`)** silently drops a mask when the envelope declares one but the call passes none (the only other caller, `edit_e2e_service.py:240`, never declares one). The API entry checks both-or-none; the dispatcher should too.
+
+**F7 (P3, usability) ** A 1-bit PNG mask (common from `Image.new("1")`) is refused as `mask_not_binary`; the code is correct for the strict 8-bit rule but misleading. Trailing bytes after IEND are accepted and stored (bounded by `max_image_bytes`, digest-bound, the editor gets a canonical re-encode). Document both.
+
+### Answers to the brief's questions
+
+- **Editor bytes:** the editor gets `plan AND mask` (`support_assembly.py:1885`), not the raw request mask. That equals the request mask when the plan covers it. 384 calls the mask "the allowed region", so the intersection is the permitted reading; the PM go (3) says "support clipped to the user mask ... the editor gets exactly the request mask", which holds only for GLOBAL and EDITOR_PLACED plans (their stand-in region is the full canvas). Accepted as documented, but see F3 for the dilation exception. The B3b-2 plan-less path is where "exactly the request mask" becomes literal.
+- **Role typing (384):** the mask has its own envelope field, `USER_MASK` kind, digest tag, `SupportAssemblyRequest.user_mask`, and the editor `native_mask`/`region_guide`; it is never in the bundle or trimmed. Role mix-ups: `reference-N` part -> `mask_in_reference_slot` / `reference_part_not_accepted`; declared role `reference` or a mask equal to a bundle image -> `reference_sent_as_mask`. Verified by reading and by the green tests. The `guide` part name, which the shared parser admits, is refused generically.
+- **Parser classes probed** (`.tmp/b3b1-rev/probes/probe_png.py`, deleted; origin asserted under the worktree `src`): 1-bit, LA, RGBA, palette, 16-bit -> `mask_not_binary`; JPEG, WebP -> `mask_media_type_invalid`; empty bytes -> `mask_not_an_image`; all-0 -> `mask_empty`; 7x8 against 8x8 -> `mask_geometry_mismatch`; EXIF chunk and gray tRNS accepted (the pixels are untouched, no orientation is applied); none leaked a foreign exception. Duplicate, missing, reordered parts and part-name variants come from the shared parser and its tests.
+- **Digest:** no-mask digest is byte-identical (restated in `test_no_mask_digest_is_the_frozen_pre_mask_value`). Mask and no-mask material differ in length (fixed 32-byte hash fields), so they cannot collide. Altered or deleted mask artifacts fail closed in `load_request_assets` (`correction_runtime.py:404-420`) before any editor call. Only the operator and placement recomputes (F1) were missed.
+- **False pass:** no path found that labels `passed` without proof. Automatic soft-guide results are held at G22 (also on the composite branch, which reaches the check after composite evidence); the legacy `candidate_review_mode is None` path cannot carry a mask (`runtime.submit` always freezes the mode). Only F4.
+- **Setting:** `best_effort_edit.enabled` is required (`StrictBool`, no default) and present in all 12 tracked profiles (grep over tracked YAML with a `cloud_budget:` block); both allowlist rows say it takes effect in B3b-2. Correct and honest.
+- **Process deviations:** code before tests (graded: tolerable; the mutant evidence is mixed, see below, and the F1 miss is the cost: tests were written to the stated behaviour of the pieces that were built, not to the flow). Race test: only the barrier/join timeouts were widened (5->60 s, 20->120 s); the assertions (exactly one winner, all six outcomes accounted for, stored mask equals the winner's) are unchanged, so no race is hidden. Neighbour set not rerun after the manifest edit: I ran it once, below.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| Neighbour set (correction_*, candidate_coordinator, automatic_*, deliverable_label, reader inventory, json_depth, evidence_hash_scopes, config_key_effect) + the six new test files, `-n 2`, one run | 1877 passed, 1 skipped (directory links unavailable on this host), 0 failed |
+| Hypothesis `explore` on `tests/unit/test_user_mask.py` (2000 examples) | 29 passed |
+| Probe: operator `_request_hash` vs job digest, masked job | FAILED as described in F1 |
+| Probe: 15 decoder inputs | all refused or accepted by name, none leaked |
+| Mutant A: drop the diagnostic-support clip (`support_assembly.py:626`) | survived (F5) |
+| Mutant B: drop the pixel-budget test in `validate_user_mask` | killed (`test_pixel_budget_is_enforced_with_the_geometry_code`) |
+| Mutant C: ignore the mask part's own media type in `user_mask_part_issue` | killed (`test_part_issue_names_every_declaration_disagreement`) |
+| Ruff, mypy | not rerun (brief) |
+
+### Coverage table
+
+| Dimension | Status |
+|---|---|
+| Correctness, API to record to digest | clean (F6 minor) |
+| Correctness, operator and placement digest sites | defect F1 |
+| Route order and eligibility | defect F2 |
+| Pixel integrity outside the mask | defect F3, test gap F5 |
+| Parser attack classes, content type, disposition | clean |
+| Digest binding, replay, tamper | clean |
+| False pass and labels | clean except F4 (PM decision) |
+| Configuration audit (setting, allowlist, profiles) | clean |
+| Security and secrets | clean (no new reader; mask read through `read_artifact`) |
+| Lifecycle and cleanup | clean (no process started by the change) |
+| Tests | gaps F1 root cause, F4, F5 |
+| Docs | not in scope (docs at acceptance) |
+
+**Scratch:** `.tmp/b3b1-rev/` removed at the end of the review; no process left running.
