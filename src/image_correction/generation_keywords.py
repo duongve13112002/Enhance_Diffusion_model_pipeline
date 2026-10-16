@@ -327,7 +327,10 @@ def _accounted(cue: tuple[int, int, str | None], account: _CueAccount, tail: int
 
 
 def _segment_cues(raw: str, low: int, high: int) -> tuple[tuple[int, int, str | None], ...]:
-    return tuple((low + start, low + end, key) for start, end, key in denial_cues(raw[low:high]))
+    return tuple(
+        (low + start, low + end, key)
+        for start, end, key in denial_cues(raw[low:high], raw[high : high + 1])
+    )
 
 
 def _clauses_screened(
@@ -380,7 +383,7 @@ def _cue_waiver(
 
     def sweep(low: int, high: int) -> frozenset[tuple[int, int]]:
         kept: set[tuple[int, int]] = set()
-        for start, end, key in denial_cues(raw[low:high]):
+        for start, end, key in denial_cues(raw[low:high], raw[high : high + 1]):
             if key is None:
                 continue
             if (low + start, low + end, key) in lifted:

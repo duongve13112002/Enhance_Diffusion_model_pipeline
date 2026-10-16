@@ -310,6 +310,17 @@ def test_a_former_stem_word_needs_no_lift_and_an_absent_minded_entity_is_lifted(
     assert waived == {"An absent-minded professor": frozenset({"absent"})}
 
 
+def test_an_unmarked_chan_dung_entity_is_lifted_from_the_text_after_its_span() -> None:
+    # COMPOUNDS review 2 D1: the waiver sweep must read the real following text; a sweep that
+    # treats the span as clause-final misses the liftable dung cue and over-refuses the entity.
+    _, _, extraction, by_id = _extract(
+        "Chan dung red.", [("entity", "Chan dung", []), ("attribute", "red", [0])]
+    )
+    assert "Chan dung" in _requested(extraction, by_id)
+    waived = {by_id[key]: words for key, words in extraction.waived_cues.items()}
+    assert waived == {"Chan dung": frozenset({"dung"})}
+
+
 def test_an_untrusted_ledger_lifts_nothing() -> None:
     original, ledger = _prose(
         "An absent-minded professor.", [("entity", "An absent-minded professor", [])]
