@@ -474,6 +474,7 @@ class PipelineVisualVerifier:
         verification_reference_inputs: tuple[EditorReferenceBinding, ...] | None = None,
         verification_region_inputs: tuple[RegionBinding, ...] | None = None,
         deadline_monotonic: float | None = None,
+        withheld_requirement_ids: tuple[str, ...] = (),
     ) -> VerificationReport:
         verification_request = build_visual_verification_request(
             self._context,
@@ -484,6 +485,7 @@ class PipelineVisualVerifier:
             authority=self._authority,
             final_candidate=final_candidate,
             allow_cloud=self._allow_cloud,
+            withheld_requirement_ids=withheld_requirement_ids,
         )
         updates: dict[str, Any] = {}
         if pending_requirement_ids:
@@ -627,11 +629,17 @@ def build_visual_verification_request(
     authority: RegistryResolvedReview,
     final_candidate: ImagePayload | None = None,
     allow_cloud: bool = False,
+    withheld_requirement_ids: tuple[str, ...] = (),
 ) -> VisualVerificationRequest:
     """Build exact verification inputs without adding planning or transfer permissions.
 
     ``final_candidate`` is a deterministic composite final built from ``result``'s raw
     candidate; the verifier then judges that final, whose digest the technical report binds.
+
+    ``withheld_requirement_ids`` (B4a) are reviewed requirements whose edit was dropped for
+    lying outside the user mask: the editor never saw them, but they are still judged, so an
+    unchanged one reads ``violated`` and the job cannot pass. Their rows come from the bound
+    plan, never from the editor request.
     """
 
     if not isinstance(context, ReviewedVisualContext):
@@ -685,7 +693,9 @@ def build_visual_verification_request(
             "visual_input_binding_mismatch",
             "Visual verification inputs do not share one reviewed execution identity.",
         )
-    known_requirement_ids = {item.requirement_id for item in request.requirements}
+    known_requirement_ids = {item.requirement_id for item in request.requirements} | set(
+        withheld_requirement_ids
+    )
     if not set(context.inapplicable_requirement_ids).issubset(known_requirement_ids):
         raise VisualCompositionError(
             "visual_input_binding_mismatch",
@@ -718,14 +728,30 @@ def build_visual_verification_request(
             "visual_requirement_kind_mismatch",
             "Visual requirement kinds differ from the reviewed plan.",
         )
-    if set(kinds) != {item.requirement_id for item in request.requirements}:
+    plan_texts = {item.id: item.text for item in reviewed_plan.plan.requirements}
+    in_request = {item.requirement_id for item in request.requirements}
+    withheld = tuple(withheld_requirement_ids)
+    if (
+        len(set(withheld)) != len(withheld)
+        or not set(withheld) <= set(plan_texts)
+        or set(withheld) & in_request
+    ):
+        raise VisualCompositionError(
+            "visual_requirement_kind_mismatch",
+            "Withheld requirements must be reviewed ones the editor request omits.",
+        )
+    if set(kinds) != in_request | set(withheld):
         raise VisualCompositionError(
             "visual_requirement_kind_mismatch",
             "Reviewed requirement kinds do not match editor bindings.",
         )
+    # Withheld rows follow the request's, and every reviewed requirement is mandatory.
+    rows = (
+        *((item.requirement_id, item.text, item.mandatory) for item in request.requirements),
+        *((value, plan_texts[value], True) for value in withheld),
+    )
     # I3 and decision 302c: the count binding comes from the bound plan's ids, never from the
     # requirement text; a requirement whose text differs from the plan's stays unbound.
-    plan_texts = {item.id: item.text for item in reviewed_plan.plan.requirements}
     bindings = count_bindings(reviewed_plan.plan)
     return VisualVerificationRequest(
         request_id=request.request_id,
@@ -733,14 +759,14 @@ def build_visual_verification_request(
         allow_cloud=allow_cloud,
         requirements=tuple(
             VerificationRequirementInput(
-                requirement_id=item.requirement_id,
-                kind=kinds[item.requirement_id],
-                text=item.text,
-                mandatory=item.mandatory,
-                applicable=item.requirement_id not in context.inapplicable_requirement_ids,
-                **_count_fields(bindings, plan_texts, item.requirement_id, item.text),
+                requirement_id=requirement_id,
+                kind=kinds[requirement_id],
+                text=text,
+                mandatory=mandatory,
+                applicable=requirement_id not in context.inapplicable_requirement_ids,
+                **_count_fields(bindings, plan_texts, requirement_id, text),
             )
-            for item in request.requirements
+            for requirement_id, text, mandatory in rows
         ),
         preservation_goals=tuple(
             VerificationPreservationInput(

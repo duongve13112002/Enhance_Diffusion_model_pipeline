@@ -412,6 +412,19 @@ HTTP_IMPLEMENTATION_FILES = (
     "deliverable_label.py",
     # R3-ALWAYS-IMAGE B3b-2: the plan-less best-effort edit request and its trigger allowlists.
     "best_effort_edit.py",
+    # R3-ALWAYS-IMAGE B4a/B4b and the concept/merged-VLM modules the import closure reaches.
+    "concept_decision.py",
+    "concept_mentions.py",
+    "generation_index_heads.py",
+    "generation_keyword_gate.py",
+    "generation_references.py",
+    "merged_concept_evidence.py",
+    "merged_vlm_contract.py",
+    "merged_vlm_edit.py",
+    "merged_vlm_references.py",
+    "merged_vlm_service.py",
+    "region_replan.py",
+    "region_scope.py",
     # R3-A3: correction-side automatic reference retrieval.
     "admitted_threads.py",
     "auto_reference_access.py",

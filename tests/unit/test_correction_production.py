@@ -339,6 +339,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 service=service,
+                region_replan_max_attempts=2,
                 candidate_policy=SimpleNamespace(
                     ordered_service_ids=("sdxl",), route_chain=("sdxl",)
                 ),
@@ -357,6 +358,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     candidates = object()
     app = object()
     captured_app: dict[str, object] = {}
+    requirement_kwargs: dict[str, object] = {}
 
     class FakeRegistry:
         def __init__(  # type: ignore[no-untyped-def]
@@ -426,7 +428,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     monkeypatch.setattr(
         production_module,
         "requirement_audit_runtime_from_settings",
-        lambda _r, **_kwargs: requirement_runtime,
+        lambda _r, **kwargs: (requirement_kwargs.update(kwargs), requirement_runtime)[1],
     )
     monkeypatch.setattr(production_module, "DurableCorrectionRuntime", FakeRuntime)
     monkeypatch.setattr(production_module, "correction_jobs_app_from_runtime", capture_app)
@@ -464,6 +466,8 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     composition = correction_production_from_settings(resolved)  # type: ignore[arg-type]
 
     assert composition.app is app
+    # B4b: the gate's region re-plan carries exactly the profile's cap.
+    assert requirement_kwargs["region_replan"].max_attempts == 2  # type: ignore[attr-defined]
     assert composition.route_capability_ids == {"sdxl": capabilities.capability_id}
     (executor,) = executors
     assert executor["service_id"] == "sdxl"
@@ -498,6 +502,7 @@ def test_managed_editor_project_route_is_refused_before_any_store_opens(
             count_verification=None,
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
+                region_replan_max_attempts=1,
                 service=SimpleNamespace(
                     enabled=True,
                     trusted_gateway_required=False,
@@ -803,6 +808,7 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
             count_verification=None,
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
+                region_replan_max_attempts=1,
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
                 ),
@@ -957,6 +963,7 @@ def _pre_review_budget_check(
             count_verification=None,
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
+                region_replan_max_attempts=1,
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=False, gateway_actor_id=None
                 ),

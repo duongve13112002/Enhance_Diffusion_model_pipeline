@@ -300,23 +300,19 @@ class GeminiFlashLitePlannerProvider:
                 if deadline is None:
                     await _close_client(client)
                 else:
-                    cleanup_remaining = deadline - asyncio.get_running_loop().time()
-                    if cleanup_remaining <= 0:
+                    # An exhausted budget still starts the close and cancels it at its first
+                    # suspension (asyncio.timeout(0)); skipping it leaves the client open and
+                    # asyncio.wait_for with a timeout <= 0 cancels the close before it starts.
+                    cleanup_remaining = max(deadline - asyncio.get_running_loop().time(), 0.0)
+                    try:
+                        async with asyncio.timeout(cleanup_remaining):
+                            await _close_client(client)
+                    except TimeoutError:
                         current_task = asyncio.current_task()
                         if current_task is None or not current_task.cancelling():
-                            raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
-                    else:
-                        try:
-                            await asyncio.wait_for(
-                                _close_client(client),
-                                timeout=cleanup_remaining,
-                            )
-                        except TimeoutError:
-                            current_task = asyncio.current_task()
-                            if current_task is None or not current_task.cancelling():
-                                raise PlannerProviderError(
-                                    PlannerAttemptOutcome.DEADLINE_EXCEEDED
-                                ) from None
+                            raise PlannerProviderError(
+                                PlannerAttemptOutcome.DEADLINE_EXCEEDED
+                            ) from None
 
 
 def _validate_descriptor(

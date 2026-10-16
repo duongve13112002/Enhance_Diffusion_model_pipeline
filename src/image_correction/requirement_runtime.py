@@ -86,6 +86,7 @@ from image_correction.qwen_client import (
 )
 from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
 from image_correction.qwen_service import QwenSupervisorPool
+from image_correction.region_replan import RegionReplanHook
 from image_correction.requirement_ledger import QWEN_PLANNER_PROVIDER_ID
 from image_correction.requirement_planner import (
     PlannerDeploymentMode,
@@ -211,6 +212,7 @@ def requirement_audit_runtime_from_settings(
     merged_concept_source: MergedConceptSource | None = None,
     merged_target: MergedTarget | None = None,
     merged_transport: MergedVlmTransport | None = None,
+    region_replan: RegionReplanHook | None = None,
 ) -> RequirementAuditRuntime:
     """Compose the non-executable planner/audit gate without starting a service.
 
@@ -441,6 +443,7 @@ def requirement_audit_runtime_from_settings(
             planner=planner,
             auditor=auditor,
             pre_review_check=pre_review_check,
+            region_replan=region_replan,
             auto_references=auto_reference_stage_from_settings(
                 resolved,
                 planner_settings=planner_settings,
@@ -742,14 +745,12 @@ def _external_async_qwen_client_context_factory(
         try:
             yield client
         finally:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise QwenClientError(
-                    "deadline_exceeded",
-                    "No planner deadline remains for Qwen client cleanup.",
-                )
+            # An exhausted budget still starts the close and cancels it at its first
+            # suspension (asyncio.timeout(0)); skipping it leaves the client open.
+            remaining = max(deadline - asyncio.get_running_loop().time(), 0.0)
             try:
-                await asyncio.wait_for(client.close(), timeout=remaining)
+                async with asyncio.timeout(remaining):
+                    await client.close()
             except TimeoutError as error:
                 raise QwenClientError(
                     "deadline_exceeded",

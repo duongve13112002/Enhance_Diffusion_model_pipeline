@@ -413,6 +413,91 @@ async def test_cleanup_is_cancelled_at_absolute_planner_deadline(
     assert client.closed and client.aio.closed
 
 
+class _SuspendingClient(FakeClient):
+    """Client whose async close suspends until cancelled, recording that it started."""
+
+    def __init__(self, models: FakeModels) -> None:
+        super().__init__(models)
+        self.close_started = asyncio.Event()
+        outer = self
+
+        class Aio(FakeAsyncClient):
+            async def aclose(self) -> None:
+                outer.close_started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    self.closed = True
+
+        self.aio = Aio(models)
+
+
+def _closing_transport(
+    client: FakeClient,
+) -> GeminiFlashLitePlannerProvider:
+    def factory(**_kwargs: Any) -> FakeClient:
+        return client
+
+    return GeminiFlashLitePlannerProvider(
+        make_gemini_planner_settings(
+            response_format_mode="provider_json_schema", max_output_tokens=8192
+        ),
+        FakeSecretLoader(),  # type: ignore[arg-type]
+        descriptor(),
+        client_factory=factory,
+        position="fallback",
+    )
+
+
+@pytest.mark.asyncio
+async def test_client_close_still_runs_when_the_cleanup_budget_is_already_spent() -> None:
+    work, prompt = fallback_prompt()
+    client = _SuspendingClient(FakeModels(response()))
+    transport = _closing_transport(client)
+    loop = asyncio.get_running_loop()
+
+    with pytest.raises(PlannerProviderError) as caught:
+        await asyncio.wait_for(
+            transport.complete(
+                invocation=work,
+                prompt=prompt,
+                attempt=PlannerAttemptKind.FALLBACK,
+                deadline=loop.time() - 1.0,
+                work_deadline=loop.time() + 5.0,
+            ),
+            timeout=10.0,
+        )
+
+    assert caught.value.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
+    assert client.close_started.is_set()
+    assert client.aio.closed and client.closed
+
+
+@pytest.mark.asyncio
+async def test_outer_cancellation_during_client_close_is_not_swallowed() -> None:
+    work, prompt = fallback_prompt()
+    client = _SuspendingClient(FakeModels(response()))
+    transport = _closing_transport(client)
+    loop = asyncio.get_running_loop()
+    task = asyncio.ensure_future(
+        transport.complete(
+            invocation=work,
+            prompt=prompt,
+            attempt=PlannerAttemptKind.FALLBACK,
+            deadline=loop.time() + 30.0,
+            work_deadline=loop.time() + 5.0,
+        )
+    )
+    await asyncio.wait_for(client.close_started.wait(), timeout=10.0)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=10.0)
+
+    assert task.cancelled()
+    assert client.aio.closed and client.closed
+
+
 @pytest.mark.asyncio
 async def test_real_sdk_mock_transport_observes_one_attempt_for_retryable_status() -> None:
     attempts: list[httpx.Request] = []

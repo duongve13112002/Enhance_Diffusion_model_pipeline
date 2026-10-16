@@ -18,6 +18,7 @@ from image_correction.correction_pipeline import (
 )
 from image_correction.reference_multipass import ReferencePass, ReferencePassExecution
 from image_correction.reference_pass_execution import _persist_pass
+from image_correction.region_scope import narrowed_plan
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
@@ -80,7 +81,9 @@ def round_scope(
     if not retry_shaped(result) or result.multipass or result.sent_resize is not None:
         return None
     violated = violated_requirement_ids(result, binding)
-    plan = support.reviewed_plan.plan
+    # B4a: a dropped edit owns nothing, so a violated dropped requirement has no owner and the
+    # round stops; the dropped edit's instruction is never re-sent.
+    plan = narrowed_plan(support.reviewed_plan.plan, binding.work.dropped_edit_ids)
     owners = tuple(edit for edit in plan.edits if violated & set(edit.requirement_ids))
     owned = {value for edit in owners for value in edit.requirement_ids}
     if not violated or not violated.issubset(owned):
@@ -145,6 +148,9 @@ def run_edit_rounds(
 
     if not retry_shaped(first):
         return first
+    if first.dropped_edit_ids and support.dropped_edit_ids is None:
+        # Every later round carries the first round's drop scope (B4a).
+        support = replace(support, dropped_edit_ids=first.dropped_edit_ids)
     max_rounds = effective_edit_rounds(support, resolved)
     if max_rounds == 1:
         # Rounds are off by configuration; nothing is skipped.

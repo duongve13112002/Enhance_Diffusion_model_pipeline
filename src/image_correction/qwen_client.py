@@ -1654,19 +1654,18 @@ class AsyncManagedQwenClientPool:
         finally:
             if client_entered:
                 client_cleanup_deadline = deadline - self.cleanup_reserve_seconds
-                client_cleanup_remaining = client_cleanup_deadline - loop.time()
-                if client_cleanup_remaining > 0:
-                    try:
-                        await asyncio.wait_for(
-                            client_context.__aexit__(None, None, None),
-                            timeout=client_cleanup_remaining,
-                        )
-                    except TimeoutError:
-                        client_cleanup_timed_out = True
-                    except BaseException as error:
-                        client_cleanup_error = error
-                else:
+                # An exhausted budget still runs the close until its first suspension, then
+                # cancels it (asyncio.timeout(0)); skipping it would leave the client open and
+                # a suspended close generator for loop teardown to finalize. asyncio.wait_for
+                # with a timeout <= 0 cancels the close before it starts, so it is not used.
+                client_cleanup_remaining = max(client_cleanup_deadline - loop.time(), 0.0)
+                try:
+                    async with asyncio.timeout(client_cleanup_remaining):
+                        await client_context.__aexit__(None, None, None)
+                except TimeoutError:
                     client_cleanup_timed_out = True
+                except BaseException as error:
+                    client_cleanup_error = error
             release_task = asyncio.create_task(self._release(context))
             try:
                 await asyncio.shield(release_task)

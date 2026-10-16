@@ -460,6 +460,39 @@ class ReviewedCorrectionComposer:
         self._min_host_contact_fraction = min_host_contact_fraction
         self._optional_policy = optional_policy
 
+    def region_drop(
+        self,
+        request: SupportAssemblyRequest,
+        *,
+        external_cancel_requested: Callable[[], bool] | None = None,
+        placement_authority: object = None,
+    ) -> tuple[str, ...] | None:
+        """The reviewed edits a masked job leaves unedited (B4a), or None when unknown.
+
+        One full-plan assembly in discovery mode (``dropped_edit_ids`` unset), so the batch and
+        multipass planners can plan from the kept edits. None means the assembly did not reach
+        a READY input (a refusal the route answers itself); nothing is sent to an editor.
+        """
+
+        if not isinstance(request, SupportAssemblyRequest):
+            raise TypeError("request must be a SupportAssemblyRequest")
+        if request.dropped_edit_ids is not None:
+            raise ValueError("region drop discovers the scope; the request must not declare one")
+        route = None if request.capabilities is None else self._resolve_route(request.capabilities)
+        work = assemble_correction_pipeline_input(
+            request,
+            preservation_strategy=(
+                NATIVE_ONLY_PRESERVATION if route is None else route.technical_profile.preservation
+            ),
+            sam_executor=self._sam_executor,
+            cancel_requested=external_cancel_requested or (lambda: False),
+            min_host_contact_fraction=self._min_host_contact_fraction,
+            placement_authority=placement_authority,
+        )
+        if work.support_status is not SupportStatus.READY:
+            return None
+        return work.dropped_edit_ids
+
     def compose(
         self,
         execution_id: str,

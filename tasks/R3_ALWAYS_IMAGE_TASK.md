@@ -1908,24 +1908,599 @@ Also noted, not findings: `CandidateCoordinator.best_effort_enabled` (`:2640`) a
 - **What the next agent must do:** the PM reviews the delta (store guard, `build_edit_request`, `_best_effort_unbound`, the E7 branch) and records the decision-409 `applied` mark in `tasks/DECISIONS_INDEX.md` (PM-owned, not edited here).
 - **What must not be repeated:** the mutants, the neighbour run and the type checks above.
 
-## AUTO PROGRESS 2026-10-16T14:07:18+07:00 (PreCompact, trigger=auto)
+## B4 (plan, head 23f0989c; implementer Sonnet 5.5; R-261, decisions 375-378, 384, 402; high-risk: edit permissions)
+
+Step 0 only: nothing is edited yet. Read at this head: `support_assembly.py`, `candidate_coordinator.py`, `observation_audit.py`, `audit_plan.py`, `audit_service.py`, `correction_production.py`, `config.py`, `test_best_effort_edit_config.py`. User decision 378: an out-of-region edit is a planner error; the retry count is a profile value, default 1; after the retries the result is source `not_edited`.
+
+### B4.1 Code map (file:line at 23f0989c)
+
+| Part | Today | B4 change |
+|---|---|---|
+| Allowed region | Two halves: request permissions (`allow_pose_change`, `allow_layout_change`, `allow_global_edit`, placement authority: `audit_plan.py:762-805`) and the user mask (`support_assembly.py:1935-1949`) | One helper `allowed_region(policy, user_mask)` names both halves; every check below calls it |
+| Permission half | One edit breaking a flag raises `ValueError` and rejects the **whole** plan (`audit_plan.py:765,795,800`; F8). In the observation-first protocol it cannot occur: the schema offers only `_LOCAL_OPERATIONS` and `whole_image` only with the flag (`observation_audit.py:120-124, 491-526`). It is reachable only in `full_audit_plan_v06` (`audit_service.py:298-362`) and the Claude audit (`claude_audit.py:196`) | Drop the offending edit alone, with its now-unreferenced regions (`audit_plan.py:815` invariant), record `out_of_region_dropped`; a plan with no edit left is the re-plan trigger |
+| User-mask half | The **union** of the planned supports is clipped (`support_assembly.py:603-626`); an empty clip raises `UserMaskError(USER_MASK_EXCLUDES_PLAN)` (`:1948`, caught `:634-643`). The coordinator turns it into `COMPLETED_UNVERIFIED` + source (`candidate_coordinator.py:1008-1023`) | Per-edit check in `_assemble_support`: an edit whose own support AND mask is empty is dropped (`out_of_region_dropped`); only when no edit is left does it become the re-plan trigger |
+| Re-plan seam | None for regions. Precedent: ADD placement `replan_placement` (`audit_service.py:486-502`), `stored_replan_evidence`/`accept_replanned_placement` (`correction_production.py:949-1048`), reading stored ledger and verdicts via `planning_inputs`/`planning_readings` (`:965-966`). The coordinator holds no planner (`CandidateCoordinator.__init__` `:493-540`; only `count_reader` is injected) | New protocol `RegionReplanner` injected like `count_reader`; production composes it from `requirement_runtime.auditor`. `QwenAuditService.replan_region(...)` re-runs only the edit call (`render_edit_prompt` `observation_audit.py:405`, `parse_edit_proposals` `:479`) with the stored ledger and verdicts; the reply then takes the same acceptance as a first plan |
+| Loop and exit | `candidate_coordinator.py:1008-1023` | A bounded `for attempt in range(N)` loop: re-plan, re-assemble, re-check; after N failures the existing `COMPLETED_UNVERIFIED` + `source_deliverable_reasons` transition, now with the token `region_replan_exhausted` besides `user_mask_excludes_plan` (N = 0 skips the loop) |
+| Setting | `CandidateCoordinatorSettings` (`:336-375`), `candidate_settings_from_runtime` (`:3549`) | New field `region_replan_max_attempts: int` with no source default; mapped from the profile |
+| Source bytes | `store.transition(..., source_deliverable_reasons=...)` (`correction_jobs.py:1546-1631`), source proof B3a | Unchanged; B4 tests assert the served bytes equal the source |
+
+### B4.2 New profile key and places
+
+- Key: `correction.region_replan_max_attempts`, a `StrictInt` with `ge=0` and **no** upper bound (decision 315), required and undefaulted next to `best_effort_edit` (`config.py:7496`), refusal text via `_undeclared_settings`. `bool` is refused by `StrictInt`; `None`, `"1"`, `1.5`, `-1` and a missing key too.
+- Value 1 in every committed profile that has a `correction` block, the same 12 files that declare `best_effort_edit`: `configs/dev.yaml`, `linux-h200.yaml`, `services/correction.example.yaml`, `evaluation/r3-gen-8gb.example.yaml`, `evaluation/r3-gen-8gb-correction.example.yaml`, `external-vllm-omni-flux2-klein-9b.example.yaml`, `external-vllm-omni-flux2-klein.example.yaml`, `external-sglang-qwen-image-2-1.example.yaml`, `r1-gemini-planner-e2e.example.yaml`, `r1-c06-three-route-evaluation.example.yaml`, `r1-white-mug-e2e.example.yaml`, `r1-private-flux-evaluation.example.yaml`. The profile set test (`test_best_effort_edit_config.py:24-45`) is the model; a new `test_region_replan_config.py` mirrors it.
+- Tests that build correction payloads inline must gain the key. I find them by running the neighbour suite red at head.
+
+### B4.3 Fail-closed invariant
+
+**A re-plan region is always a subset of the allowed region (user mask AND request permissions) and is never widened.** The allowlist form:
+1. The allowed region is computed once from the frozen request (policy flags plus the mask digest) and is never read from planner output.
+2. Every attempt carries the same `allowed_region` digest; a re-plan reply is validated by the same code path as a first plan (flags from the frozen policy, regions through the same per-edit check).
+3. The final support satisfies `support AND NOT mask == 0` as a pixel check, asserted before the editor runs; a violation is `not_edited`, never a clip-and-continue.
+4. The attempt count is `min(N, remaining deadline and call budget)`; budget or deadline exhaustion also ends in `not_edited`, never a retry past the cap. `max_extra_vlm_calls` is charged as `replan_placement` does (`correction_production.py:997`).
+5. A planner error, an unparsable reply or a `None` reply counts as a failed attempt, not a fall-through.
+
+### B4.4 Tests (attempt 1; the PM's attack catalogue is added when it arrives, decision 130)
+
+| # | Test | Kind |
+|---|---|---|
+| T1 | Planner double always out of region, N in 0..5: planner calls == N exactly, then source `not_edited`, editor spy 0 | Hypothesis property (`ci` profile) |
+| T2 | Region never widened: for any generated mask, flags and planner replies, every accepted attempt's support is a subset of the mask, and the policy flags and mask digest are identical in all attempts | Hypothesis property |
+| T3 | After N failures the served `/deliverable` bytes equal the source bytes, label `unverified`, reasons include `user_mask_excludes_plan` and `region_replan_exhausted` | Flow test on the real store |
+| T4 | A re-plan that lands inside the mask on attempt k <= N runs the editor once and delivers the candidate (label never `passed` through this path alone) | Flow test |
+| T5 | Per-edit drop: a plan with one out-of-region edit and one in-region edit keeps the second, records `out_of_region_dropped` for the first; a permission-breaking edit in `full_audit_plan_v06` no longer rejects the whole plan | Unit tests, both halves |
+| T6 | Config: `region_replan_max_attempts` missing, -1, 1.5, "1", None, True/False refused; 0 and 3 accepted; override changes the calls in T1; all 12 profiles declare 1 | Config tests |
+| T7 | Deadline or budget exhausted mid-loop: no further planner call, `not_edited` | Flow test |
+| T8 | Concurrency/lifecycle: cancel during a re-plan ends `CANCELLED` with no deliverable; the planner is stopped after the last attempt | Flow test |
+| T9 | Mutants (about 3-10, changed lines only): `range(N)` to `range(N + 1)`, subset check removed, flags read from the reply, `ge=0` to `ge=1`, `StrictInt` to `int` | Targeted mutation, focused tests |
+
+### B4.5 Configuration impact (to be completed in the report)
+
+Changed path literals to classify: `region_replan_max_attempts` (configurable), the tokens `out_of_region_dropped` and `region_replan_exhausted` (protocol-bound), the gate for the exit record (protocol-bound, to be chosen from `automatic_review.AUTOMATIC_GATES`), the planner timeout (reuses `correction.service.planning_timeout_seconds`, `correction_production.py:971`, configurable). No new timeout, model or route.
+
+### B4.7 Checkpoint after PM approval: two blockers found before any code (no file other than this one changed)
+
+Reading the authority path for the seam (answers 1, 3 and 4) showed that B4.1's seam does not exist. Both facts are from the source at 23f0989c.
+
+| # | Blocker | Evidence | Consequence |
+|---|---|---|---|
+| W1 | **A re-planned plan cannot run on the same route.** An authorization is immutable and unique per (job, route): `register_authorization` refuses a second one with "correction route already has an immutable authorization" (`correction_jobs.py:3580-3589`, `UNIQUE (job_id, service_id)` at `:4600`). It binds the stored `support_request` and so the plan (`reviewed_authorizations.py:1799-1810`). The mint (`register_automatic_plan`, `correction_review_operator.py:1587`) requires exactly one `PLAN_REVIEW_BUNDLE` (`:1678`). The ADD re-plan works only because it targets a different route index with `REPLAN_*` artifacts (`:1663-1671`, `automatic_placement.py:925-1186`) | The coordinator loop in B4.1 has nothing to re-run: after a re-plan there is no authorization that covers the new plan. SAM geometry exists only at the mint (SAM preview) and at execution, never at planning |
+| W2 | **A dropped edit cannot run inside the authorized plan.** The pipeline refuses an `EditRequest` whose edits or regions differ from the plan's (`correction_pipeline.py:2500-2507`, `edit_request_edit_mismatch`/`edit_request_region_mismatch`). `plan.edits` is read again by batching, rounds, the FLUX prompt preflight, the OpenAI route and the multipass scope (`edit_batching.py:93`, `edit_rounds.py:84`, `flux_prompt_preflight.py:47-158`, `reference_pass_execution.py:77-584`). The only existing narrowing is the reference-pass scope (`support_assembly.py:1800-1811`, `correction_pipeline.py:2491-2507`), which is multipass-specific | Today a partly out-of-region plan runs with the union clipped to the user mask (`support_assembly.py:626, 1885`). The out-of-region edit's instruction still reaches the editor and can be applied to the wrong in-mask object. A drop needs a new narrowing scope on `CorrectionPipelineInput` threaded through those readers |
+
+Also: the new key would be an ignored setting while no production re-planner can run (the config-effect gate), and the observation-first protocol cannot produce the permission half of F8 (B4.1 row 2), so the user-mask half is the only live case.
+
+**Conservative choice taken (logged for STATUS as "PM decision pending user review"):** no code is written for B4 until the PM picks an option. Nothing is half-built, so nothing needs reverting. The worktree differs from the head only in this file.
+
+Options (recommendation first):
+1. **Split B4.** B4a: narrow-only drop at the SUPPORT stage. A `dropped_edit_ids` scope on `CorrectionPipelineInput`, applied in `_edit_request` and the pipeline consistency check like the reference-pass scope; the requirements stay frozen, so the job ends `not_met` or `unverified`, never `passed`; if no edit is left the source is returned as today. It adds no authority. B4b: the re-plan, with its setting, only after the PM chooses how a new plan gets an authorization (option 2).
+2. **Re-plan at the mint.** Generalize the ADD precedent: the mint, after the SAM preview, checks regions against the mask, re-plans up to N times into `REPLAN_*` artifacts and authorizes the surviving plan once. It changes which bundle is "the" bundle for at least six readers (runtime, mint, registry facts, authorizations, review operator, store) and needs a pre-mortem of its own (high risk: authorization).
+3. **Fail closed per edit, no drop and no re-plan.** Any edit whose support lies wholly outside the mask returns the source (`not_edited`). It is tiny and safe, but it loses the in-region edits that run today, which contradicts answer 1.
+
+### B4a (plan and progress; PM chose option 1 of B4.7: drop only; B4b = re-plan at the mint, later, own pre-mortem)
+
+**Design (verified in source at 23f0989c).** Dropped-edit scope, narrowing only, no new authority (precedent: the reference-pass scope).
+- `SupportAssemblyRequest.dropped_edit_ids: tuple[str, ...] | None = None` (None = discover). Assembly is the authority: it resolves every region on the FULL plan (approvals and SAM bind the full plan), computes the out-of-region edits (an edit whose own effective support AND the user mask is empty), and a declared tuple must equal the computed set over the in-scope edits, else `out_of_region_scope_mismatch` (fail closed, nothing dropped or kept by assertion).
+- `CorrectionPipelineInput.dropped_edit_ids` and `dropped_requirement_ids` (omitted from dumps when empty). `work.requirements` keeps EVERY requirement (mandatory, applicable), so the result gate cannot pass a job with a dropped requirement.
+- `EditRequest` is built from the narrowed plan: kept edits, their regions, references, preservation texts, and only the requirements of kept edits plus the protected ones. A dropped edit and its requirement are structurally absent from the editor request, so no compiler (Gemini, Images Edit, Qwen, FLUX, SDXL) can leak them.
+- The visual verifier still checks the dropped requirements: `VisualVerifier(..., withheld_requirement_ids=...)` adds their rows to the verification request (`visual_composition.build_visual_verification_request`), because the gate's `_coverage_problem` needs a verdict for every `work.requirements` row. An unchanged dropped requirement reads `violated` -> `not_completed` (-> label `not_met`), unreadable -> `unverified`.
+- All edits out of region -> `UserMaskError(user_mask_excludes_plan)` as today; the coordinator branch (`candidate_coordinator.py:1008`) also takes the new `out_of_region_unsupported` reason for combinations B4a refuses by name and answers with the source (`not_edited`): a drop together with relation envelopes, automatic references, placement or editor-placed regions.
+- Rounds (`edit_rounds.py:83`) read the narrowed plan, so a violated dropped requirement has no owner and the round stops with `edit_round_scope_unsupported`; later rounds carry the declared scope.
+- Batching and multipass (`reference_pass_execution.py:76`) plan their passes from the narrowed plan after a pre-step (`ReviewedCorrectionComposer.region_drop`) that runs only for a masked job with more than one edit.
+- The flux plan preflight (`flux_prompt_preflight.py:30`) is an authorization-time bound on the full plan (conservative over-estimate), not the editor-visible prompt: unchanged.
+- No `region_replan_max_attempts` in B4a (comes with B4b).
+
+**Reader sweep of `plan.edits` on the edit path** (bug class: a reader that sees a dropped edit; sibling forms probed: instruction text, region, reference, preservation, requirement, pass planner, round owner, visual rows, replay identity).
+| Reader | Sees | Decision |
+|---|---|---|
+| `support_assembly._resolve_regions`, `_relation_support`, `_effective_region_ids` | full plan | stay full-plan: approvals and SAM bind the full plan; they compute the out-of-region set |
+| `support_assembly._out_of_region_scope` | full plan | the authority; declared tuple must equal the computed set |
+| `support_assembly._reference_bindings`, `_preservation_bindings`, `_edit_request`, diagnostic support | narrowed plan when dropped | edits, regions, references, preservation texts and requirements of kept edits only |
+| `prepare_auto_reference_support` | full plan | drop + auto references refused by name (`out_of_region_unsupported`) |
+| `correction_pipeline._request_binding_problem`, `CorrectionPipelineInput` validators, `validate_frozen_input_shape` | scope-aware | kept edits, regions, requirement ids, preservation; tamper tests |
+| `correction_pipeline` visual call sites, pass gate, `_pending_requirement_ids` | scope-aware | withheld rows reach the verifier; an intermediate pass defers the dropped requirement |
+| `correction_pipeline._support_identity_sha256` | scope-aware | drop scope in the replay identity only when non-empty |
+| `visual_composition` | bound full plan | dropped rows built from the bound plan, ids checked distinct and absent from the request |
+| `edit_rounds.round_scope`, `violated_requirement_ids`, `run_edit_rounds` | narrowed plan | a dropped requirement has no owner; the scope is carried into later rounds |
+| `reference_pass_execution` (`by_edit`, `coupling_groups`, `objects_from_plan`, `pending`, `_sequential_add`, `editor_placed`, `_retry_owners`), `edit_batching`, `reference_multipass` | narrowed plan | read the `plan` narrowed by the pre-step, so a dropped edit is in no pass |
+| `flux_prompt_preflight` | full plan | unchanged: authorization-time conservative bound, not the editor-visible prompt |
+| `reviewed_authorizations` mint, `correction_review_operator` | full plan, no mask | no drop possible; the wire refuses `dropped_edit_ids` |
+| `candidate_coordinator`, `correction_jobs` | result | token on the record, G22 exit, label defect; never `passed` |
+
+**Facts that drive the code (verified; keep).**
+- `ReviewedPlanReplay` validates `canonical_plan_sha256(plan) == provenance.plan_sha256` (`evaluation_replay.py:97`), and `visual_composition.py:119`, `support_assembly.py:719` rely on it: the replay is never narrowed or rebuilt. Narrowing is a `plan.model_copy(update=...)` view inside assembly (precedent `support_assembly.py:1800-1811`).
+- `EditRequest` validators: every repair requirement belongs to an edit, an edit binds only repair requirements, every preservation item is assigned (`editor_contracts.py:596-634`). So a dropped edit's requirement and orphan preservation text must be absent from the request (not `PROTECT`: the compilers print PROTECT as "preserve").
+- The visual verification request is built from `request.requirements` and `context.requirement_kinds` must equal those ids (`visual_composition.py:721`); the gate's `_coverage_problem` needs a verdict for every `work.requirements` row. So the dropped requirements are passed to the verifier as `withheld_requirement_ids` (rows added from the full plan), and stay in `work.requirements`.
+- Pipeline checks that must learn the scope: `correction_pipeline.py:2483` (requirement ids), `:2487` (preservation ids), `:2491-2531` (edits, regions, preservation text), `validate_frozen_input_shape` (`:261`).
+- Authorization wire: a route-attempt field is declared `=None` in `_SupportWire` (`reviewed_authorizations.py:274-287`), refused and popped in `_encode_authorization` (`:2670-2693`); `dropped_edit_ids` joins that list (never stored).
+- Pass gate: the automatic pass is `candidate_coordinator.py:1291-1315`; the soft-guide exit (`:1279-1290`, G22) is the precedent for "delivered unverified, never passed"; `_recorded_reason_codes` (`:3028`) puts a fact on the candidate record and `correction_jobs.py:2068` reads it into `edit_label_for`. B4a does the same with `out_of_region_dropped` (`REASON_OUT_OF_REGION_DROPPED` already exists in `deliverable_label.py:42`).
+- Rounds: `edit_rounds.round_scope` (`:83`) must read the narrowed plan, else a violated dropped requirement makes the dropped edit an owner and its instruction reaches the editor.
+- Auto references (`prepare_auto_reference_support`) allocate on the full plan; B4a refuses a drop together with `support.auto_references` by name (`out_of_region_unsupported`, source answered).
+
+**Gemini pre-mortem (`.tmp/agy-work/always-image-b4-pm/REVIEW.md`, READY) mapping** (covered = attempt-1 tracked test in B4a; deferred = B4b input).
+| Class | Item | B4a |
+|---|---|---|
+| 1 | mask role/slot confusion; stale cross-job mask; fork refusal | covered by existing B3b-1 tests (`test_user_mask*`); new: assembly uses only `request.user_mask` (route re-verified bytes), test with two masks; fork test exists; re-plan mask rebind -> B4b |
+| 1 | `prop_replan_region_monotonicity` | B4a form: narrowed support is a subset of the user mask and of the full-plan support (Hypothesis); re-plan form -> B4b |
+| 2 | empty mask, full mask, grey mask, EXIF, off-by-one, dilation clip (decision 402) | empty/full/geometry: covered (Hypothesis over boxes); grey and EXIF refusal exist (`test_user_mask`); dilation clip property: covered at the `_clip_to_user_mask` level; bbox de-quantization: not applicable (B4a has no planner boxes) -> B4b |
+| 3 | conjunction mask AND policy; isolated permission drop; F8 | mask half covered; policy half: F8 is unreachable in the observation-first protocol (B4.1), full-protocol per-edit drop -> B4b input (needs an audit-protocol decision) |
+| 4 | loop bound, cancel, deadline, resume counter, CAS | re-plan items -> B4b. B4a covers: assembly call count, no loop, cancel/deadline paths unchanged (existing tests) |
+| 5 | planner crash/malformed on re-plan | B4b. B4a covers: partial plan keeps in-region edits and runs; SAM failure paths unchanged |
+| 6 | `out_of_region_dropped` never `passed`; header/record; source sha; `prop_out_of_region_never_passed` | covered: label property, store flow, source bytes == request source |
+| 7 | config key, bool, matrix, 12 profiles | B4b (key not added in B4a, no ignored setting) |
+
+**Progress log.**
+- 2026-10-16 design and source read done.
+- Code done so far: `user_mask.py` tokens (`OUT_OF_REGION_DROPPED/_SCOPE_MISMATCH/_UNSUPPORTED`, `SOURCE_DELIVERY_REASONS`, registered in `USER_MASK_REFUSAL_CODES`).
+- 2026-10-16 (after compaction 1) source edits DONE, untested: `region_scope.py`; `support_assembly.py` (`dropped_edit_ids` field + `_out_of_region_scope` + narrowed `_reference_bindings`/`_edit_request`/preservation/diagnostic support); `correction_pipeline.py` (input/result fields, `_request_binding_problem`, replay identity, `_withheld_kwargs`/`_pending_requirement_ids`); `visual_composition.py` (`withheld_requirement_ids`); `reviewed_authorizations.py` (wire `=None`, refuse, pop); `correction_composition.py` (`region_drop`); `reference_pass_execution.py` (pre-step for a masked job with >1 edit); `edit_rounds.py` (`round_scope` narrowed, rounds carry the scope); `candidate_coordinator.py` (record token, G22 pass guard, `SOURCE_DELIVERY_REASONS` branch); `correction_jobs.py` (label defect).
+- Tests written and green: `tests/unit/out_of_region_fixtures.py` (two-edit plan, SAM double), `test_out_of_region_drop.py` (32: narrowing, subset invariant, no leak of dropped texts, declared-vs-computed, Hypothesis geometry property, helper refusal branches, pipeline-input validator, binding tamper), `test_out_of_region_pipeline.py` (8: composer + pipeline end to end, `region_drop`, replay identity). Two existing doubles adjusted (`test_edit_batching_execution._round_inputs` gets `dropped_edit_ids=()`, `test_reviewed_authorization_bindings` field inventory gets `dropped_edit_ids`). 770 neighbouring tests were green before those two adjustments.
+- Tests added since (all green, 49+ in `test_out_of_region_drop.py` / `test_out_of_region_pipeline.py`): visual request withheld rows (+ refusals), authorization wire refusal, `round_scope` with/without drop. Fixture prompt is `"Fix item"` (registry fixtures bind it).
+- Design facts found while coding (keep): (1) preservation goals follow the kept edits (work + request + visual goals narrowed; `_pending_requirement_ids(work)` = pass pending + dropped, so an intermediate pass defers the dropped requirement and only the whole check/single pass judges it); (2) `run_reference_passes` pre-step calls `composer.region_drop` only for a masked job with >1 edit, returns None (single-pass path answers) when the probe is not READY; (3) `run_edit_rounds` carries `first.dropped_edit_ids` into `support`; `round_scope` reads `binding.work.dropped_edit_ids`; (4) drop + relation envelope / auto references / PLACEMENT or EDITOR_PLACED region -> `out_of_region_unsupported` (source answered), all-dropped -> existing `user_mask_excludes_plan`; (5) coordinator: passed+dropped -> G22 exit `out_of_region_dropped`, record token via `_recorded_reason_codes`, label defect via `correction_jobs._plan_candidate_deliverable`.
+- 2026-10-16 (ctx 361K) STATE: all source edits done; tests written and green: `test_out_of_region_drop.py`, `_pipeline.py`, `_passes.py` (pre-step with composer double + rounds carry), `_labels.py` (coordinator/store/label, source reasons), fixtures `out_of_region_fixtures.py` (count=2|3). Gates run ONCE on the final bytes: ruff check clean, `ruff format --check` -> "346 files already formatted" (src + changed tests) , flake8 clean, mypy win32 and linux "Success: no issues found in 344 source files" (after a `_WithheldKwargs` TypedDict fix). Neighbouring tests: 1080 passed (coordinator, pipeline, label, batching, multipass, user_mask*, support_assembly, visual, rounds, pass execution, editor-placed) and 687 passed + 1 skipped (api, gate, jobs, operator, replay, gemini/openai routes, best-effort, mint, auto-reference) with ONE load flake `test_best_effort_flow::test_e8_through_the_dispatcher_returns_the_source_without_a_mask` ("dispatcher did not drain within its shutdown deadline"); rerun alone: 87 passed. NEXT: mutants on scratch `.tmp/b4/mut` via `.tmp/b4/run_mutant.sh <label> <file> <sed>` (logs `.tmp/b4/mutant_*.log`), then reader sweep table, Configuration audit rows, four labels, B4b next-batch note, remove `.tmp/b4`.
+- (earlier plan, now done) multipass pre-step test (use a composer double: `region_drop` returns a tuple, `compose` records `support`/`reference_pass`; pass planning must exclude the dropped edit and `scoped_support.dropped_edit_ids` carries it), `run_edit_rounds` carry test, coordinator/label tests (`out_of_region_dropped` never `passed` in automatic, none, review-accept paths; `out_of_region_unsupported` -> source `not_edited`), label Hypothesis property, then ruff/ruff format/flake8/mypy (win32+linux), mutants (3-10, scratch copy), reader sweep table, audit rows, four labels, B4b next-batch note, clean `.tmp/b4`.
+
+## B4a report (implementer Sonnet 5.5, on `23f0989c`, not committed; R-261; decisions 375-378, 384, 402)
+
+**Result.** Per-edit drop with a `dropped_edit_ids` scope, narrowing only. The editor request, pass planners, batches, rounds and the visual rows follow the scope. The reviewed plan stays whole and hash-bound. A dropped requirement stays in the verification list, so the job ends `not_met` or `unverified` and is never `passed`. No edit left returns the source `not_edited`. Invariant held: editor-visible edits are a subset of the authorized plan's edits, and no region is widened.
+
+**Checks (each once on the final bytes, except where noted).**
+- Focused `test_slot` runs: `test_out_of_region_{drop,pipeline,passes,labels}.py` green (pipeline file re-run after the last test, 16 passed). Neighbouring runs: 1080 passed; 687 passed + 1 skipped.
+- Recorded load flake (not a regression): `test_best_effort_flow::test_e8_through_the_dispatcher_returns_the_source_without_a_mask` ("dispatcher did not drain within its shutdown deadline") failed once under load, 87 passed alone.
+- ruff check clean; `ruff format --check src tests` -> "1063 files already formatted" (earlier count 346 was a narrower path set); flake8 clean; mypy win32 and linux "Success: no issues found in 344 source files" (the last test edit touched only a test file, which mypy's `files = ["src/image_correction"]` does not cover).
+- Mutants (scratch copy `.tmp/b4/mut`, focused tests): 12 of 12 KILLED: M1 invert drop, M2 leak requirement, M3 keep all edits, M4 binding ignores drop, M5 no record token, M6 no label defect, M7 no withheld kwargs, M8 rounds unnarrowed, M9 no scope carry, M10 skip mismatch check, M11 no pass guard, M12 rounds no carry.
+- Pre-mortem: table above; every B4a-applicable item has an attempt-1 tracked test, including the Hypothesis geometry and label properties.
+
+**Behaviour changes to know.**
+- All edits out of region plus a relation envelope now gives `out_of_region_unsupported` (source answered); before, the union with relation masks could proceed.
+- A drop together with PLACEMENT/EDITOR_PLACED regions or automatic references is `out_of_region_unsupported` (source answered). B4b owns it.
+- A violated dropped requirement has no round owner, so rounds stop with `edit_round_scope_unsupported`; such a job cannot pass anyway.
+- A masked job with more than one edit on a multipass/batching route costs one extra SAM run (the `region_drop` probe).
+
+**Configuration impact.** No new configuration key in B4a, so no setting is ignored. `region_replan_max_attempts` is B4b.
+
+**Configuration audit.**
+| Row | Value | Class | Test |
+|---|---|---|---|
+| Per-edit drop rule (support AND mask empty) | derived from geometry, no tunable | n/a (no user choice) | geometry property, mismatch refusal |
+| `SOURCE_DELIVERY_REASONS` | `user_mask_excludes_plan`, `out_of_region_unsupported` | protocol-bound | both answer the source `not_edited`; mismatch is not a source delivery |
+| Reason tokens `out_of_region_dropped/_scope_mismatch/_unsupported` | strings | protocol-bound | label, record and refusal tests |
+| `_recorded_reason_codes` cap 32 | existing bound | protocol-bound | unchanged |
+| `dropped_edit_ids` in the authorization wire | `=None` route overlay | protocol-bound | wire refusal test |
+| Model, provider, device, workers, geometry, retries, paths, lifecycle | not touched | n/a | no change; the probe reuses the configured SAM executor |
+| Retained literals in the changed path | none unclassified | no `defect` | n/a |
+
+**Four labels.**
+- user requirements: keep in-region edits, drop only out-of-region ones; a dropped edit never `passed`; no edit left returns the source; split B4 (B4a drop only).
+- PM proposals: B4b re-plan at the mint with the profile key; `out_of_region_unsupported` as a named refusal for relation/placement/auto-reference combinations.
+- agent findings: the load flake; the all-out + relation change; the extra SAM probe; the rounds stop for a violated dropped requirement.
+- live evidence: none. CPU unit, pipeline and coordinator tests with labelled doubles only; no GPU, network or paid call.
+
+**`not_run` (with reason).** Full suite (rule 111: Ubuntu CI is canonical); GPU/live editor runs (no hardware, scope); a multi-route masked store-level `not_met` end to end (needs real routes; covered at pipeline and coordinator level with doubles); a Windows+Linux dispatch (PM batch).
+
+**B4b next batch (inputs).** Re-plan at the mint with the profile key `region_replan_max_attempts`: loop bound; cancel/deadline/resume counter/CAS; planner crash or malformed reply on re-plan; 12 profiles and the key matrix; F8 / full-protocol per-edit permission drop (needs an audit-protocol decision); bbox de-quantization; mask rebind on re-plan; support for a drop together with relation envelopes, placement/editor-placed regions and automatic references. Blocking facts: authorizations are `UNIQUE (job_id, service_id)`; the mint holds exactly one `PLAN_REVIEW_BUNDLE`; the ADD re-plan works only for route index >= 1 with `REPLAN_*` artifacts; auto-reference allocation works on the full plan.
+
+**Git.** Not committed (workers have read-only git); the PM commits and logs the decision in STATUS.
+
+### B4.6 Questions for the PM (ranked; each has my proposal)
+
+1. **Drop or re-plan when only some edits are out of region?** Proposal: drop those edits and continue with the rest (the unmet requirements then show in the `unverified` label); re-plan only when no edit is left. Alternative: re-plan whenever any edit is dropped, which costs a VLM call more and risks losing the in-region edit.
+2. **What constrains the re-plan call?** Proposal: text only. The prompt gets the mask's normalized bounding box, the policy flags and the dropped target names as "not allowed"; no extra image (so no new image-budget or leak surface). The region check after the reply, not the prompt, is the enforcement.
+3. **Re-entry cost.** The reviewed plan is baked into the stored `support_request` (`candidate_coordinator.py:1807, 3187`), so a re-plan must build a new reviewed plan, a new support request and a new artifact, as the ADD placement replan does. Proposal: follow that precedent with a new artifact kind `REGION_REPLAN_EVIDENCE`. If you want a smaller B4 (permission drop and the `N = 0` path only, with the re-plan loop in a second batch), say so; the loop is the largest and riskiest part.
+4. Does a re-plan in the automatic mode need the F4 review bundle path (`_await_plan_review`)? Proposal: yes, the same acceptance as a first plan, with no new authority.
+
+## Review (fresh reviewer Sonnet 5.5, git diff 23f0989c 4005b02f)
+
+**Step 0 (read-only role).** Unknowns: none blocking. Plan: read the diff end to end; probe the six focus items with scratch tests under `.tmp/b4a-rev/` (deleted at the end); mutate three risky lines in a scratch copy; write one single-pass verdict. Finish line: every focus item has a probe or a named read path, and each finding has severity, file:line, probe, observed vs expected.
+
+**Verdict: ACCEPT.** No P0-P2 defect. Two P3 residuals (F1, F2) go to B4b or the PM; none blocks.
+
+### Findings index
+
+| ID | Sev | Where | Claim | Evidence |
+|---|---|---|---|---|
+| F1 | P3 | `candidate_coordinator.py` NOT_COMPLETED retry (~1347-1360), `region_scope.py` | In the automatic mode a job with a drop tries every remaining route although it can never pass: the drop comes from the plan and the mask, so each further route repeats the same editor run, verification and the same `not_met` | reproduced (probe 8) |
+| F2 | P3 | `reference_pass_execution.py` ~78-92 (`region_drop` pre-step) | The extra SAM run is bounded (one per masked job with more than one edit) but I found no timed stage for it among the `_timed(...)` labels in `correction_pipeline.py`, so its cost is not visible in the latency breakdown (decision 386) | read path; not measured (no GPU) |
+| F3 | info | probe 9 | A requirement shared by a dropped and a kept edit stays in the editor request (correct); only requirements served solely by dropped edits are withheld | reproduced, expected behaviour |
+
+### Probes (scratch, `.tmp/b4a-rev/`; commands ran through `test_slot`, CPU, no network)
+
+| # | Focus | Probe | Observed | Expected | Result |
+|---|---|---|---|---|---|
+| 1-3 | Leak | Two-edit masked plan where `ed2` lies wholly outside the user mask; build the request through `assemble_correction_pipeline_input`; dump edit ids, instructions, requirement text, regions, references of the editor request and of every pass/batch/round input | the request has `ed1`/`q1` only; `ed2`, `q2`, its region and its instruction text are absent everywhere an editor reads | no dropped instruction or region reaches an editor call | clean |
+| 4 | Leak | A drop plus an automatic reference, a relation envelope, PLACEMENT and EDITOR_PLACED regions | each returns `out_of_region_unsupported` and the source (`not_edited`); no editor call | fail-closed refusal | clean |
+| 5 | Binding | A declared drop tuple that differs from the computed set | `out_of_region_scope_mismatch`, no request | refused | clean |
+| 6 | Binding | Replay identity with and without a drop (`_support_identity_sha256`) | digest differs only when the drop is non-empty; the authorization wire never stores the drop (`dropped_edit_ids=None`, refused and popped) | drop bound in evidence and digest, no new authority in the wire | clean |
+| 7 | Labels | Coordinator and `correction_jobs` with `dropped_edit_ids=("ed2",)` for none-mode, automatic and human accept | the record carries `out_of_region_dropped`; the label defect forbids `passed`; the G22 automatic exit applies only under `automatic_exits` and `PASSED` | no path to `passed` | clean |
+| 8 | Cost | `test_probe_routes.py`: automatic job, routes `sdxl` then `flux`, both return `NOT_COMPLETED` with a drop | `calls ['sdxl', 'flux']`, state `completed_unverified`, reason `candidate_routes_exhausted`, label `('unverified', ('candidate_routes_exhausted', 'out_of_region_dropped'))` | the label is right; the second route is futile | F1 |
+| 9 | Binding | `test_probe_shared.py`: `ed2` carries `q1` and `q2`, `ed1` carries `q1` | status `ready`, dropped `('ed2',)`, dropped requirements `('q2',)`, request keeps `ed1` and `q1` | `q1` stays in the request, `q2` is withheld | F3 (correct) |
+
+### Mutants (scratch copy `.tmp/b4a-rev/mut`, the four `test_out_of_region_*` files, 68 tests)
+
+| Mutant | Result |
+|---|---|
+| `if relation:` -> `if False and relation:` in `_out_of_region_scope` | killed (`test_a_relation_envelope_beside_a_drop_is_refused_by_name`) |
+| Drop `RegionKind.EDITOR_PLACED` from the refusal set | killed (`test_a_placement_family_region_beside_a_drop_is_refused_by_name[editor_placed]`) |
+| Leak a withheld requirement into the request (earlier run) | killed |
+| An earlier note in my own log said "M1 survived"; its mutant text was lost when my context was compacted and the two mutants I could re-create were both killed | not reproduced; I record no finding for it |
+
+### Coverage table (focus items 1-6 and the pre-mortem B4a items)
+
+| Dimension | Verdict | Evidence |
+|---|---|---|
+| 1 Leak (instruction, region, reference to an editor) | clean | probes 1-4; the narrowed plan is a subset view, pass planners, batches and rounds read it (`edit_rounds.round_scope`, `reference_pass_execution`) |
+| 2 Labels (`passed` or a pass-shaped field with a drop) | clean | probe 7; withheld requirements stay in `work.requirements` and the visual request; the label defect is added in `correction_jobs` ~2045-2051 |
+| 3 Binding (evidence, digest, resume, retry) | clean | probes 5-6; the reviewed plan stays whole and hash-bound; the recomputed set must equal the declared one on every entry |
+| 4 Permissions (narrowing widens nothing; allowlist fail-closed) | clean | `SOURCE_DELIVERY_REASONS` is a two-token allowlist with `len(reason_codes)==1`; any other combination is not a source delivery; `SUPPORT_TRIGGERS` unchanged |
+| 5 Tests and Hypothesis properties | clean, one gap | the geometry and label properties state real invariants (drop set equals the computed empty-support set; a label with a drop is never `passed`); gap: no store-level multi-route `not_met` test (implementer lists it as `not_run`; F1 shows what it would find) |
+| 6 Configuration (decision 315) | clean | no new key; `diff` shows no new literal choice; the extra SAM run reuses the configured executor; F2 only asks for visibility |
+| Lifecycle / cleanup | clean | no new process, handle or temp file in product code |
+| Docs | not reviewed in depth | the implementer defers docs to acceptance (decision 113) |
+
+### Checks
+
+- Changed test files (`test_out_of_region_{drop,labels,passes,pipeline}.py`): 68 passed in this session, through `test_slot`.
+- `not_run`: full suite (rule 111, Ubuntu CI is canonical); ruff and mypy (the author ran them once); GPU or live runs (no hardware); a Windows plus Linux dispatch (PM batch).
+
+### Minimal fixes (nonblocking)
+
+- F1: in the retry decision, treat a `NOT_COMPLETED` result with non-empty `dropped_edit_ids` as final for the job (the drop is route-independent), or record the choice for B4b with the re-plan, which changes the plan between routes.
+- F2: wrap the `region_drop` SAM run in a named timing stage and count it against the job deadline.
+
+### Four labels
+
+- user requirements: keep in-region edits, drop only out-of-region ones; a dropped edit is never `passed`; no edit left returns the source.
+- PM proposals: none added by this review; F1 and F2 are suggestions for B4b.
+- agent findings: F1, F2, F3.
+- live evidence: none; CPU unit tests and scratch probes with labelled doubles only.
+
+## B4a fix round (implementer Sonnet 5.5, on `4005b02f`, not committed; R-261; decisions 112, 130, 375-378, 384, 386)
+
+**Fix log** (Gemini RETURN G-P1..P3, Sonnet S-F2; one round, full list).
+| ID | Fix | Test (red before, green after) |
+|---|---|---|
+| G-P1 (P1) | `candidate_coordinator.py`: new `_never_passes(route, job_id, result)` (a drop, or an unattesting soft-guide result on a masked job). The COMPLETED/`candidate_accepted_automatically` branch adds `and not self._never_passes(...)`. The unfrozen mode (no exits) now takes its existing non-accepted path, `AWAITING_CANDIDATE_REVIEW` / `candidate_review_required`; no new state. | `test_each_mode_settles_a_result_with_a_drop_without_accepting_it[None-...]` (mutant M13 turns it red); soft guide: `test_automatic_and_none_mode_soft_guide_results_are_never_accepted[None]`; control: a hard-mask result without a drop is still accepted in the unfrozen mode |
+| G-P2 (P2) | `support_assembly.py`: `_DROP_NARROWABLE_REGION_KINDS = {EXISTING, HOST_SUBREGION}` (safety-bound allowlist); every other kind beside a drop is `out_of_region_unsupported` | `test_only_an_allowlisted_region_kind_may_sit_beside_a_drop[<every RegionKind>]` iterates the enum, so a future kind fails closed until allowlisted; `test_the_narrowable_region_kind_allowlist_is_exactly_the_two_plain_kinds` |
+| G-P3 | `test_out_of_region_labels.py`: exact state and reason per mode (frozen automatic -> `completed_unverified` / `out_of_region_dropped`; unfrozen -> `awaiting_candidate_review` / `candidate_review_required`); never `COMPLETED`, never `candidate_accepted_automatically`; label never a pass | same tests as G-P1 (the former `in {COMPLETED, COMPLETED_UNVERIFIED}` assert is gone) |
+| S-F2 (P3) | New `TimedStage` `"region_drop"`. `run_reference_passes` times the probe and the returned chain carries it in `stage_timings`; `attempt_stage_timings` reads it once with scope `probe` (the leaf branch skips it). The probe is outside every pipeline attempt, so it cannot use `_timed`. | `test_the_region_drop_probe_is_a_timed_stage_of_the_returned_chain`, `test_a_chain_without_a_probe_records_no_region_drop_stage` |
+
+**Existing assert that changed (old -> new).** `test_user_mask_soft_guide.py::test_automatic_and_none_mode_soft_guide_results_are_unverified[None]` accepted `COMPLETED` for an unfrozen soft-guide result (label `unverified`). The PM named the soft guide in the bug class, so it now expects `AWAITING_CANDIDATE_REVIEW` / `candidate_review_required` (renamed `..._are_never_accepted`).
+
+**`automatic_exits` sweep** (bug class: a result-carried never-pass defect that only an exit gated by `automatic_exits` stops, so the unfrozen mode accepts it at the COMPLETED branch; sibling forms probed).
+| Exit | Gate | Unfrozen-mode result | Decision |
+|---|---|---|---|
+| G22 soft guide (`:1283`) | `automatic_exits` | accepted at COMPLETED (same defect) | fixed by `_never_passes` |
+| G22 drop (`:1294`) | `automatic_exits` | accepted at COMPLETED (G-P1) | fixed by `_never_passes` |
+| G21 composite evidence (`:1252`) | `automatic_exits`, with an else branch | `AWAITING_CANDIDATE_REVIEW` / `NEEDS_REVIEW` | clean |
+| G15 persistence (`:1049`) | `automatic_exits`, with an else branch | `NEEDS_REVIEW` | clean |
+| G16 relation, G17 count (`:1074`, `:1106`) | `automatic_exits`; then ungated pauses (`:1125`, `:1132`) | `AWAITING_CANDIDATE_REVIEW` | clean |
+| G18/G19 global structure (`:1142`, `:1222`) | `automatic_exits`, with else branches | `NEEDS_REVIEW` / `COMPLETED_UNVERIFIED` | clean |
+| G38 editor-placed (`:1332`) | `automatic_exits`; the result is not `PASSED` | reaches the review path | clean |
+| G20 global pass policy (`:1236`) | `automatic_exits` and the deployment key `automatic_global_pass` | accepted when the global evidence is bound | **not changed, PM question**: it is a deployment policy, not a result-carried defect, and the unfrozen mode has no policy value (settings value is `None`). A clause for it would block every legacy global pass. If the PM wants it, it is one more clause in `_never_passes` plus a test. |
+
+**Checks (once on the final bytes).**
+- `test_slot` focused: 4 `test_out_of_region_*` files + `test_user_mask_soft_guide` (65 passed on the scratch baseline; also green in the run below). Neighbouring run: 996 passed (`test_candidate_coordinator`, `test_automatic_{coordinator,mode,dispatch,p3_lifecycle,recovery_and_stops,ranking_and_store,native_resolution}`, `test_user_mask_{routes,soft_guide}`, `test_stage_timings`, `test_reference_pass_execution`, `test_reference_multipass_a2`, `test_edit_batching_execution`, `test_editor_placed_coordinator`, `test_best_effort_flow`, `test_deliverable_label`, `test_correction_deliverable`, and the four B4a files). An earlier broader run (883 tests) found only the soft-guide assert above.
+- `ruff check` -> "All checks passed!"; `ruff format --check src tests` -> "1063 files already formatted"; flake8 clean; mypy win32 and linux "Success: no issues found in 344 source files". (One E501 on `_never_passes` was fixed before the final run.)
+- Mutants (scratch `.tmp/b4a2/mut`, focused tests): 6 of 6 KILLED. M13 accept gate ignores `_never_passes` (the unfrozen drop test), M14 `_never_passes` ignores the drop, M15 allowlist admits PLACEMENT, M16 back to the denylist (GLOBAL), M17 probe timing not attached, M18 probe read twice.
+
+**Configuration audit delta.** No new configuration key; no setting ignored. Literals: `_DROP_NARROWABLE_REGION_KINDS` safety-bound (a drop narrows only observed or host-bound areas); the `"region_drop"` stage name protocol-bound (wire name of a timing observation, never a gate input); `probe` scope protocol-bound. The probe's cost is an observation, not a new budget.
+
+**B4b inputs added.**
+- S-F1 (P3, not fixed by PM decision): a job with a drop still tries every remaining route (`candidate_routes_exhausted`), although the drop is route-independent. Decision 384 lets a later route give a better unverified candidate, so stopping early is a product choice. B4b's re-plan changes the plan between routes; decide it there.
+- G20 policy for the unfrozen mode (above), if the PM wants it.
+
+**Four labels.**
+- user requirements: none new in this round (a drop is never `passed`; split B4; fix list from the PM).
+- PM proposals: the fix list G-P1..P3 and S-F2; S-F1 deferred to B4b.
+- agent findings: the unfrozen soft-guide result had the same defect as the drop (fixed, one existing assert changed); G20 is a policy exit, left for a PM decision; the probe cannot use `_timed` because it runs outside a pipeline attempt.
+- live evidence: none; CPU tests with labelled doubles only.
+
+**`not_run`.** Full suite (rule 111); GPU or live runs; a store-level multi-route masked job end to end; Windows+Linux dispatch (PM batch). **Git.** No writes; the PM commits.
+
+## B4b Step 0 (implementer Sonnet 5.5, head `a54d6dbf`; R-261, decisions 375-378, 384, 386; high-risk: authorization, edit permissions, pixel integrity)
+
+Step 0 only: no source or test file is changed. Read at this head: `correction_review_operator.py` (mint, preview, `_durable_review_bundle`), `correction_runtime.py` (planning settle, authorize), `correction_gate.py`, `audit_service.py`, `observation_audit.py`, `support_preview.py`, `support_assembly.py`, `reviewed_authorizations.py`, `correction_jobs.py` (artifact kinds, sealed preview), `correction_production.py` (ADD replan), `candidate_coordinator.py:1009-1026`, `config.py:7496`. Recall (`recall.py search`) found no settled point beyond STATUS line 114. Research required before code: none external (project-owned code only); the one model-behaviour question (does the small planner follow a region hint) is an experiment and stays `not_run` (no GPU).
+
+### S1 Code facts that shape the plan (source-verified)
+
+- **What a "region" is.** The observation-first planner (the only protocol with a live 8 GB/H200 profile) returns no boxes. An edit proposal is `scope`, a text `target` ("shirt"), an `operation` and an `instruction` (`observation_audit.py:181-188, 479-540`); `assemble_audit_plan` turns it into an `EXISTING` region, and SAM turns the target text into pixels only at the SAM preview (mint) and at execution. So "outside the mask" is known only after SAM, and a re-plan means a different **target**, never a box. Planner boxes exist only for ADD placements (`observation_audit.py:1039, 1071`).
+- **W1 holds.** `UNIQUE (job_id, service_id)` and the single `PLAN_REVIEW_BUNDLE` at the mint (`correction_review_operator.py:1673-1679`). The mint already covers the **whole eligible route chain in one pass** over one bundle and one evidence object (`:1694-1708, 1953-2004`), so "authorize the surviving plan once" is natural: the loop must finish before the first `register_human_reviewed_plan`.
+- **One sealed preview.** `SUPPORT_PREVIEW` is one per job and sealed (`correction_jobs.py:2418-2426`); `preview_reviewed_support` validates a stored one against the plan (`correction_review_operator.py:482-493`). A re-planned plan cannot reuse it.
+- **A plan is rebuilt deterministically.** `assemble_audit_plan(ledger, verdicts, proposals)` then `AuditPlan.validate_payload` then reconcile then `_review_outcome` builds the bundle (`audit_service.py:458-467, 585`; `correction_gate.py:352-468, 546-596`). `AuditExecution` does not carry the verdicts or proposals (`audit_service.py:209-220`); the ADD replan reads them back from stored planning evidence (`correction_production.py:953-969`).
+- **Permission half.** The observation-first parser offers `whole_image` only with the flag and only local operations otherwise (`observation_audit.py:489-527`), so a permission-breaking edit cannot occur there. It is reachable only in `full_audit_plan_v06` (`audit_service.py:298-362`), where one bad edit rejects the whole plan (`audit_plan.py:765,795,800`).
+- **Exit seam.** All edits out of region at execution already returns the source: `UserMaskError(USER_MASK_EXCLUDES_PLAN)` (`support_assembly.py:2002-2016, 2084`), coordinator `candidate_coordinator.py:1009-1026` (allowlist `SOURCE_DELIVERY_REASONS`, `len(reason_codes) == 1`). B4a drops a **part** of the edits at execution. B4b is the "nothing left" case before any authorization.
+- **User mask at the mint.** `load_request_assets(...).user_mask` (`correction_runtime.py:238-248`), re-verified against the request digest on each load; it is not in the stored support request (`reviewed_authorizations.py:2679-2700`). The mint already loads assets (`correction_review_operator.py:1680`).
+
+### S2 Code map: every reader of "the" plan bundle (`PLAN_REVIEW_BUNDLE`) and of the sealed preview
+
+| # | Reader | file:line | Reads | Under variant M (change at the mint) |
+|---|---|---|---|---|
+| 1 | Writer `_await_plan_review` | `correction_runtime.py:1382-1399` | stores the single bundle | new kind needed for the re-planned bundle |
+| 2 | `authorize_registered_candidates` | `correction_runtime.py:1429-1455` | `len(stored)==1`, sha == record | must pick the active bundle |
+| 3 | `register_automatic_plan` (mint) | `correction_review_operator.py:1673-1679` | "exactly one stored plan" | the loop lives here |
+| 4 | `_durable_review_bundle` (preview :411, mint :1689, human register :1261, report :838) | `correction_review_operator.py:2941-2978` | `len(records)==1`, sha | must pick the active bundle |
+| 5 | Registry `_review_bundle_records`, `_stored_review_binding` (`resolve_review_bundle` :550, global approval :574, execution :1510) | `reviewed_authorizations.py:2179-2226` | active bundle by ADD route index | needs a region-replan branch plus lineage verification like `_verified_automatic` |
+| 6 | Editor-placed facts | `reviewed_authorizations.py:923-929` | first bundle | audit |
+| 7 | Review-bundle endpoint | `correction_jobs_api.py:1675-1681` | `len==1` | must serve the active bundle |
+| 8 | Fork parent guards | `correction_review_operator.py:2075, 2681`; `correction_jobs.py:899`; fork import `correction_runtime.py:721-727, 831-836, 878-884, 953-967` | existence / exactly 2 records | audit, expected unchanged (forks are refused in automatic mode) |
+| 9 | Cap reasons | `generation_correction.py:470-476` | newest planning evidence or bundle | audit |
+| 10 | Live evidence | `wp8_live.py:672-675` | `_single(...)` | audit |
+| 11 | Sealed preview | `correction_jobs.py:2418-2426`; `correction_review_operator.py:482-509`; `support_preview.py:83`; `wp8_live.py:1107, 1224` | one `SUPPORT_PREVIEW` | a per-attempt preview needs another kind |
+| 12 | Execution (after the mint) | authorization `support_request` carries the plan (`reviewed_authorizations.py:1799-1810` per B4.7); `candidate_coordinator.py:1807, 3187` | the authorized plan, not the bundle | unchanged if the mint authorizes the surviving plan |
+
+Variant P (below) leaves rows 1-12 unchanged: exactly one bundle ever exists and it is the surviving plan.
+
+### S3 Variant choice (the question that decides the size of B4b)
+
+- **M, as briefed:** the loop is in `register_automatic_plan` after the SAM preview. It needs a second bundle kind, per-attempt planning evidence and previews, an active-bundle selector for rows 2, 4, 5, 7 (and an audit of 6, 8-11), and a durable attempt counter for the restart path (`settle_resting_automatic` re-enters the mint, `correction_runtime.py:1657-1686`). It copies the ADD precedent (`automatic_placement.py:925-1186`, about 260 lines of binding code).
+- **P, same semantics, earlier place:** the loop runs in the planning gate, after the first plan is built and before `_review_outcome` / `_await_plan_review`. A production-composed hook `region_check(plan, invocation) -> verdict` (the precedent is `pre_review_check`, `correction_gate.py:257-266, 447-458`, composed at `correction_production.py:398`) runs the SAM preview on the in-memory plan and the pure region test. If every edit is outside the mask, the gate re-runs only the edit call (new `QwenAuditService.replan_region`, modelled on `replan_placement`), rebuilds plan, receipt and bundle through the same gate path, and checks again. The gate returns **one** `PreEditorOutcome`; the runtime stores it as today. The final `PLANNING_EVIDENCE`, the single bundle, the registry checks, the mint, the preview (SAM re-run once at the mint as today) and the one authorization per route are unchanged. Cancel and the planning deadline are the gate task's (`correction_runtime.py:1115-1151`); a crash mid-loop leaves a PLANNING job that recovery already settles as ambiguous, so no counter survives a restart and none is needed.
+- **Recommendation: P.** The authorization surface does not move (W1 cannot occur: no second grant is ever possible), rows 1-11 need no edit, and the restart-counter item vanishes. Cost: SAM now runs at planning too (one extra SAM run on a **masked** automatic job's first plan; none for an unmasked job). I will not start P without your yes because the brief names the mint.
+
+### S4 Unknowns and failure modes
+
+| # | Unknown / failure | Handling |
+|---|---|---|
+| U1 | The small planner may not follow a region hint, so re-plans fail often | Enforcement is the pixel test, never the prompt. The hint is text only (mask bounding box in percent, the dropped target names as "not allowed"); the real hit rate is an experiment, `not_run` here |
+| U2 | `AuditExecution` lacks verdicts/proposals for a re-run (S1) | Add two optional fields set by `_audit_observation_first`; the re-plan refuses by name when absent |
+| U3 | SAM at planning time lets VLM and SAM alternate on one GPU (8 GB lease) | Same lifecycle as the ADD replan (`correction_production.py:1051-1062` demand executor; `_service_context`); each phase stops before the next |
+| U4 | Mask/plan divergence between the pre-check and execution SAM | Execution stays the authority (`_out_of_region_scope`); a divergence ends in today's source answer, never a widened edit; no second loop at execution |
+| U5 | Auto references, ADD/placement, relation envelopes beside a re-plan | Out of scope: such a job keeps today's path (named `region_replan_unsupported` in the evidence, no loop) |
+| U6 | Full-protocol permission drop (F8) | Q3 |
+| U7 | Re-plan picks an in-region object that does not serve the requirement | The ledger and verdicts are frozen; the verifier judges the result; the label cannot be `passed` without a verified requirement |
+
+### S5 Questions (ranked; default in bold)
+
+1. **Where does the loop live?** **Default: P (planning gate hook).** Alternative: M as briefed (reader list S2).
+2. **Exhausted exit.** **Default: keep the original plan as the single bundle; the mint authorizes it; execution returns the source through the existing `user_mask_excludes_plan` path (`not_edited`).** The attempts are recorded in a new evidence artifact (`REGION_REPLAN_EVIDENCE`, digests and elapsed times only). No new state transition (F10) and no second reason token (the allowlist needs `len(reason_codes)==1`). Alternative: a terminal at the gate.
+3. **Per-edit permission drop in the full protocol (F8).** **Default: not built.** B4b re-plans only under `observation_first_v1`; under `full_audit_plan_v06` the loop is skipped by name and a permission-breaking plan keeps today's rejection, now answered by the E5 plan-less edit (B3b) or the named refusal; a test pins that nothing is widened. Alternative: a protocol change that drops one edit, which needs your audit-protocol decision.
+4. **S-F1: after `NOT_COMPLETED` with a drop, keep trying routes or stop?** **Default: keep trying (no code change).** Reason: the drop is route-independent, but the kept edits are not; route 2 can succeed where route 1 failed (probe 8 of the B4a review), a dropped requirement can only lower the label (`not_met`/`unverified`), never raise it, and decision 384 prefers delivering the best unverified candidate. The cost is editor time per extra route, bounded by the job deadline. A test pins the behaviour so it stays a visible choice.
+5. **Which attempt counts against the budget?** **Default: every re-plan attempt counts, including a crash, a malformed reply, a `None`, or a refused hint; a re-plan is also charged to `max_extra_vlm_calls` like `replan_placement` (`correction_production.py:997`) and bounded by `min(planning timeout, remaining job deadline)`.**
+
+### S6 Fail-closed invariant (allowlist form)
+
+**The surviving plan's every edit lies in the allowed region, or the original plan is kept and the source is answered; a re-plan never changes what is required, only where; nothing is clipped-and-continued.**
+1. The allowed region is `user mask AND request policy`; both come from the frozen request (`load_request_assets` digest-verified) and are never read from planner output. The mask digest is recorded per attempt and must be equal in all attempts, else the loop stops.
+2. A re-plan re-runs only the edit call for the **same** violated requirement indices with the **same** ledger and verdicts; the reply passes the **same** `parse_edit_proposals(policy)` and `AuditPlan.validate_payload` and reconcile as a first plan. So its requirement ids are a subset of the first plan's and `whole_image` appears only with the flag.
+3. Acceptance is the pixel test: some edit's own support AND mask is non-empty (the same helper as `_out_of_region_scope`, extracted into `region_scope.py` so the two cannot drift). Only the kinds in the B4a allowlist `_DROP_NARROWABLE_REGION_KINDS` (`EXISTING`, `HOST_SUBREGION`) are tested by geometry; a `GLOBAL` region covers the whole image, so its support AND the mask is the mask and is in region by construction; any other kind (`PLACEMENT`, `EDITOR_PLACED`), a relation envelope or an automatic reference is `region_replan_unsupported`, no loop.
+4. Attempts: exactly `min(N, budget, deadline)` re-plan calls, never `N+1`. `N = 0` means zero calls. Any error counts as a failed attempt and never falls through to an unchecked plan.
+5. Execution re-checks (B4a) and stays the authority; a pre-check is a trigger, not a grant. One authorization set per route, minted after the loop. No re-plan at execution.
+
+### S7 Latency (decision 386)
+
+Added per re-plan: one planner edit call (VLM start + one request) and one SAM preview (SAM start + one segment run); with N=1 and an all-out first plan the worst case is the first plan's cost plus these two. **No number is measured here** (no GPU), so I cannot claim the 40 s H200 target or the 60 s hard limit; the committed profile ceilings are 600 s (`configs/linux-h200.yaml:1086-1088`), far above both, so the bound that actually protects the limit is `min(planning timeout, remaining job deadline)` per attempt. Each phase gets a timed observation (`region_replan_plan`, `region_replan_preview`, elapsed in `REGION_REPLAN_EVIDENCE` and in the pipeline timing list) so the GPU round measures it. The GPU measurement is `not_run`.
+
+### S8 Plan
+
+1. Config: `correction.region_replan_max_attempts` (`StrictInt`, `ge=0`, no ceiling, required) beside `best_effort_edit` (`config.py:7496`), all 12 committed profiles = 1 (confirmed 12 files carry `best_effort_edit`), mapped into the gate hook settings, never ignored.
+2. `region_scope.py`: pure `plan_in_region(plan, region_masks, user_mask)`; `support_assembly._out_of_region_scope` calls it (one geometry).
+3. `AuditExecution` keeps verdicts and proposals; `QwenAuditService.replan_region` (observation-first only; hint text; same parser).
+4. Gate: loop under variant P (or the mint under M), evidence artifact, timed stages, hook composed in `correction_production.py`.
+5. Tests below, mutants (3-10), docs once at acceptance.
+
+### S9 Tests (attempt 1, all red first) mapped to E6 and the deferred pre-mortem items
+
+| # | Test | Covers |
+|---|---|---|
+| T1 | E6a: all-out first plan, N=1, re-plan lands inside: editor runs once on the re-planned plan, one authorization per route, label never `passed` | E6, W1 |
+| T2 | E6b: re-plan still empty: source bytes served, `not_edited`, planner calls == N, SAM previews == N + 1 | E6 |
+| T3 | Hypothesis: for N in 0..5 and any reply sequence, re-plan calls == min(N, budget); N=0 means 0 calls | loop bound |
+| T4 | Hypothesis `prop_replan_region_monotonicity`: for any generated mask, boxes and replies, a surviving plan's support AND NOT mask is empty; policy flags, ledger digest, violated indices and mask digest equal in all attempts; requirement ids subset | no widening, mask rebind |
+| T5 | Mask rebind: `load_request_assets` returns other bytes mid-loop, or a reply carries a mask: loop stops, original plan kept | mask rebind |
+| T6 | Hint bbox contains every mask pixel (outward rounding) and enforcement never reads the hint (mutant: enforce on the hint) | bbox de-quantization |
+| T7 | Planner raises / malformed / `None` / over-long reply on attempt k: counts as an attempt, original plan kept, no unchecked plan | planner crash |
+| T8 | Cancel during a re-plan: job `CANCELLED`, VLM and SAM executors closed, no deliverable; deadline shorter than one attempt: no call | cancel, deadline |
+| T9 | Restart: a PLANNING job with a part-run loop settles as ambiguous and runs no re-plan (P); counter durable (M) | resume counter |
+| T10 | Full protocol: permission-breaking plan, no loop, nothing widened, E5/named refusal | F8 (Q3) |
+| T11 | Unsupported kinds (ADD/placement, auto reference, relation, editor-placed): no loop, today's path | U5 |
+| T12 | S-F1 pin: two routes, `NOT_COMPLETED` with a drop on the first: the second runs | Q4 |
+| T13 | Config matrix: missing, -1, 1.5, "1", None, True refused; 0 and 3 accepted; override changes T3 calls; all 12 profiles declare 1 | config row |
+| T14 | Timed stages and evidence artifact present with elapsed; evidence holds digests only (no mask, no image bytes) | 386 |
+| T15 | Mutants: `range(N)` to `range(N + 1)`; accept without the pixel test; read flags from the reply; second grant after the loop; `ge=0` to `ge=1`; `StrictInt` to `int`; skip mask digest equality | high-risk |
+
+### S10 Configuration impact
+
+`correction.region_replan_max_attempts` is the only new operational value: configurable, validated, 12 profiles, override and refusal tests (T13). Reused, not new: the planning timeout (`correction.service.planning_timeout_seconds`), the support timeout, `max_extra_vlm_calls`, the SAM executor and the VLM service lifecycle. Literals to classify at the report: the evidence kind and stage names (protocol-bound), the hint rounding rule (safety-bound), `region_replan_unsupported` (protocol-bound). No model, route or provider is chosen in source.
+
+### S11 Labels
+
+- user requirements: E6 and the profile key (decisions 377/378); never `passed` without verification; source returned when nothing in region is left.
+- PM proposals: re-plan at the mint (option 2); the S-F1 and pre-mortem carry-overs.
+- agent findings: the planner has no boxes, so a re-plan changes a target; variant P removes the six-reader change; `AuditExecution` lacks verdicts; SAM at planning adds a run on masked jobs.
+- live evidence: none; CPU reading only. The planner's hint-following rate and the latency are `not_run`.
+
+**Handoff.** Current status: Step 0 written, nothing else changed. Done: the reads above. Next: your answers to Q1-Q5, then the Gemini pre-mortem becomes my attempt-1 tests. Must not be repeated: the source reading in S1/S2 (cited file:line).
+
+### B4b PM answers (2026-10-16, approved; implementation waits for the Gemini pre-mortem path)
+
+| Q | Answer | Consequence |
+|---|---|---|
+| Q1 | Variant P: loop in the planning gate before the single bundle is stored | rows 1-11 of S2 unchanged; conditions below |
+| Q2 | Yes | all re-plans failed -> original plan kept, execution answers the source through `user_mask_excludes_plan` |
+| Q3 | Yes | no per-edit permission drop in the full protocol; pinned by test T10 |
+| Q4 (S-F1) | Yes | keep trying routes after a drop; pinned by T12 |
+| Q5 | Yes | every attempt counts, including a crash or a malformed reply |
+
+Latency: the 600 s profile timeouts are a GPU-round input (decision 386 budget); no profile value changes in B4b.
+
+### B4b P-conditions: design after reading the source (nothing coded yet)
+
+1. **Attempt evidence bound into the stored bundle.** `CorrectionReviewBundle` gets one optional field `region_replan: RegionReplanEvidence | None` with `exclude_if=None`, the same pattern as `auto_references` (`correction_gate.py:101-105`), so every bundle without a re-plan keeps its exact bytes and digest (golden digests). It is present exactly when at least one re-plan call was attempted. Content: the configured cap `max_attempts`, `user_mask_sha256`, and `attempts[]` where index 0 is the first plan and index k >= 1 is re-plan k. Each attempt holds `index`, `plan_sha256` (None for a crash or malformed reply), `outcome` in `in_region | out_of_region | crashed | malformed`, `support_mask_sha256` (union of the plan's region masks before the clip; None when no plan or SAM result), `sam_response_sha256`, and `plan_ms` / `preview_ms` from an injectable monotonic clock (so tests are deterministic). `_validate_bundle_integrity` checks: the last `in_region` attempt (if any) has `plan_sha256 == audit_plan_sha256`; with no `in_region` attempt the bundle's plan is attempt 0's; `index` is 0..k without gaps; the number of re-plans <= `max_attempts`; the `PreEditorOutcome` mirrors the bundle field like `auto_references` (`correction_gate.py:182`). The bundle digest is the stored bytes' digest, so any change of an attempt record changes it (test T16). The evidence size is bounded by the profile's `max_metadata_bytes` check at persist (no source ceiling on N).
+2. **SAM reuse: none in B4b.** The existing code does bind a stored preview by digest (`validate_frozen_preview`, `support_preview.py:663-741`: job, source, plan, config, policy, SAM request identity, response digest, provenance, plus a rebuild-equals check). But the gate would have to write the sealed `SUPPORT_PREVIEW` artifact at planning time (a new writer for a sealed kind, `correction_jobs.py:2418-2426`, with `wp8_live.py:1107, 1224` readers), and the mint builds its own replay and provenance. That is a cache path, so the mint and execution run SAM as they do today. The extra run is the gate's own `preview_ms` per attempt. The reuse question goes to the GPU round (input: measure the cost of one SAM run per masked job, then decide on writing the preview from the gate).
+3. **Review mode.** Default as the PM wrote: the gate hook is composed for every review mode, so a human-mode job runs the same loop. The human gets the final plan plus the attempt records in the same stored bundle (`correction_jobs_api.py:1675-1690` serves that bundle). Test T17: a human-mode job with an all-out first plan stores a bundle with `region_replan`, and the endpoint payload carries it; a human-mode job whose first plan is in region stores a bundle without the field (byte-identical to today).
+4. **Never widen (Hypothesis).** T4 is extended: for any mask, any reply sequence and any N, (a) the final plan's support AND NOT the user mask is empty or the original plan is kept and the later execution answers the source, and (b) the re-plan call count is <= N.
+
+New tests added to S9: **T16** (digest changes when one attempt record changes; field absent when no re-plan), **T17** (human-mode loop and bundle), **T18** (evidence integrity refusals: gap in index, wrong final plan digest, count > cap, outcome token outside the allowlist).
+
+### B4b pre-mortem tracking (Gemini catalogue `.tmp/agy-work/always-image-b4b-pm/REVIEW.md`, READY; merged with T1-T18 above)
+
+Final (B4b report below). Test files: G = `test_region_replan_gate.py`, E = `..._evidence.py`, C = `..._check.py`, A = `..._audit.py`, K = `..._config.py`, R = `..._runtime.py`, S = `..._routes.py`; existing B4a tests are named in full. Gemini's own test names map as shown.
+
+| Item | Status | Test or reason |
+|---|---|---|
+| 1.1 / T1 single authorization per route (`test_replan_single_authorization_per_route`) | covered | R `test_a_replanned_job_stores_one_bundle_that_carries_the_attempt_records` (one PLAN_REVIEW_BUNDLE, no REVIEWED_AUTHORIZATION while planning; the gate has no authorizer parameter); G `test_an_in_region_replan_becomes_the_single_bundle_plan` |
+| 1.2 / T5 mask rebind mid-loop (`..._mask_digest_immutability...`) | covered | G `test_a_mask_that_changes_mid_loop_ends_it_and_keeps_the_first_plan`; the reply cannot carry a mask: A `test_a_reply_outside_the_closed_grammar_is_a_failed_attempt[mask]`. Wording differs from Gemini: no `UserMaskError`, the attempt is `crashed/mask_changed`, the first plan stays and execution answers the source |
+| 1.3 / T18 omitted or forged attempts (`..._records_all_attempts_contiguously`) | covered | E `test_malformed_evidence_is_refused` (11 shapes), `test_an_omitted_attempt_is_refused`, `test_prop_evidence_validity_is_exactly_the_loop_invariants` (Hypothesis); G `test_prop_loop_bound_and_never_widen` (`len(attempts)-1 == planner calls`) |
+| 1.4 / T15, T16 digest binds the evidence (`..._sha_bound_in_plan_bundle`) | covered | E `test_the_bundle_digest_changes_when_an_attempt_record_changes` (5 field changes), `test_evidence_that_ends_at_another_plan_is_refused`, `test_evidence_cannot_be_attached_to_a_plan_it_does_not_end_at`, `test_the_outcome_and_its_bundle_must_carry_the_same_evidence`. Realised by embedding the evidence in the bundle bytes (no separate `replan_evidence_sha256`, no `StoredBundleDigestMismatch`): the existing artifact sha256 changes with any record |
+| 1.5 / T9 crash mid-loop (`..._crash_settles_as_ambiguous...`) | covered | R `test_a_gate_crash_in_the_loop_settles_ambiguous_and_is_not_re_entered` (NEEDS_REVIEW `planning_outcome_ambiguous`; second entry refused as a stale submission) |
+| Prop `prop_authorization_binding_uniqueness_and_digest_immutability` | covered | R (one bundle) + E digest tests + E `prop_evidence_validity...`; no separate property over authorizations (the gate never writes one) |
+| 2.1 / T4 support wider than the mask (`..._strictly_contained...`) | covered | C `test_prop_strict_containment_is_pixel_overlap_of_the_union` (Hypothesis); execution-time clipping is B4a: `test_out_of_region_drop.py::test_the_sent_support_is_the_kept_regions_inside_the_mask_and_never_wider`, `test_the_drop_follows_the_geometry_and_the_sent_support_is_never_widened` |
+| 2.2 SAM target drift (`..._sam_target_drift...`) | covered | C `test_sam_drift_to_an_object_outside_the_mask_is_out_of_region` (real preview payload, SAM double returns the other object); G `test_exhausted_replans_keep_the_original_plan_and_record_every_attempt` (a re-plan that repeats the failed target stays out of region) |
+| 2.3 / 2.4 grey or empty user mask | covered (existing) | `test_user_mask.py::test_grey_values_are_refused_never_thresholded`, `::test_all_preserved_mask_is_empty_and_all_editable_is_accepted`; the gate check validates the mask again: C `test_the_mask_is_validated_against_the_canvas` |
+| 2.5 empty SAM mask (`..._empty_sam_preview...`) | covered | C `test_an_empty_sam_answer_is_never_in_region`, `test_an_edit_whose_region_has_no_candidate_does_not_count`; G `test_an_empty_sam_support_is_out_of_region_with_its_reason` |
+| 2.6 dilation clipped to the mask (decision 402) | covered (existing) | `test_user_mask_dilation.py` (`test_the_stored_clipped_composite_reverifies_only_with_its_clip`, `test_a_clip_is_recorded_only_with_a_dilation`), `test_user_mask_support.py::test_soft_guide_editor_gets_the_clipped_guide_and_no_native_mask`; B4b adds no dilation |
+| 2.7 / T11 GLOBAL, PLACEMENT, EDITOR_PLACED, relation, auto references (`..._refuses_global_and_placement_kinds`) | covered | G `test_a_replan_with_an_unsupported_region_kind_is_refused_by_name`, `test_a_first_plan_with_a_count_selection_skips_the_loop`, `test_an_auto_reference_stage_skips_the_loop`. Differs from Gemini: only `EXISTING` is accepted (not `HOST_SUBREGION`), reason `unsupported_region_kind`, no `out_of_region_unsupported` code |
+| Prop `prop_replan_region_monotonicity` | covered | G `test_prop_loop_bound_and_never_widen` (accepted plan's targets are inside; otherwise the first plan stays) + C containment property. The pixel-level `S <= M_user` after execution is B4a's property `test_the_drop_follows_the_geometry_and_the_sent_support_is_never_widened` |
+| 3.1 / T11 requirement ids or ledger altered (`..._cannot_alter_requirement_ids_or_ledger`) | covered | G `test_a_replan_that_changes_a_requirement_state_is_refused`, `test_a_replan_whose_reconciliation_is_forged_is_refused`, `test_the_requirement_ledger_is_the_first_audit_s_in_every_replan`; A `...closed_grammar...[r9, requirement text]` |
+| 3.2 protected entity | not applicable | The observation-first protocol has no protected-entity list; preservation goals come from the satisfied requirements and a re-plan keeps every requirement state (`same_requirement_state`), so the goals are the first audit's |
+| 3.3 partial count never passes (`..._partial_count_requirement_never_passes`) | covered | COUNT selections are refused (G count test); a drop never passes: S `test_prop_a_drop_never_carries_a_pass`; B4a `test_out_of_region_labels.py` |
+| 3.4 multilingual (`..._multilingual_unicode_target_preservation`) | covered | A `test_non_ascii_avoid_targets_reach_the_prompt_verbatim` (Vietnamese, French, Japanese, accents); render uses `ensure_ascii=False` |
+| Prop `prop_replan_intent_subset_invariant` | covered | G `test_prop_loop_bound_and_never_widen` + `same_requirement_state` tests (statuses and edited-requirement set equal, so the violated subset is unchanged) |
+| 4.1 / T3 loop bound (`..._exact_attempt_bounds`) | covered | G `test_prop_loop_bound_and_never_widen` (N 0..5), `test_exhausted_replans_keep_the_original_plan_and_record_every_attempt`, K `test_the_cap_reaches_the_gate_hook` |
+| 4.2 N = 0 | covered | G `test_zero_attempts_makes_no_check_and_no_call` |
+| 4.3 / T8 cancel (`..._cancellation_aborts...`) | covered | G `test_cancel_waits_for_the_worker_thread_and_stores_nothing`. Differs: `run_non_abandonable_thread` delays the cancel until the worker thread ends (no abandoned planner call); the job settlement on cancel is the existing runtime path `test_planning_cancel_waits_for_cleanup_before_durable_acknowledgement` |
+| 4.4 deadline clamp (`..._deadline_clamp...`) | covered | G `test_the_replan_call_gets_the_remaining_planning_time`, `test_an_expired_deadline_admits_no_replan_call`, `test_a_deadline_that_runs_out_mid_loop_stops_further_calls`; R `test_the_gate_receives_a_deadline_inside_the_planning_timeout`. A "minimum viable threshold" is not added: it would be a hidden constant (decision 315); the attempt stops at no time left |
+| 4.5 / T16 GPU lease alternation (`..._gpu_lease_released_between_vlm_and_sam`) | covered (order), not_run (real lease) | G `test_the_planner_and_sam_phases_alternate_and_never_overlap` (peak 1, strict open/close order). The real lease/VRAM release is each service's existing lifecycle and needs a GPU: `not_run` |
+| 4.6 concurrent isolation (`..._concurrent_replan_jobs_isolation`) | covered | G `test_concurrent_loops_do_not_share_attempt_state` (6 loops) |
+| Prop `prop_replan_loop_call_bound` | covered | G `test_prop_loop_bound_and_never_widen` |
+| 5.1 planner down | covered | G `test_a_planner_failure_is_a_counted_failed_attempt` (RuntimeError, timeout code) |
+| 5.2 malformed or non-JSON reply | covered | G same test (`response_validation_failed`, `observation-audit-plan-invalid`, `None`); A `test_a_reply_outside_the_closed_grammar_is_a_failed_attempt` (8 replies incl. non-JSON, truncated, over-long, no repair call) |
+| 5.3 SAM failure never in region | covered | G `test_a_sam_failure_on_a_replan_counts_and_is_never_in_region`, `test_a_sam_failure_on_the_first_plan_leaves_today_s_path`, `test_a_defect_raised_by_the_check_is_a_failed_attempt` |
+| 5.4 / T12 S-F1 route continuation (`..._multi_route_continuation_after_drop`) | covered | S `test_a_later_route_runs_after_a_drop_on_an_earlier_one`, `test_every_route_with_a_drop_ends_unverified_after_trying_them_all`. Gemini's expected reason pair `candidate_routes_exhausted` + `out_of_region_dropped` is the B4a disposition (existing tests); S pins the state only |
+| 6.1 / T14 re-planned candidate needs full verification | covered (existing) | The re-plan changes only the plan before the bundle; the candidate path is unchanged: B4a `test_out_of_region_labels.py::test_a_label_with_the_drop_defect_is_never_passed`, `::test_a_result_without_a_drop_records_no_drop_fact_and_still_passes` (a pass needs the verifier) |
+| 6.2 exhausted re-plan returns the source `not_edited` | covered (existing) + new | G `test_exhausted_replans_keep_the_original_plan...` (the first plan is the bundle plan); the exit: `test_out_of_region_drop.py::test_every_edit_outside_the_mask_keeps_the_existing_named_source_refusal`, `test_out_of_region_labels.py::test_every_source_delivery_reason_returns_the_source_not_edited` |
+| 6.3 header and record mismatch | not applicable | B4b adds no header, record or label writer; the single `passed` writer (`deliverable_label.py`) is unchanged |
+| 6.4 unfrozen review mode with a drop | covered (existing) | `test_out_of_region_labels.py::test_each_mode_settles_a_result_with_a_drop_without_accepting_it`, `::test_an_unfrozen_masked_hard_mask_result_without_a_drop_is_still_accepted`; S property for the automatic mode |
+| Prop `prop_replan_label_soundness` | covered | S `test_prop_a_drop_never_carries_a_pass` (COMPLETED only when the delivering route passed and dropped nothing) |
+| 7.1 / T13 all profiles declare the key | covered | K `test_every_correction_capable_profile_declares_the_cap` (12 profiles), `test_the_profile_set_under_test_is_not_empty` |
+| 7.2 no source clamp | covered | K `test_dev_profile_declares_today_s_value_and_accepts_other_non_negative_values` (0, 2, 3, 1000), `test_the_field_has_no_source_ceiling_and_no_source_default` |
+| 7.3 strict type refusals | covered | K `test_an_invalid_cap_is_refused` (-1, -1000, 1.5, 1.0, "1", "", None, True, False, [], {}), `test_a_profile_without_the_key_is_refused` |
+| 7.4 override effect | covered | K `test_the_cap_reaches_the_gate_hook` (0, 1, 4), `test_correction_production.py::test_production_composition_wires_qualified_route_and_review_callbacks` (stub value 2 reaches the hook); G bound tests show the divergence 0/1/2 |
+| PM T2 exhausted keeps the original plan; planner calls == N | covered | G `test_exhausted_replans_keep_the_original_plan_and_record_every_attempt` |
+| PM T6 hint outward rounding; enforcement never reads the hint | covered | E `test_prop_hint_box_never_shrinks_the_mask_box`, `test_a_box_outside_the_canvas_is_refused`; A hint is prompt text only (`...schema the reply is held to is the first call's`); G (a re-plan that ignores the hint stays out of region) |
+| PM T10 / F8 full protocol skips the loop; no per-edit permission drop | covered | G `test_the_full_protocol_auditor_without_replan_region_skips_the_loop`, `test_an_auditor_without_replan_region_skips_the_loop_even_with_observations`; A `test_the_full_audit_protocol_refuses_the_replan` |
+| PM T17 review mode shows the final plan and the attempts | covered | G `test_review_mode_shows_the_final_plan_and_the_attempt_records` |
+| Carried: resume counter | not applicable | Variant P: a crashed PLANNING job is settled ambiguous and never re-entered (R crash test), so no durable counter exists |
+
+### B4b progress (written at the context nudge; implementation in the worktree, NOT committed)
+
+**Design decisions taken while coding (keep).**
+- Loop lives in `RequirementAuditCoordinator.run` (`correction_gate.py`) after the EDIT-authorized check and before `pre_review_check`; hook `RegionReplanHook(max_attempts, check)` composed in production (`correction_production.py`) and passed through `requirement_audit_runtime_from_settings(region_replan=...)`. Eligible first plan: every region `EXISTING`, no `COUNT` selection, no auto-reference stage configured on the gate (deferred: auto references + re-plan), auditor has `replan_region`, `AuditExecution.observation` present, `max_attempts > 0`, check returns a verdict (job has a user mask).
+- Attempt vocabulary: outcome `in_region|out_of_region|crashed|malformed` (the PM's four) plus a closed `detail` token (`planner_unavailable`, `reply_invalid`, `unsupported_region_kind`, `requirement_set_changed`, `reconcile_not_edit`, `sam_preview_failed`, `mask_unavailable`, `mask_changed`, `empty_sam_support`). The detail set is an addition to the PM's list; a SAM failure is `crashed/sam_preview_failed`, an unsupported region kind is `out_of_region/unsupported_region_kind`.
+- Re-plan acceptance: all regions `EXISTING` (so no GLOBAL/PLACEMENT/EDITOR_PLACED/HOST_SUBREGION, Gemini 2.7), requirement statuses and the edited-requirement set equal to the first plan's (`same_requirement_state`; Gemini 3.1 / intent), same `parse_edit_proposals(policy)` and `AuditPlan.validate_payload`, reconcile EDIT.
+- The re-plan edit call spends no repair call (`extra_call_budget=0`, like the first edit call), so it is bounded by N and not charged to `max_extra_vlm_calls`.
+- Deadline: `CorrectionGateInvocation.deadline_monotonic` (set by the runtime from `min(planning_timeout, remaining job deadline)`); an attempt starts only while time remains; the call timeout is the remaining time. Stage times are `plan_ms`/`preview_ms` in each attempt (injectable clock).
+- Raw replies of attempt k are persisted under `vlm/replan-region-<k>` with id prefix `vlm-g<k>`.
+- `edit_has_support_in_mask` (new, `region_scope.py`) is the one geometry used by `support_assembly._out_of_region_scope` and by the gate check.
+
+**Source DONE (ctx 362K), imports verified, not yet fully tested:** `region_scope.edit_has_support_in_mask` (used by `support_assembly._out_of_region_scope`); `region_replan.py` (attempt/evidence models, `RegionVerdict` incl. `box_percent_xyxy`, `RegionHint`, `RegionReplanHook`, `RegionCheckError`, helpers `plan_is_replannable`, `same_requirement_state`, `hint_box_percent`, `avoid_targets`, `remaining_seconds`); `observation_audit.render_edit_prompt(region_hint=)`; `audit_service` (`AuditExecution.observation`, `QwenAuditService.replan_region`, `region_attempt` raw-response namespace `vlm/replan-region-NN`, prefix `vlm-gN`); `correction_gate` (`CorrectionReviewBundle.region_replan`, `PreEditorOutcome.region_replan` + equality validator, `CorrectionGateInvocation.deadline_monotonic`, `RequirementAuditCoordinator(region_replan=...)`, `_check_region`, `_replan_regions`, bundle integrity check, `_milliseconds`); `correction_runtime._run_planning` sets the deadline via `replace(invocation, deadline_monotonic=...)`; `requirement_runtime` passes `region_replan`; `correction_review_operator.check_plan_region` (SAM preview of an in-memory plan, verdict, mask sha, percent box); `correction_production._region_replan_hook` wired into `requirement_audit_runtime_from_settings`; `config.CorrectionSettings.region_replan_max_attempts: StrictInt = Field(ge=0)` required; all 12 profiles carry `region_replan_max_attempts: 1` (comment lines added). First run: `test_best_effort_edit_config`, `test_correction_gate`, `test_requirement_runtime` = 86 passed.
+**Test runner:** `.tmp/b4b/run.sh <pytest args>` (limiter, worktree src, basetemp `.tmp/b4b/pt`, `-x -q`). Test helpers to reuse: `tests/unit/test_correction_gate.py` (`ScriptedAuditor`, `_coordinator`, `_gate_invocation(tmp_path)`; prompt `entity:cat`, one EXISTING region `region-1` sam_text `cat`, one edit), `tests/unit/out_of_region_fixtures.py` (`TwoRegionSam`, `masked_request`), `test_support_assembly` fixtures.
+**Tests written and green (ctx ~420K):** `tests/unit/region_replan_fixtures.py` (doubles `ReplanAuditor`, `FakeRegionCheck`, `run_gate`), `test_region_replan_config.py` (T13), `test_region_replan_gate.py` (T1-T5, T7, T8, T10, T11, T17 + Hypothesis loop bound/never-widen), `test_region_replan_evidence.py` (T16, T18, evidence/hint properties), `test_region_replan_check.py` (strict containment, SAM drift, empty SAM; refactor `region_verdict_from_preview` out of `check_plan_region`). **Still to write:** `test_region_replan_audit.py` (`replan_region` prompt/UTF-8/namespace/guards), runtime deadline test, label/S-F1 tests, then neighbours/lint/mutants/docs/tables.
+**Progress (ctx ~470K):** all new test files green (config 27, gate ~35, evidence 26, check 11, audit 20, runtime 2, routes 4); neighbour batches green (86+354+862+412 tests); golden pins re-pinned in `test_auto_reference_off_golden.py` (9 profile digests, key-only change; base bundle/outcome pins unchanged = bytes unchanged without re-plan); `test_correction_production.py` stubs gained `region_replan_max_attempts`. ruff, ruff format, flake8, mypy win32+linux clean (once). `check_plan_region` split: `region_verdict_from_preview` is the testable pixel test. NEXT: 10 mutants (`.tmp/b4b/mut`), docs, tables, cleanup.
+**Next (old list):** new test files `test_region_replan_{config,evidence,gate,audit,check}.py` (T1-T18 + Gemini items), run neighbours (user_mask, out_of_region, gate, review operator, automatic placement, config_key_effect, golden digests, source-hash lists in `flux2_private_http.py:302` / `gemini_reference_smoke.py:226` / `images_edit_served_evidence.py:306` / `qwen21_qualification.py:414` may need `region_replan.py` entries), ruff/format/flake8/mypy (win32+linux), 3-10 mutants on `.tmp/b4b/mut`, docs (config docs, README config list), final tracking table + Configuration audit + four labels, delete `.tmp/b4b`.
+
+### B4b report (Sonnet implementer; worktree, NOT committed; the PM commits)
+
+**Result.** E6 is implemented as Variant P. For a masked job whose first plan lies wholly outside the user mask the planning gate asks the planner up to `correction.region_replan_max_attempts` times (committed 1) for a plan whose targets lie inside it, SAM-previews each, and accepts a re-plan only on the pixel test. The accepted plan is the single bundle; no accepted plan keeps the first plan and execution answers the source (`not_edited`, `user_mask_excludes_plan`). Every attempt (crash, malformed reply, SAM failure, changed mask, unsupported plan included) counts and is recorded in `RegionReplanEvidence` inside the stored bundle. W1 cannot occur: the loop authorizes nothing. Review mode is the same bundle (the human sees the final plan and the attempts).
+
+**Changed files.** Source: `region_replan.py` (new), `region_scope.py`, `support_assembly.py`, `observation_audit.py`, `audit_service.py`, `correction_gate.py`, `correction_runtime.py`, `requirement_runtime.py`, `correction_review_operator.py` (`check_plan_region`, `region_verdict_from_preview`), `correction_production.py`, `config.py`. Profiles: 12 (`region_replan_max_attempts: 1`). Tests: new `region_replan_fixtures.py`, `test_region_replan_{config,gate,evidence,check,audit,runtime,routes}.py`; edited `test_auto_reference_off_golden.py` (9 digest pins), `test_correction_production.py` (stubs gain the key; hook value asserted). Docs: `docs/note/N075-automatic-mode-gate-map.md` (one row) and `docs/note/README.md` (index row).
+
+**Checks (each once, the worktree, CPU only).** All new test files green; neighbour batches green: user_mask*, out_of_region*, correction_gate*, requirement_runtime, correction_runtime, review operator, support_preview(_operator), support_assembly, best_effort*, observation_audit, placement_replan*, correction_production, wp12_service_boundary, automatic_coordinator, candidate_coordinator, config_key_effect, config_effect_gates/scan, auto_reference_off_golden/a9, profile tests (86 + 354 + 862 + 412 + 558 passed, 35 skipped by their own guards). The full suite was not run (rule 111; CI is canonical). ruff, ruff format, flake8 (changed files), mypy `--platform win32` and `linux`: clean. Hypothesis `explore` profile ran on the four properties with explicit `max_examples` (the explicit values win, so it did not widen them).
+
+**Mutants (scratch copy `.tmp/b4b/mut`, focused tests; 11 real + 1 control).** M0 control survives as it must (97 passed). Killed: M1 loop `N+1` calls, M2 accept without the pixel test, M3 skip the mask-digest equality, M4 evidence not bound into the bundle, M5 `ge=0` to `ge=-5`, M6 `StrictInt` to `int`, M7 containment test inverted, M8 requirement-state check removed, M9 all region kinds replannable, M10 deadline check removed, M11 `max_attempts == 0` guard removed. M12 (remove the `callable(replan)` guard) first SURVIVED because the `observation is None` guard hid it; test `test_an_auditor_without_replan_region_skips_the_loop_even_with_observations` was added and then killed it. Mutants did not replace tracked tests.
+
+**Configuration audit (CLAUDE.md section 5).**
+
+| Item | Value or class | Config key / reason | Example/profile | Override test | Refusal test |
+|---|---|---|---|---|---|
+| Re-plan attempt cap | configurable | `correction.region_replan_max_attempts`, `StrictInt`, `ge=0`, no `le`, no default, in the required-keys list | 12 committed correction profiles, value 1 | K `...accepts_other_non_negative_values` (0, 2, 3, 1000), K `test_the_cap_reaches_the_gate_hook` (0, 1, 4), `test_correction_production.py::...wires_qualified_route...` | K `test_a_profile_without_the_key_is_refused`, `test_an_invalid_cap_is_refused` (11 values) |
+| Planning deadline for the loop | configurable (existing) | `min(correction planning_timeout_seconds, remaining job deadline)`; profile timeouts unchanged (GPU-round input, decision 386) | existing | R deadline test | existing |
+| Re-plan call budget | configurable | bounded by the cap above; the call spends no repair call (`extra_call_budget=0`), so `max_extra_vlm_calls` is not charged | existing | G bound property | n/a |
+| Model, provider, endpoint, device, dtype, workers, batch, geometry, steps, guidance, seed | unchanged | the re-plan reuses the configured VLM and SAM services and their lifecycle; no new model, device or geometry choice | existing | n/a | n/a |
+| Cache, temp, output paths | unchanged | raw replies go under the job's own run directory (`vlm/replan-region-NN`); nothing outside the project root | existing | A `test_replan_makes_one_hinted_edit_call...` | existing |
+| Retained literals | `EVIDENCE_SCHEMA_VERSION` protocol-bound; attempt `outcome`/`detail` tokens protocol-bound; `REPLANNABLE_REGION_KINDS = {EXISTING}` safety-bound (only observed objects have SAM pixels the test can certify); hint percent rounding safety-bound (never shrinks the box); `MAX_AVOID_TARGETS = 16` protocol-bound (prompt size); `MALFORMED_AUDIT_CODES` protocol-bound (client failure classification); schema `min_length=2` of attempts artifact-bound; none is a user or deployment choice, defect count 0 | | | | |
+
+**Four labels.** User requirement: E6 and decisions 375-378, 384, 386 as quoted in the brief and the PM answers (variant P, N per profile, every attempt counts, never widen, review mode shows the attempts, S-F1 keep trying). PM proposals: variant P itself; SAM reuse none; profile timeouts unchanged. Agent findings: the SAM text hint cannot be trusted (the pixel test decides); `check_plan_region` was split so the pixel test is testable without a store; the full-protocol path and the auto-reference stage have no loop (named limits); the golden profile digests changed by this key alone. Live evidence: none. Every test is CPU with labelled doubles (scripted auditor, SAM-free region check, scripted transport, `TwoRegionSam`).
+
+**Latency (decision 386, not measured).** Worst case at N=1: one extra SAM run (the first-plan check), one planner edit call and one extra SAM run; each attempt records `plan_ms` and `preview_ms`. No number exists for the 40 s H200 target or the 60 s hard limit; the 600 s service timeouts are not touched. Both are GPU-round inputs, with SAM reuse (a cache keyed by source, prompt and target; B4b adds none because no existing digest binds the planning-gate result for the mint or execution) and the hint-following rate.
+
+**not_run.** GPU/H200/8 GB runs, real SAM and VLM latency, real GPU lease release between the VLM and SAM phases (order only is tested), hint-following rate, SAM reuse measurement, the full test suite (rule 111), Windows plus Linux dispatch, Gemini review of the code (the PM routes it).
+
+**Named limits / deferred.** The loop is skipped under `full_audit_plan_v06`, for a gate with the automatic reference stage, for `ClaudeAuditService` (no `replan_region`), and for non-`existing` regions or `COUNT` selections (all pinned by tests). `max_attempts` has no source ceiling; the evidence size is bounded only by `region_replan_max_attempts` and the planning deadline (corrected in fix round 1: `max_metadata_bytes` does not check `PLAN_REVIEW_BUNDLE` or `PLANNING_EVIDENCE`). The four source-evidence module lists (`flux2_private_http.py`, `gemini_reference_smoke.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`) do not list `region_scope.py` (B4a) and no test enforces closure, so `region_replan.py` is not added there either (PM may decide otherwise).
+
+**Handoff.** Current status: implemented, tested, linted, mutation-checked; not committed. Done: everything above. Next agent (reviewer): single-pass review per rule 112, focus on `correction_gate.py::_replan_regions`, `correction_review_operator.py::region_verdict_from_preview` and `audit_service.py::replan_region`; run no repeats of lint or the neighbour batches on the same bytes. Must not be repeated: the Step 0 reading, the golden re-pin (digests recomputed with the project procedure; pre-change digests are in the test comment).
+
+## B4b review (fresh reviewer Sonnet 5.5, git diff a54d6dbf d653345f)
+
+Single pass (rule 112), CPU only, probes in `.tmp/b4b-rev/` (deleted). Ran the 7 changed test files once: 135 passed. No lint or neighbour batch rerun (rule 111). Authorization, pixel and label paths are sound; one P1 on the success path.
+
+**F1 (P1, reproduced): an accepted re-plan from the live `QwenAuditService` cannot be authorized.**
+- Bug class: new artifact namespace not taught to the reader that binds the receipt (sibling of the decision-287a `replan-NN` case, which has `replan_route`).
+- Code: `audit_service.py` `_persist_raw_responses` writes a re-plan's reply to `<run>/vlm/replan-region-NN/`. The bundle keeps `execution.qwen_live_receipt` (`correction_gate.py:859`) whose `response_artifact_relative_path` is that path. `_verify_planner_receipt` (`correction_review_operator.py:3243-3248`) requires `artifact_path.parent == <run>/vlm` for route 0. The mint reuses `register_human_reviewed_plan` (:2134) and that function verifies the receipt at :1437.
+- Probe: the `test_region_replan_audit` fixtures give a real `replan_region` receipt (`runs/observation-audit/vlm/replan-region-01/audit_plan-01-4bdaf2d51bbf7c31.txt`). `_verify_planner_receipt` accepts the first-audit receipt (control) and raises `OperatorReviewError: Qwen audit artifact is outside the reviewed run` for the re-plan receipt.
+- Expected: the accepted plan is authorized once and the editor runs (E6a). Observed: the mint raises, so E6a can never happen with the real service. It is fail-closed (nothing is widened or authorized). The gate tests do not see it because `ScriptedAuditor` is not a `QwenAuditService`, so their bundles carry `qwen_live_receipt=None`; this is why pre-mortem rows 1.1 and T1 are "covered" only against a double.
+- Minimal fix: let `_verify_planner_receipt` accept `vlm/replan-region-NN` only when the bundle's `region_replan` ends in an `in_region` attempt whose index is NN; refuse any other `replan-region-*`. Add a tracked test that takes the receipt from the real `replan_region` through `_verify_qwen_live_receipt`/the mint, plus a mismatch refusal (NN differs, evidence absent).
+
+**F2 (P3, reasoned): the gate pixel test does not mirror execution.** `region_verdict_from_preview` (`correction_review_operator.py:~620`) unions every SAM candidate of a region and ignores the preview entry's `reason` (`sam_no_candidates`, `plural_candidate_limit_exceeded`, `layout_change_not_permitted`). Execution uses the single approved candidate for ONE/ROI (`support_assembly.py:1003-1007`). A first plan can look in region (loop skipped, B4a then answers the source), and an accepted re-plan can still end in the source or a review. Nothing widens (execution is the authority, U4). Record for the GPU round.
+
+**F3 (P3, reproduced): a budget refusal after a re-plan names the first plan.** With `pre_review_check` returning a reason, the NEEDS_REVIEW outcome keeps `audit_plan_sha256=plan_sha256` of the first plan (`correction_gate.py:500-505`) and drops `region_replan`, although the checked plan is the re-planned one. The recorded attempts are lost on that path. Fix: use `canonical_plan_sha256(execution.plan)` and pass the evidence.
+
+**F4 (P3, reasoned): the report's size bound is wrong.** "Bounded by `max_metadata_bytes` at persist" is true only for a placement proposal (`correction_runtime.py:1243-1246`); `PLAN_REVIEW_BUNDLE` (`_await_plan_review`) and `PLANNING_EVIDENCE` have no check. The count is bounded by `region_replan_max_attempts` and the planning deadline only. Correct the sentence at acceptance; no code change needed (decision 315 forbids a source ceiling).
+
+**F5 (P3, reasoned): no reserve between the loop and the planning timeout.** The loop deadline is the instant at which `asyncio.wait(timeout=...)` ends planning (`correction_runtime.py:1115-1131`), and a timeout settles the job as interrupted (`_settle_cancelled_planning`), not with the kept first plan. An attempt that runs into the limit therefore turns a source answer into a planning timeout. Each call is capped by the client timeout, so only a slow or hung endpoint reaches it. GPU-round input (decision 386).
+
+**Probes (adversarial, all outcomes as designed except F1/F3).**
+1. Forged or omitted evidence: dropping the middle attempt and re-indexing is a valid shape, but the bundle digest changes (the digest is the binding); evidence removed changes the digest; cap lowered below the made attempts, attempt 0 marked `in_region`, the accepted attempt's plan hash swapped, and the first plan put back into a bundle that keeps the re-plan evidence were all refused at construction.
+2. Stale mask: a mask digest that changes after an earlier crashed attempt ends the loop as `crashed/mask_changed`; the first plan stays. An identical plan that flips to `in_region` on a re-check keeps a valid record.
+3. Golden pins: for all 9 pinned profiles, removing `correction.region_replan_max_attempts` from the identity payload reproduces the old pin (`545f57b9`, `eed66105`, `b017392d`, `6f58cff1`, `ea1dcfc9`, `45ebde3a`, `892ac134`, `575e3569`, `d6bc318b`). The re-pins are for this key only.
+
+**Coverage.**
+
+| Dimension | Result |
+|---|---|
+| Authorization and binding | Sound: the gate never writes an authorization; one bundle; evidence is inside the stored bytes so any record change changes the digest; mid-loop crash settles ambiguous. F1 blocks the success path. |
+| Pixel integrity | Sound: the loop touches no pixel; skip conditions fail closed (non-`existing`, `COUNT`, auto-reference stage, no `replan_region`, no observation, empty/grey mask raises before any loop, no mask returns `None`); the geometry helper is shared with B4a; execution stays the authority. F2 is fidelity only. |
+| Intent and label | Requirement states and the edited-requirement set must equal the first plan's; `passed` needs the verifier with no violated requirement and no drop (`deliverable_label.py`), so a re-plan to another in-region object ends `not_met`/`unverified`, never `passed`. The hint and reply are never read for enforcement. |
+| Loop and lifecycle | Bound `N` exact, `N=0` makes no call, every failure counts, calls capped by the remaining time, cancel waits for the worker thread, VLM and SAM phases alternate; real lease release `not_run`. F5, F4. |
+| Configuration | Required `StrictInt ge=0`, no default or ceiling, in all 12 profiles, override and refusal tests present and green. |
+| Pre-mortem table | Rows are meaningfully tested against doubles; rows 1.1/T1 miss the live receipt (F1); deferrals (lease, SAM reuse, hint rate) are valid `not_run`. |
+
+**not_run.** GPU, real lease, live SAM/VLM, full suite, lint (the author ran them once).
+
+**Verdict: RETURN** — fix F1 (P1) with its test; F3 with it (same attempt, one line); F2, F4, F5 go to the GPU round or the acceptance docs.
+
+## B4b delta review (Gemini, d653345f..a9676b85)
+
+READY. S-F1, G-F1 and S-F3 are fixed with no regression. The full review is in `.tmp/agy-work/always-image-b4b-gd/REVIEW.md`. Residuals S-F2, S-F5 and G-F3 are accepted (G-F3: the source-evidence lists change at GPU-round re-qualification; the user approved this on 2026-10-16).
+
+## B4b fix round 1 (Sonnet 5.5 implementer; the only round, decision 112)
+
+Result: both blocking findings fixed; the nonblocking ones are fixed or listed as residuals below. Configuration impact: None (no key, default or profile change; a receipt-path check, an outcome shape and the gate's digest binding only). The PM commits.
+
+**Fixes**
+
+| Finding | Class | Fix | Tests |
+|---|---|---|---|
+| S-F1 (P1) | Artifact-namespace reader not taught a new namespace | `RegionReplanEvidence.accepted_attempt()` (last attempt's index only when `in_region`); `_verify_qwen_live_receipt` passes it; `_verify_planner_receipt(region_attempt=)` accepts exactly `vlm/replan-region-NN` for that NN, refuses it together with a placement route or when not an int >= 1, and refuses every other directory | `test_region_replan_receipt.py` (17): real `QwenAuditService` receipts; first-audit receipt authorizes (no evidence, all re-plans failed); accepted receipt authorizes (NN 1 and 2); wrong NN, first-audit receipt after an accept, non-`in_region` last attempt (3 outcomes), no evidence, bad attempt values, route combination refused |
+| G-F1 (P2) + S-F3 (P3) | Digest and evidence bound before the loop | `run` recomputes `plan_sha256` after `_replan_regions`; `_blocked(region_replan=)`; `PreEditorOutcome` accepts evidence without a bundle only on NEEDS_REVIEW with `audit_plan_sha256 == final_plan_sha256()` | `test_a_refusal_of_an_accepted_replan_names_the_replanned_plan` (bool and reason-string refusals; status, reason, digest of the re-planned plan, attempt records); exhausted-replans refusal names the first plan with records; no-replan refusal carries none; validator refuses a foreign digest or a missing one (G-F2) |
+
+Sibling sweep, `run` after the loop: the `_pre_review_check` refusal (fixed), `_review_outcome` (already bound the final plan and the evidence), and the three auto-reference returns (`_run_auto_references` failures, `_automatic_placement_review`, `_synthesized_review`), which are unreachable with evidence because the loop is skipped whenever an auto-reference stage is configured (`test_an_auto_reference_stage_skips_the_loop`).
+
+**Checks.** `test_slot` on `test_region_replan_{config,gate,evidence,check,audit,runtime,routes,receipt}.py`, `test_correction_gate.py`, `test_correction_review_operator.py`: 197 passed (one run, `-n 2`). `ruff format`, `ruff check`, `flake8` on the six changed files: clean. `mypy` (project config) win32 and linux: no issues in 348 files. Mutants on the fixed lines (`.tmp/b4bfix/mutate.py`, focused file only, restored after each): M1 region directory ignored, M2 `accepted_attempt` ignores the outcome, M3 digest not recomputed, M4 evidence dropped from the refusal, M5 validator digest check removed: all KILLED. M6 (`region_attempt < 1` removed) SURVIVED as an equivalent mutant: attempt 0 or a negative index names a directory the service never writes, so the directory check refuses it anyway; the guard stays as defence in depth.
+
+**Residuals (not fixed, with reason)**
+- S-F2 (P3): the gate pixel test unions all SAM candidates while execution uses the one approved candidate. Mirroring needs the candidate approval that is minted after the gate, so it is not small. Effect: it can accept a re-plan whose approved candidate is outside the mask only if another candidate is inside; execution still checks the approved candidate against the mask and answers the source, so support is never widened; the cost is one wasted review, not a wrong edit.
+- S-F4: documentation corrected (B4b report; no other doc carried the claim). The evidence size is bounded only by `region_replan_max_attempts` and the planning deadline; `PLAN_REVIEW_BUNDLE` and `PLANNING_EVIDENCE` have no `max_metadata_bytes` check (decision 315: no source ceiling).
+- S-F5: no time reserve before the planning timeout. No existing configured value gives one and no new constant was added; the loop stops at the deadline and the first plan stays. PM input for the GPU round.
+- G-F3: `region_replan.py` and `region_scope.py` are missing from the four source-evidence module lists. Not changed (it would change evidence binding for qualified routes). PM records it for the GPU-round re-qualification.
+
+**Handoff labels.** Current status: B4b fix round 1 complete in the worktree, uncommitted. What was already done: B4b implementation and its report (above); this round's fixes, tests, lint and mutants. What the next agent must do: PM commits; re-review only the delta (the two blocking findings and their sweep); record G-F3 and S-F5 for the GPU round. What must not be repeated: the full suite (rule 111), the B4b mutants already replayed, the receipt-path sweep.
+
+Sweep (receipt and artifact paths): `_verify_planner_receipt` is the only reader of `vlm/`; its callers are the human mint and fork-parent paths (`_verify_qwen_live_receipt`) and the placement route-k path (unaffected); `reviewed_plan_lineage` and `reviewed_authorizations` bind a receipt by hash and model only; `claude_audit` writes `vlm/` and has no `replan_region`.
+
+## AUTO PROGRESS 2026-10-16T19:21:54+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
   - `## r3-always-image-20261015`
-  - `M src/image_correction/automatic_review.py`
-  - `M src/image_correction/candidate_coordinator.py`
-  - `M src/image_correction/config.py`
-  - `M src/image_correction/correction_jobs.py`
-  - `M src/image_correction/correction_jobs_api.py`
-  - `M src/image_correction/correction_production.py`
-  - `M src/image_correction/correction_runtime.py`
-  - `M src/image_correction/deliverable_label.py`
-  - `M src/image_correction/generation_pipeline.py`
-  - `M src/image_correction/openai_images_correction_route.py`
+  - `M src/image_correction/correction_gate.py`
+  - `M src/image_correction/correction_review_operator.py`
+  - `M src/image_correction/region_replan.py`
   - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
-  - `M tests/support/config_effect_allowlist.py`
-  - `M tests/unit/test_automatic_mode.py`
-  - `M tests/unit/test_best_effort_edit_config.py`
-  - `... 6 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_best_effort_store.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_jobs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_best_effort_executor.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_best_effort_flow.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/deliverable_label.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_best_effort_edit.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/best_effort_edit.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/candidate_coordinator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_production.py`
-- last assistant text: Updating the task file's progress notes before moving on.
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_review_operator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/region_replan.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_region_replan_audit.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_region_replan_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_region_replan_runtime.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/docs/note/README.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/docs/note/N075-automatic-mode-gate-map.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b4b/mutants.py`
+- last assistant text: Now the gate changes.
