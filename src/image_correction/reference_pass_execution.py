@@ -34,6 +34,7 @@ from image_correction.reference_multipass import (
     plan_reference_passes,
 )
 from image_correction.references import BindingStrength
+from image_correction.region_scope import narrowed_plan
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
@@ -74,6 +75,21 @@ def run_reference_passes(
     if capabilities is None:
         return None
     plan = support.reviewed_plan.plan
+    if support.user_mask is not None and len(plan.edits) > 1 and support.dropped_edit_ids is None:
+        # B4a: a masked job plans its passes from the edits the mask leaves, so a dropped edit
+        # is never grouped, batched or sent. A refusal here is the single-pass path's to answer.
+        dropped = composer.region_drop(
+            support,
+            external_cancel_requested=cancelled,
+            placement_authority=registry.resolve_placement(
+                authorization.job_id, actor_id=authorization.actor_id
+            ),
+        )
+        if dropped is None:
+            return None
+        if dropped:
+            support = replace(support, dropped_edit_ids=dropped)
+            plan = narrowed_plan(plan, dropped)
     by_edit = {item.id: item.reference_ids for item in plan.edits}
     strengths: dict[str, set[BindingStrength]] = {}
     if support.evidence is not None:

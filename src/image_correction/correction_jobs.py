@@ -41,6 +41,7 @@ from image_correction.commit_identity import (
 from image_correction.deliverable_label import (
     BEST_EFFORT_TOKENS,
     MAX_UNMET_REQUIREMENTS,
+    REASON_OUT_OF_REGION_DROPPED,
     REASON_TOKEN,
     REASON_USER_MASK_SOFT_GUIDE,
     SHA256_HEX,
@@ -2041,6 +2042,13 @@ class CorrectionJobStore:
                 defects = tuple(
                     item for item in ranking.defect_reasons if REASON_TOKEN.fullmatch(item)
                 )
+        if REASON_OUT_OF_REGION_DROPPED in record.reason_codes and (
+            REASON_OUT_OF_REGION_DROPPED not in defects
+        ):
+            # B4a: a reviewed edit was left out as outside the mask, so the result is never a
+            # pass, whatever a later review or verifier says. The dropped requirement itself
+            # stays in the ranking's violated list.
+            defects = (*defects, REASON_OUT_OF_REGION_DROPPED)
         # A pass needs no list; an unverified delivery without a readable report cannot name
         # what is unmet, and says so instead of implying nothing is.
         unmet_available = ranked or to_state is not CorrectionJobState.COMPLETED_UNVERIFIED

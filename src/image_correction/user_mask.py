@@ -19,6 +19,7 @@ from typing import Final
 from PIL import ExifTags, Image
 
 from image_correction.deliverable_label import (
+    REASON_OUT_OF_REGION_DROPPED,
     REASON_USER_MASK_EXCLUDES_PLAN,
     REASON_USER_MASK_SOFT_GUIDE,
 )
@@ -57,8 +58,18 @@ REFERENCE_SENT_AS_MASK: Final = "reference_sent_as_mask"
 MASK_METADATA_MISMATCH: Final = "mask_metadata_mismatch"
 # Refused by name where a masked job would be forked or re-derived (never dropped).
 USER_MASK_FORK_UNSUPPORTED: Final = "user_mask_fork_unsupported"
-# The planned support lies wholly outside the user mask; B4 replaces this with a re-plan.
+# The planned support lies wholly outside the user mask; B4b replaces this with a re-plan.
 USER_MASK_EXCLUDES_PLAN: Final = REASON_USER_MASK_EXCLUDES_PLAN
+# B4a (decisions 375-378, 384): an edit whose own support lies wholly outside the user mask is
+# a planner error; it is dropped, never edited and never widened to fit.
+OUT_OF_REGION_DROPPED: Final = REASON_OUT_OF_REGION_DROPPED
+# The declared drop scope differs from the one the support geometry yields (fail closed).
+OUT_OF_REGION_SCOPE_MISMATCH: Final = "out_of_region_scope_mismatch"
+# A drop together with evidence B4a cannot narrow safely (relation envelopes, automatic
+# references, placement or editor-placed regions): the source is answered, nothing is edited.
+OUT_OF_REGION_UNSUPPORTED: Final = "out_of_region_unsupported"
+# The reasons that end a masked job with the unedited source (``not_edited``).
+SOURCE_DELIVERY_REASONS: Final = frozenset({USER_MASK_EXCLUDES_PLAN, OUT_OF_REGION_UNSUPPORTED})
 # The stored mask no longer matches the request digest (dropped, extra or altered).
 USER_MASK_INTEGRITY: Final = "user_mask_integrity"
 # A mask-free editor capability cannot carry the mask, so it never serves a masked job.
@@ -81,6 +92,8 @@ USER_MASK_REFUSAL_CODES: Final = frozenset(
         MASK_METADATA_MISMATCH,
         USER_MASK_FORK_UNSUPPORTED,
         USER_MASK_EXCLUDES_PLAN,
+        OUT_OF_REGION_SCOPE_MISMATCH,
+        OUT_OF_REGION_UNSUPPORTED,
         USER_MASK_INTEGRITY,
         USER_MASK_EDITOR_UNSUPPORTED,
     }

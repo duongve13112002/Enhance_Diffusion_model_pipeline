@@ -79,6 +79,7 @@ from .observation_audit import MIN_HOST_SUPPORT_FRACTION
 from .reference_multipass import ReferencePass
 from .reference_prompt_compiler import reference_subject
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
+from .region_scope import narrowed_plan, validated_drop, withheld_requirement_ids
 from .sam3_contracts import (
     NormalizedBox,
     SamCandidate,
@@ -102,6 +103,8 @@ from .support_preview import (
     validate_frozen_preview,
 )
 from .user_mask import (
+    OUT_OF_REGION_SCOPE_MISMATCH,
+    OUT_OF_REGION_UNSUPPORTED,
     USER_MASK_EDITOR_UNSUPPORTED,
     USER_MASK_EXCLUDES_PLAN,
     UserMaskError,
@@ -340,10 +343,25 @@ class SupportAssemblyRequest:
     # attempt from the re-verified request assets and never stored in an authorization. It
     # clips the planned support (``union AND mask``); it never widens it.
     user_mask: bytes | None = None
+    # B4a (decisions 375-378, 384): the reviewed edits left out because their own support lies
+    # wholly outside the user mask. ``None`` asks assembly to discover them; a tuple is a
+    # declaration that assembly checks against the geometry (a difference is refused, never
+    # trusted). Set only on a route attempt, in plan order, and never stored in an authorization.
+    dropped_edit_ids: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
             raise ValueError("support assembly identities must not be empty")
+        if self.dropped_edit_ids is not None:
+            if (
+                type(self.dropped_edit_ids) is not tuple
+                or not isinstance(self.reviewed_plan, ReviewedPlanReplay)
+                or validated_drop(self.reviewed_plan.plan, self.dropped_edit_ids)
+                != self.dropped_edit_ids
+            ):
+                raise ValueError("support assembly dropped edits must be reviewed edits in order")
+            if self.dropped_edit_ids and self.user_mask is None:
+                raise ValueError("support assembly drops an edit only for a masked job")
         if self.user_mask is not None and (type(self.user_mask) is not bytes or not self.user_mask):
             raise ValueError("support assembly user mask must contain immutable bytes")
         if self.auto_reference_use is not None and not isinstance(
@@ -588,6 +606,36 @@ def _assemble_support(
             None,
         )
     relation_masks = tuple(mask.png for _, mask in relation)
+    scope = _out_of_region_scope(request, source, region_masks, relation, reference_pass)
+    if isinstance(scope, _SupportFailure):
+        return _pipeline_input(
+            request,
+            strategy,
+            requirements,
+            frozen_preservation,
+            scope.status,
+            scope.reason,
+            None,
+        )
+    dropped = scope
+    dropped_requirements = withheld_requirement_ids(plan, dropped)
+    if dropped:
+        # Narrow after full-plan admission (evidence, approvals and SAM bind the full plan):
+        # the editor sees the kept edits only, and the dropped requirements stay verified.
+        references = _reference_bindings(request, source.descriptor.size, reference_pass, dropped)
+        if isinstance(references, _SupportFailure):
+            return _pipeline_input(
+                request,
+                strategy,
+                requirements,
+                frozen_preservation,
+                references.status,
+                references.reason,
+                None,
+            )
+        preservation, frozen_preservation, preservation_by_text = _preservation_bindings(
+            narrowed_plan(plan, dropped)
+        )
     try:
         edit_request = _edit_request(
             request,
@@ -599,19 +647,21 @@ def _assemble_support(
             region_masks,
             relation_masks=relation_masks,
             reference_pass=reference_pass,
+            dropped=dropped,
         )
+        support_view = narrowed_plan(plan, dropped)
         diagnostic_support = combine_masks(
             (
                 *(
                     region_masks[region_id].png
                     for region_id in _effective_region_ids(
-                        plan
+                        support_view
                         if reference_pass is None
-                        else plan.model_copy(
+                        else support_view.model_copy(
                             update={
                                 "edits": tuple(
                                     edit
-                                    for edit in plan.edits
+                                    for edit in support_view.edits
                                     if edit.id in reference_pass.edit_ids
                                 )
                             }
@@ -677,6 +727,8 @@ def _assemble_support(
         None,
         edit_request,
         diagnostic_support_mask_png=diagnostic_support_mask_png,
+        dropped_edit_ids=dropped,
+        dropped_requirement_ids=dropped_requirements,
         relation_envelopes=tuple(evidence for evidence, _ in relation),
         support_envelopes=tuple(
             EnvelopeSupportEvidence(
@@ -1649,8 +1701,13 @@ def _reference_bindings(
     request: SupportAssemblyRequest,
     _source_size: ImageSize,
     reference_pass: ReferencePass | None = None,
+    dropped: tuple[str, ...] = (),
 ) -> tuple[EditorReferenceBinding, ...] | _SupportFailure:
-    plan = request.reviewed_plan.plan
+    full_plan = request.reviewed_plan.plan
+    # B4a: a dropped edit contributes no asset, edit or requirement; the evidence already
+    # matched the full plan on the first (undropped) call, so a subset is expected here.
+    plan = narrowed_plan(full_plan, dropped)
+    withheld = set(withheld_requirement_ids(full_plan, dropped))
     effective = effective_reference_ids(request)
     ordered_assets = tuple(
         dict.fromkeys(reference_id for edit in plan.edits for reference_id in effective[edit.id])
@@ -1665,6 +1722,7 @@ def _reference_bindings(
     if not ordered_assets:
         if (
             reference_pass is None
+            and not dropped
             and request.evidence is not None
             and (request.evidence.reference_bindings or request.evidence.reference_images)
         ):
@@ -1682,6 +1740,7 @@ def _reference_bindings(
     if (
         (
             reference_pass is None
+            and not dropped
             and (
                 set(bindings_by_asset) != set(ordered_assets)
                 or set(request.evidence.reference_images) != set(ordered_assets)
@@ -1763,7 +1822,9 @@ def _reference_bindings(
             dict.fromkeys((*sorted(binding.prohibited_transfers), _DEFAULT_DENY_TRANSFER))
         )
         requirement_ids = tuple(
-            item.id for item in plan.requirements if item.id in accepted_requirement_ids
+            item.id
+            for item in plan.requirements
+            if item.id in accepted_requirement_ids and item.id not in withheld
         )
         result.append(
             EditorReferenceBinding(
@@ -1795,8 +1856,13 @@ def _edit_request(
     *,
     relation_masks: tuple[bytes, ...] = (),
     reference_pass: ReferencePass | None = None,
+    dropped: tuple[str, ...] = (),
 ) -> EditRequest:
-    plan = request.reviewed_plan.plan
+    full_plan = request.reviewed_plan.plan
+    # B4a: the request is built from the kept edits; a dropped edit's instruction, regions
+    # and requirements are structurally absent, so no editor compiler can print them.
+    plan = narrowed_plan(full_plan, dropped)
+    withheld = set(withheld_requirement_ids(full_plan, dropped))
     if reference_pass is not None:
         # A derivation after full-plan support/placement admission, never a new authority.
         selected_edits = tuple(edit for edit in plan.edits if edit.id in reference_pass.edit_ids)
@@ -1823,6 +1889,7 @@ def _edit_request(
             mandatory=True,
         )
         for item in plan.requirements
+        if item.id not in withheld
     )
     regions = tuple(
         RegionBinding(
@@ -1947,6 +2014,74 @@ def _clip_to_user_mask(request: SupportAssemblyRequest, support: ValidatedMask) 
     if clipped is None:
         raise UserMaskError(USER_MASK_EXCLUDES_PLAN)
     return clipped
+
+
+def _out_of_region_scope(
+    request: SupportAssemblyRequest,
+    source: ImagePayload,
+    region_masks: Mapping[str, ValidatedMask],
+    relation: tuple[tuple[RelationEnvelopeEvidence, ValidatedMask], ...],
+    reference_pass: ReferencePass | None,
+) -> tuple[str, ...] | _SupportFailure:
+    """The reviewed edits whose own support lies wholly outside the user mask (B4a).
+
+    Decisions 375-378, 384: such an edit is a planner error; it is dropped, never edited and
+    never widened to fit. The geometry decides: a declared scope (``dropped_edit_ids``) must
+    equal the computed one over the edits in scope, or the attempt is refused. Narrowing is
+    refused by name beside evidence it cannot narrow safely (relation envelopes, automatic
+    references, placement or editor-placed regions) and when no edit is left.
+    """
+
+    plan = request.reviewed_plan.plan
+    declared = request.dropped_edit_ids
+    if request.user_mask is None:
+        return ()
+    in_scope = tuple(
+        edit for edit in plan.edits if reference_pass is None or edit.id in reference_pass.edit_ids
+    )
+    width, height = source.descriptor.size.width, source.descriptor.size.height
+    try:
+        computed = tuple(
+            edit.id
+            for edit in in_scope
+            if intersect_masks(
+                (
+                    combine_masks(
+                        tuple(
+                            region_masks[region_id].png
+                            for region_id in _effective_region_ids(
+                                plan.model_copy(update={"edits": (edit,)})
+                            )
+                        ),
+                        width=width,
+                        height=height,
+                    ).png,
+                    request.user_mask,
+                ),
+                width=width,
+                height=height,
+            )
+            is None
+        )
+    except ValueError:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "edit_request_binding_invalid")
+    scope_ids = {edit.id for edit in in_scope}
+    if declared is not None and tuple(item for item in declared if item in scope_ids) != computed:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, OUT_OF_REGION_SCOPE_MISMATCH)
+    dropped = computed if declared is None else declared
+    if not dropped:
+        return ()
+    if relation:
+        # A relation envelope adds support the per-edit check does not see.
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, OUT_OF_REGION_UNSUPPORTED)
+    if len(computed) == len(in_scope):
+        # Nothing left to edit in scope: the existing, named refusal (the source is answered).
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, USER_MASK_EXCLUDES_PLAN)
+    if request.auto_references is not None or any(
+        region.kind in {RegionKind.PLACEMENT, RegionKind.EDITOR_PLACED} for region in plan.regions
+    ):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, OUT_OF_REGION_UNSUPPORTED)
+    return dropped
 
 
 def _canvas_request(capabilities: EditorCapabilities, source_size: ImageSize) -> CanvasRequest:
@@ -2094,6 +2229,8 @@ def _pipeline_input(
     diagnostic_support_mask_png: bytes | None = None,
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = (),
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = (),
+    dropped_edit_ids: tuple[str, ...] = (),
+    dropped_requirement_ids: tuple[str, ...] = (),
 ) -> CorrectionPipelineInput:
     work = CorrectionPipelineInput(
         job_id=request.job_id,
@@ -2117,6 +2254,8 @@ def _pipeline_input(
         auto_reference_assignments=(
             () if request.auto_references is None else request.auto_references.assignments
         ),
+        dropped_edit_ids=dropped_edit_ids,
+        dropped_requirement_ids=dropped_requirement_ids,
     )
     work._auto_reference_use = request.auto_reference_use
     return work

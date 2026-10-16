@@ -84,7 +84,8 @@ from image_correction.technical_verifier import (
     is_editor_placed_shape,
 )
 from image_correction.user_mask import (
-    USER_MASK_EXCLUDES_PLAN,
+    OUT_OF_REGION_DROPPED,
+    SOURCE_DELIVERY_REASONS,
     USER_MASK_SOFT_GUIDE,
     order_routes_for_user_mask,
 )
@@ -1008,18 +1009,20 @@ class CandidateCoordinator:
             if (
                 result.status is PipelineStatus.NEEDS_REVIEW
                 and result.terminal_stage is PipelineStage.SUPPORT
-                and result.reason_codes == (USER_MASK_EXCLUDES_PLAN,)
+                and len(result.reason_codes) == 1
+                and result.reason_codes[0] in SOURCE_DELIVERY_REASONS
                 and result.editor_result is None
                 and not self._store.candidates_for_job(job_id)
             ):
-                # Decision 384: the plan lies wholly outside the user's mask. No editor ran,
-                # so the unedited source is the answer until B4 re-plans inside the mask.
+                # Decision 384: the plan lies wholly outside the user's mask (or B4a cannot
+                # narrow it safely). No editor ran, so the unedited source is the answer until
+                # B4b re-plans inside the mask.
                 return self._store.transition(
                     job_id,
                     CorrectionJobState.COMPLETED_UNVERIFIED,
                     expected_etag=current.etag,
-                    reason_code=USER_MASK_EXCLUDES_PLAN,
-                    source_deliverable_reasons=(USER_MASK_EXCLUDES_PLAN,),
+                    reason_code=result.reason_codes[0],
+                    source_deliverable_reasons=(result.reason_codes[0],),
                 )
             composite_automation = (
                 review_mode is CandidateReviewMode.AUTOMATIC
@@ -1287,6 +1290,18 @@ class CandidateCoordinator:
                     # result cannot attest the mask was kept; delivered unverified, never passed.
                     return self._automatic_exit(
                         job_id, "G22", USER_MASK_SOFT_GUIDE, expected_etag=current.etag
+                    )
+                if (
+                    automatic_exits
+                    and result.dropped_edit_ids
+                    and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+                ):
+                    # B4a (decisions 375-378, 384): a reviewed edit lies outside the mask and
+                    # was dropped, so no automatic check can pass the whole request; the kept
+                    # edits are delivered unverified, naming the drop. The dropped requirement
+                    # stays in the verification list (it normally reads violated first).
+                    return self._automatic_exit(
+                        job_id, "G22", OUT_OF_REGION_DROPPED, expected_etag=current.etag
                     )
                 if (
                     review_mode is CandidateReviewMode.AUTOMATIC
@@ -3032,13 +3047,19 @@ class CandidateCoordinator:
 
         Decisions 384, 397: a masked job's result from a soft-guide route is recorded as such
         on the candidate itself; the label writer reads this record, not a caller's list, so
-        no terminal path can name the result ``passed``.
+        no terminal path can name the result ``passed``. B4a: a result that left a reviewed
+        edit out because it lies outside the mask records ``out_of_region_dropped`` the same way.
         """
 
-        if not (route.soft_mask and self._has_user_mask(result.job_id)):
+        soft_guide = route.soft_mask and self._has_user_mask(result.job_id)
+        facts = (
+            *((OUT_OF_REGION_DROPPED,) if result.dropped_edit_ids else ()),
+            *((USER_MASK_SOFT_GUIDE,) if soft_guide else ()),
+        )
+        if not facts:
             return result.reason_codes
-        rest = tuple(item for item in result.reason_codes if item != USER_MASK_SOFT_GUIDE)
-        return (USER_MASK_SOFT_GUIDE, *rest[:31])
+        rest = tuple(item for item in result.reason_codes if item not in facts)
+        return (*facts, *rest[: 32 - len(facts)])
 
     def _persist_candidate(
         self,

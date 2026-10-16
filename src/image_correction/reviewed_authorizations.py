@@ -284,6 +284,8 @@ _SupportWire = _dataclass_wire(
     auto_reference_use=None,
     # Decision 384: the user mask is attached per route attempt, never stored.
     user_mask=None,
+    # B4a: the drop scope is derived per route attempt from the mask, never stored.
+    dropped_edit_ids=None,
 )
 
 
@@ -2671,6 +2673,7 @@ def _encode_authorization(
         authorization.support_request.auto_references is not None
         or authorization.support_request.auto_reference_use is not None
         or authorization.support_request.user_mask is not None
+        or authorization.support_request.dropped_edit_ids is not None
     ):
         raise ReviewedAuthorizationError("an authorization cannot carry a route overlay")
     support = _SUPPORT_ADAPTER.dump_python(
@@ -2691,6 +2694,7 @@ def _encode_authorization(
     support.pop("auto_references", None)
     support.pop("auto_reference_use", None)
     support.pop("user_mask", None)
+    support.pop("dropped_edit_ids", None)
     payload = {
         "schema_version": (
             "reviewed-execution-authorization-v3"
