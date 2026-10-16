@@ -79,6 +79,11 @@ from image_correction.technical_verifier import (
     TechnicalOutcome,
     is_editor_placed_shape,
 )
+from image_correction.user_mask import (
+    USER_MASK_EXCLUDES_PLAN,
+    USER_MASK_SOFT_GUIDE,
+    order_routes_for_user_mask,
+)
 
 if TYPE_CHECKING:
     from image_correction.count_observation import CountObservation
@@ -251,6 +256,10 @@ class CandidateRoute:
     # Decision 300: a capacity-one Images Edit binding serves only editor-placed ADD jobs.
     # ``candidate_routes_from_runtime`` always sets it from the configuration.
     editor_placed_only: bool = False
+    # Decision 384: the qualified capability sends the mask only as a soft visual hint
+    # (``MaskTransport.VISUAL_HINT``). Neither ``mask_free`` nor ``soft_mask`` means a hard
+    # mask route (``NATIVE_MASK``), the fail-closed default.
+    soft_mask: bool = False
 
     def __post_init__(self) -> None:
         for label, value in (
@@ -268,6 +277,8 @@ class CandidateRoute:
             raise TypeError("candidate mask transport capability is invalid")
         if type(self.editor_placed_only) is not bool:
             raise TypeError("candidate editor-placed-only fact is invalid")
+        if type(self.soft_mask) is not bool or (self.soft_mask and self.mask_free):
+            raise TypeError("candidate soft mask transport capability is invalid")
         if self.evaluation_only and self.production_eligible:
             raise ValueError("evaluation-only routes cannot be production eligible")
         if not callable(self.supports):
@@ -288,6 +299,7 @@ class CandidateRouteCallbacks:
     cancel_and_cleanup: Callable[[str], None]
     supports_pixel_exact: bool = False
     mask_free: bool = False
+    soft_mask: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.capability_id, str) or not self.capability_id:
@@ -296,6 +308,8 @@ class CandidateRouteCallbacks:
             raise TypeError("candidate route callback pixel-exact capability is invalid")
         if type(self.mask_free) is not bool:
             raise TypeError("candidate route callback mask transport capability is invalid")
+        if type(self.soft_mask) is not bool or (self.soft_mask and self.mask_free):
+            raise TypeError("candidate route callback soft mask capability is invalid")
         if not callable(self.supports) or not callable(self.execute):
             raise TypeError("candidate route callbacks are invalid")
         if not callable(self.cancel_and_cleanup):
@@ -946,6 +960,22 @@ class CandidateCoordinator:
                     ),
                 }
             )
+            if (
+                result.status is PipelineStatus.NEEDS_REVIEW
+                and result.terminal_stage is PipelineStage.SUPPORT
+                and result.reason_codes == (USER_MASK_EXCLUDES_PLAN,)
+                and result.editor_result is None
+                and not self._store.candidates_for_job(job_id)
+            ):
+                # Decision 384: the plan lies wholly outside the user's mask. No editor ran,
+                # so the unedited source is the answer until B4 re-plans inside the mask.
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.COMPLETED_UNVERIFIED,
+                    expected_etag=current.etag,
+                    reason_code=USER_MASK_EXCLUDES_PLAN,
+                    source_deliverable_reasons=(USER_MASK_EXCLUDES_PLAN,),
+                )
             composite_automation = (
                 review_mode is CandidateReviewMode.AUTOMATIC
                 and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -1201,6 +1231,18 @@ class CandidateCoordinator:
                 )
             rejected_after_review_checks = False
             if _is_reviewable(result):
+                if (
+                    automatic_exits
+                    and route.soft_mask
+                    and route.production_eligible
+                    and not route.evaluation_only
+                    and self._has_user_mask(job_id)
+                ):
+                    # Decision 384: a soft-guide route only hints at the user's mask, so its
+                    # result cannot attest the mask was kept; delivered unverified, never passed.
+                    return self._automatic_exit(
+                        job_id, "G22", USER_MASK_SOFT_GUIDE, expected_etag=current.etag
+                    )
                 if (
                     review_mode is CandidateReviewMode.AUTOMATIC
                     and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -2524,17 +2566,44 @@ class CandidateCoordinator:
             return PLACEMENT_FALLBACK_NOT_APPLICABLE
         return None
 
+    def _has_user_mask(self, job_id: str) -> bool:
+        return any(
+            item.kind is CorrectionArtifactKind.USER_MASK
+            for item in self._store.artifacts_for_job(job_id)
+        )
+
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
+        routes = self._routes
+        if self._has_user_mask(job_id):
+            # Decision 384: the one shared order (hard-mask, soft-guide, never mask-free).
+            routes = order_routes_for_user_mask(
+                routes, mask_free=lambda item: item.mask_free, soft_mask=lambda item: item.soft_mask
+            )
         if self._replans_placement(job_id):
             # Each route past the first runs only after its own re-plan has been minted.
-            return self._routes
+            return routes
         if self._is_placement_job(job_id):
             # The placement record and its reviewed boxes bind route 0's service; the
             # configured fallbacks are skipped by name (``_placement_route_note``).
-            return self._routes[:1]
+            return routes[:1]
         # Edit rounds are route-owned same-editor re-edits (282c), so every chained route
         # stays eligible; a route runs only after the earlier ones ended uncompleted.
-        return self._routes
+        return routes
+
+    def _recorded_reason_codes(
+        self, route: CandidateRoute, result: CorrectionPipelineResult
+    ) -> tuple[str, ...]:
+        """The candidate's reason codes, with the soft-guide fact when its route only hints.
+
+        Decisions 384, 397: a masked job's result from a soft-guide route is recorded as such
+        on the candidate itself; the label writer reads this record, not a caller's list, so
+        no terminal path can name the result ``passed``.
+        """
+
+        if not (route.soft_mask and self._has_user_mask(result.job_id)):
+            return result.reason_codes
+        rest = tuple(item for item in result.reason_codes if item != USER_MASK_SOFT_GUIDE)
+        return (USER_MASK_SOFT_GUIDE, *rest[:31])
 
     def _persist_candidate(
         self,
@@ -2634,7 +2703,7 @@ class CandidateCoordinator:
                 result_sha256=digest,
                 result_artifact_id=result_artifact.artifact_id,
                 raw_candidate_artifact_id=raw_artifact_id,
-                reason_codes=result.reason_codes,
+                reason_codes=self._recorded_reason_codes(route, result),
                 production_eligible=route.production_eligible,
                 evaluation_only=route.evaluation_only,
                 reviewable=_is_reviewable(result),
@@ -3169,6 +3238,7 @@ def candidate_routes_from_runtime(
                 cancel_and_cleanup=callback.cancel_and_cleanup,
                 supports_pixel_exact=callback.supports_pixel_exact,
                 mask_free=callback.mask_free,
+                soft_mask=callback.soft_mask,
                 editor_placed_only=resolved.settings.route_serves_editor_placed_only(service_id),
             )
         )
@@ -3529,6 +3599,18 @@ def verify_stored_composite(
     final = store.read_artifact(final_id)
     # Decisions 30 and 35: the dilation and the resize are re-checked from provenance.
     reviewed = None if reviewed_id is None else store.read_artifact(reviewed_id)
+    # Decision 384: a dilated support clipped to the person's mask is re-derived from it.
+    clip = None
+    if provenance.dilation_clip_sha256 is not None:
+        masks = [
+            item
+            for item in artifacts
+            if item.kind is CorrectionArtifactKind.USER_MASK
+            and item.sha256 == provenance.dilation_clip_sha256
+        ]
+        if len(masks) != 1:
+            raise StoredCompositeError("stored composite dilation clip is not uniquely bound")
+        clip = store.read_artifact(masks[0].artifact_id)
     return verify_composite_outcome(
         CompositeInputs(
             source_bytes=source,
@@ -3538,6 +3620,7 @@ def verify_stored_composite(
             expected_raw_candidate_sha256=provenance.raw_candidate_sha256,
             expected_support_mask_sha256=provenance.support_mask_sha256,
             reviewed_support_mask_png=reviewed,
+            dilation_clip_png=clip,
         ),
         CompositeOutcome(final_png=final, provenance=provenance),
         max_image_pixels=max_image_pixels,

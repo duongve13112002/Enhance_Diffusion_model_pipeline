@@ -443,6 +443,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
             request=SimpleNamespace(policy=request.policy),
             source_bytes=request.source_bytes,
             references=object(),
+            user_mask=None,
         )
     )
     executor._technical_profile = replace(

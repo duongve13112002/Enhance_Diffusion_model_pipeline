@@ -652,7 +652,7 @@
     "function": "load_request_assets",
     "parser": "validate_json_bounded",
     "ordinal": 1,
-    "call": "validate_json_bounded(FrozenReferenceBundle, self._store.read_artifact(bundle_record.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "validate_json_bounded(FrozenReferenceBundle, bundle_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

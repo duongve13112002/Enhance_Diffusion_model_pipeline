@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, SupportsIndex, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, SupportsIndex, cast
 from uuid import uuid4
 from weakref import ref
 
@@ -41,6 +41,7 @@ from image_correction.commit_identity import (
 from image_correction.deliverable_label import (
     MAX_UNMET_REQUIREMENTS,
     REASON_TOKEN,
+    REASON_USER_MASK_SOFT_GUIDE,
     SHA256_HEX,
     DeliverableLabel,
     EditLabelState,
@@ -255,6 +256,9 @@ class CorrectionArtifactKind(StrEnum):
     # R3-ALWAYS-IMAGE: the image the job delivers (source, raw or composite candidate) with
     # its label, written in the same transaction as the state that makes it the deliverable.
     DELIVERABLE = "deliverable"
+    # Decision 384: the optional user edit mask (the uploaded PNG bytes), a request input in
+    # its own role beside SOURCE_IMAGE; never a reference. At most one per job.
+    USER_MASK = "user_mask"
 
 
 # Protocol-bound DELIVERABLE artifact identity and the three image roles it may name.
@@ -271,19 +275,61 @@ _DELIVERABLE_MAX_BYTES: Final = 65_536
 
 
 def correction_request_digest(
-    request_bytes: bytes, source_bytes: bytes, bundle_bytes: bytes
+    request_bytes: bytes,
+    source_bytes: bytes,
+    bundle_bytes: bytes,
+    mask_bytes: bytes = b"",
 ) -> str:
-    """The durable request digest; the one protocol implementation, shared with the runtime."""
+    """The durable request digest; the one protocol implementation, shared with the runtime.
 
-    # Protocol-bound domain separator of the durable request digest.
-    return hashlib.sha256(
+    The user mask is appended, behind its own domain separator, only when one exists, so the
+    digest of every request without a mask is byte-identical to the pre-mask digest.
+    """
+
+    # Protocol-bound domain separators of the durable request digest.
+    material = (
         b"correction-request-v1\0"
         + request_bytes
         + b"\0"
         + hashlib.sha256(source_bytes).digest()
         + b"\0"
         + hashlib.sha256(bundle_bytes).digest()
-    ).hexdigest()
+    )
+    if mask_bytes:
+        material += b"\0user-mask\0" + hashlib.sha256(mask_bytes).digest()
+    return hashlib.sha256(material).hexdigest()
+
+
+class _ArtifactReader(Protocol):
+    def artifacts_for_job(self, job_id: str) -> tuple[CorrectionArtifactRecord, ...]: ...
+
+    def read_artifact(self, artifact_id: str) -> bytes: ...
+
+
+def stored_request_digest(store: _ArtifactReader, job_id: str) -> str:
+    """The request digest of the inputs a job stores (request, source, bundle, user mask).
+
+    The one caller-facing way to recompute a job's digest from its artifacts, so no site can
+    rebuild it without an input (the operator once omitted the mask). One request and one
+    source are required; a bundle and a mask are optional, at most one each.
+    """
+
+    records = store.artifacts_for_job(job_id)
+    grouped = {
+        kind: [item for item in records if item.kind is kind] for kind in _REQUEST_INPUT_KINDS
+    }
+    requests = grouped[CorrectionArtifactKind.REQUEST]
+    sources = grouped[CorrectionArtifactKind.SOURCE_IMAGE]
+    bundles = grouped[CorrectionArtifactKind.REFERENCE_BUNDLE]
+    masks = grouped[CorrectionArtifactKind.USER_MASK]
+    if len(requests) != 1 or len(sources) != 1 or len(bundles) > 1 or len(masks) > 1:
+        raise CorrectionJobConflictError("durable request evidence is ambiguous")
+    return correction_request_digest(
+        store.read_artifact(requests[0].artifact_id),
+        store.read_artifact(sources[0].artifact_id),
+        store.read_artifact(bundles[0].artifact_id) if bundles else b"",
+        store.read_artifact(masks[0].artifact_id) if masks else b"",
+    )
 
 
 # Safety-bound: outputs derived from revoked reference bytes cannot remain available.
@@ -676,6 +722,7 @@ _REQUEST_INPUT_KINDS = (
     CorrectionArtifactKind.REQUEST,
     CorrectionArtifactKind.SOURCE_IMAGE,
     CorrectionArtifactKind.REFERENCE_BUNDLE,
+    CorrectionArtifactKind.USER_MASK,
 )
 
 
@@ -1825,13 +1872,15 @@ class CorrectionJobStore:
         requests = inputs[CorrectionArtifactKind.REQUEST]
         sources = inputs[CorrectionArtifactKind.SOURCE_IMAGE]
         bundles = inputs[CorrectionArtifactKind.REFERENCE_BUNDLE]
-        if len(requests) != 1 or len(sources) != 1 or len(bundles) > 1:
+        masks = inputs[CorrectionArtifactKind.USER_MASK]
+        if len(requests) != 1 or len(sources) != 1 or len(bundles) > 1 or len(masks) > 1:
             raise CorrectionJobConflictError("source deliverable lacks its request inputs")
         source_bytes = self.read_artifact(sources[0].artifact_id)
         digest = correction_request_digest(
             self.read_artifact(requests[0].artifact_id),
             source_bytes,
             self.read_artifact(bundles[0].artifact_id) if bundles else b"",
+            self.read_artifact(masks[0].artifact_id) if masks else b"",
         )
         source_sha256 = hashlib.sha256(source_bytes).hexdigest()
         if digest != current.request_sha256 or source_sha256 != sources[0].sha256:
@@ -1955,6 +2004,10 @@ class CorrectionJobStore:
             composite_certified=certified,
             report_readable=ranked
             or not (to_state is CorrectionJobState.COMPLETED and ranking_expected),
+            # Decisions 384, 397: provenance recorded with the candidate when it was stored,
+            # so no terminal path (automatic, review accept, legacy mode) can turn a soft
+            # guide into a pass.
+            soft_guide_mask=REASON_USER_MASK_SOFT_GUIDE in record.reason_codes,
         )
         return _DeliverablePlan(
             kind=kind,
@@ -1981,9 +2034,10 @@ class CorrectionJobStore:
         ):
             raise CorrectionJobConflictError("deliverable image artifact changed before commit")
         if plan.kind == DELIVERABLE_KIND_SOURCE:
+            marks = ", ".join("?" for _ in _REQUEST_INPUT_KINDS)
             rows = connection.execute(
                 "SELECT kind, sha256 FROM correction_artifacts "
-                "WHERE job_id = ? AND kind IN (?, ?, ?)",
+                f"WHERE job_id = ? AND kind IN ({marks})",
                 (job_id, *(kind.value for kind in _REQUEST_INPUT_KINDS)),
             ).fetchall()
             if frozenset((str(kind), str(sha)) for kind, sha in rows) != plan.proof_rows or len(
@@ -3785,6 +3839,7 @@ class CorrectionJobStore:
                 CorrectionArtifactKind.REQUEST,
                 CorrectionArtifactKind.SOURCE_IMAGE,
                 CorrectionArtifactKind.REFERENCE_BUNDLE,
+                CorrectionArtifactKind.USER_MASK,
             )
         }
         if (
@@ -3792,7 +3847,10 @@ class CorrectionJobStore:
             or len(inputs[CorrectionArtifactKind.SOURCE_IMAGE]) != 1
         ):
             return False
-        if len(inputs[CorrectionArtifactKind.REFERENCE_BUNDLE]) > 1:
+        if (
+            len(inputs[CorrectionArtifactKind.REFERENCE_BUNDLE]) > 1
+            or len(inputs[CorrectionArtifactKind.USER_MASK]) > 1
+        ):
             return False
 
         def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:

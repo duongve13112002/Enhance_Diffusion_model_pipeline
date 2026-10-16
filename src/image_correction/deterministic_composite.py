@@ -792,12 +792,13 @@ def _dilation_band(
     reviewed_png: bytes | None,
     dilation_px: int,
     *,
+    clip_png: bytes | None = None,
     should_stop: StopPredicate | None,
 ) -> tuple[SupportMask | None, Image.Image | None]:
-    """Check the support mask is exactly the reviewed mask dilated; return the band."""
+    """Check the support is exactly the reviewed mask dilated, then clipped; return the band."""
 
     if dilation_px == 0:
-        if reviewed_png is not None:
+        if reviewed_png is not None or clip_png is not None:
             raise CompositeRefusalError(CompositeCode.DILATION_MISMATCH)
         return None, None
     if reviewed_png is None:
@@ -806,6 +807,9 @@ def _dilation_band(
     reviewed = decode_support_mask(reviewed_png, width=width, height=height)
     support = mask.image.point(_BINARY_TABLE)
     expected = dilate_mask(reviewed.image, dilation_px, should_stop=should_stop)
+    if clip_png is not None:
+        clip = decode_support_mask(clip_png, width=width, height=height)
+        expected = ImageChops.darker(expected, clip.image.point(_BINARY_TABLE))
     if expected.tobytes() != support.tobytes():
         raise CompositeRefusalError(CompositeCode.DILATION_MISMATCH)
     band = ImageChops.subtract(support, reviewed.image.point(_BINARY_TABLE))
@@ -921,6 +925,11 @@ class CompositeProvenance(BaseModel):
     mask_dilation_px: StrictInt = Field(default=0, ge=0, le=MAX_MASK_DILATION_PX)
     dilation_band_pixels: StrictInt = Field(default=0, ge=0)
     dilation_band_changed_pixels: StrictInt = Field(default=0, ge=0)
+    # Decision 384 (fix 1 Q2): the person's mask the dilated support was clipped back to.
+    # Omitted from dumps when absent, so every unclipped record keeps its bytes.
+    dilation_clip_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Decision 35: the downscaled canvas sent to the editor, the exact scales, the sent
     # source digest bound by the pipeline and the digest of the bicubic restoration
     # (big-endian width and height, then the RGBA8 samples). All null without a resize.
@@ -973,6 +982,8 @@ class CompositeProvenance(BaseModel):
             raise ValueError("a reviewed mask is recorded exactly when the mask is dilated")
         if self.mask_dilation_px == 0 and self.dilation_band_pixels:
             raise ValueError("an undilated composite has no dilation band")
+        if self.dilation_clip_sha256 is not None and self.mask_dilation_px == 0:
+            raise ValueError("a dilation clip is recorded only for a dilated mask")
         if not (
             self.dilation_band_changed_pixels <= self.dilation_band_pixels <= self.support_pixels
         ):
@@ -1030,6 +1041,9 @@ class CompositeInputs:
     # Decision 30: the reviewed mask before dilation; ``support_mask_png`` is then the
     # dilated mask both the editor and the composite used. None without dilation.
     reviewed_support_mask_png: bytes | None = None
+    # Decision 384: the person's mask the dilated support is clipped back to (``AND``);
+    # None when the dilated mask is the whole support.
+    dilation_clip_png: bytes | None = None
     # Decision 35: the downscaled canvas the raw candidate was produced on.
     resize: CompositeResize | None = None
 
@@ -1204,6 +1218,7 @@ def deterministic_composite(
         mask,
         inputs.reviewed_support_mask_png,
         strategy.mask_dilation_px,
+        clip_png=inputs.dilation_clip_png,
         should_stop=should_stop,
     )
     _check_stop(should_stop)
@@ -1255,6 +1270,11 @@ def deterministic_composite(
         mask_dilation_px=strategy.mask_dilation_px,
         dilation_band_pixels=band_pixels,
         dilation_band_changed_pixels=band_changed,
+        dilation_clip_sha256=(
+            None
+            if inputs.dilation_clip_png is None
+            else hashlib.sha256(inputs.dilation_clip_png).hexdigest()
+        ),
         sent_width=None if resize is None else resize.sent_width,
         sent_height=None if resize is None else resize.sent_height,
         sent_scale_x=None if resize is None else resize.sent_width / width,
@@ -1333,6 +1353,12 @@ def verify_composite_outcome(
         and hashlib.sha256(reviewed_png).hexdigest() != provenance.reviewed_support_mask_sha256
     ):
         raise CompositeRefusalError(CompositeCode.HASH_MISMATCH)
+    clip_png = inputs.dilation_clip_png
+    if (clip_png is None) != (provenance.dilation_clip_sha256 is None) or (
+        clip_png is not None
+        and hashlib.sha256(clip_png).hexdigest() != provenance.dilation_clip_sha256
+    ):
+        raise CompositeRefusalError(CompositeCode.HASH_MISMATCH)
     resize = _resize_from_provenance(provenance)
     if inputs.resize is not None and inputs.resize != resize:
         raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
@@ -1355,7 +1381,11 @@ def verify_composite_outcome(
     width, height = source.size
     mask = decode_support_mask(inputs.support_mask_png, width=width, height=height)
     _, dilation_band = _dilation_band(
-        mask, reviewed_png, provenance.mask_dilation_px, should_stop=should_stop
+        mask,
+        reviewed_png,
+        provenance.mask_dilation_px,
+        clip_png=clip_png,
+        should_stop=should_stop,
     )
     if restored_sha256 != provenance.restored_candidate_sha256 or _band_counts(
         dilation_band, final, source

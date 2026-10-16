@@ -371,7 +371,7 @@ def test_local_images_route_denies_cloud_verifier_before_factory(tmp_path: Path)
     )
     route._runtime_loader = lambda: SimpleNamespace(
         load_request_assets=lambda *args, **kwargs: SimpleNamespace(
-            request=invoked.request, source_bytes=source, references=()
+            request=invoked.request, source_bytes=source, references=(), user_mask=None
         )
     )
     route._registry = SimpleNamespace(validate_destination_now=lambda *args, **kwargs: None)

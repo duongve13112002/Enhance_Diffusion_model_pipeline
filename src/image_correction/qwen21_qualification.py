@@ -478,6 +478,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "preservation_metric.py",
     "technical_verifier.py",
     "structural_verification.py",
+    "user_mask.py",
     "verification_contracts.py",
     "verification_merge.py",
     "visual_composition.py",

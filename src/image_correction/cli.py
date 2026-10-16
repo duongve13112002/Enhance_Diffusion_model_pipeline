@@ -2102,6 +2102,7 @@ def _correction_review_fork(args: argparse.Namespace) -> int:
 
 def _correction_placement_show(args: argparse.Namespace) -> int:
     from image_correction.correction_jobs import CorrectionArtifactKind
+    from image_correction.correction_production import job_route_chain
     from image_correction.correction_runtime import correction_store_from_runtime
     from image_correction.reviewed_authorizations import runtime_config_sha256
     from image_correction.reviewed_placement import (
@@ -2123,7 +2124,11 @@ def _correction_placement_show(args: argparse.Namespace) -> int:
             evaluated_at=datetime.now(UTC),
             max_metadata_bytes=resolved.settings.correction.service.max_metadata_bytes,
         )
-        validate_proposal_configuration(proposal, resolved)
+        validate_proposal_configuration(
+            proposal,
+            resolved,
+            route_chain=job_route_chain(resolved, store, proposal.parent_job_id),
+        )
         record = next(
             item
             for item in store.artifacts_for_job(proposal.parent_job_id)

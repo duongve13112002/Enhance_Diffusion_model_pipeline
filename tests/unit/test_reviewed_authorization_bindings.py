@@ -736,6 +736,10 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # Registry-minted use authority is nonserializable and dispatch-bound;
         # it is never durable authorization evidence.
         "auto_reference_use",
+        # Decision 384: the verified user mask is attached per route attempt from the
+        # digest-checked stored artifact and is never serialized into authorization bytes
+        # (tests/unit/test_user_mask_api.py).
+        "user_mask",
     }
     assert {field.name for field in fields(SupportAssemblyEvidence)} == set(_EVIDENCE_FIELDS) | {
         "evidence_id",

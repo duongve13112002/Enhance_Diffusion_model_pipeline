@@ -129,6 +129,7 @@ from image_correction.support_assembly import (
     SamSupportExecutor,
     SupportAssemblyRequest,
 )
+from image_correction.user_mask import USER_MASK_EDITOR_UNSUPPORTED, order_routes_for_user_mask
 from image_correction.vlm_prompts import ImageManifestEntry
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
@@ -381,6 +382,7 @@ def correction_production_from_settings(
             supports_pixel_exact=capabilities.supports_pixel_exact,
             # The same qualified capability the operator reads (``_load_route_capabilities``).
             mask_free=capabilities.mask_transport is MaskTransport.NONE,
+            soft_mask=capabilities.mask_transport is MaskTransport.VISUAL_HINT,
         )
         capability_ids[service_id] = capability_id
     candidates = CandidateCoordinator(
@@ -826,6 +828,7 @@ def _accept_automatic_placement(
 ) -> object:
     """R-193: select the placement from the stored proposal, or refuse before any candidate."""
     from image_correction.automatic_placement import accept_automatic_placement
+    from image_correction.automatic_review import AutomaticRefusal
 
     settings = resolved.settings
     correction = settings.correction
@@ -835,7 +838,11 @@ def _accept_automatic_placement(
         or settings.placement_planning is None
     ):
         raise CorrectionProductionError("automatic placement settings are unavailable")
-    service_id = correction.candidate_policy.ordered_service_ids[0]
+    # The route the job's cursor 0 names: reordered for a masked job (decision 384).
+    head = job_route_head(resolved, runtime.store, job.job_id, capability_ids)
+    if head is None:
+        raise AutomaticRefusal("G02", USER_MASK_EDITOR_UNSUPPORTED)
+    service_id, capability_id = head
     assets = runtime.load_request_assets(
         job.job_id, cloud_editor=False, evaluated_at=job.updated_at
     )
@@ -850,7 +857,7 @@ def _accept_automatic_placement(
         limits=correction.review.automatic_add,
         config_sha256=config_sha256,
         service_id=service_id,
-        capability_id=capability_ids[service_id],
+        capability_id=capability_id,
         editor_seed=correction.review.placement_editor_seed,
     )
 
@@ -924,7 +931,7 @@ def _replan_automatic_placement(
         or settings.placement_planning is None
     ):
         raise CorrectionProductionError("automatic placement settings are unavailable")
-    chain = correction.candidate_policy.route_chain
+    chain = job_route_chain(resolved, runtime.store, job.job_id)
     index = job.candidate_index
     if type(index) is not int or not 1 <= index < len(chain):
         raise AutomaticRefusal("G25", PLACEMENT_ROUTE_BINDING_MISMATCH)
@@ -1064,14 +1071,16 @@ def _publish_pending_placement(
     correction = resolved.settings.correction
     if correction is None:
         raise CorrectionProductionError("placement correction settings are unavailable")
-    service_id = correction.candidate_policy.ordered_service_ids[0]
+    head = job_route_head(resolved, runtime.store, job.job_id, capability_ids)
+    if head is None:
+        raise CorrectionProductionError(USER_MASK_EDITOR_UNSUPPORTED)
     return publish_pending_placement(
         resolved,
         runtime,
         job,
         outcome,
-        service_id=service_id,
-        capability_id=capability_ids[service_id],
+        service_id=head[0],
+        capability_id=head[1],
     )
 
 
@@ -1442,6 +1451,63 @@ def _planning_invocation(
         audit=AuditInvocation(request=request, source_image=attachment),
         curator_reference_bundle=curator_bundle,
     )
+
+
+def job_route_chain(
+    resolved: ResolvedRuntimeSettings,
+    store: Any,
+    job_id: str,
+    *,
+    load_capabilities: Callable[[ResolvedRuntimeSettings, str], EditorCapabilities] | None = None,
+) -> tuple[str, ...]:
+    """The ordered route chain a job runs, the list its ``candidate_index`` indexes.
+
+    The configured chain, except for a masked job (decision 384): hard-mask routes first,
+    soft-guide second, mask-free never (the shared ``order_routes_for_user_mask``, the same
+    function the coordinator orders its routes with). Capabilities are read only for a masked
+    job, since only then do they decide the order.
+    """
+
+    correction = resolved.settings.correction
+    if correction is None:
+        raise CorrectionProductionError("correction settings are unavailable")
+    chain = correction.candidate_policy.route_chain
+    if not any(
+        item.kind is CorrectionArtifactKind.USER_MASK for item in store.artifacts_for_job(job_id)
+    ):
+        return chain
+    load = _load_route_capabilities if load_capabilities is None else load_capabilities
+
+    def transport(service_id: str) -> MaskTransport:
+        return load(resolved, service_id).mask_transport
+
+    return order_routes_for_user_mask(
+        chain,
+        mask_free=lambda item: transport(item) is MaskTransport.NONE,
+        soft_mask=lambda item: transport(item) is MaskTransport.VISUAL_HINT,
+    )
+
+
+def job_route_head(
+    resolved: ResolvedRuntimeSettings,
+    store: Any,
+    job_id: str,
+    capability_ids: Mapping[str, str],
+    *,
+    load_capabilities: Callable[[ResolvedRuntimeSettings, str], EditorCapabilities] | None = None,
+) -> tuple[str, str] | None:
+    """The route and capability id a job's cursor 0 names, or None when no route can serve it.
+
+    Every record that binds a job to its first route (the automatic ADD record, the F4
+    publication) stamps this, so it equals what ``job_route_chain`` gives the coordinator,
+    the operator, the registry and the replan. None means a masked job has no route that
+    carries its mask (the chain is empty).
+    """
+
+    chain = job_route_chain(resolved, store, job_id, load_capabilities=load_capabilities)
+    if not chain:
+        return None
+    return chain[0], capability_ids[chain[0]]
 
 
 def _load_route_capabilities(

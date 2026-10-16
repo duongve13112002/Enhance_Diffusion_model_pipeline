@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
@@ -70,6 +70,8 @@ class SentEdit:
     reviewed_support_mask_png: bytes | None
     sent_support_mask_png: bytes
     resize: CompositeResize | None
+    # The person's mask a dilated support was clipped back to; None when not clipped.
+    dilation_clip_png: bytes | None = None
 
     @property
     def transformed(self) -> bool:
@@ -183,8 +185,13 @@ def plan_sent_edit(
     *,
     size_multiple: int,
     should_stop: StopPredicate | None = None,
+    user_mask_png: bytes | None = None,
 ) -> SentEdit:
     """Return the request to send for this composite route, or refuse precisely.
+
+    ``user_mask_png`` is the person's edit mask (decision 384). Dilation may grow the
+    support past it, so the dilated support is clipped back (``AND``) to it: the composite
+    never changes a pixel outside what the person marked (PM decision, fix 1 Q2).
 
     Raises :class:`CompositeRefusalError` with ``composite_resolution_unsupported`` when a
     side would round to zero or an oversized reference cannot be decoded exactly,
@@ -220,6 +227,9 @@ def plan_sent_edit(
         support_image = dilate_mask(
             reviewed.image, strategy.mask_dilation_px, should_stop=should_stop
         )
+        if user_mask_png is not None:
+            user = decode_support_mask(user_mask_png, width=width, height=height)
+            support_image = ImageChops.darker(support_image, user.image)
         if support_image.getextrema() == (255, 255):
             raise CompositeRefusalError(CompositeCode.SUPPORT_MASK_FULL)
         reviewed_png = reviewed_mask_png
@@ -287,6 +297,7 @@ def plan_sent_edit(
         reviewed_support_mask_png=reviewed_png,
         sent_support_mask_png=sent_mask_png,
         resize=resize,
+        dilation_clip_png=user_mask_png if strategy.mask_dilation_px else None,
     )
 
 

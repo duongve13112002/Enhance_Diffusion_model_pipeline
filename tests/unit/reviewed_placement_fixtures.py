@@ -280,10 +280,28 @@ def persist_placement_fixture(
     *,
     mode_source: str | None = None,
     candidate_review_mode: str | None = None,
+    user_mask: bytes | None = None,
 ) -> tuple[CorrectionJobStore, PlacementFixture]:
-    """Publish actual encoded proposal bytes through the public store APIs."""
+    """Publish actual encoded proposal bytes through the public store APIs.
+
+    With ``user_mask`` the parent is a masked job: its request digest binds the mask bytes
+    (labelled test bytes; the placement validator only compares digests) and the mask is
+    stored as the parent's ``USER_MASK`` input.
+    """
     value = value or placement_fixture()
     proposal = value.proposal
+    if user_mask is not None:
+        proposal = proposal.model_copy(
+            update={
+                "parent_request_sha256": correction_request_sha256(
+                    proposal.parent_request,
+                    source_bytes=value.source_bytes,
+                    reference_bundle=None,
+                    user_mask=user_mask,
+                )
+            }
+        )
+        value = replace(value, proposal=proposal)
     store = CorrectionJobStore(
         Path(__file__).resolve().parents[2],
         tmp_path / "jobs.sqlite3",
@@ -327,6 +345,8 @@ def persist_placement_fixture(
         proposal.source_media_type,
         value.source_bytes,
     )
+    if user_mask is not None:
+        store.add_artifact(parent.job_id, CorrectionArtifactKind.USER_MASK, "image/png", user_mask)
     evidence, _ = store.add_artifact(
         parent.job_id,
         CorrectionArtifactKind.PLANNING_EVIDENCE,

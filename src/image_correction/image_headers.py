@@ -193,13 +193,13 @@ def read_encoded_image_header(data: bytes, *, max_image_pixels: int) -> EncodedI
     }.get(image_format or "")
     if media_type is None:
         raise ValueError("image media type is unsupported")
-    orientation = _read_exif_orientation(exif_payload)
+    orientation = read_exif_orientation(exif_payload)
     if orientation in {5, 6, 7, 8}:
         size = (size[1], size[0])
     return EncodedImageHeader(media_type=media_type, width=size[0], height=size[1])
 
 
-def _read_exif_orientation(payload: object) -> int:
+def read_exif_orientation(payload: object) -> int:
     """Read TIFF IFD0 orientation from bounded EXIF bytes without loading pixels."""
 
     if payload is None:

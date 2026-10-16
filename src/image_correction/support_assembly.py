@@ -101,6 +101,11 @@ from .support_preview import (
     relation_envelope_geometry,
     validate_frozen_preview,
 )
+from .user_mask import (
+    USER_MASK_EDITOR_UNSUPPORTED,
+    USER_MASK_EXCLUDES_PLAN,
+    UserMaskError,
+)
 from .verification_contracts import FrozenPreservationGoal, FrozenRequirement
 
 _DEFAULT_DENY_TRANSFER = "all properties not explicitly allowed"
@@ -331,10 +336,16 @@ class SupportAssemblyRequest:
     # ``InstanceOf`` lets the authorization adapter build a schema for an opaque object;
     # the encoder refuses any request that carries one.
     auto_reference_use: InstanceOf[AutoReferenceUse] | None = None
+    # Decision 384: the job's verified user edit mask (255 = editable), set only on a route
+    # attempt from the re-verified request assets and never stored in an authorization. It
+    # clips the planned support (``union AND mask``); it never widens it.
+    user_mask: bytes | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
             raise ValueError("support assembly identities must not be empty")
+        if self.user_mask is not None and (type(self.user_mask) is not bytes or not self.user_mask):
+            raise ValueError("support assembly user mask must contain immutable bytes")
         if self.auto_reference_use is not None and not isinstance(
             self.auto_reference_use, AutoReferenceUse
         ):
@@ -612,12 +623,23 @@ def _assemble_support(
             width=source.descriptor.size.width,
             height=source.descriptor.size.height,
         )
+        diagnostic_support = _clip_to_user_mask(request, diagnostic_support)
         # Decision 289a: an editor-placed region is a full-canvas stand-in, never support
         # evidence; without a diagnostic mask the leakage check stays unverifiable.
         diagnostic_support_mask_png = (
             None
             if any(region.kind is RegionKind.EDITOR_PLACED for region in plan.regions)
             else diagnostic_support.png
+        )
+    except UserMaskError as error:
+        return _pipeline_input(
+            request,
+            strategy,
+            requirements,
+            frozen_preservation,
+            SupportStatus.NEEDS_REVIEW,
+            error.code,
+            None,
         )
     except ValueError:
         return _pipeline_input(
@@ -687,6 +709,9 @@ def _preflight(
     evidence = request.evidence
     if capabilities is None:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "editor_capabilities_unavailable")
+    if request.user_mask is not None and capabilities.mask_transport is MaskTransport.NONE:
+        # A mask-free editor would drop the user's mask; the job is never served by it.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, USER_MASK_EDITOR_UNSUPPORTED)
     if evidence is None:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_evidence_missing")
     provenance = request.reviewed_plan.provenance
@@ -1857,6 +1882,7 @@ def _edit_request(
             width=source.descriptor.size.width,
             height=source.descriptor.size.height,
         )
+        union = _clip_to_user_mask(request, union)
         image_role = (
             ImageRole.NATIVE_MASK
             if request.capabilities.mask_transport is MaskTransport.NATIVE_MASK
@@ -1904,6 +1930,23 @@ def _edit_request(
         capabilities=request.capabilities,
         seed=request.editor_seed,
     )
+
+
+def _clip_to_user_mask(request: SupportAssemblyRequest, support: ValidatedMask) -> ValidatedMask:
+    """Clip the planned support to the user's mask (``AND``); an empty clip is refused.
+
+    The user mask only narrows the edit: pixels outside it stay the source's. An empty result
+    means the plan lies wholly outside the mask, which is named, never widened to fit.
+    """
+
+    if request.user_mask is None:
+        return support
+    clipped = intersect_masks(
+        (support.png, request.user_mask), width=support.width, height=support.height
+    )
+    if clipped is None:
+        raise UserMaskError(USER_MASK_EXCLUDES_PLAN)
+    return clipped
 
 
 def _canvas_request(capabilities: EditorCapabilities, source_size: ImageSize) -> CanvasRequest:
@@ -2060,6 +2103,7 @@ def _pipeline_input(
         support_reason_code=reason,
         edit_request=edit_request,
         diagnostic_support_mask_png=diagnostic_support_mask_png,
+        user_mask_png=request.user_mask,
         support_envelopes=support_envelopes,
         relation_envelopes=relation_envelopes,
         support_preview_sha256=(

@@ -233,7 +233,10 @@ class GeminiCorrectionRouteExecutor:
         authorization: ReviewedExecutionAuthorization,
         *,
         source_sha256: str,
+        user_mask_sink: list[bytes] | None = None,
     ) -> bytes:
+        """Re-verify the stored request; a verified user mask is appended to the sink."""
+
         correction = self._resolved.settings.correction
         if (
             correction is not None
@@ -257,6 +260,8 @@ class GeminiCorrectionRouteExecutor:
             authorization,
             destination_references=assets.references,
         )
+        if user_mask_sink is not None and assets.user_mask is not None:
+            user_mask_sink.append(assets.user_mask)
         return assets.source_bytes
 
     def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
@@ -288,7 +293,8 @@ class GeminiCorrectionRouteExecutor:
         ):
             raise GeminiCorrectionRouteError("Gemini candidate deadline is unavailable")
         source_sha256 = authorization.support_request.reviewed_plan.provenance.source_sha256
-        self._revalidate(authorization, source_sha256=source_sha256)
+        verified_mask: list[bytes] = []
+        self._revalidate(authorization, source_sha256=source_sha256, user_mask_sink=verified_mask)
         owned = _OwnedGeminiCall(wake_waiters=self._transport_slots.wake)
         with self._lock:
             if context.job_id in self._calls:
@@ -480,6 +486,7 @@ class GeminiCorrectionRouteExecutor:
                     context.support_deadline_monotonic - time.monotonic(),
                 ),
                 deadline_monotonic=context.support_deadline_monotonic,
+                user_mask=verified_mask[0] if verified_mask else None,
             )
             if support.sam_timeout_seconds <= 0:
                 raise GeminiCorrectionRouteError("Gemini support deadline expired")

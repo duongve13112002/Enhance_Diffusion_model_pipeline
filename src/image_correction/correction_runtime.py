@@ -89,6 +89,12 @@ from image_correction.reviewed_plan_lineage import (
     semantic_content_sha256,
 )
 from image_correction.support_assembly import policy_sha256
+from image_correction.user_mask import (
+    USER_MASK_FORK_UNSUPPORTED,
+    USER_MASK_INTEGRITY,
+    USER_MASK_MEDIA_TYPE,
+    validate_user_mask,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -236,6 +242,10 @@ class CorrectionRequestAssets:
     references: BoundReferenceContext
     source_record: CorrectionArtifactRecord
     source_bytes: bytes
+    # Decision 384: the verified user edit mask (uploaded PNG bytes), or None when the job has
+    # none. Re-verified against the request digest on every load, so a dropped, added or
+    # altered mask never reaches an editor.
+    user_mask: bytes | None = None
 
 
 class DurableCorrectionRuntime:
@@ -335,6 +345,7 @@ class DurableCorrectionRuntime:
             CorrectionArtifactKind.REQUEST,
             CorrectionArtifactKind.SOURCE_IMAGE,
             CorrectionArtifactKind.REFERENCE_BUNDLE,
+            CorrectionArtifactKind.USER_MASK,
         }
         inputs = [item for item in artifacts if item.kind in singleton_kinds]
         by_kind = {item.kind: item for item in inputs}
@@ -364,12 +375,17 @@ class DurableCorrectionRuntime:
             ):
                 raise ValueError("stored request preservation differs from durable admission")
             bundle_record = by_kind.get(CorrectionArtifactKind.REFERENCE_BUNDLE)
+            bundle_bytes = (
+                b""
+                if bundle_record is None
+                else self._store.read_artifact(bundle_record.artifact_id)
+            )
             bundle = (
                 None
                 if bundle_record is None
                 else validate_json_bounded(
                     FrozenReferenceBundle,
-                    self._store.read_artifact(bundle_record.artifact_id),
+                    bundle_bytes,
                     max_depth=MAX_STORED_JSON_DEPTH,
                 )
             )
@@ -381,6 +397,27 @@ class DurableCorrectionRuntime:
                 expected_media_type=source_record.media_type,
                 max_image_pixels=self._settings.max_source_image_pixels,
             )
+            mask_record = by_kind.get(CorrectionArtifactKind.USER_MASK)
+            user_mask = (
+                None if mask_record is None else self._store.read_artifact(mask_record.artifact_id)
+            )
+            # The stored inputs must still hash to the digest admission recorded: a dropped,
+            # extra or altered mask (or any other input) fails closed before an editor call.
+            stored_digest = correction_request_digest(
+                request_bytes,
+                source_bytes,
+                bundle_bytes,
+                b"" if user_mask is None else user_mask,
+            )
+            if stored_digest != job.request_sha256:
+                raise ValueError(USER_MASK_INTEGRITY)
+            if user_mask is not None:
+                validate_user_mask(
+                    user_mask,
+                    source_width=request.source_size.width,
+                    source_height=request.source_size.height,
+                    max_image_pixels=self._settings.max_source_image_pixels,
+                )
             references = self._bind_references_bounded(
                 request,
                 bundle,
@@ -405,6 +442,7 @@ class DurableCorrectionRuntime:
             references=references,
             source_record=source_record,
             source_bytes=source_bytes,
+            user_mask=user_mask,
         )
 
     def submit(
@@ -418,8 +456,14 @@ class DurableCorrectionRuntime:
         idempotency_key: str,
         evaluated_at: datetime,
         reviewed_parent: tuple[str, str, CorrectionArtifactKind, str] | None = None,
+        user_mask: bytes | None = None,
     ) -> CorrectionSubmission:
-        """Validate, bind, and durably queue one exact correction request."""
+        """Validate, bind, and durably queue one exact correction request.
+
+        ``user_mask`` is the optional decision-384 edit mask in its own role: validated here
+        against the source geometry, bound into the request digest and stored as its own
+        artifact. It is never a reference and never counted against a reference budget.
+        """
 
         self._require_open()
         if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
@@ -446,7 +490,10 @@ class DurableCorrectionRuntime:
         bundle_bytes = (
             b"" if reference_bundle is None else reference_bundle.model_dump_json().encode("utf-8")
         )
-        total_request_bytes = len(request_bytes) + len(source_bytes) + len(bundle_bytes)
+        mask_bytes = b"" if user_mask is None else user_mask
+        total_request_bytes = (
+            len(request_bytes) + len(source_bytes) + len(bundle_bytes) + len(mask_bytes)
+        )
         if total_request_bytes > self._settings.max_request_bytes:
             raise ValueError("correction request exceeds its configured byte bound")
         self._require_persistable_json(request_bytes, bundle_bytes)
@@ -458,13 +505,22 @@ class DurableCorrectionRuntime:
             expected_media_type=source_media_type,
             max_image_pixels=self._settings.max_source_image_pixels,
         )
+        if user_mask is not None:
+            if reviewed_parent is not None:
+                raise CorrectionRuntimeError(USER_MASK_FORK_UNSUPPORTED)
+            validate_user_mask(
+                user_mask,
+                source_width=request.source_size.width,
+                source_height=request.source_size.height,
+                max_image_pixels=self._settings.max_source_image_pixels,
+            )
         references = self._bind_references_bounded(
             request,
             reference_bundle,
             cloud_editor=False,
             evaluated_at=evaluated_at,
         )
-        request_sha256 = _request_digest(request_bytes, source_bytes, bundle_bytes)
+        request_sha256 = _request_digest(request_bytes, source_bytes, bundle_bytes, mask_bytes)
         deadline_at = datetime.now(UTC) + timedelta(seconds=self._settings.job_timeout_seconds)
         job, created = self._store.create_job(
             request.request_id,
@@ -495,6 +551,13 @@ class DurableCorrectionRuntime:
                 CorrectionArtifactKind.REFERENCE_BUNDLE,
                 "application/json",
                 bundle_bytes,
+            )
+        if mask_bytes:
+            self._store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.USER_MASK,
+                USER_MASK_MEDIA_TYPE,
+                mask_bytes,
             )
         if job.state is CorrectionJobState.SUBMITTED:
             job = self._store.transition(
@@ -553,6 +616,12 @@ class DurableCorrectionRuntime:
         # mismatched packet never leaves a queued child behind.
         lineage = self._decode_fork_lineage(lineage_payload)
         child = lineage.child
+        if any(
+            item.kind is CorrectionArtifactKind.USER_MASK
+            for item in self._store.artifacts_for_job(lineage.parent.job_id)
+        ):
+            # Decision 384: a masked parent is never forked (the child would drop the mask).
+            raise CorrectionRuntimeError(USER_MASK_FORK_UNSUPPORTED)
         if (
             lineage.ledger_review is not None
             and parent_expected_etag != lineage.ledger_review.parent_expected_etag
@@ -2033,6 +2102,7 @@ def correction_request_sha256(
     *,
     source_bytes: bytes,
     reference_bundle: FrozenReferenceBundle | None,
+    user_mask: bytes | None = None,
 ) -> str:
     """Return the job request digest ``submit`` binds for these exact inputs.
 
@@ -2048,11 +2118,14 @@ def correction_request_sha256(
         request.model_dump_json().encode("utf-8"),
         source_bytes,
         b"" if reference_bundle is None else reference_bundle.model_dump_json().encode("utf-8"),
+        b"" if user_mask is None else user_mask,
     )
 
 
-def _request_digest(request_bytes: bytes, source_bytes: bytes, bundle_bytes: bytes) -> str:
-    return correction_request_digest(request_bytes, source_bytes, bundle_bytes)
+def _request_digest(
+    request_bytes: bytes, source_bytes: bytes, bundle_bytes: bytes, mask_bytes: bytes = b""
+) -> str:
+    return correction_request_digest(request_bytes, source_bytes, bundle_bytes, mask_bytes)
 
 
 def planning_request(

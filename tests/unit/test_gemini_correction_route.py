@@ -258,7 +258,9 @@ def test_support_union_is_diagnostic_for_both_gemini_profiles(mode: MaskTranspor
     assert leakage.status is not TechnicalCheckStatus.UNVERIFIABLE
 
 
-def _executor(monkeypatch, *, rights_ok: bool = True):  # type: ignore[no-untyped-def]
+def _executor(  # type: ignore[no-untyped-def]
+    monkeypatch, *, rights_ok: bool = True, user_mask: bytes | None = None
+):
     resolved = _profile()
     capabilities = gemini_editor_capabilities_from_settings(
         resolved, mask_transport=MaskTransport.NONE
@@ -320,6 +322,7 @@ def _executor(monkeypatch, *, rights_ok: bool = True):  # type: ignore[no-untype
                 request=SimpleNamespace(policy=policy),
                 source_bytes=SOURCE,
                 references=object(),
+                user_mask=user_mask,
             )
 
     registry = Registry()
@@ -403,8 +406,12 @@ def test_cloud_rights_failure_stops_before_support_secret_and_ledger(monkeypatch
     assert registry.validations == 1
 
 
-def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
-    executor, context, registry, capabilities = _executor(monkeypatch)
+@pytest.mark.parametrize("mask", [None, b"verified-user-mask"])
+def test_durable_route_changes_edit_id_and_owns_async_call(  # type: ignore[no-untyped-def]
+    monkeypatch, mask
+) -> None:
+    executor, context, registry, capabilities = _executor(monkeypatch, user_mask=mask)
+    composed: list[object] = []
     request = _source_bound_request(capabilities)
     seen: list[str] = []
     closed: list[str] = []
@@ -444,7 +451,10 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
             contacts.append(min_host_contact_fraction)
             policies.append(optional_policy)
 
-        def compose(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
+        def compose(  # type: ignore[no-untyped-def]
+            self, _execution_id, support_request, **_kwargs
+        ):
+            composed.append(support_request)
             route = self.route_resolver(capabilities)
             assert route is not None
 
@@ -484,6 +494,8 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
     monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: object())
     assert executor.execute(context).job_id == "job-1"
     assert contacts == [0.37]
+    # Decision 384: the digest-checked stored mask, and only it, reaches support assembly.
+    assert [item.user_mask for item in composed] == [mask]  # type: ignore[attr-defined]
     # Decision 319(3): the route hands the composer the profile's optional-check policy.
     from image_correction.correction_composition import optional_check_policy_from
 
@@ -1057,6 +1069,7 @@ def _assert_post_admission_boundary(project_tmp, monkeypatch, mode):
         request=durable_request,
         source_bytes=SOURCE,
         references=bind_schema_05_request(durable_request),
+        user_mask=None,
     )
     executor._runtime_loader = lambda: SimpleNamespace(load_request_assets=lambda *a, **k: assets)
     now = time.monotonic()

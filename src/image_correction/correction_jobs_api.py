@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 import json
 import logging
 import math
@@ -58,6 +59,16 @@ from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
 from image_correction.support_preview import SupportPreviewError
+from image_correction.user_mask import (
+    MASK_IN_REFERENCE_SLOT,
+    MASK_METADATA_MISMATCH,
+    REFERENCE_PART_NOT_ACCEPTED,
+    REFERENCE_SENT_AS_MASK,
+    USER_MASK_ROLE,
+    UserMaskError,
+    user_mask_part_issue,
+    validate_user_mask,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,6 +83,19 @@ class CorrectionJobsApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
+class CorrectionUserMaskPart(CorrectionJobsApiModel):
+    """The declared identity of the optional ``mask`` part (decision 384).
+
+    ``role`` is a free token on the wire so that a mask declared as another role is refused
+    by name (``reference_sent_as_mask``) instead of as a schema error.
+    """
+
+    role: str = Field(min_length=1, max_length=32)
+    media_type: str = Field(min_length=1, max_length=64)
+    byte_count: StrictInt = Field(ge=1, le=134_217_728)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class CorrectionJobSubmissionEnvelope(CorrectionJobsApiModel):
     schema_version: Literal["correction-job-v1"] = "correction-job-v1"
     idempotency_key: RegistryId
@@ -79,6 +103,7 @@ class CorrectionJobSubmissionEnvelope(CorrectionJobsApiModel):
     reference_bundle: FrozenReferenceBundle | None = None
     source_media_type: Literal["image/png", "image/jpeg", "image/webp"]
     source_byte_count: StrictInt = Field(ge=1, le=134_217_728)
+    user_mask: CorrectionUserMaskPart | None = None
 
 
 class CorrectionPlanReviewRequest(CorrectionJobsApiModel):
@@ -345,10 +370,11 @@ class DurableCorrectionDispatcher:
         envelope: CorrectionJobSubmissionEnvelope,
         source: bytes,
         actor_id: str,
+        user_mask: bytes | None = None,
     ) -> CorrectionSubmission:
         if IN_PROCESS_JOB_ID.fullmatch(envelope.request.request_id) is not None:
             raise ValueError("correction job id is reserved for in-process submissions")
-        return await self._submit(envelope, source, actor_id, None)
+        return await self._submit(envelope, source, actor_id, None, user_mask)
 
     async def submit_in_process(
         self,
@@ -382,7 +408,12 @@ class DurableCorrectionDispatcher:
         source: bytes,
         actor_id: str,
         prior: PriorGenerationMaterial | None,
+        user_mask: bytes | None = None,
     ) -> CorrectionSubmission:
+        # Decision 384: a declared mask without bytes, or bytes without a declaration, would
+        # otherwise run unmasked or silently ignore the mask; refuse it by name before any write.
+        if (envelope.user_mask is None) != (user_mask is None):
+            raise UserMaskError(MASK_METADATA_MISMATCH)
         async with self._lock:
             self._require_open_locked()
             existing = await run_non_abandonable_thread(
@@ -406,6 +437,7 @@ class DurableCorrectionDispatcher:
                     reference_bundle=envelope.reference_bundle,
                     idempotency_key=envelope.idempotency_key,
                     evaluated_at=_utc_now(),
+                    user_mask=user_mask,
                 )
             except Exception:
                 await run_non_abandonable_thread(
@@ -961,20 +993,23 @@ def create_correction_jobs_app(
             )
             async with asyncio.timeout(_remaining_request_seconds(deadline)):
                 metadata, binary, media = await _read_multipart(request, limits.multipart)
-            envelope, source = await operations.run(
+            envelope, source, user_mask = await operations.run(
                 run_non_abandonable_thread(
                     _validate_submission_parts,
                     metadata,
                     binary,
                     media,
+                    limits.multipart.max_image_pixels,
                 ),
                 deadline_monotonic=deadline,
             )
             submission = await operations.run(
-                dispatcher.submit(envelope, source, actor_id),
+                dispatcher.submit(envelope, source, actor_id, user_mask),
                 deadline_monotonic=deadline,
             )
             return _job_response(submission.job, 202 if submission.created else 200, limits)
+        except UserMaskError as error:
+            return _error(422, error.code, limits)
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except TimeoutError:
@@ -1523,13 +1558,17 @@ def _remaining_request_seconds(deadline_monotonic: float) -> float:
     return remaining
 
 
+_REFERENCE_PART = re.compile(r"reference-[0-9]{1,2}")
+
+
 def _validate_submission_parts(
     metadata: bytes,
     binary: dict[str, bytes],
     media: dict[str, str],
-) -> tuple[CorrectionJobSubmissionEnvelope, bytes]:
+    max_image_pixels: int,
+) -> tuple[CorrectionJobSubmissionEnvelope, bytes, bytes | None]:
     envelope = _parse_json(metadata, CorrectionJobSubmissionEnvelope)
-    if set(binary) != {"source"} or media.get("metadata") != "application/json":
+    if media.get("metadata") != "application/json" or "source" not in binary:
         raise ValueError("correction submission parts are invalid")
     source = binary["source"]
     if (
@@ -1537,7 +1576,76 @@ def _validate_submission_parts(
         or len(source) != envelope.source_byte_count
     ):
         raise ValueError("correction source metadata does not match its bytes")
-    return envelope, source
+    request = envelope.request
+    size = (request.source_size.width, request.source_size.height)
+    # References travel as ids in the JSON, never as parts. Every reference-slot part is
+    # classified before any refusal is chosen, so the answer does not depend on part order.
+    # Precedence (first match wins): 1 a reference-slot part that is a valid mask for this
+    # source -> mask_in_reference_slot (a role mix-up, decision 384); 2 any other
+    # reference-slot part -> reference_part_not_accepted; 3 any other unknown part ->
+    # invalid submission; 4 a declared mask without a part or a part without a declaration
+    # -> mask_metadata_mismatch; 5 the declaration disagrees with the part (role, media
+    # type, size, digest); 6 the mask is a frozen reference -> reference_sent_as_mask;
+    # 7 the mask fails the strict decode.
+    slot_masks = 0
+    slot_parts = 0
+    for name in sorted(binary):
+        if _REFERENCE_PART.fullmatch(name) is None:
+            continue
+        slot_parts += 1
+        try:
+            validate_user_mask(
+                binary[name],
+                source_width=size[0],
+                source_height=size[1],
+                max_image_pixels=max_image_pixels,
+            )
+        except UserMaskError:
+            continue
+        slot_masks += 1
+    if slot_masks:
+        raise UserMaskError(MASK_IN_REFERENCE_SLOT)
+    if slot_parts:
+        raise UserMaskError(REFERENCE_PART_NOT_ACCEPTED)
+    if set(binary) - {"source", "mask"}:
+        raise ValueError("correction submission parts are invalid")
+    declared = envelope.user_mask
+    mask = binary.get("mask")
+    if declared is None and mask is None:
+        return envelope, source, None
+    if declared is None or mask is None:
+        raise UserMaskError(MASK_METADATA_MISMATCH)
+    issue = user_mask_part_issue(
+        declared.role,
+        declared.media_type,
+        declared.byte_count,
+        declared.sha256,
+        part_media_type=media.get("mask"),
+        data=mask,
+    )
+    if issue is not None:
+        raise UserMaskError(issue)
+    if declared.role == USER_MASK_ROLE and _mask_equals_reference(envelope, mask):
+        raise UserMaskError(REFERENCE_SENT_AS_MASK)
+    validate_user_mask(
+        mask, source_width=size[0], source_height=size[1], max_image_pixels=max_image_pixels
+    )
+    return envelope, source, mask
+
+
+def _mask_equals_reference(envelope: CorrectionJobSubmissionEnvelope, mask: bytes) -> bool:
+    """A mask whose bytes are a frozen reference image is a reference sent as a mask.
+
+    ``selected_entries`` is the complete set: the bundle validator requires the editor,
+    cloud-editor and verifier projections to be subsets of it, so no frozen reference is
+    missed here.
+    """
+
+    bundle = envelope.reference_bundle
+    if bundle is None:
+        return False
+    digest = hashlib.sha256(mask).hexdigest()
+    return any(entry.reference_sha256 == digest for entry in bundle.selected_entries)
 
 
 def _owned_job(
