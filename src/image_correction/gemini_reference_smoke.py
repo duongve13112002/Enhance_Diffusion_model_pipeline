@@ -231,6 +231,8 @@ IMPLEMENTATION_FILES = (
     "generation_keyword_gate.py",
     "generation_references.py",
     "merged_concept_evidence.py",
+    "edit_rewrite_execution.py",
+    "merged_reference_leak.py",
     "merged_vlm_contract.py",
     "merged_vlm_edit.py",
     "merged_vlm_references.py",

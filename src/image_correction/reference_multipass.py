@@ -85,6 +85,8 @@ def retarget_pass_source(
             region.model_copy(update={"source_sha256": source.descriptor.sha256})
             for region in request.regions
         ),
+        # A pass is not the first full-plan pass: the whole-job rewrite never reaches it.
+        rewritten_intent=None,
     )
     if execution is not None:
         identity = json.dumps(

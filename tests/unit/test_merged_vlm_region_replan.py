@@ -27,6 +27,7 @@ from image_correction.region_replan import RegionReplanHook
 from image_correction.requirement_ledger import PlannerAttemptKind
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
+    LEAK_SPAN,
     TARGET,
     ConceptSourceDouble,
     TransportDouble,
@@ -52,6 +53,7 @@ def _run_merged_replan(
         service=service_for(transport, planning=fast_planning(), **FAST),
         concepts=source,
         target=TARGET,
+        leak_min_span_bytes=LEAK_SPAN,
     )
     gate = RequirementAuditCoordinator(
         planner=_base_planner(),  # its provider double fails the test if the planner is called

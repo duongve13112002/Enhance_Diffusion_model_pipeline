@@ -27,9 +27,9 @@ from image_correction.correction_gate import (
 from image_correction.merged_concept_evidence import EDIT_MERGED_REASONS, target_outcome
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_edit import (
+    ADMITTED,
     NOT_ADMITTED,
     NOT_PRODUCED,
-    NOT_WIRED_TO_EDITOR,
     MergedEditPlanner,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
@@ -46,6 +46,7 @@ from tests.config_factories import make_requirement_planner_service
 from tests.support.merged_vlm_double import MergedVlmDouble
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
+    LEAK_SPAN,
     TARGET,
     ConceptSourceDouble,
     TransportDouble,
@@ -146,7 +147,9 @@ def merged_gate(
 ) -> tuple[RequirementAuditCoordinator, MergedEditPlanner, ConceptSourceDouble]:
     service = service_for(transport, planning=planning or fast_planning(), **{**FAST, **updates})
     source = source or ConceptSourceDouble(concepts)
-    step = MergedEditPlanner(service=service, concepts=source, target=TARGET)
+    step = MergedEditPlanner(
+        service=service, concepts=source, target=TARGET, leak_min_span_bytes=LEAK_SPAN
+    )
     gate = RequirementAuditCoordinator(
         planner=_base_planner(), auditor=auditor, auto_references=stage, merged=step
     )
@@ -178,7 +181,7 @@ def test_the_merged_plan_replaces_the_planner_call_and_binds_the_audit(tmp_path:
     assert outcome.merged_seconds is not None and outcome.merged_seconds >= 0
 
 
-def test_the_merged_edit_prompt_is_evidence_only_and_never_reaches_the_editor(
+def test_a_natural_language_rewrite_is_not_admitted_and_the_plan_stands(
     tmp_path: Path,
 ) -> None:
     rewrite = "A bold red cat sitting on a golden throne"
@@ -197,14 +200,17 @@ def test_the_merged_edit_prompt_is_evidence_only_and_never_reaches_the_editor(
     assert all("golden" not in str(bound) for bound in auditor.bound_ledgers)
 
 
-def test_an_equivalent_structured_rewrite_is_admitted_but_still_not_wired(tmp_path: Path) -> None:
+def test_an_equivalent_structured_rewrite_is_admitted_on_an_outcome_without_a_bundle(
+    tmp_path: Path,
+) -> None:
     transport = TransportDouble(default=oracle({"cat_c": "wanted"}, prompt="entity:cat"))
     gate, _step, _source = merged_gate(ScriptedAuditor(mode="no_op"), transport, concepts=(CAT,))
 
     outcome = _run(gate.run(_invocation(tmp_path, "entity:cat", PromptFormat.TAGS)))
 
+    # A no-op outcome has no review bundle, so the rewrite is admitted but bound nowhere.
     evidence = outcome.merged_edit_rewrite
-    assert evidence is not None and evidence.status == NOT_WIRED_TO_EDITOR
+    assert evidence is not None and evidence.status == ADMITTED
     assert evidence.reason == "preservation_proven"
 
 

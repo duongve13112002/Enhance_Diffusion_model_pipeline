@@ -34,6 +34,8 @@ from image_correction.deliverable_label import (
     REASON_USER_MASK_BEST_EFFORT,
 )
 from image_correction.editor_contracts import (
+    KEEP_LAYOUT_TEXT,
+    KEEP_POSE_TEXT,
     CanvasMode,
     CanvasRequest,
     EditBinding,
@@ -122,12 +124,9 @@ _PRESERVATION_TEXT: Final = "Preserve what the request does not ask to change."
 # permission that is false adds its text as one more mandatory preservation binding, so the
 # route's own projection puts it into the instruction (the same way as the text above).
 _KEEP_POSE_ID: Final = "best-effort-keep-pose"
-_KEEP_POSE_TEXT: Final = "Keep the pose of every person, animal and object as in the source."
+_KEEP_POSE_TEXT: Final = KEEP_POSE_TEXT
 _KEEP_LAYOUT_ID: Final = "best-effort-keep-layout"
-_KEEP_LAYOUT_TEXT: Final = (
-    "Keep the layout of the scene as in the source: the position, size and arrangement of "
-    "everything in it."
-)
+_KEEP_LAYOUT_TEXT: Final = KEEP_LAYOUT_TEXT
 _GLOBAL_REGION_TEXT: Final = "The whole image."
 _MASK_REGION_TEXT: Final = "The editable region the user selected."
 _MAX_PROMPT_CHARACTERS: Final = 4_096  # editor_contracts.MAX_TEXT: one binding text

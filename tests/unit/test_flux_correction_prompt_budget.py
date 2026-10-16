@@ -120,6 +120,7 @@ def job_f_request() -> SimpleNamespace:
         selected_mask_transport=MaskTransport.NATIVE_MASK,
         source=SimpleNamespace(descriptor=SimpleNamespace()),
         prompt_revision="V06",
+        rewritten_intent=None,
     )
 
 
@@ -526,6 +527,7 @@ def test_reference_check_a_matches_the_final_transport_compiler(
         ),
         selected_mask_transport=mask_transport,
         region_guide=None,
+        rewritten_intent=None,
     )
     at_a = compile_flux_plan_prompt(
         plan,  # type: ignore[arg-type]

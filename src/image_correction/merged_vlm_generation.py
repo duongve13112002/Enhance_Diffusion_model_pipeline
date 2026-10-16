@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from image_correction.generation_references import GenerationReferenceBundle
-from image_correction.merged_reference_leak import carries_reference_text
+from image_correction.merged_reference_leak import REFERENCE_TEXT_LEAK, carries_reference_text
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_references import MergedCallResult, apply_concepts_to_bundle
 from image_correction.merged_vlm_service import (
@@ -35,8 +35,6 @@ from image_correction.requirement_planner import PlannerProviderDescriptor
 CandidateCheck = Literal["structured_only", "structured_then_vlm"]
 # Protocol-bound: the job-record key of the merged stage observation.
 RECORD_KEY: Final = "merged_vlm"
-# Safety-bound closed reason: the model-written prompt carries reference text (R-261, zero leaks).
-REFERENCE_TEXT_LEAK: Final = "merged_reference_text_leak"
 
 
 @dataclass(frozen=True, slots=True)

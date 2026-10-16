@@ -59,6 +59,7 @@ from image_correction.editor_contracts import (
     EditorCapabilities,
     MaskTransport,
     ReferenceSupport,
+    RewrittenIntent,
 )
 from image_correction.editor_package_identity import (
     PackageIdentityError,
@@ -82,6 +83,7 @@ from image_correction.managed_service_server import (
     _load_editor_capabilities,
     _verified_evidence,
 )
+from image_correction.merged_vlm_service import MergedTarget
 from image_correction.openai_images_correction_route import (
     OpenAIImagesCorrectionRouteExecutor,
 )
@@ -448,10 +450,46 @@ def correction_production_from_settings(
             return input_refusal.value
         return "qwen_prompt_budget_unsupported" if qwen_budget_routes else False
 
+    def rewrite_fit_check(
+        plan: AuditPlan, invocation: CorrectionGateInvocation, intent: RewrittenIntent
+    ) -> bool:
+        """R3-MERGED-VLM M3b: the plan plus the edit rewrite fits EVERY guarded route.
+
+        The rewrite is sent on whichever route of the chain runs, so a drop is cheaper than a
+        later refusal: one route that does not fit, cannot be checked or refuses the input
+        withdraws the rewrite and the plan's own instruction stands. A route without a prompt
+        budget (Gemini) needs no count, and SDXL never receives a rewrite.
+        """
+
+        for route_id in correction.candidate_policy.route_chain:
+            if route_id not in flux_budget_routes and route_id not in qwen_budget_routes:
+                continue
+            assets = runtime.load_request_assets(
+                invocation.request.request_id,
+                cloud_editor=settings.editor.route_uses_cloud_boundary(route_id),
+                evaluated_at=datetime.now(UTC),
+            )
+            if route_id in flux_budget_routes and not _flux_route_budget_fits(
+                plan, route_id, assets.references, flux_budget_routes, intent
+            ):
+                return False
+            if route_id in qwen_budget_routes and not _qwen_route_budget_fits(
+                plan,
+                assets.request.source_size,
+                qwen_budget_routes[route_id],
+                assets.references,
+                None,
+                intent,
+            ):
+                return False
+        return True
+
     requirement_runtime = requirement_audit_runtime_from_settings(
         resolved,
         pre_review_check=pre_review_check if flux_budget_routes or qwen_budget_routes else None,
         region_replan=_region_replan_hook(resolved, lambda: runtime),
+        rewrite_fit_check=rewrite_fit_check if flux_budget_routes or qwen_budget_routes else None,
+        merged_target=_merged_edit_target(resolved, flux_budget_routes, qwen_budget_routes),
     )
     source_counter = _source_counter(resolved)
     runtime = DurableCorrectionRuntime(
@@ -1187,11 +1225,45 @@ def _import_reviewed_authorization(
     )
 
 
+def _merged_edit_target(
+    resolved: ResolvedRuntimeSettings,
+    flux_budget_routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]],
+    qwen_budget_routes: dict[str, _QwenRouteBudget],
+) -> MergedTarget | None:
+    """The merged call's edit target (R3-MERGED-VLM M3b), or ``None`` while the step is off.
+
+    The prompt budget is the smallest token limit among the guarded routes of the candidate
+    chain (no new key: each is the route's own configured counter), and the family is the first
+    guarded route's. A chain without a guarded route has no token budget to write for, so the
+    assembly refuses rather than invent one. The route-time fit check stays the final authority.
+    """
+
+    merged = resolved.settings.merged_vlm
+    correction = resolved.settings.correction
+    if merged is None or merged.mode != "on" or correction is None:
+        return None
+    limits: list[tuple[str, int]] = []
+    for route_id in correction.candidate_policy.route_chain:
+        if route_id in flux_budget_routes:
+            limits.append(("flux2", flux_budget_routes[route_id][0].limit))
+        if route_id in qwen_budget_routes:
+            limits.append(
+                ("qwen_image", qwen_budget_routes[route_id].counter.contract.max_prompt_tokens)
+            )
+    if not limits:
+        raise CorrectionProductionError(
+            "merged_vlm.mode on needs a guarded FLUX or Qwen route in the candidate chain "
+            "to bound the edit prompt"
+        )
+    return MergedTarget(family=limits[0][0], max_prompt_tokens=min(limit for _, limit in limits))
+
+
 def _flux_route_budget_fits(
     plan: AuditPlan,
     service_id: str,
     references: BoundReferenceContext,
     routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]],
+    rewritten_intent: RewrittenIntent | None = None,
 ) -> bool:
     route = routes.get(service_id)
     if route is None:
@@ -1203,6 +1275,7 @@ def _flux_route_budget_fits(
             projection=projection,
             mask_transport=mask_transport,
             references=references,
+            rewritten_intent=rewritten_intent,
         )
         return len(prompt) <= max_prompt_characters and counter.fits(prompt)
     except ReferencePromptError:
@@ -1231,6 +1304,7 @@ def _qwen_route_budget_fits(
     route: _QwenRouteBudget,
     references: BoundReferenceContext | None = None,
     support_request: SupportAssemblyRequest | None = None,
+    rewritten_intent: RewrittenIntent | None = None,
 ) -> bool:
     """Check the final indexed Qwen text and the sent condition geometry before authority.
 
@@ -1264,6 +1338,7 @@ def _qwen_route_budget_fits(
             mask_transport=MaskTransport.NONE,
             references=references,
             reference_tag_style=route.reference_tag_style,
+            rewritten_intent=rewritten_intent,
         )
         contract = route.counter.contract
         sizing = None

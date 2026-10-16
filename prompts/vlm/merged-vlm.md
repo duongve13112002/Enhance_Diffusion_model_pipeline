@@ -2,7 +2,7 @@
 
 Code-owned template `merged_vlm_v01` in `src/image_correction/merged_vlm_contract.py` (R3-MERGED-VLM, R-261; decisions 358, 359, 406). The text below mirrors the code; `tests/unit/test_merged_vlm_contract.py` fails when they differ. Evidence records the template id and `MERGED_VLM_TEMPLATE_SHA256` (SHA-256 of `id + NUL + with-plan text + NUL + without-plan text`) plus the per-request SHA-256 of the rendered system and user text.
 
-One call after concept retrieval replaces the separate planner, prompt-rewrite and negation-judge calls when `merged_vlm.mode` is `on` (default mode `off`; with `on` the batch M3a service runs it for planning, concept verdicts and the generation prompt, and the edit-side prompt is checked and recorded only until batch M3b). Edit mode may attach the SOURCE image as context only. The call is text only otherwise; reference pixels stay with the separate image verification step.
+One call after concept retrieval replaces the separate planner, prompt-rewrite and negation-judge calls when `merged_vlm.mode` is `on` (default mode `off`; with `on` the batch M3a service runs it for planning, concept verdicts and the generation prompt, and batch M3b sends an admitted edit-side prompt to the editor as one additive section, see "The edit prompt on the editor side"). Edit mode may attach the SOURCE image as context only. The call is text only otherwise; reference pixels stay with the separate image verification step.
 
 The with-plan text is followed by `\n\nPlanner rules for the plan field (requirement-planner-wire-v4):\n` and the planner system text of `REQUIREMENT_LEDGER_V14` rendered for the request ([guidance](requirement-planner.md)) with two standalone-reply sentences replaced for this render only: "Use contract_version 3. " is removed and "Return exactly one JSON object matching OUTPUT_SCHEMA." becomes "Return the plan field as one JSON object matching output_schema.properties.plan." The planner prompt itself is unchanged. The without-plan text is used when the structured ledger is already trusted: the plan is then neither requested nor accepted.
 
@@ -29,3 +29,16 @@ Strict JSON, schema projected per request: `{"contract_version": "merged-vlm-v1"
 ## Applying the verdicts
 
 A concept is kept only if the rule net does not exclude it and the VLM says exactly `wanted` (the rule net input is a set of concept ids; a verdict outside the three values raises). `excluded` and `unclear` drop it, and a rule-net exclusion drops a concept the VLM wants (recorded as a disagreement). An `unclear` drop is not a job cap. Schema validity never keeps a concept.
+
+## The edit prompt on the editor side (R3-MERGED-VLM M3b)
+
+The editor instruction stays the deterministic template of the plan. An admitted `prompt` is added to it as one section (`REWRITTEN REQUEST`, the text, a fixed closing line saying it restates the request and adds nothing); the plan texts, preservation rules and image roles are untouched. Every condition must hold, in this order, or the instruction stays byte-identical and the evidence names one closed reason:
+
+1. the text is one safe visible line (no control, line-separator, bidi, zero-width, tag, surrogate or private-use character; whitespace collapses; no `{{` or `}}`): `rewrite_text_unsafe`;
+2. it carries no reference text shown to the model (`merged_vlm.reference_leak_min_span_bytes`; runs first so a leaked description is never admitted): `merged_reference_text_leak`;
+3. it names no image index (only the compiler assigns one): `rewrite_image_index`;
+4. it equals the original or is structurally ledger-equivalent to it (no model call; a natural-language rewrite is refused until a model-checked admission is measured): `candidate_ledger_*` reasons;
+5. plan plus section fit the prompt budget of every guarded FLUX or Qwen route of the chain: `rewrite_budget_exceeded`;
+6. the job sends no automatic references: `rewrite_auto_reference_route`.
+
+An admitted rewrite is stored in the review bundle, so `review_bundle_sha256` binds it; each route attempt re-reads it from the stored bundle and refuses the attempt (`edit_rewrite_changed`) if the digest, plan, policy or recorded permissions no longer match. Only the first full-plan pass of a job without any reference, on a FLUX.2, Qwen-Image or Gemini route, carries it; re-edit rounds, reference passes and the SDXL CLIP route never do. Where pose or layout change is forbidden, the code (never the model) appends the keep-pose and keep-layout lines after the section (decision 409). Verification and the deliverable label never read the section.

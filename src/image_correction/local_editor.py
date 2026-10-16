@@ -759,6 +759,11 @@ def compile_sdxl_clip_instruction(request: EditRequest) -> CompiledEditorInstruc
         raise ReferencePromptError(
             "prompt_reference_form_unavailable", "the SDXL CLIP projection has no reference form"
         )
+    if request.rewritten_intent is not None:
+        # The 77-token CLIP string omits preservation text; a rewrite section cannot be added.
+        raise ReferencePromptError(
+            "route_has_no_rewrite_form", "the SDXL CLIP projection has no rewrite form"
+        )
     return compiled_instruction_for_text(
         request,
         prompt_id=SDXL_CLIP_PROMPT_ID,
