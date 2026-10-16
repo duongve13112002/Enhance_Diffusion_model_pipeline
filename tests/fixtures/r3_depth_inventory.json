@@ -432,10 +432,10 @@
     "function": "_member_caps",
     "parser": "yaml.load",
     "ordinal": 1,
-    "call": "yaml.load(profile.read_text(encoding='utf-8'), Loader=UniqueKeySafeLoader)",
+    "call": "yaml.load(data.decode('utf-8'), Loader=UniqueKeySafeLoader)",
     "bounded": false,
     "class": "YAML-separate",
-    "reason": "Operator-owned embedder member profile read through UniqueKeySafeLoader (duplicates refused, container depth capped at 64, cycles refused); the path is resolved to a file under configs/ by _under_configs and only embedding.engine.resources is validated from it. The read has no byte cap of its own (the restorer and reranker members use capped loaders); the file is a committed operator profile, not request data. R3-CONCEPT-RETRIEVAL tool document, no served path."
+    "reason": "Operator-owned embedder member profile read through UniqueKeySafeLoader (duplicates refused, container depth capped at 64, cycles refused); the path is resolved to a file under configs/ by _under_configs, refused empty or above _MAX_PROFILE_BYTES (65536) before decoding, and only embedding.engine.resources is validated from it. R3-CONCEPT-RETRIEVAL tool document, no served path."
   },
   {
     "file": "concept_model_pool.py",

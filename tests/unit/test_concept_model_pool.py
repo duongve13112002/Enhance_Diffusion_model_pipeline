@@ -217,6 +217,38 @@ def test_the_loader_refuses_a_member_profile_of_another_kind(tmp_path: Path) -> 
         load_concept_model_pool(root, _write(root, block))
 
 
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"", r"empty or too large"),
+        (b"#" * (65_536 + 1), r"empty or too large"),
+        (b"embedding: \xff\xfe\n", r"utf-8"),
+    ],
+    ids=["empty", "oversize", "invalid-utf8"],
+)
+def test_the_loader_refuses_an_unbounded_or_undecodable_embedding_member_profile(
+    tmp_path: Path, content: bytes, message: str
+) -> None:
+    root = _code_root(tmp_path)
+    (root / "configs/services/embedding-gemma2.example.yaml").write_bytes(content)
+    with pytest.raises(
+        ConceptModelPoolError, match=rf"member embedder profile is unusable.*{message}"
+    ):
+        load_concept_model_pool(root, _write(root, _block(H200)))
+
+
+def test_the_loader_accepts_an_embedding_member_profile_of_exactly_the_byte_cap(
+    tmp_path: Path,
+) -> None:
+    root = _code_root(tmp_path)
+    member = root / "configs/services/embedding-gemma2.example.yaml"
+    body = member.read_bytes() + b"\n#"
+    member.write_bytes(body + b"#" * (65_536 - len(body)))
+    assert member.stat().st_size == 65_536
+    settings, _ = load_concept_model_pool(root, _write(root, _block(H200)))
+    assert settings.members.embedder.profile.endswith("embedding-gemma2.example.yaml")
+
+
 def test_the_approved_h200_budget_holds_the_three_members_at_their_own_caps() -> None:
     # Decision 399: 24 GiB RAM, 6 CPU threads, 12 GiB VRAM against the members' own caps of
     # 18 GiB, 6 threads and 8 GiB in total.
