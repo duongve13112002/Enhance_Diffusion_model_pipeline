@@ -1,0 +1,557 @@
+"""R3-CONCEPT-WIRING C2: the product concept source, its evidence and its fail-closed rules.
+
+The knowledge route is a labelled ``httpx.MockTransport`` double; nothing here is live retrieval.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from image_correction.concept_mentions import normalize_query
+from image_correction.concept_retrieval_client import KnowledgeConceptClient
+from image_correction.concept_retrieval_contracts import (
+    ConceptRetrievalRequest,
+    ConceptRetrievalResponse,
+    canonical_response_bytes,
+)
+from image_correction.config import MergedConceptClientSettings
+from image_correction.merged_concept_source import (
+    CLIENT_UNAVAILABLE,
+    REQUEST_REFUSED,
+    RESPONSE_REFUSED,
+    STRUCTURAL_FAILED,
+    UNEXPECTED_FAILURE,
+    KnowledgeConceptSource,
+    RetrievedConceptEvidence,
+    RetrievedConcepts,
+    rehydrate,
+)
+from image_correction.merged_vlm_contract import MergedVlmLimits, RetrievedConcept
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+
+SHA = "c" * 64
+LIMITS = MergedVlmLimits(
+    max_concepts_per_call=3, description_max_characters=80, max_reason_characters=60
+)
+IDENTITY = {
+    "snapshot_id": "rev-7",
+    "catalogue_sha256": SHA,
+    "embedder_identity_sha256": SHA,
+    "reranker_identity_sha256": SHA,
+    "restorer_identity_sha256": SHA,
+    "profile_sha256": SHA,
+}
+
+
+def entry(concept_id: str, **changes: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "concept_id": concept_id,
+        "name": concept_id.replace("-", " "),
+        "description": "a concept",
+        "origin": "plain",
+        "check": "not_required",
+        "rank": 1,
+        "rerank_probability": 0.8,
+        "raw_cosine": 0.4,
+        "mention_spans": [],
+        "asset_ids": [f"asset-{concept_id}"],
+    }
+    return {**base, **changes}
+
+
+def answer(
+    request: ConceptRetrievalRequest, concepts: list[dict[str, Any]], withheld: int = 0
+) -> ConceptRetrievalResponse:
+    ranked = [{**item, "rank": index + 1} for index, item in enumerate(concepts)]
+    return ConceptRetrievalResponse.model_validate(
+        {
+            "contract_version": "concept-retrieval-v1",
+            "job_id": request.job_id,
+            "request_sha256": request.sha256(),
+            "status": "ok",
+            "failure": None,
+            "identity": IDENTITY,
+            "concepts": ranked,
+            "withheld": [
+                {"concept_id": f"w-{index}", "origin": "whole_only"} for index in range(withheld)
+            ],
+            "seconds": 0.25,
+        }
+    )
+
+
+def envelope(text: str) -> Any:
+    return build_prompt_envelope(
+        prompt_id="original_prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=text,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+
+
+def client_with(handler: Callable[[httpx.Request], httpx.Response]) -> KnowledgeConceptClient:
+    configured = MergedConceptClientSettings.model_validate(
+        {
+            "base_url": "http://127.0.0.1:8090",
+            "allow_remote_endpoint": False,
+            "api_key_file": ".secrets/knowledge-concepts.key",
+            "tls_ca_bundle_file": None,
+            "connect_timeout_seconds": 1.0,
+            "retrieval_seconds": 2.0,
+            "max_response_bytes": 65_536,
+        }
+    )
+    return KnowledgeConceptClient(
+        configured,
+        authorization=b"Bearer test-key-0123456789",
+        ca_bundle=None,
+        transport=httpx.MockTransport(handler),
+    )
+
+
+def serving(
+    build: Callable[[ConceptRetrievalRequest], ConceptRetrievalResponse],
+) -> KnowledgeConceptSource:
+    def handler(received: httpx.Request) -> httpx.Response:
+        request = ConceptRetrievalRequest.model_validate(json.loads(received.content))
+        return httpx.Response(
+            200,
+            content=canonical_response_bytes(build(request)),
+            headers={"content-type": "application/json"},
+        )
+
+    return KnowledgeConceptSource(client_with(handler), LIMITS)
+
+
+def fetch(source: KnowledgeConceptSource, text: str, job: str = "job-1") -> RetrievedConcepts:
+    return asyncio.run(source.concepts(original=envelope(text), job_id=job))
+
+
+def request_for(text: str) -> ConceptRetrievalRequest:
+    return ConceptRetrievalRequest(
+        contract_version="concept-retrieval-v1", job_id="job-1", text=text
+    )
+
+
+def ledger_for(*excerpts: str) -> Any:
+    return SimpleNamespace(
+        requirements=tuple(
+            SimpleNamespace(id=f"req-{index}", source=SimpleNamespace(excerpt=excerpt))
+            for index, excerpt in enumerate(excerpts)
+        )
+    )
+
+
+def test_a_response_becomes_evidence_objects_with_their_summary() -> None:
+    text = "pho bo and bun cha"
+    request = request_for(text)
+    source = serving(
+        lambda received: answer(
+            received,
+            [
+                entry("pho-bo", mention_spans=[{"start": 0, "end": 6}]),
+                entry(
+                    "bun-cha",
+                    origin="flagged_only",
+                    check="passed",
+                    mention_spans=[{"start": 11, "end": 18}],
+                ),
+            ],
+            withheld=2,
+        )
+    )
+    found = fetch(source, text)
+    assert [item.concept_id for item in found] == ["pho-bo", "bun-cha"]
+    first = found[0]
+    assert isinstance(first, RetrievedConceptEvidence)
+    assert (first.mention_spans, first.mention_texts) == (((0, 6),), ("pho bo",))
+    assert found[1].mention_texts == ("bun cha",)  # type: ignore[attr-defined]
+    assert found.retrieval is not None
+    assert (found.retrieval.status, found.retrieval.sent, found.retrieval.withheld) == ("ok", 2, 2)
+    assert found.retrieval.identity == IDENTITY
+    # The request side sees only the plain concept fields.
+    assert (first.name, first.description) == ("pho bo", "a concept")
+    assert request.text == text
+
+
+def test_a_failed_answer_returns_no_concepts_and_keeps_the_code() -> None:
+    def refuse(received: ConceptRetrievalRequest) -> ConceptRetrievalResponse:
+        return ConceptRetrievalResponse.model_validate(
+            {
+                "contract_version": "concept-retrieval-v1",
+                "job_id": received.job_id,
+                "request_sha256": received.sha256(),
+                "status": "failed",
+                "failure": "catalogue_unusable",
+                "identity": None,
+                "concepts": [],
+                "withheld": [],
+                "seconds": 0.0,
+            }
+        )
+
+    found = fetch(serving(refuse), "pho bo")
+    assert found == ()
+    assert found.retrieval is not None
+    assert (found.retrieval.status, found.retrieval.failure) == ("failed", "catalogue_unusable")
+
+
+def test_a_transport_failure_returns_no_concepts_and_never_raises() -> None:
+    def broken(received: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=received)
+
+    found = fetch(KnowledgeConceptSource(client_with(broken), LIMITS), "pho bo")
+    assert found == ()
+    assert found.retrieval is not None
+    assert found.retrieval.failure == "knowledge_transport_failed"
+
+
+def test_a_prompt_the_wire_refuses_and_a_bad_job_id_return_no_concepts() -> None:
+    source = serving(lambda received: answer(received, []))
+    bad_job = fetch(source, "pho bo", job="bad job")
+    assert bad_job.retrieval is not None and bad_job.retrieval.failure == REQUEST_REFUSED
+    oversized = SimpleNamespace(raw_content="x" * 65_537)
+    found = asyncio.run(
+        source.concepts(original=oversized, job_id="job-1")  # type: ignore[arg-type]
+    )
+    assert found.retrieval is not None
+    assert found.retrieval.failure == REQUEST_REFUSED
+
+
+def test_more_concepts_than_the_profile_allows_is_refused() -> None:
+    many = [entry(f"c-{index}") for index in range(4)]
+    found = fetch(serving(lambda received: answer(received, many)), "pho bo")
+    assert found == ()
+    assert found.retrieval is not None
+    assert found.retrieval.failure == RESPONSE_REFUSED
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        entry(
+            "c-1", origin="flagged_only", check="passed", mention_spans=[{"start": 0, "end": 99}]
+        ),
+        entry("c-1", origin="flagged_only", check="passed", mention_spans=[{"start": 3, "end": 4}]),
+        entry("c-1", name="two\nlines"),
+        entry("c-1", description="bad\x07description"),
+    ],
+)
+def test_an_entry_this_side_cannot_hold_refuses_the_whole_response(bad: dict[str, Any]) -> None:
+    found = fetch(serving(lambda received: answer(received, [bad])), "pho bo, no")
+    assert found == ()
+    assert found.retrieval is not None
+    assert found.retrieval.failure == RESPONSE_REFUSED
+
+
+def test_an_unexpected_error_in_retrieval_is_closed_and_cancellation_is_not() -> None:
+    source = serving(lambda received: answer(received, []))
+
+    async def explode(request: ConceptRetrievalRequest) -> ConceptRetrievalResponse:
+        raise RuntimeError("secret detail")
+
+    source._client.retrieve = explode  # type: ignore[method-assign]
+    found = fetch(source, "pho bo")
+    assert found.retrieval is not None
+    assert found.retrieval.failure == UNEXPECTED_FAILURE
+    assert "secret" not in repr(found.retrieval)
+
+    async def cancel(request: ConceptRetrievalRequest) -> ConceptRetrievalResponse:
+        raise asyncio.CancelledError
+
+    source._client.retrieve = cancel  # type: ignore[method-assign]
+    with pytest.raises(asyncio.CancelledError):
+        fetch(source, "pho bo")
+
+
+def evidence(concept_id: str, text: str, spans: list[tuple[int, int]], **changes: Any) -> Any:
+    normalized = normalize_query(text).text
+    return RetrievedConceptEvidence(
+        concept_id=concept_id,
+        name=concept_id,
+        description="",
+        origin=changes.get("origin", "flagged_only"),
+        check=changes.get("check", "passed"),
+        rank=1,
+        rerank_probability=0.5,
+        raw_cosine=0.1,
+        mention_spans=tuple(spans),
+        mention_texts=tuple(normalized[start:end] for start, end in spans),
+        asset_ids=changes.get("asset_ids", ()),
+    )
+
+
+def edit_source() -> KnowledgeConceptSource:
+    return serving(lambda received: answer(received, []))
+
+
+def test_an_edit_binds_a_concept_to_the_requirement_that_quotes_its_mention() -> None:
+    ledger = ledger_for("add a hat to the child", "keep the red shirt")
+    concepts = [evidence("hat", "add a hat to the child", [(6, 9)])]
+    inputs = edit_source().edit_inputs(ledger=ledger, concepts=concepts)
+    assert inputs.binding.targets_of("hat") == ("req-0",)
+    assert dict(inputs.rule_net) == {}
+
+
+def test_a_failed_negation_check_enters_the_rule_net() -> None:
+    ledger = ledger_for("no onion in the soup")
+    concepts = [evidence("onion", "no onion in the soup", [(3, 8)], check="failed")]
+    inputs = edit_source().edit_inputs(ledger=ledger, concepts=concepts)
+    assert inputs.binding.targets_of("onion") == ("req-0",)
+    assert dict(inputs.rule_net) == {"onion": STRUCTURAL_FAILED}
+
+
+@pytest.mark.parametrize("origin", ["whole_only", "restored_only"])
+def test_a_concept_without_a_source_span_stays_unbound(origin: str) -> None:
+    ledger = ledger_for("add a hat to the child")
+    concepts = [evidence("hat", "add a hat to the child", [], origin=origin)]
+    inputs = edit_source().edit_inputs(ledger=ledger, concepts=concepts)
+    assert inputs.binding.targets_of("hat") == ()
+
+
+def test_a_plain_concept_object_without_evidence_is_unbound_never_guessed() -> None:
+    ledger = ledger_for("add a hat to the child")
+    inputs = edit_source().edit_inputs(ledger=ledger, concepts=[RetrievedConcept("hat", "hat")])
+    assert inputs.binding.targets_of("hat") == ()
+
+
+def test_the_binding_is_per_concept_and_two_concepts_may_share_a_requirement() -> None:
+    ledger = ledger_for("a hat and a scarf")
+    concepts = [
+        evidence("hat", "a hat and a scarf", [(2, 5)]),
+        evidence("scarf", "a hat and a scarf", [(12, 17)]),
+    ]
+    inputs = edit_source().edit_inputs(ledger=ledger, concepts=concepts)
+    assert inputs.binding.targets_of("hat") == inputs.binding.targets_of("scarf") == ("req-0",)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "thêm nón lá cho em bé",
+        "給嬰兒加上斗笠",
+        "ให้เด็กสวมหมวกกรวย",
+        "ajouter un béret au bébé",
+        "добавь шляпу ребёнку",
+    ],
+)
+def test_the_binding_works_in_many_languages_without_per_language_rules(text: str) -> None:
+    normalized = normalize_query(text).text
+    start = len(normalized) // 3
+    end = min(len(normalized), start + 3)
+    while not any(character.isalnum() for character in normalized[start:end]) and end < len(
+        normalized
+    ):
+        end += 1
+    ledger = ledger_for(text, "keep the background")
+    inputs = edit_source().edit_inputs(
+        ledger=ledger, concepts=[evidence("item", text, [(start, end)])]
+    )
+    assert inputs.binding.targets_of("item") == ("req-0",)
+
+
+def test_a_mention_that_two_requirements_quote_owns_both_and_m2_decides() -> None:
+    ledger = ledger_for("add a hat", "make the hat red")
+    inputs = edit_source().edit_inputs(
+        ledger=ledger, concepts=[evidence("hat", "add a hat", [(6, 9)])]
+    )
+    assert inputs.binding.targets_of("hat") == ("req-0", "req-1")
+
+
+def bundle_with(*references: tuple[str, str, str], allocations: tuple[Any, ...] = ()) -> Any:
+    return SimpleNamespace(
+        references=tuple(
+            SimpleNamespace(record_id=record, reference_asset_id=asset, blob_id=blob)
+            for record, asset, blob in references
+        ),
+        allocations=allocations,
+    )
+
+
+def allocation(record: str, asset: str, blob: str, outcome: str = "sent") -> Any:
+    return SimpleNamespace(
+        record_id=record, reference_asset_id=asset, blob_id=blob, outcome=outcome
+    )
+
+
+def test_a_generation_binds_a_concept_to_the_records_of_its_assets() -> None:
+    bundle = bundle_with(
+        ("rec-a", "asset-hat", "blob-1"),
+        ("rec-b", "asset-other", "blob-2"),
+        allocations=(allocation("rec-a2", "asset-hat", "blob-1"),),
+    )
+    concepts = [
+        evidence("hat", "x", [], asset_ids=("asset-hat",), origin="plain", check="not_required")
+    ]
+    inputs = edit_source().generation_inputs(bundle=bundle, concepts=concepts)
+    assert inputs.binding.targets_of("hat") == ("rec-a", "rec-a2")
+
+
+def test_a_concept_with_no_asset_in_the_bundle_is_unbound_and_failed_checks_enter_the_net() -> None:
+    bundle = bundle_with(("rec-a", "asset-hat", "blob-1"))
+    concepts = [
+        evidence(
+            "scarf", "x", [], asset_ids=("asset-scarf",), check="failed", origin="flagged_only"
+        )
+    ]
+    inputs = edit_source().generation_inputs(bundle=bundle, concepts=concepts)
+    assert inputs.binding.targets_of("scarf") == ()
+    assert dict(inputs.rule_net) == {"scarf": STRUCTURAL_FAILED}
+
+
+def test_an_asset_shared_by_two_concepts_gives_both_the_same_record() -> None:
+    bundle = bundle_with(("rec-a", "asset-shared", "blob-1"))
+    concepts = [
+        evidence("one", "x", [], asset_ids=("asset-shared",), origin="plain", check="not_required"),
+        evidence("two", "x", [], asset_ids=("asset-shared",), origin="plain", check="not_required"),
+    ]
+    inputs = edit_source().generation_inputs(bundle=bundle, concepts=concepts)
+    assert inputs.binding.targets_of("one") == inputs.binding.targets_of("two") == ("rec-a",)
+
+
+def test_overlapping_jobs_share_nothing() -> None:
+    def per_text(received: ConceptRetrievalRequest) -> ConceptRetrievalResponse:
+        return answer(received, [entry(f"c-{received.job_id}")])
+
+    source = serving(per_text)
+
+    async def both() -> tuple[RetrievedConcepts, RetrievedConcepts]:
+        return await asyncio.gather(
+            source.concepts(original=envelope("first prompt"), job_id="job-a"),
+            source.concepts(original=envelope("second prompt"), job_id="job-b"),
+        )
+
+    first, second = asyncio.run(both())
+    assert [item.concept_id for item in first] == ["c-job-a"]
+    assert [item.concept_id for item in second] == ["c-job-b"]
+
+
+def test_the_constructor_refuses_a_wrong_client_or_limits() -> None:
+    client = client_with(lambda received: httpx.Response(500))
+    with pytest.raises(TypeError):
+        KnowledgeConceptSource(object(), LIMITS)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        KnowledgeConceptSource(client, object())  # type: ignore[arg-type]
+
+
+def _ok_handler(received: httpx.Request) -> httpx.Response:
+    request = ConceptRetrievalRequest.model_validate(json.loads(received.content))
+    return httpx.Response(
+        200,
+        content=canonical_response_bytes(answer(request, [entry("c-1")])),
+        headers={"content-type": "application/json"},
+    )
+
+
+def test_a_client_factory_is_called_once_per_retrieval() -> None:
+    built: list[KnowledgeConceptClient] = []
+
+    def factory() -> KnowledgeConceptClient:
+        built.append(client_with(_ok_handler))
+        return built[-1]
+
+    source = KnowledgeConceptSource(factory, LIMITS)
+
+    assert built == []  # construction is inert: no key is read before a retrieval
+    assert [item.concept_id for item in fetch(source, "pho bo")] == ["c-1"]
+    assert [item.concept_id for item in fetch(source, "pho bo", job="job-2")] == ["c-1"]
+    assert len(built) == 2 and built[0] is not built[1]
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        pytest.param(lambda: (_ for _ in ()).throw(OSError("no key file")), id="raises"),
+        pytest.param(lambda: object(), id="wrong-type"),
+    ],
+)
+def test_a_client_factory_that_fails_yields_no_concepts_and_the_closed_code(
+    factory: Callable[[], Any],
+) -> None:
+    found = fetch(KnowledgeConceptSource(factory, LIMITS), "pho bo")
+
+    assert found == ()
+    assert found.retrieval is not None
+    assert (found.retrieval.status, found.retrieval.failure) == ("failed", CLIENT_UNAVAILABLE)
+    assert found.retrieval.identity is None
+
+
+def test_the_retrieval_summary_record_is_payload_free() -> None:
+    found = fetch(serving(lambda received: answer(received, [entry("c-1")], withheld=2)), "pho bo")
+
+    assert found.retrieval is not None
+    record = found.retrieval.record()
+    assert record["status"] == "ok" and record["failure"] is None
+    assert (record["sent"], record["withheld"], record["seconds"]) == (1, 2, 0.25)
+    assert record["identity"] == IDENTITY
+    assert "pho" not in json.dumps(record)
+
+
+def test_a_retrieved_evidence_refuses_spans_without_texts() -> None:
+    with pytest.raises(ValueError, match="mention span"):
+        RetrievedConceptEvidence(
+            concept_id="hat",
+            name="hat",
+            description="",
+            origin="flagged_only",
+            check="passed",
+            rank=1,
+            rerank_probability=0.5,
+            raw_cosine=0.1,
+            mention_spans=((0, 3),),
+            mention_texts=(),
+            asset_ids=(),
+        )
+
+
+ALPHABETS = st.sampled_from(
+    [
+        "abcdefghijklmnopqrstuvwxyz ",
+        "áàảãạăắằẳẵặâấầẩẫậéèẻẽẹêếềểễệ ",
+        "斗笠嬰兒加上帽子 ",
+        "ให้เด็กสวมหมวกกรวย ",
+        "шляпаребёнок ",
+    ]
+)
+
+
+@settings(max_examples=60, deadline=None)
+@given(data=st.data(), alphabet=ALPHABETS)
+def test_property_a_returned_span_binds_exactly_the_requirement_that_contains_its_text(
+    data: st.DataObject, alphabet: str
+) -> None:
+    text = data.draw(st.text(alphabet=alphabet, min_size=3, max_size=40))
+    normalized = normalize_query(text).text if text.strip() else ""
+    letters = [index for index, char in enumerate(normalized) if char.isalnum()]
+    if not letters:
+        return
+    start = data.draw(st.sampled_from(letters))
+    end = data.draw(st.integers(min_value=start + 1, max_value=len(normalized)))
+    if not any(char.isalnum() for char in normalized[start:end]):
+        return
+    request = request_for(text)
+    response = answer(
+        request,
+        [
+            entry(
+                "hit",
+                origin="flagged_only",
+                check="passed",
+                mention_spans=[{"start": start, "end": end}],
+            )
+        ],
+    )
+    built = rehydrate(response, request, LIMITS)
+    assert built[0].mention_texts == (normalized[start:end],)  # type: ignore[attr-defined]
+    ledger = ledger_for(text, "an unrelated requirement zzqx")
+    inputs = edit_source().edit_inputs(ledger=ledger, concepts=list(built))
+    assert "req-0" in inputs.binding.targets_of("hit")

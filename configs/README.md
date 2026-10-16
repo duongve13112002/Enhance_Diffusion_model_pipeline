@@ -357,6 +357,17 @@ Both live under `correction:` and are required in every committed profile (a mis
 
 Behaviour, labels and reason tokens: [R3-always-image](../docs/note/R3-always-image.md). The header list limit (8000 bytes) is a protocol-bound wire limit, not a setting.
 
+## Concept wiring keys (R3-CONCEPT-WIRING, decisions 387, 403, 407)
+
+Two optional blocks, both `null` in every committed profile (a test pins this; `merged_vlm.mode` stays `off` until M5). Both are omitted from dumps while null, so the pinned profile digests are unchanged. Once present, every field is required (no source default; a missing or invalid value is refused). Behaviour: [R3-concept-wiring](../docs/note/R3-concept-wiring.md).
+
+| Key | Profile | Effect |
+|---|---|---|
+| `merged_vlm.concepts` | caller (`mode: on` needs it) | `base_url`, `allow_remote_endpoint`, `api_key_file` (a `.secrets` child), `tls_ca_bundle_file`, `connect_timeout_seconds`, `retrieval_seconds` (whole call), `max_response_bytes`; any failure yields no concepts |
+| `knowledge.concept_retrieval` | knowledge service | `windows`, `channels`, `pool` (the A0 fit values), `sent_concepts` (committed value in the overlay: 5), `model_pool_profile`, `catalogue_directory` (under `data/`), `max_prompt_characters`, `retrieval_seconds`, `catalogue_build_seconds`, `max_concurrent_requests`, `max_queue_requests` |
+
+Cross-field refusals: the caller's `retrieval_seconds` plus the merged stage budget must fit `generation_pipeline.deadlines.planning_seconds` and `correction.service.planning_timeout_seconds`; the service's `retrieval_seconds` stays below `knowledge.api.request_timeout_seconds`; `max_concurrent_requests` within `knowledge.api.max_concurrent_requests`; four times `max_prompt_characters` within `knowledge.api.max_request_bytes`; `sent_concepts` within `pool.documents`. Examples: `overlays/concept-retrieval.example.yaml` (service, with the `concepts:retrieve` scope) and `overlays/merged-concepts.example.yaml` (caller). Their deadlines are unmeasured proposals (8 GB 150.0 s, H200 30.0 s).
+
 ## Switching recipe
 
 Switching the managed editor route, or which routes durable correction tries and in what order, is configuration plus a restart; it never requires a code change. See the [capability table](../docs/editors.md#capability-table) for what each backend can do before switching to it.

@@ -30,6 +30,11 @@ from pydantic import (
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from image_correction.concept_retrieval_contracts import (
+    ConceptRetrievalRequest,
+    ConceptRetrievalResponse,
+    canonical_response_bytes,
+)
 from image_correction.config import KnowledgeApiSettings
 from image_correction.contracts import RegistryId
 from image_correction.json_depth import (
@@ -83,7 +88,9 @@ from image_correction.knowledge_import import (
 from image_correction.knowledge_index import RequirementApplicabilityContext
 from image_correction.knowledge_service_identity import (
     AUTO_BUNDLE_ROUTE_PREFIX,
+    CONCEPT_RETRIEVAL_ROUTE,
     SCOPE_BLOBS_READ,
+    SCOPE_CONCEPTS_RETRIEVE,
     SCOPE_CREATE,
     SCOPE_READ,
     SERVICE_PRINCIPAL_STATE_KEY,
@@ -116,6 +123,16 @@ _MAX_PAGE_SIZE = 100
 _MIN_PAGE_SIZE = 1
 _REGISTRY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 _REGISTRY_RE = re.compile(_REGISTRY_PATTERN)
+
+
+class ConceptRetrievalPort(Protocol):
+    """The concept-retrieval service the optional route serves (R3-CONCEPT-WIRING)."""
+
+    async def start(self) -> None: ...
+
+    async def retrieve(self, request: ConceptRetrievalRequest) -> ConceptRetrievalResponse: ...
+
+    async def close(self) -> None: ...
 
 
 class KnowledgeApiError(RuntimeError):
@@ -661,6 +678,7 @@ def create_knowledge_app(
     production_service: KnowledgeProductionService | None = None,
     health_reason: Callable[[], str | None] = lambda: None,
     auto_bundle_service: KnowledgeAutoBundleService | None = None,
+    concept_retrieval_service: ConceptRetrievalPort | None = None,
 ) -> FastAPI:
     """Compose the bounded API without loading models, networks or credentials.
 
@@ -668,7 +686,8 @@ def create_knowledge_app(
     unhealthy (``gpu_lease_stranded`` or ``backend_cleanup_failed``); ``None`` is live.
     ``auto_bundle_service`` adds the service-principal routes (R3-A2); they are absent
     when it is None, and they accept only requests the service identity middleware
-    marked.
+    marked. ``concept_retrieval_service`` adds the concept-retrieval route on the same terms
+    and is started and closed with the app.
     """
 
     if record_scan_limit < public_runtime.page_size:
@@ -702,6 +721,8 @@ def create_knowledge_app(
         raise ValueError("public audit feature must match API capability configuration")
     if auto_bundle_service is not None and production_service is None:
         raise ValueError("automatic bundles require the production knowledge service")
+    if concept_retrieval_service is not None and production_service is None:
+        raise ValueError("concept retrieval requires the production knowledge service")
 
     content_validator = JsonlContentValidator(import_limits)
     curation_lock = asyncio.Lock()
@@ -710,12 +731,19 @@ def create_knowledge_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         try:
+            if concept_retrieval_service is not None:
+                await concept_retrieval_service.start()
             yield
         finally:
-            if production_service is not None:
-                close = getattr(production_service, "close", None)
-                if close is not None:
-                    await close()
+            try:
+                # The concept service reads the production embedding runtime, so it closes first.
+                if concept_retrieval_service is not None:
+                    await concept_retrieval_service.close()
+            finally:
+                if production_service is not None:
+                    close = getattr(production_service, "close", None)
+                    if close is not None:
+                        await close()
 
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(
@@ -1667,6 +1695,8 @@ def create_knowledge_app(
     app.include_router(router)
     if auto_bundle_service is not None:
         app.include_router(_auto_bundle_router(auto_bundle_service, read_body_model))
+    if concept_retrieval_service is not None:
+        app.include_router(_concept_retrieval_router(concept_retrieval_service, read_body_model))
     return app
 
 
@@ -1774,6 +1804,39 @@ def _auto_bundle_router(
         )
 
     return auto_router
+
+
+def _concept_retrieval_router(
+    service: ConceptRetrievalPort,
+    read_body_model: Callable[
+        [Request, type[ConceptRetrievalRequest]], Awaitable[ConceptRetrievalRequest]
+    ],
+) -> APIRouter:
+    """The concept-retrieval route: a scoped service principal, canonical response bytes.
+
+    A retrieval that produced nothing is still HTTP 200 with a closed ``failed`` status, so a
+    caller can tell a service answer from a transport or authorization failure.
+    """
+
+    concept_router = APIRouter()
+
+    async def retrieve_scope(request: Request) -> str:
+        return _require_service_scope(request, SCOPE_CONCEPTS_RETRIEVE)
+
+    @concept_router.post(CONCEPT_RETRIEVAL_ROUTE)
+    async def retrieve_concepts(
+        request: Request,
+        principal_id: str = Depends(retrieve_scope),
+    ) -> Response:
+        body = await read_body_model(request, ConceptRetrievalRequest)
+        response = await service.retrieve(body)
+        return Response(
+            content=canonical_response_bytes(response),
+            media_type="application/json",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return concept_router
 
 
 async def _current_for_write(

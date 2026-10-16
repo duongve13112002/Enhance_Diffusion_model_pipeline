@@ -111,6 +111,12 @@ class WindowScorer:
         self._lexical[text] = scores
         return scores
 
+    def forget_lexical(self) -> None:
+        """Drop the per-text lexical cache; a long-lived scorer calls it after each prompt so
+        the cache holds one prompt's texts, never every text it has seen."""
+
+        self._lexical.clear()
+
     def window_best(self, cosines: np.ndarray, lexical_inputs: Sequence[str]) -> WindowBest:
         """The best scores over the windows whose ``cosines`` rows the caller computed (the
         best cosine per record) and the lexical scores of ``lexical_inputs``."""

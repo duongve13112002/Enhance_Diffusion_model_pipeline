@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from image_correction.generation_references import GenerationReferenceBundle
+from image_correction.merged_concept_source import RetrievalSummary, RetrievedConcepts
 from image_correction.merged_reference_leak import carries_reference_text
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_references import MergedCallResult, apply_concepts_to_bundle
@@ -52,6 +53,8 @@ class MergedGenerationPlan:
     descriptor: PlannerProviderDescriptor
     # ``merged_vlm.reference_leak_min_span_bytes``: the shortest copied span that is a leak.
     leak_min_span_bytes: int
+    # What the product concept source observed (None for a source that reports none).
+    retrieval: RetrievalSummary | None = None
 
     @property
     def call(self) -> MergedCallResult:
@@ -93,7 +96,7 @@ class MergedGenerationPlan:
         """Payload-free job-record observation: closed codes, counts and the stage duration."""
 
         call = self.outcome.call
-        return {
+        record: dict[str, Any] = {
             "status": "applied" if call.reply is not None else "unavailable",
             "failure": call.failure,
             "plan_requested": self.outcome.plan_requested,
@@ -105,6 +108,10 @@ class MergedGenerationPlan:
             "reply_sha256s": [item.sha256 for item in call.replies],
             "seconds": round(self.outcome.seconds, 6),
         }
+        if self.retrieval is not None:
+            # A sibling key only a retrieval-reporting source adds; other records stay unchanged.
+            record["retrieval"] = self.retrieval.record()
+        return record
 
 
 class MergedGenerationStep:
@@ -142,7 +149,8 @@ class MergedGenerationStep:
     ) -> MergedGenerationPlan:
         """Run the merged call for one job; raises the contract's closed ``ValueError``."""
 
-        retrieved = tuple(await self._concepts.concepts(original=original, job_id=job_id))
+        found = await self._concepts.concepts(original=original, job_id=job_id)
+        retrieved = tuple(found)
         outcome = await self._service.run(
             MergedStep(
                 mode="generate",
@@ -159,6 +167,7 @@ class MergedGenerationStep:
             concepts=retrieved,
             descriptor=self._service.descriptor,
             leak_min_span_bytes=self._leak_min_span_bytes,
+            retrieval=found.retrieval if isinstance(found, RetrievedConcepts) else None,
         )
 
     def apply(

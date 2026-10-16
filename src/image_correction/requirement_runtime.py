@@ -38,6 +38,7 @@ from image_correction.claude_requirement_provider import (
     ClaudeRequirementPlannerProvider,
 )
 from image_correction.claude_runtime import claude_stage_client_from_settings
+from image_correction.concept_retrieval_client import KnowledgeConceptClient
 from image_correction.config import (
     PlacementPlanningSettings,
     PlacementSemanticGuardSettings,
@@ -56,6 +57,8 @@ from image_correction.gemini_flash_lite_planner import (
     GeminiPlannerPosition,
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
+from image_correction.merged_concept_source import KnowledgeConceptSource
+from image_correction.merged_vlm_contract import MergedVlmLimits
 from image_correction.merged_vlm_edit import MergedEditPlanner
 from image_correction.merged_vlm_service import (
     MergedConceptSource,
@@ -221,9 +224,11 @@ def requirement_audit_runtime_from_settings(
     external profile opens one configured HTTPS client per leased request.
 
     ``merged_vlm.mode: on`` replaces the planner call by one merged call (R3-MERGED-VLM): it
-    needs an injected concept source and the edit prompt target, and is refused without them
-    (no empty source, no silent ``off``). ``merged_transport`` is a test seam; production leases
-    the planner-stage Qwen client.
+    needs the edit prompt target and a concept source, and is refused without them (no empty
+    source, no silent ``off``). Production composes the knowledge-service source from
+    ``merged_vlm.concepts`` (the key is read per retrieval, never at construction); a supplied
+    ``merged_concept_source`` is a test or embedding seam. ``merged_transport`` is a test seam;
+    production leases the planner-stage Qwen client.
     """
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
@@ -237,6 +242,8 @@ def requirement_audit_runtime_from_settings(
     if not planner_settings.enabled:
         raise ValueError("requirement planning is disabled")
     merged_on = settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
+    if merged_on and merged_concept_source is None:
+        merged_concept_source = merged_concept_source_from_settings(resolved)
     if merged_on:
         require_merged_inputs(
             planner_settings.chain_kinds, merged_concept_source, merged_target, "edit"
@@ -463,6 +470,35 @@ def requirement_audit_runtime_from_settings(
     )
 
 
+def merged_concept_source_from_settings(
+    resolved: ResolvedRuntimeSettings,
+) -> KnowledgeConceptSource:
+    """The product concept source of a ``merged_vlm.mode: on`` profile (inert until a retrieval).
+
+    The credential and the CA bundle are resolved inside each retrieval, so assembly reads no
+    secret; a missing or unreadable one yields no concepts for that job (``client_unavailable``).
+    """
+
+    merged = resolved.settings.merged_vlm
+    if merged is None or merged.concepts is None:
+        raise ValueError("merged_vlm.concepts is required for the knowledge concept source")
+    concepts = merged.concepts
+
+    def configured_client() -> KnowledgeConceptClient:
+        secret = project_service_secret_loader(resolved).load(concepts.api_key_file)
+        return KnowledgeConceptClient(
+            concepts,
+            authorization=knowledge_bearer_authorization(secret),
+            ca_bundle=resolve_ca_bundle(
+                resolved.project_paths,
+                concepts.tls_ca_bundle_file,
+                forbidden_secret_root=resolved.service_credential_root,
+            ),
+        )
+
+    return KnowledgeConceptSource(configured_client, MergedVlmLimits.from_settings(merged))
+
+
 def require_merged_inputs(
     chain: tuple[str, ...],
     source: MergedConceptSource | None,
@@ -478,8 +514,8 @@ def require_merged_inputs(
 
     if source is None:
         raise ValueError(
-            f"merged_vlm.mode on needs an injected concept source on the {path} path "
-            "(R3-CONCEPT-RETRIEVAL); there is no empty-source fallback"
+            f"merged_vlm.mode on needs a concept source on the {path} path "
+            "(merged_vlm.concepts); there is no empty-source fallback"
         )
     if target is None:
         raise ValueError(

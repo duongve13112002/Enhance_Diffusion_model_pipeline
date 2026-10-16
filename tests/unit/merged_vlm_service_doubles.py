@@ -17,6 +17,7 @@ from typing import Any
 from image_correction.config import MergedVlmSettings
 from image_correction.generation_planning import generation_prompt_envelope
 from image_correction.generation_references import GenerationReferenceBundle
+from image_correction.merged_concept_source import RetrievalSummary, RetrievedConcepts
 from image_correction.merged_vlm_contract import RenderedMergedRequest, RetrievedConcept
 from image_correction.merged_vlm_references import ConceptBinding
 from image_correction.merged_vlm_service import (
@@ -48,6 +49,15 @@ DESCRIPTOR = PlannerProviderDescriptor(
     deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
     production_eligible=True,
 )
+CONCEPTS_CLIENT: dict[str, Any] = {
+    "base_url": "http://127.0.0.1:8070",
+    "allow_remote_endpoint": False,
+    "api_key_file": ".secrets/knowledge-concepts.api-key",
+    "tls_ca_bundle_file": None,
+    "connect_timeout_seconds": 2.0,
+    "retrieval_seconds": 20.0,
+    "max_response_bytes": 262_144,
+}
 SETTINGS: dict[str, Any] = {
     "mode": "on",
     "local_attempts": 1,
@@ -58,6 +68,7 @@ SETTINGS: dict[str, Any] = {
     "max_reason_characters": 160,
     "reference_leak_min_span_bytes": 24,
     "candidate_check": "structured_only",
+    "concepts": CONCEPTS_CLIENT,
 }
 PLANNING = MergedPlanningLimits(
     max_concurrent_requests=2,
@@ -242,3 +253,24 @@ class ConceptSourceDouble:
         return ConceptInputs(
             ConceptBinding(dict(self.generation_binding(bundle))), dict(self.rule_net)
         )
+
+
+SUMMARY = RetrievalSummary(
+    status="ok",
+    failure=None,
+    identity={"snapshot_id": "snap-1"},
+    sent=1,
+    withheld=2,
+    seconds=0.5,
+)
+
+
+@dataclass
+class ReportingConceptSourceDouble(ConceptSourceDouble):
+    """Labelled source that reports a retrieval summary like the product source does."""
+
+    summary: RetrievalSummary = SUMMARY
+
+    async def concepts(self, *, original: PromptEnvelope, job_id: str) -> RetrievedConcepts:
+        self.calls.append(job_id)
+        return RetrievedConcepts(tuple(self.concepts_), self.summary)

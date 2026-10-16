@@ -20,6 +20,7 @@ from typing import Final, Literal
 from pydantic import BaseModel, ConfigDict
 
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.merged_concept_source import RetrievalSummary, RetrievedConcepts
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_references import MergedConceptInput, build_merged_input
 from image_correction.merged_vlm_service import (
@@ -64,6 +65,8 @@ class MergedEditPlan:
     planning: RequirementPlanningResult
     outcome: MergedStepOutcome
     concepts: tuple[RetrievedConcept, ...]
+    # What the product concept source observed (None for a source that reports none).
+    retrieval: RetrievalSummary | None = None
 
 
 class MergedEditPlanner:
@@ -91,11 +94,10 @@ class MergedEditPlanner:
     async def plan(self, planning: RequirementPlanningInvocation) -> MergedEditPlan:
         """Run the merged call for ``planning``; raises the contract's closed ``ValueError``."""
 
-        retrieved = tuple(
-            await self._concepts.concepts(
-                original=planning.original_prompt, job_id=planning.request_id
-            )
+        found = await self._concepts.concepts(
+            original=planning.original_prompt, job_id=planning.request_id
         )
+        retrieved = tuple(found)
         outcome = await self._service.run(
             MergedStep(
                 mode="edit",
@@ -107,7 +109,12 @@ class MergedEditPlanner:
                 target=self._target,
             )
         )
-        return MergedEditPlan(planning=outcome.planning, outcome=outcome, concepts=retrieved)
+        return MergedEditPlan(
+            planning=outcome.planning,
+            outcome=outcome,
+            concepts=retrieved,
+            retrieval=found.retrieval if isinstance(found, RetrievedConcepts) else None,
+        )
 
     def concept_input(self, plan: MergedEditPlan, ledger: RequirementLedger) -> MergedConceptInput:
         """The reference stage input: verdicts, rule net and binding for the trusted ledger."""

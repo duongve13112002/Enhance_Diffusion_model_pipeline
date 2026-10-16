@@ -133,3 +133,4 @@ merged_vlm:
   max_reason_characters: 160
   reference_leak_min_span_bytes: 24
   candidate_check: structured_only
+  concepts: null

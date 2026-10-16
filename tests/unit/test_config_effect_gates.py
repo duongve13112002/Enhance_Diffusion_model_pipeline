@@ -34,6 +34,7 @@ from image_correction.config import (
     LocalEditorSettings,
     ManagedEmbeddingApiSettings,
     ManagedServiceApiSettings,
+    MergedConceptClientSettings,
     OcrApiSettings,
     OcrVlmSettings,
     OpenAIImagesEditorSettings,
@@ -57,6 +58,7 @@ from tests.support.fake_ocr_backend import settings_for
 from tests.support.preservation_calibration_fixtures import bad_rows
 from tests.support.preservation_calibration_fixtures import manifest as calibration_manifest
 from tests.unit import test_preservation_config as preservation
+from tests.unit.merged_vlm_service_doubles import CONCEPTS_CLIENT
 from tests.unit.test_auto_reference_config import _client as knowledge_client_block
 from tests.unit.test_count_qualification import _block, bind, passing_report
 from tests.unit.test_gpu_preflight import profile_document
@@ -223,6 +225,10 @@ def _client_gate(owner: Any, payload: dict[str, Any]) -> None:
 
 def test_the_knowledge_client_gates_remote_endpoints(project_root: Path) -> None:
     _client_gate(CorrectionReferenceKnowledgeSettings, knowledge_client_block())
+
+
+def test_the_concept_client_gates_remote_endpoints() -> None:
+    _client_gate(MergedConceptClientSettings, dict(CONCEPTS_CLIENT))
 
 
 def test_the_dino_client_gates_remote_endpoints(project_root: Path) -> None:

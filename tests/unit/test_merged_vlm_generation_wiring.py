@@ -64,8 +64,11 @@ from tests.unit.generation_pipeline_doubles import (
 from tests.unit.merged_vlm_service_doubles import (
     DESCRIPTOR,
     FAST,
+    SETTINGS,
+    SUMMARY,
     TARGET,
     ConceptSourceDouble,
+    ReportingConceptSourceDouble,
     TransportDouble,
     fast_planning,
     natural,
@@ -509,18 +512,10 @@ def _runtime(**fields: Any) -> Any:
 
 
 def _settings(**block: Any) -> Any:
-    base = {
-        "mode": "on",
-        "local_attempts": 1,
-        "local_timeout_seconds": 6.0,
-        "escalation_timeout_seconds": 9.0,
-        "max_concepts_per_call": 8,
-        "description_max_characters": 600,
-        "max_reason_characters": 160,
-        "reference_leak_min_span_bytes": 24,
-        "candidate_check": "structured_only",
-    }
-    return SimpleNamespace(merged_vlm=MergedVlmSettings.model_validate({**base, **block}))
+    merged = {**SETTINGS, **block}
+    if merged["mode"] == "off" and "concepts" not in block:
+        merged["concepts"] = None
+    return SimpleNamespace(merged_vlm=MergedVlmSettings.model_validate(merged))
 
 
 def test_the_generation_step_is_refused_without_the_service_or_the_concept_source() -> None:
@@ -612,6 +607,23 @@ async def test_the_job_record_keeps_the_stage_observation_and_the_received_reply
     assert data.decode("utf-8") == merged.call.replies[0].content
     assert "merged_reply" in ARTIFACT_KINDS and "merged_reply" in PURGED_KINDS
     await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_reporting_source_adds_its_retrieval_summary_to_the_record_only() -> None:
+    transport = TransportDouble(default=oracle({}, prompt=PROMPT_TAGS, plan=TAG_PLAN))
+    built, _step = merged_stages(transport, source=ReportingConceptSourceDouble(()))
+    plan = await built.plan(context(PROMPT_TAGS))
+    assert plan.merged is not None
+    plain = await _job_plan(TransportDouble(default=oracle({}, prompt=PROMPT_TAGS, plan=TAG_PLAN)))
+
+    assert plan.merged.retrieval == SUMMARY
+    assert plan.merged.record()["retrieval"] == SUMMARY.record()
+    assert plain.retrieval is None and "retrieval" not in plain.record()
+    # Only the sibling key differs: every other key of the record is the plain run's.
+    assert {k: v for k, v in plan.merged.record().items() if k != "retrieval"}.keys() == (
+        plain.record().keys()
+    )
 
 
 @pytest.mark.asyncio

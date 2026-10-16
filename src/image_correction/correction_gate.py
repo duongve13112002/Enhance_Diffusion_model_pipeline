@@ -41,6 +41,7 @@ from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
+from image_correction.merged_concept_source import RetrievalSummary
 from image_correction.merged_vlm_edit import (
     MergedEditPlan,
     MergedEditPlanner,
@@ -173,6 +174,10 @@ class PreEditorOutcome(GateModel):
     )
     # Observation of the timed merged stage; in process only, so no digest or replay sees it.
     merged_seconds: float | None = Field(default=None, exclude=True, repr=False, ge=0)
+    # Observation of the concept retrieval before the merged call; in process only.
+    merged_retrieval: SkipValidation[RetrievalSummary] | None = Field(
+        default=None, exclude=True, repr=False
+    )
     # B4b: the same record the review bundle carries (omitted when no re-plan was tried).
     region_replan: RegionReplanEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -352,6 +357,8 @@ class RequirementAuditCoordinator:
             update["merged_edit_rewrite"] = trace.rewrite
         if trace.seconds is not None:
             update["merged_seconds"] = trace.seconds
+        if trace.retrieval is not None:
+            update["merged_retrieval"] = trace.retrieval
         return outcome.model_copy(update=update) if update else outcome
 
     async def _run(
@@ -380,6 +387,7 @@ class RequirementAuditCoordinator:
                 else:
                     merged_plan = await self._merged.plan(invocation.planning)
                     trace.seconds = merged_plan.outcome.seconds
+                    trace.retrieval = merged_plan.retrieval
                     planned = merged_plan.planning
             except Exception as error:
                 return _blocked(
@@ -1244,11 +1252,12 @@ def _validate_auto_reference_binding(
 class _MergedTrace:
     """Per-run scratch of the gate: the merged edit rewrite evidence, set once planning is done."""
 
-    __slots__ = ("rewrite", "seconds")
+    __slots__ = ("retrieval", "rewrite", "seconds")
 
     def __init__(self) -> None:
         self.rewrite: MergedEditRewriteEvidence | None = None
         self.seconds: float | None = None
+        self.retrieval: RetrievalSummary | None = None
 
 
 def _merged_unavailable_detail(error: Exception) -> str:

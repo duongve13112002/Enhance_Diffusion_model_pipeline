@@ -30,6 +30,7 @@ from image_correction.merged_vlm_contract import (
     build_merged_request,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from tests.unit.merged_vlm_service_doubles import CONCEPTS_CLIENT
 from tests.unit.test_auto_reference_config import _references as reference_block
 from tests.unit.test_auto_reference_config import _with_references
 
@@ -89,11 +90,14 @@ def test_the_loader_reads_the_block_of_a_committed_profile(path: str) -> None:
     settings = load_runtime_settings(path, ROOT).settings
     raw = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
 
+    # A null ``concepts`` is declared in the file and omitted from dumps (digests stay put).
+    declared = {key: value for key, value in raw["merged_vlm"].items() if key != "concepts"}
+    assert raw["merged_vlm"]["concepts"] is None
     assert settings.merged_vlm is not None
-    assert settings.merged_vlm.model_dump(mode="python") == raw["merged_vlm"]
+    assert settings.merged_vlm.model_dump(mode="python") == declared
     assert MergedVlmLimits.from_settings(settings.merged_vlm).max_concepts_per_call == 8
     roundtrip = runtime_settings_profile_payload(settings)
-    assert roundtrip["merged_vlm"] == raw["merged_vlm"]
+    assert roundtrip["merged_vlm"] == declared
 
 
 def test_the_loader_refuses_a_profile_that_omits_the_block_and_accepts_null(
@@ -241,12 +245,12 @@ VLM_JUDGE = {"mode": "vlm", "timeout_seconds": 30}
 
 
 def _on(payload: dict[str, Any], **updates: Any) -> dict[str, Any]:
-    payload["merged_vlm"] = {**BASE, "mode": "on", **updates}
+    payload["merged_vlm"] = {**BASE, "mode": "on", "concepts": CONCEPTS_CLIENT, **updates}
     return payload
 
 
 def test_the_block_accepts_mode_on_and_derives_the_stage_budget_from_three_keys() -> None:
-    block = MergedVlmSettings.model_validate({**BASE, "mode": "on"})
+    block = MergedVlmSettings.model_validate({**BASE, "mode": "on", "concepts": CONCEPTS_CLIENT})
 
     assert block.mode == "on"
     # Derived, no key of its own: every local attempt, the escalation share, the cleanup reserve.
@@ -299,7 +303,12 @@ def test_a_runtime_profile_refuses_a_stage_budget_over_the_planning_deadlines() 
     base = _payload("configs/dev.yaml")
     planning = base["generation_pipeline"]["deadlines"]["planning_seconds"]
     cleanup = base["requirement_planner"]["cleanup_timeout_seconds"]
-    exact = float(planning) - cleanup - BASE["escalation_timeout_seconds"]
+    exact = (
+        float(planning)
+        - cleanup
+        - BASE["escalation_timeout_seconds"]
+        - CONCEPTS_CLIENT["retrieval_seconds"]
+    )
 
     RuntimeSettings.model_validate(_on(_payload("configs/dev.yaml"), local_timeout_seconds=exact))
     with pytest.raises(ValueError, match=r"generation_pipeline\.deadlines\.planning_seconds"):
@@ -339,7 +348,7 @@ def test_property_the_stage_budget_is_accepted_exactly_when_it_fits_both_deadlin
         payload["generation_pipeline"]["deadlines"]["planning_seconds"],
         payload["correction"]["service"]["planning_timeout_seconds"],
     )
-    fits = attempts * local + escalation + cleanup <= ceiling
+    fits = attempts * local + escalation + cleanup + CONCEPTS_CLIENT["retrieval_seconds"] <= ceiling
 
     candidate = _on(
         payload,
