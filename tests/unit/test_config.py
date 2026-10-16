@@ -2129,7 +2129,12 @@ def test_b3_acl_all_tracked_runtime_profiles_still_load(project_root: Path) -> N
     profiles = subprocess.check_output(
         ["git", "ls-files", "--", "configs"], cwd=project_root, text=True
     ).splitlines()
-    profiles = [name for name in profiles if name.startswith("configs/") and name.endswith(".yaml")]
+    # Registered tool documents (own loaders, no runtime schema) are proved elsewhere.
+    profiles = [
+        name
+        for name in profiles
+        if name.startswith("configs/") and name.endswith(".yaml") and not is_non_runtime(name)
+    ]
     checked = []
     for name in profiles:
         raw = yaml.safe_load((project_root / name).read_text(encoding="utf-8"))

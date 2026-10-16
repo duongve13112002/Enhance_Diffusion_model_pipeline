@@ -290,16 +290,25 @@ LEDGER_ROWS = [
 ]
 
 
+def test_calendar_day_calls_refuses_an_unreadable_ledger(tmp_path: Path) -> None:
+    ledger = tmp_path / "runs" / "ledger.sqlite3"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_bytes(b"this is not a sqlite database" * 64)
+    with pytest.raises(cards.CardRunError, match="Claude ledger cannot be read"):
+        cards.calendar_day_calls(ledger, ZONE, NOW, card_claude().ledger)
+
+
 def test_calendar_day_calls_counts_from_local_midnight(tmp_path: Path) -> None:
     ledger = tmp_path / "runs" / "ledger.sqlite3"
-    assert cards.calendar_day_calls(ledger, ZONE, NOW) == 0
+    settings = card_claude().ledger
+    assert cards.calendar_day_calls(ledger, ZONE, NOW, settings) == 0
     make_ledger(ledger, LEDGER_ROWS)
     # today (2 attempts) + undated (over-count) + pending; cancelled and yesterday excluded.
-    assert cards.calendar_day_calls(ledger, ZONE, NOW) == 4
+    assert cards.calendar_day_calls(ledger, ZONE, NOW, settings) == 4
     # UTC midnight is 07:00 local the day before, so yesterday's 23:00 call counts there.
-    assert cards.calendar_day_calls(ledger, "UTC", NOW) == 5
+    assert cards.calendar_day_calls(ledger, "UTC", NOW, settings) == 5
     before = ledger.read_bytes()
-    cards.calendar_day_calls(ledger, ZONE, NOW)
+    cards.calendar_day_calls(ledger, ZONE, NOW, settings)
     assert ledger.read_bytes() == before
 
 
@@ -846,7 +855,8 @@ def test_run_escalation_settles_each_planned_card_and_merges_the_rest(
     assert any("REFERENCE:image_1" in text for text in strings(first["messages"]))
     # Both calls are in the ledger, so the calendar-day count of the next plan sees them.
     ledger = tmp_path / run.claude.ledger.path
-    assert cards.calendar_day_calls(ledger, settings.calendar_day_zone, time.time()) == 2
+    zone = settings.calendar_day_zone
+    assert cards.calendar_day_calls(ledger, zone, time.time(), run.claude.ledger) == 2
     with pytest.raises(cards.CardRunError, match="written once"):
         cards.command_run_escalation(run.arguments())
 
@@ -994,7 +1004,8 @@ def test_run_escalation_writes_a_card_the_client_refuses_without_a_call(
     # Only m1 was sent and reserved.
     assert len(run.fake.calls) == 1
     ledger = tmp_path / run.claude.ledger.path
-    assert cards.calendar_day_calls(ledger, settings.calendar_day_zone, time.time()) == 1
+    zone = settings.calendar_day_zone
+    assert cards.calendar_day_calls(ledger, zone, time.time(), run.claude.ledger) == 1
 
 
 def test_run_escalation_refuses_a_card_input_that_changed_since_the_plan(

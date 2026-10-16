@@ -192,7 +192,10 @@ def runtime_settings() -> CorrectionRuntimeSettings:
         job_timeout_seconds=10.0,
         planning_timeout_seconds=5.0,
         reference_timeout_seconds=4.0,
-        shutdown_timeout_seconds=0.5,
+        # An upper bound, not an expectation: closing the fake runtime takes about 15 ms, but a
+        # starved Windows CI runner stalled this stop past 0.5 s (R3-CI-FIX9). It must stay
+        # below planning_timeout_seconds.
+        shutdown_timeout_seconds=4.0,
         max_request_bytes=1_000_000,
         max_metadata_bytes=500_000,
         max_source_image_pixels=1_000,

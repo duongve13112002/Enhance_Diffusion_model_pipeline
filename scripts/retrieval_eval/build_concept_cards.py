@@ -31,16 +31,17 @@ import hashlib
 import io
 import json
 import math
-import sqlite3
 import sys
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import closing
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from image_correction.claude_settings import ClaudeLedgerSettings
 from image_correction.concept_cards import (
     FAIL_NO_VALID_RESPONSE,
     REJECT_SELF_RETRIEVAL,
@@ -555,14 +556,18 @@ def command_accept(arguments: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def calendar_day_calls(ledger: Path, zone_name: str, now: float) -> int:
+def calendar_day_calls(
+    ledger: Path, zone_name: str, now: float, settings: ClaudeLedgerSettings
+) -> int:
     """Claude calls (any purpose, weighted by attempts) reserved since local midnight.
 
-    Read-only (``mode=ro``); a row without a timestamp counts, so the result can only
+    Read-only (``mode=ro``) through the qualified driver of the profile's ledger settings (the
+    only SQLite import chokepoint); a row without a timestamp counts, so the result can only
     over-count. A missing ledger means no call was ever made on this host.
     """
 
     from image_correction.claude_usd_budget import resolve_time_zone
+    from image_correction.sqlite_driver import SqliteDriver
 
     if not ledger.exists():
         return 0
@@ -572,17 +577,20 @@ def calendar_day_calls(ledger: Path, zone_name: str, now: float) -> int:
     )
     uri = ledger.resolve().as_uri() + "?mode=ro"
     placeholders = ",".join("?" for _ in _LEDGER_UNCOUNTED_STATES)
-    connection = sqlite3.connect(uri, uri=True)
+    driver = SqliteDriver(settings.sqlite_policy())
     try:
-        value = connection.execute(
-            "SELECT COALESCE(SUM(COALESCE(s.attempts, 1)), 0) FROM claude_call_reservations r "
-            "LEFT JOIN claude_escalation_spend s ON s.call_id = r.call_id "
-            f"WHERE (r.reserved_at IS NULL OR r.reserved_at >= ?) "
-            f"AND r.state NOT IN ({placeholders})",
-            (midnight.timestamp(), *_LEDGER_UNCOUNTED_STATES),
-        ).fetchone()[0]
-    finally:
-        connection.close()
+        with closing(
+            driver.connect(uri, uri=True, timeout=settings.busy_timeout_ms / 1000)
+        ) as connection:
+            value = connection.execute(
+                "SELECT COALESCE(SUM(COALESCE(s.attempts, 1)), 0) FROM claude_call_reservations "
+                "r LEFT JOIN claude_escalation_spend s ON s.call_id = r.call_id "
+                f"WHERE (r.reserved_at IS NULL OR r.reserved_at >= ?) "
+                f"AND r.state NOT IN ({placeholders})",
+                (midnight.timestamp(), *_LEDGER_UNCOUNTED_STATES),
+            ).fetchone()[0]
+    except driver.Error as error:
+        raise CardRunError(f"the Claude ledger cannot be read: {error}") from None
     return int(value)
 
 
@@ -639,7 +647,7 @@ def command_plan_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
     )
     ledger = inside(root, Path(claude.ledger.path))
     now = time.time()
-    spent_today = calendar_day_calls(ledger, settings.calendar_day_zone, now)
+    spent_today = calendar_day_calls(ledger, settings.calendar_day_zone, now, claude.ledger)
     attempts = claude.attempts_per_call
     room = max(0, settings.max_cloud_calls_per_calendar_day - spent_today) // attempts
     planned_count = min(len(order), settings.max_cloud_calls_per_run, room)
@@ -965,7 +973,9 @@ def command_run_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
     if len(calls) > settings.max_cloud_calls_per_run:
         raise CardRunError("the plan exceeds max_cloud_calls_per_run")
     ledger_path = inside(root, Path(claude.ledger.path))
-    spent_today = calendar_day_calls(ledger_path, settings.calendar_day_zone, time.time())
+    spent_today = calendar_day_calls(
+        ledger_path, settings.calendar_day_zone, time.time(), claude.ledger
+    )
     if spent_today + weight > settings.max_cloud_calls_per_calendar_day:
         raise CardRunError(
             f"{spent_today} calls today plus {weight} exceed max_cloud_calls_per_calendar_day"
@@ -1118,7 +1128,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = build_parser().parse_args(argv)
     try:
         summary = arguments.handler(arguments)
-    except (ValueError, RuntimeError, OSError, sqlite3.Error, StoreError) as error:
+    except (ValueError, RuntimeError, OSError, StoreError) as error:
         print(f"refused: {error}", file=sys.stderr)
         return 2
     print(json.dumps(summary, ensure_ascii=False, indent=1, sort_keys=True))
