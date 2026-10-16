@@ -574,15 +574,31 @@ async def test_off_mode_outcome_and_bundle_bytes_omit_the_field(tmp_path: Path) 
     assert "auto_references" not in outcome.model_dump(mode="json")
     # The off bytes equal a dump that never knew the field.
     assert bundle.model_dump_json() == bundle.model_dump_json(exclude={"auto_references"})
-    assert set(CorrectionReviewBundle.model_fields) - set(bundle.model_dump()) <= {
-        "auto_references",
-        "qwen_live_receipt",
-    }
+    # Off, the dump omits exactly the fields the model declares omit-when-empty, so a new
+    # optional field cannot leak into the bytes or leave this list stale.
+    omit_when_empty = _declared_omittable(CorrectionReviewBundle)
+    assert {"auto_references", "region_replan"} <= omit_when_empty
+    assert set(CorrectionReviewBundle.model_fields) - set(bundle.model_dump()) == omit_when_empty
+    assert bundle.model_dump_json() == bundle.model_dump_json(exclude=omit_when_empty)
     no_op = await _coordinator(ScriptedAuditor(mode="no_op")).run(_gate_invocation(tmp_path))
     assert no_op.status is PreEditorStatus.NO_OP
     assert no_op.auto_references is None and no_op.auto_reference_payload is None
+    assert no_op.region_replan is None
+    omit_when_empty = _declared_omittable(PreEditorOutcome)
+    assert {"auto_references", "auto_reference_payload", "region_replan"} <= omit_when_empty
     omitted = set(PreEditorOutcome.model_fields) - set(no_op.model_dump())
-    assert {"auto_references", "auto_reference_payload"} <= omitted
+    assert omitted == omit_when_empty
+    assert no_op.model_dump_json() == no_op.model_dump_json(exclude=omit_when_empty)
+
+
+def _declared_omittable(model: type[Any]) -> set[str]:
+    """Fields the model leaves out of its dump: ``exclude=True`` or an ``exclude_if`` rule."""
+
+    return {
+        name
+        for name, info in model.model_fields.items()
+        if info.exclude or info.exclude_if is not None
+    }
 
 
 @pytest.mark.asyncio
