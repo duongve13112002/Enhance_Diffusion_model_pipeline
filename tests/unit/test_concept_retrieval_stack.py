@@ -19,11 +19,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from image_correction.concept_catalog import (
-    ActiveCatalogue,
-    build_concept_catalogue,
-    stage_catalogue_snapshot,
-)
+from image_correction.concept_catalog import ActiveCatalogue, stage_catalogue_snapshot
 from image_correction.concept_mentions import normalize_query
 from image_correction.concept_retrieval_stack import (
     ConceptRetrievalStack,
@@ -33,7 +29,7 @@ from image_correction.concept_retrieval_stack import (
 from image_correction.concept_window_scoring import WindowScorer
 from image_correction.concept_window_stage import WindowSettings
 from image_correction.qwen_reranker_backend import RerankBackendResult
-from tests.unit.test_concept_catalog import simple_records
+from tests.unit.test_concept_catalog import catalogue_of, simple_records
 from tests.unit.test_reference_retrieval import retrieval_settings
 
 CONCEPTS = (
@@ -172,7 +168,7 @@ class World:
             records += simple_records(
                 concept_id, label, description=None, asset_id=f"asset-{concept_id}"
             )
-        catalogue = build_concept_catalogue(records, text_projection="semantic_text_v3")
+        catalogue = catalogue_of(records)
         by_id = {concept_id: vector for concept_id, _, vector in CONCEPTS}
         vectors = [by_id[item.concept_id] for item in catalogue.concepts]
         settings_ = retrieval_settings(project_tmp, **FOLDED)
@@ -389,6 +385,40 @@ def test_a_cjk_prompt_without_spaces_retrieves_and_spans_stay_inside_the_text(wo
     normalized = normalize_query(prompt).text
     assert hit.spans and all(end <= len(normalized) for _, end in hit.spans)
     assert any("斗" in normalized[start:end] for start, end in hit.spans)
+
+
+@pytest.mark.parametrize(
+    "spoofed",
+    [
+        "a bowl of \N{CYRILLIC SMALL LETTER ER}ho",
+        "a bowl of ph\N{CYRILLIC SMALL LETTER O}",
+        "a bowl of ph\N{GREEK SMALL LETTER OMICRON}",
+        "a bowl of \N{GREEK SMALL LETTER RHO}h\N{GREEK SMALL LETTER OMICRON}",
+        "a bowl of \N{CYRILLIC SMALL LETTER ER}\N{CYRILLIC SMALL LETTER SHHA}"
+        "\N{CYRILLIC SMALL LETTER O}",
+        "a bowl of \N{FULLWIDTH LATIN SMALL LETTER P}\N{FULLWIDTH LATIN SMALL LETTER H}"
+        "\N{FULLWIDTH LATIN SMALL LETTER O}",
+    ],
+)
+def test_a_homoglyph_spelling_never_retrieves_the_latin_concept(world: World, spoofed: str) -> None:
+    """Lookalike letters fail closed: no lexical, dense or reranker path reaches the concept."""
+
+    control = world.run("a bowl of pho")
+    assert control.candidates[0].concept_id == "pho" and control.candidates[0].probability >= 0.5
+    # The real lexical scorer finds the Latin spelling and nothing of the lookalike one.
+    assert dict(world.active.scorer.lexical("a bowl of pho")).get("pho", 0.0) > 0.0
+    assert dict(world.active.scorer.lexical(spoofed)).get("pho", 0.0) == 0.0
+    result = world.run(spoofed)
+    # No path (window, normalisation, dense, reranker) folded the lookalike into the Latin word:
+    # no candidate is recognised, and none carries a span over the spoofed word.
+    assert all(item.probability < 0.5 for item in result.candidates)
+    word = normalize_query(spoofed).text.split()[-1]
+    assert all(
+        word not in normalize_query(spoofed).text[start:end]
+        for item in result.candidates
+        if item.concept_id == "pho"
+        for start, end in item.spans
+    )
 
 
 def test_overlapping_prompts_share_no_state(world: World) -> None:

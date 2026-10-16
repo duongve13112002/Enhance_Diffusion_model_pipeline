@@ -20,7 +20,7 @@ from typing import Final, Literal
 from pydantic import BaseModel, ConfigDict
 
 from image_correction.contracts import RegistryId, Sha256Digest
-from image_correction.merged_concept_source import RetrievalSummary, RetrievedConcepts
+from image_correction.merged_concept_source import RetrievedConcepts
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_references import MergedConceptInput, build_merged_input
 from image_correction.merged_vlm_service import (
@@ -65,8 +65,8 @@ class MergedEditPlan:
     planning: RequirementPlanningResult
     outcome: MergedStepOutcome
     concepts: tuple[RetrievedConcept, ...]
-    # What the product concept source observed (None for a source that reports none).
-    retrieval: RetrievalSummary | None = None
+    # The concept source answered ok without a complete identity: the gate blocks the plan.
+    concepts_unbound: bool = False
 
 
 class MergedEditPlanner:
@@ -113,7 +113,7 @@ class MergedEditPlanner:
             planning=outcome.planning,
             outcome=outcome,
             concepts=retrieved,
-            retrieval=found.retrieval if isinstance(found, RetrievedConcepts) else None,
+            concepts_unbound=isinstance(found, RetrievedConcepts) and found.identity_unbound,
         )
 
     def concept_input(self, plan: MergedEditPlan, ledger: RequirementLedger) -> MergedConceptInput:

@@ -8684,8 +8684,8 @@ class MergedVlmSettings(FrozenConfigModel):
     whether a rewrite that the structured ledger cannot cover costs a second VLM call (generation
     only; the edit rewrite is checked structurally in this batch). The stage deadline is derived
     from ``local_attempts``, ``local_timeout_seconds`` and ``escalation_timeout_seconds``
-    (:meth:`stage_seconds`); ``mode: on`` needs an injected concept source
-    at assembly and the cross-field rules of ``RuntimeSettings.validate_merged_vlm``.
+    (:meth:`stage_seconds`); ``mode: on`` needs the ``concepts`` client block (the knowledge
+    service's concept source) and the cross-field rules of ``RuntimeSettings.validate_merged_vlm``.
     """
 
     mode: Literal["off", "on"]

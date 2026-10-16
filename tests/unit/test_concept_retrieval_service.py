@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,7 +31,7 @@ from image_correction.concept_retrieval_service import (
 from image_correction.config import KnowledgeConceptRetrievalSettings
 from image_correction.embedding_families import EmbeddingRunIdentity, qwen3_prompt_identity
 from image_correction.openai_embeddings import EmbeddingBatchResult
-from tests.unit.test_concept_catalog import simple_records
+from tests.unit.test_concept_catalog import NOW, rights_payload, simple_records, wrap
 from tests.unit.test_concept_retrieval_stack import (
     CONCEPTS,
     FOLDED,
@@ -115,6 +116,7 @@ class Harness:
         self.revision: str | None = "rev-1"
         self.records_calls = 0
         self.records_error: Exception | None = None
+        self.clock = NOW
         self.records = [
             record
             for concept_id, label, _ in CONCEPTS
@@ -139,7 +141,14 @@ class Harness:
                 self.settings, reranker_timeout_seconds=5.0, restorer_timeout_seconds=5.0
             ),
             max_document_characters=10_000,
+            now=lambda: self.clock,
         )
+
+    def grant_until(self, expires_at: datetime | None) -> None:
+        """Replace the shared rights policy of every asset by one that ends at ``expires_at``."""
+
+        kept = [record for record in self.records if record.record_id != "rights-1"]
+        self.records = [*kept, wrap(rights_payload(expires_at=expires_at), "rights-renewed")]
 
     async def _load(self) -> list[Any]:
         self.records_calls += 1
@@ -204,6 +213,28 @@ def test_a_ready_service_answers_with_the_catalogue_identity_and_evidence(
     assert answer.seconds >= 0.0
 
 
+def test_every_response_entry_is_built_from_the_catalogue_entry_of_its_own_id(
+    project_tmp: Path,
+) -> None:
+    """The id-to-label authority: the client holds no catalogue, so the service pins the pairing."""
+
+    async def body(harness: Harness) -> Any:
+        await harness.ready()
+        sent = await harness.service.retrieve(request("a bowl of pho and rice and onion"))
+        return sent, harness.service._active.catalogue.by_id  # type: ignore[union-attr]
+
+    answer, by_id = run_with(project_tmp, body)
+    assert len(answer.concepts) >= 2
+    for item in answer.concepts:
+        known = by_id[item.concept_id]
+        assert (item.name, item.description, item.asset_ids) == (
+            known.name,
+            known.description,
+            known.asset_ids,
+        )
+    assert len({item.name for item in answer.concepts}) == len(answer.concepts)
+
+
 def test_a_request_before_the_first_build_finishes_is_unusable_never_stale(
     project_tmp: Path,
 ) -> None:
@@ -242,6 +273,36 @@ def test_a_new_index_revision_makes_the_old_catalogue_unusable_at_once(project_t
     assert (stale.status, stale.failure) == ("failed", "catalogue_unusable")
     assert after.status == "ok" and after.identity.snapshot_id == "rev-2"
     assert len(old_files) == 1 and len(new_files) == 1 and old_files != new_files
+
+
+def test_a_rights_grant_that_lapses_makes_the_catalogue_unusable_until_it_is_rebuilt(
+    project_tmp: Path,
+) -> None:
+    async def body(harness: Harness) -> Any:
+        expiry = NOW + timedelta(hours=1)
+        harness.grant_until(expiry)
+        await harness.ready()
+        live = await harness.service.retrieve(request())
+        harness.clock = expiry - timedelta(seconds=1)
+        still_live = await harness.service.retrieve(request())
+        harness.clock = expiry
+        lapsed = await harness.service.retrieve(request())
+        await harness.settle()
+        # The rebuild finds nothing retrievable at the new time; the old catalogue stays unserved.
+        after_failed_rebuild = await harness.service.retrieve(request())
+        await harness.settle()
+        harness.grant_until(NOW + timedelta(hours=5))
+        renewed_first = await harness.service.retrieve(request())
+        await harness.settle()
+        renewed = await harness.service.retrieve(request())
+        return live, still_live, lapsed, after_failed_rebuild, renewed_first, renewed
+
+    live, still_live, lapsed, failed_rebuild, renewed_first, renewed = run_with(project_tmp, body)
+    assert live.status == "ok" and still_live.status == "ok"
+    assert lapsed.failure == "catalogue_unusable"
+    assert failed_rebuild.failure == "catalogue_unusable"
+    assert renewed_first.failure == "catalogue_unusable"
+    assert renewed.status == "ok"
 
 
 def test_a_failed_build_keeps_answering_unusable_and_retries_on_the_next_request(

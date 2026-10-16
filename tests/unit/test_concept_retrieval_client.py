@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from image_correction.concept_retrieval_client import (
+    IDENTITY_UNBOUND,
     ConceptRetrievalClientError,
     KnowledgeConceptClient,
 )
@@ -255,6 +256,66 @@ def test_duplicate_keys_in_a_valid_looking_response_are_refused() -> None:
     text = canonical_response_bytes(ConceptRetrievalResponse.model_validate(answer_for(item)))
     duplicated = text[:-1] + b',"seconds":0.2}'
     assert code_of(client_for(reply(duplicated)), item) == "response_invalid"
+
+
+IDENTITY_FIELDS = (
+    "snapshot_id",
+    "catalogue_sha256",
+    "embedder_identity_sha256",
+    "reranker_identity_sha256",
+    "restorer_identity_sha256",
+    "profile_sha256",
+)
+IDENTITY = {field: ("rev-1" if field == "snapshot_id" else SHA) for field in IDENTITY_FIELDS}
+
+
+def ok_body(item: ConceptRetrievalRequest, **changes: Any) -> bytes:
+    payload = answer_for(item, status="ok", failure=None, identity=IDENTITY)
+    return json.dumps({**payload, **changes}).encode()
+
+
+def test_an_ok_reply_with_a_complete_identity_is_accepted() -> None:
+    item = request()
+    assert run(client_for(reply(ok_body(item))), item).identity is not None
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        pytest.param(None, id="null"),
+        pytest.param({}, id="empty"),
+        pytest.param("deadbeef", id="not-an-object"),
+        *[
+            pytest.param({k: v for k, v in IDENTITY.items() if k != field}, id=f"no-{field}")
+            for field in IDENTITY_FIELDS
+        ],
+        *[
+            pytest.param({**IDENTITY, field: ""}, id=f"empty-{field}")
+            for field in IDENTITY_FIELDS
+            if field != "snapshot_id"
+        ],
+        pytest.param({**IDENTITY, "profile_sha256": "A" * 64}, id="upper-case-digest"),
+        pytest.param({**IDENTITY, "catalogue_sha256": "a" * 63}, id="short-digest"),
+        pytest.param({**IDENTITY, "extra": SHA}, id="unknown-field"),
+    ],
+)
+def test_an_ok_reply_without_a_complete_identity_is_unbound_never_empty_but_trusted(
+    identity: Any,
+) -> None:
+    item = request()
+    body = ok_body(item, identity=identity)
+    assert code_of(client_for(reply(body)), item) == IDENTITY_UNBOUND
+
+
+def test_a_missing_identity_key_is_unbound_and_another_defect_stays_invalid() -> None:
+    item = request()
+    payload = json.loads(ok_body(item))
+    del payload["identity"]
+    assert code_of(client_for(reply(json.dumps(payload).encode())), item) == IDENTITY_UNBOUND
+    # A complete identity with another defect is a plain invalid response, not an unbound one.
+    assert code_of(client_for(reply(ok_body(item, seconds=-1.0))), item) == "response_invalid"
+    # A failed reply may carry no identity: that is its normal shape.
+    assert run(client_for(reply(json.dumps(answer_for(item)).encode())), item).identity is None
 
 
 def test_another_contract_version_is_named() -> None:

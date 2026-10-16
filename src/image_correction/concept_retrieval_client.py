@@ -23,6 +23,7 @@ from pydantic import ValidationError
 
 from image_correction.concept_retrieval_contracts import (
     CONCEPT_RETRIEVAL_CONTRACT_VERSION,
+    ConceptRetrievalIdentity,
     ConceptRetrievalRequest,
     ConceptRetrievalResponse,
 )
@@ -37,6 +38,10 @@ _ERROR_CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _MAX_ERROR_BYTES: Final = 16_384
 # Protocol-bound: the failure code of a reply of another contract version.
 CONTRACT_VERSION_UNSUPPORTED: Final = "contract_version_unsupported"
+# Protocol-bound: the failure code of an ``ok`` reply whose identity (the snapshot and the five
+# component digests) is missing, null, incomplete or malformed. The concepts cannot be tied to what
+# produced them, so the caller treats the plan as untrusted (``ledger_untrusted``), not just empty.
+IDENTITY_UNBOUND: Final = "identity_unbound"
 
 
 class ConceptRetrievalClientError(RuntimeError):
@@ -185,6 +190,11 @@ def _parse(data: bytes) -> ConceptRetrievalResponse:
         version = payload.get("contract_version") if isinstance(payload, dict) else None
         if isinstance(version, str) and version != CONCEPT_RETRIEVAL_CONTRACT_VERSION:
             raise ConceptRetrievalClientError(CONTRACT_VERSION_UNSUPPORTED)
+        if isinstance(payload, dict) and payload.get("status") == "ok":
+            try:
+                ConceptRetrievalIdentity.model_validate(payload.get("identity"))
+            except ValidationError:
+                raise ConceptRetrievalClientError(IDENTITY_UNBOUND) from None
         return ConceptRetrievalResponse.model_validate(payload)
     except ConceptRetrievalClientError:
         raise
@@ -204,6 +214,7 @@ def _verified(
 
 __all__ = [
     "CONTRACT_VERSION_UNSUPPORTED",
+    "IDENTITY_UNBOUND",
     "ConceptRetrievalClientError",
     "KnowledgeConceptClient",
 ]

@@ -409,6 +409,112 @@ Reviewer: Sonnet 5.5 (`claude-sonnet-5-5`), fresh, single pass (decision 112), r
 
 Scratch `.tmp/review-c1c3/` removed. No process left running.
 
+## Fix round 1 report
+
+Implementer: Sonnet 5.5 (`claude-sonnet-5-5`), fresh session, decision 112 (the whole list in one attempt). Nothing committed (the PM commits). R-258, R-261 (decision 386). Brief: the F1-F4 list above plus the deadline budget. The brief is the plan (no new Step 0: the task's Step 0 and the amended design stand).
+
+**Result.** F1 fixed with production predicates (not copies); F2 fixed by removal; F3 fixed; F4 all three items implemented and fail-closed; P3.1 by design; deadline budget table and an H200 proposal (unmeasured) below; the in-process pool deviation is recorded as a pending PM decision.
+
+### Fixes
+
+| ID | Fix | Where | Tests (new or changed) |
+|---|---|---|---|
+| F1 | The catalogue applies the production text-index rights gate to each asset and to each assertion's source evidence at the service clock, with the profile's `knowledge.index.rights_class_uses`. New public helpers in `knowledge_index`: `resolve_rights_policy`, `source_evidence_rights`, `text_index_permitted`; the production source-evidence check of `_join_assertion` now calls the last two (same behaviour). A missing, inactive, foreign-kind, denied, unknown-by-omission or expired policy, or a rights class without `text_index`, excludes the asset, its facts and its id (production raises on a missing link, the catalogue excludes). `ConceptCatalogue.rights_horizon` (first expiry among policies that admitted something, outside the digest) makes `ConceptRetrievalService` treat the catalogue as unusable and rebuild once its clock passes it. The service takes an injectable `now` (default UTC now). | `concept_catalog.py`, `knowledge_index.py`, `concept_retrieval_service.py` | `test_concept_catalog`: denied / omitted / unknown, granted, expired (boundary: `expires_at == now` refuses), horizon (earliest of the admitting policies, an unused expired policy never sets it), missing / draft / wrong-kind policy, naive time refused, rights class (absent from the map, empty, granted), source-evidence policy (granted, denied, omitted, expired, class, missing, source document missing), denied asset beside a granted one for one concept (fact text and id both excluded). `test_concept_retrieval_service`: a lapsing grant makes the catalogue unusable until rebuilt. Fixtures now carry a rights policy and a source document; `catalogue_of` replaces direct calls |
+| F2 | Removed `PreEditorOutcome.merged_retrieval`, the gate trace and `MergedEditPlan.retrieval`. Reason: no edit record has a slot for it (`merged_seconds` is the same kind of in-process observation and is read by tests only); wiring one would change a digested record. `correction_gate.py` returns to the base bytes for that part. The generation record keeps `merged_vlm.retrieval`. | `correction_gate.py`, `merged_vlm_edit.py` | the observation test and its mode-off assertions removed from `test_merged_vlm_gate_wiring` |
+| F3 | Stale "injected concept source" text fixed in the error message, the `MergedVlmSettings` docstring and the `RequirementAuditRuntime` comment | `generation_pipeline_runtime.py`, `config.py`, `requirement_runtime.py` | `test_the_generation_step_is_refused_without_the_service_or_the_concept_source` matches the new text |
+| F4a | Client-side label check: a concept name is accepted only in the catalogue's form (NFC, trimmed), else `response_refused` (no concepts, cap). The client holds no catalogue (service isolation), so the id-to-label authority is pinned where the catalogue is: every response entry equals the catalogue entry of its own id. Finding for the PM: a client cannot detect a consistent id/label swap by itself. | `merged_concept_source.py` | `test_a_name_in_another_form_than_the_catalogue_emits_refuses_the_response` (4), `..._is_kept_for_any_script`, `test_every_response_entry_is_built_from_the_catalogue_entry_of_its_own_id` |
+| F4b | Homoglyph tests: Cyrillic, Greek and fullwidth lookalikes of `pho` never raise the lexical score, never get a recognised probability and never carry a span over the spoofed word (stack with the real lexical scorer); a lookalike mention never binds the requirement of the Latin spelling and the Latin one never binds the lookalike's (binding). No code change was needed (`normalize_query` is NFC, not NFKC). | tests only | `test_a_homoglyph_spelling_never_retrieves_the_latin_concept` (6), `test_a_lookalike_spelling_never_binds_the_requirement_of_the_latin_one` (5) |
+| F4c | `ledger_untrusted` on a missing digest: an `ok` reply whose identity (snapshot id and five digests) is missing, null, incomplete or malformed is the client code `identity_unbound` (not `response_invalid`). `RetrievedConcepts.identity_unbound` carries it; generation sets `trusted = False` (cap `ledger_untrusted`, retrieval skipped, plain prompt); the edit gate returns `planner_incomplete` with `merged_vlm_unavailable:identity_unbound` before any audit. Any other failure keeps the old behaviour. | `concept_retrieval_client.py`, `merged_concept_source.py`, `merged_vlm_generation.py`, `merged_vlm_edit.py`, `generation_pipeline.py`, `correction_gate.py` | client: complete identity accepted, 15 defect shapes give `identity_unbound`, a failed reply needs none, another defect stays `response_invalid`; source: marked only for that code; gate: blocks whatever the ledger; job: `ledger_untrusted` cap and skipped retrieval with a bound control |
+| P3.1 | By design (the cap `sent_concepts` ends the walk; ranks below it are not evaluated for `withheld`). No change. | none | none |
+
+### F1 sweep (bug class: a second projection of an authorization gate)
+
+Every path of this diff that turns a knowledge record into a candidate, a reference or a wire field:
+
+| Path | Result |
+|---|---|
+| `build_concept_catalogue` (the only reader of `KnowledgeRecord` in the diff; fed by `compose_concept_retrieval_service.load_records` from `store.list_current`) | **fixed**: asset policy and source-evidence policy gate, at the service clock |
+| Catalogue text consumers: `stage_catalogue_snapshot` (deny-all records), `WindowScorer`, `forget_lexical`, the embedder and the reranker documents | follow from the fix: they receive only `CatalogueConcept.text`, built after the gate (`test_a_denied_asset_lends_neither_its_fact_nor_its_id_to_a_shared_concept`) |
+| `ConceptRetrievalService._response` | name, description and asset ids come only from `by_id[concept_id]` of the catalogue; pinned by the new test |
+| Time: a grant that ends after the build | `rights_horizon` and the rebuild (new test); the production index is static per revision for the same reason, the catalogue is stricter |
+| `KnowledgeConceptSource.generation_inputs` | read, unchanged: it selects among the references already in the frozen bundle (rights-checked at freeze); a concept's asset ids can pick a reference, never add one |
+| `KnowledgeConceptSource.edit_inputs` | reads no asset id |
+| Wire models | carry only what the catalogue holds; no record access |
+
+Not covered, by design: a rights policy replaced inside one active revision is seen at the next revision (as in the production index).
+
+### Deadline budget (item 5): H200 full flow, unmeasured except where marked
+
+R-261 T8: full-flow latency target <= 40 s (p95, normal path, models loaded; R-249), hard limit 1 min (decision 386). Both are measured gates. The committed profile caps below are failure deadlines, not latency expectations: their generation-pipeline sum (120 + 120 + 360 + 1800 + 900 = 3300 s) is far above 60 s, so the hard limit is not enforced by caps and only the planning phase can be compared with it.
+
+| Stage | Cap key | H200 value | Normal-path expectation | Note |
+|---|---|---|---|---|
+| Concept retrieval, service | `knowledge.concept_retrieval.retrieval_seconds` | overlay comment before this round: 30.0 (proposal); **now 19.0 (proposal)** | about 1 s with a warm pool (the PM's figure from the A0 pool eval; not re-derived here) | must stay below `knowledge.api.request_timeout_seconds` |
+| Concept retrieval, caller | `merged_vlm.concepts.retrieval_seconds` | before: 30.0; **now 20.0** | same | counted with the merged stage in both planning deadlines |
+| Merged VLM stage (derived, no key) | `local_attempts x local_timeout_seconds + escalation_timeout_seconds + requirement_planner.cleanup_timeout_seconds` | 1 x 6.0 + 9.0 + 25.0 = **40.0** | one local call, no escalation (the chain is local only), no cleanup reserve; call latency unmeasured (M5) | the stage cap alone equals the whole 40 s target |
+| Planning phase (caller + stage) | `generation_pipeline.deadlines.planning_seconds` 120, `correction.service.planning_timeout_seconds` 600 | before: 30.0 + 40.0 = **70.0**; now 20.0 + 40.0 = **60.0** | about 1 s + one call | 70.0 exceeds the 60 s hard limit; the single 30.0 cap was 75% of the 40 s target |
+| Rest of generation | `deadlines`: reference retrieval 120, enhancement 360, generation 1800, verification 900, job 3600 | as committed | unmeasured | failure deadlines |
+| Rest of edit | `correction.service`: reference 300, support 600, candidate 1800, job 4800 | as committed | unmeasured | failure deadlines |
+
+**Proposal (unmeasured): H200 caller 20.0 s, service 19.0 s; 8 GB unchanged at 150.0 s** (8 GB latency is reported, not gated). Reasons:
+
+1. Caller 20.0 + merged stage 40.0 = 60.0 s: the planning phase alone can never exceed the hard limit (30.0 gave 70.0).
+2. 20 times the warm figure (about 1 s): room for queueing behind `max_concurrent_requests` and for one cold load.
+3. A deadline that cancels a cold load aborts it (`resources.py` `_start`: on cancellation the resource is stopped and the error re-raised; read, not run), so a cap shorter than the cold load would keep the pool from ever warming. The pool profile allows 300 s of load wait; the cold load time is unmeasured. A first call after a restart or after the 900 s idle grace that needs more than 19 s fails closed (`retrieval_timeout`, no concepts, capped, never a pass).
+4. Service 1 s below the caller so the service's closed `retrieval_timeout` arrives before the client cuts the connection.
+
+Follow-up for a PM decision: a warm-up path (pre-load at service start under the host lease, outside any request deadline) would let the cap fall to about 5 s (5 times the warm figure, 12.5% of the target). It changes the reviewed "zero startup model loading" behaviour, so it is not done here. No committed profile changes (`concepts` and `concept_retrieval` stay null); only the overlay comments, `configs/README.md` and the note carry the new numbers.
+
+### PM decision pending user review (item 7)
+
+**Reranker and restorer as in-process `ConceptModelPool` members of the knowledge host, not served processes.** Against the retrieval design (Gap 4, Q3: served `rerank-v1` and restorer processes). Basis: no served wrapper exists, decisions 388 and 399 define the pool, and the stack depends on two ports so a served process replaces the loader only. Both reviews call it a documented deviation, not a conflict (decision 364(3) concerns embedding models; the embedder stays external). Cost: the knowledge host now needs the GPU stack, and a restart or OOM there loses the reranker; the failure path is closed. Keep it in `tasks/STATUS.md` as pending user review.
+
+New in this round and pending too: (a) F4c makes an unbound identity an untrusted plan (stricter than a plain failure; reversible by deleting the two reads of `concepts_unbound`); (b) the F2 removal leaves the edit path without a retrieval summary until M3b gives the edit record a slot; (c) the H200 proposal and the warm-up follow-up above.
+
+### Checks (once, on the final bytes; CPU only, nothing else run)
+
+| Check | Result |
+|---|---|
+| `test_slot`, `-n 2`: catalogue, stack, client, service, source, gate, generation wiring, knowledge-index, composition, route, wiring-config, assembly, region-replan, merged-config, contracts, pool-loader files | 681 passed, 2 skipped (Windows symlink privilege) |
+| `test_slot`: service, correction-gate, generation-pipeline-failures, config-effect-gates, best-effort-edit | 258 passed |
+| `test_concept_catalog.py` again after the mutant-driven test added below | 27 passed |
+| ruff check / ruff format --check / flake8 (project config) | clean (the one test file edited last: re-checked, clean) |
+| mypy `--platform win32` and `--platform linux` | no issues in 362 source files each |
+
+The full suite, GPU, network, paid calls and downloads were not run (worktree rule; the Ubuntu CI of the push is the canonical run).
+
+### Targeted mutants (scratch copy `.tmp/fix1/mut`, focused tests, `-n 2`)
+
+| Mutant | Line | Result |
+|---|---|---|
+| A: `text_index_permitted` always true | `knowledge_index.py` | killed (7 failures) |
+| B: the asset's own-policy gate skipped | `concept_catalog.py` | **survived at first** (the source-evidence gate hid it: every fixture's source belonged to the same asset); new test `test_the_own_policy_of_the_asset_gates_it_whatever_its_source_evidence_grants` (own policy denied, source evidence granted) kills it |
+| C: the source-evidence gate skipped | `concept_catalog.py` | killed |
+| D: `_rights_lapsed` always false | `concept_retrieval_service.py` | killed (lapse test) |
+| F: `trusted = False` removed | `generation_pipeline.py` | killed (`ledger_untrusted` missing) |
+| G: the `unbound or` clause removed | `correction_gate.py` | killed (gate no longer blocks) |
+
+Each mutant was reverted and the scratch file compared byte-identical with the worktree. `not_run`: a mutant of the client identity check (E) and of the name-form check (H) (cap of 6); both are pinned by their own parametrized tests (15 and 4 shapes).
+
+### Configuration audit delta (rows changed in this round)
+
+| Item | Class / value | Config, example, override test, refusal test |
+|---|---|---|
+| Rights classes used by the catalogue | reused `knowledge.index.rights_class_uses` through `runtime.retrieval.rights_class_uses` (no new key) | existing profile and example; catalogue override test (class map absent, empty, granted) and refusal (denied, unknown, expired, missing policy) |
+| Catalogue evaluation time | argument, no default; naive time refused | `test_a_naive_evaluation_time_is_refused` |
+| Service clock `now` | `safety-bound` seam, default the UTC wall clock (expiry must follow real time); tests inject a clock | `test_a_rights_grant_that_lapses_...` |
+| `identity_unbound` code | `protocol-bound` (closed client code of the wire contract) | client tests |
+| Name form (NFC, trimmed) | `protocol-bound` (the catalogue's own normal form) | `test_merged_concept_source` |
+| H200 retrieval caps 20.0 / 19.0 | `configurable`, proposal only; committed profiles unchanged (`concepts` and `concept_retrieval` stay null) | overlay comments, `configs/README.md`, this table |
+| Literals retained in the changed path | none classed `defect` | |
+
+### Labels
+
+- **User requirements:** R-258, R-261 (40 s target, 1 min hard limit, decision 386); decisions 112, 130, 315, 364(3), 388 as cited.
+- **PM decisions pending user review:** the in-process reranker and restorer; F4c (unbound identity = untrusted plan); F2 removal; the H200 values and the warm-up follow-up.
+- **Agent findings:** the own-policy mutant survival and its test; the F1 sweep; the finding that a client cannot detect a consistent id/label swap; the cold-load-versus-cap interaction (read from `resources.py`, not run).
+- **Live evidence:** none. Every H200 number is an unmeasured proposal; the 1 s warm figure is the PM's, not re-derived.
+
 ## Handoff
 
 - **Current status:** C1 committed (`5b2538d9`); C2 and C3 implemented, checked and documented, uncommitted; see `## C2-C3 report`. No Git write, no GPU, network or paid call.

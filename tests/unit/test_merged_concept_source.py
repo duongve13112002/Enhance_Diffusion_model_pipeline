@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import unicodedata
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -322,6 +323,74 @@ def test_a_plain_concept_object_without_evidence_is_unbound_never_guessed() -> N
     ledger = ledger_for("add a hat to the child")
     inputs = edit_source().edit_inputs(ledger=ledger, concepts=[RetrievedConcept("hat", "hat")])
     assert inputs.binding.targets_of("hat") == ()
+
+
+@pytest.mark.parametrize(
+    ("latin", "lookalike"),
+    [
+        ("hat", "h\N{CYRILLIC SMALL LETTER A}t"),
+        ("hat", "h\N{GREEK SMALL LETTER ALPHA}t"),
+        ("pho", "\N{CYRILLIC SMALL LETTER ER}ho"),
+        ("pho", "\N{FULLWIDTH LATIN SMALL LETTER P}\N{FULLWIDTH LATIN SMALL LETTER H}o"),
+        ("cap", "c\N{CYRILLIC SMALL LETTER A}p"),
+    ],
+)
+def test_a_lookalike_spelling_never_binds_the_requirement_of_the_latin_one(
+    latin: str, lookalike: str
+) -> None:
+    """Binding is by exact normalised text: a lookalike is a different string, never a match."""
+
+    text_latin, text_lookalike = f"add a {latin} now", f"add a {lookalike} now"
+    ledger = ledger_for(text_latin, text_lookalike)
+    span = (6, 6 + len(latin))
+    for mention_text, owner in ((text_latin, "req-0"), (text_lookalike, "req-1")):
+        inputs = edit_source().edit_inputs(
+            ledger=ledger, concepts=[evidence("item", mention_text, [span])]
+        )
+        assert inputs.binding.targets_of("item") == (owner,), mention_text
+
+
+def test_an_ok_answer_without_a_complete_identity_is_no_concepts_and_marked_unbound() -> None:
+    def build(item: Any) -> bytes:
+        payload = json.loads(canonical_response_bytes(answer(item, [entry("pho-bo")])))
+        del payload["identity"]["restorer_identity_sha256"]
+        return json.dumps(payload).encode()
+
+    def handler(received: httpx.Request) -> httpx.Response:
+        request = ConceptRetrievalRequest.model_validate(json.loads(received.content))
+        return httpx.Response(
+            200, content=build(request), headers={"content-type": "application/json"}
+        )
+
+    source = KnowledgeConceptSource(client_with(handler), LIMITS)
+    found = fetch(source, "pho bo")
+    assert found == () and found.identity_unbound
+    assert found.retrieval is not None and found.retrieval.failure == "identity_unbound"
+    assert found.retrieval.status == "failed" and found.retrieval.identity is None
+    # Every other failure leaves the plan trusted: only an unbound identity is marked.
+    other = fetch(serving(lambda received: answer(received, [entry("c", name="two\nlines")])), "x")
+    assert other == () and not other.identity_unbound
+    plain = fetch(serving(lambda received: answer(received, [entry("pho-bo")])), "pho bo")
+    assert len(plain) == 1 and not plain.identity_unbound
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Phô", " Pho", "Pho ", "éclair"],  # NFD forms and untrimmed names
+)
+def test_a_name_in_another_form_than_the_catalogue_emits_refuses_the_response(name: str) -> None:
+    # The parameters are written decomposed (NFD) or untrimmed; this pins that they stay so.
+    assert name != unicodedata.normalize("NFC", name).strip()
+    found = fetch(serving(lambda received: answer(received, [entry("c-1", name=name)])), "pho bo")
+    assert found == ()
+    assert found.retrieval is not None and found.retrieval.failure == RESPONSE_REFUSED
+
+
+def test_a_name_in_the_catalogue_form_is_kept_for_any_script() -> None:
+    names = ["Phở bò", "斗笠", "หมวกกรวย", "Béret", "шляпа"]
+    entries = [entry(f"c-{index}", name=name) for index, name in enumerate(names[:3])]
+    found = fetch(serving(lambda received: answer(received, entries)), "pho bo")
+    assert [item.name for item in found] == names[:3]
 
 
 def test_the_binding_is_per_concept_and_two_concepts_may_share_a_requirement() -> None:

@@ -118,8 +118,9 @@ class RequirementAuditRuntime:
     auditor: QwenAuditService | ClaudeAuditService
     gemini_call_ledger: GeminiCallLedger
     claude_call_ledger: ClaudeCallLedger | None = field(repr=False, default=None)
-    # R3-MERGED-VLM (mode on): the one merged service and the injected concept source, shared with
-    # the generation stages so both use one planner-stage lease and one concept source.
+    # R3-MERGED-VLM (mode on): the one merged service and the concept source (the knowledge client
+    # built from ``merged_vlm.concepts``, or an injected one), shared with the generation stages
+    # so both use one planner-stage lease and one concept source.
     merged_service: MergedVlmService | None = field(repr=False, default=None)
     merged_concept_source: MergedConceptSource | None = field(repr=False, default=None)
     _managed_clients: ManagedQwenClientPool | None = field(repr=False, default=None)

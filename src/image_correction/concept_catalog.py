@@ -7,6 +7,10 @@ the production semantic projection of the concept's labels, description and asse
 text the fit-measured stack embeds and reranks), and its asset ids are the assets those assertions
 tie to it (the generation binding reads them).
 
+The catalogue applies the production text-indexing rights gate (``knowledge_index``) to every
+asset and to the source evidence of every assertion: a missing, denied or expired policy, or a
+rights class that does not permit ``text_index``, keeps the asset, its facts and its id out.
+
 The catalogue never invents a rights record: its retrieval snapshot holds deny-all records, so the
 production lexical SQL and window scorer run on it unchanged while no catalogue entry can
 authorise any use of an asset. A concept the contracts refuse (an id or name a ``RetrievedConcept``
@@ -23,6 +27,7 @@ import json
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -35,6 +40,12 @@ from image_correction.knowledge_contracts import (
     KnowledgeRecord,
     ReviewState,
     canonical_json_bytes,
+)
+from image_correction.knowledge_index import (
+    KnowledgeIndexError,
+    resolve_rights_policy,
+    source_evidence_rights,
+    text_index_permitted,
 )
 from image_correction.knowledge_text_projection import (
     AssertionTextFacts,
@@ -56,11 +67,13 @@ from image_correction.references import (
     GateName,
     GateState,
     LifecycleState,
+    ReferenceAssertion,
     ReferenceBindingCandidate,
     ReferenceRole,
     RightsAction,
     RightsPolicy,
 )
+from image_correction.rights_classes import RightsClassUses
 
 # Protocol-bound: the semantic projections a concept text may use (the fit-measured ones).
 SEMANTIC_PROJECTIONS: Final = ("semantic_text_v2", "semantic_text_v3")
@@ -89,6 +102,9 @@ class ConceptCatalogue:
     text_projection: str
     skipped: int
     sha256: str
+    # The first instant a rights policy that admitted an asset expires (``None``: none expires).
+    # It is not part of the digest: the digest binds what the catalogue holds, not when it lapses.
+    rights_horizon: datetime | None
 
     def by_id(self) -> Mapping[str, CatalogueConcept]:
         return {item.concept_id: item for item in self.concepts}
@@ -101,13 +117,62 @@ def _active_approved(record: KnowledgeRecord) -> bool:
     )
 
 
+def _text_rights(
+    by_id: Mapping[str, KnowledgeRecord],
+    owner: KnowledgeRecord,
+    policy_id: str,
+    evaluated_at: datetime,
+    rights_class_uses: RightsClassUses,
+) -> RightsPolicy | None:
+    """The asset's rights policy when it lets its text be indexed now; ``None`` otherwise.
+
+    The production index applies the same three checks (``knowledge_index``): the policy must
+    resolve to an active, approved record, grant ``index_text`` and not be expired, and its rights
+    class must allow ``text_index``. A policy that cannot be resolved or read refuses the asset.
+    """
+
+    try:
+        policy = resolve_rights_policy(by_id, policy_id, owner)
+        return policy if text_index_permitted(policy, evaluated_at, rights_class_uses) else None
+    except KnowledgeIndexError:
+        return None
+
+
+def _source_text_rights(
+    by_id: Mapping[str, KnowledgeRecord],
+    owner: KnowledgeRecord,
+    assertion: ReferenceAssertion,
+    evaluated_at: datetime,
+    rights_class_uses: RightsClassUses,
+) -> RightsPolicy | None:
+    """``_text_rights`` for the asset that holds the assertion's source document."""
+
+    try:
+        policy = source_evidence_rights(by_id, owner, assertion)
+        return policy if text_index_permitted(policy, evaluated_at, rights_class_uses) else None
+    except KnowledgeIndexError:
+        return None
+
+
 def build_concept_catalogue(
-    records: Sequence[KnowledgeRecord], *, text_projection: str
+    records: Sequence[KnowledgeRecord],
+    *,
+    text_projection: str,
+    evaluated_at: datetime,
+    rights_class_uses: RightsClassUses,
 ) -> ConceptCatalogue:
-    """The catalogue of ``records`` (the current heads of one snapshot)."""
+    """The catalogue of ``records`` (the current heads of one snapshot) at ``evaluated_at``.
+
+    An asset contributes its concept link, its assertion facts and its id only when its own rights
+    policy and the policy of each assertion's source evidence allow text indexing at
+    ``evaluated_at`` (the production index rule). ``rights_horizon`` is the first instant a
+    policy that admitted something expires, after which the catalogue must be rebuilt.
+    """
 
     if text_projection not in SEMANTIC_PROJECTIONS:
         raise ConceptCatalogueError("the concept catalogue embeds a semantic projection only")
+    if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
+        raise ConceptCatalogueError("the catalogue evaluation time needs a timezone")
     active = [record for record in records if _active_approved(record)]
     by_id = {record.record_id: record for record in active}
     concepts: dict[str, ConceptPayload] = {
@@ -118,11 +183,17 @@ def build_concept_catalogue(
     }
     assets: dict[str, set[str]] = {}
     facts: dict[str, dict[str, AssertionTextFacts]] = {}
+    expiries: list[datetime] = []
     for record in active:
         payload = record.payload
         if not isinstance(payload, AssetPayload) or (
             payload.asset.lifecycle_state is not LifecycleState.ACTIVE
         ):
+            continue
+        own_rights = _text_rights(
+            by_id, record, payload.asset.rights_policy_id, evaluated_at, rights_class_uses
+        )
+        if own_rights is None:
             continue
         for assertion_id in payload.asset.assertion_ids:
             assertion_record = by_id.get(assertion_id)
@@ -136,6 +207,16 @@ def build_concept_catalogue(
             concept = concepts.get(assertion.subject_id)
             if concept is None:
                 continue
+            source_rights = _source_text_rights(
+                by_id, record, assertion, evaluated_at, rights_class_uses
+            )
+            if source_rights is None:
+                continue
+            expiries.extend(
+                policy.expires_at
+                for policy in (own_rights, source_rights)
+                if policy.expires_at is not None
+            )
             assets.setdefault(assertion.subject_id, set()).add(payload.asset.asset_id)
             fact = AssertionTextFacts(
                 preferred_label=concept.concept.preferred_label,
@@ -164,6 +245,7 @@ def build_concept_catalogue(
         text_projection=text_projection,
         skipped=skipped,
         sha256=_digest(listed, text_projection),
+        rights_horizon=min(expiries) if expiries else None,
     )
 
 

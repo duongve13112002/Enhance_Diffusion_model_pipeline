@@ -28,6 +28,7 @@ import math
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -243,7 +244,11 @@ class ConceptRetrievalService:
         stack: StackSettings,
         max_document_characters: int,
         monotonic: Callable[[], float] = time.monotonic,
+        now: Callable[[], datetime] | None = None,
     ) -> None:
+        """``now`` is the wall clock the catalogue's rights gate reads (UTC now when omitted)."""
+
+        self._now = now or (lambda: datetime.now(UTC))
         self._settings = settings
         self._retrieval = retrieval
         self._directory = catalogue_directory
@@ -339,10 +344,16 @@ class ConceptRetrievalService:
         if revision is None:
             return None
         active = self._active
-        if active is not None and active.revision == revision:
+        if active is not None and active.revision == revision and not self._rights_lapsed(active):
             return active
         self._kick(revision)
         return None
+
+    def _rights_lapsed(self, active: _Active) -> bool:
+        """Whether a rights policy that admitted the catalogue's assets has expired since."""
+
+        horizon = active.catalogue.catalogue.rights_horizon
+        return horizon is not None and self._now() >= horizon
 
     def _kick(self, revision: str) -> None:
         if self._closed or (self._build is not None and not self._build.done()):
@@ -354,7 +365,11 @@ class ConceptRetrievalService:
         async with asyncio.timeout(self._settings.catalogue_build_seconds):
             records = await self._load_records()
             catalogue = await asyncio.to_thread(
-                build_concept_catalogue, records, text_projection=self._retrieval.text_projection
+                build_concept_catalogue,
+                records,
+                text_projection=self._retrieval.text_projection,
+                evaluated_at=self._now(),
+                rights_class_uses=self._retrieval.rights_class_uses,
             )
             if any(len(item.text) > self._max_document for item in catalogue.concepts):
                 raise ValueError("a concept text exceeds the reranker document bound")

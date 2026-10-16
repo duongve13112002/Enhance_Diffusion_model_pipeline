@@ -55,6 +55,9 @@ class MergedGenerationPlan:
     leak_min_span_bytes: int
     # What the product concept source observed (None for a source that reports none).
     retrieval: RetrievalSummary | None = None
+    # The source answered ok without a complete identity: the pipeline treats the plan as an
+    # untrusted ledger (``ledger_untrusted`` cap, no retrieval, no enhancement).
+    concepts_unbound: bool = False
 
     @property
     def call(self) -> MergedCallResult:
@@ -168,6 +171,7 @@ class MergedGenerationStep:
             descriptor=self._service.descriptor,
             leak_min_span_bytes=self._leak_min_span_bytes,
             retrieval=found.retrieval if isinstance(found, RetrievedConcepts) else None,
+            concepts_unbound=isinstance(found, RetrievedConcepts) and found.identity_unbound,
         )
 
     def apply(

@@ -10,6 +10,12 @@ Fail-closed rules (decision 407, M2 survival rule):
 * any failure of the route (transport, timeout, refusal, a response the contract or this module
   refuses) returns no concepts; every reference of the job then has no concept bound and drops,
   so the job is capped, never passed, and nothing falls back to another model or the cloud;
+* an ``ok`` reply whose identity (snapshot and the five component digests) is missing or
+  malformed returns no concepts with the failure ``identity_unbound``; the planners read it as an
+  untrusted plan (``RetrievedConcepts.identity_unbound``), which is stricter than a plain failure;
+* a name is accepted only in the form the catalogue emits (NFC, trimmed). The client holds no
+  catalogue (service isolation), so it cannot compare an id with its label; that comparison is
+  the service's, whose response is built from one catalogue entry per id;
 * a concept without a source span of the original prompt (``whole_only``, ``restored_only``) is
   unbound in an edit and its reference drops;
 * ``edit_inputs`` binds a concept to the requirements whose source excerpt contains one of its
@@ -23,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal
@@ -31,6 +38,7 @@ from pydantic import ValidationError
 
 from image_correction.concept_mentions import normalize_query
 from image_correction.concept_retrieval_client import (
+    IDENTITY_UNBOUND,
     ConceptRetrievalClientError,
     KnowledgeConceptClient,
 )
@@ -124,6 +132,12 @@ class RetrievedConcepts(tuple[RetrievedConcept, ...]):
         built = super().__new__(cls, concepts)
         built.retrieval = retrieval
         return built
+
+    @property
+    def identity_unbound(self) -> bool:
+        """Whether the route answered ok without a complete identity (the plan is untrusted)."""
+
+        return self.retrieval is not None and self.retrieval.failure == IDENTITY_UNBOUND
 
 
 class KnowledgeConceptSource:
@@ -284,7 +298,15 @@ def rehydrate(
     )
 
 
+def _check_label(item: ConceptEvidenceWire) -> None:
+    """Refuse a name in another form than the catalogue emits (NFC, trimmed)."""
+
+    if item.name != unicodedata.normalize("NFC", item.name).strip():
+        raise _RefusedError("a concept name is not in the catalogue's canonical form")
+
+
 def _hydrate(item: ConceptEvidenceWire, normalized: str) -> RetrievedConceptEvidence:
+    _check_label(item)
     spans: list[tuple[int, int]] = []
     texts: list[str] = []
     for span in item.mention_spans:

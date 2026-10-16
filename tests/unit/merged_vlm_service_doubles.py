@@ -265,6 +265,16 @@ SUMMARY = RetrievalSummary(
 )
 
 
+UNBOUND = RetrievalSummary(
+    status="failed",
+    failure="identity_unbound",
+    identity=None,
+    sent=0,
+    withheld=0,
+    seconds=0.0,
+)
+
+
 @dataclass
 class ReportingConceptSourceDouble(ConceptSourceDouble):
     """Labelled source that reports a retrieval summary like the product source does."""

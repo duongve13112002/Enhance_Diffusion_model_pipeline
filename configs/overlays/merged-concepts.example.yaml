@@ -10,7 +10,8 @@
 # yields no concepts, so every reference of the job drops and the job is capped (never a pass,
 # never a cloud fallback). The retrieval deadline counts with the merged stage budget against
 # generation_pipeline.deadlines.planning_seconds and correction.service.planning_timeout_seconds.
-# The deadlines are unmeasured proposals that the GPU round replaces.
+# The deadlines are unmeasured proposals that the GPU round replaces (this 8 GB copy: 150.0 s; an
+# H200 host proposes 20.0 s, see the budget table in tasks/R3_CONCEPT_WIRING_TASK.md).
 merged_vlm:
   mode: "on"
   concepts:
