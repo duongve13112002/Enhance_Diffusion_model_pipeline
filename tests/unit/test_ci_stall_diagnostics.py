@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import pytest
+from _pytest.faulthandler import fault_handler_stderr_fd_key
 
 from tests.support.ci_heartbeat import (
     INTERVAL_VARIABLE,
@@ -22,6 +23,7 @@ from tests.support.ci_heartbeat import (
     host_figures,
     parse_interval,
 )
+from tests.support.pytest_safety import rearm_stall_timer
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "cpu-ci.yml"
@@ -173,6 +175,70 @@ def test_the_pinned_pytest_has_the_exit_on_timeout_option(request: pytest.Fixtur
     # and False elsewhere; what must hold is that pytest registers the key as a boolean option
     # (getini raises ValueError for an unknown key, which `-o` alone only warns about).
     assert isinstance(request.config.getini("faulthandler_exit_on_timeout"), bool)
+
+
+class _RecordingTimer:
+    """Labelled double for the faulthandler module; no real timer is ever armed."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[float, object, bool]] = []
+
+    def dump_traceback_later(self, timeout: float, *, file: object, exit: bool) -> None:
+        self.calls.append((timeout, file, exit))
+
+
+def _ini_values(monkeypatch: pytest.MonkeyPatch, config: pytest.Config, **values: object) -> None:
+    original = config.getini
+    monkeypatch.setattr(config, "getini", lambda name: values.get(name, original(name)))
+
+
+def test_a_failed_test_gets_its_stall_timer_back_for_the_teardown(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # pytest's own pytest_exception_interact cancels the timer, which left the teardown of a
+    # failed test unguarded (R3-CI-FIX10). The timeout and the exit flag come from the options.
+    _ini_values(
+        monkeypatch, request.config, faulthandler_timeout="7.5", faulthandler_exit_on_timeout=True
+    )
+    timer = _RecordingTimer()
+    assert rearm_stall_timer(request.node, timer) is True
+    assert timer.calls == [(7.5, request.config.stash[fault_handler_stderr_fd_key], True)]
+    _ini_values(
+        monkeypatch, request.config, faulthandler_timeout=3, faulthandler_exit_on_timeout=False
+    )
+    assert rearm_stall_timer(request.node, timer) is True
+    assert timer.calls[-1][0::2] == (3.0, False)
+
+
+@pytest.mark.parametrize("timeout", [0, 0.0, "0", "", -1, None])
+def test_the_stall_timer_stays_off_when_no_timeout_is_configured(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, timeout: object
+) -> None:
+    _ini_values(monkeypatch, request.config, faulthandler_timeout=timeout)
+    timer = _RecordingTimer()
+    assert rearm_stall_timer(request.node, timer) is False
+    assert timer.calls == []
+
+
+def test_only_a_test_item_gets_the_stall_timer_back(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A collection error has no protocol wrapper that would cancel a timer armed for it.
+    _ini_values(monkeypatch, request.config, faulthandler_timeout="600")
+    timer = _RecordingTimer()
+    for node in (request.session, request.node.parent, object(), None):
+        assert rearm_stall_timer(node, timer) is False
+    assert timer.calls == []
+
+
+def test_the_conftest_runs_the_rearm_after_pytests_own_cancelling_hook(
+    request: pytest.FixtureRequest,
+) -> None:
+    impls = request.config.pluginmanager.hook.pytest_exception_interact.get_hookimpls()
+    cancelling = [impl for impl in impls if impl.plugin_name.endswith("faulthandler")]
+    rearming = [impl for impl in impls if impl.plugin_name.endswith("conftest.py")]
+    assert len(cancelling) == 1 and cancelling[0].tryfirst
+    assert len(rearming) == 1 and rearming[0].trylast
 
 
 STALL_LINE = re.compile(
