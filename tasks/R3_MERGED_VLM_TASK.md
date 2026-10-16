@@ -1446,6 +1446,22 @@ No new key and no new literal. `edit_check_timeout_seconds` is unchanged (requir
 - **What the next agent must do:** re-review the delta only (`correction_gate.py` check call, `merged_vlm_edit.py` start rule, the F2 table entry, the new tests). M5: measure the per-call latency and lease start (F5), the `check_calls` split (Gemini), the judge's false-accept and false-refuse rates, then set `edit_check_timeout_seconds` and decide on `structured_then_vlm`.
 - **What must not be repeated:** do not add a per-call minimum on top of the start rule; do not read the clock inside the planner (the gate passes the time left, the planner stays testable with plain numbers); do not subtract the reserve from the cap; type invisible characters with `chr()`.
 
+## M3c fix round 1 delta review (Sonnet) (fresh reviewer Sonnet 5.5 `claude-sonnet-5-5`, 2026-10-17, `1befb76f..da8ab5d1`, delta only, read-only)
+
+**Verdict: READY.** F1 to F4 are fixed; no P0 to P2 in the delta. One P3 test-strength note (N1).
+
+| # | Sev | Where | Probe | Observed vs expected | Minimal fix |
+|---|---|---|---|---|---|
+| F1 | fixed | `correction_gate.py:646-657`, `merged_vlm_edit.py:452-453` | Read the path; ran the 3 changed modules (222 tests); mutants A and C | Clock: the runtime builds the deadline with `time.monotonic()` (`correction_runtime.py:1125`) and the gate subtracts `time.monotonic()`, same source (asyncio's `loop.time()` is the same monotonic clock on the default loop). Less than `cap + reserve` left gives `candidate_check_deadline`, 0 calls, bundle equal to the baseline (the tests assert it). The boundary uses `<`, so exactly `cap + reserve` runs; tests at 0.449 / 0.45 / 0.451 / `None`. Both calls end inside the gate deadline: the session's work deadline is `now + cap` and its absolute deadline `now + cap + reserve` (`merged_vlm_service.py:545-548`), every call carries them, and the semaphore wait is under the work deadline. Retries: none in the session. Timeout between the two calls: tested, returns before the gate deadline. Cancellation: tested, slot returned | none |
+| F2 | fixed | `editor_contracts.py:81` | `<ima`+chr(0x2065)+`ge2>` | Refused, as are U+2064, 034F, FE0F, E0100, 180E. The two joiners stay allowed by design. Tests sweep the whole `Default_Ignorable_Code_Point` set and `INJECTED` has U+2065 | none |
+| F3 | fixed | `test_edit_rewrite_compilers.py` | `--hypothesis-profile=explore` on `test_edit_model_check`, `test_edit_rewrite_compilers`, `test_edit_rewrite_gate` | 222 passed (before: the `chr(0xE0100)` failure) | none |
+| F4 | fixed | `test_edit_model_check.py` | read the new digest test | It re-derives the candidate ledger from the rewrite text and asserts equality with the candidate digest and inequality with the plan digest; the implementer's M4 killed it | none |
+| N1 | P3 | `merged_vlm_edit.py:456` | Mutant B: `text_session(..., timeout_seconds=cap * 3)`, tests in `test_edit_model_check.py` and `test_edit_rewrite_gate.py` (120) | **Survived.** No test measures that a hanging judge is cut at the cap (the `hang_first` rows only assert the closed reason). The F1 start rule is only as good as that cap, which is the session's own deadline, unchanged by M3c's F1 fix | Optional: in a `hang_first` row assert the elapsed time is below `cap + reserve + slack`. Not blocking |
+
+Observations (not findings): a check that uses its whole cap on a start at exactly `cap + reserve` left ends at about the gate deadline (the work deadline is the cap, the reserve is only transport cleanup), so the race with the runtime wait is a few microseconds and only on a judge that hangs the full cap. A reserve on top of the cap is conservative; fine.
+
+**Mutants (3, scratch copy, focused modules, `test_slot`, `-n 2`):** A gate reads time `0.0` instead of `time.monotonic()`: killed. C comparison `cap - reserve` instead of `cap + reserve`: killed. B (above): survived (N1). Not run: full suite, GPU, network, paid calls, lint (the author ran it once), the author's other mutants. Scratch `.tmp/m3c-delta` removed; no code, PM-owned file or Git state changed.
+
 ## AUTO PROGRESS 2026-10-16T21:24:28+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-merged-vlm-m3b):
