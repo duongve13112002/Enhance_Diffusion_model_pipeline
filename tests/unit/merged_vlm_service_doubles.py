@@ -70,6 +70,8 @@ PLANNING = MergedPlanningLimits(
 )
 FAST: dict[str, float] = {"local_timeout_seconds": 0.2, "escalation_timeout_seconds": 0.2}
 TARGET = MergedTarget(family="flux2", max_prompt_tokens=512)
+# The reference-leak span the doubles' settings carry (``reference_leak_min_span_bytes``).
+LEAK_SPAN = 24
 EDIT_PROMPT = "Cho bé cầm một tô phở"
 GEN_PROMPT = "a red cat"
 TAG_PROMPT = "entity:cat"

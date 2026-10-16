@@ -38,6 +38,7 @@ from image_correction.correction_pipeline import (
 from image_correction.correction_runtime import DurableCorrectionRuntime
 from image_correction.count_source_counter import editor_count_source_references
 from image_correction.edit_compiler import CompiledEditorInstruction
+from image_correction.edit_rewrite_execution import prepare_edit_rewrite_support
 from image_correction.edit_rounds import run_edit_rounds
 from image_correction.editor_contracts import (
     EditorCapabilities,
@@ -515,9 +516,18 @@ class GeminiCorrectionRouteExecutor:
                 capabilities=self._capabilities,
                 deadline_monotonic=context.deadline_monotonic,
             )
+            # R3-MERGED-VLM M3b: the first full-plan pass alone carries the bound edit rewrite
+            # (the identity when the merged step is off); rounds below get ``support`` without it.
+            first_support, _ = prepare_edit_rewrite_support(
+                registry=self._registry,
+                authorization=authorization,
+                support=support,
+                resolved=self._resolved,
+                route_has_rewrite_form=True,
+            )
             binding = composer.compose(
                 context.authorization_id,
-                support,
+                first_support,
                 auto_reference_store=(
                     self._registry.store if auto_references is not None else None
                 ),

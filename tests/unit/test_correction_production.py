@@ -65,6 +65,7 @@ def test_production_composition_requires_injected_trusted_gateway_before_setup()
         settings=SimpleNamespace(
             generation_pipeline=None,
             count_verification=None,
+            merged_vlm=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=True, gateway_actor_id=None
@@ -336,6 +337,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
         settings=SimpleNamespace(
             generation_pipeline=None,
             count_verification=None,
+            merged_vlm=None,
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 service=service,
@@ -500,6 +502,7 @@ def test_managed_editor_project_route_is_refused_before_any_store_opens(
         settings=SimpleNamespace(
             generation_pipeline=None,
             count_verification=None,
+            merged_vlm=None,
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 region_replan_max_attempts=1,
@@ -791,6 +794,7 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
         settings=SimpleNamespace(
             generation_pipeline=None,
             count_verification=None,
+            merged_vlm=None,
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=False, trusted_gateway_required=False, gateway_actor_id=None
@@ -806,6 +810,7 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
         settings=SimpleNamespace(
             generation_pipeline=None,
             count_verification=None,
+            merged_vlm=None,
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 region_replan_max_attempts=1,
@@ -908,11 +913,15 @@ def _pre_review_budget_check(
     plan_override=None,
     mask_transports=None,
     route_callbacks=None,
+    merged_mode=None,
+    captured_out=None,
 ):
     """Compose production with test doubles and return its captured pre-review check.
 
     ``mask_transports`` maps a route to its qualified capability's mask transport (default
-    ``none``); ``route_callbacks`` receives the callbacks production binds per route.
+    ``none``); ``route_callbacks`` receives the callbacks production binds per route;
+    ``merged_mode`` stands in for ``merged_vlm.mode`` and ``captured_out`` receives every keyword
+    production passes to the requirement runtime (R3-MERGED-VLM M3b).
     """
 
     from test_audit_plan import valid_plan, validate
@@ -961,6 +970,7 @@ def _pre_review_budget_check(
         settings=SimpleNamespace(
             generation_pipeline=None,
             count_verification=None,
+            merged_vlm=None if merged_mode is None else SimpleNamespace(mode=merged_mode),
             correction=SimpleNamespace(
                 review=SimpleNamespace(automatic_add=None),
                 region_replan_max_attempts=1,
@@ -1027,6 +1037,8 @@ def _pre_review_budget_check(
     plan = validate(payload) if plan_override is None else plan_override
     invocation = SimpleNamespace(request=SimpleNamespace(request_id="pre-review-job"))
     pre_review_check = captured["pre_review_check"]
+    if captured_out is not None:
+        captured_out.update(captured)
     return lambda: pre_review_check(plan, invocation)
 
 

@@ -25,9 +25,12 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
+from typing import Final
 
 from image_correction.merged_vlm_contract import RetrievedConcept
 
+# Safety-bound closed reason: a model-written prompt carries reference text (R-261, zero leaks).
+REFERENCE_TEXT_LEAK: Final = "merged_reference_text_leak"
 # Safety-bound: the general categories that carry meaning (letters, numbers, combining marks).
 _KEPT_CATEGORIES = frozenset({"L", "N", "M"})
 
@@ -118,4 +121,4 @@ def carries_reference_text(
     return False
 
 
-__all__ = ["carries_reference_text", "letters_only", "minimal_spans"]
+__all__ = ["REFERENCE_TEXT_LEAK", "carries_reference_text", "letters_only", "minimal_spans"]
