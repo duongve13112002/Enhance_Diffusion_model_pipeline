@@ -939,7 +939,7 @@ def test_two_processes_never_exceed_the_job_or_day_cap(tmp_path: Path) -> None:
         for child in children:
             if child.poll() is None:
                 child.kill()
-                child.communicate()
+                child.communicate(timeout=30)
     assert sum(results) == 20
     counts = store.escalation_counts("shared-job")
     assert counts["consumed_or_held_24h"] == 20 and counts["job_consumed_or_held"] == 3

@@ -66,3 +66,4 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 ## Recent entries
 
 - 2026-10-16 mutants "killed" against unmutated code. Symptom: mutant runs reported kills while testing the worktree. Root cause: `pytest -c <worktree>/pyproject.toml` (`pythonpath = src`) imports the worktree `src`, not the scratch copy. Prevention: set `PYTHONPATH` and `-o pythonpath` to the scratch `src` and assert `image_correction.__file__` is under the scratch copy before counting a mutant.
+- 2026-10-16 CI shard 4 hangs at 96% on both OSes and a `-q` log cannot name the stuck test. Root cause: unknown yet (no stack dump; the shard ran to the end locally). Prevention: the Ubuntu CI passes `-o faulthandler_timeout=900` and dumps stacks after 900 s; Windows still refuses the timer (CPython 3.12.10 crash), see `tests/support/pytest_safety.py`.

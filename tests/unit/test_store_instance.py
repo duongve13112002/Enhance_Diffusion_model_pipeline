@@ -60,6 +60,7 @@ from image_correction.store_interfaces import (
     JobStore,
     KnowledgeStore,
 )
+from tests.support.bounded_io import bounded_readline
 from tests.unit.auto_reference_doubles import NOW
 from tests.unit.generation_pipeline_doubles import (
     ScriptedStages,
@@ -104,8 +105,31 @@ def _environment(scratch: Path) -> dict[str, str]:
     }
 
 
+# Test-only bound: Windows frees a dead process's lock late (it is not dropped in the
+# instant ``wait`` returns), so the first attempt after a holder's exit can still conflict.
+RELEASE_LATENCY_SECONDS = 10.0
+
+
+def _wait_until_released(database: Path) -> None:
+    """Take and drop the store lock, retrying while it still looks held; a lock still held
+    after the bound is a stranded store and raises."""
+
+    deadline = time.monotonic() + RELEASE_LATENCY_SECONDS
+    while True:
+        try:
+            hold_store_instance(database).release()
+            return
+        except ServiceInstanceConflictError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+
+
 @contextmanager
 def _holder(database: Path) -> Iterator[subprocess.Popen[bytes]]:
+    """Run a child that holds the store; leaving the block ends it and waits for the lock
+    to be free, so the code after the block never races the OS's lock release."""
+
     child = subprocess.Popen(
         [sys.executable, "-c", HOLDER, str(database)],
         stdin=subprocess.PIPE,
@@ -115,7 +139,8 @@ def _holder(database: Path) -> Iterator[subprocess.Popen[bytes]]:
     )
     try:
         assert child.stdout is not None
-        assert child.stdout.readline().strip() == b"held"
+        held = bounded_readline(child.stdout, what="the store holder's 'held' line")
+        assert held.strip() == b"held"
         yield child
     finally:
         if child.poll() is None:
@@ -124,6 +149,7 @@ def _holder(database: Path) -> Iterator[subprocess.Popen[bytes]]:
         for stream in (child.stdin, child.stdout):
             if stream is not None:
                 stream.close()
+    _wait_until_released(database)
 
 
 def _release_holder(child: subprocess.Popen[bytes]) -> None:
@@ -170,16 +196,19 @@ def test_a_killed_holder_never_strands_the_store(tmp_path: Path) -> None:
     with _holder(database) as child:
         child.kill()
         child.wait(timeout=10)
-    # The OS drops the lock with the process; poll its (Windows) release latency, bounded.
-    deadline = time.monotonic() + 10.0
-    while True:
-        try:
-            hold_store_instance(database).release()
-            return
-        except ServiceInstanceConflictError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.05)
+    # The OS drops the lock with the process; ``_holder`` polled its release latency, bounded.
+    assert _probe(database) == "held"
+
+
+def test_the_release_poll_still_refuses_a_store_that_stays_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = _database(tmp_path)
+    # The bound is restored before the holder's own exit poll runs (contexts exit in reverse).
+    with _holder(database), monkeypatch.context() as bounded:
+        bounded.setattr(sys.modules[__name__], "RELEASE_LATENCY_SECONDS", 0.2)
+        with pytest.raises(ServiceInstanceConflictError, match="another process"):
+            _wait_until_released(database)
 
 
 def test_holders_in_one_process_share_the_lock_until_the_last_release(tmp_path: Path) -> None:

@@ -440,7 +440,7 @@ async def test_cancel_versus_conclude_race_ends_in_one_state(project_tmp) -> Non
     for index in range(8):
         job_id = f"race-{index}"
         _coordinator, paused = await parked_job(store, job_id)
-        barrier = threading.Barrier(2)
+        barrier = threading.Barrier(2, timeout=30)
         outcomes: dict[str, object] = {}
 
         def conclude(job_id=job_id, etag=paused.etag, barrier=barrier, outcomes=outcomes) -> None:

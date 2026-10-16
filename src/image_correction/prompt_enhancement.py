@@ -1060,28 +1060,38 @@ class PromptEnhancer:
         shared_token = SHARED_STARTUP_BUDGET.set(True)
         timer = "none"
         entered: float | None = None
-        calls_done = False
+        calls_done = calls_failed = False
         try:
             async with asyncio.timeout_at(shutdown_deadline):
                 async with self._context(shutdown_deadline, work_deadline) as client:
                     entered = loop.time()
                     try:
                         async with asyncio.timeout_at(work_deadline):
-                            outcome = await self._calls(
-                                client,
-                                **call_kwargs,
-                                work_deadline=work_deadline,
-                                lineage=lineage,
-                                timing=timing,
-                            )
+                            try:
+                                outcome = await self._calls(
+                                    client,
+                                    **call_kwargs,
+                                    work_deadline=work_deadline,
+                                    lineage=lineage,
+                                    timing=timing,
+                                )
+                            except Exception:
+                                calls_failed = True
+                                raise
                             calls_done = True
                     except TimeoutError:
                         outcome = (None, "timeout")
                         timer = "work_deadline"
         except TimeoutError:
             # A work-deadline timeout already decided the outcome (the model ran out of
-            # time); only an otherwise unexplained overrun is the infrastructure's.
-            if timer != "work_deadline":
+            # time); only an otherwise unexplained overrun is the infrastructure's. A loop
+            # stall can make both deadlines due in one iteration: both timers then cancel
+            # the task, the inner one re-raises ``CancelledError`` instead of ``TimeoutError``
+            # and only this outer handler sees it. The work deadline is the earlier one, so
+            # calls that had started and neither returned nor failed ran out of time first.
+            if entered is not None and not (calls_done or calls_failed):
+                outcome, timer = (None, "timeout"), "work_deadline"
+            elif timer != "work_deadline":
                 reason = ENHANCER_STARTUP_TIMEOUT if entered is None else ENHANCER_SHUTDOWN_TIMEOUT
                 outcome, timer = (None, reason), "shutdown_deadline"
         except asyncio.CancelledError:
