@@ -71,6 +71,7 @@ from image_correction.qwen_client import (
     QwenClient,
     QwenClientError,
 )
+from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.requirement_reconciliation import (
     ObservationReconciliation,
@@ -218,6 +219,9 @@ class AuditExecution:
     # Non-sensitive placement reason codes that explain a REVIEW plan to the gate.
     review_reason_codes: tuple[str, ...] = ()
     placement_proposal: PlacementProposalEvidence | None = None
+    # B4b: the observation verdicts of an observation-first audit, kept so a region re-plan can
+    # re-run only the edit call on the same readings. None for any other protocol.
+    observation: tuple[ObservationVerdict, ...] | None = None
 
 
 # Qwen client failures that judge the reply rather than the endpoint. A placement reply
@@ -481,6 +485,103 @@ class QwenAuditService:
             repaired=False,
             review_reason_codes=(() if placements is None else placements.review_reason_codes()),
             placement_proposal=placement_proposal,
+            observation=verdicts,
+        )
+
+    def replan_region(
+        self,
+        invocation: AuditInvocation,
+        *,
+        verdicts: tuple[ObservationVerdict, ...],
+        hint: RegionHint,
+        attempt: int,
+        timeout_seconds: float | None,
+    ) -> AuditExecution:
+        """B4b: re-run only the edit call, told where the user allows a change.
+
+        The ledger and the verdicts are the first audit's, so the same requirements are
+        violated and the reply passes the same parser and plan validator as a first plan. Only
+        the targets may differ; the caller decides acceptance by pixels, never by this reply.
+        One call, no repair, bounded by ``timeout_seconds``; the replies are stored under
+        their own ``replan-region-<attempt>`` namespace.
+        """
+
+        ledger = invocation.trusted_requirement_ledger
+        if (
+            self._protocol != "observation_first_v1"
+            or ledger is None
+            or ledger.status is not LedgerStatus.COMPLETE
+            or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+            or ledger.upgraded_from_version is not None
+            or not isinstance(hint, RegionHint)
+            or type(attempt) is not int
+            or attempt < 1
+            or len(verdicts) != len(ledger.requirements)
+            or (
+                timeout_seconds is not None
+                and (not math.isfinite(timeout_seconds) or timeout_seconds <= 0)
+            )
+        ):
+            raise AuditExecutionError("region-replan-unsupported")
+        violated = violated_indices(verdicts)
+        if not violated:
+            raise AuditExecutionError("region-replan-unsupported")
+        request = invocation.request
+        context = invocation.validation_context()
+        source = invocation.source_image.manifest
+        responses: list[OwnedRawResponse] = []
+        try:
+            with self._service_context(), self._client_context() as client:
+                with self._active_lock:
+                    if request.request_id in self._active_clients:
+                        raise AuditExecutionError("duplicate-active-audit")
+                    self._active_clients[request.request_id] = client
+                try:
+                    prompt, schema = render_edit_prompt(
+                        ledger=ledger,
+                        verdicts=verdicts,
+                        violated_indices=violated,
+                        original_prompt=request.original_prompt,
+                        policy=request.policy,
+                        source=source,
+                        region_hint=hint,
+                    )
+                    planned = client.request_validated(
+                        prompt=prompt,
+                        images=(invocation.source_image,),
+                        owner_run_id=request.request_id,
+                        validator=lambda payload: parse_edit_proposals(
+                            ledger, payload, violated, request.policy
+                        ),
+                        expected_schema=schema,
+                        timeout_seconds=timeout_seconds,
+                    )
+                    responses.extend(planned.raw_responses)
+                finally:
+                    with self._active_lock:
+                        self._active_clients.pop(request.request_id, None)
+            plan = AuditPlan.validate_payload(
+                assemble_audit_plan(ledger=ledger, verdicts=verdicts, proposals=planned.value),
+                context=context,
+            )
+        except QwenClientError as error:
+            artifacts = self._persist_raw_responses_redacted(
+                request, (*responses, *error.raw_responses), region_attempt=attempt
+            )
+            raise AuditExecutionError(error.code, artifacts) from error
+        except (ObservationAuditError, ValidationError) as error:
+            artifacts = self._persist_raw_responses_redacted(
+                request, responses, region_attempt=attempt
+            )
+            raise AuditExecutionError("observation-audit-plan-invalid", artifacts) from error
+        return self._finish(
+            invocation,
+            plan=plan,
+            prompt=prompt,
+            raw_responses=tuple(responses),
+            repaired=False,
+            region_attempt=attempt,
+            observation=verdicts,
         )
 
     def replan_placement(
@@ -851,9 +952,14 @@ class QwenAuditService:
         review_reason_codes: tuple[str, ...] = (),
         placement_proposal: PlacementProposalEvidence | None = None,
         route_index: int | None = None,
+        region_attempt: int | None = None,
+        observation: tuple[ObservationVerdict, ...] | None = None,
     ) -> AuditExecution:
         artifacts = self._persist_raw_responses_redacted(
-            invocation.request, raw_responses, route_index=route_index
+            invocation.request,
+            raw_responses,
+            route_index=route_index,
+            region_attempt=region_attempt,
         )
         if not artifacts or len(artifacts) != len(raw_responses):
             raise AuditExecutionError("qwen-audit-response-artifact-missing")
@@ -893,6 +999,7 @@ class QwenAuditService:
             qwen_live_receipt=receipt,
             review_reason_codes=review_reason_codes,
             placement_proposal=placement_proposal,
+            observation=observation,
         )
 
     def cancel(self, request_id: str) -> None:
@@ -910,10 +1017,15 @@ class QwenAuditService:
         *,
         route_index: int | None = None,
         namespace: str | None = None,
+        region_attempt: int | None = None,
     ) -> tuple[ArtifactRecord, ...]:
         try:
             return self._persist_raw_responses(
-                request, responses, route_index=route_index, namespace=namespace
+                request,
+                responses,
+                route_index=route_index,
+                namespace=namespace,
+                region_attempt=region_attempt,
             )
         except AuditExecutionError:
             raise
@@ -927,6 +1039,7 @@ class QwenAuditService:
         *,
         route_index: int | None = None,
         namespace: str | None = None,
+        region_attempt: int | None = None,
     ) -> tuple[ArtifactRecord, ...]:
         run_directory = self._paths.resolve(
             request.output_dir,
@@ -941,6 +1054,13 @@ class QwenAuditService:
                 raise AuditExecutionError("raw-response-namespace-invalid")
             response_directory = response_directory / namespace
             id_prefix = f"vlm-c{namespace.removeprefix('count-removal-')[:16]}"
+        elif region_attempt is not None:
+            # B4b: a region re-plan's reply may repeat the first plan's bytes (greedy decoding),
+            # so each attempt keeps its own directory and identifier namespace.
+            if route_index is not None or type(region_attempt) is not int or region_attempt < 1:
+                raise AuditExecutionError("raw-response-namespace-invalid")
+            response_directory = response_directory / f"replan-region-{region_attempt:02d}"
+            id_prefix = f"vlm-g{region_attempt}"
         elif route_index is not None:
             # Decision 287a: a re-plan's replies may repeat route 0's bytes (greedy decoding),
             # so each route keeps its own directory and identifier namespace.

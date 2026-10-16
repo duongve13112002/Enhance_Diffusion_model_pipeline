@@ -10,7 +10,7 @@ import math
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -1112,18 +1112,21 @@ class DurableCorrectionRuntime:
         if not started:
             return running, None
         job = running
+        timeout_seconds = min(
+            self._settings.planning_timeout_seconds,
+            max(
+                0.0,
+                (running.deadline_at - datetime.now(UTC)).total_seconds(),
+            ),
+        )
+        # B4b: the gate's region re-plan starts an attempt only while this instant is ahead.
         gate_task = asyncio.create_task(
-            self._requirements.coordinator.run(invocation),
+            self._requirements.coordinator.run(
+                replace(invocation, deadline_monotonic=time.monotonic() + timeout_seconds)
+            ),
             name=f"correction-planning-gate:{job.job_id}",
         )
         try:
-            timeout_seconds = min(
-                self._settings.planning_timeout_seconds,
-                max(
-                    0.0,
-                    (running.deadline_at - datetime.now(UTC)).total_seconds(),
-                ),
-            )
             done, _pending = await asyncio.wait(
                 (gate_task,),
                 timeout=timeout_seconds,

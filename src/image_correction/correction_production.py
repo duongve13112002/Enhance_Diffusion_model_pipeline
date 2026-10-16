@@ -106,6 +106,7 @@ from image_correction.qwen_prompt_tokens import (
 )
 from image_correction.reference_pipeline import BoundReferenceContext, InputRefusalCode
 from image_correction.reference_prompt_compiler import ReferencePromptError
+from image_correction.region_replan import RegionReplanHook, RegionVerdict
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.requirement_runtime import (
     RequirementAuditRuntime,
@@ -450,6 +451,7 @@ def correction_production_from_settings(
     requirement_runtime = requirement_audit_runtime_from_settings(
         resolved,
         pre_review_check=pre_review_check if flux_budget_routes or qwen_budget_routes else None,
+        region_replan=_region_replan_hook(resolved, lambda: runtime),
     )
     source_counter = _source_counter(resolved)
     runtime = DurableCorrectionRuntime(
@@ -1046,6 +1048,34 @@ def _replan_automatic_placement(
         config_sha256=config_sha256,
         editor_seed=correction.review.placement_editor_seed,
     )
+
+
+def _region_replan_hook(
+    resolved: ResolvedRuntimeSettings,
+    runtime_loader: Callable[[], DurableCorrectionRuntime],
+) -> RegionReplanHook:
+    """B4b: the planning gate's region re-plan, with the profile's cap and a SAM check.
+
+    The cap is ``correction.region_replan_max_attempts`` (no source default or ceiling). The
+    check SAM-previews an in-memory plan against the job's user mask on demand and releases
+    SAM before the next planner call; the runtime is read late because it is built after the
+    gate.
+    """
+    correction = resolved.settings.correction
+    if correction is None:
+        raise CorrectionProductionError("region re-plan settings are unavailable")
+    sam_executor = _support_preview_executor(resolved)
+
+    def check(
+        plan: AuditPlan, job_id: str, deadline_monotonic: float | None
+    ) -> RegionVerdict | None:
+        from .correction_review_operator import check_plan_region
+
+        return check_plan_region(
+            resolved, runtime_loader(), sam_executor, plan, job_id, deadline_monotonic
+        )
+
+    return RegionReplanHook(max_attempts=correction.region_replan_max_attempts, check=check)
 
 
 def _support_preview_executor(resolved: ResolvedRuntimeSettings) -> SamSupportExecutor:

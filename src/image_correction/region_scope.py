@@ -14,9 +14,24 @@ and the visual request), so a job with a dropped edit can never pass.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 
 from image_correction.audit_plan import AuditPlan
+from image_correction.masking import combine_masks, intersect_masks
+
+
+def edit_has_support_in_mask(
+    region_masks: Sequence[bytes], user_mask: bytes, *, width: int, height: int
+) -> bool:
+    """Whether an edit's own support (the union of its region masks) meets the user mask.
+
+    The one geometry of the region question: the B4a drop at execution and the B4b re-plan
+    trigger at planning both ask it, so the two cannot drift. An edit with no region mask is a
+    binding error (``MaskValidationError``), never silently "outside".
+    """
+
+    union = combine_masks(tuple(region_masks), width=width, height=height)
+    return intersect_masks((union.png, user_mask), width=width, height=height) is not None
 
 
 def validated_drop(plan: AuditPlan, dropped: Collection[str]) -> tuple[str, ...]:

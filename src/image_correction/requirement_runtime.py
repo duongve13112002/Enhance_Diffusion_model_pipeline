@@ -77,6 +77,7 @@ from image_correction.qwen_client import (
 )
 from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
 from image_correction.qwen_service import QwenSupervisorPool
+from image_correction.region_replan import RegionReplanHook
 from image_correction.requirement_ledger import QWEN_PLANNER_PROVIDER_ID
 from image_correction.requirement_planner import (
     PlannerDeploymentMode,
@@ -195,6 +196,7 @@ def requirement_audit_runtime_from_settings(
     secret_loader: SecretLoader | None = None,
     pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
     auto_reference_client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
+    region_replan: RegionReplanHook | None = None,
 ) -> RequirementAuditRuntime:
     """Compose the non-executable planner/audit gate without starting a service.
 
@@ -397,6 +399,7 @@ def requirement_audit_runtime_from_settings(
             planner=planner,
             auditor=auditor,
             pre_review_check=pre_review_check,
+            region_replan=region_replan,
             auto_references=auto_reference_stage_from_settings(
                 resolved,
                 planner_settings=planner_settings,

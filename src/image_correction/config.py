@@ -7494,6 +7494,10 @@ class CorrectionSettings(FrozenConfigModel):
     support_preview: SupportPreviewSettings
     # R3-ALWAYS-IMAGE (decision 315): required, never defaulted; a missing block is refused.
     best_effort_edit: CorrectionBestEffortEditSettings
+    # R3-ALWAYS-IMAGE B4b (decisions 315, 378; example E6): how many times the planning gate asks
+    # for a plan inside the user's mask when every edit lies outside it. A deployment choice with
+    # no source ceiling and no default; 0 turns the re-plan off. Required, never defaulted.
+    region_replan_max_attempts: StrictInt = Field(ge=0)
     # R3-A3: optional for ignored local profiles written before it; absent means off.
     # Every tracked profile declares it (test_auto_reference_config).
     references: CorrectionReferenceSettings | None = Field(

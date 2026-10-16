@@ -137,10 +137,12 @@ from image_correction.evaluation_replay import (
 )
 from image_correction.image_headers import read_encoded_image_header, require_single_frame_image
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
-from image_correction.masking import combine_masks, intersect_masks
+from image_correction.masking import combine_masks, intersect_masks, validate_mask_png
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import BoundReferenceContext, ReferencePipelineError
+from image_correction.region_replan import RegionCheckError, RegionVerdict, hint_box_percent
+from image_correction.region_scope import edit_has_support_in_mask
 from image_correction.requirement_ledger import (
     LEDGER_CONTRACT_VERSION,
     QWEN_PLANNER_PROVIDER_ID,
@@ -189,6 +191,7 @@ from image_correction.support_assembly import (
     SamSupportExecutor,
     SupportAssemblyEvidence,
     SupportAssemblyRequest,
+    _effective_region_ids,
     _preflight,
     _resolve_regions,
     _source_payload,
@@ -207,6 +210,7 @@ from image_correction.support_preview import (
     RelationEnvelopeApproval,
     RelationEnvelopeSelection,
     SupportPreviewError,
+    _validated_candidate_masks,
     canonical_json,
     create_support_preview,
     load_stored_preview,
@@ -523,6 +527,154 @@ def preview_reviewed_support(
         )
     result["editor_invoked"] = False
     return result
+
+
+def check_plan_region(
+    resolved: ResolvedRuntimeSettings,
+    runtime: DurableCorrectionRuntime,
+    sam_executor: SamSupportExecutor,
+    plan: AuditPlan,
+    job_id: str,
+    deadline_monotonic: float | None,
+) -> RegionVerdict | None:
+    """B4b: SAM-preview one in-memory plan and ask whether any edit meets the user's mask.
+
+    Planning-gate seam of the region re-plan. Nothing is stored and nothing is granted: the
+    result is a verdict for the gate's trigger, while execution (support assembly) stays the
+    authority. ``None`` means the job has no user mask. The mask is re-verified against the
+    request digest on every call (``load_request_assets``) and its digest is returned so the
+    gate can refuse a mask that changed between attempts. Any SAM, binding or geometry failure
+    raises ``RegionCheckError``: a plan that cannot be checked is never "in region".
+    """
+
+    correction = resolved.settings.correction
+    if correction is None:
+        raise RegionCheckError("mask_unavailable")
+    store = runtime.store
+    job = store.get_job(job_id)
+    if job is None:
+        raise RegionCheckError("mask_unavailable")
+    try:
+        assets = runtime.load_request_assets(
+            job_id, cloud_editor=False, evaluated_at=datetime.now(UTC)
+        )
+    except CorrectionRuntimeError:
+        raise RegionCheckError("mask_unavailable") from None
+    user_mask = assets.user_mask
+    if user_mask is None:
+        return None
+    request = assets.references.correction_request
+    plan_sha256 = canonical_plan_sha256(plan)
+    try:
+        replay = ReviewedPlanReplay(
+            plan=plan,
+            provenance=ReviewedPlanProvenance(
+                replay_id="region-" + plan_sha256[:24],
+                plan_id="plan-" + plan_sha256[:24],
+                evidence_source=PlannerEvidenceSource.QWEN_LIVE,
+                planner_provider_id=QWEN_PLANNER_PROVIDER_ID,
+                planner_model_id=configured_planner_identity(resolved)[1],
+                prompt_revision="V06",
+                prompt_sha256=hashlib.sha256(request.original_prompt.encode()).hexdigest(),
+                source_sha256=request.source_sha256,
+                config_sha256=runtime_config_sha256(resolved),
+                plan_sha256=plan_sha256,
+                reviewed=True,
+                frozen=True,
+                reviewed_by=job.actor_id,
+            ),
+        )
+        support = SupportAssemblyRequest(
+            job_id=job_id,
+            source_image_id=request.source_image_id,
+            source_bytes=assets.source_bytes,
+            reviewed_plan=replay,
+            capabilities=None,
+            policy=request.policy,
+            evidence=None,
+            expected_sam_provenance=_preview_sam_provenance(
+                resolved.settings.require_segmentation(), correction.support_preview
+            ),
+            max_image_pixels=correction.service.max_image_pixels,
+            sam_timeout_seconds=correction.service.support_timeout_seconds,
+            deadline_monotonic=min(
+                float("inf") if deadline_monotonic is None else deadline_monotonic,
+                time.monotonic() + correction.service.support_timeout_seconds,
+            ),
+            support_preview_settings=correction.support_preview,
+        )
+        payload = create_support_preview(
+            support,
+            sam_executor,
+            max_bytes=correction.service.max_metadata_bytes,
+            cancel_requested=lambda: bool(
+                (current := store.get_job(job_id)) is None or current.cancel_requested
+            ),
+        )
+        return region_verdict_from_preview(payload, support, plan, user_mask)
+    except SupportPreviewError:
+        raise RegionCheckError("sam_preview_failed") from None
+    except (ValueError, TypeError, KeyError):
+        raise RegionCheckError("sam_preview_failed") from None
+
+
+def region_verdict_from_preview(
+    payload: bytes, support: SupportAssemblyRequest, plan: AuditPlan, user_mask: bytes
+) -> RegionVerdict:
+    """The pixel test of the gate re-plan: does any edit's SAM support meet the user's mask?
+
+    ``payload`` is the SAM preview of ``plan`` under ``support``. An edit counts only when every
+    region it uses has SAM candidates and their union shares at least one pixel with the mask.
+    """
+
+    preview = validate_json_bounded(
+        FrozenSupportPreview, payload, strict=True, max_depth=MAX_STORED_JSON_DEPTH
+    )
+    size = _source_payload(support).descriptor.size
+    width, height = size.width, size.height
+    if preview.response is None:
+        raise RegionCheckError("sam_preview_failed")
+    unions: dict[str, bytes] = {}
+    for entry in preview.regions:
+        masks = _validated_candidate_masks(preview.response, entry.region_id, support)
+        if masks:
+            unions[entry.region_id] = combine_masks(masks, width=width, height=height).png
+    in_region = False
+    for edit in plan.edits:
+        region_ids = _effective_region_ids(plan.model_copy(update={"edits": (edit,)}))
+        if (
+            region_ids
+            and all(region_id in unions for region_id in region_ids)
+            and edit_has_support_in_mask(
+                [unions[region_id] for region_id in region_ids],
+                user_mask,
+                width=width,
+                height=height,
+            )
+        ):
+            in_region = True
+            break
+    validated_mask = validate_mask_png(user_mask, width=width, height=height)
+    return RegionVerdict(
+        in_region=in_region,
+        user_mask_sha256=hashlib.sha256(user_mask).hexdigest(),
+        support_mask_sha256=(
+            combine_masks(tuple(unions.values()), width=width, height=height).sha256
+            if unions
+            else None
+        ),
+        sam_response_sha256=preview.sam_response_sha256,
+        box_percent_xyxy=hint_box_percent(
+            (
+                validated_mask.box.x0,
+                validated_mask.box.y0,
+                validated_mask.box.x1,
+                validated_mask.box.y1,
+            ),
+            width=width,
+            height=height,
+        ),
+    )
 
 
 class OperatorReviewError(RuntimeError):
