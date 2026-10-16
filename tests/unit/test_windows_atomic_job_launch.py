@@ -22,6 +22,7 @@ from image_correction.sam3_process_ownership import (
     WindowsOwnedProcess,
     _validate_windows_launch,
 )
+from tests.support.bounded_io import bounded_read, bounded_readline
 from tests.support.project_venv import build_project_venv_root
 
 
@@ -824,7 +825,7 @@ def test_atomic_launch_pipe_and_project_log_round_trip(
             assert process.stdin is not None and process.stdout is not None
             assert process.stdin.write(b"ping") == 4
             process.stdin.close()
-            assert process.stdout.read(4) == b"ping"
+            assert bounded_read(process.stdout, 4, what="the echoed ping") == b"ping"
             assert process.wait(timeout=5.0) == 0
         assert log_path.read_bytes().replace(b"\r\n", b"\n") == b"child-log\n"
     finally:
@@ -865,7 +866,8 @@ def test_real_venv_proxy_and_descendant_are_job_owned_and_reaped(
             cleanup_timeout_seconds=5.0,
         )
         assert process.stdout is not None
-        real_pid, descendant_pid = map(int, process.stdout.readline().split())
+        line = bounded_readline(process.stdout, what="the owned proxy's pid line")
+        real_pid, descendant_pid = map(int, line.split())
         owned = set(job.process_ids())
         assert {process.pid, real_pid, descendant_pid} <= owned
         job.terminate()
@@ -907,7 +909,8 @@ def test_owned_process_close_cancels_running_job_with_configured_bound(
             cleanup_timeout_seconds=5.0,
         )
         assert process.stdout is not None
-        assert process.stdout.readline().strip() == b"ready"
+        ready = bounded_readline(process.stdout, what="the job child's ready line")
+        assert ready.strip() == b"ready"
         with pytest.raises(subprocess.TimeoutExpired):
             process.wait(timeout=0)
         process.close()

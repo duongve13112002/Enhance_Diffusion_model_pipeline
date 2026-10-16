@@ -40,6 +40,7 @@ from image_correction.sam3_worker_protocol import (
     read_frame,
     write_frame,
 )
+from tests.support.bounded_io import bounded_readline
 from tests.support.project_venv import build_project_venv_root
 
 CI_CHILD_DEADLINE_SECONDS = 8.0
@@ -151,7 +152,8 @@ def test_windows_sam_callsite_owns_venv_interpreter_and_descendant(
         job = adapter._job
         assert isinstance(process, WindowsOwnedProcess) and job is not None
         assert process.stdout is not None
-        interpreter_pid, descendant_pid = map(int, process.stdout.readline().split())
+        line = bounded_readline(process.stdout, what="the owned interpreter's pid line")
+        interpreter_pid, descendant_pid = map(int, line.split())
         assert {process.pid, interpreter_pid, descendant_pid} <= set(job.process_ids())
     finally:
         adapter._stop("closed", graceful=False)

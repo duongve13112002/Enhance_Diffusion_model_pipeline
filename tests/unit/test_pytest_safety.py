@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests.support.pytest_safety import faulthandler_timeout_refusal
 
 
 @pytest.mark.parametrize("source", ["override", "ini"])
@@ -70,10 +73,33 @@ def test_pytest_refuses_positive_faulthandler_timeout_before_collection(
     result = subprocess.run(
         command, cwd=root, env=environment, capture_output=True, text=True, timeout=60
     )
-    if timeout == "0":
+    if timeout == "0" or sys.platform != "win32":
+        # Linux has no delayed-timer crash, so only Windows refuses a positive timeout.
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "4 tests collected" in result.stdout
+        assert re.search(r"\d+ tests? collected", result.stdout), result.stdout
     else:
         assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout + result.stderr
         assert "faulthandler_timeout must be <= 0" in result.stderr
         assert "tests collected" not in result.stdout
+
+
+@pytest.mark.parametrize("timeout", ["0.01", "900", 900, 0.5])
+def test_a_positive_timeout_is_refused_on_windows_only(timeout: str | float) -> None:
+    message = faulthandler_timeout_refusal(timeout, "win32")
+    assert message is not None and "faulthandler_timeout must be <= 0" in message
+    for platform in ("linux", "darwin"):
+        assert faulthandler_timeout_refusal(timeout, platform) is None
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+@pytest.mark.parametrize("timeout", [None, "", "0", 0, -1, "-1"])
+def test_no_timer_is_accepted_everywhere(platform: str, timeout: str | float | None) -> None:
+    assert faulthandler_timeout_refusal(timeout, platform) is None
+
+
+def test_the_guard_reads_the_running_platform() -> None:
+    # tests/conftest.py passes ``sys.platform`` itself; the helper only compares names.
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "tests" / "conftest.py").read_text(encoding="utf-8")
+    assert "faulthandler_timeout_refusal(config.getini(" in source
+    assert "sys.platform)" in source

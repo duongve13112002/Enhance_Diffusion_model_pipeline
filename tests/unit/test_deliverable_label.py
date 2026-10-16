@@ -383,6 +383,8 @@ READERS: dict[str, frozenset[str]] = {
     "correction_jobs.py": frozenset({"_parse_deliverable"}),
     "generation_http_client.py": frozenset({"_label_from_headers", "_require_declared"}),
     "generation_pipeline.py": frozenset({"_correction_image", "deliverable_image"}),
+    # The live client re-validates a receipt's label through the shared class (R3-CI-FIX5).
+    "wp8_live_io.py": frozenset({"_check_deliverable"}),
 }
 
 

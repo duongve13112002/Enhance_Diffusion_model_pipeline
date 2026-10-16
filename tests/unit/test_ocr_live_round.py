@@ -452,7 +452,12 @@ def test_stop_process_ends_a_child_it_started_and_reports_the_return_code(
     assert child.poll() is not None
     assert evidence["pid"] == child.pid and evidence["returncode"] == child.returncode
     done = subprocess.Popen([sys.executable, "-c", "pass"])
-    done.wait()
+    try:
+        done.wait(timeout=60)
+    finally:
+        if done.poll() is None:
+            done.kill()
+            done.wait(timeout=10)
     assert tool.stop_process(done, 1.0)["graceful"] is True
 
 
