@@ -79,3 +79,8 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 - Fit numbers: A0 recall 0.934/0.954/0.842 (all/clean/messy). Plain (d) reaches 0.114 at <=1 false concept. A2 sibling contrast was refused `weak_separation` (0.020).
 - The (d) shortfall is recorded. False concepts are left to the VLM reference verification, which is on by default.
 - The A2 code stays on branch `r3-concept-d-exp-20261016` as evidence and is not merged into the product. | applied: yes | |
+| 404 | 2026-10-16 | "A nha gemini/haiku là tui để test nếu vlm yếu thui nha tui vẫn predect model local tự deploy hơn" (board `q-404`):
+- A best-effort edit (E5/E7) runs only on production-eligible routes (FLUX.2, Qwen-Image, SDXL with a mask).
+- Gemini and third-party routes stay evaluation-only (N034). A Gemini-only chain keeps G01 and makes no paid call.
+- The user's intent: Gemini and Haiku are test aids for a weak VLM. Self-deployed local models are preferred. | applied: pending (B3b-2) | |
+| 405 | 2026-10-16 | "Ok nha" (PM proposal): the concept pool load wait is its own required profile key, `load_wait_seconds`, committed as 300.0, and does not reuse `gpu_sharing.lease_timeout_seconds`. | applied: pending (R3-RESIDUAL-P3) | |
