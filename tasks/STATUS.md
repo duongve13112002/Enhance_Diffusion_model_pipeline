@@ -111,6 +111,7 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
     - `hong` and `deo` are never cleared by the restorer;
     - marked slang, removal and replacement markers also exclude plain windows, because (d) is off (403);
     - unmarked `tranh` in a marked prompt stays a non-cue (residual).
+- R3-NEGATION-VLM-SPIKE DONE, uncommitted (`sonnet-negation-vlm-spike`; decision 406): 6 of 6 billed Haiku 5.5 calls (0 failed, 0.013093 USD) on a 92-case multilingual set; false `wanted` on excluded concepts 0/66, false `excluded` 0/127, 8 of 9 gold-`unclear` answered `unclear`, spare-call repeat 44/44 identical. Self-labelled easy set, so not an R-261 pass; the local Qwen route is unmeasured. Report: [R3_NEGATION_VLM_SPIKE_TASK](R3_NEGATION_VLM_SPIKE_TASK.md).
 - R3-RESIDUAL-P3 in review (Gemini plus Sonnet, `7b7a5656`). **PM decision pending user review:** the new required pool key `load_wait_seconds` is 300.0.
 - CI 38856663744 RED: four Ubuntu single failures, and Windows collected 0 items. Shard 4 did not hang. The fix is R3-CI-FIX8 (`sonnet-ci-fix8`).
 - R3-NAME-IDENTITY Gemini supplementary review READY. One P3, F-01: `」` is missing from `_CLAUSE_CLOSERS` (`generation_keyword_gate.py:552`). It fails closed and over-refuses `「Landmark 81」`. It joins the follow-up task.
