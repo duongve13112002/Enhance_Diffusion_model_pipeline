@@ -102,4 +102,4 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 - Clarified (q-409): "mình sẽ chạy bản gguf với full flow nha còn fp8 để test BE của mình call và nhận có đúng hay ko"; "Dùng fp8 của qwen"; "Chỉ chạy duy nhất 1 lần".
   - B (`Qwen/Qwen3.8-27B-FP8`) is only a backend call-and-parse check of the OpenAI-compatible SGLang/vLLM VLM service; no full flow on FP8.
   - The full flow runs on the GGUF, exactly once.
-  - PM default pending user review (q-410): B checks both SGLang and vLLM with a few requests; A+ first checks with 1 image whether SGLang+GGUF sees images. The single full flow runs on SGLang+GGUF if it does, else on llama.cpp+GGUF. | applied: pending (Vast GPU round) | |
+  - User approved ("Ok dùng theo suggest nha", q-410): B checks both SGLang and vLLM with a few requests; A+ first checks with 1 image whether SGLang+GGUF sees images. The single full flow runs on SGLang+GGUF if it does, else on llama.cpp+GGUF. | applied: pending (Vast GPU round) | |
