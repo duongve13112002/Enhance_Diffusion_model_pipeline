@@ -136,6 +136,10 @@ jobs:
         shell: pwsh
         run: whoami /user
       - name: Run CPU tests and coverage
+        # R3-CI-FIX7: ends the step before the job limit (15 minutes on Ubuntu, 10 on Windows), so
+        # the later steps and the job log are not lost to a job-level cancellation (shard 4
+        # stalled for 60 minutes).
+        timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 105 || 80 }}
         shell: pwsh
         run: |
           $env:TEMP = (Resolve-Path .tmp).Path
@@ -153,13 +157,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $shardArgs = "@.tmp/ci-shard.txt"
           $cov = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-report=", "--cov-fail-under=0") }
-          # Ubuntu only: dump every thread's stack when one test stalls for 15 minutes (the
-          # Windows guard in tests/conftest.py refuses the timer, which crashes CPython 3.12.10).
-          $stall = if ($IsWindows) { @() } else { @("-o", "faulthandler_timeout=900") }
-          & $python -m pytest -q -rfE --tb=line -n 2 --durations=30 -m "not serial_lifecycle" @stall @cov $shardArgs
+          # Ubuntu only (R3-CI-FIX7): a test that runs 10 minutes dumps every thread's stack to the
+          # job log and ends its xdist worker, so xdist reports the test as failed instead of the
+          # job idling until the timeout (the slowest passing Ubuntu test seen was 353 s). The
+          # Windows guard in tests/conftest.py refuses the timer, which crashes CPython 3.12.10.
+          # -v replaces -q there: every finished test is named with its worker, so the last
+          # names in a stalled log say where each worker stopped.
+          # Ubuntu also prints a liveness line per process every 120 s (tests/support/ci_heartbeat.py):
+          # the running test, memory and load, so a frozen process or runner shows in the log.
+          if (-not $IsWindows) { $env:CI_HEARTBEAT_SECONDS = "120" }
+          $stall = if ($IsWindows) { @("-q") } else { @("-v", "-o", "faulthandler_timeout=600", "-o", "faulthandler_exit_on_timeout=true") }
+          & $python -m pytest -rfE --tb=line -n 2 --durations=30 -m "not serial_lifecycle" @stall @cov $shardArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $covAppend = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-append", "--cov-report=", "--cov-fail-under=0") }
-          & $python -m pytest -q -rfE --tb=line --durations=15 -m serial_lifecycle @stall @covAppend $shardArgs
+          & $python -m pytest -rfE --tb=line --durations=15 -m serial_lifecycle @stall @covAppend $shardArgs
           if ($LASTEXITCODE -eq 5) { Write-Host "No serial_lifecycle tests in this shard." }
           elseif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not $IsWindows) { Move-Item -LiteralPath .coverage -Destination ".coverage.shard${{ matrix.shard }}" }

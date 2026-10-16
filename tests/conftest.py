@@ -23,8 +23,12 @@ from hypothesis import settings
 
 from image_correction.language_tables import configure_language_data_root
 from tests.fixture_cleanup import OwnedFixtureDirectory
+from tests.support.ci_heartbeat import INTERVAL_VARIABLE, Heartbeat, parse_interval
 from tests.support.precision import rebind_loaded_module_attributes
 from tests.support.pytest_safety import faulthandler_timeout_refusal
+
+# The running process's heartbeat (zero or one entry); empty unless CI_HEARTBEAT_SECONDS is set.
+_HEARTBEAT: list[Heartbeat] = []
 
 # Property-based tests (user decision 130). Hypothesis storage stays under the
 # project-local `.tmp`. The default `ci` profile is derandomized and keeps no example
@@ -50,6 +54,31 @@ def pytest_configure(config: pytest.Config) -> None:
     refusal = faulthandler_timeout_refusal(config.getini("faulthandler_timeout"), sys.platform)
     if refusal is not None:
         raise pytest.UsageError(refusal)
+    # CI diagnostics only (R3-CI-FIX7): a liveness line per interval from the controller and from
+    # each xdist worker; the descriptor is duplicated now, before pytest captures fd 2 for tests.
+    try:
+        interval = parse_interval(os.environ.get(INTERVAL_VARIABLE))
+    except ValueError as error:
+        raise pytest.UsageError(str(error)) from None
+    if interval > 0 and sys.__stderr__ is not None:
+        worker = getattr(config, "workerinput", {}).get("workerid", "main")
+        _HEARTBEAT.append(Heartbeat(interval, worker, os.dup(sys.__stderr__.fileno())))
+        _HEARTBEAT[0].start()
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    while _HEARTBEAT:
+        _HEARTBEAT.pop().close()
+
+
+def pytest_runtest_logstart(nodeid: str, location: object) -> None:
+    for heartbeat in _HEARTBEAT:
+        heartbeat.test_started(nodeid)
+
+
+def pytest_runtest_logfinish(nodeid: str, location: object) -> None:
+    for heartbeat in _HEARTBEAT:
+        heartbeat.test_finished()
 
 
 @pytest.fixture(autouse=True)
