@@ -40,3 +40,13 @@ PM: review the pending-row condensing, then commit. `tasks/STATUS.md` is still o
 ## What must not be repeated
 
 Do not re-measure or re-condense these three files; do not move rows 365, 389, 395-397, 399-402 or 405 again (they stay live). Do not drop a `[full]` link when editing a pending row.
+
+## Fix round 1
+
+Gemini review `.tmp/agy-work/doc-condense-g/REVIEW.md` (mechanical, docs only):
+
+- F1 (P2): `[full]` link appended to the Remainder cell of live rows 365, 388, 389, 395, 396, 397, 399, 401 and 402. Each verbatim original from `a5999d6b` was already in the archive; none was appended for this.
+- F2 (P3): row 400 verbatim original from `a5999d6b` inserted into the archive before row 401; row 400 links to the archive too. The archive's "shortened only lightly" header now lists 400.
+- F3 (P3): live header range corrected to `rows 341-408`.
+- Checks: `tools/agent-workflow/decisions_applied.py check` bad 0; `DECISIONS_INDEX.md` 33,825 characters (budget 35,000, measured as in `session_context.py`), so no extra row was archived; script check: all 46 `[full]`-linked live rows have their id in the archive (ids 341-408).
+- Not run: full suite (worktree rule); no code changed.
