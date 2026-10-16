@@ -1,0 +1,236 @@
+"""The ``merged_vlm`` profile block: committed values, overrides, refusals (R3-MERGED-VLM M1).
+
+Decision 315 / CLAUDE.md section 5: every key is required in every profile that can host the
+call, each has a non-default override that changes behaviour or is stored, and a missing or
+invalid value is refused.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from image_correction.config import (
+    ConfigurationError,
+    MergedVlmSettings,
+    RuntimeSettings,
+    load_runtime_settings,
+    runtime_settings_profile_payload,
+)
+from image_correction.merged_vlm_contract import (
+    MergedVlmLimits,
+    RetrievedConcept,
+    build_merged_request,
+)
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+
+ROOT = Path(__file__).resolve().parents[2]
+BLOCK_MARKER = "# R3-MERGED-VLM"
+BASE: dict[str, Any] = {
+    "mode": "off",
+    "local_attempts": 1,
+    "local_timeout_seconds": 60.0,
+    "escalation_timeout_seconds": 30.0,
+    "max_concepts_per_call": 8,
+    "description_max_characters": 600,
+    "max_reason_characters": 160,
+    "candidate_check": "structured_only",
+}
+
+
+def _committed_profiles() -> list[str]:
+    """Every committed profile that can host the call (full or correction service)."""
+
+    found = []
+    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"^vlm_diagnostic:", text, re.M) and re.search(
+            r"^service_profile: (null|correction)\s*$", text, re.M
+        ):
+            found.append(path.relative_to(ROOT).as_posix())
+    return found
+
+
+COMMITTED = _committed_profiles()
+
+
+def _payload(path: str) -> dict[str, Any]:
+    return load_runtime_settings(path, ROOT).settings.model_dump(mode="python")
+
+
+def test_the_discovery_finds_the_committed_profiles() -> None:
+    assert len(COMMITTED) >= 24
+    assert {"configs/dev.yaml", "configs/linux-h200.yaml"} <= set(COMMITTED)
+    assert "configs/services/correction.example.yaml" in COMMITTED
+
+
+@pytest.mark.parametrize("path", COMMITTED)
+def test_every_committed_profile_declares_the_complete_block_with_mode_off(path: str) -> None:
+    raw = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+
+    block = MergedVlmSettings.model_validate(raw["merged_vlm"])
+
+    assert block.mode == "off"
+    assert set(raw["merged_vlm"]) == set(MergedVlmSettings.model_fields)
+
+
+@pytest.mark.parametrize("path", ["configs/dev.yaml", "configs/linux-h200.yaml"])
+def test_the_loader_reads_the_block_of_a_committed_profile(path: str) -> None:
+    settings = load_runtime_settings(path, ROOT).settings
+    raw = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+
+    assert settings.merged_vlm is not None
+    assert settings.merged_vlm.model_dump(mode="python") == raw["merged_vlm"]
+    assert MergedVlmLimits.from_settings(settings.merged_vlm).max_concepts_per_call == 8
+    roundtrip = runtime_settings_profile_payload(settings)
+    assert roundtrip["merged_vlm"] == raw["merged_vlm"]
+
+
+def test_the_loader_refuses_a_profile_that_omits_the_block_and_accepts_null(
+    tmp_path: Path,
+) -> None:
+    text = (ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8")
+    head = text[: text.index(BLOCK_MARKER)]
+    # The loader only reads project-local ``configs/`` files, so the copy lives in a scratch root.
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "omitted.yaml").write_text(head, encoding="utf-8")
+    (tmp_path / "configs" / "null.yaml").write_text(head + "merged_vlm: null\n", encoding="utf-8")
+
+    with pytest.raises(ConfigurationError, match="declare merged_vlm explicitly"):
+        load_runtime_settings("configs/omitted.yaml", tmp_path)
+
+    settings = load_runtime_settings("configs/null.yaml", tmp_path).settings
+    assert settings.merged_vlm is None
+    assert runtime_settings_profile_payload(settings)["merged_vlm"] is None
+
+
+def test_a_dumped_profile_without_the_block_loads_again(tmp_path: Path) -> None:
+    payload = _payload("configs/dev.yaml")
+    payload["merged_vlm"] = None
+    settings = RuntimeSettings.model_validate(payload)
+
+    dumped = runtime_settings_profile_payload(settings, mode="json")
+
+    assert "merged_vlm" in dumped and dumped["merged_vlm"] is None
+
+
+def test_a_standalone_service_profile_does_not_host_the_block() -> None:
+    payload = _payload("configs/services/dino.example.yaml")
+    payload["merged_vlm"] = dict(BASE)
+
+    with pytest.raises(ValueError, match="unrelated sections"):
+        RuntimeSettings.model_validate(payload)
+
+
+OVERRIDES: dict[str, Any] = {
+    "local_attempts": 2,
+    "local_timeout_seconds": 7.5,
+    "escalation_timeout_seconds": 11.25,
+    "max_concepts_per_call": 3,
+    "description_max_characters": 17,
+    "max_reason_characters": 9,
+    "candidate_check": "structured_then_vlm",
+}
+
+
+@pytest.mark.parametrize("key", sorted(OVERRIDES))
+def test_a_non_default_value_is_stored_and_the_rest_stay(key: str) -> None:
+    block = MergedVlmSettings.model_validate({**BASE, key: OVERRIDES[key]})
+
+    assert getattr(block, key) == OVERRIDES[key]
+    for other in BASE.keys() - {key}:
+        assert getattr(block, other) == BASE[other]
+
+
+def test_the_three_limits_change_what_the_contract_does() -> None:
+    block = MergedVlmSettings.model_validate(
+        {**BASE, "max_concepts_per_call": 1, "description_max_characters": 5}
+    )
+    limits = MergedVlmLimits.from_settings(block)
+    original = build_prompt_envelope(
+        prompt_id="original_prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content="a red car",
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+
+    def build(concepts: tuple[RetrievedConcept, ...]) -> Any:
+        return build_merged_request(
+            original,
+            concepts,
+            mode="generate",
+            target_family="flux2",
+            max_prompt_tokens=512,
+            plan_required=False,
+            limits=limits,
+            max_atomic_excerpt_units=4,
+        )
+
+    one = build((RetrievedConcept("car", "Car", "0123456789"),))
+    assert one.concepts[0].description == "01234"
+    with pytest.raises(ValueError, match="max_concepts_per_call"):
+        build((RetrievedConcept("car", "Car"), RetrievedConcept("tree", "Tree")))
+    assert limits.max_reason_characters == 160
+
+
+@pytest.mark.parametrize("key", sorted(BASE))
+def test_a_missing_key_is_refused(key: str) -> None:
+    value = {name: item for name, item in BASE.items() if name != key}
+
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        MergedVlmSettings.model_validate(value)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("local_attempts", 0),
+        ("local_attempts", True),
+        ("local_attempts", 1.5),
+        ("local_timeout_seconds", 0.0),
+        ("local_timeout_seconds", -1.0),
+        ("local_timeout_seconds", float("inf")),
+        ("local_timeout_seconds", float("nan")),
+        ("local_timeout_seconds", "5"),
+        ("escalation_timeout_seconds", 0.0),
+        ("escalation_timeout_seconds", "30"),
+        ("max_concepts_per_call", 0),
+        ("description_max_characters", 0),
+        ("max_reason_characters", 0),
+        ("candidate_check", "always"),
+        ("candidate_check", None),
+        ("mode", "auto"),
+        ("mode", None),
+    ],
+)
+def test_an_invalid_value_is_refused(key: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        MergedVlmSettings.model_validate({**BASE, key: value})
+
+
+def test_an_unknown_key_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        MergedVlmSettings.model_validate({**BASE, "max_calls": 3})
+
+
+def test_an_unquoted_off_is_refused_with_the_yaml_hint() -> None:
+    parsed = yaml.safe_load("mode: off\n")["mode"]
+    assert parsed is False
+
+    with pytest.raises(ValidationError, match="quote off in YAML"):
+        MergedVlmSettings.model_validate({**BASE, "mode": parsed})
+
+
+def test_mode_on_is_refused_until_the_runtime_path_is_wired() -> None:
+    with pytest.raises(ValidationError, match=r"merged_vlm\.mode must be off"):
+        MergedVlmSettings.model_validate({**BASE, "mode": "on"})
+
+    payload = _payload("configs/dev.yaml")
+    payload["merged_vlm"] = {**BASE, "mode": "on"}
+    with pytest.raises(ValueError, match=r"merged_vlm\.mode must be off"):
+        RuntimeSettings.model_validate(payload)

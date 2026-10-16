@@ -7679,6 +7679,7 @@ STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
             {
                 "placement_planning",
                 "placement_semantic_guard",
+                "merged_vlm",
                 "claude",
                 "gemini",
                 "generation_pipeline",
@@ -8462,6 +8463,51 @@ class ScalingSettings(FrozenConfigModel):
     max_replicas: StrictInt = Field(ge=1)
 
 
+class MergedVlmSettings(FrozenConfigModel):
+    """R3-MERGED-VLM (decisions 358, 359, 404, 406): the one VLM step after concept retrieval.
+
+    One call returns the edit plan, the rewritten editor or generation prompt and a judgement
+    per retrieved concept (``merged_vlm_contract``). ``off`` keeps the separate planner,
+    enhancer and negation judge. ``local_attempts`` bounded local calls run first; every
+    deadline and limit is a profile value, never a source constant. ``candidate_check`` says
+    whether a rewrite that the structured ledger cannot cover costs a second VLM call.
+    ``mode: on`` stays refused until the runtime path is wired (batch M3), so no profile can
+    select a step that nothing reads.
+    """
+
+    mode: Literal["off", "on"]
+    local_attempts: StrictInt = Field(ge=1)
+    local_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    escalation_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_concepts_per_call: StrictInt = Field(ge=1)
+    description_max_characters: StrictInt = Field(ge=1)
+    max_reason_characters: StrictInt = Field(ge=1)
+    candidate_check: Literal["structured_only", "structured_then_vlm"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("merged_vlm must declare every setting explicitly")
+        if type(value["mode"]) is not str:
+            raise ValueError(
+                "merged_vlm.mode must be a string (quote off in YAML; an unquoted off is the "
+                "boolean false)"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def refuse_unwired_mode(self) -> MergedVlmSettings:
+        if self.mode != "off":
+            raise ValueError(
+                "merged_vlm.mode must be off: no runtime path reads the merged step yet "
+                "(R3-MERGED-VLM batch M3)"
+            )
+        return self
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
@@ -8485,6 +8531,11 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda v: v is None
     )
     requirement_planner: RequirementPlannerSettings | None = None
+    # R3-MERGED-VLM: the merged VLM step; a full or correction profile declares it (null or an
+    # explicit block). Omitted from dumps while absent so undeclared profile hashes stay put.
+    merged_vlm: MergedVlmSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     claude: ClaudeSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     # Required whenever the profile declares any Gemini model (editor, planner fallback,
     # diagnostic or generator); absent otherwise, so the dump of such profiles is unchanged.
@@ -10466,6 +10517,8 @@ def runtime_settings_profile_payload(
         )
     if settings.placement_planning is None and settings.service_profile in {None, "correction"}:
         raw["placement_planning"] = None
+    if settings.merged_vlm is None and settings.service_profile in {None, "correction"}:
+        raw["merged_vlm"] = None
     return raw
 
 
@@ -11261,6 +11314,12 @@ def load_runtime_settings(
         raise ConfigurationError(
             "configuration must declare placement_planning explicitly "
             "(placement_planning: null disables it)"
+        )
+    # R3-MERGED-VLM: the merged step is declared in every profile that can host the call, so
+    # omission never selects a behaviour (merged_vlm: null keeps the separate path).
+    if raw.get("service_profile") in {None, "correction"} and "merged_vlm" not in raw:
+        raise ConfigurationError(
+            "configuration must declare merged_vlm explicitly (merged_vlm: null disables it)"
         )
     diagnostic_profile = raw.get("vlm_diagnostic")
     if isinstance(diagnostic_profile, dict) and diagnostic_profile.get("enabled") is True:

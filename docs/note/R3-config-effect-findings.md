@@ -393,6 +393,22 @@ Resolved entries (`RESOLVED_ENTRIES`): key, output, entry, consumer. `resolve_ru
 | `config.VisionSettings.mmproj_path` | `vision_mmproj` | `cli.py` |
 | `config.VisionSettings.runtime_executable_path` | `vision_runtime_executable` | `qwen_service.py` |
 
+## R3-MERGED-VLM batch M1 (keys added after the baseline)
+
+Batch M1 adds the `merged_vlm` block and its contract (`merged_vlm_contract.py`, an unreachable module until batch M3 wires the served path, `REVIEWED_UNREACHABLE`). The eight rows below are `known-defect:R3-MERGED-VLM` and leave the table when batch M3 reads the keys on a served path; `mode` is a `validation-gate` (the profile refuses `on` meanwhile). Evidence: code inspection plus the tracked test; nothing was run live.
+
+| Key | Defined | Read sites (kind) |
+|---|---|---|
+| `config.RuntimeSettings.merged_vlm` | src/image_correction/config.py:8536 | src/image_correction/config.py:10518 (config-internal) |
+| `config.MergedVlmSettings.local_attempts` | src/image_correction/config.py:8479 | none |
+| `config.MergedVlmSettings.local_timeout_seconds` | src/image_correction/config.py:8480 | none |
+| `config.MergedVlmSettings.escalation_timeout_seconds` | src/image_correction/config.py:8481 | none |
+| `config.MergedVlmSettings.candidate_check` | src/image_correction/config.py:8485 | none |
+| `config.MergedVlmSettings.max_concepts_per_call` | src/image_correction/config.py:8482 | src/image_correction/merged_vlm_contract.py:198 (tool) |
+| `config.MergedVlmSettings.description_max_characters` | src/image_correction/config.py:8483 | src/image_correction/merged_vlm_contract.py:199 (tool) |
+| `config.MergedVlmSettings.max_reason_characters` | src/image_correction/config.py:8484 | src/image_correction/merged_vlm_contract.py:200 (tool) |
+| `config.MergedVlmSettings.mode` (validation gate) | src/image_correction/config.py:8478 | src/image_correction/config.py:8502 (validator) |
+
 ## Scanner limits
 
 * A read whose receiver the tracker cannot type is `unresolved` and never counted (1431 such attribute reads, mostly generic names such as `name`, `size`, `path`, `status`). A key whose only reads are unresolved shows up as ignored and needs a reviewed consumer row; the 43 rows exist for such chains.
