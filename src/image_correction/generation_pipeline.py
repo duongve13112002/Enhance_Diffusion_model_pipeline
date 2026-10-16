@@ -131,6 +131,7 @@ from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
     frozen_bundle_withheld,
+    reference_trim_of,
 )
 from image_correction.generation_registry import (
     ASPECT_RATIO_PATTERN,
@@ -3521,6 +3522,8 @@ class GenerationPipelineService:
             "bundle_sha256": bundle.sha256,
             "references": len(bundle.references),
             "cap_reasons": list(bundle.cap_reasons),
+            # E12: what was sent, dropped and why, digest-bound to this bundle.
+            "reference_trim": reference_trim_of(bundle),
         }
         # Only the kept references go on: enhancement, generation, acceptance and correction
         # never see a reference the verification dropped (R3-REF-VERIFY).

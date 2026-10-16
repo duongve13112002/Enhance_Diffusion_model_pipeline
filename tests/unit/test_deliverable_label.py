@@ -16,12 +16,14 @@ from image_correction.deliverable_label import (
     HEADER_SHA256,
     HEADER_STATUS,
     HEADER_UNMET_REQUIREMENTS,
+    HEADER_UNMET_TRUNCATED,
     LABEL_AWAITING_REVIEW,
     LABEL_NOT_EDITED,
     LABEL_NOT_MET,
     LABEL_PASSED,
     LABEL_UNVERIFIED,
-    MAX_HEADER_UNMET_REQUIREMENTS,
+    MAX_HEADER_VALUE_BYTES,
+    MAX_REASON_CODES,
     MAX_UNMET_REQUIREMENTS,
     REASON_CANDIDATE_REPORT_UNREADABLE,
     REASON_COMPLETED_WITH_DEFECTS,
@@ -37,12 +39,22 @@ from image_correction.deliverable_label import (
     demote_unbound,
     edit_label_for,
     generation_label_for,
+    header_unmet_ids,
     label_rank,
     prefer_second,
 )
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "image_correction"
 DIGEST = "ab" * 32
+# The longest requirement id the grammar allows (128 characters), so a header holds only
+# ``WHOLE_IDS`` of them: n ids take 129 * n - 1 bytes.
+ID_BYTES = 128
+WHOLE_IDS = (MAX_HEADER_VALUE_BYTES + 1) // (ID_BYTES + 1)
+
+
+def long_id(index: int) -> str:
+    return f"{index:03d}".ljust(ID_BYTES, "x")
+
 
 reason_tokens = st.from_regex(r"[a-z][a-z0-9_.:-]{0,30}", fullmatch=True)
 requirement_ids = st.from_regex(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,30}", fullmatch=True)
@@ -82,7 +94,7 @@ def test_vocabulary_is_exactly_the_decided_labels_and_headers() -> None:
         ("not_met", ("why",), ("R,1",)),
         ("not_met", ("why",), ("",)),
         ("unverified", tuple(f"r{index}" for index in range(33)), ()),
-        ("not_met", ("why",), tuple(f"R{index}" for index in range(65))),
+        ("not_met", ("why",), tuple(long_id(index) for index in range(WHOLE_IDS + 1))),
         ("not_met", ("why", "unmet_list_truncated"), tuple(f"R{i}" for i in range(257))),
     ],
 )
@@ -146,25 +158,24 @@ def test_headers_equal_the_record_and_list_unmet_only_for_not_met() -> None:
 
 
 def test_a_long_unmet_list_stays_whole_in_the_record_and_is_cut_only_in_the_header() -> None:
-    ids = tuple(f"R{index}" for index in range(MAX_HEADER_UNMET_REQUIREMENTS + 7))
+    ids = tuple(long_id(index) for index in range(WHOLE_IDS + 7))
     label = edit_label_for("completed_unverified", reason_code="why", violated_requirement_ids=ids)
     assert label.label == LABEL_NOT_MET
     assert label.unmet_requirement_ids == ids
     assert REASON_UNMET_LIST_TRUNCATED in label.reason_codes
     assert DeliverableLabel.from_record(label.record()).unmet_requirement_ids == ids
     headers = label.headers(DIGEST)
-    assert headers[HEADER_UNMET_REQUIREMENTS] == ",".join(ids[:MAX_HEADER_UNMET_REQUIREMENTS])
+    assert headers[HEADER_UNMET_REQUIREMENTS] == ",".join(ids[:WHOLE_IDS])
+    assert headers[HEADER_UNMET_TRUNCATED] == str(len(ids))
     assert REASON_UNMET_LIST_TRUNCATED in headers[HEADER_REASON_CODES].split(",")
     # At the header budget nothing is cut and nothing is flagged.
     exact = edit_label_for(
-        "completed_unverified",
-        reason_code="why",
-        violated_requirement_ids=ids[:MAX_HEADER_UNMET_REQUIREMENTS],
+        "completed_unverified", reason_code="why", violated_requirement_ids=ids[:WHOLE_IDS]
     )
     assert REASON_UNMET_LIST_TRUNCATED not in exact.reason_codes
-    assert exact.headers(DIGEST)[HEADER_UNMET_REQUIREMENTS].count(",") + 1 == (
-        MAX_HEADER_UNMET_REQUIREMENTS
-    )
+    exact_headers = exact.headers(DIGEST)
+    assert exact_headers[HEADER_UNMET_REQUIREMENTS].count(",") + 1 == WHOLE_IDS
+    assert HEADER_UNMET_TRUNCATED not in exact_headers
     # The record bound is the only refusal: past it the label cannot be built at all.
     with pytest.raises(ValueError):
         DeliverableLabel(
@@ -177,6 +188,70 @@ def test_a_long_unmet_list_stays_whole_in_the_record_and_is_cut_only_in_the_head
         ("why", REASON_UNMET_LIST_TRUNCATED),
         tuple(f"R{index}" for index in range(MAX_UNMET_REQUIREMENTS)),
     )
+
+
+def test_the_header_budget_is_a_byte_limit_cut_at_id_boundaries() -> None:
+    ids = tuple(long_id(index) for index in range(WHOLE_IDS + 1))
+    fits = header_unmet_ids(ids[:WHOLE_IDS])
+    assert fits == ids[:WHOLE_IDS]
+    assert len(",".join(fits).encode("utf-8")) == WHOLE_IDS * (ID_BYTES + 1) - 1
+    assert len(",".join(fits).encode("utf-8")) <= MAX_HEADER_VALUE_BYTES
+    # One more id would pass the limit: it is dropped whole, never cut inside.
+    assert header_unmet_ids(ids) == ids[:WHOLE_IDS]
+    assert header_unmet_ids(()) == ()
+    # Exactly at the limit nothing is cut; one byte over cuts the last id.
+    exact = ("a" * (MAX_HEADER_VALUE_BYTES - 3), "b")
+    assert len(",".join(exact).encode("utf-8")) == MAX_HEADER_VALUE_BYTES - 1
+    assert header_unmet_ids(exact) == exact
+    at_limit = ("a" * (MAX_HEADER_VALUE_BYTES - 2), "b")
+    assert len(",".join(at_limit).encode("utf-8")) == MAX_HEADER_VALUE_BYTES
+    assert header_unmet_ids(at_limit) == at_limit
+    over = ("a" * (MAX_HEADER_VALUE_BYTES - 1), "b")
+    assert len(",".join(over).encode("utf-8")) == MAX_HEADER_VALUE_BYTES + 1
+    assert header_unmet_ids(over) == over[:1]
+
+
+def test_a_multi_byte_id_at_the_boundary_is_counted_in_bytes_and_never_split() -> None:
+    # "é" is two bytes in UTF-8; ids are counted by encoded size, whole or not at all. (The
+    # id grammar is ASCII, so this guards the helper itself, not an accepted label.)
+    head = "a" * (MAX_HEADER_VALUE_BYTES - 2)
+    assert len(",".join((head, "é")).encode("utf-8")) == MAX_HEADER_VALUE_BYTES + 1
+    assert header_unmet_ids((head, "é")) == (head,)
+    assert header_unmet_ids((head, "b")) == (head, "b")
+    kept = header_unmet_ids((head, "éé", "x"))
+    assert kept == (head,)
+    assert all(item.encode("utf-8").decode("utf-8") == item for item in kept)
+    with pytest.raises(ValueError):
+        DeliverableLabel(LABEL_NOT_MET, ("why",), ("é",))
+
+
+def test_the_longest_reason_list_always_fits_one_header_value() -> None:
+    reasons = tuple(f"r{index:02d}".ljust(128, "r") for index in range(MAX_REASON_CODES))
+    label = DeliverableLabel(LABEL_UNVERIFIED, reasons)
+    value = label.headers(DIGEST)[HEADER_REASON_CODES]
+    assert value == ",".join(reasons)
+    assert len(value.encode("utf-8")) <= MAX_HEADER_VALUE_BYTES
+
+
+def test_a_list_over_the_byte_budget_must_state_the_cut() -> None:
+    ids = tuple(long_id(index) for index in range(WHOLE_IDS + 1))
+    with pytest.raises(ValueError):
+        DeliverableLabel(LABEL_NOT_MET, ("why",), ids)
+    DeliverableLabel(LABEL_NOT_MET, ("why", REASON_UNMET_LIST_TRUNCATED), ids)
+    # Within the byte budget no statement is required, however many short ids it holds.
+    DeliverableLabel(
+        LABEL_NOT_MET, ("why",), tuple(f"R{index}" for index in range(MAX_UNMET_REQUIREMENTS))
+    )
+
+
+@given(st.lists(st.from_regex(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", fullmatch=True), max_size=80))
+def test_the_header_cut_is_a_prefix_that_fits_and_is_maximal(ids: list[str]) -> None:
+    values = tuple(ids)
+    kept = header_unmet_ids(values)
+    assert values[: len(kept)] == kept
+    assert len(",".join(kept).encode("utf-8")) <= MAX_HEADER_VALUE_BYTES
+    if len(kept) < len(values):
+        assert len(",".join(values[: len(kept) + 1]).encode("utf-8")) > MAX_HEADER_VALUE_BYTES
 
 
 def test_state_map_of_the_edit_flow() -> None:
@@ -625,11 +700,19 @@ def test_not_completed_is_not_met_only_with_a_measured_unmet_list() -> None:
 
 
 def test_a_long_unmet_list_is_marked_truncated_in_the_header_budget() -> None:
-    ids = tuple(f"R{i}" for i in range(MAX_HEADER_UNMET_REQUIREMENTS + 1))
+    ids = tuple(long_id(i) for i in range(WHOLE_IDS + 1))
     label = generation_label_for("not_completed", gate_passed=False, violated_requirement_ids=ids)
     assert label.label == LABEL_NOT_MET and REASON_UNMET_LIST_TRUNCATED in label.reason_codes
     header = label.headers(DIGEST)[HEADER_UNMET_REQUIREMENTS].split(",")
-    assert len(header) == MAX_HEADER_UNMET_REQUIREMENTS
+    assert len(header) == WHOLE_IDS
+    # Short ids all fit: a long list of them is neither cut nor flagged.
+    short = generation_label_for(
+        "not_completed",
+        gate_passed=False,
+        violated_requirement_ids=tuple(f"R{i}" for i in range(MAX_UNMET_REQUIREMENTS)),
+    )
+    assert REASON_UNMET_LIST_TRUNCATED not in short.reason_codes
+    assert HEADER_UNMET_TRUNCATED not in short.headers(DIGEST)
 
 
 def test_a_wait_is_awaiting_review_whatever_the_gate_says() -> None:

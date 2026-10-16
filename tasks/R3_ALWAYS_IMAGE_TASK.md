@@ -2494,13 +2494,140 @@ Sibling sweep, `run` after the loop: the `_pre_review_check` refusal (fixed), `_
 
 Sweep (receipt and artifact paths): `_verify_planner_receipt` is the only reader of `vlm/`; its callers are the human mint and fork-parent paths (`_verify_qwen_live_receipt`) and the placement route-k path (unaffected); `reviewed_plan_lineage` and `reviewed_authorizations` bind a receipt by hash and model only; `claude_audit` writes `vlm/` and has no `replan_region`.
 
-## AUTO PROGRESS 2026-10-16T19:21:54+07:00 (PreCompact, trigger=auto)
+## B6 Step 0 (implementer Sonnet 5.5, head `a5999d6b`, branch `r3-always-image-b6-20261016`; R-261, R-225; decisions 336, 375-378, 384, 388, 402, 404, 411, 113)
+
+Read-only so far; no code or doc edited. Evidence commands: greps of `src`, `scripts/r3_e2e`, `docs`, `tests`; one `test_slot` run of `test_json_depth.py`, `test_config_key_effect.py` and `test_auto_reference_reader_inventory.py` (1 failed, 207 passed); `.tmp/b6/inv_diff.py` (scratch, deleted at handoff).
+
+### Unknowns and failure modes
+
+- **Header size (F7 carry-over):** a bound that truncates an `X-Image-*` header must stay checkable against the record, or the client binding (`deliverable_label_mismatch`) breaks or a lying server hides unmet ids.
+- **Trim record:** a new record field must not become a label input or a cap (`dropped_by_cap` is deliberately not a cap, `generation_references.py:135-140`); it must not change the `passed` decision. A new key in the job record changes no config digest, but a record shape change touches resume/replay readers (`generation_resume.py`).
+- **E2E driver:** removing the F4 branch must not turn a legitimate imageless failure into a crash; the digest the driver writes must still bind to the record.
+- **Docs:** the label contract is stated in several places at once (generation-pipeline, contracts, notes); a duplicate will drift. One owner, links elsewhere (decision 165).
+
+### B6 item list (deduplicated; status at head `a5999d6b`)
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | E12 trim record (sent, dropped, why) in the result/deliverable and in the e2e digest | **to-do** | Generation record `retrieval` holds only a count and `cap_reasons` (`generation_pipeline.py:3518-3524`); the per-image outcome (`dropped_by_cap`, `GenerationAllocationRecord.outcome`) lives only in the `bundle` artifact. Correction side: `auto_references.py:528`, `auto_reference_evidence.py:86`. `scripts/r3_e2e` has no trim field (grep) |
+| 2 | E11 named refusal before work, pinned on the merged head | **to-do (pin test)** | Generation: `user_references` is a named unsupported field (`test_generation_request_v2.py:267`), `user_reference_duplicate`/`user_references_invalid` (`generation_pipeline.py:612-622`). Correction: explicit references over `policy.max_reference_images` raise (`contracts.py:253-256`). No test names E11 as such yet. B6 adds one per flow, and a record-level assert that no job exists |
+| 3 | R3-NAME-IDENTITY caps -> labels | **code done-at-head, docs to-do** | `identity_unreferenced` is in the cap-to-label parametrization (`test_generation_correction_stage.py:779-784, 925`); `docs/generation-pipeline.md:26` names the cap but not the label |
+| 4 | B1 F4: `selected_candidate_unverified` branch in the e2e script | **to-do** | `run_generation_e2e.py:907-917` (workaround, S0.6 row 156) |
+| 5 | B1 F7 docs: "correction off -> 409" | **to-do** | `docs/generation-pipeline.md:18, 107`; `docs/note/R3-correct-http.md:6` |
+| 6 | B1 header size (12.4 KB worst case vs aiohttp 8190) | **to-do (decision needed, Q2)** | task file lines 817 and 840; not re-measured |
+| 7 | B1 F1 mapping in docs: a capped job is never `completed`; a correction pass cannot lift a cap | **to-do (docs)** | line 816; the open point of line 820 is documented, not changed |
+| 8 | B2 F8: e2e driver reads `/deliverable` first for FAILED jobs with a candidate | **to-do** | `run_generation_e2e.py:847-852`: `candidate_bytes` on a FAILED job gives `job_has_no_result` and the loop ends with `error_code` set, so `_write_deliverable` never runs (`:877`) |
+| 9 | Register `concept_model_pool.py` and `entailment_check.py` in the config-effect and depth inventories | **done-at-head** | rows in `tests/support/config_effect_allowlist.py:276-332` and `tests/fixtures/r3_depth_inventory.json:431-442`; `test_unreachable_modules...` and `test_every_validated_model...` pass in the run above |
+| 9b | New: depth-inventory row for `correction_review_operator.py::region_verdict_from_preview` (`validate_json_bounded(... max_depth=MAX_STORED_JSON_DEPTH)`, B4a) | **to-do (reproduced)** | `test_json_depth.py::test_closed_capability_inventory` red at head; `inv_diff.py` shows exactly this one row missing, none stale. Class `BOUNDED`, reason: preview bytes are read with the stored-JSON depth bound |
+| 10 | B4a/B4b behaviour docs: per-edit region drop (`out_of_region_dropped`), constrained re-plan, `correction.region_replan_max_attempts` (required, 1 in all 12 profiles), the `vlm/replan-region-NN` receipt rule (accepted only when the evidence ends in an `in_region` attempt NN), evidence-size sentence (S-F4: bounded only by the attempt count and the planning deadline) | **to-do** | `N075-automatic-mode-gate-map.md:70-71` already has G39 and the re-plan row (done-at-head); `configs/README.md` has no `region_replan` or `best_effort` mention (grep) |
+| 11 | Always-image contract docs: labels, `X-Image-*` headers, `/deliverable` 200 for non-pass jobs, correction `/deliverable` and `/candidates/{ordinal}`, optional user `mask` part (decision 384), `best_effort_edit.enabled`, token `mask_orientation_not_identity`, multipart precedence, soft-guide `unverified` rule, G39 | **to-do** | grep of README, docs, contracts, configs/README finds no `X-Image-Status`; task lines 1485, 1624 list the owed points |
+| 12 | Source-evidence module lists (G-F3), S-F2 pixel-union, S-F5 time reserve | **not applicable** | deferred to the GPU round by the user (2026-10-16); recorded in `implementation-notes.md` only |
+
+### Docs to change (docs once, decision 113; each fact in one owner)
+
+- **New** `docs/note/R3-always-image.md`: the single owner of the label table, state->label map, headers, routes, reason tokens, trim record shape, B4 behaviour and the open point of line 820. Index entry in `docs/note/README.md` (purpose, usage, status `code inspection + CPU tests`).
+- `docs/generation-pipeline.md`: fix lines 18 and 107, caps->labels sentence (line 26), pointer to the note.
+- `docs/note/R3-correct-http.md`: fix line 6 (stale 409 claim), pointer.
+- `contracts/README.md`: additive fields and headers, the two new routes, the optional `mask` part, E11 refusals, compatibility sentence (Q4 of S0.3).
+- `configs/README.md`: `correction.region_replan_max_attempts`, `correction.best_effort_edit.enabled` (required, committed values, refusal).
+- `docs/architecture.md`: one short paragraph "an image is delivered unless the diffusion service is down" with a link.
+- `README.md`: one pointer line only if it lists the API; `implementation-notes.md`: one B6 entry.
+- **No change:** `AGENTS.md`/`CLAUDE.md` (no rule changes; budgets untouched), `prompts/README.md` (B3b-2 text already there).
+
+### Questions (ranked)
+
+1. **Trim record shape and scope.** Proposal: additive `retrieval.reference_trim = {sent: [reference_asset_id], dropped: [{reference_asset_id, outcome}]}` in the generation record (outcomes copied from the bundle's allocations; not a label input, not a cap), shown in `job_document` and in the e2e `report.json`/`report.md` case rows. Edit flow: the e2e driver copies the allocation outcomes from the stored auto-reference evidence only if the receipt already exposes them; if not, the edit half is `not_run` with the reason and no new receipt field. Right, or do you want the edit receipt extended too?
+2. **Header size bound (item 6).** Proposal: a protocol-bound byte limit below aiohttp's 8190 per header, applied at whole-token boundaries; a truncated header adds `X-Image-Unmet-Truncated: <total count>`; the JSON record keeps the full list; the client accepts a header that is a strict prefix of the record list with the matching count, and refuses anything else. Reason codes are bounded the same way. Alternative: refuse (500) a deliverable whose header would not fit. Which?
+3. **F4 branch (item 4).** Proposal: remove the branch; a record without a `deliverable` is reported as `deliverable_error: no_deliverable` (the job is imageless by contract, E13). The two tests of S0.6 stay and assert the new outcome (old -> new logged, none deleted). OK?
+4. **Doc owner.** Proposal as above: new `docs/note/R3-always-image.md` plus short link edits, rather than a long new section in each doc. OK?
+5. **Digest compatibility.** Adding `reference_trim` and the F8 order changes the e2e `report.json` of new runs only; older reports are not rebound. OK?
+
+If no answer arrives, I take the proposals (all reversible) and log them as "PM decision pending user review".
+
+### Plan and checkable finish line
+
+1. Depth-inventory row (9b); `test_closed_capability_inventory` green.
+2. Items 4 and 8 in `run_generation_e2e.py`: `/deliverable` read first for any job with a candidate; F4 branch removed; tests in `test_r3_e2e_generation_http.py` / `test_r3_e2e_generation_driver.py` (FAILED job with a candidate delivers `unverified`; imageless FAILED job reports `no_deliverable`).
+3. Item 1: `reference_trim` writer in `generation_pipeline.py` (one place, from the bundle allocations), `job_document` exposure, e2e rows; tests: 5 automatic references vs limit 4 -> 4 sent, 1 dropped `dropped_by_cap`, label unchanged; digest binds; Hypothesis property that sent + dropped = all allocations.
+4. Item 2: E11 tests per flow (named refusal, no job created, no stage call).
+5. Item 6: header bound per Q2 with a boundary test (at, below, above the limit) and a client prefix/count test.
+6. Docs list above, once; `tools/agent-workflow/doc_budgets.json` check (no budgeted file changes expected; run once to prove it).
+7. Checks: `test_slot` on changed and new test files only; `ruff check`, `ruff format --check`, flake8, mypy (win32 and linux) once; 3-6 mutants on changed lines (trim writer drops `dropped_by_cap`, F8 order reversed, header prefix check removed, E11 check removed); scratch cleaned.
+
+Finish line = items 1, 2, 4, 6, 8, 9b green in tests; items 3, 5, 7, 10, 11 present in the docs list with links resolving; `test_closed_capability_inventory` green; item 12 recorded as deferred.
+
+**Configuration impact (expected):** none for 1, 2, 4, 8, 9b. The header limit (item 6) is a wire limit (`protocol-bound`, the aiohttp header cap), not a deployment choice; I classify it in the audit. No new profile key.
+
+STOP: waiting for the PM to read this Step 0 (decision 336).
+
+### B6 PM read: GO (answers Q1-Q5 accepted with additions)
+
+Q1 `retrieval.reference_trim` bound into the record digest, tampered and missing-field tests, edit half `not_run` unless the receipt already exposes it. Q2 byte limit at token boundaries + `X-Image-Unmet-Truncated`, strict-prefix client check, protocol-bound reason beside the constant, tests at the limit / one byte over / multi-byte token. Q3 remove the F4 branch, re-point the two tests, F8 read `/deliverable` first. Q4 new `docs/note/R3-always-image.md`. Q5 e2e fields fine; `run-summary.json` and `terminal.json` carry no schema version (only the plan has one), so nothing to bump. Also: depth-inventory row, one E11 test per flow.
+
+### B6 Steps (two lines per step)
+
+1. **Depth inventory (9b) done.** Added the `region_verdict_from_preview` row to `tests/fixtures/r3_depth_inventory.json` (before `parse_relation_proposal_request`); `.tmp/b6/inv_diff.py` shows 0 missing, 0 stale, order equal.
+2. **Header bound (6) code + tests written, one run pending.** `deliverable_label.py`: `MAX_HEADER_VALUE_BYTES = 8000` (protocol-bound; reason beside the constant), `header_unmet_ids`, `HEADER_UNMET_TRUNCATED`; `MAX_HEADER_UNMET_REQUIREMENTS` (count) removed. Client `_label_from_headers` returns `(label, count)`, `_require_declared(..., truncated)` requires exactly the server cut; tests: new `test_deliverable_header_bound.py`, changed asserts logged below.
+   - Old -> new (no test deleted): `test_deliverable_label.py::test_a_long_unmet_list_stays_whole...` 71 short ids cut at 64 -> long (128-char) ids cut at the byte limit, plus `X-Image-Unmet-Truncated`; `test_a_long_unmet_list_is_marked_truncated_in_the_header_budget` same; parametrized refusal row "65 short ids without the truncation token" -> "WHOLE+1 long ids without the token" (65 short ids now fit the byte budget, so they are valid); `test_correction_deliverable.py::test_a_long_unmet_list_is_kept_whole_in_the_stored_record` ids renamed to 128 characters through the `mutate` hook.
+   - Facts verified: the project server is uvicorn and the client httpx on h11 0.16.0, whose `DEFAULT_MAX_INCOMPLETE_EVENT_SIZE` is 16 KiB for the whole header block (installed source `h11/_connection.py:69`); aiohttp is not used, the 8 KiB line limit is the common intermediary limit (nginx/aiohttp defaults), so it is a transport bound, not a measured failure of this stack.
+   - Multi-byte note: the id grammar is ASCII, so a multi-byte token can never be in a valid label; the boundary test exercises `header_unmet_ids` directly and asserts a multi-byte id is refused by the label.
+3. **Trim record, e2e driver, E11, docs, checks done** (see the report below).
+
+## B6 report (implementer Sonnet 5.5, base `a5999d6b`; R-261, R-225; uncommitted, the PM commits)
+
+**Result.** Items 1, 2, 4, 6, 8, 9b green in tests; items 3, 5, 7, 10, 11 are in the docs; item 12 recorded as deferred (G-F3, S-F2, S-F5; user, 2026-10-16). `AGENTS.md` and `CLAUDE.md` unchanged and byte-identical.
+
+**Changes.**
+- Header bound: `deliverable_label.py` (`MAX_HEADER_VALUE_BYTES = 8000`, `header_unmet_ids`, `X-Image-Unmet-Truncated`; the count cap is gone), `generation_http_client.py` (client accepts exactly the server cut).
+- Trim record: `generation_references.py` (`reference_trim_record`, `reference_trim_of`, `reference_trim_problem`), `generation_pipeline.py` (writer, one place), `generation_jobs.py` (server tamper check; a legacy record without it is read as before).
+- e2e driver `scripts/r3_e2e/run_generation_e2e.py`: F4 branch removed (`no_deliverable`), F8 (`/deliverable` first for a job with no result, bound to the record's own candidate digest), label fields, `reference_trim` and `reference_trim_error` (a trim problem makes the case `evidence_incomplete`).
+- `tests/fixtures/r3_depth_inventory.json`: the missing B4a row (`region_verdict_from_preview`, `BOUNDED`).
+- Tests: new `test_deliverable_header_bound.py`, `test_generation_reference_trim.py`, `test_e11_reference_refusal.py`; changed `test_deliverable_label.py`, `test_correction_deliverable.py`, `test_r3_e2e_generation_http.py` (old -> new logged in Step 2; the two F4 tests now expect `no_deliverable` / `evidence_incomplete`, none deleted).
+- Docs once: new `docs/note/R3-always-image.md` (owner) plus index entry; links and fixes in `docs/generation-pipeline.md`, `docs/note/R3-correct-http.md`, `contracts/README.md`, `configs/README.md`, `docs/architecture.md`; one entry in `implementation-notes.md`. `README.md` lists no API, so no change.
+
+**Checks (each once, final bytes).**
+- `test_slot`, `-n 2`: changed/new files plus label, record and e2e neighbours, 710 passed; generation record neighbours 268 passed; tests that read the edited docs 474 passed. Edit-flow trim: `not_run` (the correction receipt exposes no allocation outcomes; no field added).
+- `ruff check`: all checks passed. `ruff format --check`: 12 files already formatted (after three line fixes). flake8: clean. mypy (project scope `src/image_correction`) on `win32` and `linux`: `Success: no issues found in 348 source files`. The scripts and tests are outside the mypy scope.
+- `eol_check`: clean. Doc budget: no budgeted file changed; four PM-owned files were already over budget at head (STATUS 29448 > 20000, PM_POLICY 14805 > 14500, LESSONS_LEARNED 20847 > 20000, DECISIONS_INDEX 58700 > 35000), not touched here.
+- Mutants (scratch copy, focused tests, 7 of 7 killed): M1 trim writer drops no dropped entry, M2 client prefix check removed, M3 header boundary off by one, M4 server tamper check removed, M5 F8 digest binding reversed, M6 E11 budget `>` to `>=`, M7 F8 state check removed.
+- `not_run`: full suite, `--hypothesis-profile=explore`, any server, GPU, network or paid call; mypy on `scripts/` and `tests/` (outside the project mypy scope); live HTTP at the real header limit.
+
+**Configuration impact: none; no new profile key.**
+
+| Row | Class | Evidence |
+|---|---|---|
+| `MAX_HEADER_VALUE_BYTES = 8000` (list header value bytes) | `protocol-bound` | Reason beside the constant: intermediary header-line limit; the stack accepts 16 KiB per block. Boundary tests at, one under, one over, and a multi-byte id |
+| `MAX_REASON_CODES` 32, `MAX_UNMET_REQUIREMENTS` 256, id/token grammars | `protocol-bound` | Unchanged; the longest reason header (4127 bytes) always fits |
+| `HEADER_UNMET_TRUNCATED`, label and header names, reason tokens | `protocol-bound` | Named constants in one module |
+| `reference_trim` fields and digest | `artifact-bound` | Canonical-JSON digest bound to the frozen bundle; tamper matrix (17 cases) |
+| `_TRUNCATED_COUNT` regex (client) | `protocol-bound` | Bounds the count by `MAX_UNMET_REQUIREMENTS` |
+| E11 bounds | `configurable` (existing) | Listener `max_parts`, `policy.max_reference_images`; tests run both sides of the bound |
+| `region_replan_max_attempts`, `best_effort_edit.enabled` | `configurable` (existing, B4b/B3b) | Documented in `configs/README.md`; no change to code or profiles here |
+| Test literals (`ID_BYTES`, digests) | `test-only` | No `defect` |
+
+**Open points.** `correct_when: not_passed` with a capped job (documented in the note, not changed). The 8000-byte limit is a transport bound reasoned from the stack, not measured against a real intermediary.
+
+- **Current status:** B6 implemented and verified as above; uncommitted in the worktree (production: `deliverable_label.py`, `generation_http_client.py`, `generation_references.py`, `generation_pipeline.py`, `generation_jobs.py`, `scripts/r3_e2e/run_generation_e2e.py`; tests and docs listed above; this task file).
+- **What was already done:** all B6 items, the docs once, the checks, seven mutants, the audit.
+- **What the next agent must do:** the PM reads the diff, commits, and decides the open point; the GPU round covers G-F3, S-F2, S-F5 and the live 8 GB sequence.
+- **What must not be repeated:** the neighbour runs, ruff, mypy and the seven mutants on these bytes; the docs list (done once).
+
+## AUTO PROGRESS 2026-10-16T20:02:10+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
-- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
-  - `## r3-always-image-20261015`
-  - `M src/image_correction/correction_gate.py`
-  - `M src/image_correction/correction_review_operator.py`
-  - `M src/image_correction/region_replan.py`
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6):
+  - `## r3-always-image-b6-20261016`
+  - `M scripts/r3_e2e/run_generation_e2e.py`
+  - `M src/image_correction/deliverable_label.py`
+  - `M src/image_correction/generation_http_client.py`
+  - `M src/image_correction/generation_jobs.py`
+  - `M src/image_correction/generation_pipeline.py`
+  - `M src/image_correction/generation_references.py`
   - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_review_operator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/region_replan.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_region_replan_audit.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_region_replan_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_region_replan_runtime.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/docs/note/README.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/docs/note/N075-automatic-mode-gate-map.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b4b/mutants.py`
-- last assistant text: Now the gate changes.
+  - `M tests/fixtures/r3_depth_inventory.json`
+  - `M tests/unit/test_correction_deliverable.py`
+  - `M tests/unit/test_deliverable_label.py`
+  - `M tests/unit/test_r3_e2e_generation_http.py`
+  - `?? tests/unit/test_deliverable_header_bound.py`
+  - `?? tests/unit/test_generation_reference_trim.py`
+- last changed files: `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6\tests\unit\test_r3_e2e_generation_http.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6\scripts\r3_e2e\run_generation_e2e.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6\src\image_correction\deliverable_label.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6\tests\unit\test_deliverable_label.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6\tests\unit\test_generation_reference_trim.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6\src\image_correction\generation_jobs.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6\src\image_correction\generation_pipeline.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6\src\image_correction\generation_references.py`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6\tasks\R3_ALWAYS_IMAGE_TASK.md`; `D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image-b6\tests\unit\test_deliverable_header_bound.py`
+- last assistant text: Now re-pointing the two F4 tests and adding F8, trim and label-field tests in 'test_r3_e2e_generation_http.py'.

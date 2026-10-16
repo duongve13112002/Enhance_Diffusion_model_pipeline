@@ -45,7 +45,7 @@ from image_correction.deliverable_label import (
     LABEL_NOT_MET,
     LABEL_PASSED,
     LABEL_UNVERIFIED,
-    MAX_HEADER_UNMET_REQUIREMENTS,
+    MAX_HEADER_VALUE_BYTES,
     MAX_UNMET_REQUIREMENTS,
     REASON_CANDIDATE_REPORT_UNREADABLE,
     REASON_COMPOSITE_NOT_CERTIFIED,
@@ -660,10 +660,20 @@ def test_automatic_unverified_delivery_names_what_is_unmet_or_says_it_cannot(
 
 
 def test_a_long_unmet_list_is_kept_whole_in_the_stored_record(project_tmp) -> None:
-    count = MAX_HEADER_UNMET_REQUIREMENTS + 1
+    # 128-character ids: n of them take 129 * n - 1 bytes, so one more than fits is cut.
+    whole = (MAX_HEADER_VALUE_BYTES + 1) // 129
+    count = whole + 1
+    wanted = tuple(f"{index:03d}".ljust(128, "x") for index in range(count))
+
+    def long_ids(summary: dict) -> None:
+        for item in summary["frozen_registries"]["requirements"]:
+            item["requirement_id"] = wanted[int(item["requirement_id"][1:])]
+        for check in summary["visual_report"]["payload"]["checks"]:
+            check["requirement_id"] = wanted[int(check["requirement_id"][1:])]
+
     store = job_store(project_tmp)
     job = queue_candidate(store, "auto-job", "sdxl", candidate_review_mode="automatic")
-    servable_candidate(store, job.job_id, satisfied=0, violated=count)
+    servable_candidate(store, job.job_id, mutate=long_ids, satisfied=0, violated=count)
     store.transition(
         job.job_id,
         CorrectionJobState.COMPLETED_UNVERIFIED,
@@ -672,10 +682,11 @@ def test_a_long_unmet_list_is_kept_whole_in_the_stored_record(project_tmp) -> No
     )
     record, _data = store.read_deliverable(job.job_id)  # type: ignore[misc]
     assert record.label.label == LABEL_NOT_MET
-    assert record.label.unmet_requirement_ids == tuple(f"q{index}" for index in range(count))
+    assert record.label.unmet_requirement_ids == wanted
     assert REASON_UNMET_LIST_TRUNCATED in record.label.reason_codes
     headers = record.label.headers(record.sha256)
-    assert len(headers["X-Image-Unmet-Requirements"].split(",")) == MAX_HEADER_UNMET_REQUIREMENTS
+    assert headers["X-Image-Unmet-Requirements"].split(",") == list(wanted[:whole])
+    assert headers["X-Image-Unmet-Truncated"] == str(count)
     assert REASON_UNMET_LIST_TRUNCATED in headers["X-Image-Reason-Codes"].split(",")
 
 

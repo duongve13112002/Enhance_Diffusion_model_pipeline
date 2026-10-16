@@ -1313,6 +1313,7 @@ def read_verified_bundle(store: GenerationJobStore, job_id: str) -> GenerationRe
     from image_correction.generation_references import (
         GenerationReferenceBundle,
         generation_bundle_sha256,
+        reference_trim_of,
     )
 
     job = store.get_job(job_id)
@@ -1327,6 +1328,11 @@ def read_verified_bundle(store: GenerationJobStore, job_id: str) -> GenerationRe
         or generation_bundle_sha256(bundle) != bundle.sha256
         or bundle.job_id != job_id
     ):
+        raise GenerationArtifactError("bundle_integrity_failed")
+    # A record written before the trim record existed has none; one that has it must be the
+    # bundle's own (an edited field no longer matches the verified bundle).
+    trim = retrieval.get("reference_trim") if isinstance(retrieval, Mapping) else None
+    if trim is not None and trim != reference_trim_of(bundle):
         raise GenerationArtifactError("bundle_integrity_failed")
     if bundle.service_bundle_sha256 is not None:
         reply, _ = store.read_artifact(job_id, "service_bundle", 0)

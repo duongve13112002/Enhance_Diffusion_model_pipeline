@@ -66,10 +66,33 @@ SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
 # Protocol-bound bounds of the lists. A record keeps up to MAX_UNMET_REQUIREMENTS ids (about
 # 135 bytes each, well inside the stored-record bound); the X-Image-Unmet-Requirements header
-# carries at most MAX_HEADER_UNMET_REQUIREMENTS of them and says so with a reason token.
+# carries the longest whole-id prefix that fits MAX_HEADER_VALUE_BYTES and says so with a reason
+# token and the X-Image-Unmet-Truncated count.
 MAX_REASON_CODES: Final = 32
 MAX_UNMET_REQUIREMENTS: Final = 256
-MAX_HEADER_UNMET_REQUIREMENTS: Final = 64
+# Protocol-bound wire limit (decision 411 carry-over, B1 review F7): the byte size of one list
+# header value. Intermediaries that sit between the service and a client commonly refuse a
+# header line above 8 KiB (aiohttp 8190, nginx's default 8k line buffer), and the client's own
+# h11 parser refuses a whole header block above 16 KiB. 8000 leaves room for the longest
+# header name; the longest reason list (MAX_REASON_CODES tokens of 128 characters plus commas,
+# 4127 bytes) always fits, so only the unmet list (up to 256 ids of 128 characters) is cut.
+# It is a transport limit, not a deployment choice: the JSON record keeps the full list.
+MAX_HEADER_VALUE_BYTES: Final = 8000
+HEADER_UNMET_TRUNCATED: Final = "X-Image-Unmet-Truncated"
+
+
+def header_unmet_ids(ids: tuple[str, ...]) -> tuple[str, ...]:
+    """The longest whole-id prefix whose comma-joined UTF-8 size fits ``MAX_HEADER_VALUE_BYTES``.
+
+    The cut is always at an id boundary, so a multi-byte character is never split."""
+
+    used = 0
+    for count, item in enumerate(ids):
+        size = len(item.encode("utf-8")) + (1 if count else 0)
+        if used + size > MAX_HEADER_VALUE_BYTES:
+            return ids[:count]
+        used += size
+    return ids
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +127,7 @@ class DeliverableLabel:
         if self.label != LABEL_PASSED and not self.reason_codes:
             raise ValueError("a label other than passed states its reason")
         if (
-            len(self.unmet_requirement_ids) > MAX_HEADER_UNMET_REQUIREMENTS
+            len(header_unmet_ids(self.unmet_requirement_ids)) < len(self.unmet_requirement_ids)
             and REASON_UNMET_LIST_TRUNCATED not in self.reason_codes
         ):
             raise ValueError("a list longer than the header budget states that it is truncated")
@@ -125,9 +148,10 @@ class DeliverableLabel:
     def headers(self, sha256: str) -> dict[str, str]:
         """The ``X-Image-*`` response headers for these bytes; unmet only on ``not_met``.
 
-        The unmet header lists at most ``MAX_HEADER_UNMET_REQUIREMENTS`` ids; a longer list
-        is cut here only, and the record's reason codes (hence the reason header) already
-        carry ``unmet_list_truncated``.
+        The unmet header lists the whole-id prefix that fits ``MAX_HEADER_VALUE_BYTES``; a
+        longer list is cut here only, ``X-Image-Unmet-Truncated`` then states the full count,
+        and the record's reason codes (hence the reason header) already carry
+        ``unmet_list_truncated``.
         """
 
         if SHA256_HEX.fullmatch(sha256) is None:
@@ -138,9 +162,10 @@ class DeliverableLabel:
             HEADER_REASON_CODES: ",".join(self.reason_codes),
         }
         if self.label == LABEL_NOT_MET:
-            headers[HEADER_UNMET_REQUIREMENTS] = ",".join(
-                self.unmet_requirement_ids[:MAX_HEADER_UNMET_REQUIREMENTS]
-            )
+            kept = header_unmet_ids(self.unmet_requirement_ids)
+            headers[HEADER_UNMET_REQUIREMENTS] = ",".join(kept)
+            if len(kept) < len(self.unmet_requirement_ids):
+                headers[HEADER_UNMET_TRUNCATED] = str(len(self.unmet_requirement_ids))
         return headers
 
     @classmethod
@@ -243,7 +268,7 @@ def _unverified_or_not_met(
 ) -> DeliverableLabel:
     if violated_requirement_ids:
         unmet = _unique(violated_requirement_ids)
-        if len(unmet) > MAX_HEADER_UNMET_REQUIREMENTS:
+        if len(header_unmet_ids(unmet)) < len(unmet):
             reasons = _unique((*reasons, REASON_UNMET_LIST_TRUNCATED))
         return DeliverableLabel(LABEL_NOT_MET, reasons, unmet)
     return DeliverableLabel(LABEL_UNVERIFIED, reasons)
@@ -374,7 +399,7 @@ def _measured_label(
         return DeliverableLabel(
             LABEL_UNVERIFIED, bounded_reasons((REASON_UNMET_LIST_UNAVAILABLE,), reasons)
         )
-    extra = (REASON_UNMET_LIST_TRUNCATED,) if len(unmet) > MAX_HEADER_UNMET_REQUIREMENTS else ()
+    extra = (REASON_UNMET_LIST_TRUNCATED,) if len(header_unmet_ids(unmet)) < len(unmet) else ()
     return DeliverableLabel(LABEL_NOT_MET, bounded_reasons(extra, reasons), unmet)
 
 
@@ -410,14 +435,16 @@ __all__ = [
     "HEADER_SHA256",
     "HEADER_STATUS",
     "HEADER_UNMET_REQUIREMENTS",
+    "HEADER_UNMET_TRUNCATED",
     "LABEL_AWAITING_REVIEW",
     "LABEL_NOT_EDITED",
     "LABEL_NOT_MET",
     "LABEL_PASSED",
     "LABEL_UNVERIFIED",
-    "MAX_HEADER_UNMET_REQUIREMENTS",
+    "MAX_HEADER_VALUE_BYTES",
     "MAX_REASON_CODES",
     "MAX_UNMET_REQUIREMENTS",
+    "NO_VERDICT_JOB_STATES",
     "REASON_AWAITING_SELECTION",
     "REASON_CANDIDATE_REPORT_UNREADABLE",
     "REASON_COMPLETED_WITH_DEFECTS",
@@ -445,6 +472,7 @@ __all__ = [
     "edit_label_for",
     "failed_generation_record",
     "generation_label_for",
+    "header_unmet_ids",
     "label_rank",
     "prefer_second",
 ]
