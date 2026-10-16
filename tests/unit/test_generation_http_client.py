@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -25,7 +26,10 @@ from hypothesis import strategies as st
 
 from image_correction.config import ConfigurationError, load_runtime_settings
 from image_correction.correction_jobs_api import CorrectionAuthenticationError
+from image_correction.generation_entry import _identity
 from image_correction.generation_http_client import (
+    _IDENTITY_KEYS,
+    _RECEIPT_KEYS,
     GenerationHttpClientError,
     GenerationHttpClientSettings,
     GenerationRefusedError,
@@ -37,7 +41,7 @@ from image_correction.generation_http_client import (
     parse_service_identity,
 )
 from image_correction.generation_jobs import GenerationJobState
-from image_correction.generation_jobs_api import mount_generation_routes
+from image_correction.generation_jobs_api import GenerationJobReceipt, mount_generation_routes
 from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationPipelineService,
@@ -1056,6 +1060,24 @@ def test_the_runtime_digest_the_driver_compares_is_the_digest_the_server_reports
     assert correction_settings_from_runtime(resolved).config_sha256 == runtime_config_sha256(
         resolved
     )
+
+
+def test_parity_receipt_keys_equal_the_server_receipt_model() -> None:
+    assert frozenset(GenerationJobReceipt.model_fields) == _RECEIPT_KEYS
+
+
+def test_parity_identity_keys_equal_the_server_identity_dict(tmp_path: Path) -> None:
+    """The keys come from the real ``generation_entry._identity``; the context and the
+    service are labelled doubles that only supply the fields it reads."""
+
+    service = make_service(tmp_path)[0]
+    context = SimpleNamespace(
+        resolved=SimpleNamespace(
+            settings=SimpleNamespace(generation_pipeline=None, correction=None)
+        ),
+        config_sha256="c" * 64,
+    )
+    assert frozenset(_identity(context, service)) == _IDENTITY_KEYS  # type: ignore[arg-type]
 
 
 # --- attempt 2: what a failed call proves (refusal vs unknown outcome) ----------------------

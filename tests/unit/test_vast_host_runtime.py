@@ -40,6 +40,7 @@ from image_correction.vast_host import (
     run_plan,
     select_cut_ids,
 )
+from tests.support.bounded_io import bounded_readline
 
 ROOT = Path(__file__).resolve().parents[2]
 assert Path(image_correction.__file__).resolve().is_relative_to(ROOT / "src")
@@ -1914,7 +1915,17 @@ def _spawn_group_with_stubborn_member(tmp_path: Path) -> tuple[Any, int]:
         start_new_session=True,
     )
     assert process.stdout is not None
-    assert process.stdout.readline().strip() == b"ready"
+    try:
+        ready = bounded_readline(process.stdout, what="the stubborn group's ready line")
+    except BaseException:
+        # The helper starts the group, so a failed start ends the whole group here.
+        import os
+        import signal
+
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=10)
+        raise
+    assert ready.strip() == b"ready"
     return process, int(pidfile.read_text(encoding="ascii"))
 
 

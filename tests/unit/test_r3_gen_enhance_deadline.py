@@ -1273,6 +1273,68 @@ async def test_a_work_deadline_timeout_keeps_its_label_when_the_cleanup_overruns
     assert spy.recorded == [True] and spy.paid_calls == 1
 
 
+# R3-CI-FIX6: the work and the shutdown deadline are only the cleanup reserve apart; one stall
+# of the event loop longer than both makes the two timers due in the same loop iteration.
+STALL_START_SECONDS = 0.05
+STALL_SECONDS = 0.6  # longer than the 0.4 s work window plus the 0.05 s reserve
+
+
+def stall_the_loop(harness: GenHarness, where: str) -> None:
+    """Block the loop once, ``where`` the attempt is: ``start``, ``calls``, ``teardown`` (after
+    the calls returned) or ``teardown_after_failure`` (after a call failed, not timed out)."""
+
+    inner = harness.enhancer._context
+
+    def stall() -> None:
+        asyncio.get_running_loop().call_later(STALL_START_SECONDS, time.sleep, STALL_SECONDS)
+
+    @asynccontextmanager
+    async def stalled(shutdown: float, work: float) -> AsyncIterator[Any]:
+        if where == "start":
+            stall()
+            await asyncio.sleep(30)
+        async with inner(shutdown, work) as client:
+            if where == "calls":
+                stall()
+            try:
+                yield client
+            finally:
+                if where in {"teardown", "teardown_after_failure"}:
+                    stall()
+                    await asyncio.sleep(30)
+
+    harness.enhancer._context = stalled
+
+
+@pytest.mark.parametrize(
+    ("where", "reason", "timer", "counted"),
+    [
+        ("calls", "timeout", "work_deadline", True),
+        ("start", ENHANCER_STARTUP_TIMEOUT, "shutdown_deadline", False),
+        ("teardown", ENHANCER_SHUTDOWN_TIMEOUT, "shutdown_deadline", False),
+        ("teardown_after_failure", ENHANCER_SHUTDOWN_TIMEOUT, "shutdown_deadline", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_loop_stall_past_both_deadlines_keeps_the_first_deadline_that_ran_out(
+    where: str, reason: str, timer: str, counted: bool
+) -> None:
+    harness = GenHarness(collar_script())
+    harness.enhancer.settings = enhancement_settings(call_timeout_seconds=0.2, timeout_seconds=0.4)
+    harness.enhancer._cleanup_seconds = 0.05
+    spy = escalating(harness)
+    if where == "calls":
+        hanging_call(harness)
+    if where == "teardown_after_failure":
+        harness.script[REWRITE_STAGE] = [QwenClientError("overloaded", "backpressure")]
+    stall_the_loop(harness, where)
+    result = await harness.run()
+    assert result.enhanced_prompt is None and result.lineage["reason"] == reason
+    assert result.lineage["timing"]["timer_fired"] == timer
+    assert spy.recorded == ([True] if counted else [])
+    assert spy.paid_calls == (1 if counted else 0)
+
+
 # --- N1: the shared startup budget is on inside the enhancer's start and off after it --------
 
 

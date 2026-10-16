@@ -71,8 +71,15 @@ the other covered languages reuse ``auto_reference_negation`` (``FOREIGN_NEGATOR
 ``chớ`` never refuses ``chó`` (dog); unaccented and non-Vietnamese spellings are matched on
 their ASCII skeleton, except that a marked Vietnamese syllable is no English ``ban``/``non``
 cue (``bàn``, ``nón``; ``_ACCENT_EXEMPT_SKELETONS``), while the core negators ``no``/``not``
-still refuse it (``nơ``, ``nốt``). Over-refusals are recorded in
-``tasks/R3_VOCAB_WIDEN_TASK.md``.
+refuse every spelling except a closed list of seven real words (``nơ``, ``nốt``;
+``_NO_FAMILY_WORDS``, decision 385), matched on the raw token after NFC and case folding and
+only without a default-ignorable character inside it. A run of single letters is read joined,
+so ``n o`` and ``n-o-t`` are the cues ``no`` and ``not``; a lone combining mark between
+the letters does not break the run. Seven Vietnamese compounds that hold a cue word are no cue
+(``_COMPOUND_ENTRIES``, decisions 385 and 389): exact spellings, ASCII spaces only, one
+occurrence frees only its own cue word, and a ``clause_final`` entry counts only before a
+closer or at the true end of the whole text (a slice is read with ``following``).
+Over-refusals are recorded in ``tasks/R3_VOCAB_WIDEN_TASK.md``.
 """
 
 from __future__ import annotations
@@ -82,7 +89,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal, get_args
+from typing import Final, Literal, NamedTuple, get_args
 
 from image_correction.auto_reference_negation import (
     ACCENTED_NEGATORS,
@@ -169,7 +176,8 @@ def _nfc(words: Iterable[str]) -> frozenset[str]:
 # words they govern, so an affirmative span holding one is a mis-typed denial that no
 # word-level check tells from a content compound (ATK-NEG-05: "trừ rượu" typed ENTITY);
 # their rare content homographs over-refuse (residual R-F4: "sans serif", "minus sign",
-# "không gian", "thuốc trừ sâu", "Dr. No"). Every other word cue is an open-class word or a
+# "thuốc trừ sâu", "Dr. No"; the compounds of ``_COMPOUND_ENTRIES`` such as "không gian" are
+# freed by a phrase table, decision 385). Every other word cue is an open-class word or a
 # content homograph in a covered language and is lifted where a trusted planner ledger
 # types it affirmatively (``CueWaiver``).
 _ENGLISH_NEVER_LIFTED = _words(
@@ -244,8 +252,59 @@ _LIFTABLE_CUES = _words(
 # ("bàn" table, "bán" sell, "bản" copy; "nón" hat, "nôn" vomit), the only skeletons a marked
 # Vietnamese syllable escapes (R3-GATE-ACCENT). An explicit allowlist, never derived from
 # ``_LIFTABLE_CUES``: a later cue is reviewed before it is exempt. The never-lifted "no" and
-# "not" ("nó", "nơ", "nốt") are absent on purpose, as the core negators.
+# "not" are absent on purpose, as the core negators; only ``_NO_FAMILY_WORDS`` frees words.
 _ACCENT_EXEMPT_SKELETONS: Final = frozenset({"ban", "non"})
+# Safety-bound (decision 385, R3-GATE-NOFAMILY): the closed list of real Vietnamese words whose
+# skeleton is the never-lifted "no" or "not" and that stop being that cue: "nô lệ" (slave),
+# "nốt" (note), "nơ" (bow), "nó" (it; still deixis for references), "nở" (bloom), "nổ" (burst),
+# "nợ" (debt). Matched per word on the raw token after NFC and case folding (never NFKC, so a
+# fullwidth or math "n" keeps the cue) and only when no default-ignorable character sits
+# inside the token ("n<ZWSP>ốt"), never a syllable shape: "nò", "nõ", "nỗ", "nôt" and every
+# look-alike or stray-mark spelling keep the cue; "NÓ" and "Nơ" (case) are the word.
+# Known residual: "nó hat", "nơ hat" and "nô hat" have no detector in this gate.
+_NO_FAMILY_WORDS: Final = _nfc(("nô", "nốt", "nơ", "nó", "nở", "nổ", "nợ"))
+
+
+class _Compound(NamedTuple):
+    """One phrase of ``_COMPOUND_ENTRIES``: exact words, the word whose cue it frees, whether the
+    phrase counts only at a clause end, why."""
+
+    words: tuple[str, ...]
+    cue: int
+    clause_final: bool
+    reason: str
+
+
+# Safety-bound (decision 385, R3-GATE-COMPOUNDS): the closed table of Vietnamese compounds in
+# which a cue word is part of a fixed noun and no negation. The first exemption of a
+# never-lifted core negator ("không"), hence a position-bound exact-spelling table and never a
+# skeleton rule: every word is the NFC case-folded spelling, the phrase counts only as
+# consecutive tokens separated by ASCII spaces on the raw offsets, and only the word at
+# ``cue`` loses its cue. A phrase without ``clause_final`` has a fixed word that no follow-up
+# changes ("không gian", and the marked "chân dung": in a marked prompt the content word is
+# spelled "dung" and the negator needs "đừng", so "chân đừng" stays refused). A ``clause_final``
+# phrase ends in the cue ("chân không"): "<noun> không <verb>" is ordinary negation, so it
+# counts only when the clause ends right after it (``_PHRASE_CLOSERS`` or the true end of the
+# whole text, never a newline). Unmarked spellings ("khong gian") are no entries: an unmarked
+# cue stays a cue, except "chan dung" (clause-final). Provenance: the user named each entry in
+# decision 385 (the marked "chân dung" without a follow-up condition: decision 389); a printed
+# dictionary was not consulted (offline task, assumption for the PM). Residual over-admissions:
+# "thiếu nữ trang", "không gian bếp", "không khí hậu"; accepted over-refusal: "trên không trung".
+_COMPOUND_ENTRIES: Final = (
+    _Compound(("không", "gian"), 0, False, "space (a room, the cosmos); the cue is the first word"),
+    _Compound(("không", "khí"), 0, False, "air, atmosphere; the cue is the first word"),
+    _Compound(("thiếu", "nữ"), 0, False, "young woman; the cue is the first word"),
+    _Compound(("chân", "không"), 1, True, "vacuum; the cue is the last word, clause-final only"),
+    _Compound(
+        ("trên", "không"), 1, True, "in the air; the cue is the last word, clause-final only"
+    ),
+    _Compound(
+        ("chân", "dung"), 1, False, "portrait; marked dung is the content word, no follow-up"
+    ),
+    _Compound(("chan", "dung"), 1, True, "portrait written without marks, clause-final only"),
+)
+# Safety-bound: the characters that end a clause right after a clause-final entry.
+_PHRASE_CLOSERS: Final = frozenset(",.;!?)]}")
 # Safety-bound: zero-quantity words of English and the covered languages (skeleton forms),
 # never lifted: a zero count is the ledger's COUNT typing (``count_zero``), not an
 # affirmative span.
@@ -618,6 +677,10 @@ class _Token:
     end: int
     folded: str
     skeleton: str
+    # The characters as written (apostrophes unfolded), and whether a default-ignorable
+    # character sat between two of them (``n<ZWSP>ốt`` in the skip view).
+    raw: str = ""
+    split: bool = False
 
 
 def _shown(character: str) -> str:
@@ -702,23 +765,28 @@ def _tokens(
     start = 0
     end = 0
     kept: list[str] = []
+    skipped = False
+    split = False
 
     def close() -> None:
-        nonlocal kind, kept
+        nonlocal kind, kept, skipped, split
         if kind is not None:
             raw = "".join(kept).rstrip("'")
             if raw.strip("'"):
                 folded = _fold(raw)
                 token_kind: Literal["word", "cjk"] = "cjk" if kind == "cjk" else "word"
-                tokens.append(_Token(token_kind, start, end, folded, _skeleton(folded)))
-        kind, kept = None, []
+                skeleton = _token_skeleton(raw, folded)
+                tokens.append(_Token(token_kind, start, end, folded, skeleton, raw, split))
+        kind, kept, skipped, split = None, [], False, False
 
     for position, character in enumerate(text):
         if character in _BLANK_SYMBOLS:
             close()
             continue
         if is_default_ignorable(character):
-            if not skip_ignorables:
+            if skip_ignorables:
+                skipped = skipped or kind is not None
+            else:
                 close()
             continue
         current = _character_class(character, joined=join_apostrophes)
@@ -734,6 +802,8 @@ def _tokens(
         if current != kind:
             close()
             kind, start = current, position
+        split = split or skipped
+        skipped = False
         kept.append(character)
         end = position + 1
     close()
@@ -753,6 +823,37 @@ def _skeleton(folded: str) -> str:
     return "".join(
         item for item in skeleton_tokens(folded.translate(_LATIN_FOLDS)) if item.isalpha()
     )
+
+
+# Safety-bound (R3-GATE-COMPOUNDS, review R1 of R3-GATE-NOFAMILY): the one combining mark
+# whose case folding is a letter. Casefold turns U+0345 into Greek iota, so "no" + U+0345 read
+# as the skeleton "noi" and escaped the cue, although the mark renders like any other accent.
+# A sweep of every code point found the mark in three encodings: itself (the only Mn, Mc or Me
+# character that folds to a letter), the spacing U+037A (NFKC is a space plus U+0345) and the 63
+# precomposed Greek letters with iota subscript (NFKD holds it). Nothing else adds a letter.
+# The Latin test of the token reads the same decomposition (math, circled and fullwidth letters
+# are Latin there), so the strip cannot be dodged by a compatibility form of the cue word.
+_YPOGEGRAMMENI: Final = "\N{COMBINING GREEK YPOGEGRAMMENI}"
+
+
+def _token_skeleton(raw: str, folded: str) -> str:
+    """The skeleton of a token; in a token with a Latin letter U+0345 is an accent, no letter.
+
+    The mark is dropped from the compatibility decomposition of the token, so every encoding of
+    it (see ``_YPOGEGRAMMENI``) reads alike. "Latin" is judged on that decomposition too, never
+    on the raw character, so a math, circled or fullwidth letter next to the mark counts as the
+    Latin letter it renders as. Greek text keeps its skeleton: the iota subscript is part of the
+    word there.
+    """
+
+    if raw.isascii():
+        return _skeleton(folded)
+    plain = unicodedata.normalize("NFKD", raw)
+    if _YPOGEGRAMMENI in plain and any(
+        character.isalpha() and letter_script_family(character) == "LATIN" for character in plain
+    ):
+        return _skeleton(_fold(plain.replace(_YPOGEGRAMMENI, "")))
+    return _skeleton(folded)
 
 
 def _unfoldable_latin(folded: str) -> bool:
@@ -815,6 +916,180 @@ def _accent_exempt(token: _Token) -> bool:
     )
 
 
+def _no_family_exempt(token: _Token) -> bool:
+    """Whether ``token`` is one of the closed list of real words that read as no negation.
+
+    An exact match of the token as written after NFC and case folding, never NFKC: a
+    compatibility variant of a letter (fullwidth, math, circled ``n``) keeps the cue, as does
+    a token with a default-ignorable character inside it (``n<ZWSP>ốt``). The raw form still
+    holds the apostrophe of a joined view: ``nó't`` and ``n'ô`` are not on the list, ASCII
+    ``no`` and ``not`` never are, and a look-alike letter or a stray mark changes the form.
+    """
+
+    if token.split:
+        return False
+    return _casefold(unicodedata.normalize("NFC", token.raw)) in _NO_FAMILY_WORDS
+
+
+def _valid_compound(entry: object) -> bool:
+    """Whether ``entry`` is a well-formed phrase: two canonical words, a cue position, a flag."""
+
+    if not isinstance(entry, _Compound):
+        return False
+    words, cue = entry.words, entry.cue
+    return (
+        isinstance(entry.clause_final, bool)
+        and isinstance(words, tuple)
+        and len(words) == 2
+        and all(
+            isinstance(word, str) and word.isalpha() and word == _casefold(word) for word in words
+        )
+        and isinstance(cue, int)
+        and not isinstance(cue, bool)
+        and 0 <= cue < len(words)
+    )
+
+
+def _compound_entries() -> tuple[_Compound, ...]:
+    """The usable phrases; a missing, empty or malformed table has none (nothing is exempt)."""
+
+    table = _COMPOUND_ENTRIES
+    if not isinstance(table, tuple):
+        return ()
+    return tuple(entry for entry in table if _valid_compound(entry))
+
+
+def _compound_exemptions(
+    text: str, tokens: Sequence[_Token], following: str = ""
+) -> frozenset[int]:
+    """Indices into ``tokens`` whose cue one occurrence of a listed phrase frees.
+
+    The scan runs left to right and an occurrence is local: it frees the cue word of that
+    occurrence only, so ``không không gian`` keeps the first ``không``. The words are the raw
+    tokens after NFC and case folding (never NFKC or a skeleton, so ``chân đừng`` is no phrase
+    and a token with a default-ignorable character inside matches nothing). Between two words
+    the raw text holds U+0020 only, never punctuation, a hyphen, a no-break space or an invisible
+    character. A ``clause_final`` phrase must end the clause: one of ``_PHRASE_CLOSERS`` right
+    after its last word, or the true end of the whole text. ``text`` may be a slice of a longer
+    text (a ledger segment); ``following`` is then the character after the slice in that text
+    ("" at its true end), so a slice end is no clause end: a newline is no closer. Two matched
+    entries never share a word in one view (a clause-final one is followed by a closer, and a
+    second word that is no head cannot start another), so the scan order is moot. ``denial_cues``
+    asks this for every token view, so a view that does not match keeps the cue.
+    """
+
+    entries = _compound_entries()
+    if not entries:
+        return frozenset()
+    heads: dict[str, list[_Compound]] = {}
+    for entry in entries:
+        heads.setdefault(entry.words[0], []).append(entry)
+    spellings = [
+        _casefold(unicodedata.normalize("NFC", token.raw))
+        if token.kind == "word" and not token.split
+        else None
+        for token in tokens
+    ]
+    exempt: set[int] = set()
+    index = 0
+    while index < len(tokens) - 1:
+        for entry in heads.get(spellings[index] or "", ()):
+            if _compound_at(text, tokens, spellings, index, entry, following):
+                exempt.add(index + entry.cue)
+                index += len(entry.words) - 1
+                break
+        index += 1
+    return frozenset(exempt)
+
+
+def _compound_at(
+    text: str,
+    tokens: Sequence[_Token],
+    spellings: Sequence[str | None],
+    index: int,
+    entry: _Compound,
+    following: str,
+) -> bool:
+    """Whether ``entry`` occurs at ``tokens[index]`` (see ``_compound_exemptions``)."""
+
+    last = index + len(entry.words) - 1
+    if last >= len(tokens):
+        return False
+    for offset, word in enumerate(entry.words):
+        if spellings[index + offset] != word:
+            return False
+        if offset and not _spaces_only(
+            text, tokens[index + offset - 1].end, tokens[index + offset].start
+        ):
+            return False
+    if not entry.clause_final:
+        return True
+    end = tokens[last].end
+    after = text[end : end + 1] if end < len(text) else following[:1]
+    return not after or after in _PHRASE_CLOSERS
+
+
+# Safety-bound: the English cue words a run of single letters may spell ("n o", "n-o-t",
+# "w.i.t.h.o.u.t"); every English table, because a spaced liftable cue is no ledger span either.
+_SPACED_CUES: Final = _ZERO_WORDS | _ENGLISH_NEGATION | _LIFTABLE_CUES
+_SPACED_PREFIXES: Final = frozenset(
+    cue[:length] for cue in _SPACED_CUES for length in range(1, len(cue) + 1)
+)
+
+
+def _mark_only(token: _Token) -> bool:
+    """A token written only with combining marks (Mn, Mc, Me), whatever the marks fold to."""
+
+    return bool(token.raw) and all(unicodedata.category(c)[0] == "M" for c in token.raw)
+
+
+def _invisible(token: _Token) -> bool:
+    """A token that is no letter of a spelled word: an empty skeleton or a lone combining mark.
+
+    U+0345 folds to the letter iota (skeleton ``i``) yet renders like any other mark.
+    """
+
+    return not token.skeleton or _mark_only(token)
+
+
+def _single_letter(token: _Token) -> bool:
+    return token.kind == "word" and len(token.skeleton) == 1 and not _mark_only(token)
+
+
+def _spaced_letter_cues(tokens: Sequence[_Token]) -> list[tuple[int, int, None]]:
+    """Cues spelled one letter per word, whatever the separators ("n o", "n-o", "n.o").
+
+    Single letters are separate tokens, so ``_word_cue`` never sees the joined word. Every
+    window of two or more consecutive single-letter tokens is joined on the ASCII skeleton and
+    looked up in the English cue tables, also inside a longer run ("a n o hat"). A token with an
+    empty skeleton or made only of combining marks (a foreign letter, a CJK run, a lone mark)
+    is no letter and no break: it is foreign or renders almost invisibly, so it is skipped
+    ("n <U+0300> o"). The cue
+    is never lifted and its span runs from the first to the last letter. A window stops growing
+    once no cue starts with its letters, so the scan is linear.
+    """
+
+    cues: list[tuple[int, int, None]] = []
+    for index, first in enumerate(tokens):
+        if not _single_letter(first):
+            continue
+        joined = ""
+        letters = 0
+        for position in range(index, len(tokens)):
+            last = tokens[position]
+            if _invisible(last):
+                continue
+            if not _single_letter(last):
+                break
+            joined += last.skeleton
+            if joined not in _SPACED_PREFIXES:
+                break
+            letters += 1
+            if letters > 1 and joined in _SPACED_CUES:
+                cues.append((first.start, last.end, None))
+    return cues
+
+
 def _word_cue(token: _Token) -> tuple[str, bool] | None:
     """The denial code of one word and whether a ledger may lift it, or None (no cue).
 
@@ -825,13 +1100,16 @@ def _word_cue(token: _Token) -> tuple[str, bool] | None:
     folded, skeleton = token.folded, token.skeleton
     if _unfoldable_latin(folded):
         return NEGATION_CUE, False
-    # The never-lifted English cues refuse in every spelling variant, including a Vietnamese
-    # syllable whose skeleton is "no" or "not" (documented over-refusal). The liftable
-    # skeletons "ban" and "non" are read exactly on a marked Vietnamese syllable ("bàn",
-    # "nón"); an unmarked or non-Vietnamese spelling keeps its skeleton reading.
+    # The never-lifted English cues refuse in every spelling variant; only the seven words of
+    # ``_NO_FAMILY_WORDS`` are no "no" or "not" ("nô lệ", "nơ"). The zero-word and contraction
+    # checks stay ahead of or beside it. The liftable skeletons "ban" and "non" are read
+    # exactly on a marked Vietnamese syllable ("bàn", "nón"); an unmarked or non-Vietnamese
+    # spelling keeps its skeleton reading.
     if skeleton in _ZERO_WORDS:
         return ZERO_QUANTITY, False
-    if skeleton in _ENGLISH_NEGATION or _CONTRACTION.fullmatch(folded):
+    if (skeleton in _ENGLISH_NEGATION and not _no_family_exempt(token)) or _CONTRACTION.fullmatch(
+        folded
+    ):
         return NEGATION_CUE, False
     named: list[bool] = [True] if skeleton in _LIFTABLE_CUES and not _accent_exempt(token) else []
     if folded in _ACCENTED_CUES:
@@ -870,24 +1148,30 @@ def _zero_numerals(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def denial_cues(text: str) -> tuple[tuple[int, int, str | None], ...]:
+def denial_cues(text: str, following: str = "") -> tuple[tuple[int, int, str | None], ...]:
     """Every negation, exclusion or zero-quantity cue of ``text`` in every view.
 
     Each cue is its offsets into ``text`` and, for a liftable word only, its skeleton;
-    ``None`` marks a cue that nothing may lift.
+    ``None`` marks a cue that nothing may lift. A caller that reads a slice of a longer
+    text passes the text right after the slice as ``following`` (one character is read), so
+    a clause-final phrase is judged against the whole text, not against the slice end.
     """
 
-    if not isinstance(text, str):
+    if not isinstance(text, str) or not isinstance(following, str):
         raise TypeError("text must be a string")
     cues: list[tuple[int, int, str | None]] = []
     for tokens in _views(text):
-        for token in tokens:
+        exempt = _compound_exemptions(text, tokens, following)
+        for index, token in enumerate(tokens):
             if token.kind == "cjk":
                 # A CJK run has no word spaces: a cue anywhere in it reports the run.
                 if any(cue in token.folded for cue in _CJK_CUES):
                     cues.append((token.start, token.end, None))
+            elif index in exempt:
+                continue
             elif (cue := _word_cue(token)) is not None:
                 cues.append((token.start, token.end, token.skeleton if cue[1] else None))
+        cues.extend(_spaced_letter_cues(tokens))
         words = [token for token in tokens if token.kind == "word"]
         for left, right in itertools.pairwise(words):
             if (left.skeleton, right.skeleton) in _CUE_BIGRAMS:
