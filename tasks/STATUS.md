@@ -66,7 +66,20 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
   - the enhancer double-deadline label is fixed.
 
   The next CI run checks the shard-4 hang.
+- R3-GATE-SPACED-VI (P1, running): the Gemini supplementary review found that letter-spaced Vietnamese negation (`k h ô n g có mũ`, `c h ư a`, `đ ừ n g`, `k o`) is admitted.
+  - The PM reproduced it on `950e9540`.
+  - Root cause: the spaced-letter scan knows only the English cue tables. The NOFAMILY handoff raised this as an open question and the PM did not turn it into a task.
+  - The fix covers the whole class and derives the spaced table from all the cue tables.
 - Always deliver the image (375-378, 382, 384): R3-ALWAYS-IMAGE Step 0 approved (`a18e75f9`); B3a accepted (`48ce0ee6`); B5 fix round 1 under delta review (`3451815e`); B1/B2 come next on the merged head. Decided in 384: an optional user `mask` part, failed-with-candidate jobs delivered as `unverified`, and the label-ranked deliverable for generate-then-correct.
+  - B2 is MERGED.
+  - B3b is split into two sessions:
+    - B3b-1 is running: the user mask part end to end, hard-mask routes first, and `best_effort_edit.enabled`;
+    - B3b-2 comes later: E5, E7 and E8.
+  - PM decisions, pending user review:
+    - a grey or anti-aliased mask is refused by name (strict binary PNG, no threshold);
+    - a mask-free best-effort edit runs even with `allow_global_edit=false` (378), and its result is never `passed`;
+    - a planned support is clipped to the user mask; if nothing is left, the source is returned `not_edited`;
+    - forks and placement children of a masked job are refused.
 
 
 - Claude budgets (2026-10-13; HAIKU-ESCALATION and HAIKU-USD-BUDGET merged): one shared `max_output_tokens` 8192 on the 8 GB profiles; `MAX_PLANNER_ATTEMPTS` 3 to 4; a planner deadline after a recorded attempt reports that attempt's reason; a month without a credit row refuses escalation (from 2026-11-01 until the user gives the November credit); per-host USD credit 8 GB = 100, H200 = 0 until split; evaluation-purpose calls are not priced.
