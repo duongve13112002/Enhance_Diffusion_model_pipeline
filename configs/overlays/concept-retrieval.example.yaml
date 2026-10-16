@@ -9,9 +9,9 @@
 # The route serves ``POST /knowledge-v1/concept-retrieval`` to a service key holding the
 # ``concepts:retrieve`` scope. The window, channel and pool numbers are the A0 fit's (decisions
 # 387 and 403). The deadlines below are unmeasured proposals for the 8 GB host that the GPU round
-# replaces; an H200 host proposes retrieval_seconds 19.0 (the caller's 20.0 minus one second, so the
-# service's own closed answer arrives first) and concept-models.h200.example.yaml. The H200 value
-# is unmeasured; its reason is the budget table in tasks/R3_CONCEPT_WIRING_TASK.md.
+# replaces. An H200 host uses overlays/concept-retrieval.h200.example.yaml instead (retrieval_seconds
+# 19.0 and the warm pool concept-models.h200.example.yaml). retrieval_seconds covers the wait for a
+# service slot and the answer; the budget table is in tasks/R3_CONCEPT_BUDGET_TASK.md.
 knowledge:
   api:
     # retrieval_seconds must stay below this request deadline.

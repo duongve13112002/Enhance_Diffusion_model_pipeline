@@ -417,6 +417,30 @@ def test_the_horizon_is_the_first_expiry_among_the_policies_that_admitted_someth
     assert catalogue_of(earlier).rights_horizon == soon
 
 
+def test_the_horizon_is_the_earliest_of_several_policies_that_expire_at_once() -> None:
+    """R3-CONCEPT-BUDGET D1: two admitted policies expire at different times (min, not max)."""
+
+    soon, later = NOW + timedelta(hours=1), NOW + timedelta(hours=5)
+
+    def records(own_expiry: datetime, source_expiry: datetime) -> list[KnowledgeRecord]:
+        return [
+            wrap(concept_payload("pho-bo", "Phở bò"), "c1"),
+            wrap(assertion_payload("as-1", "pho-bo", source_document_id="src-doc"), "a1"),
+            wrap(asset_payload("asset-pho", ("as-1",), rights_policy_id="rights-own"), "s1"),
+            wrap(rights_payload("rights-own", expires_at=own_expiry), "r1"),
+            wrap(asset_payload("asset-src", (), rights_policy_id="rights-src"), "s2"),
+            wrap(source_payload("src-doc", "asset-src"), "d1"),
+            wrap(rights_payload("rights-src", expires_at=source_expiry), "r2"),
+            # A third concept under a policy that never expires sets no horizon of its own.
+            *simple_records("bun-cha", "Bún chả", asset_id="asset-bun"),
+        ]
+
+    # The source-evidence policy lapses first, then the asset's own policy does.
+    assert catalogue_of(records(later, soon)).rights_horizon == soon
+    assert catalogue_of(records(soon, later)).rights_horizon == soon
+    assert catalogue_of(records(later, later)).rights_horizon == later
+
+
 def test_a_missing_inactive_or_foreign_policy_never_lists_the_asset() -> None:
     assert_not_listed(records_with_policy(None))
     assert_not_listed(records_with_policy(rights_payload(), review_state=ReviewState.DRAFT))

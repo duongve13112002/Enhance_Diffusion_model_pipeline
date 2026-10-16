@@ -323,3 +323,42 @@ def test_async_failed_stop_remains_visible_and_aclose_retries() -> None:
     attempts, snapshot = asyncio.run(scenario())
     assert attempts == 2
     assert snapshot == {"model": (ResourceState.STOPPED, 0)}
+
+
+_Snapshot = dict[str, tuple[ResourceState, int]]
+
+
+def test_close_settled_stops_the_rest_without_waiting_for_a_start_in_flight() -> None:
+    async def scenario() -> tuple[
+        list[str], tuple[str, ...], _Snapshot, tuple[str, ...], _Snapshot
+    ]:
+        events: list[str] = []
+        gate = asyncio.Event()
+        manager = AsyncResourceManager()
+
+        async def slow_start() -> None:
+            await gate.wait()
+            events.append("start:slow")
+
+        await manager.register("slow", start=slow_start, stop=lambda: events.append("stop:slow"))
+        await manager.register(
+            "fast",
+            start=lambda: events.append("start:fast"),
+            stop=lambda: events.append("stop:fast"),
+        )
+        await manager.acquire("fast")  # a lease nobody released
+        starting = asyncio.create_task(manager.acquire("slow"))
+        await asyncio.sleep(0.05)
+        busy = await asyncio.wait_for(manager.close_settled(), 10.0)
+        first = await manager.snapshot()
+        gate.set()
+        await asyncio.wait_for(starting, 10.0)
+        again = await asyncio.wait_for(manager.close_settled(), 10.0)
+        return events, busy, first, again, await manager.snapshot()
+
+    events, busy, first, again, last = asyncio.run(scenario())
+    assert busy == ("slow",)
+    assert first == {"slow": (ResourceState.STARTING, 0), "fast": (ResourceState.STOPPED, 0)}
+    assert events == ["start:fast", "stop:fast", "start:slow", "stop:slow"]
+    assert again == ()
+    assert last == {"slow": (ResourceState.STOPPED, 0), "fast": (ResourceState.STOPPED, 0)}

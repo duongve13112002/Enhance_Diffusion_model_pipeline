@@ -199,6 +199,9 @@ class PoolDouble:
             "reranker": BoundedBackend(Backend("reranker"), 1.0),
         }
 
+    async def warm(self, names: list[str]) -> None:
+        self.events.append(f"warm:{','.join(names)}")
+
     @asynccontextmanager
     async def use(self, name: str) -> AsyncIterator[BoundedBackend]:
         self.events.append(f"{name}:enter")
@@ -209,6 +212,25 @@ class PoolDouble:
 
     async def aclose(self) -> None:
         self.events.append("closed")
+
+
+def test_the_lender_prefetches_only_the_members_it_is_asked_for() -> None:
+    pool = PoolDouble()
+    lender = PoolModelLender(pool)  # type: ignore[arg-type]
+
+    async def body() -> None:
+        await lender.prefetch(restorer=True, reranker=True)
+        await lender.prefetch(restorer=False, reranker=True)
+        await lender.prefetch(restorer=True, reranker=False)
+        await lender.prefetch(restorer=False, reranker=False)
+
+    asyncio.run(body())
+    assert pool.events == [
+        "warm:restorer,reranker",
+        "warm:reranker",
+        "warm:restorer",
+        "warm:",
+    ]
 
 
 def test_the_lender_unwraps_the_backend_and_releases_it_on_every_exit() -> None:

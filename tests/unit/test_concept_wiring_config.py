@@ -615,6 +615,125 @@ def test_the_retrieval_deadline_is_bound_by_the_correction_planning_deadline_too
         RuntimeSettings.model_validate(payload)
 
 
+# R3-CONCEPT-BUDGET: the concept sub-budget summed with the merged stage, on real profile files.
+
+H200_CLIENT_OVERLAY = ROOT / "configs/overlays/merged-concepts.h200.example.yaml"
+H200_KNOWLEDGE_OVERLAY = ROOT / "configs/overlays/concept-retrieval.h200.example.yaml"
+H200_POOL = Path("configs/services/concept-models.h200.example.yaml")
+
+# (profile, caller overlay, retrieval seconds, stage seconds, planning deadline, edit deadline)
+BUDGETS = [
+    pytest.param(
+        "configs/linux-h200.yaml",
+        H200_CLIENT_OVERLAY,
+        20.0,
+        1 * 6.0 + 9.0 + 25.0,
+        120.0,
+        600.0,
+        id="h200",
+    ),
+    pytest.param(
+        "configs/dev.yaml",
+        CLIENT_OVERLAY,
+        150.0,
+        1 * 60.0 + 30.0 + 25.0,
+        300.0,
+        720.0,
+        id="8gb",
+    ),
+]
+
+
+@pytest.mark.parametrize(("profile", "overlay", "retrieval", "stage", "planning", "edit"), BUDGETS)
+def test_the_committed_sum_of_retrieval_and_stage_fits_both_planning_deadlines(
+    profile: str, overlay: Path, retrieval: float, stage: float, planning: float, edit: float
+) -> None:
+    raw = _raw(profile)
+    merged = raw["merged_vlm"]
+    assert (
+        merged["local_attempts"] * merged["local_timeout_seconds"]
+        + merged["escalation_timeout_seconds"]
+        + raw["requirement_planner"]["cleanup_timeout_seconds"]
+        == stage
+    )
+    assert raw["generation_pipeline"]["deadlines"]["planning_seconds"] == planning
+    assert raw["correction"]["service"]["planning_timeout_seconds"] == edit
+    assert _raw(overlay)["merged_vlm"]["concepts"]["retrieval_seconds"] == retrieval
+
+    settings = RuntimeSettings.model_validate(_overlaid(profile, overlay))
+
+    assert settings.merged_vlm is not None and settings.merged_vlm.concepts is not None
+    assert settings.merged_vlm.concepts.retrieval_seconds == retrieval
+    assert retrieval + stage <= planning and retrieval + stage <= edit
+    # The slack the table in tasks/R3_CONCEPT_BUDGET_TASK.md states.
+    assert (
+        planning - (retrieval + stage)
+        == {"h200": 60.0, "8gb": 35.0}["h200" if "h200" in profile else "8gb"]
+    )
+
+
+def test_the_h200_sum_equals_the_hard_limit_and_exceeds_the_target_by_design() -> None:
+    """The caps are failure deadlines: 20.0 + 40.0 = 60.0 s, the R-261 hard limit with no margin."""
+
+    retrieval = _raw(H200_CLIENT_OVERLAY)["merged_vlm"]["concepts"]["retrieval_seconds"]
+    stage = _raw("configs/linux-h200.yaml")["merged_vlm"]
+    total = (
+        retrieval
+        + stage["local_attempts"] * stage["local_timeout_seconds"]
+        + stage["escalation_timeout_seconds"]
+        + _raw("configs/linux-h200.yaml")["requirement_planner"]["cleanup_timeout_seconds"]
+    )
+    assert total == 60.0 and total > 40.0
+
+
+def test_the_8gb_caller_overlay_is_refused_on_the_h200_profile() -> None:
+    payload = _overlaid("configs/linux-h200.yaml", CLIENT_OVERLAY)
+
+    with pytest.raises(ValueError, match=r"generation_pipeline\.deadlines\.planning_seconds"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_the_h200_caller_overlay_fits_to_the_second_and_one_more_is_refused() -> None:
+    payload = _overlaid("configs/linux-h200.yaml", H200_CLIENT_OVERLAY)
+    payload["merged_vlm"]["concepts"]["retrieval_seconds"] = 80.0  # 80.0 + 40.0 = 120 exactly
+    RuntimeSettings.model_validate(payload)
+    payload["merged_vlm"]["concepts"]["retrieval_seconds"] = 80.5
+    with pytest.raises(ValueError, match=r"generation_pipeline\.deadlines\.planning_seconds"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_the_h200_knowledge_overlay_sits_one_second_below_the_caller_and_loads_the_warm_pool() -> (
+    None
+):
+    from image_correction.concept_model_pool import load_concept_model_pool
+
+    settings = RuntimeSettings.model_validate(_overlaid(KNOWLEDGE_PROFILE, H200_KNOWLEDGE_OVERLAY))
+    assert settings.knowledge is not None and settings.knowledge.concept_retrieval is not None
+    concept = settings.knowledge.concept_retrieval
+    caller = _raw(H200_CLIENT_OVERLAY)["merged_vlm"]["concepts"]["retrieval_seconds"]
+    assert concept.retrieval_seconds == caller - 1.0
+    assert concept.retrieval_seconds < settings.knowledge.api.request_timeout_seconds
+    assert concept.model_pool_profile == str(H200_POOL).replace("\\", "/")
+    pool, _ = load_concept_model_pool(ROOT, H200_POOL)
+    assert pool.warm and pool.idle_grace_seconds == 900.0
+    # The 8 GB service overlay names the on-demand pool instead.
+    assert _raw(KNOWLEDGE_OVERLAY)["knowledge"]["concept_retrieval"]["model_pool_profile"].endswith(
+        "concept-models.dev-8gb.example.yaml"
+    )
+
+
+def test_the_h200_overlays_are_fragments_that_agree_on_the_scope_and_key() -> None:
+    for overlay in (H200_CLIENT_OVERLAY, H200_KNOWLEDGE_OVERLAY):
+        fragment = _raw(overlay)
+        assert "schema_version" not in fragment and "profile" not in fragment
+    principals = _raw(H200_KNOWLEDGE_OVERLAY)["knowledge"]["auto_bundle"]["principals"]
+    holder = next(item for item in principals.values() if "concepts:retrieve" in item["scopes"])
+    assert (
+        _raw(H200_CLIENT_OVERLAY)["merged_vlm"]["concepts"]["api_key_file"]
+        == holder["api_key_file"]
+    )
+
+
 # Vocabulary drift.
 
 

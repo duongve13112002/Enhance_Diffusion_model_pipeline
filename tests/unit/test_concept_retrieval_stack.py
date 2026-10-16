@@ -311,6 +311,91 @@ def test_the_restorer_runs_only_when_a_lever_reads_it_and_the_prompt_is_eligible
         built.active.close()
 
 
+class PrefetchingLender(Lender):
+    """Labelled double of a lender that owns its loads (``PoolModelLender`` on a warm pool)."""
+
+    def __init__(self, reranker: KeywordReranker, restorer: CountedRestorer) -> None:
+        super().__init__(reranker, restorer)
+        self.prefetched: list[dict[str, bool]] = []
+        self.fail = False
+
+    async def prefetch(self, *, restorer: bool, reranker: bool) -> None:
+        self.events.append("prefetch")
+        self.prefetched.append({"restorer": restorer, "reranker": reranker})
+        if self.fail:
+            raise RuntimeError("pool is closing")
+
+
+def prefetching(project_tmp: Path, **changes: Any) -> tuple[World, PrefetchingLender]:
+    built = make(project_tmp, **changes)
+    lender = PrefetchingLender(built.reranker, built.restorer)
+    built.stack = ConceptRetrievalStack(
+        built.active, stack_settings(**changes), built.embedder, lender
+    )
+    return built, lender
+
+
+def test_a_lender_that_owns_its_loads_is_asked_for_the_members_a_prompt_will_use(
+    project_tmp: Path,
+) -> None:
+    levers = {"flagged_only": "restored_check_v1", "whole_only": "none", "restored_only": "none"}
+    built, lender = prefetching(project_tmp, added_candidate_checks=levers)
+    try:
+        built.run("a bowl of pho but no onion")  # eligible: the restorer is asked for too
+        built.run("chỉ phở bò không hành pho")  # accented: reranker only
+        assert lender.prefetched == [
+            {"restorer": True, "reranker": True},
+            {"restorer": False, "reranker": True},
+        ]
+        assert lender.events[0] == "prefetch"  # before any model is lent
+    finally:
+        built.active.close()
+
+
+def test_a_prompt_without_a_restorer_lever_never_prefetches_the_restorer(
+    project_tmp: Path,
+) -> None:
+    built, lender = prefetching(project_tmp)
+    try:
+        built.run("a bowl of pho and rice")
+        assert lender.prefetched == [{"restorer": False, "reranker": True}]
+    finally:
+        built.active.close()
+
+
+def test_a_refused_prompt_prefetches_nothing(project_tmp: Path) -> None:
+    built, lender = prefetching(project_tmp)
+    try:
+        assert built.run("pho bo and bun cha").refusal == "no_mentions"
+        assert lender.prefetched == [] and lender.events == []
+    finally:
+        built.active.close()
+
+
+def test_a_failing_prefetch_does_not_fail_the_retrieval(project_tmp: Path) -> None:
+    built, lender = prefetching(project_tmp)
+    lender.fail = True
+    try:
+        result = built.run("a bowl of pho and rice")
+        assert result.refusal is None and result.candidates
+    finally:
+        built.active.close()
+
+
+def test_a_cancelled_prefetch_is_a_cancellation(project_tmp: Path) -> None:
+    built, lender = prefetching(project_tmp)
+
+    async def cancelled(*, restorer: bool, reranker: bool) -> None:
+        raise asyncio.CancelledError
+
+    lender.prefetch = cancelled  # type: ignore[method-assign]
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            built.run("a bowl of pho and rice")
+    finally:
+        built.active.close()
+
+
 def test_without_a_restorer_lever_the_restorer_is_never_lent(world: World) -> None:
     world.run("a bowl of pho and rice")
     assert not world.restorer.calls

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
+import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -184,10 +186,11 @@ def run_with(project_tmp: Path, body: Any, **changes: Any) -> Any:
     harness = Harness(project_tmp, **changes)
 
     async def main() -> Any:
+        # Test-only bounds: a lifecycle regression fails with ``TimeoutError`` instead of hanging.
         try:
-            return await body(harness)
+            return await asyncio.wait_for(body(harness), 30.0)
         finally:
-            await harness.service.close()
+            await asyncio.wait_for(harness.service.close(), 10.0)
 
     return asyncio.run(main())
 
@@ -446,6 +449,140 @@ def test_admission_is_bounded_and_waiting_requests_run_when_a_slot_frees(
     assert (third.status, third.failure) == ("failed", "retrieval_busy")
     assert first.status == "ok" and second.status == "ok"
     assert (first.job_id, second.job_id) == ("job-a", "job-b")
+
+
+def test_the_wait_for_a_slot_counts_inside_the_retrieval_deadline(project_tmp: Path) -> None:
+    """R3-CONCEPT-BUDGET C1: queue wait plus the answer is bounded by ``retrieval_seconds``."""
+
+    async def body(harness: Harness) -> Any:
+        await harness.ready()
+        calls = 0
+        original = harness.reranker.score
+
+        async def staged(query: str, documents: Sequence[str], *, instruction: Any = None) -> Any:
+            nonlocal calls
+            calls += 1
+            # The first request holds the slot until its own deadline (0.4 s); the second then
+            # needs 0.35 s but has only about 0.25 s of its own deadline left.
+            await asyncio.sleep(30 if calls == 1 else 0.35)
+            return await original(query, documents, instruction=instruction)
+
+        harness.reranker.score = staged  # type: ignore[method-assign]
+        first = asyncio.create_task(harness.service.retrieve(request(job="job-a")))
+        await asyncio.sleep(0.25)
+        started = time.monotonic()
+        second = await harness.service.retrieve(request(job="job-b"))
+        elapsed = time.monotonic() - started
+        counters = (harness.service._waiting, harness.service._running)
+        return await first, second, elapsed, counters, calls
+
+    first, second, elapsed, counters, calls = run_with(
+        project_tmp, body, max_concurrent_requests=1, max_queue_requests=1, retrieval_seconds=0.4
+    )
+    assert (first.status, first.failure) == ("failed", "retrieval_timeout")
+    assert (second.status, second.failure) == ("failed", "retrieval_timeout")
+    assert calls == 2  # the second did reach the stack, then ran out of its own deadline
+    assert elapsed < 0.55  # about 0.4 in all, not 0.15 of waiting plus a fresh 0.4
+    assert counters == (0, 0)
+
+
+def test_cancelling_a_queued_retrieval_frees_its_place_and_leaks_nothing(
+    project_tmp: Path,
+) -> None:
+    errors: list[str] = []
+
+    async def body(harness: Harness) -> Any:
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _loop, context: errors.append(context["message"])
+        )
+        await harness.ready()
+        gate = asyncio.Event()
+        entered = asyncio.Event()
+        original = harness.reranker.score
+
+        async def gated(query: str, documents: Sequence[str], *, instruction: Any = None) -> Any:
+            entered.set()
+            await gate.wait()
+            return await original(query, documents, instruction=instruction)
+
+        harness.reranker.score = gated  # type: ignore[method-assign]
+        first = asyncio.create_task(harness.service.retrieve(request(job="job-a")))
+        await entered.wait()
+        queued = asyncio.create_task(harness.service.retrieve(request(job="job-b")))
+        await asyncio.sleep(0.05)
+        waiting_before = harness.service._waiting
+        queued.cancel()
+        try:
+            await queued
+            outcome = "returned"
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+        waiting_after = harness.service._waiting
+        gate.set()
+        answered = await first
+        later = await harness.service.retrieve(request(job="job-c"))
+        gc.collect()
+        pending = len(asyncio.all_tasks()) - 1
+        return outcome, waiting_before, waiting_after, answered.status, later.status, pending
+
+    result = run_with(project_tmp, body, max_concurrent_requests=1, max_queue_requests=1)
+    assert result == ("cancelled", 1, 0, "ok", "ok", 0)
+    assert errors == []
+
+
+def test_a_cold_warm_pool_fails_the_first_request_closed_and_serves_the_next(
+    project_tmp: Path,
+) -> None:
+    """R3-CONCEPT-BUDGET (b): the deadline no longer aborts the load, so the pool warms."""
+
+    from image_correction.concept_model_pool import ConceptModelPool
+    from image_correction.concept_pool_loaders import BoundedBackend, PoolModelLender
+    from tests.unit.test_concept_model_pool import FakeSharedLeases, _paths, _warm
+
+    log: list[str] = []
+    release = asyncio.Event()
+    loads: list[str] = []
+
+    class Closable:
+        async def aclose(self) -> None:
+            log.append("close")
+
+    async def body(harness: Harness) -> Any:
+        reranker = harness.reranker
+
+        class Wrapped:
+            async def score(self, *args: Any, **kwargs: Any) -> Any:
+                return await reranker.score(*args, **kwargs)
+
+            async def aclose(self) -> None:
+                return None
+
+        async def load_wrapped() -> BoundedBackend:
+            loads.append("reranker")
+            await release.wait()
+            return BoundedBackend(Wrapped(), 1.0)
+
+        async def load_restorer() -> BoundedBackend:
+            return BoundedBackend(Closable(), 1.0)
+
+        pool = ConceptModelPool(
+            _warm(900.0, 0.05),
+            _paths(project_tmp),
+            {"restorer": load_restorer, "reranker": load_wrapped, "embedder": load_restorer},
+            shared_leases=FakeSharedLeases(log),
+        )
+        harness.service._models = PoolModelLender(pool)
+        await harness.ready()
+        first = await harness.service.retrieve(request(job="job-a"))
+        release.set()
+        await asyncio.sleep(0.1)
+        second = await harness.service.retrieve(request(job="job-b"))
+        return first, second, list(loads)
+
+    first, second, seen = run_with(project_tmp, body, retrieval_seconds=0.3)
+    assert (first.status, first.failure) == ("failed", "retrieval_timeout")
+    assert second.status == "ok" and second.concepts
+    assert seen == ["reranker"]  # one load, started by the first request, used by the second
 
 
 def test_two_admitted_requests_overlap_instead_of_running_one_by_one(project_tmp: Path) -> None:
