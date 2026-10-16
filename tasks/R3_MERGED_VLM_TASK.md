@@ -771,24 +771,54 @@ No retained literal in the changed path is a `defect`. `test-only`: the doubles'
 - **What the next agent must do:** M3b: the edit-prompt slot per section 11 (`EditRequest.rewritten_intent`, compilers, review bundle, `MergedEditRewriteEvidence` → editor), replacing the injected `MergedTarget` by the route budget. M4: Claude escalation and `escalation_timeout_seconds`. M5: live latency and 2B nested-schema behaviour on 8 GB and H200. A product `MergedConceptSource` (R3-CONCEPT-RETRIEVAL) must be injected before a profile can set `on`.
 - **What must not be repeated:** do not re-add a planner-less shortcut for generation tag prompts; do not make the edit rewrite reach the editor before M3b's slot; do not read `reply.judgements` without the stored text (F2 re-parse); do not add a source cap on a profile value; do not run two pytest jobs with the same `--basetemp` (it deletes the other's tmp).
 
-## AUTO PROGRESS 2026-10-16T18:46:12+07:00 (PreCompact, trigger=auto)
+## M3a review (fresh reviewer Sonnet 5.5, git diff 6f3ccba3 dcae3241)
+
+**Step 0 (read-only role, decision 336).** Unknowns: does the model prompt reach the generator only through the enhancer and the leak check; is the `local_attempts` cap a real limit; is the edit rewrite evidence bound. Plan: read `git diff 6f3ccba3 dcae3241`, probe the trust boundary and fail-closed paths under `.tmp/m3a-rev/` (deleted), run the ten new or changed test files once, report. Finish line: every brief focus item has a coverage row and every finding a reproduction.
+
+### Findings
+
+**F1 (P2, reproduced, bug class: leak check by exact-token match; sibling forms probed) `src/image_correction/merged_vlm_generation.py:47-54,88-106`.** `leaks_reference_text` refuses a model prompt only if the folded concept description (or a non-alphabetic id) appears verbatim and delimited by `(?<!\w)...(?!\w)`. Two bypasses, both reaching `PromptEnhancer.enhance(merged_candidate=)` and then the generator with reference text (R-261 "zero reference text leaks"):
+- *Scripts without spaces.* Probe `test_probe_leak_unicode.py`: description `红色的猫身材小巧毛发柔软`, reply prompt `一只红色的猫身材小巧毛发柔软坐在沙发上` → `candidate_prompt` is the leaked prompt (expected `None`, reason `merged_reference_text_leak`). Same for Thai (`ภาพแมวสีแดงตัวเล็กขนนุ่มบนโซฟา`) and Japanese. In these scripts every neighbouring character is `\w`, so the delimiter test never matches. The Vietnamese and English controls were refused, so the defect is script-specific and the existing tests (Latin only) cannot see it.
+- *Description the model saw is bounded.* The request sends `description.strip()[:description_max_characters]`, but the check compares the full description. With `description_max_characters=30` and reply prompt `A stall. Beef noodle soup of Hanoi, ser` (exactly what the model saw) → `candidate_prompt` passes (expected refused). A first-sentence copy, a punctuation variant (`of Hanoi - served ...`) and a name-only copy also pass.
+- Impact: reference description text reaches the image generator as prompt text whenever the model copies it; the enhancer's ledger check does not test for reference text. Not an authority escape (the prompt is still checked against the ledger), but a stated zero-tolerance gate.
+- Minimal fix: compare against the bounded descriptions actually sent (`call.rendered.request.concepts`), and match by character n-gram (shingle) overlap on the folded text rather than the `\w` boundary, with the n sized per script (whole-run for CJK/Thai). Add a Hypothesis property: any substring of length >= k of a sent description, embedded in any text, is refused unless the user's original contains it. Add non-Latin parametrized cases.
+
+**F2 (P3, reclassify) `src/image_correction/config.py:4342,8483`.** `local_attempts: le=PLANNER_LOCAL_MAX_ATTEMPTS` (2). The audit row calls it "capability-bound", which is not one of the six classes. The real limit is the ledger's attempt-kind vocabulary (normal, repair, reevaluation, fallback; unique per provider), so a third local attempt would have to reuse a kind and mislabel evidence; it mirrors the planner's existing source cap. Classify it `artifact-bound` with that reason. It does not clamp a user choice, the profile refuses 3 at load time, and no new key was added, so no profile needed editing. Not blocking.
+
+**F3 (P3, defer to M3b) `src/image_correction/merged_vlm_edit.py`, `correction_gate.py`.** `merged_edit_rewrite` (digest plus closed reason) sits on `PreEditorOutcome` only and is bound into no plan or review digest; the rewrite text is not stored, so `prompt_sha256` cannot be re-verified. Authority is not affected (the editor never receives it). M3b must bind it into the review bundle digest when the slot exists. The merged ledger itself is bound through the planner attempt evidence.
+
+**F4 (P3, observation for M5) `prompt_enhancement.py`.** With the default `candidate_check: structured_only`, every natural-language rewrite that differs from the original falls back with `candidate_ledger_structured_incomplete` and the `enhancement_unavailable` cap (deviation (b)). It fails closed, but the merged prompt is then effectively unused on natural-language input and the job is capped. Measure in M5 before relying on it.
+
+**F5 (P3) `merged_vlm_edit.py` `MergedEditPlanner.plan`, `merged_vlm_generation.py` `MergedGenerationStep.plan`.** The concept source is awaited before the service stage timeout, so its time is outside the derived stage budget (the outer gate and planning deadlines still bound it). `escalation_timeout_seconds` is a reserved but unspent share until M4. `_AUDIT_DETAIL` accepts the `merged_vlm_unavailable:` prefix in every mode; harmless.
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| Plan trust and ledger | Clean. `bind_merged_plan` is the planner's trust check and stricter than the old `accept_local`. Probes (5 prompts: Vietnamese, Thai, Chinese, English negation): phantom excerpt, wrong segment, first-word-only, NFD excerpt and a plan in a request that did not ask for one are all refused; the existing tests carry the covering-plan positive control. |
+| Survival rule and verdicts | Clean. Concept verdicts apply only via `apply_merged_verdicts` before image verification; "unclear" drops the reference. |
+| Enhancer checks | Clean apart from F1 (leak) and F4 (structured-only fallback). Image-index refusal, token budget, ledger check and composition are tested. |
+| Unicode and negation | Clean for the envelope and contract (lone surrogate, tag block, bidi, BOM, fullwidth id, NFD). **F1 for the leak check on unspaced scripts.** |
+| Fail-closed paths | Clean. 21 probes: deep nesting, lone surrogates, numeric id, bool verdict, trailing text, BOM, NaN, tag character, bidi reason, 200 KB prompt, duplicate key, fullwidth id, extra plan key, wrong version, stuck transport (ends at `stage_deadline`), cancel (slot and lease freed, slot reusable), queue contention, busy; all closed, no trusted ledger, no leaked lease or slot. Example 10 is covered by real-stage gate tests. |
+| Mode `off` parity | Clean. No `configs/` or golden file in the diff; `test_config_key_effect` and `test_auto_reference_off_golden` pass (35). |
+| Configuration (decision 315) | F2 only. No new profile key, so nothing to add to the 24 profiles; refusals (on without source, planner chain, negation `vlm`, budget over deadlines, `local_attempts` 3) are tested; the allowlist rows were removed. |
+| Evidence binding | F3 (deferred). The merged call, ledger and verdict record are bound; the recorded edit prompt is not yet bound to a digest. |
+| Catalogue map and deferrals | Meaningful tests with real-stage gate tests; the deferrals to M3b, M4 and M5 are valid. |
+| Concurrency and lifecycle | Clean. Admission, stage deadline, cancellation and client release verified by probe and tests; a resumed job uses the plain prompt with a cap. |
+
+### Checks run
+
+- Ten M3a test files (`test_merged_vlm_service`, `_plan_authority`, `_prompt_enhancer`, `_envelope_unicode`, `_gate_wiring`, `_generation_wiring`, `_assembly`, `_config`, `_evidence_hardening`, `_references_premortem`) via `test_slot`, `-n 2`: 375 passed.
+- `test_config_key_effect.py` + `test_auto_reference_off_golden.py`: 35 passed.
+- Probes (deleted): fail-closed 21 passed; trust probes as above; leak probe 3 failed (zh, th, ja) and 2 passed (vi, en), confirming F1. Truncated-description probe confirmed the second F1 form.
+- Not run: mutation sample (read-only role, F1 shows the leak check lacks a strong test), Ruff and mypy (author's), full suite (CI).
+
+**Verdict: RETURN.** Fix F1 (P2) and re-review only that delta; F2 reclassification can ride along; F3-F5 are non-blocking.
+
+## AUTO PROGRESS 2026-10-16T19:51:12+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-merged-vlm):
   - `## r3-merged-vlm-20261016`
-  - `M src/image_correction/best_effort_edit.py`
-  - `M src/image_correction/config.py`
-  - `M src/image_correction/correction_gate.py`
-  - `M src/image_correction/generation_jobs.py`
-  - `M src/image_correction/generation_pipeline.py`
-  - `M src/image_correction/generation_pipeline_runtime.py`
-  - `M src/image_correction/generation_references.py`
-  - `M src/image_correction/merged_concept_evidence.py`
-  - `M src/image_correction/merged_vlm_contract.py`
-  - `M src/image_correction/merged_vlm_references.py`
-  - `M src/image_correction/prompt_enhancement.py`
-  - `M src/image_correction/prompts.py`
-  - `M src/image_correction/qwen_requirement_provider.py`
-  - `M src/image_correction/requirement_planner.py`
-  - `... 14 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tests/unit/test_merged_vlm_generation_wiring.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tasks/R3_MERGED_VLM_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tests/unit/test_merged_vlm_gate_wiring.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tests/unit/test_merged_vlm_envelope_unicode.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tests/unit/test_merged_vlm_prompt_enhancer.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/src/image_correction/generation_pipeline_runtime.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/src/image_correction/merged_vlm_generation.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tests/unit/test_merged_vlm_plan_authority.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tests/unit/test_merged_vlm_service.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tests/unit/merged_vlm_service_doubles.py`
-- last assistant text: Now the generation-stage tests. Reading the existing runtime test scaffolding first.
+  - `M tasks/R3_MERGED_VLM_TASK.md`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/.tmp/m3a-rev/test_probe_leak_unicode.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/.tmp/m3a-rev/run.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/.tmp/m3a-rev/test_probe_failclosed.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tasks/R3_MERGED_VLM_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/.tmp/m3a-rev/test_probe_trust.py`
+- last assistant text: My mistake — stdin-fed Python is blocked here. I'll make the edits with the Edit tool instead.
