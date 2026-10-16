@@ -18,6 +18,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from image_correction.generation_correction_skip import REASON_CORRECTION_SKIPPED_CAPPED
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
     CAP_DEADLINE,
@@ -243,13 +244,16 @@ def fail_the_second_chunk() -> Any:
     return second_fails
 
 
-async def capped_job(tmp_path: Path, cap: str, corrector: StubCorrector) -> tuple[Any, Any]:
+async def capped_job(
+    tmp_path: Path, cap: str, corrector: StubCorrector, correct_when: str
+) -> tuple[Any, Any]:
     """One job that records ``cap``, then a correction that is a bound, verified, uncapped pass."""
 
-    correction = corrected().correction
+    base = corrected(correct_when=correct_when)
+    correction = base.correction
     if cap == CAP_N_INCOMPLETE:
         service, stages, _store = make_service(
-            tmp_path, settings=corrected(), corrector=corrector, sleep=no_sleep
+            tmp_path, settings=base, corrector=corrector, sleep=no_sleep
         )
         stages.on_generate = fail_the_second_chunk()
         return service, await finished(service, n=4, seed=10)
@@ -272,15 +276,17 @@ async def capped_job(tmp_path: Path, cap: str, corrector: StubCorrector) -> tupl
     return service, await finished(service, **run)
 
 
-@pytest.mark.parametrize(
-    "cap", [CAP_N_INCOMPLETE, CAP_RETRIEVAL_UNAVAILABLE, CAP_REFERENCE_NOT_ASSIGNABLE]
-)
+UNLIFTABLE_CAPS = [CAP_N_INCOMPLETE, CAP_RETRIEVAL_UNAVAILABLE, CAP_REFERENCE_NOT_ASSIGNABLE]
+
+
+@pytest.mark.parametrize("cap", UNLIFTABLE_CAPS)
 @pytest.mark.asyncio
 async def test_a_capped_job_is_never_served_as_passed_after_a_verified_correction(
     tmp_path: Path, cap: str
 ) -> None:
     corrector = StubCorrector(state="completed")
-    service, job = await capped_job(tmp_path, cap, corrector)
+    # ``always`` keeps the rescue path alive (decision 410 skips it under ``not_passed``).
+    service, job = await capped_job(tmp_path, cap, corrector, "always")
     assert cap in job.record["caps"]
     # The rescue path was exercised: the correction ran and reported a bound pass.
     assert len(corrector.calls) == 1
@@ -296,4 +302,22 @@ async def test_a_capped_job_is_never_served_as_passed_after_a_verified_correctio
     assert job.record["result"]["label"] == "unverified"
     image = await service.deliverable_image(ACTOR, job.job_id)
     assert image.label.label == "unverified" and not image.label.is_pass
+    await service.aclose()
+
+
+@pytest.mark.parametrize("cap", UNLIFTABLE_CAPS)
+@pytest.mark.asyncio
+async def test_a_capped_job_skips_the_correction_under_not_passed_and_stays_unverified(
+    tmp_path: Path, cap: str
+) -> None:
+    corrector = StubCorrector(state="completed")
+    service, job = await capped_job(tmp_path, cap, corrector, "not_passed")
+    assert cap in job.record["caps"]
+    record = job.record["correction"]
+    assert record["status"] == "skipped" and record["reason"] == REASON_CORRECTION_SKIPPED_CAPPED
+    assert cap in record["capped_by"]
+    assert corrector.calls == []
+    assert job.record["result"]["passed"] is False and "pass_proof" not in job.record
+    assert job.record["deliverable"]["label"] == "unverified"
+    assert job.record["result"]["label"] == "unverified"
     await service.aclose()
