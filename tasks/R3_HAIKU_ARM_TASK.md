@@ -421,3 +421,45 @@ Full suite and Ubuntu CI; multi-process admission race; live calls; Hypothesis `
 - **What was already done:** all findings above, tests, lint, types, mutants, docs (note, implementation-notes, scripts README, overlay comment, CLAUDE.md = AGENTS.md).
 - **What the next agent must do:** review only the delta (each finding fixed, no regression on the changed lines); the PM keeps the document header bump and the manifest registration.
 - **What must not be repeated:** the ruff, mypy and focused runs on these bytes; the seven mutants; re-deriving the residuals.
+
+## Fix round 1 delta review (Sonnet)
+
+Reviewer: Sonnet 5.5 (`claude-sonnet-5-5`), fresh, delta only (`147b1d2a..ef27b145`, decision 112 step 4; effort not stated by the brief). Step 0 (read-only role): unknowns none; plan = read the F1/F2 code, probe the pin, witness and label binding on a scratch copy, three mutants, no code edits. Read `## Review (Sonnet)`, `## Fix round 1 report` and the Gemini review. Probes and mutants ran on a scratch copy (removed afterwards, no link left); no full suite, GPU, network, key read or paid call.
+
+**Verdict: READY.** No P0 to P2 defect in the delta. Three P3 notes, none blocking.
+
+### Findings
+
+| # | Sev | Where | Probe | Observed vs expected | Minimal fix |
+|---|---|---|---|---|---|
+| D1 | P3 (residual, evidence) | `unblind_e2e_results.py:verify_arm_bindings` (iterates only the key's `hidden_arm_identity` entries) | Labelled run, key edited after generation: `hidden_arm_identity` removed, or every case set to `{}`, then `unblind_and_evaluate` | Observed: no refusal, legacy single-report branch, no Haiku banner. Expected by decision 412: a labelled run is never the plain report. This is the Fix round 1 residual "key hand-edited to carry neither"; wholesale removal is the same class. A generator-written key always has both fields, so only a hand edit reaches it. `reproduced` | The generator writes a marker (for example `arm_binding: 1`) into the key; the unblinder then requires every `case_order` entry to have an identity with a label or `run_directory`. Old keys have no marker and stay legacy. |
+| D2 | P3 (residual, evidence) | `generate_label_page.py:bind_run_identity` | Reasoned: images outside any run folder plus a hand-written `run_directory` of another run that has a row with the same `case_id` | The label is read from the named run, so a wrong pointer gives that run's label. The enclosing-run check refuses it only when the images sit inside a run that recorded an arm (mutant C shows that check is tested). `reasoned`, not probed end to end | None if label manifests are built from images inside the run folder (say so in the README); otherwise also compare a hash of the case images with the run's rows. |
+| D3 | P3 (docs) | `claude_call_ledger.py:_check_arm_witness`, note line 24 | Witness one ahead after a failed commit (probe `test_failed_commit_leaves_witness_ahead...`, passed) | Fails closed as designed and as the report says, but neither the note nor this file says how the PM recovers (delete the witness file; the ledger stays the authority). | One sentence in the note. |
+
+### What I checked, by finding
+
+- **F1 (spend): fixed.**
+  - The pin is in `AUTHORIZED_ARM_WINDOWS` (a `MappingProxyType` of a frozen dataclass; item assignment raises `TypeError`, tested). Two layers: `ClaudeSettings.coherent_profile` refuses any other `claude.ledger.path` once the arm is declared, and `_require_pinned_ledger` requires the opened file (`self._path`, resolved and containment-checked at open) to equal `root/<pinned>`.
+  - Probes, all passed: `Runs/...`, `RUNS/CLAUDE-PROVIDER/...`, a `..` segment, trailing dot, trailing space, `::$DATA` and another file name are refused (config and ledger); `runs\claude-provider\...` and `./runs/...` are the same file and share the window; a directory swapped for a Windows junction after the ledger was built is refused with nothing written in the target; a ledger deleted after 5 admissions is refused under the same and under a new `arm_id`. One non-defect: a trailing `/` normalises onto the pinned path (same file, no second window).
+  - Witness: written inside the reservation transaction, after the insert, atomic via `os.replace`. A write failure rolls the reservation back (witness replaced by a directory, and the `.tmp` name blocked by a directory: both refuse with arm rows unchanged, then recover once cleared). A commit failure leaves the witness one ahead and the next call refuses with no extra row (probe passed). The witness check and write share the `BEGIN IMMEDIATE` lock, so two ledger objects on the same file (the second-process case) share one window and one counter: 6 admissions across two objects, 40 in total, the 41st refused on both. A multi-process race is `not_run` (same SQLite lock, no gap named).
+  - Residuals are truthful: ledger and witness deleted together, another project root, and the day and USD caps resetting with the ledger cannot be closed in code (any file in the root can be deleted; a second root has its own `runs/`). No cheap code closure exists; D3 only asks for a recovery sentence.
+- **F2 (evidence): fixed except D1, D2.**
+  - Label and role table come from `vlm-arm.json` plus `run-summary.json` by code. Refused (tracked tests, read, plus my probes): a contradicting hand label, a label with no run record, images inside a labelled run without naming it, another run named for them, a summary that names an arm without the arm file, an arm file without a matching summary and row, a key that dropped the label of a run that recorded one. `run_directory` with `..` resolves inside the root and is accepted only if it is a real run; an absolute path outside the root is refused.
+  - Runners: `run_generation_e2e` (three call sites, including the HTTP path), `r3_a0/planner_only`, `r3_a0/edit_capacity`, `wp10` and `wp13` stamp the arm; a grep of `scripts` for `MergedVlm|merged_vlm|requirement_audit_runtime_from_settings` finds no other runner.
+  - `PlannerAttemptEvidence`: NORMAL and REPAIR only with `primary_vlm_route`; FALLBACK and REPAIR for every other trigger; the opposite pairing is rejected both ways (tracked test, read). The `escalation:normal:` sequence entry is written only for that pairing, so `row_arm_label` cannot take an escalation call for an arm call; the service picks the kind from `trigger`, which the route fixes.
+- **F3 to F6: fixed.** `escalation_arm_window_exhausted` is in `LEDGER_CAUSE_TABLE` and the enumeration test derives codes from the enum. `CLAUDE.md` and `AGENTS.md` are `cmp` identical, 26,350 of 27,000 characters; the VLM bullet lists three paths and "a repair counts" is marked pending user review. The row label comes from the planner attribution with conflict codes. Both registries are mapping proxies. The role table has six rows (`vlm_arm_from_settings`).
+- **Gemini P3s left unchanged:** F-01 (header bump) and F-02 (placeholder manifest) are PM-owned steps; F-03 (`sent=True` on a ledger refusal) is the conservative count invariant. Reasons sound.
+- **flake8 E402** in `scripts/r3_a0/edit_capacity.py:37` and `planner_only.py:30`: the `from common import ...` lines are byte-identical at `147b1d2a` (`git blame` shows `91981cfc8`, outside the delta). They predate it.
+
+### Checks I ran (each once)
+
+- Probe file (scratch, 20 cases) through `test_slot`: 19 passed; the one failure was my own over-strict assertion on a trailing `/` (not a defect, above). F2 prints: `PROBE_REPORT_HAS_BANNER False` and `PROBE_EMPTIED_HAS_BANNER False` (D1); `..` run directory accepted, outside-root refused.
+- Mutants on the scratch copy, focused tests, `-n 2`, all KILLED: A witness write removed (`test_the_witness_records_every_admission_beside_the_ledger`, `test_a_missing_witness_is_rebuilt...`); B pin comparison made case-insensitive (`test_a_ledger_at_another_path_cannot_open_a_window...[Call-Ledger]`); C `enclosing_run_directory` never finds a run (`test_a_manifest_may_not_omit_the_run_of_images_that_sit_inside_it`).
+- `not_run`: full suite, Ubuntu CI, multi-process race, Hypothesis `explore`, ruff and mypy (the author's single run stands; I changed no tracked file).
+
+### Handoff
+
+- **Current status:** READY; the worktree is unchanged by this review except this section; scratch removed, nothing left running.
+- **What was already done:** delta review of F1 to F6, the Gemini P3s, E402 provenance.
+- **What the next agent must do:** the PM commits, bumps the document header and registers the manifest; D1 to D3 are optional later work.
+- **What must not be repeated:** the probes and mutants above.
