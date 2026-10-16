@@ -515,6 +515,68 @@ Each mutant was reverted and the scratch file compared byte-identical with the w
 - **Agent findings:** the own-policy mutant survival and its test; the F1 sweep; the finding that a client cannot detect a consistent id/label swap; the cold-load-versus-cap interaction (read from `resources.py`, not run).
 - **Live evidence:** none. Every H200 number is an unmeasured proposal; the 1 s warm figure is the PM's, not re-derived.
 
+## Fix round 1 delta review (Sonnet)
+
+Reviewer: Sonnet 5.5 (`claude-sonnet-5-5`), fresh, delta only (`2f9f0dcc..b6418ea7`), decision 112 step 4. Read-only; no product edit, no Git write. Scratch `.tmp/rev-fix1/` removed; no process left running.
+
+**Verdict: READY.** F1 to F4 are fixed. No P0 to P2 defect found. Two P3 items (one test gap, one wording/risk note).
+
+### Findings (all non-blocking)
+
+| ID | Sev | Where | Evidence |
+|---|---|---|---|
+| D1 | P3 | `tests/unit/test_concept_catalog.py:402` (`test_the_horizon_is_the_first_expiry_among_the_policies_that_admitted_something`) pinning `concept_catalog.py:248` | `reproduced` (mutant survived) |
+| D2 | P3 | task table lines 459-466 (deadline budget wording and cold-load risk) | `reasoned` |
+
+**D1 (P3, reproduced): the horizon test never has two expiring policies at once.** Mutant `rights_horizon=min(expiries)` to `max(expiries)` (scratch copy, `test_concept_catalog.py` plus `test_concept_retrieval_service.py`, `-x`): **63 passed, the mutant survived.** Cause: in each scenario only one admitted policy has an expiry (`later`, then `soon`), so min equals max; the test name claims "first expiry among" but cannot tell. The same test leaves out an expiring *source-evidence* policy that sets the horizon (`(own_rights, source_rights)` tuple). The code is correct (`min`, and both policies are in the tuple, read at `concept_catalog.py:217-221`). Impact if it regressed: after the first grant lapses the catalogue would stay usable until the last one does, so an expired asset's text and id stay retrievable (the F1 defect in its time form). Minimal fix: one test with two admitted policies that expire at different times (one on an asset, one on a source-evidence asset, and a third asset) and assert the earliest; mutate `min` again. Not blocking: the code is right and the lapse test (`>=` boundary mutant, below) kills the rebuild path.
+
+**D2 (P3, reasoned): the deadline table overstates one claim and under-sells one risk.**
+- *Arithmetic is right:* the H200 profile has `local_attempts 1`, `local_timeout_seconds 6.0`, `escalation_timeout_seconds 9.0` (`configs/linux-h200.yaml:1813-1815`) and `cleanup_timeout_seconds 25.0` (`:751`), so the stage is 1 x 6.0 + 9.0 + 25.0 = 40.0 (`config.py:8735`), and 20.0 + 40.0 = 60.0. The 8 GB value 150.0 and the service 19.0 below the caller 20.0 are consistent with the cross-field rules (`config.py:5864`, `:10418`).
+- *Overstated:* "the planning phase alone can never exceed the hard limit" holds only for the sum of the two caps. The enforced planning deadlines are 120 (`generation_pipeline.deadlines.planning_seconds`) and 600 (`correction.service.planning_timeout_seconds`), so nothing stops planning at 60 s. The worst case of those two caps equals the hard limit exactly (zero margin) and exceeds the 40 s target. The table does say the caps are failure deadlines and the hard limit is not cap-enforced, and that the normal path (about 1 s plus one call) is unmeasured, so the proposal does not "fit" the 40 s target and 60 s limit by arithmetic; it fits only if M5 measures the normal path. It is an unmeasured proposal in overlay comments, so this is not a defect.
+- *Risk to carry into M5:* the 19.0 s cap includes a cold load. I read `resources.py:762-784` (`_start`): a cancelled start stops the resource and re-raises, so a cold load longer than 19.0 s would be cancelled on every request, the pool would never warm, and every H200 job would fail closed (capped, never a pass). The table states this; it makes the warm-up follow-up a precondition of the 19.0 value rather than an optimisation, unless M5 measures a cold load under the cap.
+
+### Per-item verdicts
+
+| Item | Verdict | Evidence |
+|---|---|---|
+| **F1** same production predicates | **Fixed.** | `knowledge_index.py:583-585` now calls `source_evidence_rights` and `text_index_permitted`; I compared the old inline block: same record lookups with the same owner arguments (`asset_record` for the source document and the source asset, `source_asset` for its policy), same domain check, same `_may_index_text and class_permits` pair, same raised message. Same behaviour; `test_knowledge_index.py` (all of it) passes. Production's own asset gate (`:440-442`) is untouched. |
+| F1 probes | **Pass** (tests read and run, 290 passed, 2 skipped for Windows symlink privilege, over catalogue, service, client, source, knowledge-index, gate and generation wiring). | Denied, omitted and unknown decisions: excluded. Granted: kept. Expired at `now`, before `now`: excluded; boundary `expires_at == now` refused, as production (`evaluated_at < expires_at`). Missing, draft and wrong-kind policy: excluded. Class absent, empty or lacking `text_index`: excluded. Source evidence: denied, omitted, expired, class, missing policy, missing source document: excluded. A denied asset beside a granted one keeps neither fact nor id. A naive expiry raises `KnowledgeIndexError` inside the helper and the catalogue catches it, so it is excluded. |
+| F1 lapse and rebuild | **Fixed.** | `_current` (`concept_retrieval_service.py:337-349`) returns `None` once `now >= rights_horizon` and kicks one rebuild; `_response` data comes only from the catalogue. Mutant `>=` to `>` killed by `test_a_rights_grant_that_lapses_makes_the_catalogue_unusable_until_it_is_rebuilt`. The horizon takes only policies that admitted something; a policy expiring between `evaluated_at` and activation is covered because it is in the horizon. A rebuild after total lapse raises "no retrievable concept" before any embedding, so it fails closed and cheaply. |
+| F1 sweep | **No ungated path left in the diff.** | The author's table checks out: `build_concept_catalogue` is the only reader of `KnowledgeRecord`; `generation_inputs` selects among already-frozen references; `edit_inputs` reads no asset id. Unchanged and not re-reviewed: `load_records` reads the current heads (`knowledge_server.py:411`) while the cache key is the active index revision, so a head newer than the index is gated by rights only (assertion/domain checks the production index also applies are not repeated here). Not part of this delta; the rights gate is now the same, so no unauthorised text is reachable. Worth a P3 note for the next round if the PM wants the catalogue pinned to the indexed revision. |
+| F2 removal | **Clean.** | No reader or writer of `merged_retrieval`, `trace.retrieval` or `MergedEditPlan.retrieval` remains in `src`, `tests`, `docs` (only the note that records the removal). `correction_gate.py` change is the removal plus the F4c lines. |
+| F3 stale text | **Fixed.** | `generation_pipeline_runtime.py`, `config.py:` docstring and `requirement_runtime.py` comment name the knowledge client (or an injected one, which assembly still accepts); no "injected concept source" text remains in `src`, `docs`, `prompts`, `configs`. |
+| F4a name form | **Fixed.** | `_check_label` refuses a name that is not `NFC(name).strip()`; the catalogue builds names exactly that way (`concept_catalog.py:260`), so a real response cannot be refused for its own name. The refusal is `response_refused` (no concepts, cap). Residual, already stated by the author: a consistent id/label swap is not detectable by a client; the service pins id to entry. |
+| F4b homoglyphs | **Fixed (tests).** | Cyrillic, Greek and fullwidth lookalikes of `pho` never score, get a probability or a span; a lookalike never binds the Latin requirement and the reverse. Ran green. |
+| F4c `identity_unbound` | **Right fail-closed outcome.** | Client: an `ok` reply with a missing, null, incomplete or malformed identity raises code `identity_unbound` before response validation (`concept_retrieval_client.py:193-197`). Source: `RetrievedConcepts.identity_unbound` is true only for that code. Generation: `trusted = False` gives the `ledger_untrusted` cap and a plain prompt with no retrieval. Edit: the gate blocks with `planner_incomplete` and `merged_vlm_unavailable:identity_unbound` before any audit, whatever the ledger says. No concept is ever returned on this path, so no reference binds. Stricter than a plain failure (which only drops references and caps), and reversible; a service that answers `ok` without proof of what produced it is broken or hostile, so refusing to edit is the safe side. It stays a PM item pending user review (the author already lists it). Mutant (client check replaced by `pass`) killed: `test_an_ok_reply_without_a_complete_identity_is_unbound_never_empty_but_trusted[null]` and `[upper-case-digest]` fail on a real assertion. |
+| Deadline table | **Arithmetic confirmed; see D2.** | |
+| Evidence-hash manifests | **Not applicable.** | `knowledge_index.py` is named in no hash scope or manifest that a test or tool in this tree reads (searched `src`, `tests`, `tools`); only historical reports list it. |
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Correctness and edge cases of the changed lines | Clean. D1 is a test gap. |
+| Authorization (production predicates reused, not copied; behaviour unchanged) | Clean. |
+| Time and lifecycle (lapse, rebuild, single-flight, close of the old catalogue) | Clean on reading; a request in flight on a catalogue replaced by a lapse rebuild fails closed (`internal_error`), as it does for a revision change today. |
+| Fail-closed paths (client, source, gate, pipeline) | Clean. |
+| Security and secrets (no new credential path; the client still reads key and CA per call) | Clean. |
+| Configuration audit rows of the round | Clean: no new key, `now` is an injected seam, the H200 values live in overlay comments only, committed profiles unchanged. |
+| Docs | Clean: note, `configs/README.md`, overlays and implementation notes carry the new numbers and the F2 removal. |
+| Tests | D1. |
+
+### Mutants (scratch copy, focused tests, `-n 2`; each reverted before the next, then the copy deleted)
+
+| Mutant | Result |
+|---|---|
+| Client identity check replaced by `pass` (`concept_retrieval_client.py`) | killed (2 failures, first stop) |
+| `_rights_lapsed`: `>=` to `>` (`concept_retrieval_service.py`) | killed (lapse test) |
+| `rights_horizon`: `min` to `max` (`concept_catalog.py`) | **survived** (D1) |
+
+### Checks run
+
+- `test_slot`, `-n 2`: `test_concept_catalog`, `test_concept_retrieval_service`, `test_concept_retrieval_client`, `test_merged_concept_source`, `test_knowledge_index`, `test_merged_vlm_gate_wiring`, `test_merged_vlm_generation_wiring`: 290 passed, 2 skipped (directory symlinks unavailable on this host), 1 third-party deprecation warning.
+- `not_run`: full suite (worktree rule), Ruff/mypy rerun (author's run not repeated, decision 111), GPU, network, live models, H200 or 8 GB measurement, a mutant of the name-form check, Hypothesis explore profile (the delta adds no new property file).
+
 ## Handoff
 
 - **Current status:** C1 committed (`5b2538d9`); C2 and C3 implemented, checked and documented, uncommitted; see `## C2-C3 report`. No Git write, no GPU, network or paid call.
