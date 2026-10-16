@@ -38,7 +38,12 @@ from image_correction.concept_decision import (
     vector_cache_path,
     window_evidence,
 )
-from image_correction.concept_mentions import MentionPlan, normalize_query, word_windows
+from image_correction.concept_mentions import (
+    MentionPlan,
+    MentionWindow,
+    normalize_query,
+    word_windows,
+)
 
 POLICY = AbstentionPolicy(
     min_dense_cosine=0.75,
@@ -456,7 +461,6 @@ def test_invalid_policies_are_refused(overrides: dict[str, object]) -> None:
             0, 3, "words", (_candidate("a", 0.9), _candidate("a", 0.8)), "not_required"
         ),
         lambda: WindowEvidence(0, 3, "words", (), "skipped"),  # type: ignore[arg-type]
-        lambda: WindowEvidence(0, 3, "whole", (), "passed"),
         lambda: window_evidence(_unaccented_plan().ambiguous_windows[0], (), negation_check=None),
         lambda: window_evidence(
             _unaccented_plan().ambiguous_windows[0],
@@ -626,3 +630,83 @@ def test_vector_cache_path_binds_identity_and_text(project_tmp: Path) -> None:
 def test_invalid_identities_are_refused(overrides: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         dataclasses.replace(IDENTITY, **overrides)  # type: ignore[arg-type]
+
+
+# R3-CONCEPT-SRC-FIX F4: the whole prompt is a fallback; F5: every flag of a window needs a check.
+
+
+def test_accepted_flagged_window_hides_the_whole_prompt_fallback() -> None:
+    flagged = _window(9, 15, _candidate("non_la", 0.95), check="passed")
+    whole = _window(0, 15, _candidate("ao_dai", 0.9), kind="whole")
+    assert _accepted(_decide(flagged, whole)) == ["non_la"]
+
+
+@given(st.lists(windows(), max_size=6), policies)
+def test_property_whole_prompt_never_adds_to_an_accepting_word_window(
+    evidence: list[WindowEvidence], policy: AbstentionPolicy
+) -> None:
+    words = [window for window in evidence if window.kind != "whole"]
+    wholes = [window for window in evidence if window.kind == "whole"]
+    base = decide_concepts(words, policy, reranker_available=True)
+    mixed = decide_concepts(words + wholes, policy, reranker_available=True)
+    if base.accepted:
+        assert mixed.accepted == base.accepted
+        assert mixed.vetoed == base.vetoed
+
+
+_FLAGS = st.sampled_from(((False, False), (True, False), (False, True), (True, True)))
+
+
+@given(
+    _FLAGS,
+    st.sampled_from(("words", "characters", "whole")),
+    st.sampled_from((None, "not_run", "passed", "failed")),
+)
+def test_property_a_flagged_mention_window_accepts_only_with_a_passed_check(
+    flags: tuple[bool, bool], kind: str, check: str | None
+) -> None:
+    ambiguous, unverifiable = flags
+    window = MentionWindow(
+        0,
+        6,
+        "non la",
+        "non la",
+        kind,
+        2,
+        unverifiable,
+        ambiguous,
+    )
+    flagged = ambiguous or unverifiable
+    candidates = (_candidate("non_la", 0.95),)
+    if flagged != (check is not None):
+        with pytest.raises(ValueError):
+            window_evidence(window, candidates, negation_check=check)
+        return
+    evidence = window_evidence(window, candidates, negation_check=check)
+    assert bool(_decide(evidence).accepted) == (not flagged or check == "passed")
+
+
+def test_unverifiable_script_window_is_never_accepted_without_a_passed_check() -> None:
+    plan = word_windows(
+        normalize_query("ao dai ชุดไทย"),
+        max_words=4,
+        max_unspaced_characters=6,
+        max_windows=256,
+        include_whole_prompt=True,
+        uncovered_script_negation="keep_flagged",
+        negation_scope="phrase_v1",
+        unaccented_cue_spans="exclude",
+    )
+    flagged = [window for window in plan.windows if window.negation_unverifiable]
+    assert {window.kind for window in flagged} >= {"words", "whole"}
+    candidates = (_candidate("non_la", 0.95),)
+    for window in flagged:
+        with pytest.raises(ValueError):
+            window_evidence(window, candidates, negation_check=None)
+        for check in ("not_run", "failed"):
+            evidence = window_evidence(window, candidates, negation_check=check)
+            decision = _decide(evidence)
+            assert decision.accepted == ()
+            assert decision.no_concept_reason == NEGATION_CHECK_NOT_PASSED
+        passed = window_evidence(window, candidates, negation_check="passed")
+        assert _accepted(_decide(passed)) == ["non_la"]
