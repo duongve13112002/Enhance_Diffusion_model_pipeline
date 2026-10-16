@@ -201,7 +201,8 @@ def test_a1_postposed_and_mixed_negation_fails(text: str) -> None:
         ("cat nono dog", "passed"),  # B3: whole words only
         ("phở bò Hà Nội", "passed"),
         ("phở bò trong không gian", "passed"),  # a listed marked non-cue pair
-        ("bún chả Hà Nội", "passed"),
+        ("bún chả", "passed"),  # no word follows the pair
+        ("bún chả Hà Nội", "failed"),  # F3: a word follows a pair that ends in a cue
         ("a cat on a sofa", "passed"),
     ],
 )
@@ -329,7 +330,7 @@ def test_never_cleared_skeletons_have_no_positive_reading() -> None:
         ("pho bo", "phở bò", "passed"),
         ("bo ao dai", "bộ áo dài", "passed"),
         ("nhan vang", "nhẫn vàng", "passed"),
-        ("bun cha ha noi", "bún chả hà nội", "passed"),
+        ("bun cha ha noi", "bún chả hà nội", "failed"),  # decision 393: cha is never cleared
         ("vai thieu", "vải thiều", "passed"),
         ("hoa hong do", "hoa hồng đỏ", "passed"),
         ("co gai deo kinh", "cô gái đeo kính", "passed"),
@@ -400,7 +401,6 @@ def test_a2_a_negated_and_a_plain_mention_of_one_concept_is_failed(
     ("original", "restored"),
     [
         ("pho bo tai", "phở bo tái"),
-        ("buc tranh son dau", "bức tranh sơn dầu"),
         ("qua cam", "quả cam"),
     ],
 )
@@ -447,3 +447,276 @@ def test_property_a_never_cleared_negator_never_passes_a2(
     )
     restored = unicodedata.normalize("NFC", marked)
     assert _a2(original, restored) != "passed"
+
+
+# Batch 6 part A fix 1. F3: a listed pair clears a gate cue only when the cue is the pair's
+# first word or no word follows the pair; the real negation after the pair is not swallowed.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "phở tái chân không có hành",
+        "bát phở trên không có hành",
+        "phở tái hàng không hành",
+        "phở tái hàng không Việt Nam",  # accepted over-refusal (decision 393 family)
+        "pho tai chan khong co hanh",  # the unmarked forms are no listed pair
+        "pho tai hang khong hanh",
+        "pho tai tren khong co hanh",
+    ],
+)
+def test_a1_a_listed_pair_ending_in_a_cue_does_not_swallow_the_negation_after_it(
+    text: str,
+) -> None:
+    assert _a1(text) == "failed"
+
+
+@pytest.mark.parametrize("pair", ["hàng không", "trên không", "chân không", "bún chả"])
+def test_a1_a_pair_with_no_word_after_it_still_clears(pair: str) -> None:
+    assert _a1(f"phở tái {pair}") == "passed"
+    assert _a1(f"phở tái {pair}.") == "passed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "phở bò trong không gian",
+        "thiếu nữ mặc áo dài",
+        "cung cấm thành đẹp",
+        "không khí trong lành",
+    ],
+)
+def test_a1_a_pair_whose_cue_is_its_first_word_still_clears(text: str) -> None:
+    assert _a1(text) == "passed"
+
+
+def test_a2_the_pair_rule_also_binds_the_restored_text() -> None:
+    # "chan khong co hanh" restored to the pair "chân không" plus a following word.
+    assert _a2("pho tai chan khong co hanh", "phở tái chân không có hành") == "failed"
+
+
+# F4 (decision 393): cha is never cleared; chua, cho, tranh and cha never reach passed.
+def test_cha_has_no_positive_reading_and_is_never_cleared() -> None:
+    assert "cha" not in checks.POSITIVE_READINGS
+    assert {"chua", "cho", "tranh", "cha"} <= checks.NEVER_CLEARED
+
+
+@pytest.mark.parametrize("reading", ["chà", "chá", "chả", "chạ", "chã", "chả"])
+def test_a2_cha_readings_never_pass(reading: str) -> None:
+    assert _a2("pho tai cha hanh", f"phở tái {reading} hành") == "failed"
+    assert _a2("pho tai cha", f"phở tái {reading}") == "failed"
+
+
+@pytest.mark.parametrize(
+    ("original", "restored"),
+    [
+        ("bun cha ha noi", "bún chả hà nội"),  # a listed restored pair does not clear cha
+        ("pho tai tranh hanh", "phở tái tránh hành"),
+        ("pho tai tranh hanh", "phở tái tranh hành"),
+        ("buc tranh son dau", "bức tranh sơn dầu"),  # unchanged tranh is failed, not unresolved
+        ("pho tai cho hanh", "phở tái chợ hành"),
+        ("chua mot cot", "chùa một cột"),
+    ],
+)
+def test_a2_the_decision_393_words_do_not_pass_by_reading_or_pair(
+    original: str, restored: str
+) -> None:
+    assert _a2(original, restored) == "failed"
+
+
+@given(
+    st.sampled_from(["chua", "cho", "tranh", "cha"]),
+    st.sampled_from(["", "bun ", "pho tai ", "ngon "]),
+    st.sampled_from(["", " ca", " gio", " hanh", " thanh"]),
+    st.data(),
+)
+def test_property_chua_cho_tranh_cha_never_pass_a2_through_any_reading(
+    negator: str, before: str, after: str, data: st.DataObject
+) -> None:
+    original = f"{before}{negator}{after}"
+    marked = "".join(
+        character + (data.draw(st.sampled_from(("", *_MARKS))) if character.isalpha() else "")
+        for character in original
+    )
+    assert _a2(original, unicodedata.normalize("NFC", marked)) != "passed"
+
+
+# F2: the closed lists are extended to the reproduced leak classes. Each entry is a word of
+# a source language list; real negation next to it still refuses.
+_FRAMES = ("phở tái {} hành", "pho tai {} hanh", "a cat {} a hat", "{} phở bò", "mèo {} chó")
+
+
+def _passes_in_no_frame(word: str) -> None:
+    for frame in _FRAMES:
+        for variant in (word, word.upper(), unicodedata.normalize("NFD", word)):
+            assert _a1(frame.format(variant)) == "failed", (frame, variant)
+
+
+# Unambiguous removal and exclusion forms (Vietnamese: huỷ/hủy cancel, dẹp clear away, bớt
+# reduce, ngừng/ngưng stop, từ chối refuse, loại bỏ/loại trừ eliminate/exclude).
+@pytest.mark.parametrize(
+    "word",
+    [
+        *("hủy", "huỷ", "dẹp", "bớt", "ngừng", "ngưng", "từ chối", "loại bỏ", "loại trừ"),
+        *("ngung", "tu choi", "loai bo", "loai tru"),
+        # Content-sense words whose fit-row cost was measured small (marked spelling only).
+        *("hết", "mất", "tắt", "thôi", "dừng", "ngăn", "gạt"),
+    ],
+)
+def test_a1_vietnamese_removal_and_exclusion_forms_fail(word: str) -> None:
+    _passes_in_no_frame(word)
+
+
+# Left out on purpose (measured cost or content sense, see ``_MARKED_REMOVAL``): the plain
+# spellings and "loại", "cắt", "dùng" alone are no cue; a real negation next to them refuses.
+@pytest.mark.parametrize("word", ["loại", "cắt", "dùng", "cat", "mat", "het", "thoi"])
+def test_a1_the_left_out_content_words_are_no_cue_but_a_negation_beside_them_refuses(
+    word: str,
+) -> None:
+    assert _a1(f"phở tái {word} hành") == "passed"
+    assert _a1(f"phở tái {word} không hành") == "failed"
+
+
+@pytest.mark.parametrize(
+    "word", ["wo", "w/o", "wthout", "with out", "barring", "nope", "nah", "w/out"]
+)
+def test_a1_english_removal_and_exclusion_forms_fail(word: str) -> None:
+    _passes_in_no_frame(word)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a dog -hat",
+        "-hat a dog",
+        "a dog, -hat, -sofa",
+        "a dog --hat",
+        "a dog " + chr(0x2212) + "hat",  # minus sign
+        "a dog " + chr(0x2013) + "hat",  # en dash
+        "a dog " + chr(0x2011) + "hat",  # non-breaking hyphen
+        "pho tai -hanh",
+        "phở tái -hành",
+    ],
+)
+def test_a1_a_leading_dash_word_is_a_negative_prompt_token(text: str) -> None:
+    assert _a1(text) == "failed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a well-known dog", "a dog - a cat", "a dog 5-10 years", "phở tái - bò", "a dog -", "a dog-"],
+)
+def test_a1_a_dash_that_is_no_negative_token_is_not_refused(text: str) -> None:
+    assert _a1(text) == "passed"
+
+
+# Edit and replacement markers (decision 393 counts "thay thế ... bằng" as negation).
+@pytest.mark.parametrize(
+    "text",
+    [
+        "change the hat to a cap",
+        "changing a dog into a cat",
+        "turn the dog into a cat",
+        "turns a dog to a cat",
+        "switch the dog to a cat",
+        "switched the dog into a cat",
+        "exchange the dog to a cat",
+        "exchange the dog for a cat",
+        "swop the dog for a cat",
+        "swopped a dog for a cat",
+        "thay áo thành váy",
+        "thay ao thanh vay",
+        "chuyển áo sang váy",
+        "chuyển áo thành váy",
+        "chuyen ao sang vay",
+        "thay hành, bằng bún",
+        "thay hành, thành bún",
+        "thay hanh; bang bun",
+        "đổi hành, thành bún",
+        "change the hat, to a cap",
+    ],
+)
+def test_a1_edit_and_replacement_markers_fail(text: str) -> None:
+    assert _a1(text) == "failed"
+
+
+# Glued typings: the table skeletons of four or more letters inside a word that is no
+# Vietnamese syllable.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "photaikhonghanh",
+        "phởtáikhônghành",
+        "PHOTAIKHONGHANH",
+        "withoutadog",
+        "photaithayvihanh",
+        "photaichuahanh",
+        "photaichanghanh",
+        "pho tai khonghanh",
+        "a cat neverahat",
+    ],
+)
+def test_a1_glued_negators_fail(text: str) -> None:
+    assert _a1(text) == "failed"
+    assert _a1(unicodedata.normalize("NFD", text)) == "failed"
+
+
+@pytest.mark.parametrize("text", ["photaihanh", "tieu chuan", "phở tái chuẩn", "hanoi pho"])
+def test_a1_a_glued_word_check_leaves_plain_words_alone(text: str) -> None:
+    assert _a1(text) == "passed"
+
+
+# Mistoned khong: a marked token with the skeleton of khong refuses unless it is a real word
+# (khổng: Confucius, giant; khống: fabricated).
+@pytest.mark.parametrize("word", ["khỏng", "khóng", "khòng", "khõng", "khọng", "không", "khồng"])
+def test_a1_a_mistoned_khong_fails(word: str) -> None:
+    assert _a1(f"phở tái {word} hành") == "failed"
+    assert _a1(unicodedata.normalize("NFD", f"phở tái {word} hành")) == "failed"
+
+
+@pytest.mark.parametrize("text", ["con voi khổng lồ", "tin khống", "đức khổng tử"])
+def test_a1_the_real_khong_words_still_pass(text: str) -> None:
+    assert _a1(text) == "passed"
+    assert _a1("không " + text) == "failed"  # a real negation next to it still refuses
+
+
+@pytest.mark.parametrize(("plain", "marked"), [("huy", "hủy"), ("dep", "dẹp"), ("bot", "bớt")])
+def test_a2_a_restorer_introduced_closed_list_word_fails(plain: str, marked: str) -> None:
+    # The original word is no cue in its plain spelling; the restored text carries one.
+    assert _a2(f"pho tai {plain} hanh", f"phở tái {marked} hành") == "failed"
+
+
+@pytest.mark.parametrize(
+    ("original", "restored"),
+    [
+        ("pho tai ngung hanh", "phở tái ngừng hành"),
+        ("pho tai ngung hanh", "phở tái ngung hành"),
+        ("pho tai tu choi hanh", "phở tái từ chối hành"),
+        ("thay hanh thanh bun", "thay hành thành bún"),
+        ("pho tai khonghanh", "phở tái khônghành"),
+    ],
+)
+def test_a2_the_new_closed_list_words_of_the_original_never_pass(
+    original: str, restored: str
+) -> None:
+    assert _a2(original, restored) != "passed"
+
+
+_NEW_WORDS = (
+    *("hủy", "huỷ", "dẹp", "bớt", "ngừng", "ngưng", "từ chối", "ngung", "tu choi"),
+    *("hết", "mất", "tắt", "thôi", "dừng", "ngăn", "gạt"),
+    *("wo", "wthout", "with out", "barring", "nope", "nah", "-hat", "khỏng", "khóng"),
+    *("thay áo thành", "chuyển áo sang", "change a to", "turn a into", "photaikhonghanh"),
+)
+
+
+@given(
+    st.sampled_from(_NEW_WORDS),
+    st.sampled_from(_CONTEXTS),
+    st.integers(0, 3),
+    st.sampled_from([" ", ", ", ". "]),
+)
+def test_property_new_closed_list_words_never_pass_whatever_follows(
+    word: str, context: str, variant: int, joiner: str
+) -> None:
+    text = context.format([word, word.upper(), unicodedata.normalize("NFD", word), word][variant])
+    assert _a1(text) == "failed"
+    assert _a1(joiner.join([text, "phở", "Hà Nội"])) == "failed"

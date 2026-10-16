@@ -17,11 +17,12 @@ order, and takes only the concepts the pool lacks:
   restored prompt of a ``restore-prompts`` run), marked ``restored_only``.
 
 An added candidate needs a negation check before it may be accepted
-(``negation_checks``, decision 386): ``whole_only`` takes (a1) ``structural_check`` on the
-original prompt, ``flagged_only`` and ``restored_only`` take (a2) ``restored_check`` on the
-pool run's restoration. Both are planned under the pool run's window settings. Only a
-``passed`` check makes an added candidate accept-eligible; on ``failed`` or ``not_run`` it
-keeps its rank slot in the ``accept_eligible`` metrics and is never credited as gold.
+(``negation_checks``, decision 386). The profile's ``added_candidate_checks`` names the check
+of each origin (decision 315): (a1) ``structural_check_v1`` on the original prompt
+(``whole_only`` only), (a2) ``restored_check_v1`` on the pool run's restoration, or ``none``.
+Both are planned under the pool run's window settings. Only a ``passed`` check makes an
+added candidate accept-eligible; on ``failed`` or ``not_run`` it keeps its rank slot in the
+``accept_eligible`` metrics and is never credited as gold.
 
 ``restored_prompt_scoring`` (decision 387) chooses how the reranker reads a restored
 prompt: ``max_of_original_and_restored`` scores the pool against the original and the
@@ -58,6 +59,7 @@ from pydantic import (
     StrictInt,
     StrictStr,
     ValidationError,
+    ValidationInfo,
     field_validator,
 )
 
@@ -81,13 +83,13 @@ from .window_stage import STAGES, WindowSettings, plan_windows
 PROFILE_KEY = "rerank_eval"
 RERANKER_LEASE_LABEL = "reranker"
 SIDE_CHOICES = ("fit", "confirm", "all")
-# Protocol-bound: the negation check each added origin takes (module docstring).
-ORIGIN_CHECKS = {
-    "flagged_only": "restored_check_v1",
-    "whole_only": "structural_check_v1",
-    "restored_only": "restored_check_v1",
-}
 PASSED = "passed"
+# Protocol-bound: the names of the negation checks a profile may assign to an added origin
+# (module docstring); "none" runs no check, so the origin's candidates are never credited.
+CHECK_NAMES = ("structural_check_v1", "restored_check_v1", "none")
+# Safety-bound: ``structural_check_v1`` reads the original prompt only, so it cannot attest
+# an origin whose candidates sit inside a negation scope of that prompt.
+STRUCTURAL_ORIGINS = frozenset({"whole_only"})
 # Protocol-bound: the origin of a pool candidate; added groups in append order, each with
 # the pool-run row field it is read from.
 PLAIN = "plain"
@@ -118,6 +120,28 @@ class PoolEmbedder(BaseModel):
     revision: StrictStr = Field(min_length=1)
 
 
+class AddedCandidateChecks(BaseModel):
+    """Which negation check may attest the candidates of each added origin (decision 315)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    flagged_only: StrictStr
+    whole_only: StrictStr
+    restored_only: StrictStr
+
+    @field_validator("flagged_only", "whole_only", "restored_only")
+    @classmethod
+    def known_check(cls, value: str, info: ValidationInfo) -> str:
+        if value not in CHECK_NAMES:
+            raise ValueError(f"{info.field_name} must be one of {', '.join(CHECK_NAMES)}")
+        if value == "structural_check_v1" and info.field_name not in STRUCTURAL_ORIGINS:
+            raise ValueError(
+                f"{info.field_name} may not take structural_check_v1: its candidates sit "
+                "inside a negation scope of the original prompt"
+            )
+        return value
+
+
 class RerankEvalProfile(BaseModel):
     """Validated ``rerank_eval`` block; every key is required (decision 315)."""
 
@@ -131,6 +155,7 @@ class RerankEvalProfile(BaseModel):
     whole_prompt_pool_size: StrictInt = Field(ge=0)
     restored_pool_size: StrictInt = Field(ge=0)
     restored_prompt_scoring: StrictStr
+    added_candidate_checks: AddedCandidateChecks
     pool_embedder: PoolEmbedder
     query_chunk_size: StrictInt = Field(ge=1)
     cool_down_seconds: StrictFloat = Field(ge=0)
@@ -405,9 +430,11 @@ def negation_checks(
     restoration: Mapping[str, Any] | None,
     windows: WindowSettings,
     policy: Any,
+    assignment: Mapping[str, str],
 ) -> dict[str, str]:
-    """The check of each added origin for one prompt; ``restoration`` is its row of the
-    pool run's restorations run (None: no run, or the run did not select the prompt)."""
+    """The check of each added origin for one prompt, as the profile's ``assignment`` names
+    it; ``restoration`` is its row of the pool run's restorations run (None: no run, or the
+    run did not select the prompt)."""
 
     from image_correction.negation_checks import restored_check, structural_check
 
@@ -418,9 +445,12 @@ def negation_checks(
         if restoration is not None and status == "restored"
         else None
     )
-    whole = structural_check(original)
-    flagged = restored_check(original, status, restored)
-    return {"flagged_only": flagged, "whole_only": whole, "restored_only": flagged}
+    runners: dict[str, Callable[[], str]] = {
+        "structural_check_v1": lambda: structural_check(original),
+        "restored_check_v1": lambda: restored_check(original, status, restored),
+        "none": lambda: "not_run",
+    }
+    return {origin: runners[assignment[origin]]() for origin in ADDED_ORIGINS}
 
 
 def _admitted(concept: str, origins: Mapping[str, str], checks: Mapping[str, str]) -> bool:
@@ -615,8 +645,11 @@ def _restorations(
     query_sha: str,
     texts: Mapping[str, str],
 ) -> dict[str, dict[str, Any]]:
-    """The rows of the pool run's restorations run (pinned restorer), bound to its report
-    digest; empty when the pool run read none."""
+    """The rows of the pool run's restorations run, read under the restorer identity the
+    pool run recorded (a pool run that read restorations must have recorded one) and bound
+    to its report digest; empty when the pool run read none."""
+
+    from image_correction.diacritics_restoration import RestorerIdentity
 
     from .restore_prompts import load_restorations
 
@@ -624,7 +657,14 @@ def _restorations(
     run_id = inputs.get("restorations_run_id")
     if run_id is None:
         return {}
-    _, digest, rows = load_restorations(root, run_id, base_sha, query_sha, texts)
+    recorded = inputs.get("restorer_identity")
+    if not isinstance(recorded, dict):
+        raise EvaluationError("the pool run records no restorer identity for its restorations")
+    try:
+        identity = RestorerIdentity.model_validate(recorded)
+    except ValidationError:
+        raise EvaluationError("the pool run records an invalid restorer identity") from None
+    _, digest, rows = load_restorations(root, run_id, base_sha, query_sha, texts, restorer=identity)
     if digest != inputs["restorations_report_sha256"]:
         raise EvaluationError("the restorations run changed after the pool run read it")
     return rows
@@ -669,6 +709,7 @@ def run(
     projection = pool_report["settings"]["text_projection"]
     texts = {query.query_id: query.text for query in queries}
     windows, policy = _pool_window_settings(pool_report)
+    assignment = profile.added_candidate_checks.model_dump()
     restorations = _restorations(
         root, pool_report, base_manifest["sha256"], query_manifest["sha256"], texts
     )
@@ -695,7 +736,9 @@ def run(
             len(prompt) > service.max_query_characters for prompt in (text, restored or "")
         ) or any(len(document) > service.max_document_characters for document in pool_documents):
             raise EvaluationError(f"query {pool_row['query_id']} exceeds the reranker bounds")
-        checks = negation_checks(text, restorations.get(pool_row["query_id"]), windows, policy)
+        checks = negation_checks(
+            text, restorations.get(pool_row["query_id"]), windows, policy, assignment
+        )
         work.append(_Work(pool_row, text, restored, pool, origins, pool_documents, checks))
     empty = sum(1 for item in work if not item.pool)
 
@@ -773,7 +816,6 @@ def run(
             "text_projection": projection,
             "device_id": device_id,
             "order": "score_desc_then_pool_rank",
-            "negation_checks": dict(ORIGIN_CHECKS),
             # In-process backend calls, one prompt at a time: not a service latency.
             "latency_scope": "in_process_per_prompt",
         },

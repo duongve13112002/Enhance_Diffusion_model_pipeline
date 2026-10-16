@@ -18,6 +18,14 @@ rerank_eval:
   restored_pool_size: 10
   # Decision 387: max_of_original_and_restored | original_only.
   restored_prompt_scoring: max_of_original_and_restored
+  # Decision 386, 315: the negation check that may attest each added origin; a candidate is
+  # accept-eligible only on a passed check. structural_check_v1 | restored_check_v1 | none
+  # (none withholds every credit from the origin). structural_check_v1 reads the original
+  # prompt only, so it is refused for flagged_only and restored_only.
+  added_candidate_checks:
+    flagged_only: restored_check_v1
+    whole_only: structural_check_v1
+    restored_only: restored_check_v1
   # The pool run's report must carry this query identity.
   pool_embedder:
     family: embeddinggemma2

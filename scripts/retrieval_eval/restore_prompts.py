@@ -25,7 +25,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .evaluate_concept_retrieval import (
     PER_QUERY_NAME,
@@ -34,10 +34,14 @@ from .evaluate_concept_retrieval import (
     _file_sha256,
     _load_base,
     _load_split,
+    _per_query_text,
     _write_report,
 )
 from .metrics import latency_summary
 from .store import inside, load_queries, parse_jsonl, resolve_root, sha256_bytes, store_root
+
+if TYPE_CHECKING:
+    from image_correction.diacritics_restoration import RestorerIdentity
 
 # Protocol-bound: the lease label this run writes into the host lease markers, the side
 # choices, and the statuses whose call ran the model (the others are decided before it).
@@ -51,13 +55,21 @@ def restorations_dir(root: Path, run_id: str) -> Path:
 
 
 def load_restorations(
-    root: Path, run_id: str, base_sha: str, query_sha: str, texts: Mapping[str, str]
+    root: Path,
+    run_id: str,
+    base_sha: str,
+    query_sha: str,
+    texts: Mapping[str, str],
+    *,
+    restorer: RestorerIdentity,
 ) -> tuple[dict[str, Any], str, dict[str, dict[str, Any]]]:
     """A restorations run bound to this base and query set; rows by query id.
 
     The run must come from the pinned restorer (model, revision and artifact manifest
-    digest; pre-mortem R10), and every row must name a query of the set, with the sha256
-    of its current text, so a restored text can never be paired with another prompt.
+    digest; pre-mortem R10) with exactly the consumer's ``restorer`` identity (dtype, TF32,
+    token limits and beams too: they change the text), its saved rows must be the ones the
+    run wrote (``per_query_sha256``), and every row must name a query of the set, with the
+    sha256 of its current text, so a restored text can never be paired with another prompt.
     """
 
     from image_correction.diacritics_restoration import (
@@ -75,6 +87,7 @@ def load_restorations(
     identity = inputs.get("restorer_identity")
     if (
         not isinstance(identity, dict)
+        or identity != restorer.model_dump(mode="json")
         or identity.get("model") != RESTORER_MODEL
         or identity.get("revision") != RESTORER_REVISION
         or inputs.get("manifest_sha256") != RESTORER_MANIFEST_SHA256
@@ -82,8 +95,11 @@ def load_restorations(
         raise EvaluationError(f"restorations run {run_id} comes from another restorer")
     if inputs["base_sha256"] != base_sha or inputs["queries_sha256"] != query_sha:
         raise EvaluationError("the restorations run was made for another base or query set")
+    rows_bytes = (run_dir / PER_QUERY_NAME).read_bytes()
+    if inputs.get("per_query_sha256") != sha256_bytes(rows_bytes):
+        raise EvaluationError(f"restorations run {run_id} rows changed after the run")
     rows: dict[str, dict[str, Any]] = {}
-    for row in parse_jsonl((run_dir / PER_QUERY_NAME).read_bytes(), str(run_dir / PER_QUERY_NAME)):
+    for row in parse_jsonl(rows_bytes, str(run_dir / PER_QUERY_NAME)):
         query_id = row["query_id"]
         if query_id in rows:
             raise EvaluationError(f"restorations run {run_id} has query {query_id} twice")
@@ -221,6 +237,8 @@ def run(
             "restorer_profile_sha256": _file_sha256(profile_path),
             "restorer_identity": settings.identity.model_dump(mode="json"),
             "manifest_sha256": settings.manifest_sha256,
+            # The rows decide acceptance through ``restored_text``, so the file is bound.
+            "per_query_sha256": sha256_bytes(_per_query_text(rows).encode("utf-8")),
             "base_sha256": base_manifest["sha256"],
             "queries_sha256": query_manifest["sha256"],
             "split_sha256": split["file_sha256"],

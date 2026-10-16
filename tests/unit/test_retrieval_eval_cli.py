@@ -262,7 +262,15 @@ MIXED_NEGATION = query_row(
 EMPTY_POOL_GOLD = query_row("q10", "không có phở bò", gold=("pho_bo",), slice_name="negation")
 
 
+def _with_restorer_profile(space: dict[str, Any], extra: Sequence[str]) -> list[str]:
+    # A restorations run is read against the consumer's restorer profile (batch 6 A fix 1, F6).
+    if "--restorations" in extra and "--restorer-profile" not in extra:
+        return [*extra, "--restorer-profile", _restorer_profile(space)]
+    return list(extra)
+
+
 def _embed(space: dict[str, Any], *extra: str) -> int:
+    extra = tuple(_with_restorer_profile(space, extra))
     return cli.main(
         [
             "embed",
@@ -288,6 +296,7 @@ def _evaluate(
     uncovered_slice: str = "negation",
     command: str = "evaluate",
 ) -> int:
+    extra = tuple(_with_restorer_profile(space, extra))
     # ``uncovered=None`` omits both decision-370 arguments.
     scope = (
         []
@@ -1210,6 +1219,14 @@ def _reranker_profile(space: dict[str, Any], *, gpu: bool = False, **service: An
     return "configs/services/reranker.yaml"
 
 
+# Decision 386 routing, the values every committed profile carries (batch 6 A fix 1, F1).
+TODAY_CHECKS = {
+    "flagged_only": "restored_check_v1",
+    "whole_only": "structural_check_v1",
+    "restored_only": "restored_check_v1",
+}
+
+
 def _rerank_profile(space: dict[str, Any], pool_report: dict[str, Any], **changes: Any) -> Path:
     identity = pool_report["inputs"]["query_identity"]
     block = {
@@ -1220,6 +1237,7 @@ def _rerank_profile(space: dict[str, Any], pool_report: dict[str, Any], **change
         "whole_prompt_pool_size": 0,
         "restored_pool_size": 0,
         "restored_prompt_scoring": "original_only",
+        "added_candidate_checks": dict(TODAY_CHECKS),
         "pool_embedder": {key: identity[key] for key in ("family", "model", "revision")},
         "query_chunk_size": 2,
         "cool_down_seconds": 2.5,
@@ -1535,7 +1553,7 @@ def test_rerank_pool_appends_flagged_candidates_and_never_counts_them_accepted(
     forbidden = report["sections"]["all"]["forbidden_top1"]
     assert forbidden["queries"] == sum(1 for row in rows.values() if row["forbid"])
     assert report["settings"]["flagged_pool_size"] == 2
-    assert report["settings"]["negation_checks"] == rerank_pool.ORIGIN_CHECKS
+    assert report["settings"]["added_candidate_checks"] == TODAY_CHECKS
     added = report["sections"]["all"]["added"]["flagged_only"]
     assert added["checks"] == {"not_run": flagged_summary["queries_with_candidates"]}
     assert added["top1_accept_eligible"] == 0
@@ -1568,6 +1586,7 @@ def test_the_committed_rerank_profile_names_the_gemma_pool_and_the_reranker() ->
     # Levers (b), (c) and decision 387 (user-accepted values).
     assert (profile.whole_prompt_pool_size, profile.restored_pool_size) == (5, 10)
     assert profile.restored_prompt_scoring == "max_of_original_and_restored"
+    assert profile.added_candidate_checks.model_dump() == TODAY_CHECKS
     assert (profile.cool_down_seconds, profile.stop_p95_seconds) == (30.0, 10.0)
     assert profile.pool_embedder.family == "embeddinggemma2"
     reranker = load_reranker_profile(REPOSITORY, REPOSITORY / profile.reranker_profile)
@@ -1817,18 +1836,54 @@ def test_a_restorations_run_is_bound_to_its_query_texts(workspace: dict[str, Any
         for row in map(json.loads, path.read_text("utf-8").splitlines())
     }
     base_sha, query_sha = report["inputs"]["base_sha256"], report["inputs"]["queries_sha256"]
-    assert load_restorations(space["root"], "rs7", base_sha, query_sha, texts)[2] == rows
+    identity = _restorer_identity(space)
+    args = (space["root"], "rs7", base_sha, query_sha)
+    assert load_restorations(*args, texts, restorer=identity)[2] == rows
     with pytest.raises(cli.EvaluationError, match="another base or query set"):
-        load_restorations(space["root"], "rs7", base_sha, "0" * 64, texts)
+        load_restorations(space["root"], "rs7", base_sha, "0" * 64, texts, restorer=identity)
     with pytest.raises(cli.EvaluationError, match="not bound to the query text"):
-        load_restorations(space["root"], "rs7", base_sha, query_sha, {**texts, "q11": "pho bo"})
-    path = store_root(space["root"]) / "restorations" / "rs7" / cli.PER_QUERY_NAME
+        load_restorations(*args, {**texts, "q11": "pho bo"}, restorer=identity)
+    # A self-consistent file (digest refreshed) with an inconsistent status is still refused.
+    run_dir = store_root(space["root"]) / "restorations" / "rs7"
     tampered = [
         {**row, "restored_text": None} if row["query_id"] == "q11" else row for row in rows.values()
     ]
-    path.write_text("".join(json.dumps(row) + "\n" for row in tampered), encoding="utf-8")
+    _rewrite_rows(run_dir, tampered, refresh_digest=True)
     with pytest.raises(cli.EvaluationError, match="inconsistent status"):
-        load_restorations(space["root"], "rs7", base_sha, query_sha, texts)
+        load_restorations(*args, texts, restorer=identity)
+
+
+def _restorer_identity(space: dict[str, Any]) -> Any:
+    from image_correction.diacritics_restoration import load_restorer_profile
+
+    return load_restorer_profile(space["root"], Path(_restorer_profile(space))).identity
+
+
+def _rewrite_rows(run_dir: Path, rows: Sequence[dict[str, Any]], *, refresh_digest: bool) -> None:
+    """Replace the saved rows of a restorations run; the report digest follows or stays."""
+
+    per_query = run_dir / cli.PER_QUERY_NAME
+    per_query.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    if refresh_digest:
+        report = json.loads((run_dir / cli.REPORT_NAME).read_text(encoding="utf-8"))
+        report["inputs"]["per_query_sha256"] = sha256_bytes(per_query.read_bytes())
+        (run_dir / cli.REPORT_NAME).write_text(json.dumps(report), encoding="utf-8")
+
+
+def _saved_restorations(
+    workspace: dict[str, Any], run_id: str
+) -> tuple[dict[str, Any], dict[str, Any], tuple[Any, ...], dict[str, str]]:
+    space = _restored_space(workspace)
+    _restore(space, run_id, FakeRestorer())
+    report, _ = _restorations(space, run_id)
+    inputs = report["inputs"]
+    texts = {
+        row["query_id"]: row["text"]
+        for path in sorted(space["queries"].glob("*.jsonl"))
+        for row in map(json.loads, path.read_text("utf-8").splitlines())
+    }
+    args = (space["root"], run_id, inputs["base_sha256"], inputs["queries_sha256"])
+    return space, report, args, texts
 
 
 @pytest.mark.parametrize(
@@ -1838,6 +1893,13 @@ def test_a_restorations_run_is_bound_to_its_query_texts(workspace: dict[str, Any
         {"restorer_identity": {"model": "other/restorer"}},
         {"manifest_sha256": "0" * 64},
         {"restorer_identity": None},
+        # F6: every other field of the identity is compared with the consumer's profile too.
+        {"restorer_identity": {"family": "other_family"}},
+        {"restorer_identity": {"dtype": "float16"}},
+        {"restorer_identity": {"allow_tf32": True}},
+        {"restorer_identity": {"max_input_tokens": 1}},
+        {"restorer_identity": {"max_new_tokens": 1}},
+        {"restorer_identity": {"num_beams": 99}},
     ],
 )
 def test_load_restorations_refuses_another_restorer_identity(
@@ -1846,23 +1908,67 @@ def test_load_restorations_refuses_another_restorer_identity(
     # Pre-mortem R10: rows of another restorer revision or manifest pass every text binding.
     from scripts.retrieval_eval.restore_prompts import load_restorations
 
-    space = _restored_space(workspace)
-    _restore(space, "rs8", FakeRestorer())
-    report, _ = _restorations(space, "rs8")
+    space, report, args, texts = _saved_restorations(workspace, "rs8")
+    identity = _restorer_identity(space)
+    assert load_restorations(*args, texts, restorer=identity)
+    # The change must differ from the saved value, or the case proves nothing.
     inputs = report["inputs"]
-    base_sha, query_sha = inputs["base_sha256"], inputs["queries_sha256"]
-    texts = {
-        row["query_id"]: row["text"]
-        for path in sorted(space["queries"].glob("*.jsonl"))
-        for row in map(json.loads, path.read_text("utf-8").splitlines())
-    }
-    assert load_restorations(space["root"], "rs8", base_sha, query_sha, texts)
     for key, value in change.items():
+        if isinstance(value, dict):
+            assert all(inputs[key][name] != item for name, item in value.items()), change
         inputs[key] = {**inputs[key], **value} if isinstance(value, dict) else value
     path = store_root(space["root"]) / "restorations" / "rs8" / cli.REPORT_NAME
     path.write_text(json.dumps(report), encoding="utf-8")
     with pytest.raises(cli.EvaluationError, match="comes from another restorer"):
-        load_restorations(space["root"], "rs8", base_sha, query_sha, texts)
+        load_restorations(*args, texts, restorer=identity)
+
+
+def test_load_restorations_compares_the_consumers_profile_identity(
+    workspace: dict[str, Any],
+) -> None:
+    # F6: the run is fine for its own profile and refused under a profile that differs in
+    # any one field of the identity (the consumer's choice is what the rows must match).
+    from scripts.retrieval_eval.restore_prompts import load_restorations
+
+    space, _, args, texts = _saved_restorations(workspace, "rs9")
+    own = _restorer_identity(space)
+    assert load_restorations(*args, texts, restorer=own)
+    for field, value in (
+        ("dtype", "float16"),
+        ("allow_tf32", not own.allow_tf32),
+        ("max_input_tokens", own.max_input_tokens + 1),
+        ("max_new_tokens", own.max_new_tokens + 1),
+        ("num_beams", own.num_beams + 1),
+    ):
+        other = own.model_copy(update={field: value})
+        with pytest.raises(cli.EvaluationError, match="comes from another restorer"):
+            load_restorations(*args, texts, restorer=other)
+
+
+def test_load_restorations_binds_the_saved_rows_by_digest(workspace: dict[str, Any]) -> None:
+    # F5: restored_text decides eligibility, so a row edited after the run is refused.
+    from scripts.retrieval_eval.restore_prompts import load_restorations
+
+    space, report, args, texts = _saved_restorations(workspace, "rs10")
+    identity = _restorer_identity(space)
+    run_dir = store_root(space["root"]) / "restorations" / "rs10"
+    assert report["inputs"]["per_query_sha256"] == sha256_bytes(
+        (run_dir / cli.PER_QUERY_NAME).read_bytes()
+    )
+    _, rows = _restorations(space, "rs10")
+    edited = [
+        {**row, "restored_text": "phở bó nóng hổi"} if row["query_id"] == "q11" else row
+        for row in rows.values()
+    ]
+    assert edited != list(rows.values())
+    _rewrite_rows(run_dir, edited, refresh_digest=False)
+    with pytest.raises(cli.EvaluationError, match="changed after the run"):
+        load_restorations(*args, texts, restorer=identity)
+    # A run that never recorded the digest is refused too.
+    del report["inputs"]["per_query_sha256"]
+    (run_dir / cli.REPORT_NAME).write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match="changed after the run"):
+        load_restorations(*args, texts, restorer=identity)
 
 
 def _restored_pool_run(space: dict[str, Any], run_id: str = "w1") -> dict[str, Any]:
@@ -1919,10 +2025,43 @@ def test_restored_windows_and_the_whole_prompt_only_add_candidates(
     assert report["inputs"]["restorations_report_sha256"] == digest
     assert report["settings"]["whole_prompt_ranking"] == "dense_whole_prompt_cosine_v1"
     assert _report(space, "v1")[0]["inputs"]["restorations_run_id"] is None
+    # The consumer's restorer identity is recorded for rerank-pool (F6).
+    identity = _restorer_identity(space).model_dump(mode="json")
+    assert report["inputs"]["restorer_identity"] == identity
+    assert _report(space, "v1")[0]["inputs"]["restorer_identity"] is None
     # --restorations needs the window arguments on embed.
     capsys.readouterr()
     assert _embed(space, "--restorations", "rs1") == 2
     assert "--restorations needs the window arguments" in capsys.readouterr().err
+
+
+def test_a_restorations_run_needs_the_consumers_restorer_profile(
+    workspace: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    space = _restored_space(workspace)
+    _restore(space, "rs1", FakeRestorer())
+    window = (*WINDOW_ARGUMENTS, *KEEP_FLAGGED, "--restorations", "rs1")
+    base = ["embed", *space["common"], "--profile", str(space["profile"])]
+    base += ["--base", str(space["base"]), "--queries", str(space["queries"])]
+    base += ["--vectors-root", str(space["vectors"])]
+    capsys.readouterr()
+    assert cli.main([*base, *window]) == 2
+    assert "--restorations needs --restorer-profile" in capsys.readouterr().err
+    # A profile whose identity differs from the run's is refused (F6), on embed and on
+    # evaluate-windows alike.
+    committed = yaml.safe_load(RESTORER_EXAMPLE.read_text("utf-8"))["diacritics_restorer"]
+    other = _restorer_profile(space, identity={**committed["identity"], "num_beams": 3})
+    assert cli.main([*base, *window, "--restorer-profile", other]) == 2
+    assert "comes from another restorer" in capsys.readouterr().err
+    assert _embed(space, *WINDOW_ARGUMENTS, *KEEP_FLAGGED, "--restorations", "rs1") == 0
+    sides = ("--split", str(space["split"]))
+    assert _evaluate_windows(space, "v3", *KEEP_FLAGGED, "--restorations", "rs1", sides=sides) == 0
+    capsys.readouterr()
+    other = _restorer_profile(space, identity={**committed["identity"], "num_beams": 3})
+    refused = ("--restorations", "rs1", "--restorer-profile", other)
+    assert _evaluate_windows(space, "v4", *KEEP_FLAGGED, *refused, sides=sides) == 2
+    assert "comes from another restorer" in capsys.readouterr().err
+    assert not (store_root(space["root"]) / "reports" / "v4").exists()
 
 
 class GpuScriptedFactory(ScriptedFactory):
@@ -2080,7 +2219,7 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
             assert row["scores"] == {c: row["scores_original"][c] for c in row["reranked_order"]}
         # Each origin that added a candidate carries its own check, on the pool run's plans.
         checks = rerank_pool.negation_checks(
-            prompts[query_id], restorations.get(query_id), windows, policy
+            prompts[query_id], restorations.get(query_id), windows, policy, TODAY_CHECKS
         )
         assert row["negation_checks"] == {o: checks[o] for o in rerank_pool.ADDED_ORIGINS if row[o]}
         seen.update(f"{o}:{value}" for o, value in row["negation_checks"].items())
@@ -2103,7 +2242,9 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
     # The fixture adds candidates only to negated prompts: both checks fail there. A clean
     # restoration (q11, "phở bò nóng hổi") passes (a2) and an unaccented prompt fails (a1).
     assert seen == {"flagged_only:failed", "whole_only:failed"}
-    q11 = rerank_pool.negation_checks(prompts["q11"], restorations["q11"], windows, policy)
+    q11 = rerank_pool.negation_checks(
+        prompts["q11"], restorations["q11"], windows, policy, TODAY_CHECKS
+    )
     assert q11 == {"flagged_only": "passed", "whole_only": "failed", "restored_only": "passed"}
     scored_on_restored = sum(1 for row in rows.values() if row["restored_scored"])
     assert report["run"]["queries_scored_on_restored_prompt"] == scored_on_restored > 0
@@ -2257,6 +2398,7 @@ def test_property_added_candidates_never_change_the_plain_pool_or_get_credit(
             "whole_prompt_pool_size": sizes["w"],
             "restored_pool_size": sizes["r"],
             "restored_prompt_scoring": "original_only",
+            "added_candidate_checks": TODAY_CHECKS,
             "pool_embedder": {"family": "f", "model": "m", "revision": "r"},
             "query_chunk_size": 1,
             "cool_down_seconds": 0.0,
@@ -2357,6 +2499,115 @@ def test_rerank_pool_refuses_a_profile_without_an_added_pool_key(
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     with pytest.raises(cli.EvaluationError, match=key):
         _rerank(workspace, "r21", FakeReranker())
+
+
+# F1 (decision 315): which check may attest an added origin is a required profile value.
+def test_rerank_pool_refuses_a_profile_without_the_added_candidate_checks(
+    workspace: dict[str, Any],
+) -> None:
+    path = _rerank_profile(workspace, _pool_run(workspace))
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del data["rerank_eval"]["added_candidate_checks"]
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match="added_candidate_checks"):
+        _rerank(workspace, "r23", FakeReranker())
+
+
+@pytest.mark.parametrize(
+    ("checks", "message"),
+    [
+        ({"flagged_only": "restored_check_v1", "whole_only": "none"}, "restored_only"),
+        ({**TODAY_CHECKS, "whole_only": "structural_check_v2"}, "must be one of"),
+        ({**TODAY_CHECKS, "restored_only": "Restored_Check_V1"}, "must be one of"),
+        ({**TODAY_CHECKS, "restored_only": None}, "restored_only"),
+        ({**TODAY_CHECKS, "other_only": "none"}, "other_only"),
+        # Safety-bound: the structural check reads the original prompt only, so it cannot
+        # attest an origin that sits inside a negation scope.
+        ({**TODAY_CHECKS, "flagged_only": "structural_check_v1"}, "flagged_only"),
+        ({**TODAY_CHECKS, "restored_only": "structural_check_v1"}, "restored_only"),
+        (None, "added_candidate_checks"),
+        ("none", "added_candidate_checks"),
+    ],
+)
+def test_rerank_pool_refuses_invalid_added_candidate_checks(
+    workspace: dict[str, Any], checks: Any, message: str
+) -> None:
+    _rerank_profile(workspace, _pool_run(workspace), added_candidate_checks=checks)
+    backend = FakeReranker()
+    with pytest.raises(cli.EvaluationError, match=message):
+        _rerank(workspace, "r24", backend)
+    assert not backend.calls
+
+
+def test_rerank_pool_reads_the_restorations_under_the_pool_runs_restorer_identity(
+    workspace: dict[str, Any],
+) -> None:
+    space = _restored_space(workspace)
+    pool_report = _restored_pool_run(space)
+    _rerank_profile(space, pool_report, restored_prompt_scoring="max_of_original_and_restored")
+    path = store_root(space["root"]) / "reports" / "w1" / cli.REPORT_NAME
+    saved = path.read_text(encoding="utf-8")
+    data = json.loads(saved)
+    data["inputs"]["restorer_identity"]["num_beams"] += 1
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match="comes from another restorer"):
+        _rerank_restored(space, "i1", FakeReranker())
+    data["inputs"]["restorer_identity"] = None
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match="records no restorer identity"):
+        _rerank_restored(space, "i2", FakeReranker())
+    path.write_text(saved, encoding="utf-8")
+    assert _rerank_restored(space, "i3", FakeReranker())
+
+
+def test_the_added_candidate_checks_are_overridable_and_none_credits_nothing(
+    workspace: dict[str, Any],
+) -> None:
+    space = _restored_space(workspace)
+    pool_report = _restored_pool_run(space)
+    sizes = {"flagged_pool_size": 2, "whole_prompt_pool_size": 2, "restored_pool_size": 2}
+    scoring = {"restored_prompt_scoring": "max_of_original_and_restored"}
+    withheld = dict.fromkeys(rerank_pool.ADDED_ORIGINS, "none")
+    _rerank_profile(space, pool_report, **sizes, **scoring, added_candidate_checks=withheld)
+    report, rows = _rerank_restored(space, "n1", PromptAwareReranker())
+    assert report["settings"]["added_candidate_checks"] == withheld
+    assert {value for row in rows.values() for value in row["negation_checks"].values()} == {
+        "not_run"
+    }
+    for row in rows.values():
+        if row["gold"]:
+            ineligible = [
+                c if row["origins"][c] == "plain" else "\x00ineligible"
+                for c in row["reranked_order"]
+            ]
+            assert row["accept_eligible_metrics"] == rank_metrics(
+                ineligible, row["gold"], row["optional"], [1, 3]
+            )
+    for origin in rerank_pool.ADDED_ORIGINS:
+        assert report["sections"]["all"]["added"][origin]["top1_accept_eligible"] == 0
+    # The routing follows the profile: another valid name changes the origin's check.
+    prompts = {
+        row["query_id"]: row["text"]
+        for path in sorted(space["queries"].glob("*.jsonl"))
+        for row in map(json.loads, path.read_text("utf-8").splitlines())
+    }
+    _, restorations = _restorations(space, "rs1")
+    windows, policy = rerank_pool._pool_window_settings(pool_report)
+
+    def checks_of(assignment: dict[str, str]) -> dict[str, str]:
+        return rerank_pool.negation_checks(
+            prompts["q11"], restorations["q11"], windows, policy, assignment
+        )
+
+    assert checks_of(TODAY_CHECKS) == {
+        "flagged_only": "passed",
+        "whole_only": "failed",
+        "restored_only": "passed",
+    }
+    assert checks_of({**TODAY_CHECKS, "whole_only": "restored_check_v1"})["whole_only"] == "passed"
+    assert checks_of({**TODAY_CHECKS, "restored_only": "none"})["restored_only"] == "not_run"
+    assert checks_of({**TODAY_CHECKS, "flagged_only": "none"})["flagged_only"] == "not_run"
+    assert checks_of({**TODAY_CHECKS, "whole_only": "none"})["whole_only"] == "not_run"
 
 
 def test_the_added_pools_count_against_the_document_cap(workspace: dict[str, Any]) -> None:

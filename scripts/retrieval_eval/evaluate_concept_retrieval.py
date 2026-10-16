@@ -113,6 +113,8 @@ from .window_stage import (
 )
 
 if TYPE_CHECKING:
+    from image_correction.diacritics_restoration import RestorerIdentity
+
     from .window_scoring import ProductionCheck, WindowScorer
 
 SPLIT_NAME = "split.json"
@@ -382,6 +384,7 @@ def _texts_to_embed(
     windows = _window_settings(arguments)
     if arguments.restorations is not None and (windows is None or len(arguments.queries) != 1):
         raise EvaluationError("--restorations needs the window arguments and one --queries set")
+    restorer = _consumer_restorer(arguments, root)
     queries: set[str] = set()
     for directory in arguments.queries:
         loaded, query_manifest = load_queries(root, directory, concepts)
@@ -389,14 +392,29 @@ def _texts_to_embed(
         # Window texts are queries too: same instruction, same score identity.
         if windows is not None:
             queries |= window_texts((query.text for query in loaded), windows)
-        if arguments.restorations is not None and windows is not None:
+        if restorer is not None and windows is not None:
             queries |= window_texts(
                 _restored_texts(
-                    root, arguments.restorations, base_manifest, query_manifest, loaded
+                    root, arguments.restorations, base_manifest, query_manifest, loaded, restorer
                 ),
                 windows,
             )
     return sorted(queries), documents
+
+
+def _consumer_restorer(arguments: argparse.Namespace, root: Path) -> RestorerIdentity | None:
+    """The restorer identity a restorations run must carry: the consumer's own profile
+    (None without ``--restorations``; a profile without a run is refused, never ignored)."""
+
+    from image_correction.diacritics_restoration import load_restorer_profile
+
+    if arguments.restorations is None:
+        if arguments.restorer_profile is not None:
+            raise EvaluationError("--restorer-profile needs --restorations")
+        return None
+    if arguments.restorer_profile is None:
+        raise EvaluationError("--restorations needs --restorer-profile")
+    return load_restorer_profile(root, arguments.restorer_profile).identity
 
 
 def _restored_texts(
@@ -405,6 +423,7 @@ def _restored_texts(
     base_manifest: Mapping[str, Any],
     query_manifest: Mapping[str, Any],
     queries: Sequence[Query],
+    restorer: RestorerIdentity,
 ) -> list[str]:
     from .restore_prompts import load_restorations
 
@@ -414,6 +433,7 @@ def _restored_texts(
         base_manifest["sha256"],
         query_manifest["sha256"],
         {query.query_id: query.text for query in queries},
+        restorer=restorer,
     )
     return sorted(row["restored_text"] for row in rows.values() if row["status"] == "restored")
 
@@ -1008,12 +1028,14 @@ def _overlap_flagged(rows: Iterable[Mapping[str, Any]], threshold: float) -> lis
     )
 
 
+def _per_query_text(rows: Iterable[Any]) -> str:
+    return "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows)
+
+
 def _write_report(report_dir: Path, report: Mapping[str, Any], rows: Iterable[Any]) -> None:
     _write_new_json(report_dir, REPORT_NAME, report)
-    (report_dir / PER_QUERY_NAME).write_text(
-        "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows),
-        encoding="utf-8",
-    )
+    # Bytes, not text mode: a digest of the rows must not depend on the platform's newline.
+    (report_dir / PER_QUERY_NAME).write_bytes(_per_query_text(rows).encode("utf-8"))
 
 
 def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
@@ -1158,7 +1180,8 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     }
     restorations: dict[str, dict[str, Any]] = {}
     restorations_report_sha: str | None = None
-    if arguments.restorations is not None:
+    restorer = _consumer_restorer(arguments, scoring.root)
+    if restorer is not None:
         from .restore_prompts import load_restorations
 
         _, restorations_report_sha, restorations = load_restorations(
@@ -1167,6 +1190,7 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
             scoring.base_manifest["sha256"],
             scoring.query_manifest["sha256"],
             {query.query_id: query.text for query in scoring.queries},
+            restorer=restorer,
         )
     # Lever (c): a restored prompt is planned like a prompt; only its plain windows are read.
     restored_plans = {
@@ -1280,6 +1304,10 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     report["inputs"]["acceptance_profile_sha256"] = _file_sha256(profile_path)
     report["inputs"]["restorations_run_id"] = arguments.restorations
     report["inputs"]["restorations_report_sha256"] = restorations_report_sha
+    # The identity the restorations were read under; rerank-pool reads them under it again.
+    report["inputs"]["restorer_identity"] = (
+        None if restorer is None else restorer.model_dump(mode="json")
+    )
     report["settings"].update(
         {
             "acceptance": "provisional_best_window_cosine_floor_top1",
@@ -1512,6 +1540,8 @@ def build_parser() -> argparse.ArgumentParser:
     _window_arguments(embed, required=False)
     # With the window arguments: the windows of a restorations run's restored texts too.
     embed.add_argument("--restorations", type=_identifier)
+    # Required with --restorations: the restorer profile the run must have been made under.
+    embed.add_argument("--restorer-profile", type=Path)
     # Required together on a GPU (decision 383): a cool-down after every chunk of texts.
     embed.add_argument("--chunk-texts", type=_positive_int)
     embed.add_argument("--cool-down-seconds", type=_non_negative_float)
@@ -1538,6 +1568,8 @@ def build_parser() -> argparse.ArgumentParser:
     windows.add_argument("--production-check-every", type=_positive_int, required=True)
     # Lever (c): the restorations run whose restored prompts add ``restored_top`` candidates.
     windows.add_argument("--restorations", type=_identifier)
+    # Required with --restorations: the restorer profile the run must have been made under.
+    windows.add_argument("--restorer-profile", type=Path)
     windows.set_defaults(handler=command_evaluate_windows)
 
     fit = commands.add_parser(

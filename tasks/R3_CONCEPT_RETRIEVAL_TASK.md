@@ -1144,14 +1144,6 @@ Dated 2026-10-16, after item 25 part 3 (the GPU batch). The handoff after step 2
   - new vector identities `runs/retrieval-eval/vectors/{41fcce53…,23866b46…}` (≈ 78k files).
 - **Scratch kept:** small cited files in `.tmp/concept-b5/` (`restorer_meta.json`, `mutants*.json`, the scripts) and in `.tmp/r3-concept-retrieval/`.
 
-## AUTO PROGRESS 2026-10-16T03:40:48+07:00 (PreCompact, trigger=auto)
-Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
-- git status (D:\Project_github\Enhance_Diffusion_model_pipeline):
-  - `## r3-batch-20261011...origin/r3-batch-20261011 [ahead 26]`
-  - `?? configs/artifacts/qwen3-reranker-0.6b-e61197ed45024b0ed8a2d74b80b4d909f1255473.json`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/tasks/R3_CONCEPT_RETRIEVAL_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/a1_forbidden.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/stage_latency.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/forbidden.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/run_summary.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/make_wt_profile.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/check_profile.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/runs/retrieval-eval/acceptance/g24-gemma2-gpu-bootstrap/acceptance.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/concept-b5/levers.py`
-- last assistant text: Four 'python.exe' processes are running. I'll check whether any of them are mine before touching anything:
-
 ## Batch sync 2026-10-16
 
 Role: Sonnet 5.5 (`claude-sonnet-5-5`) implementer, brief "R3-CONCEPT-RETRIEVAL batch sync". Merge of `r3-batch-20261011` (`361e511a`) into `r3-concept-retrieval-20261015` (`b49a44f7`), uncommitted, no Git write by me. `src/` merged without a textual conflict.
@@ -1569,3 +1561,218 @@ All checks ran once each, unless stated.
   - a live restorer or reranker (not needed);
   - docs (they come at acceptance).
 - **Scratch kept:** `.tmp/concept-b6a/` (`remeasure.out`, `causes.out`, `mutants*.json`, the scripts). The caches and the temp and basetemp directories are deleted.
+
+## Batch 6 part A review
+
+Role: fresh reviewer (Sonnet 5.5, `claude-sonnet-5-5`), read-only; Gemini out (decision 243). Scope `git diff e5de15e0 07cd59fe` (worktree clean at `07cd59fe`). R-239, R-050, R-261; decisions 112, 130, 243, 385, 387, 391, 392. `runs/pm-sealed/` was not read.
+
+**Step 0 (read-only role).** Unknowns: (1) whether any negated prompt reaches `passed` in (a1)/(a2); (2) whether the never-clear list and the allowlist behave as the PM answers say; (3) whether the metrics follow from the saved rows; (4) whether "which check attests" is a decision-315 choice. Plan: read the diff and the task file; probe the real `structural_check`/`restored_check` (labelled restorer doubles, the restorer never ran); rerun the author's re-measure once on the final bytes; run the four test files, then Hypothesis `explore`; 3 mutants on a scratch copy. Finish line: this section. Probes live under `.tmp/b6a-review/` and are deleted.
+
+**Evidence labels.** `reproduced` = probe on the real code at `07cd59fe`; `reasoned` = full code path read, not run.
+
+### Findings (most severe first)
+
+| Id | Sev | Bug class | Where | Evidence |
+|---|---|---|---|---|
+| F1 | P2 | Configuration (decision 315): "which verifier may attest an added origin" is hard-wired | `scripts/retrieval_eval/rerank_pool.py` `negation_checks()` (the dict of three origins) and `ORIGIN_CHECKS` | reasoned |
+| F2 | P3 | RC1 residual: unlisted negators and edit verbs, glued and mistoned typings pass (a1) | `negation_checks._cue_tokens` | reproduced |
+| F3 | P3 | A listed non-cue pair swallows the real negation that follows it | `negation_checks.structural_check` (`_inside(start, end, pairs)`) | reproduced |
+| F4 | P3 | `cha` is clearable by a restorer reading (the review brief expects it never cleared) | `negation_checks.POSITIVE_READINGS["cha"]` | reproduced |
+| F5 | P3 | Evidence binding: `per_query.jsonl` of a restorations run is not digest-bound, yet `restored_text` now decides eligibility | `restore_prompts.load_restorations`, `evaluate_concept_retrieval._write_report` | reasoned (code) |
+| F6 | P3 | `load_restorations` pins model, revision and manifest only; dtype, beams, token limits, TF32 are in the identity but not compared | `restore_prompts.py:74-82` | reasoned |
+| F7 | P3 | Classification and label nits | audit table; `ORIGIN_CHECKS` | reasoned |
+| F8 | P3 | Cleanup: uncited scratch kept; red-first numbers differ on replay | `.tmp/concept-b6a/` | reproduced |
+
+**F1 (P2).** CLAUDE.md section 5 names "which verifier may attest" as a profile value, and `restored_prompt_scoring` (decision 387) is the in-repo precedent for a required, enumerated `rerank_eval` key. The answer to review question 5 is yes: the origin → check map is a deployment choice with at least two values per origin (the check, or none). The pre-mortem's own R5 says `restored_only` needs (d) before it attests, so a deployment must be able to withhold (a2) from `restored_only` until part B lands; part B also needs a place to add (d). Input: any `rerank-pool` run. Observed: `flagged_only`, `restored_only` always take (a2) and `whole_only` always (a1); the only way to get the "before" baseline is to edit source (the author's `remeasure.py` had to re-implement it). Expected: a required profile value. Minimal fix: required key `rerank_eval.added_candidate_checks: {flagged_only, whole_only, restored_only}`, each one of `structural_check_v1` / `restored_check_v1` / `none`; refuse a missing key, an unknown name, and `structural_check_v1` on `flagged_only`/`restored_only` (safety-bound: that origin sits inside a negation scope); put today's values in `configs/evaluation/r3-rerank-eval.example.yaml` and `...b25-baseline.local.yaml`; tests: override (`none` credits nothing), missing key refused, unknown name refused. If the PM rules the map protocol-bound instead, record the decision and the verdict below flips to ACCEPT.
+
+**F2 (P3, documented residual, but the cheapest next extension).** Real negations that pass `structural_check` (reproduced, in a Vietnamese or English frame):
+- Vietnamese verbs not in the gate: `loại`, `hủy`/`huỷ`, `dẹp`, `bớt`, `ngừng`, `ngăn`, `tắt`, `cắt`, `gạt`, `từ chối`, `hết`, `mất`, `thôi` (`mèo loại chó`, `pho tai ngung hanh`).
+- English: `wo onion`, `wthout`, `nt`, `with out`, `barring`, `-dog` (negative-prompt syntax), `nope`, `nah`.
+- Edit verbs next to the listed replacement markers: `change/turn/exchange/switch X to/into Y`, `swop`, `thay … thành`, `chuyển … sang/thành`, `thay hành, bằng bún` (a comma splits the gapped marker).
+- Glued typings: `phởtáikhônghành`, `photaikhonghanh`, `pho tai khonghanh`, `photaichuahanh`, `photaithayvihanh`, `a cat withoutadog` (the `typo_glued` slice glues concept names today, not negators, so the fit set does not show it).
+- Mistoned marked typings of a table cue (`khỏng`, `khóng`, `khòng`, `chuá`): 16 of 18 tone/quality variants of `khong` pass; most are real words, so they cannot all be listed.
+- Obfuscation: `n.o.t`, `kho'ng`, `nodog`, `anti-dog`.
+
+The author stated this residual (RC1) and the PM accepted it with (d) as the second layer, so it does not block. Fix class: extend the closed lists, add a substring scan of glued words for the ≥4-letter table skeletons (`khong`, `chua`, `chang`, `dung`, `thay vi`), and name "glued" in the docs. None of these appeared in the 25 `negation`-slice fit prompts with a forbidden concept (all 25 `failed`).
+
+**F3 (P3).** Pairs from `_NOT_CUE_PAIRS` end in `không` (`hàng không`, `trên không`, `chân không`). Input `phở tái chân không có hành`, `bát phở trên không có hành`, `phở tái hàng không hành`. Observed `passed`; expected `failed` (the `không có hành` that follows is a real negation, and `chân không` also reads as "barefoot"). Inherited from the planner's pair rule and approved in plan item I1, but now it is a `passed` claim. Minimal fix: in `structural_check`, a pair clears a gate cue only when the cue is the pair's first word or no word follows; over-refusal on `hàng không Việt Nam` is safe.
+
+**F4 (P3).** The review brief expects `cha` never cleared. PM answer 1 lists `khong ko hok chang dung cho chua` only, so this is a mismatch of expectation, not of the PM answer. Code: `POSITIVE_READINGS["cha"] = {chà, chá}`; `pho tai cha hanh` → `phở tái chà hành` gives `passed`, `→ chả` gives `failed`, the pair `bún chả` clears by the listed pair. `tranh` has no key, so a reading never clears it (`tránh` → `failed`, unchanged → `not_run`); `chua`, `cho` are in `NEVER_CLEARED` (`chùa`, `chợ` → `failed`). `chà`/`chá` are interjections and the restorer's likeliest confusion for the negator `chả`; recommend dropping the `cha` key (cost on the fit set: none seen, the 2 `cha` units are unmarked → `not_run` already). PM decision.
+
+**F5 (P3).** `_write_report` writes `per_query.jsonl` with no digest in the report, and `load_restorations`/`restorations_report_sha256` hash only `report.json`. `text_sha256` binds the original text per row, but nothing binds `restored_text`. A row edited after the run (still diacritic-only, with an allowlisted reading) would still pass integrity and change an eligibility. Pre-existing; it matters now because (a2) makes `restored_text` decide acceptance. Fix: put `per_query_sha256` into the report inputs and compare it in `load_restorations`.
+
+**F6 (P3).** `RestorerIdentity` also holds `dtype`, `allow_tf32`, `max_input_tokens`, `max_new_tokens`, `num_beams`; pre-mortem R10 named beams. These are profile values, so they cannot be source constants; compare the report's `restorer_profile_sha256` or the full identity with the profile of the consuming run, or state in the docs that only the pinned artifact is checked.
+
+**F7 (P3).** (1) The audit says "a longer list only refuses more"; true for the fail lists, false for `POSITIVE_READINGS`, which admits (classify it separately: widening it needs a review). (2) `ORIGIN_CHECKS` is only a report label; routing is hard-coded in `negation_checks()`, so the label can drift from behaviour (F1 removes this). (3) The Hypothesis properties draw from small `sampled_from` sets (8 variants, 12 negators); one `ci` run already enumerates them, so `explore` adds nothing. My own randomised hunt (6,000 mutations of every table cue: case, NFD, partial fullwidth, Cyrillic homoglyph, six invisible characters at a random position, in 7 frames) found 0 leaks.
+
+**F8 (P3).** Red-first: replaying the new `test_negation_checks.py` on `e5de15e0` needs a shim (`VIETNAMESE_MARKED_CUES` is imported by the test); with only that one-line shim I get 120 failed, 29 passed against the recorded 122/26. The author's shim is not recorded. The redness is real (the LEAK rows fail on old code), so this is a record nit. `.tmp/concept-b6a/` keeps uncited scripts (`bytes.py`, `excluded.py`, `inspect_runs.py`, `probe_cues.py`, `probe_skeleton.py`, `scan_chars.py`, `inputs.txt`, `t.sh`); only `remeasure.*`, `causes.*`, `mutants*` are cited.
+
+### Probes by question
+
+**1. Negation leak.** Nothing in the brief's list leaks. (a1) returned `failed` for every one of these (reproduced):
+- ASCII negators in marked prompts: `chang`, `dung`, `cho`, `chua`, plus the 16-word set of the tests.
+- Slang: `hổng`, `hông`, `hok`, `hk`, `kg`, `kh`, `deo`. Telex/VNI: `khoong`, `kho6ng`, `khonng`.
+- Postposed: `phở tái hành, không`, `hành không`, `hành thì không`, `hành.không`, newline and `;` forms. Mention conflicts: `phở tái, không hành, thêm hành lá`.
+- Replacement: `thay vì`, `thay thế … bằng`, `replace … with`, `hơn là`, `rather than`, `instead of`, `in place of`, `in lieu of`, `swap`, with NBSP/ZWSP/double-space/newline between the words.
+- Hyphen compounds: `non-alcoholic`, `alcohol-free`, `hatless`, `sugarfree`, with U+2011/U+2013/U+2014/U+2212 hyphens and `non dog`.
+- Unicode: NFD, combining marks, ZWSP/ZWNJ/ZWJ/word joiner/BOM/soft hyphen/LRM inside `khong` and `without`, Cyrillic `о`, fullwidth, mathematical bold, circled, small-caps, dotless `ı`.
+- The decoys `ư`, `Hà Nội`, `Đà Lạt` after a failed prompt; the scopes `phrase_v1` (keep_flagged and exclude) and `clause`.
+
+All 25 fit `negation`-slice prompts with a forbidden concept are `failed` (a1). The leaks that exist are the vocabulary gaps of F2/F3.
+
+**2. Never-clear list.** Reproduced with restorer doubles: `khong` → `khổng/khống/không`, `chua` → `chùa`, `cho` → `chợ`, `no` → `nó`, `not` → `nốt`, `non` → `nón`, `ban` → `bàn`, `without`, `hổng` → `hông`/`hổng`, `deo` → `đéo`: all `failed`. A cue clears only through a `POSITIVE_READINGS` key (`bo` → `bò`/`bố`, `vang` → `vàng`, `thieu` → `thiều`, `hong` → `hồng`, `cam` → `cảm`, … all `passed`) or a listed pair of the restored text; a reading outside it is `failed`, an unchanged unmarked cue (`tranh`, `cam`) is `not_run`. Statuses `unchanged`, `not_eligible`, `integrity_failed`, `over_limit`, `incomplete` and a missing row or plan are all `not_run`. The allowlist keys exclude every real negator reading (`bỏ`, `thiếu`, `vắng`, `trừ`, `miễn`, `khỏi`, `xóa`, `cấm`, `đéo`). Exception: F4.
+
+**3. Integrity and identity.** The per-character check on NFC refuses a changed base letter, an added or removed word and any length change (`ß`/`ss`, `ﬁ`/`fi`). I scanned every code point up to U+3000 for `trigram_fold` classes: the only class that mixes base letters is `d`/`đ`, so a swap of one base letter for another cannot pass. Case changes pass by design (casefolded cues). `load_restorations` refuses another model, revision or manifest digest, a missing identity, a duplicate row, a row of another query, and a text-hash mismatch; a missing row is not an error and gives `not_run`. Restorer down: the evaluation aborts on a timeout (existing test, no rows written) and `negation_checks` maps a missing row to `not_run`. F5/F6.
+
+**4. Metric honesty.** I reran `remeasure.py` once on the final bytes (the author's run was at 06:16, the lint edits at 06:29-06:37): output identical to `remeasure.out` (r@5 0.910 / 0.933 / 0.936 / 0.980; messy drop 9.0 / 11.9 / 11.4 / 3.2; forbidden top-1 36 / 30 / 31 / 31; check counts as reported). The script reads saved rows only (`load_base` is never called). The 17 messy units and their causes in the report match `causes.out` (I re-derived the five `Chùa …`/`Chợ …` rows from the query texts: original `Chua`/`Cho` → restored `Chùa`/`Chợ`, never cleared by PM answer 1). Messy +0.006 is 1/152. Nothing was loosened: the diff edits two existing assertions (the integrity property now also requires equal NFC length, stricter; the "known gap" test now asserts `failed`) and replaces `not_run` constants with checks; no allowlist or fail list was narrowed. `nx-0083` is correct: the text is "Sửa công trình kiến trúc thành Tháp đồng hồ Spasskaya Điện Kremlin …", slice `neg_near`, forbidden `big_ben`, origin `whole_only`, (a1) `passed`, no negation word. Addition to the report: two more admitted forbidden candidates sit in the top 5, not top 1 (`pm-0065` `cau_vang`, `nx-0085` `taj_mahal`, both `whole_only`); they do not change the stated top-1 figure. `restored_only` is accept-eligible on (a2) alone, which pre-mortem R5 says needs (d); no forbidden `restored_only` top-1 exists in the fit rows.
+
+**5. Configuration.** F1 (key). Literal classes: the fail lists, `NEVER_CLEARED`, `_PRIVATIVE_SUFFIXES`, `len(skeleton) > 4` = safety-bound (agreed; `POSITIVE_READINGS` see F7); telex/VNI keys, `_CLAUSE_ENDS`, `PASSED`, `ORIGIN_CHECKS` values = protocol-bound; `RESTORER_*` = artifact-bound; the `_CLAUSE_ENDS` set is ASCII only (full-width forms are NFKC-folded first, not verified for every character). No `defect` literals.
+
+**6. Tests.** I ran `test_negation_checks.py`, `test_retrieval_eval_cli.py`, `test_diacritics_restoration.py`, `test_concept_mentions.py` once via `test_slot` (`-n 2`): **459 passed**. Hypothesis `explore` (2,000 examples) on the four properties of the two negation/diacritics files plus the CLI property: 47 + 1 passed. Pre-mortem candidates 1-18, 26, 27 are covered (rank 8, 15 in the CLI file; rank 9 by the prompt-level design with `test_a2_a_negated_and_a_plain_mention…`; rank 18 by the status test plus the existing restorer-timeout test at `test_retrieval_eval_cli.py:1763`); 19-25 are deferred to part B with the reason recorded. Mutants (scratch copy, `image_correction.__file__` asserted under the scratch `src`, focused tests, `-n 2`):
+
+| Mutant | File | Result |
+|---|---|---|
+| M1 `NEVER_CLEARED` check replaced by `if False` | `negation_checks.restored_check` | killed (`test_a2_english_negator_is_never_cleared…`) |
+| M2 `unresolved = True` dropped (an unchanged unmarked cue is cleared) | `negation_checks.restored_check` | killed (`test_a2_ascii_cue_left_in_restored_text_is_not_run`) |
+| M3 `_admitted` accepts `not_run` (`!= "failed"`) | `rerank_pool._admitted` | killed (`test_property_added_candidates_never_change_the_plain_pool_or_get_credit`) |
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Correctness, negation leak (a1) | clean for the brief's classes; F2/F3 vocabulary and pair gaps |
+| Never-clear list and allowlist (a2) | clean except F4 |
+| Restoration integrity, identity, binding | clean for the pinned model/revision/manifest and the per-character check; F5, F6 |
+| Metric honesty | clean (rerun identical, causes verified, no loosening) |
+| Configuration (decision 315) | F1 |
+| Edge and failure paths | clean: missing/other-status rows, absent plan, unknown status raises, missing window setting refused |
+| Security and secrets | clean: no secret, `.secrets/` or `runs/pm-sealed/` read; no network, GPU, install or paid call |
+| Evidence binding | F5, F6 |
+| Concurrency and lifecycle | not applicable to the changed code (pure functions and an evaluation script); no process left running |
+| Tests | clean; F7(3), F8 |
+| Docs | deferred to acceptance (rule 113); the docs must name the closed-list residual and "glued" (F2) |
+| Cleanup | F8 |
+
+### Verdict: RETURN
+
+One P2 (F1), the configuration gate of decision 315 and CLAUDE.md section 5; the negation-leak dimension has no P0-P2 finding. Fix list for one attempt: F1 (key, two profiles, three tests); optionally F3 and F4 (a few lines each, with tests) and F5. If the PM rules the origin → check map protocol-bound and records that, ACCEPT with F2-F8 as residuals. Review round 1 of at most 2. I ran no lint or mypy (the PM reruns at merge), no full suite, no GPU. Probes, scratch copies and basetemps under `.tmp/b6a-review/` are deleted.
+
+## Batch 6 part A fix 1 (Sonnet 5.5 `claude-sonnet-5-5`, 2026-10-16; progress notes, report follows)
+
+Brief: fix round 1 for F1-F8 (decisions 112, 130, 315, 393). Scratch `.tmp/b6a-fix1/` (probe.py, env.sh, inputs*.txt; deleted at the end).
+
+**Decisions taken (PM rulings applied as written; no question needed):**
+- F1: required `rerank_eval.added_candidate_checks` {flagged_only, whole_only, restored_only}; names `structural_check_v1`/`restored_check_v1`/`none`; `structural_check_v1` refused on flagged/restored (safety-bound). `ORIGIN_CHECKS` removed (F7: label drift); the report carries the profile's map once, in `settings.added_candidate_checks`.
+- F3: pair clears a gate cue only if the cue is the pair's first word or no word follows. Consequence (literal ruling): `bún chả Hà Nội` is now `failed` in (a1) (cue `chả` is the second word); regression row updated, cost measured below.
+- F4: `cha` key dropped; `cha` and `tranh` added to `NEVER_CLEARED` so no reading and no restored pair can clear `chua/cho/tranh/cha`.
+- F5: restorations report `inputs.per_query_sha256`; `load_restorations` refuses a missing or different digest.
+- F6 (design choice, labelled): `load_restorations(..., restorer=RestorerIdentity)` compares the full identity dict with the consumer's. embed/evaluate-windows take a required-with-`--restorations` `--restorer-profile` (read under the project root like `--acceptance-profile`); evaluate-windows records `inputs.restorer_identity`; rerank-pool compares against the pool run's recorded identity (refuses a pool run without it). Old saved pool/restorations reports lack the digest/identity, so the re-measure script supplies them explicitly and says so.
+
+**Tests written (red first on unchanged source):** `test_negation_checks.py` 80 failed / 188 passed; `test_retrieval_eval_cli.py` 44 failed / 93 passed (the profile key, the new signatures and the new tests). Next: implement, measure the content-sense words, re-measure.
+
+## Batch 6 part A fix 1 report
+
+Role: Sonnet 5.5 (`claude-sonnet-5-5`) implementer. Worktree HEAD `07cd59fe`, uncommitted; no Git writes, no network, no GPU, no paid call. R-239, R-050, R-261; decisions 112, 130, 315, 385, 389, 392, 393. High-risk (negation leak): the class fix below, not instances. Part B ((d) entailment, warm pool, GPU) is untouched.
+
+### Result per finding
+
+| Id | Outcome |
+|---|---|
+| F1 | Required `rerank_eval.added_candidate_checks` {`flagged_only`, `whole_only`, `restored_only`}; values `structural_check_v1` / `restored_check_v1` / `none`. A missing key, an unknown name, and `structural_check_v1` on `flagged_only` / `restored_only` (safety-bound: those candidates sit inside a negation scope of the original prompt) are refused. Today's values are in both committed profiles. `ORIGIN_CHECKS` is gone; the report carries the map once in `settings.added_candidate_checks`. Tests: override (`none` credits nothing), missing key, 9 invalid values. |
+| F3 | `_cleared_by_pair`: a pair clears a gate cue only when the cue is the pair's first word or no word follows the pair; used by (a1) and (a2). Consequence of the literal ruling: `bún chả Hà Nội` is now `failed` (regression row updated). Tests: the review's three inputs and sibling forms, (a2) binding. |
+| F4 | `POSITIVE_READINGS["cha"]` dropped; `cha` and `tranh` added to `NEVER_CLEARED` (decision 393: `chua`, `cho`, `tranh`, `cha` stay refused). Tests: `chà`/`chá`/`chả`/`chạ`/`chã` fail; Hypothesis property that none of the four reaches `passed` through any reading, mark or pair. |
+| F2 | Class fix, see the sweep below. |
+| F5 | The restorations report carries `inputs.per_query_sha256` (rows written as bytes, so Windows CRLF cannot change it); `load_restorations` refuses a missing or different digest. Test: a tampered row, with and without a refreshed digest. |
+| F6 | `load_restorations(..., restorer=RestorerIdentity)` compares the full identity (model, revision, family, dtype, TF32, token limits, beams) plus the pinned model, revision and manifest. `embed` / `evaluate-windows` take `--restorer-profile` (required with `--restorations`, refused without it); `evaluate-windows` records `inputs.restorer_identity`; `rerank-pool` compares against the pool run's recorded identity and refuses a pool run without one. A mismatch test per field (10 cases). Labelled design choice: the consumer's profile, not a source constant, decides the identity. |
+| F7 | `negation_checks` docstring and the audit below state it: a longer fail list only adds refusals, `POSITIVE_READINGS` is the opposite kind (every key admits) and widening it needs a review. `ORIGIN_CHECKS` is removed (F1). |
+| F8 | Uncited scratch deleted from `.tmp/concept-b6a/` (`bytes.py`, `excluded.py`, `inspect_runs.py`, `probe_cues.py`, `probe_skeleton.py`, `scan_chars.py`, `inputs.txt`, `t.sh`). Kept: `remeasure.*` (legacy signatures, superseded), `causes.*`, `mutants*`, and the new `fix1/` re-measure (`fit_eval.py`, `cost.py`, `diff.py`, `cost.out`, `diff.out`). Red-first correction: part A recorded 122 failed / 26 passed at `e5de15e0`; the reviewer replayed 120 / 29 with the one-line `VIETNAMESE_MARKED_CUES` shim. The record to use is 120 / 29 (the redness itself is real). |
+
+### F2 sweep (bug class: a negator or edit verb the closed lists did not name reaches `passed`)
+
+Invariant: `passed` needs every cue token excluded or cleared by a listed form. Each entry has a source (the review's reproduced inputs or the cited dictionary entry; dictionary text was not fetched) and a test; a real negation next to it still refuses.
+
+| Class | Added | Sibling forms probed (tests) | Residual for part B (d) |
+|---|---|---|---|
+| Vietnamese removal / exclusion | `loại bỏ`, `loại trừ`, `từ chối` (runs); `hủy`, `huỷ`, `dẹp`, `bớt`, `ngừng`, `ngưng` (marked); unmarked `ngung` | NFC / NFD / upper case, five frames, restorer-introduced (`huy` → `hủy`, `dep` → `dẹp`, `bot` → `bớt`), (a2) | unmarked `huy`, `dep`, `bot` (names, `đẹp`, `bột`), `loại` alone, any verb nobody listed |
+| Content-sense words (measured, below) | marked `hết`, `mất`, `tắt`, `thôi`, `dừng`, `ngăn`, `gạt` | same frames; the left-out words are tested as no cue, with a real negation beside them still refusing | `loại`, `cắt`, `dùng` alone and every unmarked spelling (`cat`, `mat`, `thoi` …) |
+| English removal / exclusion | `wo`, `w/o`, `wthout`, `with out`, `barring`, `nope`, `nah` | upper case, NFD, `w/out` | `nt`, `sans`, `minus`, other chat spellings |
+| Negative-prompt token | a word led by a dash (hyphen-minus, U+2010..2015, U+2212, U+FE63, U+FF0D) that no alphanumeric precedes | `--hat`, comma lists, Vietnamese frames; controls `well-known`, `a - b`, `5-10`, `a dog -` | `n.o.t`, `kho'ng`, `nodog`, `anti-dog` (obfuscation) |
+| Edit / replacement markers | change, turn, switch, exchange (every inflection) × `to`/`into`(/`for`); swop forms; `thay … thành`; `chuyển … sang/thành`; the gapped marker now crosses any punctuation (`thay hành, bằng bún`) | 20 rows | `convert … to`, `make X into Y`, `replace`-less edits in other languages |
+| Glued typings | table skeletons of four or more letters inside a word that is no Vietnamese syllable (`photaikhonghanh`, `phởtáikhônghành`, `withoutadog`, `photaichanghanh`) | upper case, NFD, controls `photaihanh`, `tieu chuan`, `chuan` (holds `chua`, a syllable) | skeletons under four letters (`ko`, `kh`, `hk`, `deo`, `hem`) inside a glued word |
+| Mistoned `khong` | a `khong`-skeleton word is a typing of `không` unless it is `khổng` or `khống` | all 7 mistonings; the two real words pass, `không` beside them refuses | mistonings of other table cues (`chuá`) and real words that mistone to them |
+
+Hypothesis: `test_property_new_closed_list_words_never_pass_whatever_follows` (word × context × case/NFD × joiner).
+
+### Measured cost (fit rows, saved rows only; `fix1/cost.out`, `diff.out`)
+
+Re-measure of accept-eligible r@5 (`b25-levers-fit`, pool `g24-gemma2-gpu`, `rs24-fit`, `queries/tune-g1`; n 854 gated gold rows: 702 clean / 152 messy). The saved restorations run predates `per_query_sha256`, so the harness runs the real `load_restorations` on a scratch copy with the digest computed from the saved bytes (labelled legacy binding) and the example restorer profile, checked equal to the saved identity. No base load, no GPU.
+
+| | ALL | clean | messy | messy drop | forbidden top-1 |
+|---|---|---|---|---|---|
+| Before this fix (wired, `07cd59fe`) | 0.936 | 0.956 | 0.842 | 11.4 | 31 |
+| After (F1-F8) | 0.936 | 0.956 | 0.842 | 11.4 | 31 |
+
+Unchanged figures: F2 and F3 cost no accept-eligible r@5 on this set. The checks do change on some rows, so the figures are not an artifact (`diff.py`, 1142 queries, each variant switched off against the final code):
+
+| Variant | Queries whose checks change | Top-10 admissions lost | Gold lost |
+|---|---|---|---|
+| F3 (old pair rule) | 5 | 2 | 0 |
+| F2 edit markers and gap | 17 | 12 | 0 |
+| F2 glued scan | 6 (French `vietnamien` holds `mien`; `cauvang` holds `vang`) | 0 | 0 |
+| F2 removal words and runs | 2 (`ngăn`, `gạt`) | 0 | 0 |
+| F2 negative-prompt token, mistoned `khong` | 0 | 0 | 0 |
+
+Content-sense words, measured one at a time before adding (queries changed / top-10 admissions lost / gold lost): marked `loại` 9 / 4 / 0; `mất` 0 / 0 / 0; `hết` 0 / 0 / 0; `cắt` 3 / 0 / 0; `tắt` 0 / 0 / 0; `thôi` 0 / 0 / 0; `ngăn` 1 / 0 / 0; `gạt` 1 / 0 / 0; `dùng` 1 / 1 / 0; `dừng` 0 / 0 / 0. Unmarked: `thoi` 3 / 2 / **1**; `cat` 3 / 0 / 0; `mat` 1 / 0 / 0; the rest 0. Rule applied: add a word when it costs no admission and at most one query. Added: `hết`, `mất`, `tắt`, `thôi`, `dừng`, `ngăn`, `gạt` (marked). Left out: `loại` (a classifier: "các loại"), `cắt` ("cắt tóc"), `dùng` (use), every unmarked spelling (`thoi` loses a gold candidate; `cat`, `mat` are English words). Unmarked `dung` is already refused as the skeleton of `đừng`.
+
+Known over-refusals (fail-closed side, accepted): `bún chả Hà Nội`, `hàng không Việt Nam` (F3); words that hold a glued skeleton (`vietnamien`, `cauvang`); a gapped edit marker across punctuation ("turn on the lights, to the left").
+
+### Checks (each once on the final bytes unless stated)
+
+| Check | Result |
+|---|---|
+| New tests red on unchanged source | `test_negation_checks.py` 80 failed / 188 passed; `test_retrieval_eval_cli.py` 44 failed / 93 passed |
+| `test_slot` `-n 2`: `test_negation_checks`, `test_retrieval_eval_cli`, `test_diacritics_restoration`, `test_config_effect_gates`, `test_config_key_effect`, `test_vlm_diagnostic_config` | 666 passed |
+| Hypothesis `ci` | green (in the run above) |
+| Hypothesis `explore`, `test_negation_checks.py` and `test_retrieval_eval_cli.py` | 281 and 137 passed. Run before the last ruff format and the one-line mypy annotation (no behaviour change) |
+| `ruff check src scripts tests` / `ruff format --check` / `flake8` on the changed files | `All checks passed!` / `1087 files already formatted` / clean |
+| `mypy --platform win32` / `--platform linux` | `Success: no issues found in 339 source files` (both; one `CueKind` error in `_phrases` fixed first) |
+| Mutants (scratch copy, `image_correction.__file__` asserted under the scratch `src`, focused tests, `-n 2`; `mutants-fix1.json`) | 10 run, 10 killed: pair rule, glued scan, mistoned `khong`, gapped adjacency, dash boundary, `cha` never-cleared, structural check on every origin, `none` still checks, rows digest, consumer identity |
+
+### Configuration impact and audit
+
+- New profile key: `rerank_eval.added_candidate_checks` (three required values). New CLI flag: `--restorer-profile` (a project-local path, validated under the root like `--acceptance-profile`).
+
+| Item | Value in source | Validated config | Example / profile | Override test | Refusal test |
+|---|---|---|---|---|---|
+| Which check attests each added origin | none | `added_candidate_checks` | both committed profiles | `test_the_added_candidate_checks_are_overridable_and_none_credits_nothing` | missing key; 9 invalid values (unknown name, `structural_check_v1` on `flagged_only` / `restored_only`, non-string) |
+| Restorer identity the consumer accepts | pinned artifact only (`RESTORER_*`) | `--restorer-profile` | `configs/services/diacritics-restorer.example.yaml` | `test_load_restorations_compares_the_consumers_profile_identity` | 10-case another-identity test; flag without / with only one of the pair |
+
+| Retained literal (changed path) | Class | Reason |
+|---|---|---|
+| `_MARKED_SLANG`, `_UNMARKED_SLANG`, `_UNMARKED_REMOVAL`, `_UNMARKED_CUES`, `NEVER_CLEARED`, `_REPLACEMENT_RUNS`, `_REPLACEMENT_GAPPED`, `_REMOVAL_RUNS`, `_MARKED_REMOVAL`, `_ENGLISH_REMOVAL`, `_REAL_KHONG`, `_GLUED_SKELETONS`, `_PRIVATIVE_SUFFIXES`, `len(skeleton) >= 4` / `> 4` | safety-bound | closed language fail lists; a longer list only refuses more |
+| `POSITIVE_READINGS` | safety-bound (admitting kind) | the only readings that clear a cue; widening it admits candidates and needs a review |
+| `_DASHES`, `_NEGATIVE_TOKEN` | safety-bound | negative-prompt syntax characters |
+| `_TELEX_QUALITY`, `_VNI_QUALITY`, `_TONE_MARKS`, `_TELEX_TONES`, `_VNI_TONES` | protocol-bound | Vietnamese input-method keys (`_CLAUSE_ENDS` is gone) |
+| `CHECK_NAMES`, `STRUCTURAL_ORIGINS`, `PASSED` | protocol-bound / safety-bound | the check names; the one origin whose candidates (a1) may attest; report value |
+| `RESTORER_MODEL`, `RESTORER_REVISION`, `RESTORER_MANIFEST_SHA256` | artifact-bound | the approved pinned snapshot |
+| No `defect` literal remains. | | |
+
+### Handoff
+
+- **Current status:** Fix round 1 done, uncommitted. Nothing is running; `.tmp/b6a-fix1/` is deleted.
+- **What was already done:** F1-F8 as above, with tests red first, then green; the F2 sweep and its cost measurement; the re-measure (unchanged); the mutants, the checks and the audit. Changed files: `src/image_correction/negation_checks.py`; `scripts/retrieval_eval/{rerank_pool,restore_prompts,evaluate_concept_retrieval}.py`; `configs/evaluation/r3-rerank-eval.example.yaml` and the ignored `...b25-baseline.local.yaml`; `tests/unit/{test_negation_checks,test_retrieval_eval_cli}.py`; this task file.
+- **What the next agent must do:**
+  1. Re-review only the delta (decision 112): each F1-F8 fix, no regression in the changed lines; hunt with `--hypothesis-profile=explore`.
+  2. Part B: (d) entailment, which is the second layer for the residual column above.
+  3. At acceptance: docs once (`negation_checks` residual incl. "glued", the new key and flag, the `rerank-pool` fields). The saved `rs24-fit` / pool reports lack `per_query_sha256` / `restorer_identity`; a new restorations run and pool run are needed before `rerank-pool` reads them for real (the harness above supplies both and says so).
+- **What must not be repeated:** the fit re-measure and the cost table (`.tmp/concept-b6a/fix1/`), the content-sense word measurement, mutants M1-M10, the red run, any GPU run.
+- **`not_run`:** part B tests 19-25; the full suite and CI (worktree rule); a live restorer or reranker; docs (at acceptance).
+
+## AUTO PROGRESS 2026-10-16T07:11:40+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline):
+  - `## r3-batch-20261011...origin/r3-batch-20261011 [ahead 1]`
+  - `?? configs/artifacts/qwen3-reranker-0.6b-e61197ed45024b0ed8a2d74b80b4d909f1255473.json`
+  - `?? powershell`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/b6a-fix1/cost.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/.tmp/b6a-fix1/fit_eval.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/tests/unit/test_retrieval_eval_cli.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/configs/evaluation/r3-rerank-eval-b25-baseline.local.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/configs/evaluation/r3-rerank-eval.example.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/scripts/retrieval_eval/evaluate_concept_retrieval.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/scripts/retrieval_eval/restore_prompts.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/scripts/retrieval_eval/rerank_pool.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/tests/unit/test_negation_checks.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-concept-retrieval/src/image_correction/negation_checks.py`
+- last assistant text: Red run: new negation tests against unchanged source.
