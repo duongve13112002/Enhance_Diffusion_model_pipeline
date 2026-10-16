@@ -552,6 +552,55 @@ Remove (each is refused with "Extra inputs" or "unrelated sections" if kept): to
 
 Full suite (CI is canonical), live provider/GPU/H200 runs, Linux execution of the symlink and POSIX-ownership cases (skipped on win32), Windows+Ubuntu manual dispatch.
 
+## Batch 6 review (Sonnet)
+
+Reviewer: fresh Sonnet 5.5 (decision 243, Gemini busy). Diff `23a8bbd8..df0b23f5` (59 files), worktree cwd, no code edits, no Git writes, no network/GPU. Single pass (decision 112). Every claim below was checked on the committed bytes.
+
+**Verdict: READY.** No P0-P2. Five P3 findings (four stale or inaccurate texts, one unmet finish-line row that the report discloses).
+
+### Findings
+
+| # | Sev | Where | Finding | Evidence |
+|---|---|---|---|---|
+| 1 | P3 | `src/image_correction/openai_embeddings.py:676-694` (async `_embed`), `config.py:5855-5880`, `openai_embeddings.py:82-85`, `configs/README.md:346` | The text "each attempt gets the full `request_timeout_seconds`, so (1 + n) x timeout must fit" is true only for the sync client. The production client is the async one (`knowledge_production.py:503`), and its `asyncio.wait(transport_task, timeout=request_timeout_seconds)` wraps the whole SDK call including retries. A retry therefore shares one timeout window: the real worst case is T, not (1 + n) x T. The load refusal is thus stricter than needed for async (n=2, T=60, deadline 100 is refused although the call is cut at 60 s); it never lets through a wrong outcome. Wrong outcome: none, only an over-conservative refusal and a misleading comment. Minimal fix: say in the comment and README that the check is the sync worst case and the async client caps all attempts at one timeout, or keep as is and note it. | `reasoned` (code read: `openai_embeddings.py:676-694` vs `:891` sync path without outer timeout) |
+| 2 | P3 | `src/image_correction/openai_embeddings.py:620` | Async `embed` docstring still says "without retry or order repair"; the transport now retries up to `transport_retries` times. | `reproduced` (grep) |
+| 3 | P3 | `docs/retrieval.md:65` | Still says the profile declares "zero retries"; `knowledge.embedding.transport_retries` is now an integer >= 0. | `reproduced` (grep) |
+| 4 | P3 | `configs/README.md:440` | Says the `knowledge.api` and `knowledge.embedding_service` blocks "still declare" `server_workers`; the batch removed it from both (the same file says so at `:347`). The file's two statements contradict each other. | `reproduced` (grep; the diff touches only `:23`, `:346`, `:347`) |
+| 5 | P3 | `tests/support/config_effect_allowlist.py` (`config.KnowledgeSettings.embedding_service`) | The Step 0 finish line says no `known-defect` row may name a `Knowledge*` key; one remains (`KnowledgeSettings.embedding_service`, validator-only). The report discloses it (deviation 3), so this is a PM routing note, not a hidden miss. Of the 4 remaining defects, 3 are `wp8_contracts` (closed tool, not Batch 6). | `reproduced` (allowlist listing) |
+
+### Answers to the brief
+
+1. **Retirement is real.** I repeated the sweep over `src`, `scripts`, `tools`, `tests`, `configs`, `frontend`, `contracts`, `prompts` and docs, by attribute, `getattr`, quoted string keys, `model_dump` consumers and raw YAML/JSON: `^retrieval:` in any YAML/JSON (none; the nested `generation_pipeline.retrieval` and `configs/languages/keyword_gate.json` / `language_tables.py` are other things), `.retrieval.` on settings (only `GenerationPipeline`/`HybridRetrievalSettings`/`runtime.retrieval` of `KnowledgeRuntimeSettings`, other classes), `components[...]`, `credentials[...]`, `optional_model_paths`, `embedding_model_path`, `knowledge_path`, `RetrievalSettings`, the three factories (none outside tests that were removed). No string-keyed sibling of the `wp8_evaluation` miss exists. mypy's one find was the only reader.
+2. **Removed keys.** I re-added each key to the settings dump of a committed profile and validated (`RuntimeSettings.model_validate`): `retrieval` (`{}` and `null`), `knowledge.api.server_workers`, `knowledge.embedding_service.server_workers`, `knowledge.embedding.allow_download`, `knowledge.store.failed_import_blob_policy`, and in `configs/services/embedding{,-b3}.example.yaml` `retrieval` ("unrelated sections"), `embedding.api.server_workers`, `embedding.engine.allow_download` are each refused by name ("Extra inputs"), none silently accepted. Safety-bound reasons hold: each key admitted exactly one value before (`Literal[1]`, `Literal[False]` or "must be offline", `Literal["retain_content_addressed"]`), the store never read `failed_import_blob_policy` in the base (`git grep 23a8bbd8`) and only unlinks its own temporary file (`knowledge_store.py:1440`), `LISTENER_SERVER_WORKERS = 1` is used by all six listeners, `knowledge_runtime.py:143` hard-wires `allow_download=False`. **No live behaviour changed:** I loaded all 48 loadable `configs/**/*.yaml` on the base tree and on HEAD and compared the identity payload after deleting the removed keys: identical (the two `r3-gen-8gb*` files differ only by set ordering of `rnd_noncommercial` across processes in my probe; the dumps differ in nothing else).
+3. **`transport_retries`.** Installed `openai 3.13.0`: `max_retries` counts retries after the first attempt (`for retries_taken in range(max_retries + 1)`, `_base_client.py:1052`); retried on 408/409/429/5xx, timeouts, connection errors and `x-should-retry: true`; wait is backoff <= 8 s (`MAX_RETRY_DELAY`) or `Retry-After` <= 120 s (`MAX_RETRY_AFTER_DELAY`), so the README numbers are right. Both transports pass `max_retries=config.transport_retries` (`openai_embeddings.py:380,447`); `knowledge_runtime.py:287` passes the profile value (mutant M-a below). Refusal: n=1 ok, n=2 refused with the deadline text, -1, `True`, `0.0`, missing and managed-with-0 all refused (probe). **Zero-retries exemption: sound.** The only profiles it admits are n=0 with T > deadline; the route's own `asyncio.timeout(retrieval_seconds)` (`concept_retrieval_service.py:302`) and the async client cancel the call at the deadline, and the same pairing existed before the batch (committed H200 overlay: 19 s vs 60 s), so refusing it would break a committed profile for no safety gain. The rule is uneven (n=1, T=10, deadline 19 is refused; n=0, T=60 is not), which is the documented deviation, not a wrong outcome. See P3 #1 for the async nuance.
+4. **Configuration audit.** Override and refusal tests exist for every row (read; new tests ran green: see checks); no new source default or clamp (the only retained literal ceiling, `max_prompt_characters le=65_536`, now has an equality test with `MAX_WIRE_TEXT_CHARACTERS`, protocol-bound). The 12 -> 4 `known-defect` rows: 8 rows left. Five are removed keys (`failed_import_blob_policy`, `allow_download`, `RetrievalSettings.device`, `embedding_model_path`, `knowledge_path`), and three (`lexical_backend`, `dense_backend`, `fusion_algorithm`) were reclassified `schema-pinned` under the approved decision 413 Q2 (they are single-value `Literal`s in `HybridRetrievalSettings` and bound in the persisted index identity), not fixed; the report says so. See P3 #5 for the one Knowledge row that remains.
+5. **Evidence.** Nine golden digests: with the base source and configs, each of the nine reproduces its old pin (`f492e35f`, `436add65`, `e2cc7800`, `0e0ccfa1`, `9f52bb94`, `79a31162`, `dbcca42c`, `d988bb46`, `070334d9`); deleting exactly the removed keys from the base identity payload gives the nine new pins (`b34018f1`, `076c88ab`, `fa5c75d6`, `8b52f3f4`, `8c1a0563`, `43106be9`, `b6d4c94c`, `630446b5`, `0a8f1b48`), and HEAD computes the same. Capability evidence: `knowledge_runtime.py:415-432` is untouched by the diff and the new independence test passes.
+6. **Collateral changes.** Every deleted line in `configs/*.yaml` is one of the intended keys (histogram checked: `retrieval:` x23 and its 17 fields, `server_workers` x30, `allow_download` x17, `failed_import_blob_policy` x13, `transport_retries` x1 inside a removed block); no added YAML line, no deleted comment, no reorder; `git diff --check` is clean; no CR or BOM in the touched files; no mode, rename or create/delete beyond the plan.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Correctness (validator, deadline fit, SDK wiring) | clean; P3 #1 (comment accuracy) |
+| Retirement sweep (attr, getattr, string keys, raw YAML/JSON, model_dump, non-Python files) | clean |
+| Removed keys refused by name | clean (probe) |
+| Safety-bound honesty | clean |
+| Live behaviour of committed profiles | unchanged (48 profiles) |
+| Configuration audit (override, refusal, no default/clamp) | clean |
+| Allowlist `known-defect` 12 -> 4 | fixed or reclassified as stated; P3 #5 |
+| Evidence digests, capability evidence | clean |
+| Collateral / encoding | clean |
+| Security / secrets / lifecycle | no change: credentials path for `embedding_service` removed with the block, no reader; no new process or handle |
+| Docs | P3 #2, #3, #4 |
+| Tests | new tests meaningful; mutants below |
+
+### Checks (each once, on the committed bytes)
+
+- Probes (scratch, deleted): reader sweep, base/HEAD identity payload comparison for all loadable profiles and the nine pins, removed-key refusal probe, SDK source read.
+- One pytest run through `test_slot.py` (`-n 2`): trio, `test_auto_reference_off_golden`, `test_config_r1_edges`, `test_openai_embeddings`, `test_knowledge_runtime`, `test_concept_wiring_config`, `test_knowledge_store`: **581 passed, 3 skipped** (Windows symlink privilege).
+- Mutants (scratch copies, focused tests): M-a `knowledge_runtime.py` passes `transport_retries=0` instead of the profile value: killed (`test_external_embedding_transport_retries_reach_the_runtime_config`); M-b deadline check without the `1 +` (`n x T`): killed (`test_external_knowledge_embedding_retries_are_a_profile_value_that_fits_the_deadline`). 2 of 3 allowed; the third was not needed (the author's M1-M10 cover the rest). Not re-run: lint, mypy (author ran them once on these bytes, decision 120).
+- `not_run`: full suite (CI canonical), Linux execution, GPU, live providers, Hypothesis property test of the deadline inequality (simple arithmetic, not a grammar).
+
 ## AUTO PROGRESS 2026-10-15T15:27:50+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline):

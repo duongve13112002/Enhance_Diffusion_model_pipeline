@@ -617,7 +617,9 @@ class AsyncOpenAIEmbeddingClient:
         input_kind: Literal["query", "document"] | None = None,
         bind_identity: bool = False,
     ) -> EmbeddingBatchResult:
-        """Embed one explicitly bounded batch without retry or order repair.
+        """Embed one explicitly bounded batch without order repair.
+
+        Transport retries are only the SDK's own, bounded by ``transport_retries``.
 
         ``input_kind`` is required under ``input_kind_header_v1`` and refused under
         ``forbid``; it only selects the role header, never the request body. Under the
