@@ -8470,13 +8470,17 @@ class MergedVlmSettings(FrozenConfigModel):
     per retrieved concept (``merged_vlm_contract``). ``off`` keeps the separate planner,
     enhancer and negation judge. ``local_attempts`` bounded local calls run first; every
     deadline and limit is a profile value, never a source constant. ``candidate_check`` says
-    whether a rewrite that the structured ledger cannot cover costs a second VLM call.
-    ``mode: on`` stays refused until the runtime path is wired (batch M3), so no profile can
-    select a step that nothing reads.
+    whether a rewrite that the structured ledger cannot cover costs a second VLM call (generation
+    only; the edit rewrite is checked structurally in this batch). The stage deadline is derived
+    from ``local_attempts``, ``local_timeout_seconds`` and ``escalation_timeout_seconds``
+    (:meth:`stage_seconds`); ``mode: on`` needs an injected concept source
+    at assembly and the cross-field rules of ``RuntimeSettings.validate_merged_vlm``.
     """
 
     mode: Literal["off", "on"]
-    local_attempts: StrictInt = Field(ge=1)
+    # Capability-bound, like the planner's: the attempt evidence of a ledger holds one normal and
+    # one re-evaluation attempt per provider, so a third local call could not be recorded.
+    local_attempts: StrictInt = Field(ge=1, le=PLANNER_LOCAL_MAX_ATTEMPTS)
     local_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     escalation_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concepts_per_call: StrictInt = Field(ge=1)
@@ -8498,14 +8502,18 @@ class MergedVlmSettings(FrozenConfigModel):
             )
         return value
 
-    @model_validator(mode="after")
-    def refuse_unwired_mode(self) -> MergedVlmSettings:
-        if self.mode != "off":
-            raise ValueError(
-                "merged_vlm.mode must be off: no runtime path reads the merged step yet "
-                "(R3-MERGED-VLM batch M3)"
-            )
-        return self
+    def stage_seconds(self, cleanup_timeout_seconds: float) -> float:
+        """The derived stage budget: every local attempt, the escalation share, the cleanup reserve.
+
+        No profile key of its own; the one place the sum is defined, so the profile validator and
+        the service never disagree.
+        """
+
+        return (
+            self.local_attempts * self.local_timeout_seconds
+            + self.escalation_timeout_seconds
+            + cleanup_timeout_seconds
+        )
 
 
 class RuntimeSettings(FrozenConfigModel):
@@ -10143,6 +10151,51 @@ class RuntimeSettings(FrozenConfigModel):
                 "vlm.enhancement.timeout_seconds plus the cleanup reserve (and the Claude "
                 "escalation window) must fit generation_pipeline.deadlines.enhancement_seconds "
                 f"(needs {total:g} seconds)"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_merged_vlm(self) -> RuntimeSettings:
+        """R3-MERGED-VLM: ``mode: on`` replaces three separate steps and must fit their deadlines.
+
+        The merged call replaces the planner call, the enhancer rewrite and the keyword negation
+        judge, so two judges never both decide (``negation_judgement.mode: vlm`` is refused) and
+        the local planner is the only chain member (any other member would be ignored). The
+        derived stage budget (every local attempt, the escalation share and the planner cleanup
+        reserve; no key of its own) must fit the planning deadline of each pipeline that runs it.
+        """
+
+        merged = self.merged_vlm
+        if merged is None or merged.mode != "on":
+            return self
+        correction = self.correction
+        references = None if correction is None else correction.references
+        if references is not None and references.negation_judgement.mode == "vlm":
+            raise ValueError(
+                "merged_vlm.mode on replaces the negation judge: "
+                "correction.references.negation_judgement.mode must not be vlm"
+            )
+        planner = self.requirement_planner
+        if planner is None or not planner.enabled:
+            raise ValueError("merged_vlm.mode on needs the enabled requirement planner profile")
+        if planner.chain_kinds != ("local_vlm",):
+            raise ValueError(
+                "merged_vlm.mode on replaces the planner chain: it must be exactly local_vlm "
+                "(the cloud escalation is a separate batch)"
+            )
+        stage = merged.stage_seconds(planner.cleanup_timeout_seconds)
+        pipeline = self.generation_pipeline
+        if pipeline is not None and stage > pipeline.deadlines.planning_seconds:
+            raise ValueError(
+                "the merged_vlm stage budget (local attempts, escalation share and the planner "
+                "cleanup reserve) must fit generation_pipeline.deadlines.planning_seconds "
+                f"(needs {stage:g} seconds)"
+            )
+        if correction is not None and stage > correction.service.planning_timeout_seconds:
+            raise ValueError(
+                "the merged_vlm stage budget (local attempts, escalation share and the planner "
+                "cleanup reserve) must fit correction.service.planning_timeout_seconds "
+                f"(needs {stage:g} seconds)"
             )
         return self
 

@@ -199,6 +199,8 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
+from image_correction.merged_vlm_generation import RECORD_KEY as MERGED_RECORD_KEY
+from image_correction.merged_vlm_generation import MergedGenerationPlan
 from image_correction.prompts import PromptRole
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
@@ -726,6 +728,9 @@ class PlanOutcome:
     # Payload-free planner attempt outcomes (``generation_planning.planner_evidence``); empty
     # for a plan restored on resume, whose record already holds them.
     evidence: Mapping[str, Any] | None = None
+    # R3-MERGED-VLM: the merged call of this run (None in mode off and for a resumed plan, whose
+    # stored bundle and prompt already hold the applied results).
+    merged: MergedGenerationPlan | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3049,6 +3054,21 @@ class GenerationPipelineService:
                 run.record["planner_evidence"] = dict(plan.evidence)
                 # Decision 296e: who authored the final ledger and, if untrusted, why.
                 run.record["planner_attribution"] = plan.evidence.get("attribution")
+            if plan.merged is not None:
+                # R3-MERGED-VLM: the stage observation (closed codes, counts, seconds) and the
+                # received reply texts the evidence digests name (purged with the prompts).
+                run.record[MERGED_RECORD_KEY] = plan.merged.record()
+                for ordinal, reply in enumerate(plan.merged.call.replies):
+                    if not reply.content:
+                        continue
+                    await self._db(
+                        self._store.add_artifact,
+                        run.job_id,
+                        "merged_reply",
+                        ordinal,
+                        reply.content.encode("utf-8"),
+                        media_type="application/json",
+                    )
             if not trusted:
                 run.caps.add("ledger_untrusted")
             if plan.keyword_set is not None:

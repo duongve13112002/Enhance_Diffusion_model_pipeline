@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 import yaml
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.config import (
@@ -28,6 +30,8 @@ from image_correction.merged_vlm_contract import (
     build_merged_request,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from tests.unit.test_auto_reference_config import _references as reference_block
+from tests.unit.test_auto_reference_config import _with_references
 
 ROOT = Path(__file__).resolve().parents[2]
 BLOCK_MARKER = "# R3-MERGED-VLM"
@@ -190,6 +194,8 @@ def test_a_missing_key_is_refused(key: str) -> None:
     ("key", "value"),
     [
         ("local_attempts", 0),
+        # Capability-bound: a ledger records one normal and one re-evaluation attempt.
+        ("local_attempts", 3),
         ("local_attempts", True),
         ("local_attempts", 1.5),
         ("local_timeout_seconds", 0.0),
@@ -226,11 +232,119 @@ def test_an_unquoted_off_is_refused_with_the_yaml_hint() -> None:
         MergedVlmSettings.model_validate({**BASE, "mode": parsed})
 
 
-def test_mode_on_is_refused_until_the_runtime_path_is_wired() -> None:
-    with pytest.raises(ValidationError, match=r"merged_vlm\.mode must be off"):
-        MergedVlmSettings.model_validate({**BASE, "mode": "on"})
+VLM_JUDGE = {"mode": "vlm", "timeout_seconds": 30}
 
-    payload = _payload("configs/dev.yaml")
-    payload["merged_vlm"] = {**BASE, "mode": "on"}
-    with pytest.raises(ValueError, match=r"merged_vlm\.mode must be off"):
+
+def _on(payload: dict[str, Any], **updates: Any) -> dict[str, Any]:
+    payload["merged_vlm"] = {**BASE, "mode": "on", **updates}
+    return payload
+
+
+def test_the_block_accepts_mode_on_and_derives_the_stage_budget_from_three_keys() -> None:
+    block = MergedVlmSettings.model_validate({**BASE, "mode": "on"})
+
+    assert block.mode == "on"
+    # Derived, no key of its own: every local attempt, the escalation share, the cleanup reserve.
+    assert block.stage_seconds(25.0) == 60.0 + 30.0 + 25.0
+    wider = MergedVlmSettings.model_validate(
+        {
+            **BASE,
+            "local_attempts": 2,
+            "local_timeout_seconds": 7.5,
+            "escalation_timeout_seconds": 1.5,
+        }
+    )
+    assert wider.stage_seconds(0.5) == 2 * 7.5 + 1.5 + 0.5
+
+
+def test_a_runtime_profile_accepts_mode_on_with_the_word_list_judge() -> None:
+    settings = RuntimeSettings.model_validate(_on(_payload("configs/dev.yaml")))
+
+    assert settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
+
+
+def test_a_runtime_profile_refuses_mode_on_next_to_the_vlm_negation_judge() -> None:
+    both = _on(_with_references(reference_block(negation_judgement=VLM_JUDGE)))
+
+    with pytest.raises(ValueError, match="replaces the negation judge"):
+        RuntimeSettings.model_validate(both)
+    # Either judge alone is a valid profile: the exclusion is the pair, not the judge.
+    RuntimeSettings.model_validate(_with_references(reference_block(negation_judgement=VLM_JUDGE)))
+    RuntimeSettings.model_validate(
+        _on(
+            _with_references(
+                reference_block(negation_judgement={"mode": "word_list", "timeout_seconds": None})
+            )
+        )
+    )
+
+
+def test_a_runtime_profile_refuses_mode_on_with_a_cloud_planner_chain() -> None:
+    payload = _on(
+        yaml.safe_load(
+            (ROOT / "configs" / "r1-gemini-planner-e2e.example.yaml").read_text(encoding="utf-8")
+        )
+    )
+
+    with pytest.raises(ValueError, match="must be exactly local_vlm"):
         RuntimeSettings.model_validate(payload)
+
+
+def test_a_runtime_profile_refuses_a_stage_budget_over_the_planning_deadlines() -> None:
+    base = _payload("configs/dev.yaml")
+    planning = base["generation_pipeline"]["deadlines"]["planning_seconds"]
+    cleanup = base["requirement_planner"]["cleanup_timeout_seconds"]
+    exact = float(planning) - cleanup - BASE["escalation_timeout_seconds"]
+
+    RuntimeSettings.model_validate(_on(_payload("configs/dev.yaml"), local_timeout_seconds=exact))
+    with pytest.raises(ValueError, match=r"generation_pipeline\.deadlines\.planning_seconds"):
+        RuntimeSettings.model_validate(
+            _on(_payload("configs/dev.yaml"), local_timeout_seconds=exact + 0.5)
+        )
+    # With the pipeline deadline wide enough the correction planning deadline is the bound.
+    wide = _payload("configs/dev.yaml")
+    wide["generation_pipeline"]["deadlines"].update(planning_seconds=1_500, job_seconds=14_400)
+    ceiling = float(wide["correction"]["service"]["planning_timeout_seconds"])
+    with pytest.raises(ValueError, match=r"correction\.service\.planning_timeout_seconds"):
+        RuntimeSettings.model_validate(_on(wide, local_timeout_seconds=ceiling))
+
+
+def test_mode_off_ignores_the_cross_field_rules() -> None:
+    both = _with_references(reference_block(negation_judgement=VLM_JUDGE))
+    both["merged_vlm"] = dict(BASE)
+
+    assert RuntimeSettings.model_validate(both).merged_vlm is not None
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    attempts=st.integers(min_value=1, max_value=2),
+    local_quarters=st.integers(min_value=2, max_value=2_400),
+    escalation_quarters=st.integers(min_value=2, max_value=2_400),
+)
+def test_property_the_stage_budget_is_accepted_exactly_when_it_fits_both_deadlines(
+    attempts: int, local_quarters: int, escalation_quarters: int
+) -> None:
+    # Property 8: the cross-field rule is the arithmetic of the three keys and the planner
+    # cleanup reserve against the tighter planning deadline, with no hidden slack either way.
+    local, escalation = local_quarters / 4, escalation_quarters / 4
+    payload = _payload("configs/dev.yaml")
+    cleanup = payload["requirement_planner"]["cleanup_timeout_seconds"]
+    ceiling = min(
+        payload["generation_pipeline"]["deadlines"]["planning_seconds"],
+        payload["correction"]["service"]["planning_timeout_seconds"],
+    )
+    fits = attempts * local + escalation + cleanup <= ceiling
+
+    candidate = _on(
+        payload,
+        local_attempts=attempts,
+        local_timeout_seconds=local,
+        escalation_timeout_seconds=escalation,
+    )
+
+    if fits:
+        RuntimeSettings.model_validate(candidate)
+    else:
+        with pytest.raises(ValueError, match="planning"):
+            RuntimeSettings.model_validate(candidate)

@@ -156,12 +156,14 @@ ARTIFACT_KINDS: Final = frozenset(
         "request_image",
         "plan",
         "prompt",
+        "merged_reply",
     }
 )
 # Kinds that hold image bytes or prompt text and are purged by retention; the evidence
-# documents stay.
+# documents stay. ``merged_reply`` is the received text of a merged VLM call (it carries the
+# model-written prompt); its digests stay in the job record.
 PURGED_KINDS: Final = frozenset(
-    {"candidate", "reference", "request", "request_image", "plan", "prompt"}
+    {"candidate", "reference", "request", "request_image", "plan", "prompt", "merged_reply"}
 )
 _MEDIA_TYPES: Final = frozenset(
     {"image/png", "image/jpeg", "image/webp", "application/json", "application/octet-stream"}

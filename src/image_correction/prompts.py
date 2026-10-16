@@ -253,7 +253,12 @@ def _enforce_input_limits(raw_content: str, limits: PromptParseLimits) -> None:
         raise ValueError("prompt must contain at least one non-whitespace character")
     if len(raw_content) > limits.max_characters:
         raise ValueError("prompt exceeds the configured character limit")
-    if len(raw_content.encode("utf-8")) > limits.max_utf8_bytes:
+    try:
+        encoded_bytes = len(raw_content.encode("utf-8"))
+    except UnicodeEncodeError:
+        # A lone surrogate has no UTF-8 form: a closed refusal, never a codec error (D4).
+        raise ValueError("prompt is not valid text") from None
+    if encoded_bytes > limits.max_utf8_bytes:
         raise ValueError("prompt exceeds the configured UTF-8 byte limit")
 
 

@@ -40,6 +40,12 @@ from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
+from image_correction.merged_vlm_edit import (
+    MergedEditPlan,
+    MergedEditPlanner,
+    MergedEditRewriteEvidence,
+)
+from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
 from image_correction.requirement_ledger import (
     CoverageVerdict,
     LedgerStatus,
@@ -47,6 +53,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
 )
 from image_correction.requirement_planner import (
+    PlannerBusyError,
     PlannerServiceDecision,
     RequirementPlannerService,
     RequirementPlanningInvocation,
@@ -139,6 +146,13 @@ class PreEditorOutcome(GateModel):
     auto_reference_payload: SkipValidation[AutoReferenceStageResult] | None = Field(
         default=None, exclude=True, repr=False
     )
+    # R3-MERGED-VLM: the model-written edit prompt as evidence (omitted when the merged step is
+    # off, so old outcome bytes stay unchanged). It is never given to the editor in M3a.
+    merged_edit_rewrite: MergedEditRewriteEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Observation of the timed merged stage; in process only, so no digest or replay sees it.
+    merged_seconds: float | None = Field(default=None, exclude=True, repr=False, ge=0)
 
     @model_validator(mode="after")
     def validate_terminal_shape(self) -> PreEditorOutcome:
@@ -256,9 +270,13 @@ class RequirementAuditCoordinator:
         auditor: AuditExecutor,
         pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
         auto_references: AutoReferenceStage | None = None,
+        merged: MergedEditPlanner | None = None,
     ) -> None:
         if not isinstance(planner, RequirementPlannerService):
             raise TypeError("gate planner must be a RequirementPlannerService")
+        if merged is not None and not isinstance(merged, MergedEditPlanner):
+            raise TypeError("gate merged step must be a MergedEditPlanner")
+        self._merged = merged
         if not hasattr(auditor, "audit") or not callable(auditor.audit):
             raise TypeError("gate auditor must expose a callable audit method")
         self._planner = planner
@@ -273,6 +291,20 @@ class RequirementAuditCoordinator:
 
         if not isinstance(invocation, CorrectionGateInvocation):
             raise TypeError("gate invocation is invalid")
+        trace = _MergedTrace()
+        outcome = await self._run(invocation, trace)
+        update: dict[str, object] = {}
+        if trace.rewrite is not None and outcome.merged_edit_rewrite is None:
+            # Evidence only: the outcome's other fields (and so its digests) are untouched.
+            update["merged_edit_rewrite"] = trace.rewrite
+        if trace.seconds is not None:
+            update["merged_seconds"] = trace.seconds
+        return outcome.model_copy(update=update) if update else outcome
+
+    async def _run(
+        self, invocation: CorrectionGateInvocation, trace: _MergedTrace
+    ) -> PreEditorOutcome:
+        merged_plan: MergedEditPlan | None = None
         if invocation.prior is not None:
             # GEN-CORRECT: the generation job's trusted ledger; the planner is never called.
             ledger = invocation.prior.ledger
@@ -290,9 +322,18 @@ class RequirementAuditCoordinator:
                 )
         else:
             try:
-                planned = await self._planner.plan(invocation.planning)
-            except Exception:
-                return _blocked(invocation.request.request_id, "planner_execution_failed")
+                if self._merged is None:
+                    planned = await self._planner.plan(invocation.planning)
+                else:
+                    merged_plan = await self._merged.plan(invocation.planning)
+                    trace.seconds = merged_plan.outcome.seconds
+                    planned = merged_plan.planning
+            except Exception as error:
+                return _blocked(
+                    invocation.request.request_id,
+                    "planner_execution_failed",
+                    *(() if self._merged is None else (_merged_unavailable_detail(error),)),
+                )
             ledger = planned.ledger
             if (
                 planned.decision is not PlannerServiceDecision.COMPLETE
@@ -300,9 +341,14 @@ class RequirementAuditCoordinator:
                 or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
                 or ledger.upgraded_from_version is not None
             ):
+                # Only a call that was asked for the plan can end here (a trusted structured
+                # ledger never reaches this branch); the detail names the closed failure.
+                failure = None if merged_plan is None else merged_plan.outcome.failure
+                merged_detail = () if failure is None else (f"{MERGED_VLM_UNAVAILABLE}:{failure}",)
                 return _blocked(
                     invocation.request.request_id,
                     "planner_incomplete",
+                    *merged_detail,
                     ledger=ledger,
                 )
             if not _ledger_matches_invocation(ledger, invocation):
@@ -311,6 +357,18 @@ class RequirementAuditCoordinator:
                     "planner_identity_mismatch",
                     ledger=ledger,
                 )
+            if merged_plan is not None and self._merged is not None:
+                try:
+                    trace.rewrite = self._merged.rewrite_evidence(
+                        merged_plan,
+                        ledger,
+                        original_text=invocation.planning.original_prompt.raw_content,
+                    )
+                except Exception:
+                    # The rewrite is evidence only; its check failing never hides the plan.
+                    trace.rewrite = MergedEditRewriteEvidence(
+                        status="not_admitted", reason="rewrite_check_failed"
+                    )
 
         bound_audit = replace(invocation.audit, trusted_requirement_ledger=ledger)
         try:
@@ -359,7 +417,7 @@ class RequirementAuditCoordinator:
                 audit_plan_sha256=plan_sha256,
             )
         if reconciliation.outcome is ReconciliationOutcome.NO_OP:
-            auto = await self._run_auto_references(invocation, ledger, execution.plan)
+            auto = await self._run_auto_references(invocation, ledger, execution.plan, merged_plan)
             if isinstance(auto, PreEditorOutcome):
                 return auto
             if auto is not None and auto.placement_proposal is not None:
@@ -456,7 +514,7 @@ class RequirementAuditCoordinator:
                     ledger=ledger,
                     audit_plan_sha256=plan_sha256,
                 )
-        auto = await self._run_auto_references(invocation, ledger, execution.plan)
+        auto = await self._run_auto_references(invocation, ledger, execution.plan, merged_plan)
         if isinstance(auto, PreEditorOutcome):
             return auto
         if auto is not None and auto.placement_proposal is not None:
@@ -600,18 +658,31 @@ class RequirementAuditCoordinator:
         invocation: CorrectionGateInvocation,
         ledger: RequirementLedger,
         plan: AuditPlan,
+        merged_plan: MergedEditPlan | None = None,
     ) -> AutoReferenceStageResult | PreEditorOutcome | None:
         """Run the R3-A3 stage in a worker thread; None when references are off.
 
         Caller cancellation sets the stage's cancel flag and waits for its thread, so
         no HTTP client or Qwen lease outlives the request. Any unexpected stage
-        error blocks the job (``auto_reference_stage_failed``).
+        error blocks the job (``auto_reference_stage_failed``). A merged plan hands the
+        stage its concept verdicts; building them is part of the guarded work.
         """
 
         stage = self._auto_references
         if stage is None:
             return None
         request = invocation.request
+        merged_input = None
+        if merged_plan is not None and self._merged is not None:
+            try:
+                merged_input = self._merged.concept_input(merged_plan, ledger)
+            except Exception:
+                return _blocked(
+                    request.request_id,
+                    "auto_reference_stage_failed",
+                    ledger=ledger,
+                    audit_plan_sha256=canonical_plan_sha256(plan),
+                )
         cancel = threading.Event()
         task = asyncio.create_task(
             asyncio.to_thread(
@@ -631,6 +702,7 @@ class RequirementAuditCoordinator:
                 context=invocation.audit.validation_context(),
                 cancelled=cancel.is_set,
                 frozen=None if invocation.prior is None else invocation.prior.frozen_bundle,
+                merged=merged_input,
             )
         )
         try:
@@ -861,6 +933,28 @@ def _validate_auto_reference_binding(
         return verify_auto_plan(evidence, plan)
     except (KeyError, TypeError, ValueError) as error:
         raise ValueError("automatic reference edit binding is invalid") from error
+
+
+class _MergedTrace:
+    """Per-run scratch of the gate: the merged edit rewrite evidence, set once planning is done."""
+
+    __slots__ = ("rewrite", "seconds")
+
+    def __init__(self) -> None:
+        self.rewrite: MergedEditRewriteEvidence | None = None
+        self.seconds: float | None = None
+
+
+def _merged_unavailable_detail(error: Exception) -> str:
+    """The closed detail of a merged step that raised (never the exception text)."""
+
+    if isinstance(error, PlannerBusyError):
+        code = "busy"
+    elif isinstance(error, ValueError):
+        code = "request_refused"
+    else:
+        code = "execution_failed"
+    return f"{MERGED_VLM_UNAVAILABLE}:{code}"
 
 
 def _blocked(

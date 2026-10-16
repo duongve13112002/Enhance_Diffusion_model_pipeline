@@ -58,7 +58,7 @@ from image_correction.knowledge_auto_bundles import (
     blob_ids_of,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
-from image_correction.merged_concept_evidence import MergedConceptEvidence, target_outcome
+from image_correction.merged_concept_evidence import MergedConceptEvidence, reference_outcome
 from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import BindingDecision
 
@@ -279,6 +279,28 @@ class GenerationReferenceRecord(_Model):
 
 # Safety-bound: the longest verdict reason kept as evidence (a short sentence).
 MAX_VERDICT_REASON_CHARACTERS: Final = 512
+
+
+def reference_record_ids(
+    allocations: Sequence[GenerationAllocationRecord], reference: GenerationReferenceRecord
+) -> frozenset[str]:
+    """The records that govern one reference: its own and those of every keyword merged into it.
+
+    The allocator merges a second keyword into an existing reference by asset and blob, so a
+    shared reference is governed by every sent (or already dropped) allocation of that image.
+    """
+
+    live = {"sent", *MERGED_DROP_OUTCOMES.values(), *VERIFICATION_DROP_OUTCOMES.values()}
+    return frozenset(
+        {reference.record_id}
+        | {
+            item.record_id
+            for item in allocations
+            if item.outcome in live
+            and (item.reference_asset_id, item.blob_id)
+            == (reference.reference_asset_id, reference.blob_id)
+        }
+    )
 
 
 class GenerationReferenceVerdictRecord(_Model):
@@ -502,20 +524,28 @@ class GenerationReferenceBundleBody(_Model):
             raise ValueError("the merged concept record is bound to another request or ledger")
         if record.retrieved_bundle_sha256 is None:
             raise ValueError("a generation record names the bundle before the drops")
+        live = {"sent", *merged_outcomes, *verification_outcomes}
         for item in self.allocations:
-            if (
-                item.outcome != "sent"
-                and item.outcome not in merged_outcomes
-                and item.outcome not in verification_outcomes
-            ):
+            if item.outcome not in live:
                 continue
-            outcome = target_outcome(item.record_id, record)
+            # A shared reference takes one outcome from every record that governs it (F1).
+            governing = {
+                other.record_id
+                for other in self.allocations
+                if other.outcome in live
+                and (other.reference_asset_id, other.blob_id)
+                == (item.reference_asset_id, item.blob_id)
+            }
+            outcome = reference_outcome(governing, record)
             if outcome == "keep":
                 if item.outcome in merged_outcomes:
                     raise ValueError("a kept concept cannot drop its reference")
             elif item.outcome != MERGED_DROP_OUTCOMES[outcome]:
                 raise ValueError("an allocation differs from its concept verdict")
-        if any(target_outcome(item.record_id, record) != "keep" for item in self.references):
+        if any(
+            reference_outcome(reference_record_ids(self.allocations, item), record) != "keep"
+            for item in self.references
+        ):
             raise ValueError("a sent reference needs exactly one kept concept")
         caps = set(self.cap_reasons)
         if (MERGED_VLM_UNAVAILABLE in caps) != (record.status == "unavailable"):
@@ -1049,4 +1079,5 @@ __all__ = [
     "frozen_bundle_withheld",
     "generation_bundle_sha256",
     "prompt_conflicts_with_roster",
+    "reference_record_ids",
 ]

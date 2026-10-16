@@ -89,6 +89,8 @@ _MAX_NAME_CHARACTERS: Final = 200
 # characters (bidi controls, zero-width characters, line and paragraph separators).
 _CONTROL_CATEGORY: Final = "Cc"
 _INVISIBLE_CATEGORIES: Final = frozenset({"Cf", "Zl", "Zp"})
+# The Unicode tag block (U+E0000..U+E007F) is a safety-bound refusal in every field.
+_TAG_BLOCK: Final = range(0xE0000, 0xE0080)
 _LAYOUT_NEWLINE_TAB: Final = "\n\t"
 _LAYOUT_TEXT_FILE: Final = "\n\t\r"
 _PLAN_WIRE_ONLY_KEYS = ("contract_version", "stage")
@@ -207,9 +209,28 @@ def _text_is_safe(text: object, *, layout: str, invisible: bool) -> bool:
         if category == _CONTROL_CATEGORY:
             if character not in layout:
                 return False
+        elif ord(character) in _TAG_BLOCK:
+            # The tag block hides text from a reader; no field has a use for it (D3).
+            return False
         elif category in _INVISIBLE_CATEGORIES and not invisible:
             return False
     return True
+
+
+def _name_is_safe(name: str) -> bool:
+    """A concept name is one visible line: no separators, and at least one visible character.
+
+    Joiners stay allowed inside a name (Persian, Hindi), but a name made only of invisible or
+    space characters labels nothing (D2).
+    """
+
+    if not _text_is_safe(name, layout="", invisible=True):
+        return False
+    if any(unicodedata.category(character) in {"Zl", "Zp"} for character in name):
+        return False
+    return any(
+        unicodedata.category(character) not in {"Cf", "Zs", "Zl", "Zp"} for character in name
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,7 +253,7 @@ class RetrievedConcept:
         # The name is checked as the label it becomes: surrounding whitespace is stripped by the
         # request build, an inner newline or control character is refused.
         name = self.name.strip()
-        if len(name) > _MAX_NAME_CHARACTERS or not _text_is_safe(name, layout="", invisible=True):
+        if len(name) > _MAX_NAME_CHARACTERS or not _name_is_safe(name):
             raise MergedRequestError("request_text")
         if not _text_is_safe(self.description, layout=_LAYOUT_TEXT_FILE, invisible=True):
             raise MergedRequestError("request_text")

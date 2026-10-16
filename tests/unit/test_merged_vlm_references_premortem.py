@@ -20,6 +20,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction.deliverable_label import LABEL_PASSED, edit_label_for, generation_label_for
 from image_correction.generation_reference_verification import apply_reference_verdicts
 from image_correction.generation_references import (
     GenerationReferenceBundle,
@@ -390,6 +391,15 @@ def _unavailable_everywhere(tmp_path: Path, failure: str) -> None:
     assert applied.references == () and applied.status == "text_only"
     assert applied.merged_concepts.failure == failure
     assert applied.cap_reasons == ("merged_vlm_unavailable",)
+    # M2 F5: the cap is what keeps the delivery from a clean pass, so the label says so.
+    for caps in (stage_result.evidence.cap_reasons, applied.cap_reasons):
+        assert caps
+        assert generation_label_for("completed", gate_passed=True, cap_reasons=caps).label != (
+            LABEL_PASSED
+        )
+        assert edit_label_for("completed", reason_code=None, defect_reasons=caps).label != (
+            LABEL_PASSED
+        )
 
 
 def test_a_vlm_outage_drops_all_references_without_blocking_the_job(tmp_path: Path) -> None:
@@ -572,7 +582,9 @@ def test_a_schema_valid_reply_with_only_unclear_or_excluded_keeps_nothing() -> N
         assert applied.references == () and applied.status == "text_only"
 
 
-def test_an_outage_or_exhausted_escalation_is_never_a_clean_pass(tmp_path: Path) -> None:
+def test_an_outage_or_exhausted_escalation_caps_the_job_and_blocks_the_passed_label(
+    tmp_path: Path,
+) -> None:
     for failure in ("budget_refused", "cloud_not_allowed"):
         _unavailable_everywhere(tmp_path / failure, failure)
 
