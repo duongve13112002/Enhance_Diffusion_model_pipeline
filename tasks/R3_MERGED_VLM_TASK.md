@@ -548,6 +548,44 @@ No `defect` literal remains in the changed path. The `explore` Hypothesis profil
 - **What the next agent must do (M3):** call the merged step from `correction_gate` and the generation runtime and fill `MergedCallResult`; a failed call ends the job `planner_incomplete` and also records `merged_vlm_unavailable` (two distinct reasons); read the five remaining keys and remove their `known-defect` rows; drop the M1 `mode: on` gate; add the `GenerationExcludedRecord` adapter when the generation rule net exists, the F5a untrusted-plan ledger test and the D4 lone-surrogate prompt refusal; the retry, timeout, lease and escalation tests deferred in the map; a full asyncio job comparison for Property 7.
 - **What must not be repeated:** do not rewrite the hash-bound service bundle on the edit side (keyword-level drops); do not re-derive row `keep` in callers (read `keep`); do not add a source refusal of `on` or a source cap on a profile value; do not rerun the 50-file slot run in full (about 25 minutes) for a delta, rerun only the changed files.
 
+## M2 review (fresh reviewer Sonnet 5.5, git diff 517fe26a e1ed7654)
+
+Single pass, read-only on product code, no Git write, no network, no GPU. Probes in `.tmp/m2-rev/` (deleted). Commands through `test_slot`: changed tests + golden (`test_merged_vlm_references*`, `test_generation_references`, `test_generation_correction_adapter`, `test_auto_reference_off_golden`) 284 passed; Hypothesis `explore` on the six property tests 35 passed; my probes 56 + 24 (parity matrix) + 3 passed. The 4 `test_auto_reference_authority` failures were ignored as briefed.
+
+### Findings (none blocking; no P0-P2)
+
+| # | Sev | Where | Probe, observed vs expected |
+|---|---|---|---|
+| F1 | P3 | `merged_vlm_references.py:~330` (`outcome_of` keyed by `(asset, blob)` from `item.record_id` of the reference only) vs `generation_references.py:512` (validator checks every sent allocation's own `record_id`) | The allocator merges a second keyword into an existing reference by `reference_asset_id` (`generation_references.py:~815 try_send`, `prior`), keeping the first record's id while the second allocation keeps its own `record_id`. Probe: one reference shared by two keywords whose records are bound to `cat_c wanted` and `hat_c excluded`, `apply_concepts_to_bundle` raises `ValidationError: an allocation differs from its concept verdict` (same in the opposite order). Expected: a recorded drop (a shared reference survives only if every governing record is kept). Fail closed (no wrong survivor, nothing built) but an unhandled exception on a rare shared-asset input. Fix: derive the reference outcome as the worst over all its sent allocations' records and let the validator accept the drop outcome for each of them; or document and catch in M3. |
+| F2 | P3 | `merged_vlm_references.py` `MergedCallResult.__post_init__` | `reply.judgements` are trusted: a `MergedReply` built by hand with `verdict wanted` but `sha256` of a stored reply that says `excluded` gives a row `wanted/keep=True` (probe `test_result_trusts_the_parsed_reply_object`). The registry (`reviewed_authorizations.py:1170`) checks the stored reply digest exists, not that the rows equal its parse. Same trust as the negation record, caller bug rather than outside attack. Hardening for M3: re-parse `replies[-1].content` against `rendered.request` and require equal judgements. |
+| F3 | P3 | `docs/note/R3-config-effect-findings.md` M1 section, `config_effect_allowlist.py`, report audit row | The three request-bound keys leave `known-defect` because the scanner now sees `merged_vlm_contract.py` as served (imported by the stage). No served code builds `MergedVlmLimits.from_settings(...)`, so the profile values still change nothing until M3; "read on a served module path" overstates. The ratchet forces the row removal, so keep it, but reword the note and keep the three keys on the M3 list. |
+| F4 | P3 | `merged_concept_evidence.py:~60` `MAX_MERGED_ROWS=1024`, `MAX_BOUND_TARGETS=4096` | Parser limits on stored evidence, classified protocol-bound. A profile `max_concepts_per_call` above 1024 would fail closed at evidence build (no source ceiling on the profile itself). `test_the_record_bounds_have_no_source_ceiling_for_profile_values` tests 300, so its name overclaims. Acceptable; M3 should keep the retrieval under it or raise it. |
+| F5 | nit | `test_merged_vlm_references_premortem.py:575` | `..._is_never_a_clean_pass` asserts the caps, not the label. The label path is generic (`deliverable_label.py:311` any `cap_reasons` blocks `passed`; `auto_references.py:716` any cap forces NEEDS_REVIEW), so the claim holds; the name is stronger than the assertion. |
+
+### Focus answers
+
+1. **Survival allowlist: no bypass found.** Probes (all refused or dropped as expected): reference `record_id` swapped to a dropped record; sent allocation `record_id` swapped; unregistered `ghost-1` on reference and allocation; allocation outcome flipped to `sent`; a second kept row claiming the same record (ambiguous, both drop); a concept claimed twice on the edit side and the generation side (`concept_binding_ambiguous`, cap); target spelled `T-a`, `t-a `, `t‐a` (unbound). Near-miss verdicts, 14 variants (`Wanted`, `WANTED`, trailing and leading space, `\n`, `\x00`, Cyrillic а/т/е lookalikes, fullwidth w, zero-width, `kept`, `yes`, empty) are refused by `parse_merged_reply` (`MergedReplyError`), by the row model (`Literal`) and by `apply_merged_verdicts` for a hand-built judgement; a `str` subclass equal to everything cannot keep an `excluded` verdict. The only survival path is `target_outcome == "keep"`, and both validators re-derive it.
+2. **Evidence.** Every drop has an evidence row or a derived outcome: rows for every sent concept, unbound drops are the keyword reason (edit) or the `dropped_concept_unbound` allocation (generation); a removed record, flipped row, hidden drop or false cap is refused by the validators. A row flip with a consistent body but the old `sha256` is refused by `validate_digest`; a reason or reply-digest change changes `AutoReferenceEvidence.sha256`. Mode off: the `merged_concepts` key is absent from the edit dump and the bundle dump, golden tests green. Residual: F2.
+3. **Labels.** `merged_vlm_unavailable`, `concept_unbound`, `concept_binding_ambiguous` are caps on both sides; any cap blocks `passed` generically (`deliverable_label.py:311`, `auto_references.py:716`). `excluded`/`unclear` drop without a cap, as decided. An unavailable record with no matched keyword adds no cap (nothing to lose); the job-level block is M3 (`planner_incomplete`), as the report says.
+4. **Edit vs generation.** Probe over rule x 4 verdicts (incl. unavailable) x owners one/none/two: same keep/drop decision, same cap set on both paths (24 cases). Both call `target_outcome`; the only divergence is F1.
+5. **Pre-mortem map.** All 26 named tests exist; spot-read the outage, cancel, parity, identity and image-verification ones. The deferrals (retry/timeout/lease/escalation/asyncio, weak-model negation) have no code in M2, so they are valid. The `rule_excluded` versus `vlm_unclear` order note matches the contract.
+6. **Configuration.** No new key, no source clamp on a profile value (F4 note). The M1 validator refusal of `mode: on` is an acceptable guard until M3 (nothing reads the call); `rule_net` and `binding` are required keyword arguments with no default, so the rule net cannot be silently off. See F3 for the ratchet wording.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Correctness, survival rule | clean (probes above) |
+| Edge and failure paths | F1 (shared reference); other paths clean |
+| Security, evidence binding | F2 (hardening) |
+| Configuration audit | F3, F4 (wording and note) |
+| Lifecycle, cleanup | clean (pure functions, no I/O, nothing started) |
+| Tests | F5 (name); coverage of the map confirmed |
+| Docs | F3 |
+| Mode-off bytes | clean (golden, key absence) |
+
+**Verdict: ACCEPT.** No P0-P2. F1 and F2 are for the PM to route to M3 (or a delta fix); F3 is a wording correction for the findings note.
+
 ## AUTO PROGRESS 2026-10-16T16:53:04+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-merged-vlm):
