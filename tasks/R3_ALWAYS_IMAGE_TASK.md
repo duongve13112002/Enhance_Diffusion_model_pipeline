@@ -1491,24 +1491,61 @@ Progress 2 (second context nudge): S3, S4, S5 code and tests are done and green.
 
 STOP. Do not commit.
 
-## AUTO PROGRESS 2026-10-16T11:30:20+07:00 (PreCompact, trigger=auto)
+## B3b-1 fix 1 review (fresh reviewer Sonnet 5.5, `git diff dfc989d5 c451be87`, round 2 of 2; R-261, R-258; decisions 112, 130, 375, 384, 395, 397, 402)
+
+Read-only delta review. Step 0 (read-only rule): scope is the brief's six checks; no product edit, probes and mutants only under `.tmp/b3b1-rev2/`. Model: Sonnet 5.5 as set by the brief; no effort level set.
+
+**Verdict: RETURN.** One P2 (F1): the route-order class fix is incomplete, the automatic placement record and the F4 publish still stamp the configured first route while coordinator, operator, registry and replan use the mask-ordered chain. It fails closed (no false pass, no data loss, no editor call), but a masked automatic ADD job whose configured first route is not a hard-mask route can never be served. Checks 1, 2, 4, 5, 6 are clean (P3 notes only). This is round 2 of 2; the PM decides the next step.
+
+### Findings
+
+| # | Sev | File:line | Input | Observed vs expected | Minimal fix |
+|---|---|---|---|---|---|
+| F1 | P2 | `correction_production.py:840` (`_accept_automatic_placement`), `:1069` (human F4 publish); consumer `reviewed_authorizations.py:803-808` | Masked ADD job (decision 384) whose configured `ordered_service_ids[0]` is a soft-guide or mask-free route, hard-mask route later in the chain (`chained_harness(..., mask=True)`, probe `test_probe_stamp.py`) | Both sites stamp `ordered_service_ids[0]` (configured). `job_route_chain(...)` gives `ROUTE` first, the coordinator/operator/registry/replan use it. Probe: stamped id is the configured first route, `ordered[0]` differs. The registry then compares `verified.record.service_id != route_chain[route_index]` and raises `automatic placement route binding changed`; the job never reaches an editor. Expected: stamp the chain head the job will actually run. Class: one shared order, but two of the five call sites still read the configured chain. | Use `job_route_chain(resolved, runtime.store, job.job_id, load_capabilities=...)[0]` and its capability id at both sites; raise a named error on an empty chain; add a test that registers through the real registry with a reordered masked chain. |
+| F2 | P3 | `user_mask.py` (`validate_user_mask`, `read_exif_orientation(decoded.info.get("exif"))`) | PNG mask with orientation 3 in a `Raw profile type exif` text chunk, or in XMP `tiff:Orientation` | Accepted as identity (`info["exif"]` is empty) although Pillow `getexif()` returns 3. `eXIf` chunk orientations 2-8 in both byte orders, malformed and oversized payloads, and a chunk after IDAT are refused or mapped. No mask reader applies EXIF, so no wrong pixels today; the check is weaker than its stated purpose. | After `load()` use `opened.getexif().get(274, 1)`. |
+| F3 | P3 | `test_automatic_p3_lifecycle.py::test_a_window_that_closes_after_a_candidate_returns_it_unverified` | Reported flake | Not reproduced: 20/20 (first pass, `-n 2` load with two parallel pytest runs of 159 and 250 tests) and 12/12 (second heavier pass). The test uses a real-time 3 s deadline against a 2.2 s sleep, so a loaded machine can flip it; the delta adds no cost on that path (the changed files are not on it). Graded as a test timing assumption, not a race. | Optional: fake clock or wider margin. Not blocking. |
+| F4 | P3 / watch | `generation_correction.py` | Generate-then-correct carries no `user_mask` in B3b-1 | No false pass today: `verified_automatic_pass` and `edit_e2e_service` rely on the automatic disposition record. Re-check when B3b-2 adds a mask to that path (the "better label" of decision 384 must read the stored candidate record). | none now |
+
+### Answers to the six checks
+
+1. **One digest builder: clean.** Every recompute site uses `correction_request_digest` or `stored_request_digest`. The remaining mask-free calls are child requests (`correction_runtime.py:649`, `reviewed_placement.py:794`) and the refused fork (`reviewed_authorizations.py:2425`), all correct. The operator tests in `test_user_mask_operator.py` call the real `register_automatic_plan` and `register_human_reviewed_plan`, human-reviewed and automatic, and inject `assets.user_mask` into the support request as the route executors do (`gemini_correction_route.py:489`, `openai_images_correction_route.py:675`).
+2. **Soft guide never `passed`: clean.** Only `COMPLETED` can be `passed`. The label is planned from the stored candidate record (`correction_jobs.py:2010`, `REASON_USER_MASK_SOFT_GUIDE in record.reason_codes`), not a caller argument. Checked: automatic, review accept, `None` mode (auto-accepts, label `unverified`), recovered `timed_out` (388), failed-with-candidate (384), generate-then-correct (F4), re-verification from the store. Both `record_candidate` writers checked; the other only records never-served skips.
+3. **Shared route order: not clean (F1).** Coordinator `_eligible_routes`, operator `_job_route_chain`, registry and `_replan_automatic_placement` share `job_route_chain`/`order_routes_for_user_mask`. The `routes[:1]` fallback after the reorder holds. The two stamping sites do not.
+4. **Dilation clip (402): clean.** Probes (`.tmp/b3b1-rev2/probes/test_probe_clip.py`, 7 passed): valid clip re-verifies; missing clip artifact, two clip artifacts, wrong bytes, provenance hash deleted, and provenance hash pointing at a wider mask all fail closed (`StoredCompositeError`/outcome refusal); a resized, dilated, masked case changes zero pixels outside the user mask.
+5. **EXIF, multipart precedence, dispatcher: clean** except F2 (P3). `reference-N` parts are classified first and the precedence is documented; the dispatcher refuses a declared/supplied mismatch with `MASK_METADATA_MISMATCH`.
+6. **Flake:** see F3.
+
+### Evidence
+
+| Evidence | Result |
+|---|---|
+| Stamp probe `.tmp/b3b1-rev2/probes/test_probe_stamp.py` | Reproduces F1: stamped id differs from `job_route_chain(...)[0]` |
+| Clip probes | 7 passed |
+| EXIF probes `test_probe_exif.py` | Chunk, malformed, oversized, after-IDAT refused or mapped; text chunk and XMP accepted (F2) |
+| Hypothesis `--hypothesis-profile=explore`, once, `test_user_mask_soft_guide.py` + `test_user_mask_route_order.py` | 13 passed |
+| Mutant M1: registry `reviewed_authorizations.py:803` back to the configured chain | SURVIVED (59 passed); the test gap behind F1 |
+| Mutant M2: `correction_production.py:929` replan chain reverted | SURVIVED (43 passed); same gap |
+| Mutant M3: clip-hash binding removed in `verify_composite_outcome` | KILLED by `test_the_stored_clipped_composite_reverifies_only_with_its_clip` |
+| Flake loop | 20/20 and 12/12 passed |
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| Correctness / edge / failure paths | F1 (P2); F2 (P3) |
+| Security / evidence binding / false pass | clean (soft guide, clip hash, digest, tamper probes) |
+| Configuration audit | clean in the delta (route order is a profile value; no new source literal found); F1 hard-wires `ordered_service_ids[0]` in two stamping sites, which is the same defect |
+| Lifecycle / cleanup | clean; no process left by the reviewer |
+| Tests | gap: M1 and M2 survive (F1); M3 killed |
+| Docs / comments | clean; the precedence and the `selected_entries` comments are correct |
+| Not run | ruff, mypy and the full suite (`not_run`: the Ubuntu CI is canonical, decisions 111, 120, 124) |
+
+Scratch `.tmp/b3b1-rev2/` removed. No commit made.
+
+## AUTO PROGRESS 2026-10-16T12:31:59+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
   - `## r3-always-image-20261015`
-  - `M src/image_correction/candidate_coordinator.py`
-  - `M src/image_correction/correction_jobs.py`
-  - `M src/image_correction/correction_production.py`
-  - `M src/image_correction/correction_review_operator.py`
-  - `M src/image_correction/deliverable_label.py`
-  - `M src/image_correction/reviewed_authorizations.py`
-  - `M src/image_correction/reviewed_placement.py`
-  - `M src/image_correction/user_mask.py`
   - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
-  - `M tests/unit/reviewed_placement_fixtures.py`
-  - `M tests/unit/test_reviewed_fork.py`
-  - `M tests/unit/test_user_mask.py`
-  - `?? tests/unit/test_user_mask_operator.py`
-  - `?? tests/unit/test_user_mask_route_order.py`
-  - `... 1 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_user_mask_route_order.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_review_operator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/reviewed_authorizations.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_production.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/candidate_coordinator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/user_mask.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_user_mask_operator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/reviewed_placement_fixtures.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/reviewed_placement.py`
-- last assistant text: Status: wiring 'job_route_chain' into the registry and the operator.
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-rev2/probes/test_probe_stamp.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-rev2/probes/test_probe_exif.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-rev2/run.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-rev2/probes/test_probe_clip.py`
+- last assistant text: Status: first flake pass was 20/20; a heavier second pass is running. Saving progress to the task file now, as the context nudge asks.
