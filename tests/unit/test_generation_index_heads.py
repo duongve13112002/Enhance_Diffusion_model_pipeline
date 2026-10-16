@@ -759,6 +759,82 @@ def test_harden_a2_a_trusted_ledger_row_of_the_reviewed_names(
     assert _requested(original, ledger) == expected, text
 
 
+# F-01: a name closed by a CJK or fullwidth bracket ("「Landmark 81」") closes its clause like
+# ")" does. The class is Unicode "Pe" (close punctuation) beside the ASCII set; "Pf" stays out
+# because U+2019 is an apostrophe ("Landmark 81's"). CJK sentence punctuation is not a bracket
+# and stays a counting position (open item).
+_PE_CHARACTERS = tuple(
+    chr(code) for code in range(0x110000) if unicodedata.category(chr(code)) == "Pe"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "phrase", "number", "admitted"),
+    [
+        ("Draw 「Henry VIII」.", "Henry VIII", "VIII", True),
+        ("「Henry VIII」", "Henry VIII", "VIII", True),
+        ("Draw 『Toy Story Two』.", "Toy Story Two", "Two", True),
+        ("Draw 【Henry VIII】", "Henry VIII", "VIII", True),
+        (
+            "Draw \N{FULLWIDTH LEFT PARENTHESIS}Henry VIII\N{FULLWIDTH RIGHT PARENTHESIS}",
+            "Henry VIII",
+            "VIII",
+            True,
+        ),
+        ("Draw 〈Henry VIII〉 now", "Henry VIII", "VIII", True),
+        # A word, a possessive or CJK sentence punctuation after the name still counts.
+        ("Draw 「Henry VIII dogs」", "Henry VIII", "VIII", False),
+        ("Draw 「Henry VIII and cats」", "Henry VIII", "VIII", False),
+        ("Draw Henry VIII\N{RIGHT SINGLE QUOTATION MARK}s portrait", "Henry VIII", "VIII", False),
+        ("Draw Henry VIII。", "Henry VIII", "VIII", False),
+        ("Draw Henry VIII、", "Henry VIII", "VIII", False),
+        # An opening bracket before a head the veto refuses keeps the refusal.
+        ("Draw 「Take Two」", "Take Two", "Two", False),
+        ("Draw 「A photo Henry VIII」", "Henry VIII", "VIII", False),
+    ],
+)
+def test_f01_a_cjk_or_fullwidth_closing_bracket_closes_the_name_clause(
+    text: str, phrase: str, number: str, admitted: bool
+) -> None:
+    assert _veto(text, phrase, number) is admitted, text
+
+
+def test_f01_the_whole_bracketed_text_may_be_the_entity() -> None:
+    # The ENTITY span may include both brackets; the opening one is no counting position.
+    text = "Draw 「Henry VIII」"
+    start = text.index("「")
+    number = text.index("VIII")
+    assert number_in_name_position(
+        text, number, number + 4, entity=(start, len(text)), segment=(0, len(text))
+    )
+
+
+def test_f01_every_unicode_close_punctuation_character_closes_the_clause() -> None:
+    assert len(_PE_CHARACTERS) > 50  # the class is read from unicodedata, not assumed
+    refused = [
+        character
+        for character in _PE_CHARACTERS
+        if not _veto(f"Draw Henry VIII{character}", "Henry VIII", "VIII")
+    ]
+    assert refused == []
+
+
+@given(
+    character=st.characters(
+        whitelist_categories=("Pe", "Pf", "Pi", "Ps", "Po", "Pd", "Pc"),
+    )
+)
+def test_f01_property_only_the_ascii_closers_and_close_punctuation_close_a_name(
+    character: str,
+) -> None:
+    """Invariant: a punctuation mark closes the name clause iff it is a listed ASCII or
+    quotation closer or Unicode Pe; an apostrophe, a dash, an opener or a sentence mark does not."""
+
+    listed = character in _CLOSER_CHARS or character == "»"
+    expected = listed or unicodedata.category(character) == "Pe"
+    assert _veto(f"Draw Henry VIII{character}", "Henry VIII", "VIII") is expected, repr(character)
+
+
 # F2: German and Dutch write index and measure heads as closed compounds.
 
 

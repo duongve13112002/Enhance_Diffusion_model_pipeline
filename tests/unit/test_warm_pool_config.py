@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Iterator, Mapping
@@ -292,6 +293,16 @@ def test_approval_decision_must_exist_in_the_decision_records() -> None:
 # prose with no machine-readable marker, so the approving ids are listed here (test-only).
 _WARM_POOL_APPROVALS = frozenset({"388", "399", "400"})
 _WARM_BUDGET_KEYS = ("max_resident_workers", "ram_budget_bytes", "vram_budget_bytes")
+# What each approving decision granted (tasks/DECISIONS_INDEX.md rows 388, 399, 400; test-only).
+# A budget that differs from its decision's needs a new decision row and an edit here.
+_GIB = 1024**3
+_APPROVED_BUDGETS: dict[str, dict[str, int]] = {
+    "388": {"ram_budget_bytes": 16 * _GIB, "vram_budget_bytes": 12 * _GIB, "cpu_threads_budget": 4},
+    "399": {"ram_budget_bytes": 24 * _GIB, "vram_budget_bytes": 12 * _GIB, "cpu_threads_budget": 6},
+    "400": {"ram_budget_bytes": 24 * _GIB, "vram_budget_bytes": 12 * _GIB, "cpu_threads_budget": 6},
+}
+# A profile is any config file a loader may parse: YAML (both suffixes) and JSON.
+_PROFILE_SUFFIXES = (".yaml", ".yml", ".json")
 
 
 def _warm_blocks(node: object) -> Iterator[Mapping[str, Any]]:
@@ -321,7 +332,7 @@ def warm_profile_problems(text: str) -> list[str]:
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError:
-        named = re.search(r"^\s*resource_residency:\s*warm_pool\b", text, re.MULTILINE)
+        named = re.search(r"^\s*[\"']?resource_residency[\"']?\s*:\s*[\"']?warm_pool\b", text, re.M)
         return ["unparseable profile selects warm_pool"] if named else []
     problems: list[str] = []
     for block in _warm_blocks(data):
@@ -334,6 +345,12 @@ def warm_profile_problems(text: str) -> list[str]:
             problems.append(f"approval_decision {decision!r} does not approve a warm pool")
         elif not _decision_is_recorded(decision):
             problems.append(f"approval_decision {decision!r} is not in the decision index")
+        else:
+            problems.extend(
+                f"warm_pool.{key} differs from what decision {decision} approved"
+                for key, approved in _APPROVED_BUDGETS[decision].items()
+                if pool.get(key) != approved
+            )
         problems.extend(
             f"warm_pool.{key} is missing or not a positive integer"
             for key in (*_WARM_BUDGET_KEYS, "cpu_threads_budget")
@@ -349,13 +366,57 @@ def warm_profile_problems(text: str) -> list[str]:
 
 def test_committed_profiles_keep_the_unload_choice_unless_a_decision_approves_a_pool() -> None:
     chosen: dict[str, str] = {}
-    for path in sorted((_ROOT / "configs").rglob("*.yaml")):
+    for path in _profile_files(_ROOT / "configs"):
         text = path.read_text(encoding="utf-8")
         assert warm_profile_problems(text) == [], path
         for block in _warm_blocks(yaml.safe_load(text)):
             chosen[path.name] = str(block["warm_pool"]["approval_decision"])
     # The scan is not vacuous: the H200 concept pool is the one committed warm profile.
     assert chosen == {"concept-models.h200.example.yaml": "399"}
+
+
+def _profile_files(root: Path) -> list[Path]:
+    return sorted(path for path in root.rglob("*") if path.suffix in _PROFILE_SUFFIXES)
+
+
+def test_the_guard_reads_yaml_yml_and_json_profiles(tmp_path: Path) -> None:
+    # R5: only ``*.yaml`` was scanned, so a ``.yml`` or ``.json`` profile could select a warm
+    # pool unchecked.
+    bad = _warm_profile(approval_decision="999")
+    for suffix in _PROFILE_SUFFIXES:
+        (tmp_path / f"profile{suffix}").write_text(bad, encoding="utf-8")
+    (tmp_path / "notes.txt").write_text(bad, encoding="utf-8")
+    found = _profile_files(tmp_path)
+    assert [path.suffix for path in found] == sorted(_PROFILE_SUFFIXES)
+    assert all(warm_profile_problems(path.read_text(encoding="utf-8")) for path in found)
+    # JSON written by a tool (tabs, quoted keys) still names its warm pool.
+    document = json.dumps(yaml.safe_load(bad), indent="\t")
+    assert warm_profile_problems(document) != []
+    assert warm_profile_problems('{\n"resource_residency": "warm_pool",\n') != []
+
+
+@pytest.mark.parametrize(
+    ("decision", "changes"),
+    [
+        ("399", {"ram_budget_bytes": 16 * _GIB}),  # 388's RAM under 399
+        ("399", {"cpu_threads_budget": 4}),
+        ("399", {"vram_budget_bytes": 8 * _GIB}),
+        ("388", {}),  # the default fixture carries 399's budgets
+        ("400", {"ram_budget_bytes": 24 * _GIB + 1}),
+    ],
+)
+def test_a_budget_that_differs_from_its_approval_is_refused(
+    decision: str, changes: dict[str, Any]
+) -> None:
+    problems = warm_profile_problems(_warm_profile(approval_decision=decision, **changes))
+    assert problems and all("differs from what decision" in item for item in problems)
+
+
+@pytest.mark.parametrize("decision", sorted(_APPROVED_BUDGETS))
+def test_each_approval_accepts_exactly_its_own_budget(decision: str) -> None:
+    budget = _APPROVED_BUDGETS[decision]
+    assert warm_profile_problems(_warm_profile(approval_decision=decision, **budget)) == []
+    assert set(_APPROVED_BUDGETS) == _WARM_POOL_APPROVALS
 
 
 def _warm_profile(**changes: Any) -> str:
@@ -389,8 +450,6 @@ _GONE = object()
 
 def test_a_warm_profile_with_an_approving_decision_and_every_budget_is_accepted() -> None:
     assert warm_profile_problems(_warm_profile()) == []
-    for decision in sorted(_WARM_POOL_APPROVALS):
-        assert warm_profile_problems(_warm_profile(approval_decision=decision)) == []
     unloading = yaml.safe_dump({"resource_residency": "unload_when_idle"})
     assert warm_profile_problems(unloading) == []
 

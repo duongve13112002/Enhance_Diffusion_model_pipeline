@@ -744,6 +744,21 @@ class AsyncResourceManager:
             await self._start(record, record.start if start is None else start)
             return AsyncResourceLease(self, name)
 
+    async def acquire_running(self, name: str) -> AsyncResourceLease | None:
+        """Lease ``name`` only if it is running now; None otherwise.
+
+        Never starts, stops or waits for a transition, so a caller can serve a resident
+        resource without queuing behind another resource's load.
+        """
+
+        async with self._lock:
+            record = self._record(name)
+            if record.state is not ResourceState.RUNNING:
+                return None
+            self._cancel_idle(record)
+            record.leases += 1
+            return AsyncResourceLease(self, name)
+
     async def _start(self, record: _ResourceRecord, start: LifecycleCallback) -> None:
         try:
             if self._shared is not None:

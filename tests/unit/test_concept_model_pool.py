@@ -11,7 +11,7 @@ import asyncio
 import copy
 import math
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -297,6 +297,11 @@ def test_each_budget_admits_its_exact_total_and_names_itself_one_byte_below() ->
         (lambda b: b.update(teardown_seconds=0.0), "teardown_seconds"),
         (lambda b: b.update(teardown_seconds=math.inf), "teardown_seconds"),
         (lambda b: b.update(teardown_seconds=56.0), "shorter than the GPU lease timeout"),
+        (lambda b: b.update(load_wait_seconds=0.0), "load_wait_seconds"),
+        (lambda b: b.update(load_wait_seconds=-1.0), "load_wait_seconds"),
+        (lambda b: b.update(load_wait_seconds=math.inf), "load_wait_seconds"),
+        (lambda b: b.update(load_wait_seconds=math.nan), "load_wait_seconds"),
+        (lambda b: b.update(load_wait_seconds="30"), "load_wait_seconds"),
         (lambda b: b.update(device_id="gpu0"), "device_id"),
         (lambda b: b.update(device_id="cuda:x"), "device_id"),
         (lambda b: b.update(gpu_sharing=None), "host_lease"),
@@ -394,6 +399,17 @@ def test_the_idle_timeout_and_poll_are_overridable(tmp_path: Path) -> None:
     assert settings.warm_pool is not None and settings.warm_pool.contention_poll_seconds == 2.5
 
 
+def test_the_load_wait_is_a_profile_value_with_an_override(tmp_path: Path) -> None:
+    # Every committed profile states it (decision 315); an override reaches the settings.
+    for path in (H200, DEV):
+        assert ConceptModelPoolSettings.model_validate(_block(path)).load_wait_seconds == 300.0
+    root = _code_root(tmp_path)
+    block = _block(H200)
+    block["load_wait_seconds"] = 7.5
+    settings, _ = load_concept_model_pool(root, _write(root, block))
+    assert settings.load_wait_seconds == 7.5
+
+
 # Lifecycle: labelled doubles.
 
 
@@ -464,6 +480,52 @@ def test_constructing_a_pool_directly_checks_the_host_total_too(tmp_path: Path) 
         ConceptModelPool(settings, ProjectPaths(other), {}, code_root=root, **doubles)
     fitting = ConceptModelPoolSettings.model_validate(_block(H200))
     ConceptModelPool(fitting, ProjectPaths(other), {}, code_root=root, **doubles)
+
+
+def test_constructing_a_pool_directly_checks_the_member_caps_too(tmp_path: Path) -> None:
+    # R4: the member-cap check lived only in the loader, so a pool built from hand-made settings
+    # could charge a member less than its own profile lets it use. It runs on the same root as
+    # the host check (the code root when given, else the project root).
+    root = _code_root(tmp_path)
+    block = _block(H200)
+    block["members"]["embedder"]["footprint"]["ram_bytes"] = 8 * GIB - 1
+    settings = ConceptModelPoolSettings.model_validate(block)
+    doubles: dict[str, Any] = {"shared_leases": FakeSharedLeases([])}
+    with pytest.raises(ConceptModelPoolError, match=r"member embedder.*below.*member profile"):
+        ConceptModelPool(settings, ProjectPaths(root), {}, **doubles)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    with pytest.raises(ConceptModelPoolError, match=r"member embedder.*below.*member profile"):
+        ConceptModelPool(settings, ProjectPaths(other), {}, code_root=root, **doubles)
+    # Without paths and without a code root a CPU pool has no profile files to read: the member
+    # check is skipped, not weakened elsewhere.
+    cpu = _cpu_block()
+    cpu["members"]["embedder"]["footprint"]["ram_bytes"] = 1
+    ConceptModelPool(ConceptModelPoolSettings.model_validate(cpu), None, {})
+
+
+def test_the_host_member_and_peer_checks_share_one_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # R4: the peer labels were read under the project root while the host file came from the
+    # code root; a worktree pool then watched peers that were not its host's.
+    from image_correction import host_service_set
+
+    root = _code_root(tmp_path)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    seen: list[Path] = []
+    real = host_service_set.peer_lease_labels
+
+    def spy(code_root: Path, *args: Any, **kwargs: Any) -> Any:
+        seen.append(code_root)
+        return real(code_root, *args, **kwargs)
+
+    monkeypatch.setattr(host_service_set, "peer_lease_labels", spy)
+    settings = ConceptModelPoolSettings.model_validate(_block(H200))
+    pool = ConceptModelPool(settings, ProjectPaths(other), {}, code_root=root)
+    asyncio.run(pool.aclose())
+    assert seen == [root]
 
 
 def test_a_member_without_a_loader_is_refused() -> None:
@@ -632,25 +694,21 @@ def test_closing_the_pool_unloads_resident_members(tmp_path: Path) -> None:
 def test_a_warm_gpu_pool_without_declared_peers_never_stays_resident(tmp_path: Path) -> None:
     # The real host-lease view: no peer has published gpu-lease/2 in this lease directory,
     # so contention cannot be observed and the pool unloads at once (fail closed).
-    host = tmp_path / "configs" / "hosts" / "gpu-host.example.yaml"
-    host.parent.mkdir(parents=True)
-    shutil.copyfile(REPOSITORY / "configs/hosts/gpu-host.example.yaml", host)
     settings = _warm(900.0, 0.05)
-    paths = ProjectPaths(tmp_path)
+    paths = _paths(tmp_path)
+    declaration = paths.root / ".tmp" / "gpu-leases" / f"protocol-{CONCEPT_POOL_LEASE_LABEL}"
     log: list[str] = []
 
     async def scenario() -> None:
         async with ConceptModelPool(settings, paths, _loaders(log)) as pool:
             async with pool.use("reranker"):
-                assert (
-                    tmp_path / ".tmp" / "gpu-leases" / f"protocol-{CONCEPT_POOL_LEASE_LABEL}"
-                ).exists()
+                assert declaration.exists()
             assert (await pool.snapshot())["reranker"] == "stopped"
 
     asyncio.run(scenario())
     assert log == ["load:reranker", "close:reranker"]
     # The protocol declaration is withdrawn when the pool closes.
-    assert not (tmp_path / ".tmp" / "gpu-leases" / f"protocol-{CONCEPT_POOL_LEASE_LABEL}").exists()
+    assert not declaration.exists()
 
 
 def test_a_slow_unload_fails_and_keeps_its_state() -> None:
@@ -867,10 +925,13 @@ def _budget_pool(
     log: list[str],
     loaders: Mapping[str, Any] | None = None,
     idle: float = 900.0,
+    load_wait: float | None = None,
     **budget: Any,
 ) -> ConceptModelPool:
     block = _block(H200)
     block["idle_grace_seconds"] = idle
+    if load_wait is not None:
+        block["load_wait_seconds"] = load_wait
     block["warm_pool"]["contention_poll_seconds"] = 0.05
     block["warm_pool"].update(budget)
     return ConceptModelPool(
@@ -1212,3 +1273,402 @@ def test_a_use_racing_an_eviction_is_refused_by_name_then_reloads_once_the_membe
     ]
     assert log.count("load:restorer") == 2
     assert log.index("close:embedder") < len(log) - 1 - log[::-1].index("load:restorer")
+
+
+# Two-phase admission (R3-RESIDUAL-P3 R1): the budget is reserved under the admission lock and
+# the load runs outside it, so a resident member never waits behind another member's load.
+# Labelled doubles: gated loaders and closes order the interleavings without sleeps; the tests
+# that hold ``pool._admission`` or read ``pool._reserved`` say so.
+
+
+async def _until(predicate: Callable[[], bool], limit: float = 5.0) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + limit
+    while not predicate():
+        assert loop.time() < deadline, "the condition never held"
+        await asyncio.sleep(0.01)
+
+
+def _gated(
+    log: list[str], name: str, entered: asyncio.Event, gate: asyncio.Event, *, fail: bool = False
+) -> Callable[[], Any]:
+    """A loader that signals ``entered`` and then waits for ``gate`` (and may then fail)."""
+
+    async def load() -> FakeBackend:
+        log.append(f"load:{name}")
+        entered.set()
+        await gate.wait()
+        if fail:
+            raise RuntimeError("load failed")
+        return FakeBackend(name, log)
+
+    return load
+
+
+async def _hold(pool: ConceptModelPool, name: str, held: asyncio.Event, leased: list[str]) -> None:
+    async with pool.use(name):
+        leased.append(name)
+        await held.wait()
+
+
+def test_a_resident_member_is_served_while_another_member_loads(tmp_path: Path) -> None:
+    log: list[str] = []
+
+    async def scenario() -> None:
+        entered, gate = asyncio.Event(), asyncio.Event()
+        pool = _budget_pool(
+            tmp_path, log, {**_loaders(log), "embedder": _gated(log, "embedder", entered, gate)}
+        )
+        await _touch_in_order(pool, ("restorer",))
+        loading = asyncio.create_task(_touch_in_order(pool, ("embedder",)))
+        await entered.wait()
+        async with asyncio.timeout(2.0):
+            async with pool.use("restorer") as backend:
+                assert backend.name == "restorer"
+        assert not loading.done()
+        gate.set()
+        await loading
+        await pool.aclose()
+
+    asyncio.run(scenario())
+    assert log.count("load:restorer") == 1
+
+
+def test_an_on_demand_member_is_served_while_another_member_loads() -> None:
+    settings = ConceptModelPoolSettings.model_validate(_cpu_block())
+    log: list[str] = []
+
+    async def scenario() -> None:
+        entered, gate, held = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        loaders = {**_loaders(log), "embedder": _gated(log, "embedder", entered, gate)}
+        async with ConceptModelPool(settings, None, loaders) as pool:
+            leased: list[str] = []
+            owner = asyncio.create_task(_hold(pool, "restorer", held, leased))
+            await _until(lambda: bool(leased))
+            loading = asyncio.create_task(_touch_in_order(pool, ("embedder",)))
+            await entered.wait()
+            async with asyncio.timeout(2.0):
+                async with pool.use("restorer"):
+                    pass
+            gate.set()
+            await loading
+            held.set()
+            await owner
+
+    asyncio.run(scenario())
+    assert log.count("load:restorer") == 1
+
+
+def test_a_resident_member_is_served_while_an_eviction_closes_another(tmp_path: Path) -> None:
+    # The reranker is idle and resident while the restorer's close is in flight: it is leased at
+    # once, and because it is then in use the pending load is refused by name and never closes it.
+    log: list[str] = []
+
+    async def scenario() -> list[tuple[str, str, str, str]]:
+        entered, gate, held = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def load_restorer() -> GatedBackend:
+            log.append("load:restorer")
+            return GatedBackend("restorer", log, entered, gate)
+
+        pool = _budget_pool(
+            tmp_path, log, {**_loaders(log), "restorer": load_restorer}, **SMALL_BUDGET
+        )
+        await _touch_in_order(pool, ("restorer", "reranker"))
+        request = asyncio.create_task(_touch_in_order(pool, ("embedder",)))
+        await entered.wait()
+        leased: list[str] = []
+        owner = asyncio.create_task(_hold(pool, "reranker", held, leased))
+        await _until(lambda: bool(leased))
+        gate.set()
+        with pytest.raises(ConceptModelPoolError, match=r"embedder.*reranker \(in use\)"):
+            await request
+        assert "close:reranker" not in log
+        held.set()
+        await owner
+        events = _eviction_log(pool)
+        await pool.aclose()
+        return events
+
+    assert asyncio.run(scenario()) == [("evicted", "restorer", "embedder", "ram_budget_bytes")]
+
+
+def test_two_requests_for_one_cold_member_load_it_once(tmp_path: Path) -> None:
+    log: list[str] = []
+
+    async def scenario() -> None:
+        entered, gate = asyncio.Event(), asyncio.Event()
+        pool = _budget_pool(
+            tmp_path, log, {**_loaders(log), "restorer": _gated(log, "restorer", entered, gate)}
+        )
+        first = asyncio.create_task(_touch_in_order(pool, ("restorer",)))
+        await entered.wait()
+        second = asyncio.create_task(_touch_in_order(pool, ("restorer",)))
+        await asyncio.sleep(0.02)
+        gate.set()
+        await asyncio.gather(first, second)
+        assert pool._reserved == {}  # labelled: the reservation counter is empty again
+        await pool.aclose()
+
+    asyncio.run(scenario())
+    assert log.count("load:restorer") == 1
+
+
+def test_two_loads_over_the_budget_never_both_proceed(tmp_path: Path) -> None:
+    # The restorer loads; the embedder cannot fit beside it. It waits for that load to settle,
+    # then sees the restorer in use and is refused by name; its loader never runs.
+    log: list[str] = []
+
+    async def scenario() -> None:
+        entered, gate, held = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        pool = _budget_pool(
+            tmp_path,
+            log,
+            {**_loaders(log), "restorer": _gated(log, "restorer", entered, gate)},
+            **SMALL_BUDGET,
+        )
+        leased: list[str] = []
+        first = asyncio.create_task(_hold(pool, "restorer", held, leased))
+        await entered.wait()
+        second = asyncio.create_task(_touch_in_order(pool, ("embedder",)))
+        await asyncio.sleep(0.05)
+        assert not second.done()
+        gate.set()
+        with pytest.raises(ConceptModelPoolError, match=r"embedder.*restorer \(in use\)"):
+            await second
+        held.set()
+        await first
+        await pool.aclose()
+
+    asyncio.run(scenario())
+    assert "load:embedder" not in log
+
+
+def test_a_waiting_load_proceeds_once_the_loaded_member_is_idle(tmp_path: Path) -> None:
+    log: list[str] = []
+
+    async def scenario() -> list[tuple[str, str, str, str]]:
+        entered, gate = asyncio.Event(), asyncio.Event()
+        pool = _budget_pool(
+            tmp_path,
+            log,
+            {**_loaders(log), "restorer": _gated(log, "restorer", entered, gate)},
+            **SMALL_BUDGET,
+        )
+        first = asyncio.create_task(_touch_in_order(pool, ("restorer",)))
+        await entered.wait()
+        second = asyncio.create_task(_touch_in_order(pool, ("embedder",)))
+        await asyncio.sleep(0.05)
+        assert not second.done()
+        # Labelled technique: hold the admission lock so the waiter re-evaluates only after the
+        # first request has returned the restorer (the waiter waits outside the lock).
+        await asyncio.wait_for(pool._admission.acquire(), 2.0)
+        try:
+            gate.set()
+            await first
+            await asyncio.sleep(0.05)
+            assert not second.done()
+        finally:
+            pool._admission.release()
+        await second
+        events = _eviction_log(pool)
+        await pool.aclose()
+        return events
+
+    assert asyncio.run(scenario()) == [("evicted", "restorer", "embedder", "cpu_threads_budget")]
+    assert log.index("close:restorer") < log.index("load:embedder")
+
+
+def test_a_waiting_load_is_refused_by_name_when_the_wait_runs_out(tmp_path: Path) -> None:
+    log: list[str] = []
+
+    async def scenario() -> None:
+        entered, gate, held = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        pool = _budget_pool(
+            tmp_path,
+            log,
+            {**_loaders(log), "restorer": _gated(log, "restorer", entered, gate)},
+            load_wait=0.1,
+            **SMALL_BUDGET,
+        )
+        leased: list[str] = []
+        first = asyncio.create_task(_hold(pool, "restorer", held, leased))
+        await entered.wait()
+        with pytest.raises(ConceptModelPoolError, match=r"embedder.*restorer \(loading\)"):
+            await _touch_in_order(pool, ("embedder",))
+        # The refused waiter held nothing: the load it waited for still completes.
+        gate.set()
+        await _until(lambda: bool(leased))
+        held.set()
+        await first
+        assert pool._reserved == {}
+        await pool.aclose()
+
+    asyncio.run(scenario())
+    assert "load:embedder" not in log
+
+
+def test_a_cancelled_waiter_releases_nothing_it_does_not_hold(tmp_path: Path) -> None:
+    log: list[str] = []
+
+    async def scenario() -> None:
+        entered, gate = asyncio.Event(), asyncio.Event()
+        pool = _budget_pool(
+            tmp_path,
+            log,
+            {**_loaders(log), "restorer": _gated(log, "restorer", entered, gate)},
+            **SMALL_BUDGET,
+        )
+        first = asyncio.create_task(_touch_in_order(pool, ("restorer",)))
+        await entered.wait()
+        second = asyncio.create_task(_touch_in_order(pool, ("embedder",)))
+        await asyncio.sleep(0.05)
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        # The load's own reservation is intact (the cancelled waiter never took one).
+        assert pool._reserved == {"restorer": 1}
+        gate.set()
+        await first
+        assert pool._reserved == {}
+        assert (await pool.snapshot())["restorer"] == "running"
+        await _touch_in_order(pool, ("embedder",))
+        await pool.aclose()
+
+    asyncio.run(scenario())
+    assert log.count("load:restorer") == 1
+
+
+@pytest.mark.parametrize("how", ["cancelled", "failed"])
+def test_a_load_that_does_not_complete_releases_its_reservation(tmp_path: Path, how: str) -> None:
+    log: list[str] = []
+
+    async def scenario() -> None:
+        entered, gate = asyncio.Event(), asyncio.Event()
+        pool = _budget_pool(
+            tmp_path,
+            log,
+            {
+                **_loaders(log),
+                "restorer": _gated(log, "restorer", entered, gate, fail=how == "failed"),
+            },
+            **SMALL_BUDGET,
+        )
+        first = asyncio.create_task(_touch_in_order(pool, ("restorer",)))
+        await entered.wait()
+        second = asyncio.create_task(_touch_in_order(pool, ("embedder",)))
+        await asyncio.sleep(0.05)
+        assert not second.done()
+        if how == "cancelled":
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        else:
+            gate.set()
+            with pytest.raises(RuntimeError, match="load failed"):
+                await first
+        # The budget the load held is free again: the waiter loads beside nothing.
+        await asyncio.wait_for(second, 5.0)
+        assert pool._reserved == {}
+        assert await pool.snapshot() == {
+            "restorer": "stopped",
+            "reranker": "stopped",
+            "embedder": "running",
+        }
+        await pool.aclose()
+
+    asyncio.run(scenario())
+    assert "load:embedder" in log
+
+
+def test_an_in_flight_stop_counts_as_freeable_capacity(tmp_path: Path) -> None:
+    # Review R2. The embedder needs both the restorer and the reranker gone: the idle reranker is
+    # evicted and the restorer, already stopping, is waited for rather than counted as blocking.
+    log: list[str] = []
+
+    async def scenario() -> None:
+        entered, gate = asyncio.Event(), asyncio.Event()
+
+        async def load_restorer() -> GatedBackend:
+            log.append("load:restorer")
+            return GatedBackend("restorer", log, entered, gate)
+
+        pool = _budget_pool(
+            tmp_path, log, {**_loaders(log), "restorer": load_restorer}, **SMALL_BUDGET
+        )
+        await _touch_in_order(pool, ("restorer", "reranker"))
+        stopping = asyncio.create_task(pool._manager.stop_idle("restorer"))
+        await entered.wait()
+        assert (await pool.snapshot())["restorer"] == "stopping"
+        request = asyncio.create_task(_touch_in_order(pool, ("embedder",)))
+        await _until(lambda: "close:reranker" in log)
+        await asyncio.sleep(0.05)
+        assert not request.done() and "load:embedder" not in log
+        gate.set()
+        await asyncio.gather(stopping, request)
+        assert await pool.snapshot() == {
+            "restorer": "stopped",
+            "reranker": "stopped",
+            "embedder": "running",
+        }
+        await pool.aclose()
+
+    asyncio.run(scenario())
+    assert log.index("close:restorer") < log.index("load:embedder")
+
+
+def test_an_in_flight_stop_that_makes_room_alone_is_awaited_before_evicting_anyone(
+    tmp_path: Path,
+) -> None:
+    # Review R6. Only RAM is short (18 > 16 GiB): the restorer's stop in flight frees enough, so
+    # the idle reranker must stay loaded.
+    log: list[str] = []
+
+    async def scenario() -> list[tuple[str, str, str, str]]:
+        entered, gate = asyncio.Event(), asyncio.Event()
+
+        async def load_restorer() -> GatedBackend:
+            log.append("load:restorer")
+            return GatedBackend("restorer", log, entered, gate)
+
+        pool = _budget_pool(
+            tmp_path,
+            log,
+            {**_loaders(log), "restorer": load_restorer},
+            ram_budget_bytes=16 * GIB,
+            cpu_threads_budget=8,
+        )
+        await _touch_in_order(pool, ("restorer", "reranker"))
+        stopping = asyncio.create_task(pool._manager.stop_idle("restorer"))
+        await entered.wait()
+        request = asyncio.create_task(_touch_in_order(pool, ("embedder",)))
+        await asyncio.sleep(0.05)
+        assert not request.done() and "close:reranker" not in log
+        gate.set()
+        await asyncio.gather(stopping, request)
+        states = await pool.snapshot()
+        assert states == {"restorer": "stopped", "reranker": "running", "embedder": "running"}
+        events = _eviction_log(pool)
+        await pool.aclose()
+        return events
+
+    assert asyncio.run(scenario()) == []
+    assert log.index("close:restorer") < log.index("load:embedder")
+
+
+def test_the_lru_order_follows_the_last_release_of_overlapping_uses(tmp_path: Path) -> None:
+    # Review R3. The restorer is acquired first but returned last, so the reranker is the
+    # least recently used (stamping only at acquire would evict the restorer).
+    log: list[str] = []
+
+    async def scenario() -> list[tuple[str, str, str, str]]:
+        pool = _budget_pool(tmp_path, log, ram_budget_bytes=16 * GIB, cpu_threads_budget=8)
+        async with pool.use("restorer"), pool.use("reranker"):
+            pass
+        async with pool.use("embedder"):
+            pass
+        events = _eviction_log(pool)
+        await pool.aclose()
+        return events
+
+    assert asyncio.run(scenario()) == [("evicted", "reranker", "embedder", "ram_budget_bytes")]

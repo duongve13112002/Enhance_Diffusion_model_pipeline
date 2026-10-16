@@ -455,6 +455,82 @@ def test_async_stop_idle_raises_a_failed_stop_and_keeps_the_member_failed() -> N
     assert _run(scenario()) == ["stop"]
 
 
+def test_async_acquire_running_leases_only_a_running_member_and_never_starts_one() -> None:
+    async def scenario() -> tuple[list[bool], list[str], list[Any]]:
+        log: list[str] = []
+        manager = _async_warm(idle_grace_seconds=0.3)
+
+        async def start() -> None:
+            log.append("start")
+
+        async def stop() -> None:
+            log.append("stop")
+
+        await manager.register("model", start=start, stop=stop, footprint=_footprint())
+        leased = [await manager.acquire_running("model") is not None]  # Stopped: not started.
+        assert await manager.snapshot() == {"model": (ResourceState.STOPPED, 0)}
+        await (await manager.acquire("model")).release()  # Running, idle timer armed.
+        lease = await manager.acquire_running("model")
+        leased.append(lease is not None)
+        assert await manager.snapshot() == {"model": (ResourceState.RUNNING, 1)}
+        # The lease cancelled the idle timer: the grace passes and the member is still loaded.
+        await asyncio.sleep(0.6)
+        states = [await manager.snapshot()]
+        assert lease is not None
+        await lease.release()
+        await asyncio.sleep(0.6)
+        states.append(await manager.snapshot())
+        await manager.aclose()
+        return leased, log, states
+
+    leased, log, states = _run(scenario())
+    assert leased == [False, True]
+    assert log == ["start", "stop"]
+    assert states == [{"model": (ResourceState.RUNNING, 1)}, {"model": (ResourceState.STOPPED, 0)}]
+
+
+def test_async_acquire_running_does_not_wait_for_a_start_or_a_stop_in_flight() -> None:
+    async def scenario() -> tuple[list[bool], list[str]]:
+        log: list[str] = []
+        manager = _async_warm(idle_grace_seconds=60)
+        starting, start_gate = asyncio.Event(), asyncio.Event()
+        stopping, stop_gate = asyncio.Event(), asyncio.Event()
+
+        async def start() -> None:
+            starting.set()
+            await start_gate.wait()
+            log.append("start")
+
+        async def stop() -> None:
+            stopping.set()
+            await stop_gate.wait()
+            log.append("stop")
+
+        await manager.register("model", start=start, stop=stop, footprint=_footprint())
+        loading = asyncio.create_task(manager.acquire("model"))
+        await starting.wait()
+        answers = [await asyncio.wait_for(manager.acquire_running("model"), 1.0) is not None]
+        start_gate.set()
+        await (await loading).release()
+        evicting = asyncio.create_task(manager.stop_idle("model"))
+        await stopping.wait()
+        answers.append(await asyncio.wait_for(manager.acquire_running("model"), 1.0) is not None)
+        stop_gate.set()
+        assert await evicting is True
+        await manager.aclose()
+        return answers, log
+
+    assert _run(scenario()) == ([False, False], ["start", "stop"])
+
+
+def test_async_acquire_running_refuses_an_unknown_member() -> None:
+    async def scenario() -> None:
+        with pytest.raises(ResourceLifecycleError, match="Unknown"):
+            await _async_warm().acquire_running("missing")
+
+    _run(scenario())
+
+
 def _execution(**overrides: Any) -> ExecutionSettings:
     pool = {
         "approval_decision": "320",

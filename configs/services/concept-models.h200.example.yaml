@@ -32,6 +32,9 @@ concept_model_pool:
   idle_grace_seconds: 900.0
   allow_warm_pool: true
   teardown_seconds: 10.0
+  # PM decision pending user review (R3-RESIDUAL-P3): a request blocked by another member's load
+  # waits at most this long; equals the 300 s load timeout of the restorer and reranker profiles.
+  load_wait_seconds: 300.0
   warm_pool:
     approval_decision: '399'
     profile_label: h200-concept-models
