@@ -91,3 +91,64 @@ Reviewer: Sonnet 5.5 (fresh, read-only; single pass, decisions 112, 130). Read-o
 | Not run | Lint, mypy, full suite (brief). The Gemini review was not awaited. |
 
 Scratch `.tmp/spaced-rev/` removed after writing this section.
+
+## Fix 1 (review RETURN: P1 split cues, R2, R3)
+
+Step 0 (fix round of an approved task; the PM brief is the approved plan, so work continues). Unknown: which gap set keeps real prose out (answered by measurement). Plan: (1) red tests; (2) piece scan in `_spaced_letter_cues` (any-length word pieces, >= 2, along `_SPACED_PREFIXES`, bounded by the longest cue); (3) spaced slash and `n't` contraction cues; (4) over-refusal measurement before/after on `data/requirement_experiment/`; (5) checks, docs, report. Finish line: every brief input refuses, the Hypothesis split property is green in `ci` and `explore`, the measurement table is written, lint and mypy are clean.
+
+## Fix 1 report
+
+**Result.** R1 (P1) fixed as a class: `_spaced_letter_cues` now scans pieces (consecutive word tokens of any length, >= 2) along `_SPACED_PREFIXES`; the inner loop stops when the joined skeleton leaves the prefix set, so each added piece adds >= 1 letter and the loop is bounded by the longest cue (linear). All brief inputs refuse (`kh ô n g có mũ`, `kh ông có mũ`, `k hông có mũ`, `ch ư a có mũ`, `ch ưa`, `đ ừ ng có mũ`, `đ ừng vẽ mũ`, `n ot a hat`, `no t a hat`, `w ithout hat`) plus 29 split rows and a Hypothesis property. R2 fixed as a class: `_SPACED_SLASH_CUES` (`w / o`, `w / out`) and `_spaced_contraction_cues` (`s h a n ' t`, `shan ' t`). R3 documented (docs and N083). Not committed.
+
+**Gap restriction (stated, measured).** The brief allowed restricting the set. Single-letter-only windows keep any separator (unchanged). Once any piece is longer than a letter, every gap must be a plain separator (whitespace, `-`, `.`, `_`, blank symbols; default-ignorables only beside a visible separator), and a clitic tail (`s t d m ll re ve` after an apostrophe) never starts a window. Reason: without the clitic guard 11 docs sentences change (`it's in`, `Mary's in`); with any separator between pieces 14 change (`N = 2, on`, `3 s in`). Invisible-only gaps are left to the skip view so the `bàn` accent exemption still holds. The joined views keep a trailing apostrophe in a token's span, so `_letters_end` strips it for the gap check (`` `sed -n` on a file`` admitted).
+
+**Over-refusal measurement** (`950e9540` vs final code, whole-gate verdict `denial_refusal`):
+
+| Corpus | Items | Refused before / after | Verdict changes |
+|---|---|---|---|
+| `data/requirement_experiment/` prompts (`note.txt`, `extra_cases.txt` numbered items) | 111 | 35 / 35 | 0 |
+| same files, every non-empty line | 122 | 45 / 45 | 0 |
+| sentences of `docs/` (frozen corpus) | 23,726 | 9,045 / 9,053 | 8 (all None -> negation_cue, none a real negation) |
+
+The 8 docs changes, cue span in brackets: `editors.md:480` [`s in`] (unit text "425-460 s in WP12-B2"), `N033:53` [`s in`] ("46 s load ... 9-12 s in the other runs"), `N067:15` [`n`, `E`] (`` `R:n`, `E:n` ``), `N078:336` [`G9 (A`], `N083:76` [`k h ô n g`, `đ-ừ-n-g`, `K O`: the residual text quoting its own cues], `N087:57` [`N or`] ("N or more"), `R3-experiment-gap-audit.md:218` and `:234` [`G-A`]. None of the 111 experiment prompts changes, so there is no product regression on the pre-registered set. Product regression class on prose outside it: a unit `s` or a lone letter followed by a short real word (`s in`, `n on`, `N or`, `n E`).
+Proposed tightening for the PM (not implemented; tables untouched, fail-closed stays): (a) a lone letter directly after a digit and before a word (`425 s in`) is a unit, not a piece; (b) a lone-letter piece followed by a real word needs a non-capital letter run of >= 2 pieces; (c) an exemption table for real compounds (`a void`, `re-moved`), in the `_COMPOUND_ENTRIES` style. Each would reopen a fail-open path, so the PM decides.
+
+**Checks (each once on the final bytes unless stated).**
+- Red first: the new refusal tests failed at `9c33dff5` (before the code edit).
+- Gate test set (14 files, `test_slot`, `-n 2`): 2818 passed, 1 failed on the run before the last test edit (my own new row `pas, sin`, which is itself a cue); row removed; the spaced_vi + nofamily files re-run: 504 passed (`ci` profile).
+- Hypothesis `explore` (`-k property`, spaced_vi + nofamily): 8 passed.
+- Mutants (12, scratch `src`, `image_correction.__file__` asserted, focused tests only): M1 piece gap loses `-._`; M2 longer piece keeps every separator; M3 clitic tail starts a window; M4 slash table loses `wout`; M5 slash needs another first letter; M6 contraction accepts a lone `n`; M7 contraction drops the ends-in-`n` test; M8 one piece counts; M9 windows start at single letters only; M10 clitic list loses `s`; M11 contraction needs no apostrophe; M12 `_letters_end` keeps the apostrophe: 12 killed, 0 survived (baseline 165 passed). M7 survived in the earlier replay and was killed after adding `cat ' t` and `the cats ' t shirt`.
+- `ruff check`: All checks passed. `ruff format --check`: "2 files already formatted". flake8: exit 0. mypy (win32 and linux, `--cache-dir` under `.tmp`): "Success: no issues found in 1 source file" both.
+- `not_run`: full test suite (worktrees never run it; Ubuntu CI is canonical); mypy on the test file; GPU, network, paid calls (out of scope).
+
+**Configuration audit.** Configuration impact: None (cue tables are safety-bound; no model, provider, path, device, worker, budget, threshold, timeout or retry added or changed).
+
+| Row | Item | Class | Evidence |
+|---|---|---|---|
+| 1 | `_SPACED_CUES` (derived from all cue tables) | safety-bound | table test vs independent oracle |
+| 2 | `_SPACED_PREFIXES` (derived; now includes slash cues) | safety-bound | prefix-table test; M9 killed |
+| 3 | `_SPACED_SLASH_CUES` (`wo`, `wout`) | safety-bound | slash rows; M4, M5 killed |
+| 4 | `_PIECE_GAP` (`-._`) | safety-bound (what separates the pieces of a spelled-out word) | M1 killed |
+| 5 | `_CLITIC_TAILS` (`s t d m ll re ve`) | safety-bound (English clitics; admitted prose) | clitic tests; M3, M10 killed |
+| 6 | `len(skeleton) > 1` in contraction, `pieces > 1` | safety-bound | M6, M8 killed |
+| 7 | linear-time test bounds (3.5x, 60 s) | test-only | `test_a_long_near_cue_run_of_pieces_is_linear` |
+
+No user or deployment value exists in the changed path, so there is no override or refusal test to add. Retained literals in the changed path: none classified `defect`.
+
+**Handoff.**
+- **Current status:** fix round 1 implemented, tested, linted, measured; not committed.
+- **What was already done:** class fix for R1 and R2, R3 documentation, tests (refusals, keep-real rows, Hypothesis split property, linear-time), 12 mutants, over-refusal measurement, docs (`docs/generation-pipeline.md`, N083). Scratch deleted.
+- **What the next agent must do:** review the delta (gap restriction and clitic guard are the new judgement calls); the PM decides whether to adopt tightening (a)-(c) for the 8 docs over-refusals and the short-capital residuals; commit.
+- **What must not be repeated:** the red run at `9c33dff5`, the 12 mutants, the 111-prompt measurement (0 changes), the 14-file gate set (green on the final source bytes; only a test row changed afterwards).
+
+## AUTO PROGRESS 2026-10-16T11:27:58+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-gate-spaced-vi):
+  - `## r3-gate-spaced-vi-20261016`
+  - `M docs/generation-pipeline.md`
+  - `M docs/note/N083-generation-n-batching-negation-scripts.md`
+  - `M src/image_correction/generation_keyword_gate.py`
+  - `M tasks/R3_GATE_SPACED_VI_TASK.md`
+  - `M tests/unit/test_generation_keyword_gate_spaced_vi.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/tests/unit/test_generation_keyword_gate_spaced_vi.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/src/image_correction/generation_keyword_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-fix/probe2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-fix/remeasure_docs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/tasks/R3_GATE_SPACED_VI_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-fix/variants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-fix/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/docs/note/N083-generation-n-batching-negation-scripts.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/docs/generation-pipeline.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-fix/pairs.py`
+- last assistant text: Running lint with literal paths (the guard rejects computed command names).

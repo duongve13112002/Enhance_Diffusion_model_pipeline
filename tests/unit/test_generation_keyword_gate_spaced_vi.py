@@ -1,8 +1,10 @@
 """Letter-spaced Vietnamese and foreign negation (R3-GATE-SPACED-VI, R-239, R-050).
 
-Invariant under test (``generation_keyword_gate``), a fail-closed allowlist: a window of
-single-letter words (any separators, NFC or NFD, any case) whose joined ASCII skeleton equals
-the skeleton of ANY denial cue of ANY cue table is a cue, never lifted. The only things that
+Invariant under test (``generation_keyword_gate``), a fail-closed allowlist: a window of two or
+more words of any length (NFC or NFD, any case; single letters take any separator, longer pieces
+a space, hyphen, dot or underscore) whose joined ASCII skeleton equals the skeleton of ANY denial
+cue of ANY cue table is a cue, never lifted; the open ``w/o`` and ``n't`` cues count spaced too.
+Review R1 of this task: a cue split into pieces of any length used to leak. The only things that
 free a cue word, the seven no-family words and the compound table (decisions 385, 389), free a
 whole raw token at its own position, so they never apply to a spelled-out run: ``n ô`` and
 ``k h ô n g gian`` refuse. Benign single letters (``U S A``, ``A B C``) stay admitted; the
@@ -313,12 +315,235 @@ def test_benign_single_letter_runs_are_admitted(text: str) -> None:
     assert denial_cue_spans(text) == (), text
 
 
-@pytest.mark.parametrize("text", ["kh ô n g", "k h ông", "n ot", "ch ư a"])
-def test_pinned_residual_a_cue_split_into_letters_and_a_longer_piece_is_admitted(
-    text: str,
+# --- F1-R: a cue split into pieces of any length (review R1 of R3-GATE-SPACED-VI) ----------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "kh ô n g có mũ",
+        "kh ông có mũ",
+        "k hông có mũ",
+        "k h ông có mũ",
+        "kh ô ng có mũ",
+        "ch ư a có mũ",
+        "ch ưa có mũ",
+        "ch ưa",
+        "đ ừ ng có mũ",
+        "đ ừng vẽ mũ",
+        "đừ n g vẽ mũ",
+        "n ot a hat",
+        "no t a hat",
+        "w ithout hat",
+        "wi thout hat",
+        "with out hat",
+        "I n ot",
+        "kh-ông có mũ",
+        "kh.ông có mũ",
+        "kh_ông có mũ",
+        "KH ÔNG có mũ",
+        "khô ng",
+        "kho ng",
+        "kh o ng",
+        "tr ừ rượu",
+        "thi ếu",
+        "ngo ại",
+        "a void",
+        "ex cept",
+    ],
+)
+def test_a_cue_split_into_pieces_of_any_length_refuses(text: str) -> None:
+    assert denial_refusal(text) == NEGATION_CUE, text
+    assert denial_cue_spans(text), text
+    assert _keyword_refused(text), text
+
+
+def test_a_split_cue_span_runs_from_the_first_to_the_last_piece() -> None:
+    assert denial_cue_spans("vẽ kh ông có mũ") == ((3, 9),)
+    assert denial_cue_spans("n ot hat") == ((0, 4),)
+    assert denial_cue_spans("draw wi thout hat") == ((5, 13),)
+
+
+def test_a_split_cue_is_never_lifted() -> None:
+    for text in ("kh ông", "ch ưa", "wi thout", "ba n"):
+        cues = gate.denial_cues(text)
+        assert cues, text
+        assert all(key is None for _, _, key in cues), text
+        assert gate._denial(text, lambda start, end, key: True) == NEGATION_CUE, text
+
+
+def test_split_pieces_across_other_punctuation_are_not_one_cue() -> None:
+    # Pieces of two different phrases ("N = 2, on", "it's in") are no spelled-out word: only
+    # a space, hyphen, dot or underscore may sit between pieces once a piece is longer than a
+    # letter (single letters keep every separator, as before).
+    for text in (
+        "it's in the garden",
+        "N = 2, on a hill",
+        "a pot, hole",
+        "Mary's in a hat",
+        "the `sed -n` on a file",  # a grave accent is an apostrophe look-alike
+    ):
+        assert denial_refusal(text) is None, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "it's in the garden",
+        "he's in a hat",
+        "I'm in a hat",
+        "they'd in the rain",
+        "we'll in the sea",
+        "we're in the sea",
+        "we've in the sea",
+    ],
+)
+def test_a_clitic_tail_never_starts_a_window(text: str) -> None:
+    # "'s" + "in" would read "sin" (a Spanish negator); a clitic belongs to the word before it.
+    assert denial_refusal(text) is None, text
+
+
+@pytest.mark.parametrize("text", ["x'n ot hat", "a 'n ot hat", "x'k hông có mũ", "it's n ot hat"])
+def test_an_apostrophe_before_a_piece_does_not_hide_the_cue(text: str) -> None:
+    assert denial_refusal(text) == NEGATION_CUE, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "N or more",  # "nor"
+        "the file n on a disk",  # "non"
+        "exposure 2 s in low light",  # "sin"
+        "re-moved the dust",  # "removed"
+        "can not",  # "cannot" (also "not")
+        "now here",  # "nowhere"
+    ],
+)
+def test_the_piece_scan_over_refusals_are_pinned(text: str) -> None:
+    # Accepted (fail-closed, measured on the docs corpus: about 0.04 % of sentences and no
+    # requirement-experiment prompt): two ordinary words, or a letter and a word, whose letters
+    # join to a cue skeleton. Listed in docs/generation-pipeline.md.
+    assert denial_refusal(text) in DENIAL_REFUSALS, text
+
+
+def test_pieces_joined_by_an_invisible_character_are_left_to_the_word_rules() -> None:
+    # No visible separator: the skip view reads one word and applies the word rules, so the
+    # marked syllable "bàn" (table) stays free while "không" split by a ZWSP still refuses.
+    zero_width = chr(0x200B)
+    assert denial_refusal(f"b{zero_width}àn") is None
+    assert denial_refusal(f"kh{zero_width}ông có mũ") == NEGATION_CUE
+    assert denial_refusal(f"b{zero_width} àn") == NEGATION_CUE  # a visible separator joins
+
+
+_PIECE_SEPARATORS = (" ", "-", ".", "_", " - ", ". ", "..", "  ", "\t", " ", "-_")  # noqa: RUF001
+_CUE_WORDS = [
+    word
+    for word in _all_table_words()
+    if word.isalpha() and len(unicodedata.normalize("NFC", word)) >= 2 and len(_plain(word)) >= 2
+]
+
+
+@given(
+    word=st.sampled_from(_CUE_WORDS),
+    mask=st.integers(min_value=0, max_value=2**24),
+    separators=st.lists(st.sampled_from(_PIECE_SEPARATORS), min_size=1, max_size=5).map(tuple),
+    form=st.sampled_from(_FORMS),
+    upper=st.booleans(),
+    before=st.sampled_from(["", "a ", "draw ", "I "]),
+    after=st.sampled_from(["", " hat", " có mũ", "."]),
+)
+def test_property_any_split_of_any_cue_into_pieces_refuses(
+    word: str,
+    mask: int,
+    separators: tuple[str, ...],
+    form: str,
+    upper: bool,
+    before: str,
+    after: str,
 ) -> None:
-    # Known residual, outside the letter-by-letter class (English "n ot" behaves the same):
-    # the gate joins single-letter words only. Listed in docs/generation-pipeline.md.
+    letters = list(unicodedata.normalize("NFC", word))
+    cuts = {index for index in range(len(letters) - 1) if mask >> index & 1}
+    cuts.add(mask % (len(letters) - 1))  # at least two pieces
+    pieces: list[str] = []
+    start = 0
+    for cut in sorted(cuts):
+        pieces.append("".join(letters[start : cut + 1]))
+        start = cut + 1
+    pieces.append("".join(letters[start:]))
+    assert len(pieces) >= 2
+    pieces = [unicodedata.normalize(form, piece.upper() if upper else piece) for piece in pieces]
+    spelled = pieces[0]
+    for position, piece in enumerate(pieces[1:]):
+        spelled += separators[position % len(separators)] + piece
+    text = before + spelled + after
+    assert denial_refusal(text) in DENIAL_REFUSALS, text.encode("unicode_escape")
+    assert _keyword_refused(text), text.encode("unicode_escape")
+
+
+@pytest.mark.parametrize("separators", [(" ",), ("-",), (".",), ("_",), (" ", "-", ".")])
+def test_every_cue_of_every_table_split_in_two_refuses(separators: tuple[str, ...]) -> None:
+    checked = 0
+    for word in _CUE_WORDS:
+        letters = unicodedata.normalize("NFC", word)
+        for cut in range(1, len(letters)):
+            for form in _FORMS:
+                text = f"{letters[:cut]}{separators[0]}{letters[cut:]}"
+                text = unicodedata.normalize(form, text)
+                assert denial_refusal(text) in DENIAL_REFUSALS, text.encode("unicode_escape")
+                checked += 1
+    assert checked > 2000
+
+
+# --- R2: the open regex cues, spelled out --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "w / o hat",
+        "w/ o hat",
+        "w /o hat",
+        "w / out hat",
+        "w / o u t hat",
+        "W / O hat",
+        "w . / . o hat",
+        "s h a n ' t draw",
+        "m i g h t n ' t",
+        "o u g h t n ' t",
+        "shan ' t draw",
+        "shan 't draw",
+        "shan' t draw",
+        "might n ' t",
+        f"s h a n {chr(0x2019)} t draw",
+        "SHAN ' T draw",
+        f"shan{chr(0x2BC)} t draw",
+    ],
+)
+def test_the_slash_and_contraction_cues_refuse_when_spaced(text: str) -> None:
+    assert denial_refusal(text) == NEGATION_CUE, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "w o",
+        "w and o",
+        "w / hat",
+        "rock ' n ' roll",
+        "rock 'n' roll",
+        "the man ' s hat",
+        "sh an ' s",
+        "n ' t",
+        "d ' n t",
+        "a ' t",
+        "ten ' tea",
+        "a man t shirt",
+        "cat ' t",
+        "the cats ' t shirt",
+        "the man ' s tent",
+    ],
+)
+def test_the_spaced_slash_and_contraction_rules_keep_real_text(text: str) -> None:
     assert denial_refusal(text) is None, text
 
 
@@ -362,7 +587,11 @@ def test_every_cue_of_every_table_reads_as_a_cue_word_or_a_skeleton_cue() -> Non
 
 
 def test_the_prefix_table_covers_every_spaced_cue() -> None:
-    prefixes = {cue[:length] for cue in gate._SPACED_CUES for length in range(1, len(cue) + 1)}
+    prefixes = {
+        cue[:length]
+        for cue in gate._SPACED_CUES | gate._SPACED_SLASH_CUES
+        for length in range(1, len(cue) + 1)
+    }
     assert prefixes == gate._SPACED_PREFIXES
 
 
@@ -392,6 +621,20 @@ def test_a_long_near_cue_run_is_linear() -> None:
     started = time.monotonic()
     assert denial_refusal(unit * 40_000) is None
     assert time.monotonic() - started < 60
+
+
+@pytest.mark.parametrize("unit", ["kh ôx ", "wi tho x ", "n' t ", "s h a n ' x ", "w / x "])
+def test_a_long_near_cue_run_of_pieces_is_linear(unit: str) -> None:
+    small = _timed(unit * 10_000)
+    large = _timed(unit * 20_000)
+    assert large < 3.5 * small + 1.0, (small, large)
+    assert large < 60
+
+
+def _timed(text: str) -> float:
+    started = time.monotonic()
+    denial_refusal(text)
+    return time.monotonic() - started
 
 
 # --- F2: the retrieval view strips U+0345 like the gate ----------------------------------

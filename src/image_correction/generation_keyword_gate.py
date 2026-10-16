@@ -73,13 +73,16 @@ their ASCII skeleton, except that a marked Vietnamese syllable is no English ``b
 cue (``bàn``, ``nón``; ``_ACCENT_EXEMPT_SKELETONS``), while the core negators ``no``/``not``
 refuse every spelling except a closed list of seven real words (``nơ``, ``nốt``;
 ``_NO_FAMILY_WORDS``, decision 385), matched on the raw token after NFC and case folding and
-only without a default-ignorable character inside it. A run of single letters is read joined,
-so ``n o`` and ``n-o-t`` are the cues ``no`` and ``not`` and ``k h ô n g`` is ``không`` (every
-cue table counts, ``_SPACED_CUES``; no exemption frees a spelled-out run); a lone combining mark
-between the letters does not break the run. Seven Vietnamese compounds that hold a cue word are
-no cue (``_COMPOUND_ENTRIES``, decisions 385 and 389): exact spellings, ASCII spaces only, one
-occurrence frees only its own cue word, and a ``clause_final`` entry counts only before a
-closer or at the true end of the whole text (a slice is read with ``following``).
+only without a default-ignorable character inside it. A run of words is read joined, so ``n o``
+and ``n-o-t`` are the cues ``no`` and ``not``, ``k h ô n g`` and ``kh ông`` are ``không`` (every
+cue table counts, ``_SPACED_CUES``; no exemption frees a spelled-out run); pieces of any length
+count, but once a piece is longer than a letter only a space, hyphen, dot or underscore may sit
+between pieces (``it's in`` is not ``sin``); a lone combining mark between the pieces does not
+break the run. ``w / o`` and ``shan ' t``, the open ``w/o`` and ``n't`` cues, count spaced too.
+Seven Vietnamese compounds that hold a cue word are no cue (``_COMPOUND_ENTRIES``, decisions 385
+and 389): exact spellings, ASCII spaces only, one occurrence frees only its own cue word, and a
+``clause_final`` entry counts only before a closer or at the true end of the whole text (a
+slice is read with ``following``).
 Over-refusals are recorded in ``tasks/R3_VOCAB_WIDEN_TASK.md``.
 """
 
@@ -1047,14 +1050,15 @@ def _compound_at(
     return not after or after in _PHRASE_CLOSERS
 
 
-# Safety-bound (R3-GATE-SPACED-VI): the cue words a run of single letters may spell ("n o",
-# "n-o-t", "w.i.t.h.o.u.t", "k h ô n g", "đ ừ n g"). The skeleton of every word of every cue
-# table that ``_word_cue`` reads (zero, English, liftable, covered foreign and Vietnamese,
-# marked and plain), derived and never copied, so a cue added to a table is caught spelled out at
-# once. A spaced cue is never lifted (no ledger span covers it), and no exemption applies to
-# it: ``_NO_FAMILY_WORDS`` and ``_COMPOUND_ENTRIES`` free a whole raw token only, so "n ô" and
-# "k h ô n g gian" refuse. An invariant, fail-closed: a window of single letters whose joined
-# skeleton is a cue skeleton is a cue.
+# Safety-bound (R3-GATE-SPACED-VI): the cue words a run of words may spell piece by piece ("n o",
+# "n-o-t", "w.i.t.h.o.u.t", "k h ô n g", "đ ừ n g", "kh ông", "wi thout"). The skeleton of every
+# word of every cue table that ``_word_cue`` reads (zero, English, liftable, covered foreign and
+# Vietnamese, marked and plain), derived and never copied, so a cue added to a table is caught
+# spelled out at once. The two open cues that are no table (the ``n't`` regex and ``w/o``) have
+# their own spaced rules below. A spaced cue is never lifted (no ledger span covers it), and no
+# exemption applies to it: ``_NO_FAMILY_WORDS`` and ``_COMPOUND_ENTRIES`` free a whole raw token
+# only, so "n ô" and "k h ô n g gian" refuse. An invariant, fail-closed: a window of two or more
+# consecutive words whose joined skeleton is a cue skeleton is a cue.
 _SPACED_CUES: Final = frozenset(
     skeleton
     for skeleton in (
@@ -1065,9 +1069,22 @@ _SPACED_CUES: Final = frozenset(
     )
     if len(skeleton) > 1
 )
+# Safety-bound: the spaced spelling of ``w/o`` and ``w/out`` ("w / o hat"): a cue only when a
+# slash sits between the "w" and the next piece, so a bare "w o" stays no cue.
+_SPACED_SLASH_CUES: Final = frozenset({"wo", "wout"})
 _SPACED_PREFIXES: Final = frozenset(
-    cue[:length] for cue in _SPACED_CUES for length in range(1, len(cue) + 1)
+    cue[:length] for cue in _SPACED_CUES | _SPACED_SLASH_CUES for length in range(1, len(cue) + 1)
 )
+# Safety-bound: what may sit between two pieces of a cue once a piece is longer than a letter
+# (besides whitespace, invisible and blank characters). Any other punctuation separates phrases
+# ("it's in", "N = 2, on") and would join their words into a false cue; a run of single letters
+# keeps every separator.
+_PIECE_GAP: Final = frozenset("-._")
+# Safety-bound: the English clitics an apostrophe splits off a word ("it's", "I'm", "they'd",
+# "we'll", "we're", "we've", "don't"). Such a tail is the end of the word before it, not the first
+# piece of a spelled-out cue, so a window never starts there ("it's in" is not "sin"). Narrower
+# than any apostrophe: "x'n ot" still starts at "n".
+_CLITIC_TAILS: Final = frozenset({"s", "t", "d", "m", "ll", "re", "ve"})
 
 
 def _mark_only(token: _Token) -> bool:
@@ -1085,42 +1102,144 @@ def _invisible(token: _Token) -> bool:
     return not token.skeleton or _mark_only(token)
 
 
-def _single_letter(token: _Token) -> bool:
-    return token.kind == "word" and len(token.skeleton) == 1 and not _mark_only(token)
+def _plain_gap(text: str, left: int, right: int, extra: str = "") -> bool:
+    """Whether ``text[left:right]`` is a plain separator between two pieces of a cue.
+
+    Whitespace, hyphen, dot, underscore (``_PIECE_GAP``), blank symbols and the optional
+    ``extra`` characters, with default-ignorable characters allowed beside them; at least one
+    visible separator is required. A gap that is empty or only invisible joins the pieces into
+    one word in the skip view, which applies the word rules (``b<ZWSP>àn`` is the marked
+    syllable "bàn", no "ban"), so the piece scan leaves it alone.
+    """
+
+    gap = text[left:right]
+    return all(
+        _separator(character, extra) or is_default_ignorable(character) for character in gap
+    ) and any(_separator(character, extra) for character in gap)
 
 
-def _spaced_letter_cues(tokens: Sequence[_Token]) -> list[tuple[int, int, None]]:
-    """Cues spelled one letter per word, whatever the separators ("n o", "n-o", "n.o").
+def _separator(character: str, extra: str) -> bool:
+    return (
+        character.isspace()
+        or character in _PIECE_GAP
+        or character in extra
+        or character in _BLANK_SYMBOLS
+    )
 
-    Single letters are separate tokens, so ``_word_cue`` never sees the joined word. Every
-    window of two or more consecutive single-letter tokens is joined on the ASCII skeleton and
-    looked up in ``_SPACED_CUES`` (every cue table), also inside a longer run ("a n o hat",
-    "k h ô n g"). A token with an
-    empty skeleton or made only of combining marks (a foreign letter, a CJK run, a lone mark)
-    is no letter and no break: it is foreign or renders almost invisibly, so it is skipped
-    ("n <U+0300> o"). The cue
-    is never lifted and its span runs from the first to the last letter. A window stops growing
-    once no cue starts with its letters, so the scan is linear.
+
+def _clitic_tail(text: str, tokens: Sequence[_Token], index: int) -> bool:
+    """Whether ``tokens[index]`` is a clitic split off the word before it ("it" + "'s")."""
+
+    token = tokens[index]
+    return (
+        index > 0
+        and token.skeleton in _CLITIC_TAILS
+        and token.start > 0
+        and _is_apostrophe(text[token.start - 1])
+        and tokens[index - 1].end == token.start - 1
+    )
+
+
+def _letters_end(text: str, token: _Token) -> int:
+    """End of the token's letters: the joined views keep a trailing apostrophe in the span."""
+
+    end = token.end
+    while end > token.start and _is_apostrophe(text[end - 1]):
+        end -= 1
+    return end
+
+
+def _spaced_letter_cues(text: str, tokens: Sequence[_Token]) -> list[tuple[int, int, None]]:
+    """Cues spelled in pieces, whatever the separators ("n o", "n-o", "kh ông", "wi thout").
+
+    A piece is a word token of any length, so ``_word_cue`` never sees the joined word. Every
+    window of two or more consecutive pieces is joined on the ASCII skeleton and looked up in
+    ``_SPACED_CUES`` (every cue table), also inside a longer run ("a n o hat", "k h ô n g").
+    A run of single letters accepts every separator; once a piece is longer than a letter every
+    gap of the window must be a plain separator (``_plain_gap``), so a punctuation mark ends the
+    phrase ("it's in" is no "sin"). A token with an empty skeleton or made only of combining
+    marks (a foreign letter, a CJK run, a lone mark) is no piece and no break: it is foreign or
+    renders almost invisibly, so it is skipped ("n <U+0300> o"). The window "w" + "o" (+ "ut")
+    with a slash between "w" and the next piece is the spaced ``w/o`` cue ("w / o hat"). The cue
+    is never lifted and its span runs from the first to the last piece. Each piece adds a letter
+    and a window stops growing once no cue starts with its letters, so the scan is linear.
     """
 
     cues: list[tuple[int, int, None]] = []
     for index, first in enumerate(tokens):
-        if not _single_letter(first):
+        if first.kind != "word" or _invisible(first) or first.skeleton not in _SPACED_PREFIXES:
+            continue
+        if _clitic_tail(text, tokens, index):
             continue
         joined = ""
-        letters = 0
+        pieces = 0
+        longer = False  # a piece longer than a letter is in the window
+        plain = True  # every gap so far is a plain separator
+        slash = False
+        previous_end = first.start
         for position in range(index, len(tokens)):
             last = tokens[position]
             if _invisible(last):
+                previous_end = _letters_end(text, last)
                 continue
-            if not _single_letter(last):
+            if last.kind != "word":
+                break
+            if pieces:
+                if _plain_gap(text, previous_end, last.start):
+                    pass
+                elif joined == "w" and "/" in text[previous_end : last.start]:
+                    slash = _plain_gap(text, previous_end, last.start, "/")
+                    plain = plain and slash
+                else:
+                    plain = False
+            longer = longer or len(last.skeleton) > 1
+            if longer and not plain:
                 break
             joined += last.skeleton
             if joined not in _SPACED_PREFIXES:
                 break
-            letters += 1
-            if letters > 1 and joined in _SPACED_CUES:
+            pieces += 1
+            previous_end = _letters_end(text, last)
+            if pieces > 1 and (joined in _SPACED_CUES or (slash and joined in _SPACED_SLASH_CUES)):
                 cues.append((first.start, last.end, None))
+    return cues
+
+
+def _spaced_contraction_cues(text: str, tokens: Sequence[_Token]) -> list[tuple[int, int, None]]:
+    """Spaced ``n't`` contractions ("shan ' t", "s h a n ' t"), the open regex ``_CONTRACTION``.
+
+    A word ending in "n", an apostrophe (any look-alike, spaces allowed) and a lone "t" read
+    as ``<stem>n't`` when a letter precedes the "n": a longer word ending in "n", or a lone "n"
+    after another word. Whole table contractions ("do n ' t") are cues through
+    ``_SPACED_CUES``; this rule adds the regex's open stems ("shan't", "mightn't").
+    """
+
+    visible = [token for token in tokens if not _invisible(token)]
+    cues: list[tuple[int, int, None]] = []
+    for position in range(1, len(visible)):
+        left, right = visible[position - 1], visible[position]
+        if (
+            left.kind != "word"
+            or right.kind != "word"
+            or right.skeleton != "t"
+            or not left.skeleton.endswith("n")
+        ):
+            continue
+        gap = text[left.end : right.start]
+        if not any(_is_apostrophe(character) for character in gap) or not all(
+            _is_apostrophe(character)
+            or character.isspace()
+            or character in _BLANK_SYMBOLS
+            or is_default_ignorable(character)
+            for character in gap
+        ):
+            continue
+        if len(left.skeleton) > 1:
+            cues.append((left.start, right.end, None))
+        elif position > 1 and visible[position - 2].kind == "word":
+            stem = visible[position - 2]
+            if len(stem.skeleton) == 1 or _plain_gap(text, stem.end, left.start):
+                cues.append((stem.start, right.end, None))
     return cues
 
 
@@ -1205,7 +1324,8 @@ def denial_cues(text: str, following: str = "") -> tuple[tuple[int, int, str | N
                 continue
             elif (cue := _word_cue(token)) is not None:
                 cues.append((token.start, token.end, token.skeleton if cue[1] else None))
-        cues.extend(_spaced_letter_cues(tokens))
+        cues.extend(_spaced_letter_cues(text, tokens))
+        cues.extend(_spaced_contraction_cues(text, tokens))
         words = [token for token in tokens if token.kind == "word"]
         for left, right in itertools.pairwise(words):
             if (left.skeleton, right.skeleton) in _CUE_BIGRAMS:
