@@ -1,0 +1,29 @@
+# R3-NEGATION-VLM-SPIKE profile (decisions 358, 359, 365, 406); read by scripts/negation_vlm_spike.py.
+# Every key is required; the script has no default for any of them.
+schema_version: negation-vlm-spike-profile/1
+# Local, untracked runtime profile that enables the escalation role below with a dedicated ledger
+# (configs/evaluation/*.local.yaml is ignored). Loaded by config.load_runtime_settings.
+runtime_profile: ./configs/evaluation/r3-negation-vlm-spike-runtime.local.yaml
+# Frozen case set (untracked: data/ is ignored, decision 340) and system prompt; both are
+# refused when their bytes no longer match the sha256.
+cases_path: ./data/negation_vlm_spike/cases.jsonl
+cases_sha256: 27eb700740e0d4d44c10d2cb15aef299e95ac681d98cfc2a66475f418143af86
+prompt_path: ./prompts/negation_vlm_spike_system.txt
+prompt_sha256: 0ffe7f9d6d01ae2b40e4eda8bbd2471b5761a48ec60b2e1e97fccfdfb6effaf0
+prompt_revision: negation-vlm-spike-v1
+# Ledger role and label of every call (an existing escalation role; no new role is added).
+claude_role: verification
+escalation_trigger: per_request
+# Must equal claude.model_id and claude.escalation.model_id of the runtime profile.
+model_id: claude-haiku-5-5
+# Cases are dealt over this many calls by language, then shuffled with the seed.
+batch_count: 5
+shuffle_seed: 20261016
+# Decision 406: at most 6 billed calls (a returned HTTP 200 counts, usable or not). Calls that
+# get no response are failures: retried, never counted, and 3 in a row stop the run.
+max_billed_calls: 6
+max_consecutive_failures: 3
+call_deadline_seconds: 120.0
+# Local bound on the model's one-sentence reason (not sent as an API bound).
+max_reason_characters: 160
+output_directory: ./runs/negation-vlm-spike
