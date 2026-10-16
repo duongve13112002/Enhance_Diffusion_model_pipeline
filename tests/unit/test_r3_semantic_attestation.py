@@ -1030,8 +1030,12 @@ def test_r3_changed_guard_invalidates_a_frozen_proposal(
 ) -> None:
     composition, fixture, _ = _composition(tmp_path, project_root, monkeypatch)
     try:
-        validate_proposal_configuration(fixture.proposal, composition.resolved)
         assert isinstance(composition.resolved, ResolvedRuntimeSettings)
+        assert composition.resolved.settings.correction is not None
+        configured_chain = composition.resolved.settings.correction.candidate_policy.route_chain
+        validate_proposal_configuration(
+            fixture.proposal, composition.resolved, route_chain=configured_chain
+        )
         for guard in (
             None,
             TEST_GUARD.model_copy(update={"veto_synonyms": (("car", "automobile"),)}),
@@ -1043,7 +1047,9 @@ def test_r3_changed_guard_invalidates_a_frozen_proposal(
                 ),
             )
             with pytest.raises(ValueError, match="configuration"):
-                validate_proposal_configuration(fixture.proposal, changed)
+                validate_proposal_configuration(
+                    fixture.proposal, changed, route_chain=configured_chain
+                )
         assert proposal_semantic_vetoes(fixture.proposal) == semantic_vetoes_from_settings(
             TEST_GUARD
         )

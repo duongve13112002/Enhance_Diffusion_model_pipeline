@@ -38,6 +38,7 @@ from image_correction.correction_review_operator import (
     register_automatic_plan,
     register_human_reviewed_plan,
 )
+from image_correction.correction_runtime import correction_request_sha256
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
     runtime_config_sha256,
@@ -85,6 +86,7 @@ class Minted:
         monkeypatch: pytest.MonkeyPatch,
         *,
         stopped_plan_sha256: str | None = None,
+        user_mask: bytes | None = None,
     ) -> None:
         self.fx = placement_fixture("A3")
         self.resolved = automatic_resolved(project_root, self.fx)
@@ -107,13 +109,22 @@ class Minted:
             proposal.parent_job_id,
             actor_id=proposal.parent_actor_id,
             idempotency_key="automatic-add-mint",
-            request_sha256=proposal.parent_request_sha256,
+            request_sha256=proposal.parent_request_sha256
+            if user_mask is None
+            else correction_request_sha256(
+                proposal.parent_request,
+                source_bytes=self.fx.source_bytes,
+                reference_bundle=None,
+                user_mask=user_mask,
+            ),
             candidate_review_mode="automatic",
             deadline_at=datetime.now(UTC) + timedelta(minutes=5),
         )
         for state in (CorrectionJobState.QUEUED, CorrectionJobState.PLANNING):
             job = store.transition(job.job_id, state, expected_etag=job.etag)
         self.job_id = job.job_id
+        if user_mask is not None:
+            store.add_artifact(job.job_id, CorrectionArtifactKind.USER_MASK, "image/png", user_mask)
         stored_evidence = self.fx.stopped_evidence_bytes
         if stopped_plan_sha256 is not None:
             tampered = json.loads(stored_evidence)

@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import io
+import struct
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from PIL import Image
+from PIL import ExifTags, Image
 
 from image_correction.deliverable_label import (
     REASON_USER_MASK_EXCLUDES_PLAN,
@@ -171,13 +172,32 @@ def validate_user_mask(
             decoded.load()
             if decoded.mode != "L":
                 raise UserMaskError(MASK_NOT_BINARY)
-            # After ``load()``, so an eXIf chunk placed after the pixel data is seen too.
-            if read_exif_orientation(decoded.info.get("exif")) != _IDENTITY_ORIENTATION:
+            # After ``load()``, so an eXIf chunk placed after the pixel data is seen too. The
+            # strict parse refuses a malformed eXIf payload; ``getexif`` (Pillow 12.3.0) also
+            # reads a ``Raw profile type exif`` text chunk and an XMP ``tiff:Orientation``; its
+            # "Corrupt EXIF data" warning is an error here, so a damaged directory is refused.
+            chunk_orientation = read_exif_orientation(decoded.info.get("exif"))
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", UserWarning)
+                read_orientation = decoded.getexif().get(
+                    ExifTags.Base.Orientation, _IDENTITY_ORIENTATION
+                )
+            if (
+                chunk_orientation != _IDENTITY_ORIENTATION
+                or read_orientation != _IDENTITY_ORIENTATION
+            ):
                 raise UserMaskError(MASK_ORIENTATION_NOT_IDENTITY)
             colors = decoded.getcolors(maxcolors=_MAX_MASK_COLORS)
     except UserMaskError:
         raise
-    except (OSError, ValueError, Image.DecompressionBombError):
+    except (
+        OSError,
+        ValueError,
+        SyntaxError,
+        UserWarning,
+        struct.error,
+        Image.DecompressionBombError,
+    ):
         raise UserMaskError(MASK_NOT_AN_IMAGE) from None
     if colors is None or any(value not in {_PRESERVED, _EDITABLE} for _, value in colors):
         raise UserMaskError(MASK_NOT_BINARY)

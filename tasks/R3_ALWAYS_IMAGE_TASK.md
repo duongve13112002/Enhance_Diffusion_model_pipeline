@@ -1542,10 +1542,105 @@ Read-only delta review. Step 0 (read-only rule): scope is the brief's six checks
 
 Scratch `.tmp/b3b1-rev2/` removed. No commit made.
 
-## AUTO PROGRESS 2026-10-16T12:31:59+07:00 (PreCompact, trigger=auto)
+## B3b-1 fix 2 (plan and progress, implementer Sonnet 5.5, on `8e7a1312`; R-261, R-258; decisions 112, 130, 384, 397, 402)
+
+Step 0: the brief is the plan (finish line: F1 class fix with tests killing M1/M2 and an end-to-end masked ADD job, F2, checks, report); no separate stop (last fix round, the PM checks the delta by probes).
+- F2 done: `user_mask.py` reads `decoded.getexif()` (Pillow 12.3.0 source: `Image.getexif` reads `info["exif"]`, else the `Raw profile type exif` hex text chunk, else the XMP `tiff:Orientation`; `PngImageFile.getexif` calls `load()` first) next to the strict eXIf parse; Pillow's "Corrupt EXIF data" `UserWarning` is an error (named `mask_not_an_image`). Tests in `test_user_mask.py` (raw profile, XMP, 0/9, malformed) green.
+- F1 in progress. Sweep so far: stamps `correction_production.py:840,1069` and the check `reviewed_placement.py:646` (`validate_proposal_configuration`; callers registry `:703`, operator `:3278`, cli `:2126`) convert to the shared head. Not per-job route-order reads: `config.py:7514` (`editor_placed_mode`, profile level), `:3733`, `:9067/9142/9612/9632`; `candidate_coordinator.py:514/3147/3197/2361`; `correction_production.py:294/315/398`; `wp8_evaluation.py`; operator `_route_window` default and the fork sites `:2145/:2179` (fork children carry no mask).
+- Tests written (red first): `tests/unit/test_user_mask_route_stamp.py`; `automatic_job(user_mask=)` and `Minted(user_mask=)` added to the shared fixtures.
+- Next: `job_route_head` in `correction_production.py`, the stamp sites, `validate_proposal_configuration(route_chain=)`, then checks, mutants (M1, M2 and others), audit, report.
+
+## B3b-1 fix 2 report (implementer Sonnet 5.5, on `8e7a1312`, not committed; R-261, R-258; decisions 112, 130, 384, 397, 402)
+
+**Result.** F1 and F2 fixed as classes; F3 and F4 recorded. Last fix round: no third review, the PM checks the delta by probes.
+
+**F1 (P2) class fix.** The one shared order is `user_mask.order_routes_for_user_mask`, reached per job through `correction_production.job_route_chain`. New `job_route_head(resolved, store, job_id, capability_ids)` returns `(chain[0], capability_ids[chain[0]])` or `None` for an empty chain. Both stamping sites use it: `_accept_automatic_placement` (automatic stamp, empty chain -> `AutomaticRefusal("G02", user_mask_editor_unsupported)`, no `AUTOMATIC_PLACEMENT` artifact) and `_publish_pending_placement` (human F4 publish, empty chain -> `CorrectionProductionError(user_mask_editor_unsupported)`). `reviewed_placement.validate_proposal_configuration` took `ordered_service_ids[0]` too (a third site the reviewer did not name); it now takes `route_chain` and compares its head; callers: registry (`reviewed_authorizations.py:708`), operator `_fork_accepted_placement`, `cli._correction_placement_show`.
+
+**Sweep of every read of a configured route list or first route** (coordinator, operator, production, registry, replan, placement, config, evaluation). A source-scan test (`test_only_classified_modules_read_the_configured_route_chain`) fails when a new module reads `candidate_policy.route_chain|ordered_service_ids` without being classified.
+
+| Site | Class | Reason |
+|---|---|---|
+| `correction_production.py` automatic stamp (`_accept_automatic_placement`) | converted | `job_route_head` |
+| `correction_production.py` human publish (`_publish_pending_placement`) | converted | `job_route_head` |
+| `reviewed_placement.validate_proposal_configuration` + callers registry, operator `_fork_accepted_placement`, `cli._correction_placement_show` | converted | takes the job's chain; head compared |
+| `candidate_coordinator._eligible_routes`; operator `_job_route_chain` (window, first eligible, selected, mint, receipt); registry route binding; `_replan_automatic_placement` | already shared | `job_route_chain` / `order_routes_for_user_mask` (M1, M2 now killed) |
+| `config.py` `editor_placed_mode` (`ordered_service_ids[0]`), `:3733`, `:9067`, `:9142`, `:9612`, `:9632` | not route-order relevant | profile-level validation or capability checks over the whole chain, no per-job cursor |
+| `candidate_coordinator.py` base list `:514`, `:3147`, `:3197`, `:2361` (`_stored_plan_facts` walks every route) | not route-order relevant | the base list the shared order consumes, or an order-free walk of all routes |
+| `correction_production.py` start-up wiring and pre-review budget walk (`:294`, `:315`, `:398`) | not route-order relevant | any fitting route passes; no stamp |
+| `wp8_evaluation.py` | not route-order relevant | offline evaluation harness, no user mask |
+| operator `_route_window` default `chain=None`; fork sites (`:2145`, `:2179`) | not route-order relevant | fork children carry no mask; masked-parent forks are refused by name (`reviewed_authorizations.py` `:2424`, `correction_runtime.py` `:510`, `:624`) |
+| `automatic_placement.py:232`; `reviewed_authorizations.py:912`, `requirement_runtime.py:529`, `editor_placed_exterior.py:132` | not route-order relevant | comment / profile-level `editor_placed_mode` |
+
+Observation for the PM / B3b-2 (not changed, a profile choice): `editor_placed_mode` is profile-level and reads the configured first route; a masked ADD job on an editor-placed profile whose first route is mask-free refuses by name with G34 `EDITOR_PLACED_ROUTE_MASK_BOUND` (fail-closed).
+
+**F2 (P3).** `validate_user_mask` now also reads `decoded.getexif()` after `load()`, next to the strict `eXIf` parse. Pillow 12.3.0 source (`Image.getexif`): reads `info["exif"]`, else the `Raw profile type exif` hex text chunk (lines `[3:]` joined), else XMP `tiff:Orientation` (`XML:com.adobe.xmp` / `xmp`) when the EXIF has no orientation; `PngImageFile.getexif` calls `load()` first; "Corrupt EXIF data" is a `UserWarning`, made an error so a damaged directory is `mask_not_an_image` (a truncated TIFF raw profile was first accepted; the warning-as-error fixed it). Any orientation other than 1 from any source -> `mask_orientation_not_identity`.
+
+**F3 (P3).** No change. Graded as a test timing assumption (real-time 3 s deadline against a 2.2 s sleep in `test_automatic_p3_lifecycle::test_a_window_that_closes_after_a_candidate_returns_it_unverified`), reproduced 0 times: 20/20 and 12/12 under load (reviewer).
+
+**F4 (watch) for B3b-2.** `generation_correction.py` carries no `user_mask` in B3b-1. When B3b-2 adds a mask to the generate-then-correct path, the "better label" of decision 384 must read the stored candidate record (`REASON_USER_MASK_SOFT_GUIDE in record.reason_codes`), not a caller argument.
+
+**Tests.** New `tests/unit/test_user_mask_route_stamp.py` (11): stamp of a masked job names the hard route; an unmasked job keeps the configured first; an all-mask-free chain refuses `G02 user_mask_editor_unsupported` with no artifact; a mask-free first route is skipped; masked replan at cursor 1 through the real registry and the production `_replan_automatic_placement` (kills M1, M2); replan refuses the configured second route; human publish spy; `validate_proposal_configuration` bound to the chain head; Hypothesis property (`job_route_head` = first of the shared order); the source-scan sweep; end-to-end `MaskedAdd`: soft-first chain (soft `flux2-klein-images-edit`, hard `sdxl-images-edit`), production stamp, real `register_automatic_plan`, `CandidateCoordinator` whose soft route raises if called and whose hard-route editor spy records exactly one call. `test_user_mask.py`: orientation in a raw-profile chunk and in XMP refused, 3 malformed raw-profile payloads, XMP 0 and 9. Fixtures `automatic_job(user_mask=)` and `Minted(user_mask=)` added (store the `USER_MASK` artifact and bind `correction_request_sha256`). Four existing `validate_proposal_configuration` test calls pass `route_chain=`.
+- **Red first:** F2 raw-profile test failed on the old code ("DID NOT RAISE UserMaskError"); 10 of 11 route-stamp tests failed before the production edit (the end-to-end one with `automatic_add_proposal_invalid`, the registry refusal of the configured-route stamp).
+
+**Checks (each once on the final bytes).**
+- Neighbour set (`test_correction_*`, `test_candidate_coordinator*`, `test_automatic_*`, `test_deliverable_label*`, `test_user_mask*`, `test_reviewed_*`, `test_placement*`, `test_json_depth*`, `test_evidence_hash_scopes*`, `test_config_key_effect*`, `test_r3_semantic*`, `test_vlm_selection*`; `test_slot`, `-n 2`): 3662 passed, 1 skipped (directory links unavailable on this host), 0 failed, 576.99 s. The F3 test passed in this run.
+- Hypothesis `ci`: 11 passed; `explore`: 11 passed (`-k "head or order or stable or partition"` on the route-stamp and route-order files).
+- `ruff check`: All checks passed. `ruff format --check` (12 changed files): `12 files already formatted`. `flake8`: clean. `mypy --platform win32` and `--platform linux`: Success, no issues found in 331 source files each.
+- Mutants (scratch copy of `src tests prompts configs contracts scripts tasks`, `image_correction.__file__` asserted under the scratch, focused tests, one worker group): all 9 killed, each for a behavioural reason.
+
+| Mutant | Change | Killed by (first failure) |
+|---|---|---|
+| M1 | registry route binding reads the configured chain (`reviewed_authorizations.py:809`) | `AutomaticRefusal automatic_add_proposal_invalid` (route-stamp file) |
+| M2 | replan chain reverted to configured (`correction_production.py:934`) | `placement_route_binding_mismatch` |
+| M3 | automatic stamp back to `ordered_service_ids[0]` | `automatic_add_proposal_invalid` |
+| M4 | human publish stamp back to `ordered_service_ids[0]` | `assert (flux2-klein..., ...) == (sdxl-images..., ...)` |
+| M5 | `validate_proposal_configuration` compares the configured first route | `placement configuration or implementation changed` |
+| M6 | F2 `getexif` read removed | `DID NOT RAISE UserMaskError` |
+| M7 | `job_route_head` falls back to the configured chain on an empty chain | `('G02', 'auto...invalid') == ('G02', 'user...unsupported')` |
+| M8 | operator `_job_route_chain` unordered | `automatic_placement_attestation_un...` |
+| M9 | Pillow `UserWarning` no longer an error | `DID NOT RAISE UserMaskError` |
+
+- `not_run`: the full suite (the Ubuntu CI of a push is canonical, decisions 111, 120, 124); no GPU, no network, no paid call.
+
+**Configuration audit** (no new setting, no new profile key).
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Route a masked job starts at (stamp, registry, replan, publish) | route capability `mask_transport` of the profile chain, via `order_routes_for_user_mask` | existing capability validation; no route id in source | existing profiles | override: soft-first chain in `test_user_mask_route_stamp.py` (end-to-end); refusal: all-mask-free chain -> `G02 user_mask_editor_unsupported` | configurable |
+| Empty-chain refusal token `user_mask_editor_unsupported` | none (closed vocabulary) | reused existing token | n/a | all-mask-free test, both stamp paths | protocol-bound |
+| Mask orientation from `getexif()` | none (identity only) | non-1 orientation or damaged EXIF refused | n/a | raw-profile, XMP, 0/9, malformed tests | protocol-bound (`_IDENTITY_ORIENTATION`) |
+| Defects | none found in the changed path | | | | `defect`: none |
+
+**Honest notes.**
+- The operator got an `isinstance(resolved, ResolvedRuntimeSettings)` guard (refusal "resolved correction settings are invalid") to satisfy mypy after `validate_proposal_configuration` changed signature.
+- Signature change touches 3 source callers and 4 test calls.
+- Docs and API/contract lists untouched (docs once at acceptance).
+- The first neighbour run was cut by the harness background limit (10 min) and the second was interrupted by me while stopping stray processes of my own earlier run; the third run is the one reported.
+
+**Handoff.**
+- **Current status:** F1, F2 implemented and verified as above; uncommitted in the worktree (production: `user_mask.py`, `correction_production.py`, `reviewed_placement.py`, `reviewed_authorizations.py`, `correction_review_operator.py`, `cli.py`; tests: new `test_user_mask_route_stamp.py`, edits to `test_user_mask.py`, `test_automatic_add_record.py`, `test_automatic_add_mint.py`, `test_r3_semantic_attestation.py`, `test_vlm_selection_a2.py`; this task file).
+- **What was already done:** F1 class fix with sweep, F2, tests red first, checks, nine mutants, audit, this report.
+- **What the next agent must do:** the PM's delta probe check; commit; docs at acceptance (token reuse, orientation sources, the stamp rule); B3b-2 (F4 note; editor-placed observation).
+- **What must not be repeated:** the neighbour run, Hypothesis profiles, ruff, mypy and the nine mutants on these bytes.
+
+STOP. Do not commit.
+
+## AUTO PROGRESS 2026-10-16T12:59:02+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-always-image):
   - `## r3-always-image-20261015`
+  - `M src/image_correction/cli.py`
+  - `M src/image_correction/correction_production.py`
+  - `M src/image_correction/correction_review_operator.py`
+  - `M src/image_correction/reviewed_authorizations.py`
+  - `M src/image_correction/reviewed_placement.py`
+  - `M src/image_correction/user_mask.py`
   - `M tasks/R3_ALWAYS_IMAGE_TASK.md`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-rev2/probes/test_probe_stamp.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tasks/R3_ALWAYS_IMAGE_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-rev2/probes/test_probe_exif.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-rev2/run.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-rev2/probes/test_probe_clip.py`
-- last assistant text: Status: first flake pass was 20/20; a heavier second pass is running. Saving progress to the task file now, as the context nudge asks.
+  - `M tests/unit/test_automatic_add_mint.py`
+  - `M tests/unit/test_automatic_add_record.py`
+  - `M tests/unit/test_r3_semantic_attestation.py`
+  - `M tests/unit/test_user_mask.py`
+  - `M tests/unit/test_vlm_selection_a2.py`
+  - `?? tests/unit/test_user_mask_route_stamp.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-fix2/origin.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-fix2/mut.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_r3_semantic_attestation.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_review_operator.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/.tmp/b3b1-fix2/lint.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/tests/unit/test_user_mask_route_stamp.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/cli.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/reviewed_authorizations.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/reviewed_placement.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-always-image/src/image_correction/correction_production.py`
+- last assistant text: Now the import and the three callers.

@@ -18,7 +18,7 @@ import hashlib
 import html
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -622,7 +622,15 @@ def validate_placement_child_lineage(
         raise ValueError("placement child lineage differs from immutable proposal")
 
 
-def validate_proposal_configuration(proposal: PlacementProposal, resolved: object) -> None:
+def validate_proposal_configuration(
+    proposal: PlacementProposal, resolved: object, *, route_chain: Sequence[str]
+) -> None:
+    """Compare the proposal with the live settings; ``route_chain`` is the parent job's own.
+
+    The proposal binds the route its parent job runs first (``job_route_head``: reordered for
+    a masked job, decision 384), not the profile's configured first route.
+    """
+
     from image_correction.config import ResolvedRuntimeSettings
     from image_correction.reviewed_authorizations import runtime_config_sha256
     from image_correction.vlm_selection import configured_planner_identity
@@ -643,7 +651,8 @@ def validate_proposal_configuration(proposal: PlacementProposal, resolved: objec
         or settings.requirement_planner is None
         or proposal.planner_provider_id != QWEN_PLANNER_PROVIDER_ID
         or configured_planner_identity(resolved)[1] != proposal.planner_model_id
-        or correction.candidate_policy.ordered_service_ids[0] != proposal.service_id
+        or not route_chain
+        or route_chain[0] != proposal.service_id
         or proposal.implementation_sha256 != placement_implementation_sha256()
         or proposal.prompt_revision != PLACEMENT_REVISION
     ):

@@ -3266,6 +3266,8 @@ def _fork_accepted_placement(
         raise OperatorReviewError("placement evaluation time must include a timezone")
     store = composition.runtime.store
     resolved = composition.resolved
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise OperatorReviewError("resolved correction settings are invalid")
     claimed_child_id: str | None = None
     try:
         proposal = validate_stored_proposal(
@@ -3275,7 +3277,11 @@ def _fork_accepted_placement(
             evaluated_at=evaluated_at,
             max_metadata_bytes=_proposal_metadata_limit(resolved),
         )
-        validate_proposal_configuration(proposal, resolved)
+        validate_proposal_configuration(
+            proposal,
+            resolved,
+            route_chain=_job_route_chain(composition, resolved, proposal.parent_job_id),
+        )
         parent_job = store.get_job(proposal.parent_job_id)
         if parent_job is not None and parent_job.candidate_review_mode == "automatic":
             # The child inherits the parent's frozen mode; a person-attested child of an

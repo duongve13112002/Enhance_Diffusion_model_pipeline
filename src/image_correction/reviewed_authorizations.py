@@ -700,7 +700,13 @@ class ReviewedExecutionRegistry:
                 evaluated_at=now,
                 max_metadata_bytes=correction_settings.service.max_metadata_bytes,
             )
-            validate_proposal_configuration(proposal, self._resolved)
+            from image_correction.correction_production import job_route_chain
+
+            validate_proposal_configuration(
+                proposal,
+                self._resolved,
+                route_chain=job_route_chain(self._resolved, self._store, proposal.parent_job_id),
+            )
             validate_placement_child_lineage(self._store, proposal)
             # R3 (decision 148): authority exists only for a v2 proposal whose accept
             # binds one complete, valid human attestation; rechecked at every resolution.

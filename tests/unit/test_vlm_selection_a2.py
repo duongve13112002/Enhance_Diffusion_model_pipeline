@@ -142,11 +142,14 @@ def test_placement_proposal_binds_the_descriptor_id_not_the_wire_alias(
             "editor_seed": None,
         }
     )
-    validate_proposal_configuration(proposal, resolved)
+    chain = correction.candidate_policy.route_chain
+    validate_proposal_configuration(proposal, resolved, route_chain=chain)
     for foreign in ("qwen3.5-2b", resolved.settings.require_vision().model_alias):
         with pytest.raises(ValueError, match="placement configuration or implementation changed"):
             validate_proposal_configuration(
-                proposal.model_copy(update={"planner_model_id": foreign}), resolved
+                proposal.model_copy(update={"planner_model_id": foreign}),
+                resolved,
+                route_chain=chain,
             )
 
 

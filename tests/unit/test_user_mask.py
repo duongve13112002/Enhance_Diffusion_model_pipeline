@@ -10,7 +10,7 @@ import zlib
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from image_correction.correction_jobs import correction_request_digest
 from image_correction.deliverable_label import (
@@ -165,6 +165,68 @@ def test_identity_orientation_is_accepted_and_any_other_is_named() -> None:
 
 def test_a_malformed_exif_orientation_is_not_an_image() -> None:
     assert refused(oriented_png(None, exif=b"Exif\x00\x00garbage-not-tiff")) == MASK_NOT_AN_IMAGE
+
+
+def text_oriented_png(source: str, orientation: int) -> bytes:
+    """A mask whose orientation sits in a text chunk, not in an ``eXIf`` chunk (F2).
+
+    Pillow 12.3.0 ``Image.getexif`` falls back to a ``Raw profile type exif`` text chunk (the
+    hex payload after three header lines) and then to the XMP ``tiff:Orientation`` attribute.
+    """
+
+    info = PngImagePlugin.PngInfo()
+    if source == "raw_profile":
+        tags = Image.Exif()
+        tags[274] = orientation
+        payload = tags.tobytes()
+        info.add_text("Raw profile type exif", f"\nexif\n{len(payload):8d}\n{payload.hex()}")
+    else:
+        description = f'<rdf:Description tiff:Orientation="{orientation}"/>'
+        info.add_itxt(
+            "XML:com.adobe.xmp", f'<x:xmpmeta xmlns:x="adobe:ns:meta/">{description}</x:xmpmeta>'
+        )
+    image = Image.new("L", (WIDTH, HEIGHT), 0)
+    image.paste(255, (0, 0, 4, 3))
+    output = io.BytesIO()
+    image.save(output, format="PNG", pnginfo=info)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("source", ["raw_profile", "xmp"])
+def test_an_orientation_outside_the_exif_chunk_is_refused_like_one_inside_it(source: str) -> None:
+    for orientation in range(2, 9):
+        assert refused(text_oriented_png(source, orientation)) == MASK_ORIENTATION_NOT_IDENTITY, (
+            source,
+            orientation,
+        )
+    assert check(text_oriented_png(source, 1))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "\nexif\n       4\nzzzz",
+        "\nexif\n       4\ndeadbeef",
+        "\nexif\n       8\n4949" + "2a00" + "08000000",
+    ],
+)
+def test_a_malformed_raw_profile_exif_chunk_is_a_named_refusal(body: str) -> None:
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Raw profile type exif", body)
+    image = Image.new("L", (WIDTH, HEIGHT), 255)
+    output = io.BytesIO()
+    image.save(output, format="PNG", pnginfo=info)
+    assert refused(output.getvalue()) in {MASK_NOT_AN_IMAGE, MASK_ORIENTATION_NOT_IDENTITY}
+
+
+@pytest.mark.parametrize("value", ["0", "9"])
+def test_an_out_of_range_xmp_orientation_is_not_the_identity(value: str) -> None:
+    info = PngImagePlugin.PngInfo()
+    info.add_itxt("XML:com.adobe.xmp", f'<rdf:Description tiff:Orientation="{value}"/>')
+    image = Image.new("L", (WIDTH, HEIGHT), 255)
+    output = io.BytesIO()
+    image.save(output, format="PNG", pnginfo=info)
+    assert refused(output.getvalue()) == MASK_ORIENTATION_NOT_IDENTITY
 
 
 def test_the_source_reads_the_same_exif_orientation_the_mask_refuses() -> None:

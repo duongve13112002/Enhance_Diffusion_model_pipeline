@@ -95,10 +95,26 @@ def resolved_settings(fx: PlacementFixture, **automatic: Any) -> ResolvedRuntime
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), ROOT)
 
 
-def automatic_job(tmp_path: Path, case: str = "A3", **automatic: Any) -> AutomaticJob:
+def automatic_job(
+    tmp_path: Path, case: str = "A3", *, user_mask: bytes | None = None, **automatic: Any
+) -> AutomaticJob:
+    """The stopped ADD job; ``user_mask`` stores a labelled mask bound into the job digest."""
+
+    from image_correction.correction_runtime import correction_request_sha256
+
     fx = placement_fixture(case)  # type: ignore[arg-type]
     proposal = fx.proposal
     resolved = resolved_settings(fx, **automatic)
+    request_sha256 = (
+        proposal.parent_request_sha256
+        if user_mask is None
+        else correction_request_sha256(
+            proposal.parent_request,
+            source_bytes=fx.source_bytes,
+            reference_bundle=None,
+            user_mask=user_mask,
+        )
+    )
     store = CorrectionJobStore(
         ROOT,
         tmp_path / "jobs.sqlite3",
@@ -114,7 +130,7 @@ def automatic_job(tmp_path: Path, case: str = "A3", **automatic: Any) -> Automat
         proposal.parent_job_id,
         actor_id=proposal.parent_actor_id,
         idempotency_key="automatic-add-submit",
-        request_sha256=proposal.parent_request_sha256,
+        request_sha256=request_sha256,
         candidate_review_mode="automatic",
         deadline_at=datetime.now(UTC) + timedelta(minutes=5),
     )
@@ -126,6 +142,8 @@ def automatic_job(tmp_path: Path, case: str = "A3", **automatic: Any) -> Automat
         "application/json",
         proposal.parent_request.model_dump_json().encode("utf-8"),
     )
+    if user_mask is not None:
+        store.add_artifact(job.job_id, CorrectionArtifactKind.USER_MASK, "image/png", user_mask)
     store.add_artifact(
         job.job_id,
         CorrectionArtifactKind.SOURCE_IMAGE,
