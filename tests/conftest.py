@@ -25,7 +25,7 @@ from image_correction.language_tables import configure_language_data_root
 from tests.fixture_cleanup import OwnedFixtureDirectory
 from tests.support.ci_heartbeat import INTERVAL_VARIABLE, Heartbeat, parse_interval
 from tests.support.precision import rebind_loaded_module_attributes
-from tests.support.pytest_safety import faulthandler_timeout_refusal
+from tests.support.pytest_safety import faulthandler_timeout_refusal, rearm_stall_timer
 
 # The running process's heartbeat (zero or one entry); empty unless CI_HEARTBEAT_SECONDS is set.
 _HEARTBEAT: list[Heartbeat] = []
@@ -64,6 +64,12 @@ def pytest_configure(config: pytest.Config) -> None:
         worker = getattr(config, "workerinput", {}).get("workerid", "main")
         _HEARTBEAT.append(Heartbeat(interval, worker, os.dup(sys.__stderr__.fileno())))
         _HEARTBEAT[0].start()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_exception_interact(node: object) -> None:
+    """Keep the stall timer running through the teardown of a failed test (R3-CI-FIX10)."""
+    rearm_stall_timer(node)
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:

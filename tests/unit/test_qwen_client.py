@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import time
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from threading import Event
@@ -1395,12 +1396,13 @@ async def test_async_managed_pool_bounds_client_close_before_lease_release(
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     client_close_cancelled = asyncio.Event()
     lease_released = Event()
+    close_unblocked = asyncio.Event()
 
     class Supervisor:
         base_url = "http://127.0.0.1:8083/v1"
 
     class Pool:
-        maximum_stop_seconds = 0.03
+        maximum_stop_seconds = 0.1
 
         @contextmanager
         def lease(self, **_kwargs: Any):
@@ -1415,7 +1417,9 @@ async def test_async_managed_pool_bounds_client_close_before_lease_release(
             yield cast(AsyncQwenClient, object())
         finally:
             try:
-                await asyncio.Event().wait()
+                # Only the pool's cancellation may end this wait; the test's finally also
+                # unblocks it so a regression fails an assertion instead of hanging loop teardown.
+                await close_unblocked.wait()
             finally:
                 client_close_cancelled.set()
 
@@ -1425,15 +1429,91 @@ async def test_async_managed_pool_bounds_client_close_before_lease_release(
         stage="planner",
         client_context_builder=build,
     )
+    # The first config build in a process is slow (cold imports and validators); it must not
+    # spend the 0.3 s client-close budget this test measures.
+    qwen_client_config_from_settings(resolved, stage="planner", base_url=Supervisor.base_url)
     started = asyncio.get_running_loop().time()
 
-    with pytest.raises(QwenClientError) as caught:
-        async with clients.lease(started + 0.08, started + 0.03):
-            pass
+    try:
+        async with asyncio.timeout(10):
+            with pytest.raises(QwenClientError) as caught:
+                async with clients.lease(started + 0.4, started + 0.15):
+                    pass
+        elapsed = asyncio.get_running_loop().time() - started
+    finally:
+        close_unblocked.set()
 
     assert caught.value.code == "deadline_exceeded"
-    assert asyncio.get_running_loop().time() - started < 0.08
+    assert elapsed < 0.4
     assert client_close_cancelled.is_set()
+    assert lease_released.is_set()
+
+
+@pytest.mark.asyncio
+async def test_async_managed_pool_closes_client_when_its_cleanup_budget_is_already_spent(
+    project_root: Path,
+) -> None:
+    """A slow lease start that spends the client-close budget must still close the client.
+
+    Skipping the close left the client open and its close generator suspended; the event loop's
+    teardown then awaited that generator forever, after the test had already failed.
+    """
+
+    from image_correction.config import load_runtime_settings
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    close_started = asyncio.Event()
+    close_cancelled = asyncio.Event()
+    close_unblocked = asyncio.Event()
+    lease_released = Event()
+
+    class Supervisor:
+        base_url = "http://127.0.0.1:8083/v1"
+
+    class Pool:
+        maximum_stop_seconds = 0.03
+
+        @contextmanager
+        def lease(self, **_kwargs: Any):
+            # Labelled slow start: the client-close budget (absolute deadline minus the stop
+            # allowance, 0.05 s after `started`) is spent before the client is even built.
+            time.sleep(0.15)
+            try:
+                yield Supervisor()
+            finally:
+                lease_released.set()
+
+    @asynccontextmanager
+    async def build(_config: QwenClientConfig):
+        try:
+            yield cast(AsyncQwenClient, object())
+        finally:
+            close_started.set()
+            try:
+                await close_unblocked.wait()
+            except asyncio.CancelledError:
+                close_cancelled.set()
+                raise
+
+    clients = AsyncManagedQwenClientPool(
+        resolved,
+        pool=Pool(),  # type: ignore[arg-type]
+        stage="planner",
+        client_context_builder=build,
+    )
+    started = asyncio.get_running_loop().time()
+
+    try:
+        async with asyncio.timeout(10):
+            with pytest.raises(QwenClientError) as caught:
+                async with clients.lease(started + 0.08, started + 0.03):
+                    pass
+    finally:
+        close_unblocked.set()
+
+    assert caught.value.code == "deadline_exceeded"
+    assert close_started.is_set(), "the exhausted budget skipped the client close"
+    assert close_cancelled.is_set(), "the close was not cancelled at the exhausted budget"
     assert lease_released.is_set()
 
 
