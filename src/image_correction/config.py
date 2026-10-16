@@ -8476,8 +8476,10 @@ class MergedVlmSettings(FrozenConfigModel):
     per retrieved concept (``merged_vlm_contract``). ``off`` keeps the separate planner,
     enhancer and negation judge. ``local_attempts`` bounded local calls run first; every
     deadline and limit is a profile value, never a source constant. ``candidate_check`` says
-    whether a rewrite that the structured ledger cannot cover costs a second VLM call (generation
-    only; the edit rewrite is checked structurally in this batch). The stage deadline is derived
+    whether a rewrite that the structured ledger cannot cover costs further VLM calls: for
+    generation one ledger-extraction call (the enhancer), for the edit rewrite the candidate-ledger
+    extraction plus the per-requirement equivalence judgement (``merged_vlm_equivalence``), both
+    capped together by ``edit_check_timeout_seconds``. The stage deadline is derived
     from ``local_attempts``, ``local_timeout_seconds`` and ``escalation_timeout_seconds``
     (:meth:`stage_seconds`); ``mode: on`` needs an injected concept source
     at assembly and the cross-field rules of ``RuntimeSettings.validate_merged_vlm``.
@@ -8497,6 +8499,10 @@ class MergedVlmSettings(FrozenConfigModel):
     # that a generation prompt may not repeat (``merged_reference_leak``).
     reference_leak_min_span_bytes: StrictInt = Field(ge=1)
     candidate_check: Literal["structured_only", "structured_then_vlm"]
+    # R3-MERGED-VLM M3c: the cap on the whole edit rewrite check (candidate-ledger extraction and
+    # equivalence judgement, one deadline for both calls). Read only under ``structured_then_vlm``;
+    # a timeout refuses the rewrite and costs nothing else. Unmeasured until the GPU round.
+    edit_check_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -8524,6 +8530,17 @@ class MergedVlmSettings(FrozenConfigModel):
             + self.escalation_timeout_seconds
             + cleanup_timeout_seconds
         )
+
+    def edit_stage_seconds(self, cleanup_timeout_seconds: float) -> float:
+        """The edit planning budget: the merged stage plus the rewrite check when it is enabled.
+
+        The check's cap is a work budget; like the merged call it carries its own cleanup reserve.
+        """
+
+        stage = self.stage_seconds(cleanup_timeout_seconds)
+        if self.candidate_check == "structured_then_vlm":
+            return stage + self.edit_check_timeout_seconds + cleanup_timeout_seconds
+        return stage
 
 
 class RuntimeSettings(FrozenConfigModel):
@@ -10201,11 +10218,14 @@ class RuntimeSettings(FrozenConfigModel):
                 "cleanup reserve) must fit generation_pipeline.deadlines.planning_seconds "
                 f"(needs {stage:g} seconds)"
             )
-        if correction is not None and stage > correction.service.planning_timeout_seconds:
+        edit_stage = merged.edit_stage_seconds(planner.cleanup_timeout_seconds)
+        if correction is not None and edit_stage > correction.service.planning_timeout_seconds:
             raise ValueError(
-                "the merged_vlm stage budget (local attempts, escalation share and the planner "
-                "cleanup reserve) must fit correction.service.planning_timeout_seconds "
-                f"(needs {stage:g} seconds)"
+                "the merged_vlm stage budget (local attempts, escalation share, the planner "
+                "cleanup reserve and, under structured_then_vlm, edit_check_timeout_seconds "
+                "plus one more cleanup reserve) must fit "
+                "correction.service.planning_timeout_seconds "
+                f"(needs {edit_stage:g} seconds)"
             )
         return self
 

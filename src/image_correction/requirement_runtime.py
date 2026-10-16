@@ -408,6 +408,7 @@ def requirement_audit_runtime_from_settings(
             concepts=merged_concept_source,
             target=merged_target,
             leak_min_span_bytes=settings.merged_vlm.reference_leak_min_span_bytes,
+            candidate_check=settings.merged_vlm.candidate_check,
         )
     editor_placed = _editor_placed_enabled(resolved)
     auditor: QwenAuditService | ClaudeAuditService = QwenAuditService(

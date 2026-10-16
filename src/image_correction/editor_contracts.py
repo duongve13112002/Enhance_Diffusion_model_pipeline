@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -66,6 +66,31 @@ KEEP_LAYOUT_TEXT = (
 # Format characters a script needs inside a word (Persian, Hindi); every other one hides text.
 _REWRITE_JOINERS = frozenset({chr(0x200C), chr(0x200D)})
 _REWRITE_NEWLINES = frozenset("\n\r\t")
+# Safety-bound (M3b review F6): the Unicode ``Default_Ignorable_Code_Point`` members that are not
+# format characters (``Cf`` is refused above), so a combining grapheme joiner, a filler or a
+# variation selector cannot split an image-index token or hide text, plus two visible blanks
+# (braille blank, object replacement). Pinned from DerivedCoreProperties.txt of Unicode 16.0;
+# ``Mn`` in general stays allowed (Vietnamese tone marks, Arabic vowel signs).
+_REWRITE_HIDDEN_RANGES: Final = (
+    (0x034F, 0x034F),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x2800, 0x2800),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0xFFFC, 0xFFFC),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def _hidden_rewrite_character(character: str) -> bool:
+    code = ord(character)
+    return any(low <= code <= high for low, high in _REWRITE_HIDDEN_RANGES)
 
 
 def normalize_rewrite_text(text: object) -> str | None:
@@ -73,9 +98,11 @@ def normalize_rewrite_text(text: object) -> str | None:
 
     Refused: anything not encodable, a control character other than a newline or tab, a line or
     paragraph separator, a format character other than a joiner, a surrogate, a private-use
-    character and the tag block. Whitespace of any kind collapses to one space, so the text can
-    never open a line of its own (no spoofed section heading) and CRLF never reaches a digest.
-    Letters of any language pass; no word list is consulted.
+    character and every other default-ignorable character (``_REWRITE_HIDDEN_RANGES``: the tag
+    block, variation selectors, fillers, the combining grapheme joiner). Whitespace of any kind
+    collapses to one space, so the text can never open a line of its own (no spoofed section
+    heading) and CRLF never reaches a digest. Letters of any language pass; no word list is
+    consulted.
     """
 
     if not isinstance(text, str):
@@ -90,7 +117,7 @@ def normalize_rewrite_text(text: object) -> str | None:
             (category == "Cc" and character not in _REWRITE_NEWLINES)
             or category in {"Zl", "Zp", "Cs", "Co"}
             or (category == "Cf" and character not in _REWRITE_JOINERS)
-            or 0xE0000 <= ord(character) <= 0xE007F
+            or _hidden_rewrite_character(character)
         ):
             return None
     return " ".join(text.split()) or None

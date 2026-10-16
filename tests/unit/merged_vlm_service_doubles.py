@@ -58,6 +58,7 @@ SETTINGS: dict[str, Any] = {
     "max_reason_characters": 160,
     "reference_leak_min_span_bytes": 24,
     "candidate_check": "structured_only",
+    "edit_check_timeout_seconds": 15.0,
 }
 PLANNING = MergedPlanningLimits(
     max_concurrent_requests=2,
@@ -110,6 +111,17 @@ def tags(text: str = TAG_PROMPT) -> PromptEnvelope:
     )
 
 
+@dataclass(frozen=True)
+class TextCall:
+    """One text-only call as the transport saw it (no image ever rides on it)."""
+
+    system_text: str
+    user_text: str
+    response_schema: dict[str, Any]
+    owner_run_id: str
+    stage: str
+
+
 @dataclass
 class TransportDouble:
     """Scripted planner-stage lease. A step is a ``MergedVlmDouble``, an exception or ``"hang"``.
@@ -131,6 +143,54 @@ class TransportDouble:
     open_calls: int = 0
     peak_open: int = 0
     started: asyncio.Event = field(default_factory=asyncio.Event)
+    # The text-only calls of the M3c rewrite check: a step is a callable of the call, an
+    # exception, "hang" or a plain reply string; ``text_calls`` records every call made.
+    text_steps: Sequence[Any] = ()
+    text_default: Any = None
+    text_delays: Sequence[float] = ()
+    text_model_id: str | None = None
+    text_calls: list[TextCall] = field(default_factory=list)
+
+    async def complete_text(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        owner_run_id: str,
+        stage: str,
+        deadline: float,
+        work_deadline: float,
+    ) -> MergedTransportReply:
+        call = TextCall(system_text, user_text, dict(response_schema), owner_run_id, stage)
+        index = len(self.text_calls)
+        self.text_calls.append(call)
+        self.deadlines.append((deadline, work_deadline))
+        self.open_calls += 1
+        self.peak_open = max(self.peak_open, self.open_calls)
+        self.started.set()
+        try:
+            step = self.text_steps[index] if index < len(self.text_steps) else self.text_default
+            if isinstance(step, BaseException):
+                raise step
+            pause = self.text_delays[index] if index < len(self.text_delays) else 0.0
+            try:
+                async with asyncio.timeout_at(work_deadline):
+                    if step == "hang":
+                        await asyncio.sleep(3600)
+                    if pause:
+                        await asyncio.sleep(pause)
+            except TimeoutError:
+                raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from None
+            assert step is not None, "the transport double has no scripted text behaviour"
+            content = step(call) if callable(step) else str(step)
+            return MergedTransportReply(
+                content=content,
+                sha256=hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest(),
+                model_id=self.text_model_id or self.model_id or self.descriptor.model_id,
+            )
+        finally:
+            self.open_calls -= 1
 
     async def complete(
         self,

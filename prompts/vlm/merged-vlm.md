@@ -37,7 +37,7 @@ The editor instruction stays the deterministic template of the plan. An admitted
 1. the text is one safe visible line (no control, line-separator, bidi, zero-width, tag, surrogate or private-use character; whitespace collapses; no `{{` or `}}`): `rewrite_text_unsafe`;
 2. it carries no reference text shown to the model (`merged_vlm.reference_leak_min_span_bytes`; runs first so a leaked description is never admitted): `merged_reference_text_leak`;
 3. it names no image index (only the compiler assigns one): `rewrite_image_index`;
-4. it equals the original or is structurally ledger-equivalent to it (no model call; a natural-language rewrite is refused until a model-checked admission is measured): `candidate_ledger_*` reasons;
+4. it equals the original or is structurally ledger-equivalent to it, read in the original's declared prompt format (no model call; e.g. a reordered tag prompt): `candidate_*` reasons. Under `merged_vlm.candidate_check: structured_then_vlm` (every committed profile keeps `structured_only`) a rewrite that only the structured reading could not cover is judged requirement by requirement by two text-only calls, see [MERGED_VLM_EQUIVALENCE_V01](merged-vlm-equivalence.md) (`equivalence_*`, `candidate_check_*` reasons); a job that sends references withdraws it first (`rewrite_references_present`), and the budget and automatic-reference checks run before any model call;
 5. plan plus section fit the prompt budget of every guarded FLUX or Qwen route of the chain: `rewrite_budget_exceeded`;
 6. the job sends no automatic references: `rewrite_auto_reference_route`.
 

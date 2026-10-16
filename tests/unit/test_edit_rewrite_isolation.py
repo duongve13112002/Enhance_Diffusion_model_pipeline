@@ -44,6 +44,14 @@ ALLOWED_READERS = {
     "correction_production.py": "the gate-time fit check",
     "merged_vlm_edit.py": "names the request field in its module docstring only",
 }
+# What no post-edit module may name: the rewrite, the check that admitted it, the candidate ledger.
+READER_NEEDLES = (
+    "rewritten_intent",
+    "edit_rewrite",
+    "model_check",
+    "candidate_ledger",
+    "merged_vlm_equivalence",
+)
 
 
 def test_only_the_reviewed_modules_name_the_rewritten_intent() -> None:
@@ -76,7 +84,37 @@ def test_post_edit_label_reads_plan_ledger_ignoring_rewrite(module: str) -> None
 
     text = (SRC / module).read_text(encoding="utf-8")
 
-    assert "rewritten_intent" not in text and "edit_rewrite" not in text
+    for needle in READER_NEEDLES:
+        assert needle not in text, (module, needle)
+
+
+# M3c: the model check and the candidate ledger are as private to admission as the rewrite is. The
+# candidate ledger is built inside the check and dropped; only digests and the pairs are bound.
+MODEL_CHECK_NEEDLES = ("model_check", "candidate_ledger", "merged_vlm_equivalence")
+MODEL_CHECK_READERS = {
+    "config.py": "documents the option in the settings docstring",
+    "correction_gate.py": "binds the admitted record into the bundle and checks its pairs",
+    "merged_vlm_edit.py": "the planner: admission and the bound record",
+    "merged_vlm_equivalence.py": "the contract itself",
+    "merged_vlm_generation.py": "passes the configured check to the planner",
+    "prompt_enhancement.py": "extracts the candidate ledger and its lineage digest",
+    # Evidence-hash manifests list the module file name.
+    "flux2_private_http.py": "evidence-hash manifest",
+    "gemini_reference_smoke.py": "evidence-hash manifest",
+    "images_edit_served_evidence.py": "evidence-hash manifest",
+    "qwen21_qualification.py": "evidence-hash manifest",
+}
+
+
+def test_only_the_reviewed_modules_name_the_model_check_or_the_candidate_ledger() -> None:
+    names = {
+        path.name
+        for path in SRC.glob("*.py")
+        if any(needle in path.read_text(encoding="utf-8") for needle in MODEL_CHECK_NEEDLES)
+    }
+
+    assert names <= set(MODEL_CHECK_READERS), sorted(names - set(MODEL_CHECK_READERS))
+    assert set(MODEL_CHECK_READERS) <= names, sorted(set(MODEL_CHECK_READERS) - names)
 
 
 @given(

@@ -83,13 +83,21 @@ def seam(
     reference_ids: tuple[str, ...] = (),
     evidence: Any = None,
     auto: Any = None,
+    auto_use: Any = None,
     registry_error: Exception | None = None,
     plan_changed: bool = False,
     policy_changed: bool = False,
 ) -> tuple[Any, Any, list[Any]]:
     policy = SimpleNamespace(allow_pose_change=pose, allow_layout_change=layout)
     reviewed = plan(reference_ids=reference_ids)
-    support = Support("job-1", reviewed, policy, evidence=evidence, auto_references=auto)
+    support = Support(
+        "job-1",
+        reviewed,
+        policy,
+        evidence=evidence,
+        auto_references=auto,
+        auto_reference_use=auto_use,
+    )
     # What the authorization was minted against; the attempt's support must still equal it.
     minted = Support(
         "job-1",
@@ -172,6 +180,8 @@ def test_a_bundle_without_a_rewrite_changes_nothing() -> None:
         {"evidence": SimpleNamespace(reference_bindings=("x",), reference_images=())},
         {"evidence": SimpleNamespace(reference_bindings=(), reference_images=("x",))},
         {"auto": object()},
+        # F5: the registry-minted use authority alone is also a reference-carrying job.
+        {"auto_use": object()},
     ],
 )
 def test_a_job_with_references_gets_no_rewrite(case: dict[str, Any]) -> None:
@@ -229,6 +239,84 @@ def test_modified_edit_rewrite_fails_bundle_sha256_with_edit_rewrite_changed() -
         registry.edit_rewrite(authorization)  # type: ignore[arg-type]
     stored["edit_rewrite"] = None
     assert registry.edit_rewrite(authorization) is None  # type: ignore[arg-type]
+
+
+def test_the_durable_path_carries_the_rewrite_through_a_real_store_and_registry(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: a real ``CorrectionJobStore`` and ``ReviewedExecutionRegistry`` round trip.
+
+    The review bundle of the job carries the rewrite; the registry re-reads it from the stored
+    bytes, the digest the authority minted equals the digest of those bytes, and a digest of
+    another bundle is refused. Only the review-bundle builder is patched (to add the rewrite).
+    """
+
+    from test_support_assembly import _request
+
+    import tests.registry_authority_fixtures as fixtures
+    from image_correction.audit_plan import AuditPlanValidationContext
+
+    support = _request("global")
+    built: list[Any] = []
+    make = fixtures.review_bundle
+
+    def with_rewrite(plan: Any, context: Any = None) -> Any:
+        bundle = make(plan, context)
+        record = binding().model_copy(
+            update={
+                "ledger_sha256": bundle.ledger_sha256,
+                "original_prompt_sha256": bundle.original_prompt_sha256,
+            }
+        )
+        built.append(record)
+        return bundle.model_copy(update={"edit_rewrite": record})
+
+    monkeypatch.setattr(fixtures, "review_bundle", with_rewrite)
+    context = AuditPlanValidationContext.model_validate(
+        {**fixtures.review_context().model_dump(mode="python"), "policy": support.policy}
+    )
+    with fixtures.review_registry(tmp_path, support.reviewed_plan, policy=support.policy) as pair:
+        registry, authority = pair
+        assert authority is not None
+        authorization = SimpleNamespace(
+            job_id="job-1",
+            audit_context=context,
+            review_bundle_sha256=authority.review_bundle_sha256,
+        )
+
+        stored = registry.edit_rewrite(authorization)  # type: ignore[arg-type]
+
+        assert stored == built[0] and isinstance(stored, EditRewriteBinding)
+        swapped = SimpleNamespace(**{**vars(authorization), "review_bundle_sha256": "2" * 64})
+        with pytest.raises(ReviewedAuthorizationError, match="review bundle hash changed"):
+            registry.edit_rewrite(swapped)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("field", ["rewritten_intent"])
+def test_a_stored_authorization_never_carries_the_rewrite_overlay(field: str) -> None:
+    """F7: the rewrite is route-only; an authorization that holds one is refused at encode time."""
+
+    from image_correction.reviewed_authorizations import _encode_authorization
+
+    support = SimpleNamespace(
+        auto_references=None,
+        auto_reference_use=None,
+        user_mask=None,
+        dropped_edit_ids=None,
+        **{field: binding().intent()},
+    )
+
+    with pytest.raises(ReviewedAuthorizationError, match="route overlay"):
+        _encode_authorization(SimpleNamespace(support_request=support))  # type: ignore[arg-type]
+
+
+def test_a_decoded_authorization_cannot_hold_the_rewrite_overlay() -> None:
+    """F7, decode side: the strict wire type of the stored support admits only ``None`` here."""
+
+    from image_correction.reviewed_authorizations import _SupportWire
+
+    for name in ("rewritten_intent", "auto_references", "auto_reference_use", "user_mask"):
+        assert _SupportWire.model_fields[name].annotation is type(None), name
 
 
 # ----------------------------------------------------------------------------- the real route

@@ -348,3 +348,62 @@ def test_property_the_section_is_additive_for_any_safe_text(
     # The section is one block before OUTPUT; the plan text around it is the base's.
     assert compiled.text.count(REWRITTEN_INTENT_HEADING) == 1
     assert without_section(compiled.text, rewrite) == without_section(base.text, rewrite)
+
+
+# ----------------------------------------------------------------------------- F6 ignorables
+
+# M3c F6, written from the Unicode default-ignorable list, not from the source table: the
+# combining grapheme joiner (a Mn mark, so the format-category rule alone never saw it), the
+# Hangul and Khmer fillers, the Mongolian selectors, the Braille blank, the variation selectors,
+# the halfwidth filler, the specials, the object replacement character, the shorthand and
+# musical formatting characters and the whole tag block.
+IGNORABLE_RANGES = (
+    (0x034F, 0x034F),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x2800, 0x2800),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0xFFFC, 0xFFFC),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+IGNORABLES = [
+    chr(code) for low, high in IGNORABLE_RANGES for code in sorted({low, (low + high) // 2, high})
+]
+IMAGE_TOKENS = ["image 2", "<image2>", "picture 3", "[Image 1]"]
+
+
+@pytest.mark.parametrize("hidden", IGNORABLES, ids=[f"U+{ord(item):04X}" for item in IGNORABLES])
+def test_every_listed_ignorable_character_refuses_the_whole_text(hidden: str) -> None:
+    for text in ("a red cat", f"a{hidden}red cat", f"a red cat{hidden}", f"{hidden}a red cat"):
+        expected = "a red cat" if hidden not in text else None
+        assert normalize_rewrite_text(text) == expected
+
+
+@given(
+    st.sampled_from(IGNORABLES),
+    st.sampled_from(IMAGE_TOKENS),
+    st.integers(min_value=0, max_value=20),
+)
+def test_property_f6_ignorable_codepoints_and_cgj_always_refused(
+    hidden: str, token: str, position: int
+) -> None:
+    # An image token split by an invisible character is refused outright, wherever it is cut, so
+    # the index detector never has to read through it.
+    cut = position % (len(token) + 1)
+    assert normalize_rewrite_text(f"put it by {token[:cut]}{hidden}{token[cut:]} please") is None
+
+
+def test_the_marks_a_script_needs_survive_the_ignorable_rule() -> None:
+    # Vietnamese tone marks and horn (Mn, decomposed), Arabic vowel signs and both joiners stay.
+    decomposed = "ph" + "o" + chr(0x031B) + chr(0x0309)
+    arabic = "ك" + chr(0x064E) + "ت"
+    joined = "a" + chr(0x200D) + "b" + chr(0x200C) + "c"
+
+    for text in (decomposed, arabic, joined):
+        assert normalize_rewrite_text(text) == text

@@ -1048,7 +1048,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "vlm_selection.VlmProviderDescriptor.family",
             "vlm_selection.VlmProviderDescriptor.format",
             "vlm_selection.VlmProviderDescriptor.quantization",
-            "vlm_selection.VlmProviderDescriptor.runtime_revision",
             "vlm_selection.VlmProviderDescriptor.task",
             "vlm_selection.VlmProviderDescriptor.variant",
         ),

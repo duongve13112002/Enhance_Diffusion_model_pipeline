@@ -519,6 +519,7 @@ def _settings(**block: Any) -> Any:
         "max_reason_characters": 160,
         "reference_leak_min_span_bytes": 24,
         "candidate_check": "structured_only",
+        "edit_check_timeout_seconds": 15.0,
     }
     return SimpleNamespace(merged_vlm=MergedVlmSettings.model_validate({**base, **block}))
 
