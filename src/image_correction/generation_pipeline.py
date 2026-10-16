@@ -105,6 +105,10 @@ from image_correction.generation_acceptance import (
     resolve_selection,
     verdict_measurement_flags,
 )
+from image_correction.generation_correction_skip import (
+    REASON_CORRECTION_SKIPPED_CAPPED,
+    correction_limits,
+)
 from image_correction.generation_jobs import (
     NO_VERDICT_STATES,
     RESUMABLE_STATES,
@@ -4113,6 +4117,20 @@ class GenerationPipelineService:
             return {"status": "skipped", "reason": reason, "policy": policy}, None
         if config.correct_when == "not_passed" and decision.passed:
             return {"status": "skipped", "reason": "candidate_passed", "policy": policy}, None
+        # Decision 410: nothing but limits a correction cannot lift remains, so it only spends
+        # time. ``always`` is the deployment's way to correct such a candidate anyway.
+        limits = (
+            correction_limits(verdict.status, run.caps, verdict.reason_codes)
+            if config.correct_when == "not_passed"
+            else None
+        )
+        if limits is not None:
+            return {
+                "status": "skipped",
+                "reason": REASON_CORRECTION_SKIPPED_CAPPED,
+                "capped_by": list(limits),
+                "policy": policy,
+            }, None
         corrector = self._corrector
         ledger = pending.ledger
         if (

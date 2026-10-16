@@ -14,6 +14,7 @@ import hashlib
 import math
 import re
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -40,12 +41,21 @@ from image_correction.concept_retrieval_client import IDENTITY_UNBOUND
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
+from image_correction.editor_contracts import RewrittenIntent
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
 from image_correction.merged_vlm_edit import (
+    BOUND,
+    CANDIDATE_CHECK_NOT_REACHED,
+    REWRITE_AUTO_REFERENCE_ROUTE,
+    REWRITE_REFERENCES_PRESENT,
+    EditRewriteBinding,
     MergedEditPlan,
     MergedEditPlanner,
+    MergedEditRewrite,
     MergedEditRewriteEvidence,
+    apply_rewrite_fit,
+    withdraw_rewrite,
 )
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
 from image_correction.region_replan import (
@@ -129,6 +139,12 @@ class CorrectionReviewBundle(GateModel):
     # B4b: every attempt of the planning-gate region re-plan, bound into the bundle bytes (and so
     # its digest); absent (and omitted, so the bytes are unchanged) unless a re-plan was tried.
     region_replan: RegionReplanEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # R3-MERGED-VLM M3b: the admitted model-written edit prompt. Part of the bundle bytes, so
+    # ``review_bundle_sha256`` binds it into every authorization; absent (and omitted, so the
+    # bytes are unchanged) when the merged step is off or the rewrite was refused or dropped.
+    edit_rewrite: EditRewriteBinding | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -322,12 +338,19 @@ class RequirementAuditCoordinator:
         auto_references: AutoReferenceStage | None = None,
         merged: MergedEditPlanner | None = None,
         region_replan: RegionReplanHook | None = None,
+        rewrite_fit_check: Callable[[AuditPlan, CorrectionGateInvocation, RewrittenIntent], bool]
+        | None = None,
     ) -> None:
         if not isinstance(planner, RequirementPlannerService):
             raise TypeError("gate planner must be a RequirementPlannerService")
         if merged is not None and not isinstance(merged, MergedEditPlanner):
             raise TypeError("gate merged step must be a MergedEditPlanner")
+        if rewrite_fit_check is not None and not callable(rewrite_fit_check):
+            raise TypeError("gate rewrite fit check must be callable")
         self._merged = merged
+        # Production passes the guarded routes of the chain; ``None`` means no route has a
+        # prompt budget (each route's own guard still refuses an over-budget prompt).
+        self._rewrite_fit_check = rewrite_fit_check
         if not hasattr(auditor, "audit") or not callable(auditor.audit):
             raise TypeError("gate auditor must expose a callable audit method")
         if region_replan is not None and not isinstance(region_replan, RegionReplanHook):
@@ -348,9 +371,24 @@ class RequirementAuditCoordinator:
         trace = _MergedTrace()
         outcome = await self._run(invocation, trace)
         update: dict[str, object] = {}
-        if trace.rewrite is not None and outcome.merged_edit_rewrite is None:
+        result = trace.result
+        if result is not None and result.pending is not None:
+            # A path that ended before the rewrite tail (a blocked, no-op or review outcome) never
+            # reaches the model check; a pending candidate must not leave the gate.
+            result = withdraw_rewrite(result, CANDIDATE_CHECK_NOT_REACHED)
+        if result is not None and outcome.merged_edit_rewrite is None:
+            evidence = result.evidence
+            bundle = outcome.review_bundle
+            if (
+                result.binding is not None
+                and bundle is not None
+                and bundle.edit_rewrite == result.binding
+            ):
+                # "bound" is only claimed where the bundle really carries the text; an admitted
+                # rewrite of an outcome with no bundle (no-op, blocked) stays "admitted".
+                evidence = evidence.model_copy(update={"status": BOUND})
             # Evidence only: the outcome's other fields (and so its digests) are untouched.
-            update["merged_edit_rewrite"] = trace.rewrite
+            update["merged_edit_rewrite"] = evidence
         if trace.seconds is not None:
             update["merged_seconds"] = trace.seconds
         return outcome.model_copy(update=update) if update else outcome
@@ -423,15 +461,21 @@ class RequirementAuditCoordinator:
                 )
             if merged_plan is not None and self._merged is not None:
                 try:
-                    trace.rewrite = self._merged.rewrite_evidence(
+                    trace.result = self._merged.rewrite(
                         merged_plan,
                         ledger,
                         original_text=invocation.planning.original_prompt.raw_content,
+                        original_format=invocation.planning.original_prompt.declared_format,
+                        policy=invocation.request.policy,
                     )
                 except Exception:
-                    # The rewrite is evidence only; its check failing never hides the plan.
-                    trace.rewrite = MergedEditRewriteEvidence(
-                        status="not_admitted", reason="rewrite_check_failed"
+                    # The rewrite is an addition; its check failing never hides the plan, and
+                    # the compiled instruction stands.
+                    trace.result = MergedEditRewrite(
+                        MergedEditRewriteEvidence(
+                            status="not_admitted", reason="rewrite_check_failed"
+                        ),
+                        None,
                     )
 
         bound_audit = replace(invocation.audit, trusted_requirement_ledger=ledger)
@@ -591,6 +635,37 @@ class RequirementAuditCoordinator:
             return auto
         if auto is not None and auto.placement_proposal is not None:
             return self._automatic_placement_review(invocation, ledger, execution, auto)
+        if trace.result is not None:
+            if auto is not None:
+                # An automatic-reference route sends references the rewrite does not name, and
+                # its plan may be synthesized: the compiled instruction stands.
+                trace.result = withdraw_rewrite(trace.result, REWRITE_AUTO_REFERENCE_ROUTE)
+            elif _carries_references(invocation, execution.plan):
+                # The route sends a rewrite only to a reference-free job (M3b deviation 1), so
+                # the evidence must not say a rewrite will be sent; no model call is spent.
+                trace.result = withdraw_rewrite(trace.result, REWRITE_REFERENCES_PRESENT)
+            else:
+                # The rewrite must fit every guarded route with the plan that is now final (the
+                # accepted re-plan, else the first plan); a drop leaves the plan's own text.
+                plan = execution.plan
+                check = self._rewrite_fit_check
+                trace.result = apply_rewrite_fit(
+                    trace.result,
+                    None if check is None else (lambda intent: check(plan, invocation, intent)),
+                )
+                if trace.result.pending is not None and self._merged is not None:
+                    # Last, so that no model call is spent on a rewrite that will not be sent. The
+                    # runtime awaits this whole gate under its planning deadline, so the check
+                    # gets only what is left of it: a check that cannot finish inside it is
+                    # withdrawn, never allowed to cost the job.
+                    trace.result = await self._merged.check_rewrite(
+                        trace.result,
+                        ledger,
+                        job_id=invocation.planning.request_id,
+                        gate_remaining_seconds=remaining_seconds(
+                            invocation.deadline_monotonic, time.monotonic()
+                        ),
+                    )
         if auto is not None and auto.plan is not execution.plan:
             return self._synthesized_review(invocation, ledger, execution, auto)
         return self._review_outcome(
@@ -601,6 +676,7 @@ class RequirementAuditCoordinator:
             plan=execution.plan,
             auto=auto,
             region_replan=region_replan,
+            edit_rewrite=None if trace.result is None else trace.result.binding,
         )
 
     async def _check_region(
@@ -912,6 +988,7 @@ class RequirementAuditCoordinator:
         plan: AuditPlan,
         auto: AutoReferenceStageResult | None,
         region_replan: RegionReplanEvidence | None = None,
+        edit_rewrite: EditRewriteBinding | None = None,
     ) -> PreEditorOutcome:
         plan_sha256 = canonical_plan_sha256(plan)
         bundle = CorrectionReviewBundle(
@@ -943,6 +1020,7 @@ class RequirementAuditCoordinator:
             ),
             auto_references=None if auto is None else auto.evidence,
             region_replan=region_replan,
+            edit_rewrite=edit_rewrite,
         )
         return PreEditorOutcome(
             status=PreEditorStatus.AWAITING_REVIEW,
@@ -1220,6 +1298,25 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         or bundle.region_replan.final_plan_sha256() != bundle.audit_plan_sha256
     ):
         raise ValueError("review bundle region re-plan evidence does not match the plan")
+    # M3b: the rewrite restates this bundle's ledger and original prompt; a binding minted for
+    # another ledger or prompt is refused (its text, digest and permissions are re-validated by
+    # the binding model itself).
+    rewrite = bundle.edit_rewrite
+    if rewrite is not None and (
+        rewrite.ledger_sha256 != bundle.ledger_sha256
+        or rewrite.original_prompt_sha256 != bundle.original_prompt_sha256
+        or bundle.auto_references is not None
+    ):
+        raise ValueError("review bundle edit rewrite does not match the bundle")
+    # M3c: an admission by the model check must have paired every requirement of this bundle's
+    # trusted ledger exactly once, under the kind it has there (the replies are digests only).
+    check = None if rewrite is None else rewrite.model_check
+    if check is not None:
+        kinds = {item.id: item.kind for item in bundle.ledger.requirements}
+        if len(check.pairs) != len(kinds) or any(
+            kinds.get(pair.original_id) is not pair.kind for pair in check.pairs
+        ):
+            raise ValueError("review bundle edit rewrite model check does not match the ledger")
     receipt = bundle.qwen_live_receipt
     if receipt is not None and (
         receipt.request_id != bundle.request_id
@@ -1255,11 +1352,26 @@ def _validate_auto_reference_binding(
 class _MergedTrace:
     """Per-run scratch of the gate: the merged edit rewrite evidence, set once planning is done."""
 
-    __slots__ = ("rewrite", "seconds")
+    __slots__ = ("result", "seconds")
 
     def __init__(self) -> None:
-        self.rewrite: MergedEditRewriteEvidence | None = None
+        self.result: MergedEditRewrite | None = None
         self.seconds: float | None = None
+
+
+def _carries_references(invocation: CorrectionGateInvocation, plan: AuditPlan) -> bool:
+    """Whether the job sends any reference: the predicate of the route's rewrite seam.
+
+    Explicit ids, audited reference images, a curator bundle and reference-carrying edits of the
+    final plan; automatic references are handled by their own withdrawal.
+    """
+
+    return bool(
+        invocation.request.explicit_reference_ids
+        or invocation.audit.reference_images
+        or invocation.curator_reference_bundle
+        or any(edit.reference_ids for edit in plan.edits)
+    )
 
 
 def _merged_unavailable_detail(error: Exception) -> str:

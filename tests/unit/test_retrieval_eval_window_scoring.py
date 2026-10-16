@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from scripts.retrieval_eval.window_scoring import (
@@ -16,9 +17,6 @@ from scripts.retrieval_eval.window_scoring import (
     clamped_cosines,
     unit_rows,
 )
-
-# Found by search: its float64 self-cosine as unit rows rounds to 1 + 2**-52.
-OVER_ONE = (-1.344, -0.458, -1.901, -1.29, -1.842, -0.235, -1.267, 0.271)
 
 
 def production(concept: str, cosine: float, lexical: float = 0.0) -> Any:
@@ -42,12 +40,22 @@ def test_scorer_refuses_a_snapshot_file_that_differs_from_the_active_snapshot(
 
 
 def test_cosines_are_clamped_like_the_production_cosine() -> None:
-    unit = unit_rows([OVER_ONE])
-    negated = -unit
-    # Negation is exact, so the opposite product rounds to -(1 + 2**-52).
-    assert float((unit @ unit.T)[0, 0]) > 1.0 and float((negated @ unit.T)[0, 0]) < -1.0
-    assert float(clamped_cosines(unit, unit)[0, 0]) == 1.0
-    assert float(clamped_cosines(negated, unit)[0, 0]) == -1.0
+    # One multiplication of exact values, so the raw product is the same on every BLAS kernel
+    # (a unit row's norm and dot depend on the summation order of the CPU kernel).
+    over = np.array([[1.0 + 2.0**-52]])
+    one = np.array([[1.0]])
+    assert float((over @ one.T)[0, 0]) > 1.0 and float((-over @ one.T)[0, 0]) < -1.0
+    assert float(clamped_cosines(over, one)[0, 0]) == 1.0
+    assert float(clamped_cosines(-over, one)[0, 0]) == -1.0
+
+
+def test_an_in_range_cosine_passes_the_clamp_unchanged() -> None:
+    # Each product has one nonzero term, so it is exact and the same on every kernel.
+    windows = unit_rows([(3.0, 4.0)])
+    records = unit_rows([(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)])
+    raw = windows @ records.T
+    assert (np.abs(raw) < 1.0).all()
+    assert (clamped_cosines(windows, records) == raw).all()
 
 
 def test_check_samples_every_nth_sorted_text_from_the_first() -> None:

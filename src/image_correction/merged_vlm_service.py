@@ -22,9 +22,10 @@ import math
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
 from image_correction.auto_reference_artifacts import StoredReply
 from image_correction.merged_vlm_contract import (
@@ -155,6 +156,26 @@ class MergedVlmTransport(Protocol):
     ) -> MergedTransportReply: ...
 
 
+class MergedTextTransport(MergedVlmTransport, Protocol):
+    """A transport that can also complete a text-only request (the M3c rewrite check).
+
+    The same client lease as ``complete``; the request is any code-rendered system and user text
+    with its reply schema, and never carries an image.
+    """
+
+    async def complete_text(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        owner_run_id: str,
+        stage: str,
+        deadline: float,
+        work_deadline: float,
+    ) -> MergedTransportReply: ...
+
+
 class QwenMergedTransport:
     """The planner-stage Qwen client lease, used for the merged request."""
 
@@ -185,20 +206,65 @@ class QwenMergedTransport:
         deadline: float,
         work_deadline: float,
     ) -> MergedTransportReply:
+        image = rendered.request.source_image if rendered.include_source_image else None
+        return await self._complete(
+            system_text=rendered.system_text,
+            user_text=rendered.user_text,
+            response_schema=rendered.response_schema,
+            image=image,
+            owner_run_id=owner_run_id,
+            stage=f"merged_vlm_{attempt.value}",
+            deadline=deadline,
+            work_deadline=work_deadline,
+        )
+
+    async def complete_text(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        owner_run_id: str,
+        stage: str,
+        deadline: float,
+        work_deadline: float,
+    ) -> MergedTransportReply:
+        return await self._complete(
+            system_text=system_text,
+            user_text=user_text,
+            response_schema=response_schema,
+            image=None,
+            owner_run_id=owner_run_id,
+            stage=stage,
+            deadline=deadline,
+            work_deadline=work_deadline,
+        )
+
+    async def _complete(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        image: PlannerImage | None,
+        owner_run_id: str,
+        stage: str,
+        deadline: float,
+        work_deadline: float,
+    ) -> MergedTransportReply:
         if not math.isfinite(deadline) or not math.isfinite(work_deadline):
             raise ValueError("merged transport deadlines must be finite")
         if work_deadline > deadline:
             raise ValueError("merged transport work deadline cannot exceed its absolute deadline")
-        image = rendered.request.source_image if rendered.include_source_image else None
         try:
             raw: OwnedRawResponse = await run_qwen_inline_completion(
                 self._client_context,
-                system_text=rendered.system_text,
-                user_text=rendered.user_text,
-                response_schema=rendered.response_schema,
+                system_text=system_text,
+                user_text=user_text,
+                response_schema=response_schema,
                 image=image,
                 owner_run_id=owner_run_id,
-                stage=f"merged_vlm_{attempt.value}",
+                stage=stage,
                 deadline=deadline,
                 work_deadline=work_deadline,
                 request_timeout_seconds=self._request_timeout_seconds,
@@ -311,6 +377,57 @@ class MergedStepOutcome:
         return None if self.call.reply is None else self.call.reply.prompt
 
 
+class MergedTextSession:
+    """The leased slot of one rewrite check: text-only calls inside one absolute deadline."""
+
+    __slots__ = ("_deadline", "_job_id", "_transport", "_work_deadline")
+
+    def __init__(
+        self,
+        transport: MergedTextTransport,
+        *,
+        job_id: str,
+        deadline: float,
+        work_deadline: float,
+    ) -> None:
+        self._transport = transport
+        self._job_id = job_id
+        self._deadline = deadline
+        self._work_deadline = work_deadline
+
+    @property
+    def descriptor(self) -> PlannerProviderDescriptor:
+        return self._transport.descriptor
+
+    async def complete(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        stage: str,
+    ) -> MergedTransportReply:
+        """One completion. Raises ``PlannerProviderError`` (a closed outcome) or cancellation."""
+
+        reply = await self._transport.complete_text(
+            system_text=system_text,
+            user_text=user_text,
+            response_schema=response_schema,
+            owner_run_id=self._job_id,
+            stage=stage,
+            deadline=self._deadline,
+            work_deadline=self._work_deadline,
+        )
+        if reply.model_id != self._transport.descriptor.model_id:
+            # A reply from another model than the configured one is not evidence of this check.
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.RESPONSE_FAILURE,
+                response_sha256=reply.sha256,
+                qwen_failure_code=PlannerQwenFailureCode.MODEL_MISMATCH,
+            )
+        return reply
+
+
 @dataclass(frozen=True, slots=True)
 class MergedConcurrencySnapshot:
     admitted: int
@@ -373,6 +490,82 @@ class MergedVlmService:
                 active=self._active,
                 max_active=self._max_active,
             )
+
+    @property
+    def transport(self) -> MergedVlmTransport:
+        return self._transport
+
+    @property
+    def extraction_method(self) -> ExtractionMethod:
+        return self._extraction_method
+
+    @property
+    def edit_check_timeout_seconds(self) -> float:
+        """``merged_vlm.edit_check_timeout_seconds``: the cap on one whole rewrite check."""
+
+        return self._settings.edit_check_timeout_seconds
+
+    @asynccontextmanager
+    async def text_session(
+        self, *, job_id: str, timeout_seconds: float
+    ) -> AsyncIterator[MergedTextSession]:
+        """One admitted slot for the text-only calls of a rewrite check, under one deadline.
+
+        The slot is admitted and leased like a merged call (the same bounded queue, semaphore and
+        counters), and one work deadline covers waiting for it and every call made inside, so the
+        check as a whole is bounded by ``timeout_seconds`` plus the planner cleanup reserve that
+        the transport may use to release its lease (the merged call's own shape). Raises
+        ``PlannerBusyError`` when the queue is full and ``TimeoutError`` when the deadline
+        passes; the slot and the counters are released on every exit, cancellation included.
+        """
+
+        if not isinstance(job_id, str) or not _OWNER_ID.fullmatch(job_id):
+            raise ValueError("job_id is not a valid identifier")
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("the text session timeout must be a positive finite number")
+        transport = self._transport
+        if not callable(getattr(transport, "complete_text", None)):
+            raise ValueError("the merged transport cannot complete a text-only request")
+        with self._state_lock:
+            if self._inflight >= self._max_admitted:
+                self._rejected += 1
+                raise PlannerBusyError("merged VLM queue capacity is exhausted")
+            self._inflight += 1
+            self._admitted += 1
+        try:
+            loop = asyncio.get_running_loop()
+            # Like the merged call: the cap bounds the work (the slot wait and both calls) and
+            # the planner cleanup reserve sits on top of it for the transport to release its lease.
+            work_deadline = loop.time() + timeout_seconds
+            deadline = work_deadline + self._planning.cleanup_timeout_seconds
+            async with asyncio.timeout_at(deadline):
+                async with asyncio.timeout_at(work_deadline):
+                    await self._semaphore.acquire()
+                try:
+                    with self._state_lock:
+                        self._active += 1
+                        self._max_active = max(self._max_active, self._active)
+                    try:
+                        yield MergedTextSession(
+                            cast("MergedTextTransport", transport),
+                            job_id=job_id,
+                            deadline=deadline,
+                            work_deadline=work_deadline,
+                        )
+                    finally:
+                        with self._state_lock:
+                            self._active -= 1
+                finally:
+                    self._semaphore.release()
+        finally:
+            with self._state_lock:
+                self._inflight -= 1
+                self._completed += 1
 
     async def run(self, step: MergedStep) -> MergedStepOutcome:
         """Run one merged call. Raises ``PlannerBusyError`` when the bounded queue is full.
@@ -695,6 +888,8 @@ __all__ = [
     "MergedStep",
     "MergedStepOutcome",
     "MergedTarget",
+    "MergedTextSession",
+    "MergedTextTransport",
     "MergedTransportReply",
     "MergedVlmService",
     "MergedVlmTransport",

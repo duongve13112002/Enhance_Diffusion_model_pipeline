@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -45,9 +45,85 @@ MAX_REFERENCE_SUBJECT = 256
 # Protocol bound of a prompt received verbatim over the served Images Edit endpoint; the
 # configured ``max_prompt_characters`` of the serving route is the operational bound.
 MAX_TRANSPORT_PROMPT = 65_536
-# Optional request fields set only by a served transport (R2 WP12-A2). They are omitted
-# from serialization while unset, so every existing request dump and hash is unchanged.
-_TRANSPORT_FIELDS = ("strength", "transport_prompt")
+# Optional request fields set only by a served transport (R2 WP12-A2) or by a bound edit rewrite
+# (R3-MERGED-VLM M3b). They are omitted from serialization while unset, so every existing
+# request dump and hash is unchanged.
+_TRANSPORT_FIELDS = ("strength", "transport_prompt", "rewritten_intent")
+
+# Artifact-bound template text of the additive rewrite section (hashed into the compiled prompt's
+# template digest). The keep lines are decision 409: a pose or layout permission that is false
+# adds its line, written by the code and never by the model.
+REWRITTEN_INTENT_HEADING = "REWRITTEN REQUEST"
+REWRITTEN_INTENT_CLOSING = (
+    "This restates the request above and adds nothing: every requirement, preservation rule "
+    "and image role above stays in force."
+)
+KEEP_POSE_TEXT = "Keep the pose of every person, animal and object as in the source."
+KEEP_LAYOUT_TEXT = (
+    "Keep the layout of the scene as in the source: the position, size and arrangement of "
+    "everything in it."
+)
+# Format characters a script needs inside a word (Persian, Hindi); every other one hides text.
+_REWRITE_JOINERS = frozenset({chr(0x200C), chr(0x200D)})
+_REWRITE_NEWLINES = frozenset("\n\r\t")
+# Safety-bound (M3b review F6): the Unicode ``Default_Ignorable_Code_Point`` members that are not
+# format characters (``Cf`` is refused above), so a combining grapheme joiner, a filler or a
+# variation selector cannot split an image-index token or hide text, plus two visible blanks
+# (braille blank, object replacement). Pinned from DerivedCoreProperties.txt of Unicode 16.0
+# (``unicodedata`` has no such property, so the list is written out; it includes the unassigned
+# members, U+2065, U+FFF0..U+FFF8 and the gaps of the tag block, which have category ``Cn``);
+# ``Mn`` in general stays allowed (Vietnamese tone marks, Arabic vowel signs).
+_REWRITE_HIDDEN_RANGES: Final = (
+    (0x034F, 0x034F),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x2065, 0x2065),
+    (0x2800, 0x2800),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0xFFFC, 0xFFFC),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+
+
+def _hidden_rewrite_character(character: str) -> bool:
+    code = ord(character)
+    return any(low <= code <= high for low, high in _REWRITE_HIDDEN_RANGES)
+
+
+def normalize_rewrite_text(text: object) -> str | None:
+    """The single visible line a model-written edit prompt is reduced to, or ``None`` if unsafe.
+
+    Refused: anything not encodable, a control character other than a newline or tab, a line or
+    paragraph separator, a format character other than a joiner, a surrogate, a private-use
+    character and every other default-ignorable character (``_REWRITE_HIDDEN_RANGES``: the tag
+    block, variation selectors, fillers, the combining grapheme joiner). Whitespace of any kind
+    collapses to one space, so the text can never open a line of its own (no spoofed section
+    heading) and CRLF never reaches a digest. Letters of any language pass; no word list is
+    consulted.
+    """
+
+    if not isinstance(text, str):
+        return None
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    for character in text:
+        category = unicodedata.category(character)
+        if (
+            (category == "Cc" and character not in _REWRITE_NEWLINES)
+            or category in {"Zl", "Zp", "Cs", "Co"}
+            or (category == "Cf" and character not in _REWRITE_JOINERS)
+            or _hidden_rewrite_character(character)
+        ):
+            return None
+    return " ".join(text.split()) or None
 
 
 class EditorContractModel(BaseModel):
@@ -505,6 +581,44 @@ class PreservationMode(StrEnum):
     PIXEL_EXACT = "pixel_exact"
 
 
+class RewrittenIntent(EditorContractModel):
+    """A bound, model-written restatement of the request, rendered as one additive section.
+
+    The text is already reduced to one visible line (``normalize_rewrite_text``) and names no
+    image index (only the compiler assigns one). ``keep_pose`` and ``keep_layout`` are the
+    code-derived permissions (decision 409), never model output: each true flag adds its keep
+    line, so a rewrite cannot widen what the request forbids.
+    """
+
+    text: Annotated[str, Field(min_length=1, max_length=MAX_TRANSPORT_PROMPT)]
+    keep_pose: StrictBool
+    keep_layout: StrictBool
+
+    @field_validator("text")
+    @classmethod
+    def text_is_one_safe_line(cls, value: str) -> str:
+        from image_correction.reference_prompt_compiler import prompt_image_indexes
+
+        if normalize_rewrite_text(value) != value or "{{" in value or "}}" in value:
+            raise ValueError("rewritten intent must be one safe visible line")
+        if prompt_image_indexes(value):
+            raise ValueError("rewritten intent must not name an image index")
+        return value
+
+
+def rewritten_intent_lines(intent: RewrittenIntent | None) -> list[str]:
+    """The additive rewrite section as lines (empty without a rewrite, so bytes are unchanged)."""
+
+    if intent is None:
+        return []
+    lines = [REWRITTEN_INTENT_HEADING, intent.text, REWRITTEN_INTENT_CLOSING]
+    if intent.keep_pose:
+        lines.append(KEEP_POSE_TEXT)
+    if intent.keep_layout:
+        lines.append(KEEP_LAYOUT_TEXT)
+    return lines
+
+
 class EditRequest(EditorContractModel):
     """One validated, capability-bound edit request with ordered image roles."""
 
@@ -540,6 +654,9 @@ class EditRequest(EditorContractModel):
     transport_prompt: str | None = Field(
         default=None, min_length=1, max_length=MAX_TRANSPORT_PROMPT
     )
+    # R3-MERGED-VLM M3b: the bound edit rewrite, set only on a route attempt's first full-plan
+    # pass; ``None`` leaves every compiled byte and request digest as before.
+    rewritten_intent: RewrittenIntent | None = None
 
     @field_validator("transport_prompt")
     @classmethod

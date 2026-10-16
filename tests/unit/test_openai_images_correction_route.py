@@ -89,9 +89,16 @@ def qwen_dispatch(
     *,
     verified_mask: bytes | None = None,
     compose_requests: list[Any] | None = None,
+    merged_mode: str | None = None,
+    rewrite_binding: Any = None,
+    prompt_projection: str = "edit_instruction_v06",
     **limits: int,
 ) -> tuple[EditorResult, list[tuple[EditRequest, Any]]]:
-    """Real execute entry; labelled authority/composer/transport, no sockets or child."""
+    """Real execute entry; labelled authority/composer/transport, no sockets or child.
+
+    ``merged_mode`` and ``rewrite_binding`` stand in for the profile's ``merged_vlm.mode`` and the
+    registry's hash-checked ``edit_rewrite`` (R3-MERGED-VLM M3b); both default to the step off.
+    """
     from test_openai_images_editor import config
 
     @dataclass
@@ -101,10 +108,20 @@ def qwen_dispatch(
         sam_timeout_seconds: float = 60.0
         deadline_monotonic: float = 0.0
         user_mask: bytes | None = None
+        job_id: str = "test-qwen-job"
+        evidence: Any = None
+        auto_references: Any = None
+        auto_reference_use: Any = None
+        rewritten_intent: Any = None
 
     support = SupportDouble(
-        SimpleNamespace(provenance=SimpleNamespace(source_sha256=request.source.descriptor.sha256)),
-        policy=SimpleNamespace(allow_cloud=False),
+        SimpleNamespace(
+            provenance=SimpleNamespace(source_sha256=request.source.descriptor.sha256),
+            plan=SimpleNamespace(edits=()),
+        ),
+        policy=SimpleNamespace(
+            allow_cloud=False, allow_pose_change=False, allow_layout_change=False
+        ),
     )
     authorization = SimpleNamespace(
         authorization_id="test-qwen-authorization",
@@ -121,13 +138,14 @@ def qwen_dispatch(
         for_job_route=lambda *_: authorization,
         resolve_authority=lambda _: object(),
         resolve_placement=lambda *_a, **_kw: None,
+        edit_rewrite=lambda _authorization: rewrite_binding,
     )
     executor._service_id = "test-qwen-route"
     executor._capabilities = request.capabilities
     executor._config = config().model_copy(
         update={
             "model_variant": "qwen-image-2.1",
-            "prompt_projection": "edit_instruction_v06",
+            "prompt_projection": prompt_projection,
             "qwen_prompt_contract": counter.contract,
             "max_prompt_characters": 65536,
             "max_input_pixels": 2048**2,
@@ -142,6 +160,7 @@ def qwen_dispatch(
             placement_planning=None,
             correction=None,
             count_verification=None,
+            merged_vlm=None if merged_mode is None else SimpleNamespace(mode=merged_mode),
         )
     )
     executor._transport_slots = _TransportGate(2)

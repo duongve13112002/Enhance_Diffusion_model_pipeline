@@ -193,6 +193,16 @@ _SERIALIZED_FLOAT_MAX_BYTES = 32
 _MILLISECONDS_PER_SECOND = 1_000
 
 
+def _timeout_at_monotonic(deadline: float) -> asyncio.Timeout:
+    """Bound a block by a `time.monotonic` deadline, whatever clock the loop runs on.
+
+    `asyncio.timeout_at` reads `loop.time()`, which is not guaranteed to share the
+    `time.monotonic` origin the request deadlines are derived from.
+    """
+
+    return asyncio.timeout(max(0.0, deadline - time.monotonic()))
+
+
 class ProductionEmbeddingRuntime(Protocol):
     """Provider-neutral async embedding boundary owned by the production service."""
 
@@ -819,7 +829,7 @@ class ConcreteKnowledgeProductionService:
         requirement, context = _validated_retrieval_context(request)
         context = context.model_copy(update={"evaluated_at": self._now()})
         try:
-            async with asyncio.timeout_at(deadline):
+            async with _timeout_at_monotonic(deadline):
                 embedding = await self._embeddings.embed((request.query,), input_kind="query")
         except TimeoutError:
             raise KnowledgeApiError(
@@ -1265,7 +1275,7 @@ class ConcreteKnowledgeProductionService:
                 return data, raster.width, raster.height, raster.media_type
 
             try:
-                async with asyncio.timeout_at(deadline):
+                async with _timeout_at_monotonic(deadline):
                     asset_head, rights_head, transfer_head = await _run_owned_thread(read_heads)
                     self._require_entry_authorization_current(
                         bundle, entry, asset_head, rights_head, transfer_head
@@ -1366,7 +1376,7 @@ class ConcreteKnowledgeProductionService:
         evaluated_at = self._now()
         texts = tuple(keyword.query_text for keyword in keywords)
         try:
-            async with asyncio.timeout_at(deadline):
+            async with _timeout_at_monotonic(deadline):
                 identity = await self._require_embedding_identity()
                 if active.embedding_identity != identity:
                     raise KnowledgeApiError(
@@ -1426,7 +1436,7 @@ class ConcreteKnowledgeProductionService:
         try:
             # The request deadline covers scoring, gating, blob reading and decoding and
             # the store currentness recheck, not only the embedding call (R3-A2 T7).
-            async with asyncio.timeout_at(deadline):
+            async with _timeout_at_monotonic(deadline):
                 resolutions = await self._resolve_auto_keywords(
                     keywords,
                     embedding.vectors,
@@ -1863,7 +1873,7 @@ class ConcreteKnowledgeProductionService:
 
                 drain_task = asyncio.create_task(drain_owned())
                 result = await wait_non_abandonable_task(drain_task)
-                cancellation_timeout = loop.time() > deadline
+                cancellation_timeout = loop.time() >= deadline
                 for item in result:
                     if isinstance(item, BaseException) and not isinstance(
                         item, asyncio.CancelledError

@@ -296,6 +296,10 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "wire record of one retrieved concept inside the concept-retrieval-v1 answer",
     ),
     (
+        "concept_retrieval_contracts.ConceptRetrievalIdentity",
+        "wire record of the snapshot and model identity inside the concept-retrieval-v1 answer",
+    ),
+    (
         "concept_retrieval_contracts.WithheldWire",
         "wire record of one withheld candidate inside the concept-retrieval-v1 answer",
     ),
@@ -1058,7 +1062,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "vlm_selection.VlmProviderDescriptor.family",
             "vlm_selection.VlmProviderDescriptor.format",
             "vlm_selection.VlmProviderDescriptor.quantization",
-            "vlm_selection.VlmProviderDescriptor.runtime_revision",
             "vlm_selection.VlmProviderDescriptor.task",
             "vlm_selection.VlmProviderDescriptor.variant",
         ),

@@ -49,6 +49,7 @@ from image_correction.config import (
 from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
 from image_correction.count_removal import CountRemovalLimits
+from image_correction.editor_contracts import RewrittenIntent
 from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.gemini_flash_lite_planner import (
     GeminiClientFactory,
@@ -217,6 +218,8 @@ def requirement_audit_runtime_from_settings(
     merged_target: MergedTarget | None = None,
     merged_transport: MergedVlmTransport | None = None,
     region_replan: RegionReplanHook | None = None,
+    rewrite_fit_check: Callable[[AuditPlan, CorrectionGateInvocation, RewrittenIntent], bool]
+    | None = None,
 ) -> RequirementAuditRuntime:
     """Compose the non-executable planner/audit gate without starting a service.
 
@@ -409,7 +412,11 @@ def requirement_audit_runtime_from_settings(
             planning=MergedPlanningLimits.from_settings(planner_settings),
         )
         merged_step = MergedEditPlanner(
-            service=merged_service, concepts=merged_concept_source, target=merged_target
+            service=merged_service,
+            concepts=merged_concept_source,
+            target=merged_target,
+            leak_min_span_bytes=settings.merged_vlm.reference_leak_min_span_bytes,
+            candidate_check=settings.merged_vlm.candidate_check,
         )
     editor_placed = _editor_placed_enabled(resolved)
     auditor: QwenAuditService | ClaudeAuditService = QwenAuditService(
@@ -452,6 +459,7 @@ def requirement_audit_runtime_from_settings(
             auditor=auditor,
             pre_review_check=pre_review_check,
             region_replan=region_replan,
+            rewrite_fit_check=rewrite_fit_check,
             auto_references=auto_reference_stage_from_settings(
                 resolved,
                 planner_settings=planner_settings,

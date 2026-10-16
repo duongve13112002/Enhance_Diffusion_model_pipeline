@@ -49,7 +49,7 @@ from pydantic import BaseModel, ConfigDict, StrictStr, ValidationError
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 
 from .audit_plan import RequirementKind
-from .prompts import PromptFormat, PromptRole, build_prompt_envelope
+from .prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from .qwen_service import SHARED_STARTUP_BUDGET, STARTUP_TIMING
 from .reference_prompt_compiler import prompt_image_indexes
 from .requirement_ledger import (
@@ -647,6 +647,72 @@ def check_structured_edit_candidate(
     if mismatch is not None:
         return False, mismatch
     return True, "ledger_equivalence_verified"
+
+
+def candidate_ledger_from_reply(
+    envelope: PromptEnvelope,
+    content: str,
+    *,
+    response_sha256: str,
+    max_response_bytes: int,
+    max_atomic_excerpt_units: int,
+    min_blocking_uncovered_run_units: int,
+    max_uncovered_unit_fraction: float,
+    provider_id: str,
+    model_id: str,
+    runtime_revision: str | None,
+    method: ExtractionMethod,
+) -> tuple[RequirementLedger | None, str]:
+    """The candidate ledger a model's planner-payload reply describes, or the closed refusal.
+
+    The one reply-to-ledger path of the candidate check: the enhancer (generation) and the merged
+    edit rewrite check both call it, each with its own coverage tolerances. The returned ledger is
+    not yet trusted; the caller compares it and ``ledger_mismatch`` or the edit rules refuse an
+    untrusted one.
+    """
+
+    from .qwen_client import parse_single_json_object
+
+    try:
+        payload = RequirementPlannerPayload.model_validate(
+            parse_single_json_object(content, max_response_bytes)
+        )
+    except (ValueError, ValidationError):
+        return None, "candidate_verification_invalid_json"
+    except Exception as error:
+        if getattr(error, "code", None) in {"invalid_json_structure", "invalid_json"}:
+            return None, "candidate_verification_invalid_json"
+        raise
+    _bound, issues = resolve_planner_payload(
+        envelope, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    attempt = PlannerAttemptEvidence(
+        provider_id=provider_id,
+        model_id=model_id,
+        runtime_revision=runtime_revision,
+        attempt=PlannerAttemptKind.NORMAL,
+        outcome=(
+            PlannerAttemptOutcome.INCOMPLETE_COVERAGE
+            if any(item.blocking for item in issues)
+            else PlannerAttemptOutcome.SUCCEEDED
+        ),
+        response_sha256=response_sha256,
+    )
+    try:
+        extracted = ledger_from_planner_payload(
+            original=envelope,
+            enhanced=None,
+            payload=payload,
+            extraction_method=method,
+            provider_id=provider_id,
+            attempts=(attempt,),
+            max_atomic_excerpt_units=max_atomic_excerpt_units,
+            min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
+            max_uncovered_unit_fraction=max_uncovered_unit_fraction,
+        )
+    except (ValueError, ValidationError):
+        return None, "candidate_ledger_invalid"
+    return extracted, ""
 
 
 # Per-attempt lineage fields; an escalation keeps one attempt's copy beside the other.
@@ -1464,7 +1530,6 @@ class PromptEnhancer:
         timing: dict[str, Any] | None = None,
         structured_only: bool = False,
     ) -> tuple[RequirementLedger | None, str]:
-        from .qwen_client import parse_single_json_object
         from .requirement_planner import render_requirement_planner_prompt_for_envelopes
 
         limits = self._limits
@@ -1512,21 +1577,8 @@ class PromptEnhancer:
                 timeout_seconds=self._remaining(work_deadline),
             ),
         )
-        try:
-            payload = RequirementPlannerPayload.model_validate(
-                parse_single_json_object(raw.content, limits.max_response_bytes)
-            )
-        except (ValueError, ValidationError):
-            return None, "candidate_verification_invalid_json"
-        except Exception as error:
-            if getattr(error, "code", None) in {"invalid_json_structure", "invalid_json"}:
-                return None, "candidate_verification_invalid_json"
-            raise
         identity = loads_bounded(self._identity_json, max_depth=MAX_STORED_JSON_DEPTH)
         descriptor = identity.get("descriptor", identity.get("configured_descriptor", {}))
-        _bound, issues = resolve_planner_payload(
-            envelope, payload, max_atomic_excerpt_units=limits.max_atomic_excerpt_units
-        )
         # An escalation client names its own author; a local client is the Qwen role.
         escalated = getattr(client, "planner_identity", None)
         if escalated is not None:
@@ -1537,33 +1589,19 @@ class PromptEnhancer:
             model_id = descriptor.get("model_id") or "enhancer-role"
             runtime_revision = descriptor.get("runtime_revision")
             method = ExtractionMethod.QWEN
-        attempt = PlannerAttemptEvidence(
+        return candidate_ledger_from_reply(
+            envelope,
+            raw.content,
+            response_sha256=raw.sha256,
+            max_response_bytes=limits.max_response_bytes,
+            max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
+            min_blocking_uncovered_run_units=limits.min_blocking_uncovered_run_units,
+            max_uncovered_unit_fraction=limits.max_uncovered_unit_fraction,
             provider_id=provider_id,
             model_id=model_id,
             runtime_revision=runtime_revision,
-            attempt=PlannerAttemptKind.NORMAL,
-            outcome=(
-                PlannerAttemptOutcome.INCOMPLETE_COVERAGE
-                if any(item.blocking for item in issues)
-                else PlannerAttemptOutcome.SUCCEEDED
-            ),
-            response_sha256=raw.sha256,
+            method=method,
         )
-        try:
-            extracted = ledger_from_planner_payload(
-                original=envelope,
-                enhanced=None,
-                payload=payload,
-                extraction_method=method,
-                provider_id=provider_id,
-                attempts=(attempt,),
-                max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
-                min_blocking_uncovered_run_units=limits.min_blocking_uncovered_run_units,
-                max_uncovered_unit_fraction=limits.max_uncovered_unit_fraction,
-            )
-        except (ValueError, ValidationError):
-            return None, "candidate_ledger_invalid"
-        return extracted, ""
 
     @staticmethod
     def _failure_reason(error: Exception) -> str:

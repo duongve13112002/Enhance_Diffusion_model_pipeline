@@ -743,6 +743,11 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # B4a: the drop scope is derived per route attempt from the mask and never stored
         # (tests/unit/test_out_of_region_drop.py).
         "dropped_edit_ids",
+        # R3-MERGED-VLM M3b: route-only like the A3 overlays. The admitted rewrite is bound by
+        # the review bundle digest the authorization stores, re-read from the durable bundle
+        # per attempt, and never serialized into authorization bytes (the encode refusal and
+        # the real store round trip: tests/unit/test_edit_rewrite_route.py).
+        "rewritten_intent",
     }
     assert {field.name for field in fields(SupportAssemblyEvidence)} == set(_EVIDENCE_FIELDS) | {
         "evidence_id",
