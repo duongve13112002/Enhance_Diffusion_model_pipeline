@@ -62,6 +62,7 @@ from image_correction.audit_plan import (
 from image_correction.contracts import CorrectionPolicy
 from image_correction.global_edits import global_requirement_allowed, global_scope_targets
 from image_correction.immutables import deep_freeze
+from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
@@ -162,6 +163,13 @@ _REMOVE_COUNT_TEXT = (
     "removed so that the requirement becomes true, for existing_object with operation "
     'remove when only some of them must go; otherwise "none", including when every '
     "visible one must go."
+)
+# Appended only to a region re-plan (B4b): the user allows edits only inside one area of SOURCE.
+_REGION_HINT_TEXT = (
+    " allowed_region is the only area of SOURCE where the user allows any change, given as a"
+    " box in percent of the image width and height (x0, y0, x1, y1). An earlier plan named"
+    " targets_not_allowed, which lie outside it. Choose a target that is visible inside"
+    " allowed_region; never repeat a target from targets_not_allowed."
 )
 # Used only when no satisfied requirement exists to name what must stay unchanged.
 _DEFAULT_PRESERVE = "all image content that the change instruction does not name"
@@ -411,8 +419,13 @@ def render_edit_prompt(
     policy: CorrectionPolicy,
     source: ImageManifestEntry,
     count_removal: bool = False,
+    region_hint: RegionHint | None = None,
 ) -> tuple[RenderedVlmPrompt, dict[str, Any]]:
-    """Render the edit-proposal call for the violated requirements only."""
+    """Render the edit-proposal call for the violated requirements only.
+
+    ``region_hint`` (B4b) adds prompt text only: the box the user allows and the targets that
+    already fell outside it. Without it the bytes are exactly the first call's.
+    """
 
     schema = edit_schema(ledger, violated_indices, policy, count_removal=count_removal)
     rows = _requirement_rows(ledger, violated_indices)
@@ -433,6 +446,12 @@ def render_edit_prompt(
         "output_schema": schema,
     }
     system_text = _EDIT_SYSTEM_TEXT + _REMOVE_COUNT_TEXT if offers_count else _EDIT_SYSTEM_TEXT
+    if region_hint is not None:
+        payload["allowed_region"] = {
+            "box_percent_xyxy": list(region_hint.box_percent_xyxy),
+            "targets_not_allowed": list(region_hint.avoid_targets),
+        }
+        system_text += _REGION_HINT_TEXT
     return (
         _render(stage="audit_plan", system_text=system_text, payload=payload, source=source),
         schema,

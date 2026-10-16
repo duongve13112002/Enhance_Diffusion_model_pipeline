@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import math
 import re
 import threading
 from collections.abc import Callable
@@ -40,6 +41,20 @@ from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
+from image_correction.region_replan import (
+    MALFORMED_AUDIT_CODES,
+    AttemptDetail,
+    RegionCheckError,
+    RegionHint,
+    RegionReplanAttempt,
+    RegionReplanEvidence,
+    RegionReplanHook,
+    RegionVerdict,
+    avoid_targets,
+    plan_is_replannable,
+    remaining_seconds,
+    same_requirement_state,
+)
 from image_correction.requirement_ledger import (
     CoverageVerdict,
     LedgerStatus,
@@ -103,6 +118,11 @@ class CorrectionReviewBundle(GateModel):
     auto_references: AutoReferenceEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # B4b: every attempt of the planning-gate region re-plan, bound into the bundle bytes (and so
+    # its digest); absent (and omitted, so the bytes are unchanged) unless a re-plan was tried.
+    region_replan: RegionReplanEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_complete_edit_authority(self) -> CorrectionReviewBundle:
@@ -138,6 +158,10 @@ class PreEditorOutcome(GateModel):
     )
     auto_reference_payload: SkipValidation[AutoReferenceStageResult] | None = Field(
         default=None, exclude=True, repr=False
+    )
+    # B4b: the same record the review bundle carries (omitted when no re-plan was tried).
+    region_replan: RegionReplanEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
     @model_validator(mode="after")
@@ -181,6 +205,22 @@ class PreEditorOutcome(GateModel):
             raise ValueError("automatic reference evidence belongs to another ledger")
         if self.review_bundle is not None and self.review_bundle.auto_references != evidence:
             raise ValueError("review bundle automatic evidence differs from the outcome")
+        # A refusal after the loop (for example the route prompt budget) keeps the records, but
+        # only against the plan they end at.
+        if (
+            self.region_replan is not None
+            and self.review_bundle is None
+            and (
+                self.status is not PreEditorStatus.NEEDS_REVIEW
+                or self.audit_plan_sha256 != self.region_replan.final_plan_sha256()
+            )
+        ):
+            raise ValueError("region re-plan evidence does not match the outcome plan")
+        if (
+            self.review_bundle is not None
+            and self.review_bundle.region_replan != self.region_replan
+        ):
+            raise ValueError("review bundle region re-plan evidence differs from the outcome")
         return self
 
 
@@ -221,8 +261,17 @@ class CorrectionGateInvocation:
     # GEN-CORRECT: a generate-then-correct job brings its ledger and frozen bundle; None
     # keeps the standalone path (plan, then retrieve).
     prior: PriorGenerationMaterial | None = None
+    # B4b: the monotonic instant the planning stage must end (set by the runtime from the
+    # planning timeout and the job deadline); None means no region re-plan call is bounded here.
+    deadline_monotonic: float | None = None
 
     def __post_init__(self) -> None:
+        if self.deadline_monotonic is not None and (
+            isinstance(self.deadline_monotonic, bool)
+            or not isinstance(self.deadline_monotonic, (int, float))
+            or not math.isfinite(self.deadline_monotonic)
+        ):
+            raise TypeError("gate planning deadline is invalid")
         if type(self.curator_reference_bundle) is not bool:
             raise TypeError("gate curator reference flag is invalid")
         if self.prior is not None and not isinstance(self.prior, PriorGenerationMaterial):
@@ -256,13 +305,17 @@ class RequirementAuditCoordinator:
         auditor: AuditExecutor,
         pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
         auto_references: AutoReferenceStage | None = None,
+        region_replan: RegionReplanHook | None = None,
     ) -> None:
         if not isinstance(planner, RequirementPlannerService):
             raise TypeError("gate planner must be a RequirementPlannerService")
         if not hasattr(auditor, "audit") or not callable(auditor.audit):
             raise TypeError("gate auditor must expose a callable audit method")
+        if region_replan is not None and not isinstance(region_replan, RegionReplanHook):
+            raise TypeError("gate region re-plan hook is invalid")
         self._planner = planner
         self._auditor = auditor
+        self._region_replan = region_replan
         self._pre_review_check = pre_review_check
         if auto_references is not None and not isinstance(auto_references, AutoReferenceStage):
             raise TypeError("gate automatic reference stage is invalid")
@@ -444,6 +497,13 @@ class RequirementAuditCoordinator:
                 ledger=ledger,
                 audit_plan_sha256=plan_sha256,
             )
+        execution, reconciliation, region_replan = await self._replan_regions(
+            invocation, bound_audit, ledger, execution, reconciliation
+        )
+        # Every outcome from here names the plan that is now in hand (the accepted re-plan, else
+        # the first plan) and carries the attempt records, so a refusal of a re-planned plan is
+        # never reported against the first plan.
+        plan_sha256 = canonical_plan_sha256(execution.plan)
         if self._pre_review_check is not None:
             try:
                 fits = self._pre_review_check(execution.plan, invocation)
@@ -455,6 +515,7 @@ class RequirementAuditCoordinator:
                     fits if type(fits) is str else "flux_prompt_budget_unsupported",
                     ledger=ledger,
                     audit_plan_sha256=plan_sha256,
+                    region_replan=region_replan,
                 )
         auto = await self._run_auto_references(invocation, ledger, execution.plan)
         if isinstance(auto, PreEditorOutcome):
@@ -464,8 +525,237 @@ class RequirementAuditCoordinator:
         if auto is not None and auto.plan is not execution.plan:
             return self._synthesized_review(invocation, ledger, execution, auto)
         return self._review_outcome(
-            invocation, ledger, execution, reconciliation, plan=execution.plan, auto=auto
+            invocation,
+            ledger,
+            execution,
+            reconciliation,
+            plan=execution.plan,
+            auto=auto,
+            region_replan=region_replan,
         )
+
+    async def _check_region(
+        self, hook: RegionReplanHook, plan: AuditPlan, job_id: str, deadline: float | None
+    ) -> tuple[RegionVerdict | None, AttemptDetail | None, int]:
+        """SAM-preview one plan in a worker thread: a verdict, or why none (and the ms spent)."""
+
+        started = hook.clock()
+        verdict: RegionVerdict | None = None
+        detail: AttemptDetail | None = None
+        try:
+            verdict = await run_non_abandonable_thread(hook.check, plan, job_id, deadline)
+        except RegionCheckError as error:
+            detail = error.detail
+        except Exception:
+            # A SAM, store or mask failure cannot certify the plan: never "in region".
+            detail = "sam_preview_failed"
+        if verdict is None and detail is None:
+            detail = "mask_unavailable"
+        return verdict, detail, _milliseconds(hook.clock() - started)
+
+    async def _replan_regions(
+        self,
+        invocation: CorrectionGateInvocation,
+        bound_audit: AuditInvocation,
+        ledger: RequirementLedger,
+        execution: AuditExecution,
+        reconciliation: ObservationReconciliation,
+    ) -> tuple[AuditExecution, ObservationReconciliation, RegionReplanEvidence | None]:
+        """B4b (E6): re-plan inside the user's mask while every edit lies outside it.
+
+        Runs only for a masked job whose first plan the pixel check finds wholly outside the
+        mask; otherwise the first plan passes through untouched. At most ``max_attempts``
+        re-plan calls; every attempt (a crash, a malformed reply, a SAM failure included) is
+        recorded and counts. A re-plan is accepted only when it keeps every requirement's
+        state and passes the same reply checks as a first plan, and the pixel check finds it
+        inside the mask. When none is accepted the first plan is kept, so execution answers the
+        source. Nothing here authorizes anything.
+        """
+
+        unchanged = (execution, reconciliation, None)
+        hook = self._region_replan
+        replan = getattr(self._auditor, "replan_region", None)
+        if (
+            hook is None
+            or hook.max_attempts == 0
+            or self._auto_references is not None
+            or not callable(replan)
+            or execution.observation is None
+            or not plan_is_replannable(execution.plan)
+        ):
+            return unchanged
+        job_id = invocation.request.request_id
+        deadline = invocation.deadline_monotonic
+        first, _, first_ms = await self._check_region(hook, execution.plan, job_id, deadline)
+        if first is None or first.in_region:
+            return unchanged
+        mask_sha256 = first.user_mask_sha256
+        first_sha256 = canonical_plan_sha256(execution.plan)
+        attempts: list[RegionReplanAttempt] = [
+            RegionReplanAttempt(
+                index=0,
+                plan_sha256=first_sha256,
+                outcome="out_of_region",
+                detail="empty_sam_support" if first.support_mask_sha256 is None else None,
+                support_mask_sha256=first.support_mask_sha256,
+                sam_response_sha256=first.sam_response_sha256,
+                preview_ms=first_ms,
+            )
+        ]
+        seen: list[AuditPlan] = [execution.plan]
+        accepted: tuple[AuditExecution, ObservationReconciliation] | None = None
+        for index in range(1, hook.max_attempts + 1):
+            remaining = remaining_seconds(deadline, hook.clock())
+            if remaining is not None and remaining <= 0:
+                break
+            started = hook.clock()
+            try:
+                hint = RegionHint(
+                    box_percent_xyxy=first.box_percent_xyxy,
+                    avoid_targets=avoid_targets(tuple(seen)),
+                )
+                candidate = await run_non_abandonable_thread(
+                    replan,
+                    bound_audit,
+                    verdicts=execution.observation,
+                    hint=hint,
+                    attempt=index,
+                    timeout_seconds=remaining,
+                )
+            except AuditExecutionError as error:
+                malformed = error.code in MALFORMED_AUDIT_CODES
+                attempts.append(
+                    RegionReplanAttempt(
+                        index=index,
+                        plan_sha256=None,
+                        outcome="malformed" if malformed else "crashed",
+                        detail="reply_invalid" if malformed else "planner_unavailable",
+                        plan_ms=_milliseconds(hook.clock() - started),
+                    )
+                )
+                continue
+            except Exception:
+                attempts.append(
+                    RegionReplanAttempt(
+                        index=index,
+                        plan_sha256=None,
+                        outcome="crashed",
+                        detail="planner_unavailable",
+                        plan_ms=_milliseconds(hook.clock() - started),
+                    )
+                )
+                continue
+            plan_ms = _milliseconds(hook.clock() - started)
+            if (
+                not isinstance(candidate, AuditExecution)
+                or not isinstance(candidate.plan, AuditPlan)
+                or candidate.reconciliation is None
+            ):
+                attempts.append(
+                    RegionReplanAttempt(
+                        index=index,
+                        plan_sha256=None,
+                        outcome="malformed",
+                        detail="reply_invalid",
+                        plan_ms=plan_ms,
+                    )
+                )
+                continue
+            plan_sha256 = canonical_plan_sha256(candidate.plan)
+            seen.append(candidate.plan)
+            if not plan_is_replannable(candidate.plan):
+                attempts.append(
+                    RegionReplanAttempt(
+                        index=index,
+                        plan_sha256=plan_sha256,
+                        outcome="out_of_region",
+                        detail="unsupported_region_kind",
+                        plan_ms=plan_ms,
+                    )
+                )
+                continue
+            recomputed = reconcile_audit_plan(ledger, candidate.plan)
+            if not same_requirement_state(execution.plan, candidate.plan):
+                failure: AttemptDetail | None = "requirement_set_changed"
+            elif (
+                candidate.reconciliation != recomputed
+                or recomputed.outcome is not ReconciliationOutcome.EDIT
+                or not recomputed.edit_authorized
+            ):
+                failure = "reconcile_not_edit"
+            else:
+                failure = None
+            if failure is not None:
+                attempts.append(
+                    RegionReplanAttempt(
+                        index=index,
+                        plan_sha256=plan_sha256,
+                        outcome="malformed",
+                        detail=failure,
+                        plan_ms=plan_ms,
+                    )
+                )
+                continue
+            verdict, detail, preview_ms = await self._check_region(
+                hook, candidate.plan, job_id, deadline
+            )
+            if verdict is None:
+                attempts.append(
+                    RegionReplanAttempt(
+                        index=index,
+                        plan_sha256=plan_sha256,
+                        outcome="crashed",
+                        detail=detail,
+                        plan_ms=plan_ms,
+                        preview_ms=preview_ms,
+                    )
+                )
+                continue
+            if verdict.user_mask_sha256 != mask_sha256:
+                # The mask is read again for every check; a different one ends the loop and
+                # nothing from it is accepted (the first plan stays).
+                attempts.append(
+                    RegionReplanAttempt(
+                        index=index,
+                        plan_sha256=plan_sha256,
+                        outcome="crashed",
+                        detail="mask_changed",
+                        plan_ms=plan_ms,
+                        preview_ms=preview_ms,
+                    )
+                )
+                break
+            attempts.append(
+                RegionReplanAttempt(
+                    index=index,
+                    plan_sha256=plan_sha256,
+                    outcome="in_region" if verdict.in_region else "out_of_region",
+                    detail=(
+                        None
+                        if verdict.in_region or verdict.support_mask_sha256 is not None
+                        else "empty_sam_support"
+                    ),
+                    support_mask_sha256=verdict.support_mask_sha256,
+                    sam_response_sha256=verdict.sam_response_sha256,
+                    plan_ms=plan_ms,
+                    preview_ms=preview_ms,
+                )
+            )
+            if verdict.in_region:
+                accepted = (candidate, recomputed)
+                break
+        if len(attempts) == 1:
+            # No re-plan call was admitted (the deadline had passed): nothing to record.
+            return unchanged
+        evidence = RegionReplanEvidence(
+            schema_version="region-replan-evidence-v1",
+            max_attempts=hook.max_attempts,
+            user_mask_sha256=mask_sha256,
+            attempts=tuple(attempts),
+        )
+        if accepted is None:
+            return execution, reconciliation, evidence
+        return accepted[0], accepted[1], evidence
 
     def _automatic_placement_review(
         self,
@@ -552,6 +842,7 @@ class RequirementAuditCoordinator:
         *,
         plan: AuditPlan,
         auto: AutoReferenceStageResult | None,
+        region_replan: RegionReplanEvidence | None = None,
     ) -> PreEditorOutcome:
         plan_sha256 = canonical_plan_sha256(plan)
         bundle = CorrectionReviewBundle(
@@ -582,6 +873,7 @@ class RequirementAuditCoordinator:
                 execution.qwen_live_receipt if type(self._auditor) is QwenAuditService else None
             ),
             auto_references=None if auto is None else auto.evidence,
+            region_replan=region_replan,
         )
         return PreEditorOutcome(
             status=PreEditorStatus.AWAITING_REVIEW,
@@ -593,6 +885,7 @@ class RequirementAuditCoordinator:
             review_bundle=bundle,
             auto_references=None if auto is None else auto.evidence,
             auto_reference_payload=auto,
+            region_replan=region_replan,
         )
 
     async def _run_auto_references(
@@ -792,6 +1085,12 @@ def _validate_reviewed_request(
         raise ValueError("reviewed replay plan hash does not match audited review bundle")
 
 
+def _milliseconds(seconds: float) -> int:
+    """Whole milliseconds of a non-negative duration (a stage time kept as evidence)."""
+
+    return max(0, round(seconds * 1000))
+
+
 def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
     """Recompute every model-derived bundle claim before an edit path is reachable."""
 
@@ -831,6 +1130,13 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         audited_plan_sha256 = _validate_auto_reference_binding(
             bundle.auto_references, bundle.ledger, bundle.audit_plan
         )
+    # B4b: the record must end at the plan the bundle carries, and no automatic reference
+    # synthesis may sit beside a re-plan (the loop does not run with that stage).
+    if bundle.region_replan is not None and (
+        bundle.auto_references is not None
+        or bundle.region_replan.final_plan_sha256() != bundle.audit_plan_sha256
+    ):
+        raise ValueError("review bundle region re-plan evidence does not match the plan")
     receipt = bundle.qwen_live_receipt
     if receipt is not None and (
         receipt.request_id != bundle.request_id
@@ -868,6 +1174,7 @@ def _blocked(
     *reason_codes: str,
     ledger: RequirementLedger | None = None,
     audit_plan_sha256: str | None = None,
+    region_replan: RegionReplanEvidence | None = None,
 ) -> PreEditorOutcome:
     unique = tuple(dict.fromkeys(reason_codes)) or ("pre_editor_blocked",)
     return PreEditorOutcome(
@@ -877,4 +1184,5 @@ def _blocked(
         ledger_sha256=None if ledger is None else ledger.sha256,
         ledger=ledger,
         audit_plan_sha256=audit_plan_sha256,
+        region_replan=region_replan,
     )

@@ -79,7 +79,12 @@ from .observation_audit import MIN_HOST_SUPPORT_FRACTION
 from .reference_multipass import ReferencePass
 from .reference_prompt_compiler import reference_subject
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
-from .region_scope import narrowed_plan, validated_drop, withheld_requirement_ids
+from .region_scope import (
+    edit_has_support_in_mask,
+    narrowed_plan,
+    validated_drop,
+    withheld_requirement_ids,
+)
 from .sam3_contracts import (
     NormalizedBox,
     SamCandidate,
@@ -2049,24 +2054,17 @@ def _out_of_region_scope(
         computed = tuple(
             edit.id
             for edit in in_scope
-            if intersect_masks(
-                (
-                    combine_masks(
-                        tuple(
-                            region_masks[region_id].png
-                            for region_id in _effective_region_ids(
-                                plan.model_copy(update={"edits": (edit,)})
-                            )
-                        ),
-                        width=width,
-                        height=height,
-                    ).png,
-                    request.user_mask,
-                ),
+            if not edit_has_support_in_mask(
+                [
+                    region_masks[region_id].png
+                    for region_id in _effective_region_ids(
+                        plan.model_copy(update={"edits": (edit,)})
+                    )
+                ],
+                request.user_mask,
                 width=width,
                 height=height,
             )
-            is None
         )
     except ValueError:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "edit_request_binding_invalid")
