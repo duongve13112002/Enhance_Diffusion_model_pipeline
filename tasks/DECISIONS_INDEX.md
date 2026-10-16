@@ -98,4 +98,8 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 1. B: official `Qwen/Qwen3.8-27B-FP8` (exists on the Hub, image-text-to-text) served by SGLang/vLLM through the OpenAI-compatible API; checks that the deployment works and that our services talk to it.
 2. A+: SGLang with `unsloth/Qwen3.8-27B-GGUF` UD-Q2_K_XL + mmproj, testing whether it sees images.
 3. A: llama.cpp `llama-server` with the same GGUF (the built N079 plan).
-- A+ and A reuse the full flow proven on B, to test our assumptions (N038). Detail questions on board `q-409`; PM defaults apply until answered. | applied: pending (Vast GPU round) | |
+- A+ and A reuse the full flow proven on B, to test our assumptions (N038).
+- Clarified (q-409): "mình sẽ chạy bản gguf với full flow nha còn fp8 để test BE của mình call và nhận có đúng hay ko"; "Dùng fp8 của qwen"; "Chỉ chạy duy nhất 1 lần".
+  - B (`Qwen/Qwen3.8-27B-FP8`) is only a backend call-and-parse check of the OpenAI-compatible SGLang/vLLM VLM service; no full flow on FP8.
+  - The full flow runs on the GGUF, exactly once.
+  - PM default pending user review (q-410): B checks both SGLang and vLLM with a few requests; A+ first checks with 1 image whether SGLang+GGUF sees images. The single full flow runs on SGLang+GGUF if it does, else on llama.cpp+GGUF. | applied: pending (Vast GPU round) | |
