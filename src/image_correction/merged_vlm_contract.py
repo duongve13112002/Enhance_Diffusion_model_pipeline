@@ -17,7 +17,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+import unicodedata
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, cast, get_args
 
@@ -75,13 +76,30 @@ MergedReplyCode = Literal[
     "concept_verdict",
     "prompt_invalid",
 ]
+MergedRequestCode = Literal["request_text"]
 
 # Protocol-bound identifier alphabet of a concept id (a database folder name) and of the family.
 _CONCEPT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _FAMILY = re.compile(r"[a-z0-9][a-z0-9_]{0,31}")
-# Safety-bound: a reply prompt never carries C0/DEL controls other than newline and tab.
-_PROMPT_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# Protocol-bound: a concept name is the one-line label (first line of infor.txt) that the VLM
+# matches by meaning, not a description (that one is cut by merged_vlm.description_max_characters);
+# an over-long name is a malformed concept and is refused, never cut.
+_MAX_NAME_CHARACTERS: Final = 200
+# Safety-bound text classes (unicode general categories): controls, and invisible format
+# characters (bidi controls, zero-width characters, line and paragraph separators).
+_CONTROL_CATEGORY: Final = "Cc"
+_INVISIBLE_CATEGORIES: Final = frozenset({"Cf", "Zl", "Zp"})
+_LAYOUT_NEWLINE_TAB: Final = "\n\t"
+_LAYOUT_TEXT_FILE: Final = "\n\t\r"
 _PLAN_WIRE_ONLY_KEYS = ("contract_version", "stage")
+# The shared planner text speaks to a standalone planner reply; the merged reply nests the plan
+# and has no contract_version of its own, so these two sentences are replaced for this render
+# only (the planner prompt itself is not changed).
+_PLANNER_VERSION_SENTENCE: Final = "Use contract_version 3. "
+_PLANNER_REPLY_SENTENCE: Final = "Return exactly one JSON object matching OUTPUT_SCHEMA."
+_MERGED_PLAN_REPLY_SENTENCE: Final = (
+    "Return the plan field as one JSON object matching output_schema.properties.plan."
+)
 
 _COMMON_HEAD = (
     "You serve a pipeline that edits or generates images from a user's prompt. The input is "
@@ -125,8 +143,8 @@ _SYSTEM_WITH_PLAN: Final = (
     _COMMON_HEAD
     + "Do three jobs and answer in this order, as the fields plan, concepts and prompt of one "
     "JSON object with contract_version 'merged-vlm-v1'. (1) plan: follow the planner rules "
-    "below; they describe the plan object only, which has no contract_version or stage field, "
-    "and OUTPUT_SCHEMA there means the schema of plan. (2) concepts: "
+    "below; they describe the plan object only, which has no contract_version or stage field "
+    "and whose schema is output_schema.properties.plan. (2) concepts: "
     + _CONCEPT_DUTY
     + "(3) prompt: "
     + _PROMPT_DUTY
@@ -156,6 +174,44 @@ class MergedReplyError(ValueError):
         self.code: MergedReplyCode = code
 
 
+class MergedRequestError(ValueError):
+    """A refused request text. Only the closed ``code`` is exposed: the text is untrusted data."""
+
+    def __init__(self, code: MergedRequestCode) -> None:
+        super().__init__(f"merged VLM request refused: {code}")
+        self.code: MergedRequestCode = code
+
+
+def _encodable(text: str) -> bool:
+    """False for a lone surrogate, which no UTF-8 writer, hash or evidence file can hold."""
+
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _text_is_safe(text: object, *, layout: str, invisible: bool) -> bool:
+    """The one text-safety check of every free-text field on both sides of the call.
+
+    A str is safe when it is encodable and holds no control character other than the ``layout``
+    characters; it holds no invisible format character (bidi control, zero-width character,
+    line or paragraph separator) unless ``invisible`` is allowed. Letters of any language pass.
+    """
+
+    if not isinstance(text, str) or not _encodable(text):
+        return False
+    for character in text:
+        category = unicodedata.category(character)
+        if category == _CONTROL_CATEGORY:
+            if character not in layout:
+                return False
+        elif category in _INVISIBLE_CATEGORIES and not invisible:
+            return False
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class RetrievedConcept:
     """One retrieved concept as the merged call sees it (the M2 input interface).
@@ -169,10 +225,17 @@ class RetrievedConcept:
     description: str = ""
 
     def __post_init__(self) -> None:
-        if not _CONCEPT_ID.fullmatch(self.concept_id):
+        if not isinstance(self.concept_id, str) or not _CONCEPT_ID.fullmatch(self.concept_id):
             raise ValueError("concept_id is not a valid concept identifier")
-        if not self.name.strip():
+        if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("a concept needs a name")
+        # The name is checked as the label it becomes: surrounding whitespace is stripped by the
+        # request build, an inner newline or control character is refused.
+        name = self.name.strip()
+        if len(name) > _MAX_NAME_CHARACTERS or not _text_is_safe(name, layout="", invisible=True):
+            raise MergedRequestError("request_text")
+        if not _text_is_safe(self.description, layout=_LAYOUT_TEXT_FILE, invisible=True):
+            raise MergedRequestError("request_text")
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,6 +351,10 @@ def build_merged_request(
         raise ValueError("target_family is not a valid family identifier")
     if type(max_prompt_tokens) is not int or max_prompt_tokens < 1:
         raise ValueError("max_prompt_tokens must be a positive integer")
+    if type(max_atomic_excerpt_units) is not int or max_atomic_excerpt_units < 1:
+        raise ValueError("max_atomic_excerpt_units must be a positive integer")
+    if not _encodable(original.raw_content):
+        raise MergedRequestError("request_text")
     if mode == "generate" and source_image is not None:
         raise ValueError("a generation call has no source image")
     if len(concepts) > limits.max_concepts_per_call:
@@ -384,9 +451,33 @@ def project_merged_reply_schema(request: MergedRequest) -> dict[str, Any]:
     }
 
 
-def render_merged_request(request: MergedRequest) -> RenderedMergedRequest:
-    """Serialize every untrusted text only as JSON data; the system text is code-owned."""
+def _merged_planner_rules(planner_system_text: str) -> str:
+    """The shared planner text with its two standalone-reply sentences replaced (merged render)."""
 
+    if (
+        _PLANNER_VERSION_SENTENCE not in planner_system_text
+        or _PLANNER_REPLY_SENTENCE not in planner_system_text
+    ):
+        raise RuntimeError("the planner system text changed; update the merged planner rules")
+    return planner_system_text.replace(_PLANNER_VERSION_SENTENCE, "").replace(
+        _PLANNER_REPLY_SENTENCE, _MERGED_PLAN_REPLY_SENTENCE
+    )
+
+
+def render_merged_request(request: MergedRequest) -> RenderedMergedRequest:
+    """Serialize every untrusted text only as JSON data; the system text is code-owned.
+
+    A text that no UTF-8 writer can hold (a lone surrogate in the prompt, a concept or the
+    request fields) is refused with the closed ``MergedRequestError``, never a codec error.
+    """
+
+    try:
+        return _render(request)
+    except UnicodeError:
+        raise MergedRequestError("request_text") from None
+
+
+def _render(request: MergedRequest) -> RenderedMergedRequest:
     schema = project_merged_reply_schema(request)
     revision = MERGED_VLM_CONTRACT_VERSION + (
         f"+{PLANNER_WIRE_SCHEMA_REVISION}" if request.plan_required else ""
@@ -419,7 +510,9 @@ def render_merged_request(request: MergedRequest) -> RenderedMergedRequest:
             previous_content=None,
             max_atomic_excerpt_units=request.max_atomic_excerpt_units,
         )
-        system_text = _SYSTEM_WITH_PLAN + _PLANNER_RULES_HEAD + planner.system_text
+        system_text = (
+            _SYSTEM_WITH_PLAN + _PLANNER_RULES_HEAD + _merged_planner_rules(planner.system_text)
+        )
         payload["segments"] = [
             {
                 "segment": item.index,
@@ -457,6 +550,8 @@ def parse_merged_reply(
 ) -> MergedReply:
     """Parse and validate one reply text; raise ``MergedReplyError`` with a closed code."""
 
+    if not isinstance(content, str) or not _encodable(content):
+        raise MergedReplyError("not_json")
     try:
         payload = parse_single_json_object(content, max_response_bytes)
     except JsonStructureError:
@@ -476,6 +571,8 @@ def validate_merged_payload(
 ) -> MergedReply:
     """Fail-closed reply check: exact keys, version, plan model, exact ids, closed verdicts."""
 
+    if not isinstance(payload, Mapping):
+        raise MergedReplyError("reply_keys")
     expected = {"contract_version", "concepts", "prompt"}
     if not expected <= set(payload) or set(payload) - expected - {"plan"}:
         raise MergedReplyError("reply_keys")
@@ -491,7 +588,7 @@ def validate_merged_payload(
     if (
         not isinstance(prompt, str)
         or not prompt.strip()
-        or _PROMPT_CONTROL.search(prompt) is not None
+        or not _text_is_safe(prompt, layout=_LAYOUT_NEWLINE_TAB, invisible=True)
     ):
         raise MergedReplyError("prompt_invalid")
     return MergedReply(plan=plan, judgements=judgements, prompt=prompt, sha256=reply_sha256)
@@ -501,6 +598,8 @@ def _validate_plan(plan: object) -> RequirementPlannerPayload:
     if not isinstance(plan, dict) or set(plan) != {"requirements", "non_visual"}:
         raise MergedReplyError("plan_invalid")
     try:
+        # The planner model refuses a lone surrogate in any plan string (pydantic str type);
+        # test_a_lone_surrogate_anywhere_in_the_plan_is_refused pins it.
         parsed = RequirementPlannerPayload.model_validate(
             {
                 "contract_version": PLANNER_PAYLOAD_CONTRACT_VERSION,
@@ -530,6 +629,7 @@ def _validate_concepts(concepts: object, request: MergedRequest) -> tuple[Concep
             not isinstance(reason, str)
             or not reason.strip()
             or len(reason) > request.limits.max_reason_characters
+            or not _text_is_safe(reason, layout="", invisible=False)
         ):
             raise MergedReplyError("concept_reason")
         if not isinstance(verdict, str) or verdict not in CONCEPT_VERDICTS:
@@ -541,15 +641,19 @@ def _validate_concepts(concepts: object, request: MergedRequest) -> tuple[Concep
 
 
 def apply_merged_verdicts(
-    request: MergedRequest, reply: MergedReply, *, rule_excluded: Collection[str]
+    request: MergedRequest, reply: MergedReply, *, rule_excluded: Set[str]
 ) -> tuple[ConceptDecision, ...]:
     """Combine the VLM verdicts with the frozen rule net, in the request's concept order.
 
     A concept is kept only if the rule net does not exclude it and the VLM says ``wanted``:
     ``excluded`` and ``unclear`` both drop, and the rule net can drop a concept the VLM wants.
-    The rule net has no off switch, and ``unclear`` is a drop, never a job cap.
+    The rule net has no off switch, and ``unclear`` is a drop, never a job cap. ``rule_excluded``
+    is a set of concept ids: a bare string would be read as a set of characters, so any other
+    type is refused. The keep branch is an allowlist: only the exact verdict ``wanted`` keeps.
     """
 
+    if not isinstance(rule_excluded, (set, frozenset)):
+        raise TypeError("rule_excluded must be a set of concept ids")
     ids = request.concept_ids
     if tuple(item.concept_id for item in reply.judgements) != ids:
         raise ValueError("the reply does not belong to this request")
@@ -561,6 +665,8 @@ def apply_merged_verdicts(
         by_rule = judgement.concept_id in excluded_by_rules
         verdict = judgement.verdict
         drop: DropCode | None
+        if verdict not in CONCEPT_VERDICTS:
+            raise ValueError("a judgement carries a verdict outside the closed vocabulary")
         if by_rule and verdict == "excluded":
             drop = "both_excluded"
         elif by_rule:
@@ -570,6 +676,7 @@ def apply_merged_verdicts(
         elif verdict == "unclear":
             drop = "vlm_unclear"
         else:
+            # The verdict is exactly "wanted": the vocabulary check above is the allowlist.
             drop = None
         decisions.append(
             ConceptDecision(
@@ -600,6 +707,7 @@ __all__ = [
     "MergedReply",
     "MergedReplyError",
     "MergedRequest",
+    "MergedRequestError",
     "MergedVlmLimits",
     "RenderedMergedRequest",
     "RetrievedConcept",

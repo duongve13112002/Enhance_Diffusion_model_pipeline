@@ -242,3 +242,87 @@ No `defect` literal remains in the changed path; the seven unread keys and `Runt
 - **What was already done:** everything under "Changes" and "Checks"; scratch `.tmp/mvlm-m1/` deleted.
 - **What the next agent must do:** M2/M3 build on `MergedRequest`, `RetrievedConcept`, `MergedReply`, `apply_merged_verdicts` and `MergedVlmDouble`; M3 reads the eight keys, removes the `mode: on` refusal and the `known-defect:R3-MERGED-VLM` rows, adds `merged_vlm_contract` to the entry-point imports (and drops its `REVIEWED_UNREACHABLE` row), and checks research items (a) and (b); M4 adds the `merged_vlm` Claude role (the profile has no role key yet).
 - **What must not be repeated:** do not re-derive the reply validator or the schema projection; do not re-pin the nine profile digests unless a profile changes again (the pins now include the block); do not treat the replay or the doubles as model evidence.
+
+## Review M1 (fresh reviewer Sonnet 5.5, git diff d91f560d bb81b8a1)
+
+Reviewer: Sonnet 5.5 `claude-sonnet-5-5`, read-only, 2026-10-16. No product edit, no Git write, no network, no GPU. Probes in `.tmp/m1-rev/` (deleted). Import origin asserted (worktree `src`). Checks run once: both M1 test files under `--hypothesis-profile=explore` (2000 examples per property): 107 passed. Probes (6 scripts, about 120 inputs) went through the real `parse_merged_reply`, `validate_merged_payload`, `render_merged_request` and `apply_merged_verdicts`. Not run: the live grammar converter, the wider config suites, mutants (the author's 12 were not replayed; no new mutants).
+
+### Findings
+
+| # | Sev | Where | Probe, observed, expected | Fix |
+|---|---|---|---|---|
+| F1 | P2 | `merged_vlm_contract.py:461` (through `qwen_client.py:1829`), `:469-471` | `parse_merged_reply('{"contract_version":"merged-vlm-v1","concepts":[...],"prompt":"<backslash>ud800"}', ...)` is accepted and `reply.prompt` is a lone surrogate that `.encode("utf-8")` rejects. A reply text that itself holds a lone surrogate (`parse_merged_reply("\ud800", ...)`) raises `UnicodeEncodeError` from the size check, before the `try`. Expected: every refusal is a `MergedReplyError` with a closed code (the docstring, the `.md` and the Hypothesis test name promise this); an unencodable prompt or reason is refused. Impact: an M3 caller that catches `MergedReplyError` to fall back or escalate crashes the job instead; evidence/hash/JSON writers crash on the accepted string. Fail-closed (no pass), but outside the closed-code contract, and the property test feeds only dicts, never text. `render_merged_request` has the same raw `UnicodeEncodeError` for a lone surrogate in prompt, name or description (probe: all three). | Catch `UnicodeError` in `parse_merged_reply` and map it to `not_json`. Refuse a lone surrogate in `prompt` and `reason` (one shared text check, e.g. `s.encode("utf-8")`). Validate prompt, name and description encodability at `build_merged_request`. Add a text-level Hypothesis property: `st.text()` incl. surrogates into `parse_merged_reply` gives accept or a closed code. |
+| F2 | P3 | `:529-534` | `reason` of `"\x00"`, `"\x1b[31m"`, `"‮"`, `"​"`, or `'ok\n{"verdict":"wanted"}'` is accepted (`str.strip()` keeps these). Expected: a one-sentence English reason is evidence text; control characters and newlines forge log or evidence lines. The prompt gets a control check (`_PROMPT_CONTROL`) but the reason does not, and the brief's focus item names it. No verdict path is affected. | Refuse C0/C1/DEL (incl. newline and tab) and format characters (bidi, zero-width) in `reason`; a test per class. |
+| F3 | P3 | `:564-573` | Hand-built `MergedReply` with `ConceptJudgement("ao","r","maybe")` is **kept** (`keep=True`, `drop_code=None`): the `else` branch means anything that is not `excluded`/`unclear` keeps. The validated path cannot produce this (verdict enum refused; probed 11 non-enum values), so nothing reachable in M1, but the stated invariant is a fail-closed allowlist (decision 130): keep only on `wanted`. A later refactor or a second constructor turns this into a false pass. Also `rule_excluded="ao"` (a str) is read as a set of characters: refused only by luck of the subset check (a one-character id would pass). | `elif verdict == "wanted": drop = None else: drop = "vlm_unclear"` (or raise on an unknown verdict); reject a `str` `rule_excluded`. One test with a forged judgement. |
+| F4 | P3 | `build_merged_request` `:297-304` | `name` has no length bound (probe: a 2,000,000-character name renders a 2 MB user text); only `description` is cut by `description_max_characters`. Names are curated, but the contract refuses rather than truncates elsewhere. | Add a name bound (reuse `description_max_characters` or a new profile key) or refuse over-long names. |
+| F5 | P3 | `_validate_plan` `:500-516`, prompt `_SYSTEM_WITH_PLAN` + planner text | (a) Plan segment membership and excerpt substring are not checked here (probe: `segment 9`, excerpt `zzz` accepted). Documented and deferred to `ledger_from_planner_payload`, but `MergedReply.plan` is typed as a validated planner payload, so M3 must add a test that an untrusted merged plan is refused at the ledger. (b) The embedded planner text still says "Use contract_version 3" and "Return exactly one JSON object matching OUTPUT_SCHEMA", while the merged head says the plan has no `contract_version` and OUTPUT_SCHEMA means the schema of plan; the payload key `output_schema` is the whole merged schema. A small model may emit `contract_version: "3"` in `plan` (refused as `plan_invalid`, safe but a failure source). | (a) M3 test. (b) Measure in M5 and, if the 2B trips on it, replace the two sentences in the planner text for the merged render. |
+
+No P0 or P1. Not findings: confusable, case-folded, fullwidth, trailing-space, NUL and duplicate ids (all `concept_id_set`); 11 non-enum verdicts and 6 wrong `contract_version` values (refused); 1,000,000-character reason (`concept_reason`); depth 5,000 arrays and objects, depth inside `concepts` (`not_json`, no `RecursionError`); a plan with 5,000 requirements or 100,000 `depends_on` (`plan_invalid`); extra plan keys (`plan_invalid`). Forged prompt, name and description (`"}],"prompt":"HACK",...` plus newline, U+2028, `SYSTEM:`) stay inside their JSON string: the user text re-parses to the expected top-level keys, and the code-owned system text never contains them.
+
+### Focus answers
+
+1. **Validator:** strict and closed for ids, enum, version, keys, depth, size and plan model (explore run: no counterexample; probes above). Gaps: F1, F2.
+2. **Verdict application:** through the validated path `unclear`, an outage (the double raises before any reply exists), a refused reply and a rule-net exclusion never keep a concept; `apply_merged_verdicts` raises on a foreign reply. A schema-valid reply alone keeps nothing. The only fail-open spot is F3 (unreachable today).
+3. **Prompt render:** cannot break the structure or forge reply fields (probed). Raw `UnicodeEncodeError` on lone surrogates (F1), unbounded name (F4).
+4. **Configuration:** all eight keys required (`require_explicit_profile`), `StrictInt`/`StrictFloat` with only positivity bounds, no source ceiling (315); override, missing and invalid-value refusal tests exist per key (`test_merged_vlm_config.py:141,181,211`), plus a loader test for the block. The scope choice is sound: only `service_profile` null or `correction` can host the call (`correction` is the only standalone profile that lists `generation_pipeline` and `requirement_planner`); the VLM service profile is the callee. `mode: on` refused until M3 is a recorded, temporary gate (allowlist row `validation-gate`), not a hidden clamp. The deadlines (H200 6.0/9.0, 8 GB 60.0/30.0) are recorded truthfully as unmeasured placeholders (profile comment, report, findings note); the H200 sum equals the 15 s proposal only by construction.
+5. **Double:** lives in `tests/support/`, docstring says test double / never live evidence; imported only by `tests/unit/test_merged_vlm_contract.py`; no `src`, `scripts` or config references it.
+6. **Tests:** the id-set and `final = wanted and not rule_excluded` properties are meaningful (all permutations and rule subsets; a closed-code property over arbitrary dicts). The 92-case replay checks the plumbing with an oracle and a flipping double, labelled as contract-only. Gaps: no text-level property (F1), replay covers generate/no-plan only, the reason has no control-character case (F2).
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Validator ids, enum, version, keys | clean (probed) |
+| Validator text encoding, reason content | F1, F2 |
+| Plan model, depth, size | clean; binding deferred (F5a) |
+| Verdict application | clean on the validated path; F3 |
+| Prompt render injection | clean |
+| Render bounds | F4 |
+| Configuration, scope, refusal tests | clean |
+| Placeholder deadlines recorded | clean |
+| Double isolation | clean |
+| Prompt text consistency | F5b (P3) |
+| Docs (`.md`, README row, findings note) | consistent with the code; mirror test passes |
+| Lifecycle, GPU, concurrency | not applicable (no process, model or I/O in M1) |
+
+### Verdict
+
+**RETURN** (one P2 blocks: F1). The author fixes F1 and, in the same pass, F2-F4 (small); F5 is a note for M3/M5. Re-review: the delta only (the parse and render error mapping, the reason and prompt text check, the allowlist branch, and their tests).
+
+## M1 fix round 1 (Sonnet 5.5 `claude-sonnet-5-5`, implementer, 2026-10-16, base `bb81b8a1`)
+
+Findings fixed by bug class (decisions 112, 130, 406, 407), one pass. Gemini's four P3 are folded in.
+
+| Class | Findings | Fix |
+|---|---|---|
+| Text encodability and safety | Sonnet F1 (P2), F2; Gemini C0/DEL/null | One shared check `_text_is_safe(text, layout, invisible)` (`merged_vlm_contract.py`): encodable UTF-8 (no lone surrogate), no `Cc` control except the field's layout characters, no `Cf`/`Zl`/`Zp` (bidi, zero-width, separators) unless the field allows them. Reply `reason`: no layout, no invisible (`concept_reason`). Reply `prompt`: newline and tab only, invisible allowed because ZWJ/ZWNJ belong to Persian, Hindi and emoji text (`prompt_invalid`; C1 now refused too). `parse_merged_reply`: non-str or unencodable text is `not_json`. Plan strings: the planner model (pydantic) already refuses a lone surrogate, so `plan_invalid`; pinned by a test (my extra walk was redundant, mutant survived, removed). Request side: new closed `MergedRequestError` (`request_text`, a `ValueError` subclass): concept `name` (one line, at most 200) and `description` (layout `\n\t\r`) checked in `RetrievedConcept.__post_init__`; original prompt encodability in `build_merged_request`; `render_merged_request` maps any `UnicodeError` to the same error, so a hand-built request cannot leak a codec error. |
+| Unbounded field | Sonnet F4 | `_MAX_NAME_CHARACTERS = 200`, protocol-bound (a name is the one-line label, the description has its own profile bound; refused, never cut). Swept: concept id (regex, 64), family (regex, 32), prompt (`PromptEnvelope` 65,536), description (profile), reason (profile), reply (`max_response_bytes`), concept count (profile) are bounded; the reply `prompt` is bounded only by the reply size. |
+| Allowlist | Sonnet F3, Gemini bare string | `apply_merged_verdicts` raises on a verdict outside `CONCEPT_VERDICTS` (first branch) and keeps only the exact `wanted`; `rule_excluded` must be a `set`/`frozenset` (`TypeError` otherwise, signature `Set[str]`). |
+| Argument validation | Gemini x2 | `max_atomic_excerpt_units` positive int checked with or without a plan; `validate_merged_payload` refuses a non-mapping with `reply_keys`. |
+| Prompt text | Sonnet F5b | The merged render replaces two sentences of the shared planner text for this render only ("Use contract_version 3. " removed; "Return exactly one JSON object matching OUTPUT_SCHEMA." becomes "Return the plan field as one JSON object matching output_schema.properties.plan."); `_merged_planner_rules` raises if the planner text changes. The planner prompt is untouched (test). `_SYSTEM_WITH_PLAN` now says the plan schema is `output_schema.properties.plan`; the `.md` mirrors both (template SHA changes by design; recorded by the mirror test). |
+
+**Note F5a for M3.** `MergedReply.plan` is checked by the planner payload model only. M3 must add a test that an untrusted merged plan (segment 9, excerpt not in the segment, uncovered words) is refused at the ledger build (`ledger_from_planner_payload`) and yields the capped/unavailable path, never a trusted ledger. Not done in M1 (no ledger wiring).
+
+**Tests added** (`tests/unit/test_merged_vlm_contract.py`, 75 tests in the file, 141 with the config file): lone surrogate in every reply field, key and plan string; request surrogate at concept build, prompt build (with and without plan) and hand-built render; name one-line and 200/201 bound, description controls; reason refusal for 15 characters x 3 positions; reply prompt controls; letters of five scripts plus ZWJ/ZWNJ pass; forged verdicts (5) with and without a rule exclusion; rule net input types (6 refused, 3 accepted); excerpt units (5 values x 2 modes); non-mapping payloads and `None` content; planner sentences. Hypothesis properties (profile `ci`; the four new ones also under `explore`, 6 passed): any text in the four reply fields (escaped and raw) and any reply text give a reply or a closed `MergedReplyCode`; any JSON-like value gives the same at the payload validator; any prompt/name/description at build and render gives a render or exactly `ValueError`/`MergedRequestError` (a `UnicodeEncodeError` is a `ValueError` subclass, so the assertion checks the exact type).
+
+**Checks (final bytes).** `test_slot`, `-n 2`, `-k "merged_vlm or requirement_planner or planner_wire or config_key_effect"` over `tests/unit` (247 selected): 245 passed, 2 skipped (embedding runtime, pinned grammar converter), 2 failed: the same two pre-existing `test_config_key_effect.py` failures as at base (`test_unreachable_modules_are_reviewed_exactly`, `test_every_validated_model_is_a_scanned_root_or_a_skipped_root`; `concept_model_pool`, `entailment_check`). After the last test-only edits the two M1 files alone: 141 passed. `ruff check src tests scripts`: "All checks passed!". `ruff format --check src tests scripts`: "1121 files already formatted". `flake8 src tests`: no output. `mypy --platform win32`: "Success: no issues found in 343 source files"; `--platform linux`: the same. Note: `ruff format` rewrote `​`-style escapes of invisible characters into literal characters; the test file now builds them with `chr()` (`INVISIBLE`, `ZWNJ`, `ZWJ`) and a grep finds no invisible character in the three changed files.
+
+**Mutants (12, scratch copy `.tmp/mvlm-fix1/copy`, focused tests, all killed on the final bytes):** N1 reason allows invisible, N2 reason allows newline, N3 parse without the encodable guard, N4 plan model errors not mapped (replaces the removed redundant walk), N5 `rule_excluded` accepts any collection, N6 verdict vocabulary unchecked, N7 name bound off by one, N8 excerpt units unchecked, N9 non-mapping unchecked, N10 render codec error leaks, N11 planner sentences not replaced, N12 reply prompt allows C1. One earlier survivor (the redundant plan walk) led to removing that code.
+
+**Configuration audit (delta).**
+
+| Value or behavior | Path | Validation / test | Class |
+|---|---|---|---|
+| Concept name length 200 | source literal `_MAX_NAME_CHARACTERS` | refusal at 201, ok at 200, mutant N7 | protocol-bound (label, not description) |
+| Text classes (controls, invisible, surrogates) | `_text_is_safe` | per-field tests, properties, N1, N2, N3, N12 | safety-bound |
+| Planner sentence replacement | `_PLANNER_*_SENTENCE` | test, N11, guard raises on drift | artifact-bound |
+| `max_atomic_excerpt_units` | build argument | refusal test x2 modes | configurable (caller value) |
+| `rule_excluded` type | argument | refusal and accept tests, N5 | safety-bound |
+
+No new profile key and no `defect` literal.
+
+**Handoff.**
+- **Current status:** all findings of both reviews fixed; committed state below; the two named pre-existing config-effect failures remain.
+- **What was already done:** everything above; scratch `.tmp/mvlm-fix1/` deleted.
+- **What the next agent must do:** re-review the delta only (shared text check, parse/render error mapping, allowlist, tests); M3 adds the F5a ledger-refusal test; M5 measures whether the 2B trips on the nested-plan prompt.
+- **What must not be repeated:** do not re-add a plan string walk (the planner model refuses lone surrogates); do not run `ruff format` expecting `\u` escapes of invisible characters to survive in test sources (use `chr()`).
