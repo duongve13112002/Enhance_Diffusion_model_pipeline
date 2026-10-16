@@ -187,7 +187,12 @@ def disposition(store: CorrectionJobStore, job_id: str) -> dict[str, Any]:
 
 
 def test_allowlist_is_total_and_only_the_three_continuations_proceed() -> None:
-    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 39)]
+    assert sorted(AUTOMATIC_GATES) == [f"G{number:02d}" for number in range(1, 40)]
+    # B3b-2: G39 is the plan-less best-effort edit; it alone delivers a candidate that no plan
+    # or verifier ever read, and the raw-delivery gates stay exactly the two composite ones.
+    assert AUTOMATIC_GATES["G39"].outcome is GateOutcome.HARD_REFUSAL
+    assert {key for key, gate in AUTOMATIC_GATES.items() if gate.best_effort} == {"G39"}
+    assert {key for key, gate in AUTOMATIC_GATES.items() if gate.raw_delivery} == {"G15", "G21"}
     # Decision 291a: an editor-placed exterior no mask can prove is delivered unverified.
     assert AUTOMATIC_GATES["G38"].outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL
     proceed = {key for key, gate in AUTOMATIC_GATES.items() if gate.outcome is GateOutcome.PROCEED}

@@ -16,11 +16,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
+from image_correction import best_effort_edit as effort
 from image_correction.audit_plan import AuditPlan, EditOperationKind, RegionKind
 from image_correction.auto_reference_execution import (
     finalize_auto_reference_result,
     prepare_auto_reference_support,
 )
+from image_correction.best_effort_edit import BestEffortContext, BestEffortOutput
 from image_correction.candidate_coordinator import (
     CandidateExecutionContext,
     CandidateRouteRefusalError,
@@ -42,7 +44,7 @@ from image_correction.correction_composition import (
     optional_check_policy_from,
 )
 from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
-from image_correction.correction_runtime import DurableCorrectionRuntime
+from image_correction.correction_runtime import CorrectionRequestAssets, DurableCorrectionRuntime
 from image_correction.count_source_counter import editor_count_source_references
 from image_correction.deterministic_composite import CAPACITY_ONE_ROUTE_EDITOR_PLACED_ONLY
 from image_correction.edit_compiler import CompiledEditorInstruction
@@ -52,6 +54,7 @@ from image_correction.editor_contracts import (
     EditorResult,
     EditorResultStatus,
     EditRequest,
+    ImageRole,
     MaskTransport,
     RegionSupportKind,
 )
@@ -462,6 +465,75 @@ class OpenAIImagesCorrectionRouteExecutor:
         ):
             raise OpenAIImagesCorrectionRouteError("Images Edit source changed")
 
+    def _prompt_budget_refusal(
+        self, request: EditRequest, instruction: CompiledEditorInstruction
+    ) -> EditorResult | None:
+        """The unsupported result of a prompt the route's token guard refuses, else ``None``."""
+
+        if self._config.prompt_projection in {
+            "flux_correction_compact_v1",
+            "flux_reference_compact_v2",
+        }:
+            # R3-A1: the compiled instruction is the exact text sent.
+            try:
+                prompt = instruction.text
+                fits = (
+                    len(prompt) <= self._config.max_prompt_characters
+                    and isinstance(self._prompt_token_counter, FluxPromptTokenCounter)
+                    and (self._prompt_token_counter.fits(prompt))
+                )
+            except (TypeError, ValueError, FluxPromptTokenizerError):
+                fits = False
+            if not fits:
+                return EditorResult(
+                    request_id=request.request_id,
+                    capability_id=request.capabilities.capability_id,
+                    status=EditorResultStatus.UNSUPPORTED,
+                    reason_codes=("flux_prompt_budget_unsupported",),
+                )
+        if self._config.model_variant == "qwen-image-2.1":
+            try:
+                counter = self._prompt_token_counter
+                if not isinstance(counter, QwenPromptCounter):
+                    raise ValueError("Qwen prompt counter is unavailable")
+                sizes = [
+                    (
+                        request.source.descriptor.size.width,
+                        request.source.descriptor.size.height,
+                    ),
+                    *(
+                        (
+                            reference.image.descriptor.size.width,
+                            reference.image.descriptor.size.height,
+                        )
+                        for reference in request.references
+                    ),
+                ]
+                sizing = prompt_sizing_plan(
+                    counter.contract,
+                    condition_sizes=sizes,
+                    target_size=sizes[0],
+                    max_side=self._config.max_input_pixels,
+                    max_pixels=self._config.max_input_pixels,
+                    max_reference_pixels=self._config.max_input_pixels
+                    * self._config.max_reference_images,
+                )
+                counter.check(
+                    instruction.text,
+                    condition_sizes=sizes,
+                    target_size=sizes[0],
+                    max_prompt_characters=self._config.max_prompt_characters,
+                    **({"sizing_plan": sizing} if sizing is not None else {}),
+                )
+            except (QwenPromptError, ValueError):
+                return EditorResult(
+                    request_id=request.request_id,
+                    capability_id=request.capabilities.capability_id,
+                    status=EditorResultStatus.UNSUPPORTED,
+                    reason_codes=("qwen_prompt_budget_unsupported",),
+                )
+        return None
+
     def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
         try:
             require_supported_cloud_logical_calls(
@@ -565,68 +637,9 @@ class OpenAIImagesCorrectionRouteExecutor:
                     )
                     if bounded <= 0:
                         raise TimeoutError("Images Edit deadline expired before transport")
-                    if self._config.prompt_projection in {
-                        "flux_correction_compact_v1",
-                        "flux_reference_compact_v2",
-                    }:
-                        # R3-A1: the compiled instruction is the exact text sent.
-                        try:
-                            prompt = instruction.text
-                            fits = (
-                                len(prompt) <= self._config.max_prompt_characters
-                                and isinstance(self._prompt_token_counter, FluxPromptTokenCounter)
-                                and (self._prompt_token_counter.fits(prompt))
-                            )
-                        except (TypeError, ValueError, FluxPromptTokenizerError):
-                            fits = False
-                        if not fits:
-                            return EditorResult(
-                                request_id=request.request_id,
-                                capability_id=request.capabilities.capability_id,
-                                status=EditorResultStatus.UNSUPPORTED,
-                                reason_codes=("flux_prompt_budget_unsupported",),
-                            )
-                    if self._config.model_variant == "qwen-image-2.1":
-                        try:
-                            counter = self._prompt_token_counter
-                            if not isinstance(counter, QwenPromptCounter):
-                                raise ValueError("Qwen prompt counter is unavailable")
-                            sizes = [
-                                (
-                                    request.source.descriptor.size.width,
-                                    request.source.descriptor.size.height,
-                                ),
-                                *(
-                                    (
-                                        reference.image.descriptor.size.width,
-                                        reference.image.descriptor.size.height,
-                                    )
-                                    for reference in request.references
-                                ),
-                            ]
-                            sizing = prompt_sizing_plan(
-                                counter.contract,
-                                condition_sizes=sizes,
-                                target_size=sizes[0],
-                                max_side=self._config.max_input_pixels,
-                                max_pixels=self._config.max_input_pixels,
-                                max_reference_pixels=self._config.max_input_pixels
-                                * self._config.max_reference_images,
-                            )
-                            counter.check(
-                                instruction.text,
-                                condition_sizes=sizes,
-                                target_size=sizes[0],
-                                max_prompt_characters=self._config.max_prompt_characters,
-                                **({"sizing_plan": sizing} if sizing is not None else {}),
-                            )
-                        except (QwenPromptError, ValueError):
-                            return EditorResult(
-                                request_id=request.request_id,
-                                capability_id=request.capabilities.capability_id,
-                                status=EditorResultStatus.UNSUPPORTED,
-                                reason_codes=("qwen_prompt_budget_unsupported",),
-                            )
+                    budget_refusal = self._prompt_budget_refusal(request, instruction)
+                    if budget_refusal is not None:
+                        return budget_refusal
                     config = self._config.model_copy(
                         update={"request_timeout_seconds": float(bounded)}
                     )
@@ -747,6 +760,150 @@ class OpenAIImagesCorrectionRouteExecutor:
             finally:
                 with self._lock:
                     self._calls.pop(context.job_id, None)
+
+    def best_effort(self, context: BestEffortContext) -> BestEffortOutput:
+        """One plan-less Images Edit call (R3-ALWAYS-IMAGE E5, E7, E8; decisions 375, 376, 384).
+
+        No authorization, SAM or visual verifier exists for the job, so the request carries
+        only the user's prompt and, for a masked job, exactly the request's mask on this
+        route's own mask transport. The source geometry must already fit the route (nothing
+        is downscaled here) and the request must be semantic with no reference. The caller
+        proves the result against the stored source and mask and labels it ``unverified``.
+        """
+
+        try:
+            require_supported_cloud_logical_calls(
+                "Images Edit cloud editor", context.max_logical_calls
+            )
+        except ValueError as exc:
+            raise OpenAIImagesCorrectionRouteError(str(exc)) from exc
+        execution = self._resolved.settings.execution
+        if (
+            context.service_id != self._service_id
+            or context.capability_id != self._capabilities.capability_id
+            or context.max_safe_transport_attempts < 1
+            or context.retry_ambiguous_outcomes
+            or context.gpu_ids != execution.gpu_ids
+            or context.max_gpu_workers != execution.max_gpu_workers
+        ):
+            raise OpenAIImagesCorrectionRouteError("Images Edit best-effort controls changed")
+        if self._editor_placed_only:
+            raise CapacityOneRouteRefusalError(self._service_id, "plan")
+        if context.cancel_requested() or time.monotonic() >= context.deadline_monotonic:
+            raise OpenAIImagesCorrectionRouteError("Images Edit best-effort deadline unavailable")
+        assets = self._best_effort_assets(context.job_id)
+        owned = _OwnedImagesCall(wake_waiters=self._transport_slots.wake)
+        with self._lock:
+            if context.job_id in self._calls:
+                raise OpenAIImagesCorrectionRouteError("Images Edit job already owns a call")
+            self._calls[context.job_id] = owned
+        try:
+            source = effort.image_payload(
+                assets.source_bytes,
+                image_id="best-effort-source",
+                role=ImageRole.SOURCE,
+                max_image_pixels=self._config.max_input_pixels,
+            )
+            multiple = self._source_geometry.size_multiple
+            size = source.descriptor.size
+            if (
+                size.width % multiple
+                or size.height % multiple
+                or size.width * size.height > self._source_geometry.max_pixels
+            ):
+                raise OpenAIImagesCorrectionRouteError("Images Edit source geometry unsupported")
+            request = effort.build_edit_request(
+                job_id=context.job_id,
+                prompt=assets.request.original_prompt,
+                source=source,
+                capabilities=self._capabilities,
+                user_mask=assets.user_mask,
+                max_image_pixels=self._config.max_input_pixels,
+            )
+            instruction = self._compile_instruction(request)
+
+            def cancelled() -> bool:
+                return owned.cancelled.is_set() or context.cancel_requested()
+
+            if not self._transport_slots.acquire(
+                deadline=context.deadline_monotonic, cancelled=cancelled
+            ):
+                if cancelled():
+                    result = _cancelled_result(request)
+                else:
+                    raise ImagesEditAdmissionTimeoutError(
+                        route_id=self._service_id, capacity=self._config.max_concurrent_requests
+                    )
+            else:
+                try:
+                    result = self._best_effort_dispatch(
+                        context, owned, assets, request, instruction, cancelled
+                    )
+                finally:
+                    self._transport_slots.release()
+            return BestEffortOutput(
+                result=result,
+                source_sha256=hashlib.sha256(assets.source_bytes).hexdigest(),
+                source_size=size,
+                user_mask_sha256=(
+                    None
+                    if assets.user_mask is None
+                    else hashlib.sha256(assets.user_mask).hexdigest()
+                ),
+                instruction_sha256=instruction.sha256,
+            )
+        finally:
+            try:
+                owned.cancel()
+            finally:
+                with self._lock:
+                    self._calls.pop(context.job_id, None)
+
+    def _best_effort_assets(self, job_id: str) -> CorrectionRequestAssets:
+        """The re-verified stored inputs of a plan-less call; a forbidden shape is refused."""
+
+        assets = self._runtime_loader().load_request_assets(
+            job_id, cloud_editor=self._cloud_editor, evaluated_at=datetime.now(UTC)
+        )
+        policy = assets.request.policy
+        if (
+            (self._cloud_editor and not policy.allow_cloud)
+            or policy.preservation_mode != "semantic"
+            or assets.request.explicit_reference_ids
+            or assets.references.editor_references
+        ):
+            raise OpenAIImagesCorrectionRouteError("Images Edit best-effort request is refused")
+        return assets
+
+    def _best_effort_dispatch(
+        self,
+        context: BestEffortContext,
+        owned: _OwnedImagesCall,
+        assets: CorrectionRequestAssets,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+        cancelled: Callable[[], bool],
+    ) -> EditorResult:
+        if cancelled():
+            return _cancelled_result(request)
+        refusal = self._prompt_budget_refusal(request, instruction)
+        if refusal is not None:
+            return refusal
+        bounded = min(
+            self._config.request_timeout_seconds, context.deadline_monotonic - time.monotonic()
+        )
+        if bounded <= 0:
+            raise TimeoutError("Images Edit deadline expired before transport")
+        config = self._config.model_copy(update={"request_timeout_seconds": float(bounded)})
+        # The inputs are re-verified immediately before dispatch, as on the planned path.
+        fresh = self._best_effort_assets(context.job_id)
+        if fresh.source_bytes != assets.source_bytes or fresh.user_mask != assets.user_mask:
+            raise OpenAIImagesCorrectionRouteError("Images Edit best-effort inputs changed")
+        if cancelled():
+            return _cancelled_result(request)
+        if time.monotonic() >= context.deadline_monotonic:
+            raise TimeoutError("Images Edit deadline expired before dispatch")
+        return asyncio.run(self._run_call(owned, config, request, instruction))
 
     async def _run_call(
         self,

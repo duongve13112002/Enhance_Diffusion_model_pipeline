@@ -222,6 +222,8 @@ IMPLEMENTATION_FILES = (
     "automatic_review.py",
     # R3-ALWAYS-IMAGE: the status label, its headers and the single writer of `passed`.
     "deliverable_label.py",
+    # R3-ALWAYS-IMAGE B3b-2: the plan-less best-effort edit request and its trigger allowlists.
+    "best_effort_edit.py",
     # R3-A3: correction-side automatic reference retrieval.
     "admitted_threads.py",
     "auto_reference_access.py",

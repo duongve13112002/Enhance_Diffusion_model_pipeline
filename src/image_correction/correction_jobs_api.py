@@ -26,6 +26,7 @@ from image_correction.auto_reference_artifacts import (
     sweep_auto_reference_retention,
 )
 from image_correction.automatic_review import read_partial_result
+from image_correction.best_effort_edit import BEST_EFFORT_QUEUED
 from image_correction.candidate_coordinator import (
     CandidateReviewDecision,
     RelationCandidateAttestation,
@@ -766,6 +767,14 @@ class DurableCorrectionDispatcher:
             )
             if queued.state is CorrectionJobState.CANDIDATE_QUEUED:
                 await self._runtime.run_candidates(queued.job_id, expected_etag=queued.etag)
+        elif (
+            job.state is CorrectionJobState.CANDIDATE_QUEUED
+            and job.candidate_review_mode == "automatic"
+            and job.reason_code == BEST_EFFORT_QUEUED
+        ):
+            # R3-ALWAYS-IMAGE E5: planning left no trusted plan, so the plan-less edit was
+            # queued instead of a refusal; no authorization exists or is minted for it.
+            await self._runtime.run_candidates(job.job_id, expected_etag=job.etag)
 
     def _start_candidates_locked(self, job: DurableCorrectionJob) -> None:
         self._start_locked(

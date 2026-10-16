@@ -258,6 +258,26 @@
     "reason": "All four external boundaries owned by the R2 B3 branch; excluded by PM ruling 2."
   },
   {
+    "file": "best_effort_edit.py",
+    "function": "planning_evidence_trigger",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(evidence, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored PLANNING_EVIDENCE artifact read behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing and any unreadable, deep or malformed document yields no trigger (fail closed, G01 stands)."
+  },
+  {
+    "file": "best_effort_edit.py",
+    "function": "request_facts",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(request_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored request artifact read behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing and an unreadable or deep document yields no facts (fail closed, no best-effort edit)."
+  },
+  {
     "file": "candidate_coordinator.py",
     "function": "_revalidated_attestation",
     "parser": "validate_json_bounded",

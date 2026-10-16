@@ -15,6 +15,8 @@ needs a human (R-070, R-074). Every former human exit maps to exactly one outcom
   the attempt that failed, labelled unverified with ``composite_not_certified`` (never the
   composite, never a pass), when the caller names that attempt and the store can serve it;
   otherwise it stays the refusal. Permission and rights gates never deliver (decision 376a).
+  G39 (a plan-less best-effort edit, B3b-2) delivers the one candidate it names, labelled
+  unverified with its best-effort token, unranked and never a pass; with none it is a refusal.
 
 This module never grants authority: it only chooses among already-retained candidates and
 records why. Relation, plural, placement, final-count and protected-evidence attestations
@@ -116,6 +118,8 @@ class AutomaticGate:
     deadline: bool = False
     # A hard refusal that still delivers the raw candidate it names (composite gates only).
     raw_delivery: bool = False
+    # A hard refusal that delivers the plan-less best-effort candidate it names (G39 only).
+    best_effort: bool = False
 
 
 def _gates(*items: AutomaticGate) -> Mapping[str, AutomaticGate]:
@@ -172,6 +176,9 @@ AUTOMATIC_GATES: Final[Mapping[str, AutomaticGate]] = _gates(
         "G37", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "job or candidate deadline reached", True
     ),
     AutomaticGate("G38", GateOutcome.UNVERIFIED_ELSE_TERMINAL, "editor-placed exterior unproven"),
+    AutomaticGate(
+        "G39", GateOutcome.HARD_REFUSAL, "best-effort edit without a trusted plan", best_effort=True
+    ),
 )
 
 
@@ -800,6 +807,7 @@ def settle_automatic_exit(
     exclude_ordinals: frozenset[int] = frozenset(),
     expected_etag: str | None = None,
     raw_ordinal: int | None = None,
+    best_effort_ordinal: int | None = None,
 ) -> DurableCorrectionJob:
     """Settle one former human exit of an automatic job into exactly one allowed state.
 
@@ -808,7 +816,8 @@ def settle_automatic_exit(
     path's guard: a caller that decided on a snapshot gets a conflict, never an overwrite
     of a concurrent change. Without it the job is re-read and re-decided a bounded number
     of times when a concurrent write wins the race. ``raw_ordinal`` names the attempt
-    whose raw candidate a ``raw_delivery`` gate delivers instead of refusing.
+    whose raw candidate a ``raw_delivery`` gate delivers instead of refusing;
+    ``best_effort_ordinal`` names the plan-less candidate the best-effort gate delivers.
     """
     gate = AUTOMATIC_GATES.get(gate_id)
     if gate is None or gate.outcome is GateOutcome.PROCEED:
@@ -817,6 +826,13 @@ def settle_automatic_exit(
         not gate.raw_delivery or type(raw_ordinal) is not int or raw_ordinal < 0
     ):
         raise AutomaticReviewError("only a composite gate delivers a raw candidate")
+    if best_effort_ordinal is not None and (
+        not gate.best_effort
+        or raw_ordinal is not None
+        or type(best_effort_ordinal) is not int
+        or best_effort_ordinal < 0
+    ):
+        raise AutomaticReviewError("only the best-effort gate delivers a best-effort candidate")
     reason_code = _reason(reason_code)
     for attempt in range(_MAX_SETTLE_ATTEMPTS):
         current = store.get_job(job_id)
@@ -838,6 +854,7 @@ def settle_automatic_exit(
                 integrity_check=integrity_check,
                 exclude_ordinals=exclude_ordinals,
                 raw_ordinal=raw_ordinal,
+                best_effort_ordinal=best_effort_ordinal,
             )
         except CorrectionJobConflictError:
             if expected_etag is not None or attempt == _MAX_SETTLE_ATTEMPTS - 1:
@@ -855,6 +872,7 @@ def _settle_once(
     integrity_check: Callable[[CandidateAttemptRecord], bool] | None,
     exclude_ordinals: frozenset[int],
     raw_ordinal: int | None,
+    best_effort_ordinal: int | None = None,
 ) -> DurableCorrectionJob:
     job_id = current.job_id
     reasons = _unique((reason_code, *extra_reasons))
@@ -883,6 +901,7 @@ def _settle_once(
     # its own reason, never a pass.
     deliver_ordinal: int | None = None
     raw_delivery = gate.raw_delivery and raw_ordinal is not None
+    effort_delivery = gate.best_effort and best_effort_ordinal is not None
     if gate.outcome is GateOutcome.UNVERIFIED_ELSE_TERMINAL:
         pool = rank_candidates(
             store, job_id, integrity_check=integrity_check, exclude_ordinals=exclude_ordinals
@@ -891,6 +910,8 @@ def _settle_once(
         deliver_ordinal = None if best is None else best.ordinal
     elif raw_delivery:
         deliver_ordinal = raw_ordinal
+    elif effort_delivery:
+        deliver_ordinal = best_effort_ordinal
     settled: DurableCorrectionJob | None = None
     outcome = "terminal"
     if deliver_ordinal is not None:
@@ -902,6 +923,7 @@ def _settle_once(
                 reason_code=reason_code,
                 candidate_index=deliver_ordinal,
                 uncertified_composite=raw_delivery,
+                best_effort=effort_delivery,
             )
         except CorrectionJobStoreError:
             # A stale ETag (conflict) re-raises for the caller's bounded re-read. Any other

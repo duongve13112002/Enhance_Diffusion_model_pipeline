@@ -1343,6 +1343,13 @@ class DurableCorrectionRuntime:
                         gate_id="G02",
                         reason_code=AUTOMATIC_ADD_PARENT_UNAVAILABLE,
                     )
+                # R3-ALWAYS-IMAGE E5: no trusted plan (planner or audit down) may still be
+                # answered by one plan-less edit; any other stop, or the setting off, keeps G01.
+                best_effort_job, effort_refusal = self._candidates.settle_without_plan(
+                    job_id, outcome.reason_codes
+                )
+                if best_effort_job is not None:
+                    return best_effort_job
                 return settle_automatic_exit(
                     self._store,
                     job_id,
@@ -1355,6 +1362,7 @@ class DurableCorrectionRuntime:
                         )
                         or "planning_requires_review"
                     ),
+                    extra_reasons=effort_refusal,
                 )
             return self._store.transition(
                 job_id,

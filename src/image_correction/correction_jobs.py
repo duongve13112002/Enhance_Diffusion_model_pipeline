@@ -39,6 +39,7 @@ from image_correction.commit_identity import (
     new_commit_token,
 )
 from image_correction.deliverable_label import (
+    BEST_EFFORT_TOKENS,
     MAX_UNMET_REQUIREMENTS,
     REASON_TOKEN,
     REASON_USER_MASK_SOFT_GUIDE,
@@ -691,6 +692,11 @@ _AUTOMATIC_EXTRA_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobSt
     CorrectionJobState.AWAITING_CANDIDATE_REVIEW: frozenset(
         {CorrectionJobState.COMPLETED_UNVERIFIED, CorrectionJobState.FAILED}
     ),
+}
+
+# B3b-2: an automatic job with no trusted plan queues the plan-less best-effort edit directly.
+_AUTOMATIC_QUEUE_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = {
+    CorrectionJobState.PLANNING: frozenset({CorrectionJobState.CANDIDATE_QUEUED}),
 }
 
 
@@ -1539,6 +1545,7 @@ class CorrectionJobStore:
         candidate_index: int | None = None,
         source_deliverable_reasons: tuple[str, ...] | None = None,
         uncertified_composite: bool = False,
+        best_effort: bool = False,
     ) -> DurableCorrectionJob:
         """Advance one state with ETag protection and an append-only event.
 
@@ -1552,7 +1559,10 @@ class CorrectionJobStore:
         certify the candidate's composite: the deliverable is then always the retained raw
         editor candidate (never the composite), labelled ``composite_not_certified``. A
         ``completed_unverified`` transition with it is refused unless that raw candidate is
-        servable, so the job never completes without its image.
+        servable, so the job never completes without its image. ``best_effort`` settles a
+        ``completed_unverified`` job with the raw candidate of a plan-less best-effort edit
+        (B3b-2): it is legal only for a retained candidate whose own record names exactly one
+        best-effort token, carries no composite and no ranking, and is never a pass.
         """
 
         _validate_identifier(job_id, "job_id")
@@ -1582,6 +1592,15 @@ class CorrectionJobStore:
             )
         ):
             raise ValueError("an uncertified composite settles a candidate delivery or review")
+        if type(best_effort) is not bool or (
+            best_effort
+            and (
+                source_deliverable_reasons is not None
+                or uncertified_composite
+                or to_state is not CorrectionJobState.COMPLETED_UNVERIFIED
+            )
+        ):
+            raise ValueError("a best-effort delivery settles completed_unverified on its own")
         self._require_transaction_capacity(2)
         plan, staged, blob = self._stage_deliverable(
             job_id,
@@ -1591,15 +1610,16 @@ class CorrectionJobStore:
             candidate_index=candidate_index,
             source_reasons=source_deliverable_reasons,
             uncertified_composite=uncertified_composite,
+            best_effort=best_effort,
         )
         if (
             plan is None
-            and uncertified_composite
+            and (uncertified_composite or best_effort)
             and to_state is CorrectionJobState.COMPLETED_UNVERIFIED
         ):
             # Fail closed: an unverified completion that names no image is never written.
             raise CorrectionJobConflictError(
-                "no servable raw candidate for an uncertified delivery"
+                "no servable raw candidate for an uncertified or best-effort delivery"
             )
         try:
             return self._transition_locked(
@@ -1609,7 +1629,7 @@ class CorrectionJobStore:
                 reason_code=reason_code,
                 candidate_index=candidate_index,
                 source_deliverable=source_deliverable_reasons is not None,
-                uncertified_composite=uncertified_composite,
+                raw_unreviewed=uncertified_composite or best_effort,
                 plan=plan,
                 staged=staged,
                 blob=blob,
@@ -1630,7 +1650,7 @@ class CorrectionJobStore:
         reason_code: str | None,
         candidate_index: int | None,
         source_deliverable: bool,
-        uncertified_composite: bool,
+        raw_unreviewed: bool,
         plan: _DeliverablePlan | None,
         staged: _StagedArtifact | None,
         blob: bytes | None,
@@ -1661,6 +1681,7 @@ class CorrectionJobStore:
             allowed = _ALLOWED_TRANSITIONS.get(current.state, frozenset())
             if automatic:
                 allowed = allowed | _AUTOMATIC_EXTRA_TRANSITIONS.get(current.state, frozenset())
+                allowed = allowed | _AUTOMATIC_QUEUE_TRANSITIONS.get(current.state, frozenset())
             if source_deliverable and current.state in _SOURCE_DELIVERABLE_FROM:
                 # The unedited source ends the job from any state that has no candidate yet.
                 allowed = allowed | {CorrectionJobState.COMPLETED_UNVERIFIED}
@@ -1689,7 +1710,7 @@ class CorrectionJobStore:
                 if (
                     retained is None
                     or tuple(retained)[1:] != (1, 0)
-                    or (not retained[0] and not uncertified_composite)
+                    or (not retained[0] and not raw_unreviewed)
                 ):
                     raise CorrectionJobConflictError(
                         "completed_unverified needs a retained reviewable production candidate"
@@ -1770,6 +1791,7 @@ class CorrectionJobStore:
         candidate_index: int | None,
         source_reasons: tuple[str, ...] | None,
         uncertified_composite: bool,
+        best_effort: bool = False,
     ) -> tuple[_DeliverablePlan | None, _StagedArtifact | None, bytes | None]:
         """Derive and stage the deliverable of one transition before its write transaction.
 
@@ -1793,6 +1815,7 @@ class CorrectionJobStore:
             next_index,
             source_reasons,
             uncertified_composite=uncertified_composite,
+            best_effort=best_effort,
         )
         if plan is None:
             return None, None, None
@@ -1825,6 +1848,7 @@ class CorrectionJobStore:
         source_reasons: tuple[str, ...] | None,
         *,
         uncertified_composite: bool = False,
+        best_effort: bool = False,
     ) -> _DeliverablePlan | None:
         explicit = source_reasons is not None
         if current.cancel_requested:
@@ -1849,6 +1873,7 @@ class CorrectionJobStore:
             reason_code,
             next_index,
             uncertified_composite=uncertified_composite,
+            best_effort=best_effort,
         )
 
     def _plan_source_deliverable(
@@ -1910,6 +1935,7 @@ class CorrectionJobStore:
         next_index: int,
         *,
         uncertified_composite: bool = False,
+        best_effort: bool = False,
     ) -> _DeliverablePlan | None:
         """Plan the retained candidate at the cursor; None when it has no servable image.
 
@@ -1917,6 +1943,9 @@ class CorrectionJobStore:
         composite. A ``completed_unverified`` delivery of this kind may name a candidate that
         was never human-reviewable (its composite failed), so it instead needs a hash-bound
         report whose raw technical verification did not fail for exactly the raw bytes served.
+        ``best_effort`` is the same raw delivery for a plan-less edit: the candidate's own record
+        must name exactly one best-effort token, which is the label's defect reason (no ranking
+        exists, and the technical report proves only the decoded bytes, so it is never a pass).
         """
 
         from image_correction.automatic_review import AutomaticReviewError, read_ranking
@@ -1930,8 +1959,19 @@ class CorrectionJobStore:
             None,
         )
         raw_unreviewed = (
-            uncertified_composite and to_state is CorrectionJobState.COMPLETED_UNVERIFIED
+            uncertified_composite or best_effort
+        ) and to_state is CorrectionJobState.COMPLETED_UNVERIFIED
+        effort_tokens = tuple(
+            item
+            for item in (() if record is None else record.reason_codes)
+            if item in BEST_EFFORT_TOKENS
         )
+        if best_effort and (
+            len(effort_tokens) != 1 or current.candidate_review_mode != "automatic"
+        ):
+            # A plan-less result is delivered only by an automatic job, and only when its own
+            # candidate record names exactly one best-effort token.
+            return None
         if record is None or not (
             (record.reviewable or raw_unreviewed)
             and record.production_eligible
@@ -1950,7 +1990,11 @@ class CorrectionJobStore:
         artifacts = {item.artifact_id: item for item in self.artifacts_for_job(current.job_id)}
         # The composite final is delivered only when the stored report proves zero outside
         # mismatch; otherwise the raw editor candidate is, never the composite.
-        composite = None if uncertified_composite else _certified_composite(summary, artifacts)
+        composite = (
+            None
+            if uncertified_composite or best_effort
+            else _certified_composite(summary, artifacts)
+        )
         certified = not uncertified_composite and (
             composite is not None or not isinstance(summary.get("composite"), dict)
         )
@@ -1972,7 +2016,12 @@ class CorrectionJobStore:
         violated: tuple[str, ...] = ()
         defects: tuple[str, ...] = ()
         ranked = False
-        if to_state is not CorrectionJobState.AWAITING_CANDIDATE_REVIEW:
+        if best_effort:
+            # No plan means no ranking: the token is the whole defect record, and no unmet
+            # list exists to be missing, so none is claimed as unavailable.
+            defects = effort_tokens
+            ranked = True
+        elif to_state is not CorrectionJobState.AWAITING_CANDIDATE_REVIEW:
             try:
                 ranking = read_ranking(self, record)
             except (AutomaticReviewError, CorrectionJobStoreError, OSError, ValueError, TypeError):

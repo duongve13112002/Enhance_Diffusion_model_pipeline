@@ -1262,25 +1262,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ("config.RequirementPlannerSettings.gemini_reference_evidence_logical_call_limit",),
     ),
     Exemption(
-        "config.CorrectionSettings.best_effort_edit",
-        "documented-unused-with-decision",
-        (
-            "group holding the best-effort switch (decision 378); declared and validated in "
-            "B3b-1, read first by the plan-less best-effort request in B3b-2"
-        ),
-        "378",
-    ),
-    Exemption(
-        "config.CorrectionBestEffortEditSettings.enabled",
-        "documented-unused-with-decision",
-        (
-            "R3-ALWAYS-IMAGE B3b-1 declares and validates the best-effort switch (decision 378); "
-            "no runtime code reads it yet. The plan-less best-effort request that consumes it is "
-            "built in B3b-2, which removes this row"
-        ),
-        "378",
-    ),
-    Exemption(
         "config.RequirementPlannerSettings.provider",
         "documented-unused-with-decision",
         (
