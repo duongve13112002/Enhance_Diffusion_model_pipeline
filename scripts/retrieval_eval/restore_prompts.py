@@ -27,6 +27,8 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from image_correction.concept_pool_stack import RestorerTimeoutError, restore_prompt
+
 from .evaluate_concept_retrieval import (
     PER_QUERY_NAME,
     REPORT_NAME,
@@ -127,10 +129,8 @@ async def _restore(
         for query_id, text, side in work[offset : offset + chunk_size]:
             started = time.perf_counter()
             try:
-                (outcome,) = await asyncio.wait_for(
-                    backend.restore([text]), timeout=request_timeout
-                )
-            except TimeoutError:
+                outcome = await restore_prompt(backend, text, timeout=request_timeout)
+            except RestorerTimeoutError:
                 raise EvaluationError(
                     f"query {query_id} exceeded the restorer request timeout"
                 ) from None

@@ -49,6 +49,26 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from image_correction.concept_window_stage import (
+    LEXICAL_INPUTS,
+    NEGATION_POLICIES,
+    NEGATION_SCOPES,
+    STAGES,
+    UNACCENTED_CUE_POLICIES,
+    LexicalInput,
+    WindowBest,
+    WindowSettings,
+    accept,
+    check_channel_weights,
+    flagged_lexical_texts,
+    fused_group_top,
+    lexical_texts,
+    plan_windows,
+    stage_rankings,
+    whole_prompt_ranking,
+    window_texts,
+)
+
 from .acceptance import (
     ACCEPTANCE_SCHEMA,
     AcceptanceProfile,
@@ -94,30 +114,10 @@ from .store import (
     validate_queries,
     write_bound,
 )
-from .window_stage import (
-    FUSED,
-    LEXICAL_INPUTS,
-    NEGATION_POLICIES,
-    NEGATION_SCOPES,
-    STAGES,
-    UNACCENTED_CUE_POLICIES,
-    LexicalInput,
-    WindowBest,
-    WindowSettings,
-    accept,
-    check_channel_weights,
-    flagged_lexical_texts,
-    lexical_texts,
-    plan_windows,
-    stage_rankings,
-    whole_prompt_ranking,
-    window_texts,
-)
 
 if TYPE_CHECKING:
+    from image_correction.concept_window_scoring import ProductionCheck, WindowScorer
     from image_correction.diacritics_restoration import RestorerIdentity
-
-    from .window_scoring import ProductionCheck, WindowScorer
 
 SPLIT_NAME = "split.json"
 REPORT_NAME = "report.json"
@@ -1112,7 +1112,6 @@ async def _score_windows(
             return WindowBest.empty(), 0.0
         vectors = [read_vector(scoring.vectors_root, scoring.query_identity, t) for t in texts]
         cosines = scorer.cosines(vectors)
-        lexical = [scorer.lexical(text) for text in lexical_inputs]
         checking = 0.0
         for index, text in enumerate(texts):
             if text in sampled:
@@ -1125,8 +1124,7 @@ async def _score_windows(
                     scorer.record_ids, cosines[index].tolist(), scorer.lexical(text), result.records
                 )
                 checking += time.perf_counter() - check_started
-        best_cosine = dict(zip(scorer.record_ids, cosines.max(axis=0).tolist(), strict=True))
-        return WindowBest.of(best_cosine, lexical), checking
+        return scorer.window_best(cosines, lexical_inputs), checking
 
     scored = []
     for query in scoring.queries:
@@ -1148,9 +1146,7 @@ async def _score_windows(
                 lexical_texts(restored_plan, lexical_input),
             )
         whole_vector = read_vector(scoring.vectors_root, scoring.query_identity, query.text)
-        whole = dict(
-            zip(scorer.record_ids, scorer.cosines([whole_vector])[0].tolist(), strict=True)
-        )
+        whole = scorer.whole_cosines(whole_vector)
         # The latency covers the bulk scoring only, not the production comparison.
         latency = time.perf_counter() - started - checking - flagged_checking - restored_checking
         scored.append((query, best, flagged, restored, whole, latency))
@@ -1162,8 +1158,13 @@ async def _score_windows(
 def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     """Batch 2 window stages (``window_stage``) with provisional cosine-floor acceptance."""
 
+    from image_correction.concept_window_scoring import (
+        WINDOW_SCORING,
+        ProductionCheck,
+        WindowScorer,
+    )
+
     from .vectors import read_vector
-    from .window_scoring import WINDOW_SCORING, ProductionCheck, WindowScorer
 
     windows = _window_settings(arguments)
     if windows is None:
@@ -1229,20 +1230,13 @@ def command_evaluate_windows(arguments: argparse.Namespace) -> dict[str, Any]:
     def added_top(extra: WindowBest) -> list[dict[str, Any]]:
         # Rule 6 and lever (c): candidates of windows kept apart, never merged into the
         # plain stages.
-        order = stage_rankings(
+        return fused_group_top(
             extra,
             per_channel_limit=arguments.per_channel_limit,
             rrf_k=arguments.rrf_k,
             channel_weights=weights,
-        )[FUSED]
-        return [
-            {
-                "concept_id": concept,
-                "best_window_cosine": extra.cosine[concept],
-                "best_window_lexical": extra.lexical.get(concept, 0.0),
-            }
-            for concept in order[:keep]
-        ]
+            keep=keep,
+        )
 
     for query, best, flagged, restored, whole, latency in scored:
         plan = plans[query.query_id]

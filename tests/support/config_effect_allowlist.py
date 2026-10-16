@@ -312,6 +312,23 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("concept_decision", _RETRIEVAL),
     ("concept_mentions", _RETRIEVAL),
     (
+        "concept_pool_stack",
+        "R3-CONCEPT-WIRING C1 pool assembly, negation-check assignment and reranker scoring moved "
+        "from scripts/retrieval_eval; only those scripts import it until C2 wires the served "
+        "knowledge route (remove the row then); it holds no settings class",
+    ),
+    (
+        "concept_window_scoring",
+        "R3-CONCEPT-WIRING C1 bulk window scorer moved from scripts/retrieval_eval; only those "
+        "scripts import it until C2 (remove the row then); it reads a passed-in settings object",
+    ),
+    (
+        "concept_window_stage",
+        "R3-CONCEPT-WIRING C1 window planning and stage rankings moved from "
+        "scripts/retrieval_eval; only those scripts import it until C2 (remove the row then); "
+        "its limits are arguments",
+    ),
+    (
         "concept_model_pool",
         "R3-CONCEPT-RETRIEVAL warm/on-demand pool of the restorer, reranker and embedder; "
         "imported only by scripts/retrieval_eval/rerank_pool, no served path",
