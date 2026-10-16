@@ -84,6 +84,21 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
     - R4, the constructor skips the member-cap check;
     - R5, the guard scans `*.yaml` only;
     - R6, eviction of an idle member while an in-flight stop would suffice.
+- R3-ALWAYS-IMAGE B3b-1 MERGED 2026-10-16 (`5344359c`; fix 2 `e9b9fa4b`).
+  - Reviews: two Sonnet rounds, plus Gemini READY in round 2. PM check: route-stamp tests 11/11.
+  - Merge tests: 764 passed. The 11 failures came from the PM shell's `ANTHROPIC_BASE_URL`: rerun without it, 98/98 passed.
+  - The user mask now goes end to end:
+    - one stored-request digest builder;
+    - the mask-ordered route chain at every stamp and binding;
+    - grey masks (395) and non-identity EXIF masks refused;
+    - dilation clipped to the mask (402);
+    - a soft guide is never `passed` (397).
+  - **PM decision pending user review:** on an editor-placed profile whose first route is mask-free, a masked ADD refuses with G34 (fail-closed). This is revisited in B3b-2.
+  - The Gemini supplementary review of B2 (`aacbb0c6`) found:
+    - F1 P2: `_finalize_incident` drops an intact candidate 1 when candidate 0 is missing or corrupt (`generation_pipeline.py:4417`);
+    - F2/F3 P3.
+
+    These go into B3b-2. The docs for B3b-1 come with B6.
 - R3-NAME-IDENTITY Gemini supplementary review READY. One P3, F-01: `」` is missing from `_CLAUSE_CLOSERS` (`generation_keyword_gate.py:552`). It fails closed and over-refuses `「Landmark 81」`. It joins the follow-up task.
 - R3-GATE-SPACED-VI (P1, running): the Gemini supplementary review found that letter-spaced Vietnamese negation (`k h ô n g có mũ`, `c h ư a`, `đ ừ n g`, `k o`) is admitted.
   - The PM reproduced it on `950e9540`.
