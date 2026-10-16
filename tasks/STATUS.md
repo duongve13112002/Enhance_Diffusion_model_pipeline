@@ -105,9 +105,18 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
   - A plan-less edit keeps pose and layout when the request forbids changing them (409).
   - E7 no-route refusals are named.
   - Remaining: B4 (region re-plan) and B6 (docs).
-- R3-ALWAYS-IMAGE B4 IN PROGRESS (`sonnet-always-image-b4`). **PM decision:** B4 is split, because a re-plan has no authorization to run on (an authorization is immutable per job and route) and a dropped edit cannot run inside the authorized plan.
-  - B4a now: drop out-of-region edits through a `dropped_edit_ids` scope. A dropped instruction never reaches the editor; today it can, through the clipped support. Dropped requirements stay verified, so the result is never `passed`.
-  - B4b later: re-plan at the mint, with `region_replan_max_attempts` (378) and its own pre-mortem.
+- R3-ALWAYS-IMAGE B4 split by PM decision: a re-plan has no authorization to run on (authorizations are immutable per job and route), and a dropped edit cannot run inside the authorized plan.
+  - **B4a MERGED** (`0e2aa68e`). Reviews: Sonnet ACCEPT; Gemini RETURN (P1 automatic accept, P2 denylist), fixed in one round, then delta READY. 528 tests passed.
+    - Out-of-region edits are dropped through `dropped_edit_ids`, so a dropped instruction never reaches the editor and the job is never `passed`.
+    - The named refusal `out_of_region_unsupported` uses an allowlist (EXISTING, HOST_SUBREGION).
+    - A `region_drop` timed stage records the extra SAM run.
+    - Residuals: a job with a drop still tries later routes (B4b input). Unfrozen-mode G20 global pass is unchanged (pre-existing policy).
+  - B4b next: re-plan at the mint with `region_replan_max_attempts` (378), with its own Step 0 and pre-mortem.
+- R3-MERGED-VLM (decisions 406, 407):
+  - **M1 MERGED** (`517fe26a`).
+  - **M2 MERGED** (`6f3ccba3`). Sonnet ACCEPT, Gemini READY, 688 tests passed. Merged verdicts gate edit and generation references: a reference survives only with one bound concept, no rule exclusion and verdict `wanted`. Drops are evidence bound into the digest. The `merged_vlm_unavailable` cap applies.
+  - **M3 Step 0 running** (`sonnet-merged-vlm-m3`): plan and prompt wiring behind `merged_vlm.mode`. Then M4 (escalation) and M5 (GPU round, decision 408).
+- R3-CI-FIX9 MERGED (`6bf874de`): CI 38884831356 runs on the pushed head. R3-POOL-CAP MERGED (`dd41004b`).
 - R3-CONCEPT-SRC-FIX IN PROGRESS (`sonnet-concept-src-fix`; Gemini `concept-src-g` RETURN on `8e5f8e3b`).
   - Reproduced: F1 class, F2, F3 (36 spaced forms), F4 (synthetic only) and F5. F6 is not reproduced.
   - **PM decisions pending user review** (board `q-405`):
