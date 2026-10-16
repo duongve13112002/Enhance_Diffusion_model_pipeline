@@ -105,6 +105,9 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
   - A plan-less edit keeps pose and layout when the request forbids changing them (409).
   - E7 no-route refusals are named.
   - Remaining: B4 (region re-plan) and B6 (docs).
+- R3-ALWAYS-IMAGE B4 IN PROGRESS (`sonnet-always-image-b4`). **PM decision:** B4 is split, because a re-plan has no authorization to run on (an authorization is immutable per job and route) and a dropped edit cannot run inside the authorized plan.
+  - B4a now: drop out-of-region edits through a `dropped_edit_ids` scope. A dropped instruction never reaches the editor; today it can, through the clipped support. Dropped requirements stay verified, so the result is never `passed`.
+  - B4b later: re-plan at the mint, with `region_replan_max_attempts` (378) and its own pre-mortem.
 - R3-CONCEPT-SRC-FIX IN PROGRESS (`sonnet-concept-src-fix`; Gemini `concept-src-g` RETURN on `8e5f8e3b`).
   - Reproduced: F1 class, F2, F3 (36 spaced forms), F4 (synthetic only) and F5. F6 is not reproduced.
   - **PM decisions pending user review** (board `q-405`):
