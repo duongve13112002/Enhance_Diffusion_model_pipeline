@@ -666,14 +666,12 @@ def _external_async_qwen_client_context_factory(
         try:
             yield client
         finally:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise QwenClientError(
-                    "deadline_exceeded",
-                    "No planner deadline remains for Qwen client cleanup.",
-                )
+            # An exhausted budget still starts the close and cancels it at its first
+            # suspension (asyncio.timeout(0)); skipping it leaves the client open.
+            remaining = max(deadline - asyncio.get_running_loop().time(), 0.0)
             try:
-                await asyncio.wait_for(client.close(), timeout=remaining)
+                async with asyncio.timeout(remaining):
+                    await client.close()
             except TimeoutError as error:
                 raise QwenClientError(
                     "deadline_exceeded",

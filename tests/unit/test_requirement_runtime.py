@@ -584,6 +584,55 @@ async def test_external_async_qwen_context_closes_within_absolute_deadline(
     assert closed.is_set()
 
 
+@pytest.mark.asyncio
+async def test_external_async_qwen_context_closes_even_when_the_deadline_is_spent(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolved = _resolved(project_tmp)
+    external = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={
+                "vision": resolved.settings.vision.model_copy(
+                    update={
+                        "deployment_mode": "external",
+                        "base_url": "https://qwen.internal.example:8443/v1",
+                    }
+                )
+            }
+        ),
+    )
+    started = asyncio.Event()
+    closed = asyncio.Event()
+
+    class Client:
+        async def close(self) -> None:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+    monkeypatch.setattr(
+        runtime_module,
+        "async_qwen_client_from_settings",
+        lambda _resolved, *, stage: cast(AsyncQwenClient, Client()),
+    )
+    factory = runtime_module._external_async_qwen_client_context_factory(external)
+    deadline = asyncio.get_running_loop().time() - 1.0
+
+    async def run() -> None:
+        async with factory(deadline, deadline - 0.01):
+            pass
+
+    with pytest.raises(QwenClientError) as caught:
+        await asyncio.wait_for(run(), timeout=10.0)
+
+    assert caught.value.code == "deadline_exceeded"
+    assert started.is_set() and closed.is_set()
+
+
 def test_non_default_language_neutral_planner_settings_reach_runtime(project_tmp: Path) -> None:
     resolved = _resolved(project_tmp)
     planner = resolved.settings.requirement_planner
