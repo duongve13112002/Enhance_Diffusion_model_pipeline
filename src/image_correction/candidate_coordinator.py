@@ -79,6 +79,7 @@ from image_correction.technical_verifier import (
     TechnicalOutcome,
     is_editor_placed_shape,
 )
+from image_correction.user_mask import USER_MASK_EXCLUDES_PLAN, USER_MASK_SOFT_GUIDE
 
 if TYPE_CHECKING:
     from image_correction.count_observation import CountObservation
@@ -251,6 +252,10 @@ class CandidateRoute:
     # Decision 300: a capacity-one Images Edit binding serves only editor-placed ADD jobs.
     # ``candidate_routes_from_runtime`` always sets it from the configuration.
     editor_placed_only: bool = False
+    # Decision 384: the qualified capability sends the mask only as a soft visual hint
+    # (``MaskTransport.VISUAL_HINT``). Neither ``mask_free`` nor ``soft_mask`` means a hard
+    # mask route (``NATIVE_MASK``), the fail-closed default.
+    soft_mask: bool = False
 
     def __post_init__(self) -> None:
         for label, value in (
@@ -268,6 +273,8 @@ class CandidateRoute:
             raise TypeError("candidate mask transport capability is invalid")
         if type(self.editor_placed_only) is not bool:
             raise TypeError("candidate editor-placed-only fact is invalid")
+        if type(self.soft_mask) is not bool or (self.soft_mask and self.mask_free):
+            raise TypeError("candidate soft mask transport capability is invalid")
         if self.evaluation_only and self.production_eligible:
             raise ValueError("evaluation-only routes cannot be production eligible")
         if not callable(self.supports):
@@ -288,6 +295,7 @@ class CandidateRouteCallbacks:
     cancel_and_cleanup: Callable[[str], None]
     supports_pixel_exact: bool = False
     mask_free: bool = False
+    soft_mask: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.capability_id, str) or not self.capability_id:
@@ -296,6 +304,8 @@ class CandidateRouteCallbacks:
             raise TypeError("candidate route callback pixel-exact capability is invalid")
         if type(self.mask_free) is not bool:
             raise TypeError("candidate route callback mask transport capability is invalid")
+        if type(self.soft_mask) is not bool or (self.soft_mask and self.mask_free):
+            raise TypeError("candidate route callback soft mask capability is invalid")
         if not callable(self.supports) or not callable(self.execute):
             raise TypeError("candidate route callbacks are invalid")
         if not callable(self.cancel_and_cleanup):
@@ -946,6 +956,22 @@ class CandidateCoordinator:
                     ),
                 }
             )
+            if (
+                result.status is PipelineStatus.NEEDS_REVIEW
+                and result.terminal_stage is PipelineStage.SUPPORT
+                and result.reason_codes == (USER_MASK_EXCLUDES_PLAN,)
+                and result.editor_result is None
+                and not self._store.candidates_for_job(job_id)
+            ):
+                # Decision 384: the plan lies wholly outside the user's mask. No editor ran,
+                # so the unedited source is the answer until B4 re-plans inside the mask.
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.COMPLETED_UNVERIFIED,
+                    expected_etag=current.etag,
+                    reason_code=USER_MASK_EXCLUDES_PLAN,
+                    source_deliverable_reasons=(USER_MASK_EXCLUDES_PLAN,),
+                )
             composite_automation = (
                 review_mode is CandidateReviewMode.AUTOMATIC
                 and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -1201,6 +1227,18 @@ class CandidateCoordinator:
                 )
             rejected_after_review_checks = False
             if _is_reviewable(result):
+                if (
+                    automatic_exits
+                    and route.soft_mask
+                    and route.production_eligible
+                    and not route.evaluation_only
+                    and self._has_user_mask(job_id)
+                ):
+                    # Decision 384: a soft-guide route only hints at the user's mask, so its
+                    # result cannot attest the mask was kept; delivered unverified, never passed.
+                    return self._automatic_exit(
+                        job_id, "G22", USER_MASK_SOFT_GUIDE, expected_etag=current.etag
+                    )
                 if (
                     review_mode is CandidateReviewMode.AUTOMATIC
                     and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -2524,17 +2562,31 @@ class CandidateCoordinator:
             return PLACEMENT_FALLBACK_NOT_APPLICABLE
         return None
 
+    def _has_user_mask(self, job_id: str) -> bool:
+        return any(
+            item.kind is CorrectionArtifactKind.USER_MASK
+            for item in self._store.artifacts_for_job(job_id)
+        )
+
     def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
+        routes = self._routes
+        if self._has_user_mask(job_id):
+            # Decision 384: hard-mask routes first, soft-guide routes second (stable order
+            # within each group); a mask-free route would drop the mask, so it never serves.
+            routes = (
+                *(item for item in routes if not item.mask_free and not item.soft_mask),
+                *(item for item in routes if item.soft_mask),
+            )
         if self._replans_placement(job_id):
             # Each route past the first runs only after its own re-plan has been minted.
-            return self._routes
+            return routes
         if self._is_placement_job(job_id):
             # The placement record and its reviewed boxes bind route 0's service; the
             # configured fallbacks are skipped by name (``_placement_route_note``).
-            return self._routes[:1]
+            return routes[:1]
         # Edit rounds are route-owned same-editor re-edits (282c), so every chained route
         # stays eligible; a route runs only after the earlier ones ended uncompleted.
-        return self._routes
+        return routes
 
     def _persist_candidate(
         self,
@@ -3169,6 +3221,7 @@ def candidate_routes_from_runtime(
                 cancel_and_cleanup=callback.cancel_and_cleanup,
                 supports_pixel_exact=callback.supports_pixel_exact,
                 mask_free=callback.mask_free,
+                soft_mask=callback.soft_mask,
                 editor_placed_only=resolved.settings.route_serves_editor_placed_only(service_id),
             )
         )

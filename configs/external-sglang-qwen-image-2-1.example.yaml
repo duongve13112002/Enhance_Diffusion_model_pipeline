@@ -569,6 +569,10 @@ count_verification:
     max_count: 127
     timeout_seconds: 300.0
 correction:
+  # Decision 378: a job with no trusted plan may still try one best-effort editor call.
+  # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
+  best_effort_edit:
+    enabled: true
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4

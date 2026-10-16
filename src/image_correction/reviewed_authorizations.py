@@ -77,6 +77,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStore,
     CorrectionJobStoreError,
     _validate_authorization,
+    correction_request_digest,
 )
 from image_correction.correction_pipeline import SupportStatus
 from image_correction.count_source import CountSourceRecord
@@ -126,6 +127,7 @@ from image_correction.support_preview import (
     RelationEnvelopeApproval,
     load_stored_preview,
 )
+from image_correction.user_mask import USER_MASK_FORK_UNSUPPORTED
 from image_correction.visual_composition import ReviewedVisualContext, _ParsedVisualContext
 
 _BYTES_MARKER = "$correction_bytes_v1"
@@ -280,6 +282,8 @@ _SupportWire = _dataclass_wire(
     # R3-A3: a stored authorization never carries a route-attempt overlay.
     auto_references=None,
     auto_reference_use=None,
+    # Decision 384: the user mask is attached per route attempt, never stored.
+    user_mask=None,
 )
 
 
@@ -1024,14 +1028,10 @@ class ReviewedExecutionRegistry:
         reference_bytes, _ = self._artifact_bytes(
             job_id, CorrectionArtifactKind.REFERENCE_BUNDLE, required=False
         )
-        return hashlib.sha256(
-            b"correction-request-v1\0"
-            + request_bytes
-            + b"\0"
-            + hashlib.sha256(source_bytes).digest()
-            + b"\0"
-            + hashlib.sha256(reference_bytes).digest()
-        ).hexdigest()
+        mask_bytes, _ = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.USER_MASK, required=False
+        )
+        return correction_request_digest(request_bytes, source_bytes, reference_bytes, mask_bytes)
 
     def _stored_request_without_references(
         self, job_id: str
@@ -2076,15 +2076,13 @@ class ReviewedExecutionRegistry:
         reference_bytes, _ = self._artifact_bytes(
             job_id, CorrectionArtifactKind.REFERENCE_BUNDLE, required=False
         )
+        mask_bytes, _ = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.USER_MASK, required=False
+        )
         # The original submission protocol hashes exact bytes, not reserialized JSON.
-        request_sha256 = hashlib.sha256(
-            b"correction-request-v1\0"
-            + request_bytes
-            + b"\0"
-            + hashlib.sha256(source_bytes).digest()
-            + b"\0"
-            + hashlib.sha256(reference_bytes).digest()
-        ).hexdigest()
+        request_sha256 = correction_request_digest(
+            request_bytes, source_bytes, reference_bytes, mask_bytes
+        )
         job = self._store.get_job(job_id)
         if job is None or job.request_sha256 != request_sha256:
             raise ReviewedAuthorizationError("stored request digest binding changed")
@@ -2415,14 +2413,13 @@ class ReviewedExecutionRegistry:
         references, _ = self._artifact_bytes(
             parent.job_id, CorrectionArtifactKind.REFERENCE_BUNDLE, required=False
         )
-        request_digest = hashlib.sha256(
-            b"correction-request-v1\0"
-            + parent_bytes
-            + b"\0"
-            + hashlib.sha256(source_bytes).digest()
-            + b"\0"
-            + hashlib.sha256(references).digest()
-        ).hexdigest()
+        parent_mask, _ = self._artifact_bytes(
+            parent.job_id, CorrectionArtifactKind.USER_MASK, required=False
+        )
+        if parent_mask:
+            # Decision 384: a masked parent is never forked; the mask is refused by name.
+            raise ReviewedAuthorizationError(USER_MASK_FORK_UNSUPPORTED)
+        request_digest = correction_request_digest(parent_bytes, source_bytes, references)
         if (
             references
             or request_digest != parent.request_sha256
@@ -2664,6 +2661,7 @@ def _encode_authorization(
     if (
         authorization.support_request.auto_references is not None
         or authorization.support_request.auto_reference_use is not None
+        or authorization.support_request.user_mask is not None
     ):
         raise ReviewedAuthorizationError("an authorization cannot carry a route overlay")
     support = _SUPPORT_ADAPTER.dump_python(
@@ -2683,6 +2681,7 @@ def _encode_authorization(
     # unchanged by it.
     support.pop("auto_references", None)
     support.pop("auto_reference_use", None)
+    support.pop("user_mask", None)
     payload = {
         "schema_version": (
             "reviewed-execution-authorization-v3"

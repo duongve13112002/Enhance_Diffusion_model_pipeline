@@ -7152,6 +7152,20 @@ MAX_EDITS_PER_EDITOR_REQUEST = 64
 SHORTEST_EDIT_BATCH_CHAIN_PASSES = 2
 
 
+class CorrectionBestEffortEditSettings(FrozenConfigModel):
+    """Whether a job with no trusted plan may still try one best-effort editor call.
+
+    Decisions 375, 376, 378 and 384: a job that cannot be planned or supported delivers an
+    image whenever one can be made, labelled ``unverified`` (never ``passed``). ``enabled``
+    is the deployment's choice; every tracked profile declares it and a missing or
+    non-boolean value is refused. R3-ALWAYS-IMAGE B3b-1 only declares and validates it;
+    the best-effort request itself is built in B3b-2, and until then this value changes no
+    runtime behaviour (see ``tests/support/config_effect_allowlist.py``).
+    """
+
+    enabled: StrictBool
+
+
 class CorrectionEditBatchingSettings(FrozenConfigModel):
     """Bounded plan edits per editor request (decision 301d, R-252).
 
@@ -7473,6 +7487,8 @@ class CorrectionSettings(FrozenConfigModel):
     preservation: dict[str, CorrectionPreservationSettings]
     cloud_budget: CorrectionCloudBudgetSettings
     support_preview: SupportPreviewSettings
+    # R3-ALWAYS-IMAGE (decision 315): required, never defaulted; a missing block is refused.
+    best_effort_edit: CorrectionBestEffortEditSettings
     # R3-A3: optional for ignored local profiles written before it; absent means off.
     # Every tracked profile declares it (test_auto_reference_config).
     references: CorrectionReferenceSettings | None = Field(

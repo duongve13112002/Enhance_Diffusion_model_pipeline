@@ -86,6 +86,9 @@ def qwen_dispatch(
     request: EditRequest,
     instruction: Any,
     counter: QwenPromptCounter,
+    *,
+    verified_mask: bytes | None = None,
+    compose_requests: list[Any] | None = None,
     **limits: int,
 ) -> tuple[EditorResult, list[tuple[EditRequest, Any]]]:
     """Real execute entry; labelled authority/composer/transport, no sockets or child."""
@@ -97,6 +100,7 @@ def qwen_dispatch(
         policy: Any = None
         sam_timeout_seconds: float = 60.0
         deadline_monotonic: float = 0.0
+        user_mask: bytes | None = None
 
     support = SupportDouble(
         SimpleNamespace(provenance=SimpleNamespace(source_sha256=request.source.descriptor.sha256)),
@@ -153,7 +157,14 @@ def qwen_dispatch(
         preservation=NATIVE_ONLY_PRESERVATION,
     )
     executor._source_geometry = executor._reference_cap = None
-    executor._revalidate = lambda *_a, **_kw: request.source.data
+
+    def revalidate(*_args: Any, user_mask_sink: list[bytes] | None = None, **_kwargs: Any) -> bytes:
+        # Labelled double of the digest-checked reload: a verified mask joins the sink.
+        if verified_mask is not None and user_mask_sink is not None:
+            user_mask_sink.append(verified_mask)
+        return request.source.data
+
+    executor._revalidate = revalidate
 
     def check_source(sent: EditRequest, reviewed: bytes) -> None:
         assert sent.source.data == reviewed == request.source.data
@@ -190,7 +201,9 @@ def qwen_dispatch(
         def __init__(self, *, route_resolver: Any, **_kwargs: Any) -> None:
             self.route_resolver = route_resolver
 
-        def compose(self, *_args: Any, **_kwargs: Any) -> Any:
+        def compose(self, _execution_id: Any, support_request: Any, **_kwargs: Any) -> Any:
+            if compose_requests is not None:
+                compose_requests.append(support_request)
             route = self.route_resolver(request.capabilities)
             assert route is not None
             result = route.editor(request, instruction)
@@ -228,6 +241,28 @@ def qwen_dispatch(
     result = executor.execute(context)
     assert executor._calls == {} and executor._transport_slots._active == 0
     return result, dispatched
+
+
+@pytest.mark.parametrize("mask", [None, b"verified-user-mask"])
+def test_executor_attaches_the_verified_user_mask_to_the_support_request(
+    monkeypatch: pytest.MonkeyPatch, mask: bytes | None
+) -> None:
+    """Decision 384: the mask re-verified at dispatch, and only it, reaches assembly."""
+    from test_qwen_condition_size import FakeTokenizer, contract, request
+
+    from image_correction.edit_compiler import compile_edit_instruction
+
+    req = request("runtime_default")
+    composed: list[Any] = []
+    qwen_dispatch(
+        monkeypatch,
+        req,
+        compile_edit_instruction(req),
+        QwenPromptCounter(FakeTokenizer(), contract("runtime_default")),
+        verified_mask=mask,
+        compose_requests=composed,
+    )
+    assert [item.user_mask for item in composed] == [mask]
 
 
 @pytest.mark.parametrize("policy", ["runtime_default", "match_output"])
@@ -564,6 +599,7 @@ class Runtime:
             request=SimpleNamespace(policy=authorization.support_request.policy),
             source_bytes=SOURCE,
             references=object(),
+            user_mask=None,
         )
 
 

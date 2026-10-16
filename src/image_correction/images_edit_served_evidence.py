@@ -369,6 +369,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "preservation_metric.py",
     "technical_verifier.py",
     "structural_verification.py",
+    "user_mask.py",
     "verification_contracts.py",
     "verification_merge.py",
     "visual_composition.py",

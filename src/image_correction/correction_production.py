@@ -381,6 +381,7 @@ def correction_production_from_settings(
             supports_pixel_exact=capabilities.supports_pixel_exact,
             # The same qualified capability the operator reads (``_load_route_capabilities``).
             mask_free=capabilities.mask_transport is MaskTransport.NONE,
+            soft_mask=capabilities.mask_transport is MaskTransport.VISUAL_HINT,
         )
         capability_ids[service_id] = capability_id
     candidates = CandidateCoordinator(

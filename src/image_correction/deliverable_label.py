@@ -40,6 +40,10 @@ REASON_COMPOSITE_NOT_CERTIFIED: Final = "composite_not_certified"
 REASON_MASK_FREE_BEST_EFFORT: Final = "mask_free_best_effort"
 REASON_EDITOR_MASK_REQUIRED: Final = "editor_mask_required"
 REASON_OUT_OF_REGION_DROPPED: Final = "out_of_region_dropped"
+# Decision 384: a soft-guide editor only hinted at the user's mask; the planned support lies
+# wholly outside the user's mask (the source is returned).
+REASON_USER_MASK_SOFT_GUIDE: Final = "user_mask_soft_guide"
+REASON_USER_MASK_EXCLUDES_PLAN: Final = "user_mask_excludes_plan"
 REASON_COMPLETED_WITH_DEFECTS: Final = "completed_with_defects"
 REASON_CANDIDATE_REPORT_UNREADABLE: Final = "candidate_report_unreadable"
 REASON_UNMET_LIST_TRUNCATED: Final = "unmet_list_truncated"
