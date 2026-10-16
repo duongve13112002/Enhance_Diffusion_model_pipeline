@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -161,8 +163,10 @@ def test_pytest_refuses_a_bad_interval_before_collection(tmp_path: Path) -> None
 
 
 def test_the_pinned_pytest_has_the_exit_on_timeout_option(request: pytest.FixtureRequest) -> None:
-    # The Ubuntu CI step passes -o faulthandler_exit_on_timeout=true; an unknown key only warns.
-    assert request.config.getini("faulthandler_exit_on_timeout") is False
+    # The Ubuntu CI step passes -o faulthandler_exit_on_timeout=true, so the value is True there
+    # and False elsewhere; what must hold is that pytest registers the key as a boolean option
+    # (getini raises ValueError for an unknown key, which `-o` alone only warns about).
+    assert isinstance(request.config.getini("faulthandler_exit_on_timeout"), bool)
 
 
 STALL_LINE = re.compile(
@@ -184,6 +188,71 @@ def test_the_stall_options_are_ubuntu_only_and_the_windows_leg_stays_quiet() -> 
         assert "@stall" in line
         assert " -q " not in line, "-q would cancel the -v of the Ubuntu leg"
     assert 'if (-not $IsWindows) { $env:CI_HEARTBEAT_SECONDS = "120" }' in text
+
+
+SPLAT_NAMES = ("cov", "stall", "covAppend")
+ARGV_DUMP = "import json, sys\nprint(json.dumps(sys.argv[1:]))\n"
+
+
+def _splat_lines(text: str) -> dict[str, str]:
+    lines = {}
+    for name in SPLAT_NAMES:
+        found = re.findall(rf"^\s*(.*?\${name} = if \(\$IsWindows\) .*)$", text, re.MULTILINE)
+        assert len(found) == 1, f"${name} must be assigned exactly once from $IsWindows"
+        lines[name] = found[0]
+    return lines
+
+
+def test_every_splatted_option_list_is_a_string_array() -> None:
+    # R3-CI-FIX8: `$x = if (...) { @("-q") }` unrolls a one-element array to the string "-q",
+    # and `@x` splats a string character by character ("-", "q"), so the Windows pytest got
+    # stray arguments and collected 0 items. A [string[]] declaration keeps the array.
+    for name, line in _splat_lines(WORKFLOW.read_text(encoding="utf-8")).items():
+        assert line.startswith(f"[string[]]${name} = if"), f"declare ${name} as [string[]]"
+
+
+@pytest.mark.parametrize("on_windows", [True, False])
+def test_the_splatted_options_reach_pytest_as_whole_arguments(
+    on_windows: bool, tmp_path: Path
+) -> None:
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if shell is None:
+        pytest.skip("PowerShell is not installed")
+    dump = tmp_path / "argv_dump.py"
+    dump.write_text(ARGV_DUMP, encoding="utf-8")
+    assignments = [
+        line.replace("$IsWindows", "$onWindows")
+        for line in _splat_lines(WORKFLOW.read_text(encoding="utf-8")).values()
+    ]
+    script = tmp_path / "splat.ps1"
+    script.write_text(
+        "\n".join(
+            [
+                f"$onWindows = ${str(on_windows).lower()}",
+                *assignments,
+                f"& '{sys.executable}' '{dump}' --first @stall @cov @covAppend --last",
+                "exit $LASTEXITCODE",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-File", str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    if on_windows:
+        expected = ["--first", "-q", "--last"]
+    else:
+        expected = ["--first", "-v", "-o", "faulthandler_timeout=600", "-o"]
+        expected += ["faulthandler_exit_on_timeout=true", "--cov=image_correction", "--cov-report="]
+        expected += ["--cov-fail-under=0", "--cov=image_correction", "--cov-append"]
+        expected += ["--cov-report=", "--cov-fail-under=0", "--last"]
+    assert json.loads(result.stdout) == expected
 
 
 def test_the_test_step_ends_before_its_job_limit() -> None:

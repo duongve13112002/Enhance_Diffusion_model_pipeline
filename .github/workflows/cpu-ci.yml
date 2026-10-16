@@ -156,7 +156,10 @@ jobs:
           & $python scripts/ci_test_shard.py --index ${{ matrix.shard }} --total $env:CI_SHARD_TOTAL --output .tmp/ci-shard.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $shardArgs = "@.tmp/ci-shard.txt"
-          $cov = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-report=", "--cov-fail-under=0") }
+          # R3-CI-FIX8: the option lists are declared [string[]] because `$x = if (...) { @("-q") }`
+          # unrolls a one-element array to the string "-q" and `@x` then splats its characters
+          # ("-", "q"): the Windows pytest collected 0 items.
+          [string[]]$cov = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-report=", "--cov-fail-under=0") }
           # Ubuntu only (R3-CI-FIX7): a test that runs 10 minutes dumps every thread's stack to the
           # job log and ends its xdist worker, so xdist reports the test as failed instead of the
           # job idling until the timeout (the slowest passing Ubuntu test seen was 353 s). The
@@ -166,10 +169,10 @@ jobs:
           # Ubuntu also prints a liveness line per process every 120 s (tests/support/ci_heartbeat.py):
           # the running test, memory and load, so a frozen process or runner shows in the log.
           if (-not $IsWindows) { $env:CI_HEARTBEAT_SECONDS = "120" }
-          $stall = if ($IsWindows) { @("-q") } else { @("-v", "-o", "faulthandler_timeout=600", "-o", "faulthandler_exit_on_timeout=true") }
+          [string[]]$stall = if ($IsWindows) { @("-q") } else { @("-v", "-o", "faulthandler_timeout=600", "-o", "faulthandler_exit_on_timeout=true") }
           & $python -m pytest -rfE --tb=line -n 2 --durations=30 -m "not serial_lifecycle" @stall @cov $shardArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $covAppend = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-append", "--cov-report=", "--cov-fail-under=0") }
+          [string[]]$covAppend = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-append", "--cov-report=", "--cov-fail-under=0") }
           & $python -m pytest -rfE --tb=line --durations=15 -m serial_lifecycle @stall @covAppend $shardArgs
           if ($LASTEXITCODE -eq 5) { Write-Host "No serial_lifecycle tests in this shard." }
           elseif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

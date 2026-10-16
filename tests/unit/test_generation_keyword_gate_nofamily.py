@@ -24,6 +24,7 @@ from __future__ import annotations
 import sys
 import time
 import unicodedata
+from collections.abc import Callable
 
 import pytest
 from hypothesis import given
@@ -625,12 +626,47 @@ def test_a_multi_letter_word_breaks_a_letter_run() -> None:
     assert not _admitted("n o red")
 
 
-def test_the_letter_run_scan_is_linear_and_fail_closed_on_big_input() -> None:
-    started = time.monotonic()
-    assert _admitted("a " * 100_000)
-    assert denial_refusal("n o " * 50_000) == NEGATION_CUE
-    assert _admitted(("x " * 50_000) + "hat")
-    assert time.monotonic() - started < 60
+SCAN_GROWTH = 4  # the large input is this many times the small one
+SCAN_RATIO_LIMIT = 8.0  # linear growth costs about 4x, quadratic 16x
+SCAN_CLOCK_FLOOR = 0.05  # seconds: below this the process clock (15.6 ms on Windows) is noise
+
+
+def _scan_cost_ratio(cost: Callable[[int], float], small: int) -> float:
+    """Cost of the large input over the cost of the small one (best of two runs)."""
+
+    cheap = min(cost(small), cost(small))
+    return cost(small * SCAN_GROWTH) / max(cheap, SCAN_CLOCK_FLOOR)
+
+
+def _cpu_seconds(text: str, expected: str | None) -> float:
+    # CPU time of this process, not wall time: a loaded or coverage-traced CI runner slows a
+    # linear scan by a constant factor that the ratio of two sizes cancels (R3-CI-FIX8).
+    started = time.process_time()
+    refusal = denial_refusal(text)
+    elapsed = time.process_time() - started
+    assert refusal == expected
+    return elapsed
+
+
+@pytest.mark.parametrize(
+    ("build", "expected"),
+    [
+        (lambda n: "a " * (2 * n), None),
+        (lambda n: "n o " * n, NEGATION_CUE),
+        (lambda n: ("x " * n) + "hat", None),
+    ],
+    ids=["single-letters", "spaced-cue", "long-tail"],
+)
+def test_the_letter_run_scan_is_linear_and_fail_closed_on_big_input(
+    build: Callable[[int], str], expected: str | None
+) -> None:
+    ratio = _scan_cost_ratio(lambda n: _cpu_seconds(build(n), expected), 6_250)
+    assert ratio < SCAN_RATIO_LIMIT, f"a {SCAN_GROWTH}x input cost {ratio:.1f}x (linear: ~4x)"
+
+
+def test_the_scan_ratio_check_separates_linear_from_quadratic_growth() -> None:
+    assert _scan_cost_ratio(lambda n: n / 1_000, 10_000) == pytest.approx(SCAN_GROWTH)
+    assert _scan_cost_ratio(lambda n: n * n / 1_000_000, 10_000) > SCAN_RATIO_LIMIT
 
 
 def test_a_failing_letter_run_scan_never_opens_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
