@@ -296,17 +296,23 @@ class ConceptRetrievalService:
             self._running >= self._settings.max_concurrent_requests
         ):
             return failed("retrieval_busy")
-        self._waiting += 1
+        # One deadline covers the wait for a slot and the answer, so a request whose caller has
+        # already given up never runs late and never holds a slot past ``retrieval_seconds``.
         try:
-            await self._slots.acquire()
-        finally:
-            self._waiting -= 1
-        self._running += 1
-        try:
-            return await self._answer(request, started, failed)
-        finally:
-            self._running -= 1
-            self._slots.release()
+            async with asyncio.timeout(self._settings.retrieval_seconds):
+                self._waiting += 1
+                try:
+                    await self._slots.acquire()
+                finally:
+                    self._waiting -= 1
+                self._running += 1
+                try:
+                    return await self._answer(request, started, failed)
+                finally:
+                    self._running -= 1
+                    self._slots.release()
+        except TimeoutError:
+            return failed("retrieval_timeout")
 
     async def _answer(
         self,
@@ -315,18 +321,17 @@ class ConceptRetrievalService:
         failed: Callable[..., ConceptRetrievalResponse],
     ) -> ConceptRetrievalResponse:
         try:
-            async with asyncio.timeout(self._settings.retrieval_seconds):
-                active = await self._current()
-                if active is None:
-                    return failed("catalogue_unusable")
-                identity = self._identity(active)
-                try:
-                    result = await active.stack.run(request.text)
-                except StackFailureError as error:
-                    return failed(error.code, identity)
-                if result.refusal is not None:
-                    return failed(result.refusal, identity)
-                return self._response(request, active, identity, result, started)
+            active = await self._current()
+            if active is None:
+                return failed("catalogue_unusable")
+            identity = self._identity(active)
+            try:
+                result = await active.stack.run(request.text)
+            except StackFailureError as error:
+                return failed(error.code, identity)
+            if result.refusal is not None:
+                return failed(result.refusal, identity)
+            return self._response(request, active, identity, result, started)
         except TimeoutError:
             return failed("retrieval_timeout")
         except asyncio.CancelledError:

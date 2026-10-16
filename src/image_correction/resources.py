@@ -936,17 +936,35 @@ class AsyncResourceManager:
     async def aclose(self) -> None:
         """Stop all resources even if callers abandoned outstanding leases."""
 
+        await self._close(wait_for_transitions=True)
+
+    async def close_settled(self) -> tuple[str, ...]:
+        """Stop every resource that is not mid-start or mid-stop, as ``aclose`` does, without
+        waiting for the others; return the names left in a transition (still holding what they
+        hold). For a close that must not wait on a start that ignores cancellation: calling it
+        again after those settle finishes the rest.
+        """
+
+        return await self._close(wait_for_transitions=False)
+
+    async def _close(self, *, wait_for_transitions: bool) -> tuple[str, ...]:
         errors: list[BaseException] = []
         pending = [item.idle_task for item in self._records.values() if item.idle_task]
         for record in self._records.values():
             self._cancel_idle(record)
         await asyncio.gather(*pending, return_exceptions=True)
         stopping: list[_ResourceRecord] = []
+        busy: tuple[str, ...] = ()
         while True:
             async with self._lock:
                 settled = self._settled
-                if not any(item.state in _TRANSITIONS for item in self._records.values()):
+                busy = tuple(
+                    name for name, item in self._records.items() if item.state in _TRANSITIONS
+                )
+                if not busy or not wait_for_transitions:
                     for record in self._records.values():
+                        if record.state in _TRANSITIONS:
+                            continue
                         record.leases = 0
                         self._cancel_idle(record)
                         if record.state is not ResourceState.STOPPED:
@@ -973,6 +991,7 @@ class AsyncResourceManager:
             raise cancellation
         if errors:
             raise ResourceLifecycleError("One or more resources failed to stop.") from errors[0]
+        return busy
 
     async def snapshot(self) -> dict[str, tuple[ResourceState, int]]:
         async with self._lock:

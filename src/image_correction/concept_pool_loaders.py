@@ -165,6 +165,14 @@ class PoolModelLender:
         async with self._pool.use("reranker") as bounded:
             yield bounded.backend
 
+    async def prefetch(self, *, restorer: bool, reranker: bool) -> None:
+        """Start the pool-owned loads of the members a prompt will use (no-op when on demand)."""
+
+        names = [
+            name for name, wanted in (("restorer", restorer), ("reranker", reranker)) if wanted
+        ]
+        await self._pool.warm(names)
+
     async def aclose(self) -> None:
         await self._pool.aclose()
 

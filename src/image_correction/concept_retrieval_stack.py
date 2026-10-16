@@ -88,6 +88,9 @@ class ModelLender(Protocol):
 
     def reranker(self) -> AbstractAsyncContextManager[Any]: ...
 
+    # Optional, found with ``getattr``: ``async def prefetch(*, restorer: bool, reranker: bool)``
+    # starts the loads of the members a prompt will use (a lender that owns its loads).
+
 
 @dataclass(frozen=True)
 class StackSettings:
@@ -170,6 +173,7 @@ class ConceptRetrievalStack:
         plan = plan_windows(text, settings.windows, settings.uncovered_script_negation)
         if plan.refusal is not None:
             return StackResult((), (), plan.refusal)
+        await self._prefetch(text)
         status, restored_text = await self._restore(text)
         restored_plan = (
             None
@@ -181,6 +185,28 @@ class ConceptRetrievalStack:
             return await self._select(text, plan, scored, status, restored_text)
         finally:
             self._active.scorer.forget_lexical()
+
+    async def _prefetch(self, text: str) -> None:
+        """Ask a lender that owns its loads to start every member this prompt will use now, so
+        a cold start loads them side by side instead of one request after the other.
+
+        Optional port (``prefetch``): a lender without it, or an on-demand one, does nothing.
+        Best effort: a failure here is reported by the ``restorer()`` / ``reranker()`` use that
+        follows, to its own caller.
+        """
+
+        prefetch = getattr(self._models, "prefetch", None)
+        if prefetch is None:
+            return
+        try:
+            await prefetch(
+                restorer=self._settings.needs_restorer and restoration_eligible(text),
+                reranker=True,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
 
     async def _restore(self, text: str) -> tuple[str | None, str | None]:
         """The restoration status and restored text (None, None: not eligible or not needed)."""
