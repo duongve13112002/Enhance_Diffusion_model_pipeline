@@ -344,7 +344,15 @@ def _plan_with(
         candidate_check="structured_only",
         leak_min_span_bytes=leak_bytes,
     )
-    return _run(step.plan(job_id="job-1", original=natural(original), target=TARGET))
+    return _run(
+        step.plan(
+            job_id="job-1",
+            original=natural(original),
+            target=TARGET,
+            allow_cloud=False,
+            escalation_job_id=None,
+        )
+    )
 
 
 @pytest.mark.parametrize(
@@ -461,7 +469,15 @@ def test_a_failed_call_has_no_candidate_and_the_unavailable_reason() -> None:
         leak_min_span_bytes=24,
     )
 
-    plan = _run(step.plan(job_id="job-1", original=natural("a bowl of soup"), target=TARGET))
+    plan = _run(
+        step.plan(
+            job_id="job-1",
+            original=natural("a bowl of soup"),
+            target=TARGET,
+            allow_cloud=False,
+            escalation_job_id=None,
+        )
+    )
 
     assert plan.candidate_prompt is None and plan.fallback_reason == MERGED_VLM_UNAVAILABLE
 

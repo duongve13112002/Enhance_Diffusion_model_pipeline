@@ -33,6 +33,7 @@ from image_correction.claude_audit import ClaudeAuditService
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_client import ClaudeClientFactory
 from image_correction.claude_escalation import ClaudeEscalationController
+from image_correction.claude_merged_escalation import ClaudeMergedEscalation
 from image_correction.claude_requirement_provider import (
     ClaudePlannerEscalation,
     ClaudeRequirementPlannerProvider,
@@ -410,6 +411,21 @@ def requirement_audit_runtime_from_settings(
             ),
             settings=settings.merged_vlm,
             planning=MergedPlanningLimits.from_settings(planner_settings),
+            # Decision 236 for the merged role; the profile validator requires the key, the cloud
+            # policy and mode "on", and refuses the planner roles beside it.
+            escalation=(
+                ClaudeMergedEscalation(
+                    ClaudeEscalationController(
+                        claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
+                    )
+                )
+                if claude_settings is not None
+                and claude_settings.enabled
+                and claude_settings.escalation.allows("merged_vlm")
+                and claude_client is not None
+                and claude_ledger is not None
+                else None
+            ),
         )
         merged_step = MergedEditPlanner(
             service=merged_service,
@@ -521,7 +537,8 @@ def require_merged_inputs(
     """Refuse a ``merged_vlm.mode: on`` assembly that lacks what the merged call needs.
 
     The merged call replaces the planner chain, so any other chain member would be a setting that
-    is silently ignored; the cloud escalation belongs to batch M4. There is no empty concept
+    is silently ignored; the cloud step is the ``merged_vlm`` escalation role, not a chain
+    member. There is no empty concept
     source and no silent fallback to ``off``.
     """
 
@@ -537,7 +554,7 @@ def require_merged_inputs(
     if tuple(chain) != ("local_vlm",):
         raise ValueError(
             "merged_vlm.mode on replaces the planner chain: it must be exactly local_vlm "
-            "(the cloud escalation is a separate batch)"
+            "(the cloud step is the claude.escalation.roles.merged_vlm role, not a chain member)"
         )
 
 

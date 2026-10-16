@@ -443,7 +443,8 @@ class ProductionGenerationStages:
         if merged is None:
             provider_id, model_id = _planner_identity(ledger)
         else:
-            # The merged call is the one author of its ledger, trusted or not.
+            # The merged call is the one author of its ledger, trusted or not; its descriptor is
+            # the route that authored the accepted reply (Claude after an escalation).
             provider_id, model_id = merged.descriptor.provider_id, merged.descriptor.model_id
         retrieval = self._settings.retrieval
         keyword_set = None
@@ -485,6 +486,8 @@ class ProductionGenerationStages:
             job_id=context.job_id,
             original=original,
             target=MergedTarget(family=binding.family, max_prompt_tokens=binding.prompt_limit),
+            allow_cloud=submission.allow_cloud,
+            escalation_job_id=context.job_id,
         )
         ledger = merged.outcome.ledger
         # A self-consistent ledger is not authority: it must name this exact prompt.

@@ -314,6 +314,7 @@ SWITCH_ROWS = (
     "roles.verification.enabled",
     "roles.count.enabled",
     "roles.concept_card.enabled",
+    "roles.merged_vlm.enabled",
     "triggers.per_request.enabled",
     "triggers.failure_rate_window.enabled",
 )
@@ -447,7 +448,7 @@ def test_audit_and_unknown_roles_are_never_admitted() -> None:
     assert isinstance(escalation, ClaudeEscalationSettings)
     assert all(escalation.allows(role) for role in ROLES)
     assert not escalation.allows("audit") and not escalation.allows("planner_primary")
-    assert not escalation.allows("concept_card")
+    assert not escalation.allows("concept_card") and not escalation.allows("merged_vlm")
 
 
 def test_the_concept_card_role_is_required_and_needs_an_explicit_trigger() -> None:
@@ -477,7 +478,7 @@ def test_committed_profiles_keep_escalation_off(name: str) -> None:
     assert claude is not None
     escalation = claude.escalation
     assert not escalation.enabled and escalation.model_id == "claude-haiku-5-5"
-    roles = (*ROLES, "audit", "concept_card")
+    roles = (*ROLES, "audit", "concept_card", "merged_vlm")
     assert not any(getattr(escalation.roles, role).enabled for role in roles)
     assert not escalation.triggers.per_request.enabled
     assert escalation.triggers.per_request.repair_attempts == 0

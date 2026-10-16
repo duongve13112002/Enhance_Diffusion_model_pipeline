@@ -571,7 +571,15 @@ def test_the_generation_step_reads_the_leak_span_from_the_profile() -> None:
         )
         step = merged_generation_step(_settings(reference_leak_min_span_bytes=span), runtime, None)
         assert step is not None
-        plan = _run(step.plan(job_id="job-1", original=natural("a fox"), target=TARGET))
+        plan = _run(
+            step.plan(
+                job_id="job-1",
+                original=natural("a fox"),
+                target=TARGET,
+                allow_cloud=False,
+                escalation_job_id=None,
+            )
+        )
         return plan.candidate_prompt
 
     assert judged(24) is None

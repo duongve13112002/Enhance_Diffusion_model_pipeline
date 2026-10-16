@@ -42,7 +42,13 @@ CLAUDE_ESCALATION_STORAGE_BOUND = 2**63 - 1
 # per COUNT row, never a fallback of a local call. ``concept_card`` is the decision-236
 # escalation of a failed local concept card (R3-CONCEPT-RETRIEVAL, decision 372).
 ClaudeEscalationRole = Literal[
-    "planner", "prompt_enhancement", "verification", "count", "concept_card", "audit"
+    "planner",
+    "prompt_enhancement",
+    "verification",
+    "count",
+    "concept_card",
+    "merged_vlm",
+    "audit",
 ]
 CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
     "planner",
@@ -50,11 +56,20 @@ CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
     "verification",
     "count",
     "concept_card",
+    "merged_vlm",
     "audit",
 )
 # Roles the ledger may record for an escalation call; audit is refused (R-093, 202j).
+# ``merged_vlm`` is the decision-236 escalation of the one merged VLM step (R3-MERGED-VLM M4);
+# it replaces the planner and prompt-enhancement calls, so a profile enables either, not both.
 ClaudeCallRole = Literal[
-    "planner", "audit", "verification", "prompt_enhancement", "count", "concept_card"
+    "planner",
+    "audit",
+    "verification",
+    "prompt_enhancement",
+    "count",
+    "concept_card",
+    "merged_vlm",
 ]
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
@@ -62,6 +77,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "verification",
     "count",
     "concept_card",
+    "merged_vlm",
 )
 ClaudeEscalationTrigger = Literal["per_request", "failure_rate_window", "primary_count_route"]
 # The decision-236 fallback triggers: every escalation label except the count route's.
@@ -188,6 +204,8 @@ class ClaudeEscalationRoles(ClaudeConfigModel):
     count: ClaudeRoleSwitch
     # Haiku concept cards for concepts whose local card failed (evaluation runner only).
     concept_card: ClaudeRoleSwitch
+    # R3-MERGED-VLM M4: the merged VLM step's escalation (needs merged_vlm.mode on).
+    merged_vlm: ClaudeRoleSwitch
     audit: ClaudeRoleSwitch
 
     @model_validator(mode="after")
@@ -497,6 +515,18 @@ class ClaudeSettings(ClaudeConfigModel):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold one call with its "
                 "sdk_max_retries"
+            )
+        repairs = escalation.triggers.per_request.repair_attempts
+        if (
+            escalation.allows("merged_vlm")
+            and repairs
+            and escalation.budget.max_calls_per_job < (1 + repairs) * self.attempts_per_call
+        ):
+            # The merged call and its repair are two ledger calls of one job; a smaller per-job
+            # cap could never admit the repair (R3-MERGED-VLM M4).
+            raise ValueError(
+                "claude.escalation.budget.max_calls_per_job cannot hold the merged_vlm call and "
+                "its repair with sdk_max_retries"
             )
         # Every Claude call is priced into the monthly credit (decision 301b), so the enabled
         # model needs a price row whatever the call's purpose.

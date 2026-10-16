@@ -1312,6 +1312,8 @@ _ESCALATION_TRIGGER_OUTCOMES = frozenset(
         PlannerAttemptOutcome.DEADLINE_EXCEEDED,
     }
 )
+# The same allowlist for the merged step's escalation (R3-MERGED-VLM M4): one source of truth.
+ESCALATION_TRIGGER_OUTCOMES = _ESCALATION_TRIGGER_OUTCOMES
 
 
 def _trusted(ledger: RequirementLedger | None) -> bool:
@@ -1713,6 +1715,7 @@ def bind_merged_plan(
     max_atomic_excerpt_units: int,
     min_blocking_uncovered_run_units: int,
     max_uncovered_unit_fraction: float,
+    escalation_trigger: Literal["per_request", "failure_rate_window"] | None = None,
 ) -> MergedPlanBinding:
     """Bind the plan of a merged reply through the planner's authority, nothing else.
 
@@ -1741,6 +1744,7 @@ def bind_merged_plan(
             item.code in {"excerpt_not_found", "segment_invalid"} for item in issues
         ),
         uncovered_word_segment_count=sum(item.code == "words_uncovered" for item in issues),
+        escalation_trigger=escalation_trigger,
     )
     try:
         ledger = ledger_from_planner_payload(

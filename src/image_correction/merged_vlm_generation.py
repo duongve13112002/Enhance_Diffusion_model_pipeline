@@ -48,6 +48,8 @@ class MergedGenerationPlan:
 
     outcome: MergedStepOutcome
     concepts: tuple[RetrievedConcept, ...]
+    # The route that authored the accepted reply (Claude after an escalation), never the local
+    # service by default: the plan's provider and model identity come from here.
     descriptor: PlannerProviderDescriptor
     # ``merged_vlm.reference_leak_min_span_bytes``: the shortest copied span that is a leak.
     leak_min_span_bytes: int
@@ -146,9 +148,19 @@ class MergedGenerationStep:
         return self._candidate_check == "structured_only"
 
     async def plan(
-        self, *, job_id: str, original: PromptEnvelope, target: MergedTarget
+        self,
+        *,
+        job_id: str,
+        original: PromptEnvelope,
+        target: MergedTarget,
+        allow_cloud: bool,
+        escalation_job_id: str | None,
     ) -> MergedGenerationPlan:
-        """Run the merged call for one job; raises the contract's closed ``ValueError``."""
+        """Run the merged call for one job; raises the contract's closed ``ValueError``.
+
+        ``allow_cloud`` is the request's own permission for the decision-236 Claude route and
+        ``escalation_job_id`` the job whose caps and failure window every Claude role shares.
+        """
 
         found = await self._concepts.concepts(original=original, job_id=job_id)
         retrieved = tuple(found)
@@ -161,12 +173,14 @@ class MergedGenerationStep:
                 source_image=None,
                 concepts=retrieved,
                 target=target,
+                allow_cloud=allow_cloud,
+                escalation_job_id=escalation_job_id,
             )
         )
         return MergedGenerationPlan(
             outcome=outcome,
             concepts=retrieved,
-            descriptor=self._service.descriptor,
+            descriptor=self._service.authoring_descriptor(outcome.call),
             leak_min_span_bytes=self._leak_min_span_bytes,
             retrieval=found.retrieval if isinstance(found, RetrievedConcepts) else None,
             concepts_unbound=isinstance(found, RetrievedConcepts) and found.identity_unbound,
