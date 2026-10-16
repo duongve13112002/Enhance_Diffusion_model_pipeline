@@ -244,6 +244,8 @@ def frozen_service(ledger: Any, **overrides: Any) -> tuple[Any, Any]:
         request_sha256=built.bundle.request_sha256,
         # R3-REF-VERIFY: verification off (no record), unless a test sets one.
         reference_verification=None,
+        # R3-MERGED-VLM: no merged concept record unless a test sets one.
+        merged_concepts=None,
         references=(),
     )
     return built, bundle

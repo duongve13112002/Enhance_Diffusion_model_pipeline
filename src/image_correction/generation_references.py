@@ -58,6 +58,7 @@ from image_correction.knowledge_auto_bundles import (
     blob_ids_of,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
+from image_correction.merged_concept_evidence import MergedConceptEvidence, target_outcome
 from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import BindingDecision
 
@@ -86,6 +87,12 @@ AllocationOutcome = Literal[
     "dropped_reference_off_concept",
     "dropped_reference_unknown",
     "dropped_reference_unverified",
+    # R3-MERGED-VLM: the merged step's concept judgement removed the reference.
+    "dropped_concept_excluded",
+    "dropped_concept_unclear",
+    "dropped_concept_unavailable",
+    "dropped_concept_unbound",
+    "dropped_concept_ambiguous",
 ]
 # R3-REF-VERIFY: the verdict that removed a reference, by allocation outcome.
 VERIFICATION_DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
@@ -98,6 +105,27 @@ VERIFICATION_DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
 )
 # Protocol-bound: a verification that could not complete sends no reference (R-250).
 REFERENCE_VERIFICATION_UNAVAILABLE: Final = "reference_verification_unavailable"
+# R3-MERGED-VLM: the allocation outcome each concept drop outcome records. Excluded and unclear
+# concepts drop without a cap; an unavailable call, an unbound and an ambiguous reference cap.
+MERGED_DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "excluded": "dropped_concept_excluded",
+        "unclear": "dropped_concept_unclear",
+        "unavailable": "dropped_concept_unavailable",
+        "unbound": "dropped_concept_unbound",
+        "ambiguous": "dropped_concept_ambiguous",
+    }
+)
+MERGED_VLM_UNAVAILABLE: Final = "merged_vlm_unavailable"
+CONCEPT_UNBOUND: Final = "concept_unbound"
+CONCEPT_BINDING_AMBIGUOUS: Final = "concept_binding_ambiguous"
+# Protocol-bound: the cap reason that a merged drop outcome other than the unavailable call adds.
+_MERGED_CAP_BY_OUTCOME: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "dropped_concept_unbound": CONCEPT_UNBOUND,
+        "dropped_concept_ambiguous": CONCEPT_BINDING_AMBIGUOUS,
+    }
+)
 # Protocol-bound: correction gets no frozen bundle that holds a reference the VLM did not keep.
 FROZEN_MEMBER_UNVERIFIED: Final = "frozen_member_unverified"
 RosterStyle = Literal["qwen_angle", "picture_n", "image_n", "caption"]
@@ -129,6 +157,9 @@ CAP_REASONS: Final = frozenset(
         *_CAP_REASON_BY_OUTCOME.values(),
         LEDGER_UNTRUSTED,
         REFERENCE_VERIFICATION_UNAVAILABLE,
+        MERGED_VLM_UNAVAILABLE,
+        CONCEPT_UNBOUND,
+        CONCEPT_BINDING_AMBIGUOUS,
         "retrieval_unavailable",
         "negation_scope_unproven",
         "query_unsupported",
@@ -350,6 +381,11 @@ class GenerationReferenceBundleBody(_Model):
     reference_verification: GenerationReferenceVerificationRecord | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R3-MERGED-VLM: absent (and outside the digest) when the merged step did not run. It is
+    # applied before the image verification, so the verification sees only the kept references.
+    merged_concepts: MergedConceptEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_body(self) -> Self:
@@ -436,7 +472,57 @@ class GenerationReferenceBundleBody(_Model):
             self.status != "text_only" or "retrieval_unavailable" not in self.cap_reasons
         ):
             raise ValueError("an unavailable retrieval must be text-only and capped")
+        self._validate_merged()
         self._validate_verification()
+
+    def _validate_merged(self) -> None:
+        """Every sent reference needs exactly one kept concept; every drop needs its verdict.
+
+        The expected outcome of each allocation is re-derived from the stored rows with the
+        survival rule (``target_outcome``), so a forged row, outcome or cap cannot keep a
+        reference or hide a drop. Verification drops belong to kept concepts only.
+        """
+
+        record = self.merged_concepts
+        merged_outcomes = frozenset(MERGED_DROP_OUTCOMES.values())
+        verification_outcomes = frozenset(VERIFICATION_DROP_OUTCOMES.values())
+        dropped = [item for item in self.allocations if item.outcome in merged_outcomes]
+        if record is None:
+            if dropped or {
+                MERGED_VLM_UNAVAILABLE,
+                CONCEPT_UNBOUND,
+                CONCEPT_BINDING_AMBIGUOUS,
+            } & set(self.cap_reasons):
+                raise ValueError("a concept drop needs the merged concept record")
+            return
+        if (
+            record.request_sha256 != self.original_prompt_sha256
+            or record.ledger_sha256 != self.ledger_sha256
+        ):
+            raise ValueError("the merged concept record is bound to another request or ledger")
+        if record.retrieved_bundle_sha256 is None:
+            raise ValueError("a generation record names the bundle before the drops")
+        for item in self.allocations:
+            if (
+                item.outcome != "sent"
+                and item.outcome not in merged_outcomes
+                and item.outcome not in verification_outcomes
+            ):
+                continue
+            outcome = target_outcome(item.record_id, record)
+            if outcome == "keep":
+                if item.outcome in merged_outcomes:
+                    raise ValueError("a kept concept cannot drop its reference")
+            elif item.outcome != MERGED_DROP_OUTCOMES[outcome]:
+                raise ValueError("an allocation differs from its concept verdict")
+        if any(target_outcome(item.record_id, record) != "keep" for item in self.references):
+            raise ValueError("a sent reference needs exactly one kept concept")
+        caps = set(self.cap_reasons)
+        if (MERGED_VLM_UNAVAILABLE in caps) != (record.status == "unavailable"):
+            raise ValueError("only an unavailable merged call carries its cap")
+        for outcome_name, cap in _MERGED_CAP_BY_OUTCOME.items():
+            if (cap in caps) != any(item.outcome == outcome_name for item in dropped):
+                raise ValueError("a merged drop and its cap reason disagree")
 
     def _validate_verification(self) -> None:
         """A verification drop needs its verdict, a sent reference needs ``keep`` and an
@@ -556,11 +642,19 @@ def frozen_bundle_withheld(
     """
 
     record = bundle.reference_verification
-    if record is None and not verification_on:
+    merged = bundle.merged_concepts
+    if merged is not None and merged.status != "applied":
+        # R3-MERGED-VLM: no concept verdict exists, so no member of the service bundle is kept.
+        return MERGED_VLM_UNAVAILABLE
+    if record is None and merged is None and not verification_on:
         return None
     if record is not None and record.status != "verified":
         return REFERENCE_VERIFICATION_UNAVAILABLE
-    kept = {item.blob_id for item in bundle.references} if record is not None else set()
+    kept = (
+        {item.blob_id for item in bundle.references}
+        if record is not None or merged is not None
+        else set()
+    )
     return None if member_blob_ids <= kept else FROZEN_MEMBER_UNVERIFIED
 
 

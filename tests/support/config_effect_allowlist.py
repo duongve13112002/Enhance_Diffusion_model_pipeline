@@ -334,11 +334,6 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "only by scripts/retrieval_eval (rerank_pool, entailment_fit); no served path",
     ),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
-    (
-        "merged_vlm_contract",
-        "R3-MERGED-VLM batch M1 contract (request, reply validator, verdict application); "
-        "only its tests construct it until batch M3 wires the served path",
-    ),
     ("negation_checks", _RETRIEVAL),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
     ("qwen_reranker_artifacts", _RETRIEVAL),
@@ -1130,18 +1125,16 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     *_exempt(
         MERGED_VLM_DEFECT,
         (
-            "the merged VLM step is validated and tested in batch M1, but no served path imports "
-            "its contract module until batch M3 wires it (decisions 358, 359, 406)"
+            "the merged VLM verdicts are applied by the reference stages (batch M2), but the call "
+            "and its settings reach no served path until batch M3 wires them "
+            "(decisions 358, 359, 406)"
         ),
         "",
         (
             "config.MergedVlmSettings.candidate_check",
-            "config.MergedVlmSettings.description_max_characters",
             "config.MergedVlmSettings.escalation_timeout_seconds",
             "config.MergedVlmSettings.local_attempts",
             "config.MergedVlmSettings.local_timeout_seconds",
-            "config.MergedVlmSettings.max_concepts_per_call",
-            "config.MergedVlmSettings.max_reason_characters",
             "config.RuntimeSettings.merged_vlm",
         ),
     ),

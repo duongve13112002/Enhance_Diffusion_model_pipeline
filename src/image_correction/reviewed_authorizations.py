@@ -1165,6 +1165,10 @@ class ReviewedExecutionRegistry:
                 verify_stored_replies(
                     self._store, job_id, {"negation_judgement": negation.reply_sha256s}
                 )
+            merged = evidence.merged_concepts
+            if merged is not None:
+                # R3-MERGED-VLM: the concept verdicts bind their stored replies, bundle or not.
+                verify_stored_replies(self._store, job_id, {"merged_vlm": merged.reply_sha256s})
             if evidence.bundle_sha256 is None:
                 return AutoReferenceMaterial(evidence=evidence, bundle=None)
             if self._store.auto_reference_purge_state(job_id) != "none":

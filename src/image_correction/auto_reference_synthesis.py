@@ -214,6 +214,9 @@ class PlannedKeyword:
     resolution: str
     audit_verdict: AuditVerdict
     consistency: ReferenceConsistency = "not_audited"
+    # R3-MERGED-VLM: the decision reason the merged concept judgement gave a matched keyword
+    # that must not reach the audit or an editor; None leaves the decision to the audit.
+    concept_drop: DecisionReason | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,6 +395,13 @@ def _intent(
         return _Intent(item, "text_only", "retrieval_unavailable")
     if item.resolution == "no_match_above_threshold":
         return _Intent(item, "no_reference", "no_match_above_threshold")
+    if item.concept_drop is not None:
+        # The merged step dropped this reference (not wanted, unavailable, unbound or ambiguous).
+        return _Intent(
+            item,
+            "no_reference" if item.concept_drop == "concept_not_wanted" else "text_only",
+            item.concept_drop,
+        )
     if item.consistency == "contradicts":
         # T2: a reference that contradicts the keyword or a stated attribute is dropped.
         return _Intent(item, "no_reference", "reference_contradicts_prompt")

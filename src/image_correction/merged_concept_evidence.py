@@ -1,0 +1,257 @@
+"""R3-MERGED-VLM M2: evidence of the per-concept judgement and the survival rule of a reference.
+
+A leaf module (it imports only the contract aliases), so the edit evidence and the generation
+bundle can both carry the record. The fail-closed invariant lives in ``target_outcome``:
+
+    a reference survives only if exactly one concept is bound to it, the rule net does not
+    exclude that concept and the VLM verdict is exactly ``wanted``.
+
+Every other case is a drop with a closed reason: ``excluded`` and ``unclear`` (no cap),
+``unavailable`` (the merged call produced no verdict), ``unbound`` (no concept owns the
+reference) and ``ambiguous`` (several concepts claim it). Each stored record is untrusted input
+on replay: the validators re-derive every ``keep`` and every drop code from the verdicts, so a
+forged row cannot keep a reference.
+"""
+
+from __future__ import annotations
+
+import unicodedata
+from collections.abc import Sequence
+from typing import Annotated, Final, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+
+from image_correction.contracts import Sha256Digest
+
+# Protocol-bound wire version of the request and reply the record is bound to.
+MERGED_CONCEPT_CONTRACT_VERSION: Final = "merged-vlm-v1"
+
+RuleVerdict = Literal["excluded", "passed"]
+RowVerdict = Literal["wanted", "excluded", "unclear", "unavailable"]
+# Protocol-bound closed codes of the per-concept rule input (decision 406: no new rule).
+RuleReason = Literal["vetoed_mention", "excluded_span", "ledger_negative", "structural_failed"]
+RULE_REASONS: Final[frozenset[str]] = frozenset(
+    {"vetoed_mention", "excluded_span", "ledger_negative", "structural_failed"}
+)
+RowDropCode = Literal[
+    "rule_excluded", "vlm_excluded", "both_excluded", "vlm_unclear", "merged_vlm_unavailable"
+]
+MergedStatus = Literal["applied", "unavailable"]
+MergedRoute = Literal["local", "claude"]
+# The fate of one governed reference (a requirement id on the edit side, a record on the
+# generation side): ``keep`` or one of the closed drop outcomes.
+TargetOutcome = Literal["keep", "excluded", "unclear", "unavailable", "unbound", "ambiguous"]
+TARGET_DROP_OUTCOMES: Final[tuple[str, ...]] = (
+    "excluded",
+    "unclear",
+    "unavailable",
+    "unbound",
+    "ambiguous",
+)
+# Edit side: the keyword decision reason each drop outcome records. ``excluded`` and ``unclear``
+# are one no-cap reason; the other three text-only reasons cap the job.
+EDIT_REASON_BY_OUTCOME: Final[dict[str, str]] = {
+    "excluded": "concept_not_wanted",
+    "unclear": "concept_not_wanted",
+    "unavailable": "merged_vlm_unavailable",
+    "unbound": "concept_unbound",
+    "ambiguous": "concept_binding_ambiguous",
+}
+EDIT_MERGED_REASONS: Final[frozenset[str]] = frozenset(EDIT_REASON_BY_OUTCOME.values())
+
+_CONCEPT_ID_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+_FAMILY_ID_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
+BoundTarget = Annotated[str, Field(min_length=1, max_length=256)]
+# Protocol-bound container bounds of one stored record (the evidence keyword bound).
+MAX_MERGED_ROWS: Final = 1_024
+MAX_BOUND_TARGETS: Final = 4_096
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+def expected_drop_code(rule_verdict: str, vlm_verdict: str) -> str | None:
+    """The drop code of one concept: the rule net can drop a concept the VLM wants."""
+
+    if vlm_verdict == "unavailable":
+        return "merged_vlm_unavailable"
+    by_rule = rule_verdict == "excluded"
+    if by_rule and vlm_verdict == "excluded":
+        return "both_excluded"
+    if by_rule:
+        return "rule_excluded"
+    if vlm_verdict == "excluded":
+        return "vlm_excluded"
+    if vlm_verdict == "unclear":
+        return "vlm_unclear"
+    return None
+
+
+def _reason_text_is_safe(text: str) -> bool:
+    """A one-line English reason: encodable, no control, bidi, zero-width or separator."""
+
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return all(
+        unicodedata.category(character) not in {"Cc", "Cf", "Zl", "Zp"} for character in text
+    )
+
+
+class MergedConceptRow(_Model):
+    """The combined outcome of one sent concept (rule net and VLM verdict)."""
+
+    concept_id: str = Field(pattern=_CONCEPT_ID_PATTERN)
+    rule_verdict: RuleVerdict
+    rule_reason: RuleReason | None
+    vlm_verdict: RowVerdict
+    # English, bounded by the record's ``max_reason_characters``; None only when no verdict exists.
+    reason: str | None = Field(min_length=1)
+    keep: StrictBool
+    drop_code: RowDropCode | None
+    # The rule net excluded a concept the VLM wanted: evidence on the rule tables' false excludes.
+    rule_disagrees: StrictBool
+    # The requirement ids (edit) or record ids (generation) this concept governs, sorted.
+    bound: tuple[BoundTarget, ...] = Field(max_length=MAX_BOUND_TARGETS)
+
+    @model_validator(mode="after")
+    def validate_row(self) -> Self:
+        if (self.rule_verdict == "excluded") != (self.rule_reason is not None):
+            raise ValueError("a rule exclusion names its reason and a pass has none")
+        if (self.vlm_verdict == "unavailable") != (self.reason is None):
+            raise ValueError("a verdict needs its reason and an unavailable one has none")
+        if self.reason is not None and not _reason_text_is_safe(self.reason):
+            raise ValueError("a reason is one plain line of text")
+        expected = expected_drop_code(self.rule_verdict, self.vlm_verdict)
+        if self.drop_code != expected:
+            raise ValueError("the drop code differs from the verdicts")
+        if self.keep != (expected is None):
+            raise ValueError("a concept is kept only when the rule net passes and the VLM wants it")
+        if self.rule_disagrees != (
+            self.rule_verdict == "excluded" and self.vlm_verdict == "wanted"
+        ):
+            raise ValueError("rule_disagrees differs from the verdicts")
+        if len(set(self.bound)) != len(self.bound) or list(self.bound) != sorted(self.bound):
+            raise ValueError("bound targets are unique and sorted")
+        return self
+
+
+class MergedConceptEvidence(_Model):
+    """What the merged step decided about the retrieved concepts, bound to its request.
+
+    ``request_sha256`` is the original prompt digest and ``ledger_sha256`` the ledger digest,
+    so the record cannot be replayed on another request. ``render_sha256`` and
+    ``response_schema_sha256`` bind the exact request the verdicts answer; every received reply
+    digest names a stored ``merged_vlm`` reply artifact.
+    """
+
+    contract_version: Literal["merged-vlm-v1"]
+    template_id: str = Field(pattern=_FAMILY_ID_PATTERN)
+    template_sha256: Sha256Digest
+    request_sha256: Sha256Digest
+    ledger_sha256: Sha256Digest
+    render_sha256: Sha256Digest | None
+    response_schema_sha256: Sha256Digest | None
+    status: MergedStatus
+    failure: str | None = Field(pattern=_FAMILY_ID_PATTERN)
+    model: str | None = Field(min_length=1, max_length=256)
+    route: MergedRoute | None
+    calls: StrictInt = Field(ge=0)
+    reply_sha256s: tuple[Sha256Digest, ...]
+    max_reason_characters: StrictInt = Field(ge=1)
+    # Generation: the digest of the bundle before the drops (None on the edit side).
+    retrieved_bundle_sha256: Sha256Digest | None
+    rows: tuple[MergedConceptRow, ...] = Field(max_length=MAX_MERGED_ROWS)
+
+    @model_validator(mode="after")
+    def validate_record(self) -> Self:
+        ids = [row.concept_id for row in self.rows]
+        if len(set(ids)) != len(ids):
+            raise ValueError("each concept has one row")
+        if len(self.reply_sha256s) > self.calls:
+            raise ValueError("more reply digests than calls")
+        if any(
+            row.reason is not None and len(row.reason) > self.max_reason_characters
+            for row in self.rows
+        ):
+            raise ValueError("a reason is longer than the contract bound")
+        if self.status == "applied":
+            if (
+                self.failure is not None
+                or self.calls < 1
+                or not self.reply_sha256s
+                or self.model is None
+                or self.route is None
+                or self.render_sha256 is None
+                or self.response_schema_sha256 is None
+                or not self.rows
+            ):
+                raise ValueError("an applied record binds its request, reply, model and route")
+            if any(row.vlm_verdict == "unavailable" for row in self.rows):
+                raise ValueError("an applied record has a verdict for every concept")
+        else:
+            if self.failure is None:
+                raise ValueError("an unavailable record names its failure")
+            if any(row.vlm_verdict != "unavailable" for row in self.rows):
+                raise ValueError("an unavailable record has no verdict")
+        return self
+
+
+def owners_of(target: str, record: MergedConceptEvidence) -> tuple[MergedConceptRow, ...]:
+    """The rows of the concepts that claim ``target``."""
+
+    return tuple(row for row in record.rows if target in row.bound)
+
+
+def target_outcome(target: str, record: MergedConceptEvidence) -> TargetOutcome:
+    """The survival rule: ``keep`` only for one owner that is kept; else the closed drop."""
+
+    if record.status != "applied":
+        return "unavailable"
+    owners = owners_of(target, record)
+    if not owners:
+        return "unbound"
+    if len(owners) > 1:
+        return "ambiguous"
+    row = owners[0]
+    if row.keep:
+        return "keep"
+    return "unclear" if row.drop_code == "vlm_unclear" else "excluded"
+
+
+def edit_reason_for(target: str, record: MergedConceptEvidence) -> str | None:
+    """The keyword decision reason a requirement id gets, or None when its reference survives."""
+
+    outcome = target_outcome(target, record)
+    return None if outcome == "keep" else EDIT_REASON_BY_OUTCOME[outcome]
+
+
+def sorted_targets(targets: Sequence[str]) -> tuple[str, ...]:
+    return tuple(sorted(set(targets)))
+
+
+__all__ = [
+    "EDIT_MERGED_REASONS",
+    "EDIT_REASON_BY_OUTCOME",
+    "MAX_BOUND_TARGETS",
+    "MAX_MERGED_ROWS",
+    "MERGED_CONCEPT_CONTRACT_VERSION",
+    "RULE_REASONS",
+    "TARGET_DROP_OUTCOMES",
+    "MergedConceptEvidence",
+    "MergedConceptRow",
+    "MergedRoute",
+    "MergedStatus",
+    "RowDropCode",
+    "RowVerdict",
+    "RuleReason",
+    "RuleVerdict",
+    "TargetOutcome",
+    "edit_reason_for",
+    "expected_drop_code",
+    "owners_of",
+    "sorted_targets",
+    "target_outcome",
+]

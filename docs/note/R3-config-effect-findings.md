@@ -395,7 +395,7 @@ Resolved entries (`RESOLVED_ENTRIES`): key, output, entry, consumer. `resolve_ru
 
 ## R3-MERGED-VLM batch M1 (keys added after the baseline)
 
-Batch M1 adds the `merged_vlm` block and its contract (`merged_vlm_contract.py`, an unreachable module until batch M3 wires the served path, `REVIEWED_UNREACHABLE`). The eight rows below are `known-defect:R3-MERGED-VLM` and leave the table when batch M3 reads the keys on a served path; `mode` is a `validation-gate` (the profile refuses `on` meanwhile). Evidence: code inspection plus the tracked test; nothing was run live.
+Batch M1 adds the `merged_vlm` block and its contract (`merged_vlm_contract.py`). Batch M2 imports the contract from the reference stages (`merged_vlm_references.py`), so the module is reachable (its `REVIEWED_UNREACHABLE` row is gone) and the three request-bound keys (`max_concepts_per_call`, `description_max_characters`, `max_reason_characters`) are read on a served module path; their `known-defect` rows are gone. The five rows below stay `known-defect:R3-MERGED-VLM` and leave the table when batch M3 reads the keys on a served path; `mode` is a `validation-gate` (the profile refuses `on` meanwhile). Evidence: code inspection plus the tracked test; nothing was run live.
 
 | Key | Defined | Read sites (kind) |
 |---|---|---|
@@ -404,9 +404,6 @@ Batch M1 adds the `merged_vlm` block and its contract (`merged_vlm_contract.py`,
 | `config.MergedVlmSettings.local_timeout_seconds` | src/image_correction/config.py:8480 | none |
 | `config.MergedVlmSettings.escalation_timeout_seconds` | src/image_correction/config.py:8481 | none |
 | `config.MergedVlmSettings.candidate_check` | src/image_correction/config.py:8485 | none |
-| `config.MergedVlmSettings.max_concepts_per_call` | src/image_correction/config.py:8482 | src/image_correction/merged_vlm_contract.py:198 (tool) |
-| `config.MergedVlmSettings.description_max_characters` | src/image_correction/config.py:8483 | src/image_correction/merged_vlm_contract.py:199 (tool) |
-| `config.MergedVlmSettings.max_reason_characters` | src/image_correction/config.py:8484 | src/image_correction/merged_vlm_contract.py:200 (tool) |
 | `config.MergedVlmSettings.mode` (validation gate) | src/image_correction/config.py:8478 | src/image_correction/config.py:8502 (validator) |
 
 ## Scanner limits
