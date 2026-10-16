@@ -104,6 +104,15 @@ Closed quantity-cap (278), R3-FIX-282-B, R3-COUNT-FIX, editor-placed (300, 302a)
   - A request that carries references gets no best-effort.
   - An editor failure ends `failed`, and the reason goes in the disposition record.
   - New gate G39.
+- R3-CONCEPT-SRC-FIX IN PROGRESS (`sonnet-concept-src-fix`; Gemini `concept-src-g` RETURN on `8e5f8e3b`).
+  - Reproduced: F1 class, F2, F3 (36 spaced forms), F4 (synthetic only) and F5. F6 is not reproduced.
+  - **PM decisions pending user review** (board `q-405`):
+    - every unmarked Vietnamese negator skeleton stays a cue in marked prompts (+13/1142 tune plans and +4/70 requirement prompts lose a clause; check-level recall is unchanged);
+    - `hong` and `deo` are never cleared by the restorer;
+    - marked slang, removal and replacement markers also exclude plain windows, because (d) is off (403);
+    - unmarked `tranh` in a marked prompt stays a non-cue (residual).
+- R3-RESIDUAL-P3 in review (Gemini plus Sonnet, `7b7a5656`). **PM decision pending user review:** the new required pool key `load_wait_seconds` is 300.0.
+- CI 38856663744 RED: four Ubuntu single failures, and Windows collected 0 items. Shard 4 did not hang. The fix is R3-CI-FIX8 (`sonnet-ci-fix8`).
 - R3-NAME-IDENTITY Gemini supplementary review READY. One P3, F-01: `」` is missing from `_CLAUSE_CLOSERS` (`generation_keyword_gate.py:552`). It fails closed and over-refuses `「Landmark 81」`. It joins the follow-up task.
 - R3-GATE-SPACED-VI (P1, running): the Gemini supplementary review found that letter-spaced Vietnamese negation (`k h ô n g có mũ`, `c h ư a`, `đ ừ n g`, `k o`) is admitted.
   - The PM reproduced it on `950e9540`.
