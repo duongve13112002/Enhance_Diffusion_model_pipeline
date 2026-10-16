@@ -289,7 +289,10 @@ def _member_caps(name: str, profile: Path, code_root: Path) -> _MemberCaps:
 
         service = load_reranker_profile(code_root, profile).service
         return _MemberCaps(service.max_ram_bytes, service.max_vram_bytes_per_worker or None, None)
-    raw = yaml.load(profile.read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader)
+    data = profile.read_bytes()
+    if not 0 < len(data) <= _MAX_PROFILE_BYTES:
+        raise ConceptModelPoolError("the profile is empty or too large")
+    raw = yaml.load(data.decode("utf-8"), Loader=UniqueKeySafeLoader)
     resources = ResourceSettings.model_validate(raw["embedding"]["engine"]["resources"])
     # The per-GPU reserve is a ledger admission margin, not model residency: not charged here.
     vram = (
