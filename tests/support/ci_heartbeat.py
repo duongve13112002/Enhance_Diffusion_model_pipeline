@@ -57,12 +57,13 @@ def host_figures(proc: Path = Path("/proc")) -> dict[str, str]:
     figures = {"rss_mb": UNKNOWN, "mem_available_mb": UNKNOWN, "swap_free_mb": UNKNOWN}
     figures["load1"] = UNKNOWN
     try:
-        figures["rss_mb"] = _kib_field((proc / "self" / "status").read_text(), "VmRSS")
-        meminfo = (proc / "meminfo").read_text()
+        status = (proc / "self" / "status").read_text(encoding="utf-8")
+        figures["rss_mb"] = _kib_field(status, "VmRSS")
+        meminfo = (proc / "meminfo").read_text(encoding="utf-8")
         figures["mem_available_mb"] = _kib_field(meminfo, "MemAvailable")
         figures["swap_free_mb"] = _kib_field(meminfo, "SwapFree")
-        figures["load1"] = (proc / "loadavg").read_text().split()[0]
-    except (OSError, IndexError):
+        figures["load1"] = (proc / "loadavg").read_text(encoding="utf-8").split()[0]
+    except (OSError, IndexError, UnicodeDecodeError):
         pass
     return figures
 

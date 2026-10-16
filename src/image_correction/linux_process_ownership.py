@@ -101,6 +101,10 @@ class LinuxSetupError(ProcessOwnershipError):
         super().__init__(SETUP_REASONS[self.reason])
 
 
+class LinuxDeadlineError(ProcessOwnershipError):
+    """The configured total deadline passed; nothing is latched and nothing was certified."""
+
+
 class LinuxLaunchError(ProcessOwnershipError):
     """Raised for every failure once a guardian may exist; carries its only owner.
 
@@ -477,7 +481,7 @@ class LinuxOwnedProcess:
     def _remaining(self, deadline: float) -> float:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ProcessOwnershipError("Linux ownership configured total deadline expired")
+            raise LinuxDeadlineError("Linux ownership configured total deadline expired")
         return remaining
 
     def _latch(self, message: str) -> ProcessOwnershipError:
@@ -617,6 +621,12 @@ class LinuxOwnedProcess:
             self._require_unlatched()
             if self.cleanup_verified:
                 return {"kind": "done", "reaped": True, "code": self.returncode}
+            if self._done_received:
+                # A valid terminal proof was already consumed, so the socket is empty by design
+                # (a deadline ended before the guardian's exit was observed). Finish from that
+                # proof; reading again would mistake the emptied socket for an absent proof.
+                self._finish(deadline)
+                return {"kind": "done", "reaped": True, "code": self.returncode}
             self._control.settimeout(self._remaining(deadline))
             # A terminal proof may already be queued after normal worker exit.
             reply = "ids" if kind == "ids" else "stopping"
@@ -668,14 +678,22 @@ class LinuxOwnedProcess:
     def wait(self, timeout: float | None = None) -> int:
         bound = self._shutdown_seconds + self._kill_seconds
         deadline = time.monotonic() + (bound if timeout is None else min(bound, timeout))
-        return self._wait_until(deadline)
+        try:
+            return self._wait_until(deadline)
+        except LinuxDeadlineError as error:
+            if timeout is None or timeout >= bound:
+                raise
+            # Popen.wait contract: the caller's own, shorter timeout ended before the exit and its
+            # terminal proof were both in hand. The graceful phase of an adapter treats this as
+            # "not yet" and escalates to stop(), which certifies under a fresh configured bound.
+            raise subprocess.TimeoutExpired("linux-owned-worker", timeout) from error
 
     def _wait_until(self, deadline: float) -> int:
         """Wait for guardian exit and terminal proof against one absolute deadline."""
 
         self._require_unlatched()
         if not self._lock.acquire(timeout=self._remaining(deadline)):
-            raise ProcessOwnershipError("Linux ownership lock exceeded configured total deadline")
+            raise LinuxDeadlineError("Linux ownership lock exceeded configured total deadline")
         try:
             self._require_unlatched()
             self._process.wait(timeout=self._remaining(deadline))

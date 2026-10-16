@@ -916,6 +916,122 @@ def test_public_wait_uses_one_deadline_for_lock_guardian_exit_and_proof_mock(mon
     ]
 
 
+def _guardian_exits_after(harness: StopHarness, seconds: float) -> None:
+    delays = iter([seconds])  # Only the first wait is slow; later ones find it already gone.
+
+    def guardian_wait(timeout=None):
+        harness.bounds.append(("guardian", timeout))
+        harness.clock[0] += next(delays, 0.01)
+        return 0
+
+    harness.process._process.wait = guardian_wait
+
+
+def test_public_wait_whose_own_timeout_ends_at_guardian_exit_is_a_timeout_expired_mock(
+    monkeypatch,
+) -> None:
+    # R3-CI-FIX8: the guardian exits just as the caller's 0.1 s passes, so the queued terminal
+    # proof has no time left to read. Popen.wait(timeout) must say "not yet" (TimeoutExpired),
+    # which the adapters' graceful phase handles by escalating to stop(); a ProcessOwnershipError
+    # there marked a healthy cleanup "unverified" on a loaded CI runner.
+    harness = StopHarness(monkeypatch, [DONE_FRAME])
+    _guardian_exits_after(harness, 0.2)
+    with pytest.raises(subprocess.TimeoutExpired):
+        harness.process.wait(timeout=0.1)
+    assert not harness.process.cleanup_verified  # Nothing was certified by the timeout.
+    harness.process.stop(timeout=0.4)  # The escalation reads the queued proof and certifies.
+    assert harness.process.cleanup_verified and harness.process.returncode == 0
+
+
+def _deadline_passes_after_done_frame(harness: StopHarness, *, guardian_alive: bool) -> None:
+    """The deadline expires between reading ``done`` and the final guardian wait; then EOF."""
+
+    frames = iter([DONE_FRAME])
+
+    def recv(_bound):
+        frame = next(frames, b"")  # The real guardian has exited: its socket end is closed.
+        if frame:
+            harness.clock[0] += 0.2
+        return frame
+
+    harness.process._control.recv = recv
+    if guardian_alive:
+
+        def never_exits(timeout=None):
+            raise subprocess.TimeoutExpired("guardian", timeout)
+
+        harness.process._process.wait = never_exits
+        harness.process._process.poll = lambda: None
+
+
+def test_a_received_done_proof_is_never_reported_absent_after_a_late_deadline_mock(
+    monkeypatch,
+) -> None:
+    # R3-CI-FIX8 F1: the deadline passed after the done frame was read and before the guardian's
+    # final wait. wait() says "not yet"; the escalation must certify from the received proof, not
+    # find the emptied socket and latch "proof is absent" on a healthy cleanup.
+    harness = StopHarness(monkeypatch, [])
+    _deadline_passes_after_done_frame(harness, guardian_alive=False)
+    with pytest.raises(subprocess.TimeoutExpired):
+        harness.process.wait(timeout=0.1)
+    assert harness.process._done_received and not harness.process.cleanup_verified
+    harness.process.stop(timeout=0.4)
+    assert harness.process.cleanup_verified and harness.process.returncode == 0
+    assert harness.process._unverified_reason is None
+
+
+@pytest.mark.parametrize("method", ["stop", "terminate", "kill", "process_ids", "poll", "wait"])
+def test_every_proof_reader_honours_a_received_done_proof_mock(monkeypatch, method) -> None:
+    harness = StopHarness(monkeypatch, [])
+    _deadline_passes_after_done_frame(harness, guardian_alive=False)
+    with pytest.raises(subprocess.TimeoutExpired):
+        harness.process.wait(timeout=0.1)
+    call_proof_method(harness.process, method)
+    assert harness.process._unverified_reason is None
+    assert harness.process.cleanup_verified
+
+
+def test_a_received_done_proof_with_a_guardian_that_never_exits_still_refuses_mock(
+    monkeypatch,
+) -> None:
+    harness = StopHarness(monkeypatch, [])
+    _deadline_passes_after_done_frame(harness, guardian_alive=True)
+    with pytest.raises(subprocess.TimeoutExpired):
+        harness.process.wait(timeout=0.1)
+    for _ in range(2):  # The first call consumes the proof, the second finds it already in hand.
+        with pytest.raises(subprocess.TimeoutExpired):
+            harness.process.stop(timeout=0.4)
+        assert harness.process._unverified_reason is None and not harness.process.cleanup_verified
+    assert harness.process._done_received
+    with pytest.raises(ProcessOwnershipError, match="before verified"):
+        harness.process.close()
+
+
+def test_a_missing_done_proof_still_latches_as_absent_mock(monkeypatch) -> None:
+    harness = StopHarness(monkeypatch, [b""])
+    with pytest.raises(ProcessOwnershipError, match="proof is absent"):
+        harness.process.stop(timeout=0.4)
+    assert harness.process._unverified_reason is not None
+    assert not harness.process.cleanup_verified
+
+
+def test_public_wait_without_a_shorter_caller_timeout_keeps_the_ownership_error_mock(
+    monkeypatch,
+) -> None:
+    harness = StopHarness(monkeypatch, [DONE_FRAME])
+    _guardian_exits_after(harness, 1.0)  # Past the configured 0.17 + 0.29 total bound.
+    with pytest.raises(ProcessOwnershipError, match="total deadline expired"):
+        harness.process.wait()
+    assert not harness.process.cleanup_verified
+
+
+def test_public_wait_on_a_latched_owner_never_becomes_a_timeout_mock(monkeypatch) -> None:
+    harness = StopHarness(monkeypatch, [DONE_FRAME])
+    harness.process._latch("Linux ownership proof is absent")
+    with pytest.raises(ProcessOwnershipError, match="permanently unverified"):
+        harness.process.wait(timeout=0.1)
+
+
 def test_stop_refuses_lock_timeout_without_sending_mock() -> None:
     process = ownership.LinuxOwnedProcess(
         SimpleNamespace(pid=12, stdin=None, stdout=None), SimpleNamespace(), 0.17, 0.29
