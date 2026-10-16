@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
+from typing import cast
 
 from image_correction.audit_plan import (
     AuditPlan,
@@ -61,6 +62,7 @@ from image_correction.auto_reference_evidence import (
     AutoNegationJudgement,
     AutoNegationVerdict,
     AutoReferenceEvidence,
+    DecisionReason,
     ReferenceConsistency,
     cap_reasons_for,
 )
@@ -97,6 +99,8 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleKeyword,
     AutoBundleRequest,
 )
+from image_correction.merged_concept_evidence import edit_reason_for
+from image_correction.merged_vlm_references import MergedConceptInput
 from image_correction.observation_audit import PlacementLimits
 from image_correction.paths import ProjectPathError, resolve_project_path
 from image_correction.prompts import PromptEnvelope
@@ -210,8 +214,19 @@ class AutoReferenceStage:
         context: AuditPlanValidationContext,
         cancelled: Callable[[], bool] = lambda: False,
         frozen: FrozenBundleInput | None = None,
+        merged: MergedConceptInput | None = None,
     ) -> AutoReferenceStageResult:
         settings = self._settings
+        if merged is not None:
+            # R3-MERGED-VLM: the merged concept judgement and the keyword negation judge never
+            # both decide, and the verdicts must answer this very request and ledger.
+            if self._negation_judge is not None:
+                raise ValueError("a merged concept judgement replaces the negation judge")
+            if (
+                merged.evidence.ledger_sha256 != ledger.sha256
+                or merged.evidence.request_sha256 != ledger.original_prompt_sha256
+            ):
+                raise ValueError("the merged concept judgement answers another request")
         if explicit_references:
             return AutoReferenceStageResult(
                 evidence=_evidence(
@@ -287,6 +302,16 @@ class AutoReferenceStage:
                 if candidate.status == "request" and status is not None
                 else "retrieval_unavailable"
             )
+        # A matched keyword whose concept is not kept (not wanted, no verdict, unbound or
+        # ambiguous) is neither audited nor sent; the evidence validator re-derives this.
+        concept_drops: dict[str, DecisionReason] = {}
+        if merged is not None:
+            for candidate in extraction.candidates:
+                if resolutions[candidate.keyword_id] != "matched":
+                    continue
+                reason = edit_reason_for(candidate.requirement_id, merged.evidence)
+                if reason is not None:
+                    concept_drops[candidate.keyword_id] = cast(DecisionReason, reason)
         verdicts: dict[str, AuditVerdict] = {
             item.keyword_id: "not_audited" for item in extraction.candidates
         }
@@ -303,6 +328,7 @@ class AutoReferenceStage:
                 candidate
                 for candidate in extraction.candidates
                 if resolutions[candidate.keyword_id] == "matched"
+                and candidate.keyword_id not in concept_drops
             ]
             if to_audit:
                 for candidate in to_audit:
@@ -345,6 +371,7 @@ class AutoReferenceStage:
                 resolution=resolutions[candidate.keyword_id],
                 audit_verdict=verdicts[candidate.keyword_id],
                 consistency=consistency[candidate.keyword_id],
+                concept_drop=concept_drops.get(candidate.keyword_id),
             )
             for candidate in extraction.candidates
         )
@@ -409,8 +436,14 @@ class AutoReferenceStage:
                 decided.outcomes, retrieval_failure=failure, excluded=extraction.excluded
             ),
             negation_judgement=negation,
+            merged_concepts=None if merged is None else merged.evidence,
         )
-        stored = (*negation_replies, *replies, *placement_replies)
+        stored = (
+            *negation_replies,
+            *(() if merged is None else merged.replies),
+            *replies,
+            *placement_replies,
+        )
         pending = (
             None
             if decided.placement_proposal is None

@@ -374,3 +374,232 @@ Ordinary text still passes: Vietnamese, Japanese, Arabic, Korean and Cyrillic ar
 No P0, P1 or P2 in the delta.
 
 **Verdict: ACCEPT.**
+
+## M2 (plan, head 517fe26a)
+
+Sonnet 5.5 `claude-sonnet-5-5`, implementer, 2026-10-16. Step 0 only: no product edit, no Git write, no network, no GPU, no paid call. Read: this file (Step 0, M1 report, both M1 reviews), the M1 contract, the edit reference stage and evidence, the generation retrieval, bundle and verification code, the concept decision and negation code. Decisions 406 (the VLM judges negation in every language; frozen rule tables; no new per-language rules) and 407 (10 examples approved; text-only merged call) apply. Everything stays behind `merged_vlm.mode: off`; the call itself is M3, routing and the Claude role are M4.
+
+### 1. Code map (file:line, this worktree)
+
+| Piece | Where | M2 use |
+|---|---|---|
+| Input and decision types (M1) | `merged_vlm_contract.py:216` `RetrievedConcept`, `:301` `ConceptJudgement`, `:308` `MergedReply` (`sha256`), `:318` `ConceptDecision` (`keep`, `drop_code`, `rule_disagrees`), `:643` `apply_merged_verdicts`, `:696` `kept_concept_ids` | reused unchanged; M2 consumes `ConceptDecision` |
+| Rule net sources that exist | `concept_decision.py:196` `AcceptedConcept` (span), `:207` `VetoedMention` (per concept), `:280` `decide_concepts`; `concept_mentions.py:271` `ExcludedSpan`; `negation_checks.py:373` `structural_check` (plan-wide `passed`/`failed`, **not per concept**); edit `auto_reference_keywords.py:197-201` `AutoExcludedRequirement` (reasons `auto_reference_evidence.py:68`); generation `generation_retrieval.py:472` `_negated_texts`, `:522` `_overlaps_negated`, `GenerationExcludedRecord` `generation_references.py:201` | the per-concept rule verdict is an **input** (question 2); no new rule |
+| Edit stage | `auto_reference_stage.py:201` `run` (explicit refs `:215`; keyword extraction `:243`; retrieve/frozen `:271-277`; resolutions `:282`; audit `:299-340`; `plan_reference_edits` `:363`; evidence build `:381`; result `:449`); `_use_frozen:530` | M2 inserts one optional step between the resolutions and the audit |
+| Edit evidence | `auto_reference_evidence.py:364` `AutoReferenceEvidence` (optional `negation_judgement:395` with `exclude_if None`, so off-mode bytes do not change; validator `:457` is the precedent for binding verdicts to outcomes); `:148` `AutoKeywordOutcome`; `:44` `DecisionReason` + `_NO_REFERENCE_REASONS:100`; `:118` cap constants; `:618` `cap_reasons_for` (the evidence validator `:451` demands the exact cap set) | new optional `merged_concepts` field, new no-reference reason, new cap reason |
+| Edit reply storage | `auto_reference_artifacts.py:57` `ReplyStage`, `:70` `StoredReply` (closed stage literal) | one new stage `merged_vlm` (reply text kept as a job artifact) |
+| Editor overlay | `AutoReferenceOverlay:520` is computed per route from the frozen service bundle (`editor_entries`); the service bundle bytes and `bundle_sha256` are never rewritten | a dropped concept is a **keyword-level** `no_reference` decision, not a bundle edit |
+| Generation bundle | `generation_retrieval.py:606` `retrieve_generation_references` (frozen outcome `:187`), `_body:717`; `generation_references.py:318` `GenerationReferenceBundleBody` (`keywords:343`, `excluded:344`, `references:345`, `allocations:346`, `reference_verification:350` with `exclude_if None`, `_validate_bindings:400`, `_validate_verification:441`), `AllocationOutcome:73`, `VERIFICATION_DROP_OUTCOMES:91`, `CAP_REASONS:127`, `REFERENCE_VERIFICATION_UNAVAILABLE:100` | new optional `merged_concepts` record; new allocation outcomes; new cap reason |
+| Precedent to copy | `generation_reference_verification.py:194` `verify_generation_references`, `:249` `apply_reference_verdicts` (rebuild body, drop, renumber 1..N, `retrieved_bundle_sha256`; an unavailable call drops all and adds a cap); runtime `generation_pipeline_runtime.py:484` `verify_references` | M2 applies the concept decisions the same way, before image verification |
+| Callers | edit: `correction_gate.py:598` (stage call); generation: `generation_pipeline_runtime.py:436-480`, `:484` | **not touched** (M3) |
+| Concept ids in the product | `concept_id_for` in the knowledge import (`knowledge_infor_import.py`); **no bundle record, keyword or reference carries a concept id today** (grep of `knowledge_auto_bundles.py`, `generation_references.py`, `auto_references.py`) | a binding is needed (question 1) |
+
+### 2. Design
+
+**Fail-closed invariant (decision 130).** *A reference survives only if its concept is bound, the rule net does not exclude that concept, and the VLM verdict is exactly `wanted`; every drop is recorded with its reason.* Consequences, each tested: an unbound reference (no concept in the binding) drops as `concept_unbound`; a reference bound to several concepts survives only if all of them are kept; an unavailable, refused or malformed merged reply drops every reference as `merged_vlm_unavailable` (`parse_merged_reply` raises, so no verdict exists); `unclear` drops and is never a job cap; a schema-valid reply alone keeps nothing; a verdict row for a concept the request did not hold is refused (`apply_merged_verdicts` already raises).
+
+**New module `merged_vlm_references.py`** (pure functions, no I/O):
+1. `ConceptBinding`: `concept_id -> requirement ids` (edit) or `-> record ids of the frozen service bundle` (generation), plus the inverse used to find the concepts of a reference. Built by the caller (M3 or the retrieval wiring); M2 tests build it by hand. An ambiguous binding (a requirement or a record claimed by two concepts) is not guessed: it drops (`concept_binding_ambiguous`).
+2. `RuleNetInput`: `Mapping[concept_id, RuleReason]` (closed code set: `vetoed_mention`, `excluded_span`, `ledger_negative`, `structural_failed`; adapters for the three sources that exist). An absent id means `passed`. It is converted to the `Set[str]` that `apply_merged_verdicts` takes, and the code is kept in the evidence row.
+3. `MergedConceptEvidence` (pydantic, `extra=forbid`, frozen), the evidence-row schema:
+   - record: `contract_version` (`merged-vlm-v1`), `template_id`, `template_sha256`, `request_sha256` (the original prompt sha, as the verification record), `ledger_sha256`, `render_sha256` (`RenderedMergedRequest.sha256`), `response_schema_sha256`, `status` (`applied` | `unavailable`), `failure` (closed code or null), `model` (string or null), `route` (`local` | `claude` | null, passed by the caller; routing is M4), `calls`, `reply_sha256s`, `retrieved_bundle_sha256` (generation: the bundle before drops), `rows`.
+   - row, one per sent concept in request order: `concept_id`, `rule_verdict` (`excluded`|`passed`), `rule_reason` (code or null), `vlm_verdict` (`wanted`|`excluded`|`unclear`|`unavailable`), `reason` (English, at most `max_reason_characters`, text-safe as in the contract; null when unavailable), `keep`, `drop_code` (`both_excluded`, `rule_excluded`, `vlm_excluded`, `vlm_unclear`, `merged_vlm_unavailable`; references add `concept_unbound`, `concept_binding_ambiguous`), `rule_disagrees`, `bound` (the requirement ids or the `(reference_asset_id, blob_id)` pairs it governs).
+   - model validator (allowlist, as `_validate_negation_judgement:457`): `keep` iff `rule_verdict == passed and vlm_verdict == wanted`; `unavailable` rows exist only in an `unavailable` record and then all rows are dropped; an `applied` record has `calls >= 1`, a bound reply digest and a model; the row set equals the request's concept set with no repeat.
+4. `apply_concepts_to_keywords(...)` (edit) and `apply_concepts_to_bundle(...)` (generation) return the new decision plus the evidence; no network, no hidden defaults.
+
+**Edit (`auto_reference_stage.py`).** `run` gets one optional argument `merged: MergedConceptInput | None = None` (decisions, evidence record, stored reply). `None` leaves every byte unchanged (golden digests stay). With it, after `resolutions` and before the audit: a keyword whose bound concept is dropped for `excluded`/`unclear` becomes `decision no_reference` with a new `DecisionReason` `concept_not_wanted` (added to `_NO_REFERENCE_REASONS`, kept out of `CAP_REASON_BY_DECISION`, so it never caps), and it is **not audited and not sent**. An unbound keyword or an unavailable call becomes `text_only` `merged_vlm_unavailable` / `concept_unbound`, which caps (new `CAP_REASON_BY_DECISION` entries) because a requested reference silently vanishing must reach review (question 3). `evidence.merged_concepts` carries the record; the evidence validator binds each dropped row to the keyword outcome it produced (as `negation_judgement` does), and `cap_reasons_for` stays exact. The reply is stored as `StoredReply(stage="merged_vlm")` before the evidence names it.
+
+**Generation (bundle).** `apply_concepts_to_bundle(bundle, decisions, binding, ...)` rebuilds the body like `apply_reference_verdicts`: a dropped reference leaves `references` (renumbered 1..N), its `sent` allocation becomes `dropped_concept_excluded` | `dropped_concept_unclear` | `dropped_concept_unbound` | `dropped_concept_unavailable`; keywords stay `matched`; `merged_concepts` is added with `retrieved_bundle_sha256` of the pre-drop bundle; an unavailable call adds cap `merged_vlm_unavailable` (as `reference_verification_unavailable` works). `_validate_bindings` gains the matching rule (a sent reference needs a `keep` row for every concept bound to it; a concept drop needs its allocation outcome). A bundle that already carries `merged_concepts` is refused (applied once), and `verify_generation_references` runs on the kept set afterwards (its `keep` rule is untouched).
+
+**Configuration impact.** None: no new profile key. The concept cap, the reason bound and the deadlines already exist in `merged_vlm` (M1). The drop-versus-cap choice for `unclear` is the brief's fixed semantics (a dropped `unclear` reference is a no-cap drop, like `unknown` in decision 286c) and stays a code-owned protocol rule, not a profile pass policy, unless question 3 says otherwise. New literals are classified in the audit: reason codes and outcomes `protocol-bound`, the cap reason strings `safety-bound`. The `merged_vlm` keys remain unread by `src` until M3 (`known-defect:R3-MERGED-VLM` rows stay).
+
+### 3. Test plan (CPU, doubles only; a double is never model evidence)
+
+The decision-407 examples, each as a double reply through contract parse, rule input, application, evidence validation and (where stated) the edit stage and the generation bundle:
+
+| # | Test | Asserted |
+|---|---|---|
+| 1 | edit, `Cho bé cầm một tô phở`, `pho_bo` wanted | reference kept, keyword stays on the `reference_edit` path, no cap, row `keep` |
+| 2 | edit, `...nhưng không đội khăn đóng`; `ao_ngu_than_nam` wanted, `khan_dong` excluded and the rule net also excludes | `both_excluded`, keyword `no_reference/concept_not_wanted`, `ao_ngu_than_nam` reference kept; the row holds both verdicts |
+| 3 | generate, English synonym (no keyword in the text), `pho_bo` wanted | kept through the concept binding, not through a keyword match |
+| 4 | generate, `Ha Long Bay without any boats`; `Vinh_ha_long` wanted, `Hon_trong_mai` unclear | `Hon_trong_mai` dropped (`vlm_unclear`), no cap; a test that image verification still runs on the kept reference and can add `drop_conflict` (the limit Step 0 names) |
+| 5 | generate, `Phở bò, chua hành`; `c2` unclear | dropped, no cap, never kept |
+| 6 | generate, Thai replace; cat excluded, dog wanted | cat dropped, dog kept |
+| 7 | generate, Chinese four concepts; Japanese twin | two kept, two `vlm_unclear`; both Japanese kept |
+| 8 | edit, unaccented messy; rule net silent, VLM excluded | row `rule_verdict passed`, `vlm_verdict excluded`, `vlm_excluded` |
+| 9 | edit, a fallback reply (route `claude`, other model id) | same application; evidence keeps model and reply digest; the routing itself is `not_run` (M4) |
+| 10 | edit and generation, budget refused / outage | `unavailable` record, every reference dropped `merged_vlm_unavailable`, cap present, job not blocked, never a pass; blocking on the planner is M3 |
+
+Plus:
+- **Replay of the 92 frozen spike cases** (sha pinned) through request, double, parse, rule input, application, then both reference paths on a synthetic one-reference-per-concept fixture: the oracle keeps exactly the gold `wanted` concepts; the `wrong` double keeps every excluded concept alone, and the rule net on the gold excluded set drops them; edit-mode and generation-mode variants; evidence validates and round-trips.
+- **Truth table** 2 rule x 4 VLM verdicts (including `unavailable`) x bound/unbound/ambiguous.
+- **Hypothesis (decision 130, `ci`; `explore` for hunting):** for any binding, rule subset and verdict vector the surviving reference set is exactly `{bound, rule-passed, wanted}`; unbound and ambiguous references never survive; evidence JSON round-trips and the digest is order-stable; an arbitrary mutated row (flipped `keep`, changed code, swapped reply sha) is refused by the validator.
+- **Byte stability:** with `merged=None` (edit) and without `merged_concepts` (generation bundle) the evidence digest and the nine pinned profile digests are unchanged (golden test).
+- **Binding and lifecycle:** a double apply is refused; a bundle with a forged `keep` for a dropped reference is refused; the stored reply digest equals the evidence digest; no file, process or model is touched.
+- **Mutation (decision 110):** 3-10 mutants on the changed lines: the `keep` conjunction in the evidence validator, an unbound reference kept, `unclear` capping, `unavailable` keeping, renumbering off by one, the allocation outcome mapping, a double apply allowed.
+- **Gates at the end:** ruff check and format, flake8, mypy on win32 and linux, focused tests through the slot limiter (`-n 2`); no full suite.
+
+### 4. Open M1 notes carried
+
+- D4 (a lone surrogate in a user prompt raises a raw `UnicodeEncodeError` at `prompts.py:237`) is an M3 caller refusal; M2 receives an envelope. F5a (an untrusted merged plan is refused at the ledger) is an M3 test.
+- D1 (200-character name cap) stays as the PM classified it.
+- The 5 pre-existing test failures stay out of scope.
+
+### 5. Questions (ranked; my default applies if unanswered)
+
+1. **Concept-to-reference binding.** No bundle record, keyword or reference carries a concept id today, and concept retrieval has no product caller. *Default:* the caller supplies a `ConceptBinding` (edit: concept to requirement id, so a drop is keyword-level and never edits the hash-bound service bundle; generation: concept to record ids of the frozen bundle). Anything unbound or claimed by two concepts drops and is recorded. No adapter on today's keyword retrieval, no guess from names.
+2. **Per-concept rule net.** `structural_check` is plan-wide and retrieval windows never touch excluded spans, so no existing function says "concept X is rule-excluded". *Default:* a closed per-concept input (`vetoed_mention`, `excluded_span`, `ledger_negative`, `structural_failed`) built by the caller; M2 adds thin adapters only for what exists (`VetoedMention`, `AutoExcludedRequirement`, `GenerationExcludedRecord`) and no new rule (decision 406). `structural_failed` is supplied per concept by the caller, never applied to all concepts of a prompt.
+3. **Cap versus drop.** `excluded` and `unclear` drop with no cap (like `unknown`, 286c). For `unavailable` and `concept_unbound`, does a lost reference cap the job at NEEDS_REVIEW? *Default:* yes, a new cap reason `merged_vlm_unavailable` (the job runs text-only, is never blocked and never passes on schema alone). If you prefer no cap for unavailable, it is a one-line change, but a requested reference then vanishes without review.
+4. **Evidence placement and version.** *Default:* an optional `merged_concepts` field on `AutoReferenceEvidence` and on the generation bundle body, omitted when absent (as `negation_judgement` and `reference_verification`), so no schema version bump and every off-mode byte and the nine pinned digests stay; one new `ReplyStage` `merged_vlm`.
+5. **Scope of the stage change.** *Default:* `AutoReferenceStage.run` gets one optional `merged` argument (None = unchanged) and the generation side gets one pure function; `correction_gate` and the runtime are not wired (M3). When `merged` is given while `negation_judgement.mode == "vlm"`, the stage refuses the combination (the two judges must not both decide); the profile-level exclusion is validated in M3.
+
+### M2 progress log (in flight; the final report replaces it)
+
+- PM answers: all 5 defaults accepted. Notes: Hypothesis "a reference survives only with exactly one bound concept whose final verdict is wanted"; a failed merged call in M3 also means no plan, so the job ends `planner_incomplete` (example 10), kept distinct from `merged_vlm_unavailable` in the record; `merged_concepts` is inside the evidence digest and one changed verdict changes it; Gemini pre-mortem at `.tmp/agy-work/merged-vlm-m2-pm/REVIEW.md` (read; map in the final report); source must not add a refusal of `merged_vlm.mode: on` (the M1 validator gate stays untouched until M3).
+- Done (source): `merged_concept_evidence.py` (row and record models, `target_outcome`), `merged_vlm_references.py` (`ConceptBinding`, `MergedCallResult`, `MergedConceptInput`, `build_merged_evidence`, `build_merged_input`, `apply_concepts_to_bundle`, thin rule-net adapters), `auto_reference_evidence.py` (4 decision reasons, `merged_concepts` field and validator), `auto_reference_synthesis.py` (`PlannedKeyword.concept_drop`), `auto_reference_stage.py` (`merged` argument), `auto_reference_artifacts.py` (`merged_vlm` reply stage), `reviewed_authorizations.py` (stored merged replies verified), `generation_references.py` (5 allocation outcomes, 3 cap reasons, `merged_concepts` field, validator, `frozen_bundle_withheld`).
+- Done (tests): `tests/unit/test_merged_vlm_references.py` and `tests/unit/test_merged_vlm_references_premortem.py`; lint, format, flake8 and mypy (both platforms) clean on the changed files. Finished: see the M2 report below.
+
+### M2 pre-mortem map (Gemini catalogue `.tmp/agy-work/merged-vlm-m2-pm/REVIEW.md`)
+
+`F1` = `tests/unit/test_merged_vlm_references.py`, `F2` = `tests/unit/test_merged_vlm_references_premortem.py`.
+
+| Class | Item | Status | Test or reason |
+|---|---|---|---|
+| 1 identity | 1.1 several references of one concept | covered | F2 `test_all_references_sharing_concept_id_drop_when_concept_excluded_or_unclear` (1-4 references x 3 verdicts); F1 bundle tests |
+| 1 | 1.2 permuted reply | covered | F2 `test_a_permuted_reply_binds_verdicts_by_concept_id_not_by_position` (alien, repeated, missing id: whole refusal) |
+| 1 | 1.3 unregistered reference or concept | covered | F2 `test_unregistered_reference_concept_id_fails_closed` |
+| 1 | 1.4 stale verdict after a retry | covered for M2 | F2 `test_retry_invalidates_concept_verdicts_when_the_prompt_changes` (the record binds prompt, ledger, render and bundle digests; M2 has no cache); a real retry loop or cache is deferred to M3/M4 (no such code exists yet) |
+| 1 | edit and generation parity | covered | F2 `test_edit_and_generation_reference_stages_agree_on_concept_verdicts` |
+| 1 | identifier normalization | covered | F2 `test_identifiers_are_compared_exactly_without_case_slug_or_unicode_folding` |
+| 1 | Property 1 | covered | F1 `test_a_reference_survives_only_with_exactly_one_bound_wanted_concept`, `test_the_bundle_keeps_exactly_the_references_the_survival_rule_keeps` |
+| 2 negation | Ex 8, 5, 6, 7, 4 | covered | F1 `test_the_approved_examples_through_contract_rule_net_and_evidence` (9 cases), stage tests `..._examples_4_and_5`, `..._example_2` |
+| 2 | scope isolation between coordinate concepts | covered | F2 `test_negation_scope_isolation_does_not_bleed_to_coordinate_concepts` |
+| 2 | double negation, weak small-model syntax | deferred (M5) | needs a live model; doubles cannot measure it |
+| 2 | Property 2 | covered | F2 `test_an_unclear_verdict_never_keeps_whatever_the_rule_net_says`. The catalogue says `vlm_unclear` always; the M1 contract gives `rule_excluded` when the rule net also excludes, so the test asserts that order |
+| 3 evidence | complete drop accounting | covered | F2 `test_every_dropped_reference_has_a_verifiable_evidence_row_with_its_exact_drop_code` |
+| 3 | contradictory states | covered | F2 `test_row_invariants_reject_every_contradictory_state` (exhaustive 2x2x4x2x6x2 product, exactly 8 consistent rows) and F1 `test_a_forged_evidence_record_is_refused` (29 forgeries) |
+| 3 | rule disagreement | covered | F1 `test_the_rule_net_drops_a_concept_the_vlm_wants_and_records_the_disagreement`, F2 `test_the_rule_disagreement_is_recorded_on_the_edit_stage_too` |
+| 3 | reply digest over raw bytes; template identity | covered | F2 `test_the_reply_digest_binds_the_raw_transport_text_not_a_reserialization`; F1 `test_the_evidence_contract_version_is_the_wire_contract_version` |
+| 3 | Property 3 | covered | F1 `test_a_reference_survives_only_with_exactly_one_bound_wanted_concept` (round trip), F2 row product |
+| 4 failure | outage, malformed (11 kinds), partial set | covered | F2 `test_a_vlm_outage_drops_all_references_without_blocking_the_job`, `test_a_malformed_reply_drops_all_references_and_records_the_closed_failure_code` (all 11 kinds, both paths, caps, job not blocked) |
+| 4 | timeout abort, GPU lease release, retries | deferred (M3) | call path; M2 only fixes the result shape (a failed call is a closed failure code) |
+| 4 | escalation budget refusal, `planner_incomplete` | deferred (M3/M4) | M2 records `merged_vlm_unavailable` and the cap; the planner block belongs to M3 (PM note: a failed call also means no plan) |
+| 4 | mode `off` unchanged | covered | F1 `test_without_the_merged_input_the_edit_evidence_is_unchanged`, F1 bundle digest test, pinned profile digests (`test_auto_reference_off_golden`) |
+| 4 | Property 4 | covered | F2 `test_any_failure_code_leaves_no_surviving_reference` |
+| 5 image verification | Ex 4 boat conflict, order, no resurrection, distinct drop reasons | covered | F2 `test_a_wanted_concept_does_not_bypass_the_downstream_image_verification_example_4`, `test_a_dropped_concept_never_reaches_the_image_verifier`, `test_an_image_keep_cannot_override_a_concept_exclusion`; F1 `test_the_merged_step_runs_once_and_before_the_image_verification` |
+| 5 | Property 5 | covered | F2 `test_a_reference_is_in_the_final_bundle_only_with_concept_wanted_rule_passed_image_keep` |
+| 6 labels | keep flag, unclear, schema-valid, degraded is not a pass | covered | F2 `test_the_caller_reads_the_keep_flag_never_the_rule_verdict_alone`, `test_a_schema_valid_reply_with_only_unclear_or_excluded_keeps_nothing`, `test_an_outage_or_exhausted_escalation_is_never_a_clean_pass` |
+| 6 | Property 6 | covered | F1 survival property (`keep` row = wanted and rule passed) and F2 row product |
+| 7 concurrency | opposing jobs, frozen structures, checkpoint, cancellation | covered | F2 `test_concurrent_jobs_with_conflicting_verdicts_do_not_leak_state` (threads; the functions are pure), `test_concept_and_reference_data_structures_are_strictly_frozen`, `test_a_checkpoint_round_trip_revalidates_every_decision_invariant`, `test_a_cancelled_stage_does_not_call_the_audit_with_a_merged_input` |
+| 7 | asyncio cancellation releasing VLM resources | deferred (M3) | M2 holds no VLM resource |
+| 7 | Property 7 | partly covered | the threaded test compares concurrent with sequential output; a full asyncio job comparison is M3 |
+| 8 configuration | profiles keep `mode: off`, missing keys, overrides | covered by M1 | `test_merged_vlm_config.py` (`test_every_committed_profile_declares_the_complete_block_with_mode_off`, refusal and override tests). Per PM note, M2 adds no source refusal of `mode: on`; the M1 validator gate stays until M3 |
+| 8 | no source ceiling | covered | F2 `test_the_record_bounds_have_no_source_ceiling_for_profile_values` (300 concepts, 5,000-character reasons) |
+
+## M2 report (Sonnet 5.5 `claude-sonnet-5-5`, implementer, 2026-10-16, base `517fe26a`, not committed)
+
+**Result.** The merged verdicts now decide which references survive, on the edit side (stage) and the generation side (bundle), behind the optional `merged` input. Mode stays `off` everywhere; nothing calls the VLM (M3). A reference survives only with exactly one bound concept, no rule exclusion and the VLM verdict `wanted`; every drop is a recorded row. No Git write, network, GPU or paid call.
+
+**Changes.**
+- New: `merged_concept_evidence.py` (row and record models, `target_outcome`, drop codes), `merged_vlm_references.py` (`ConceptBinding`, `MergedCallResult`, `MergedConceptInput`, thin rule-net adapters, `build_merged_evidence`, `build_merged_input`, `apply_concepts_to_bundle`).
+- Edited: `auto_reference_evidence.py` (4 decision reasons, caps, optional `merged_concepts` + validator), `auto_reference_synthesis.py` (`concept_drop`), `auto_reference_stage.py` (`merged` argument; refuses the negation judge and a foreign ledger/prompt; a dropped keyword is never audited), `auto_reference_artifacts.py` and `reviewed_authorizations.py` (stored `merged_vlm` replies verified), `generation_references.py` (5 allocation outcomes, 3 cap reasons, optional `merged_concepts` + validator, `frozen_bundle_withheld` also withholds the frozen bundle after a concept drop).
+- Tests: `test_merged_vlm_references.py`, `test_merged_vlm_references_premortem.py`; fixtures `tests/unit/test_generation_correction_adapter.py` (bundle double gets `merged_concepts=None`), `tests/unit/test_generation_references.py` (cap-reason set +3); ratchet `tests/support/config_effect_allowlist.py` (the `merged_vlm_contract` unreachable row and the three request-bound `known-defect` rows removed: the module is now reachable and those keys are read) and `docs/note/R3-config-effect-findings.md` (section updated, 5 rows remain).
+- Off mode is byte-identical: optional fields use `exclude_if None`; the nine pinned profile digests and `test_auto_reference_off_golden` pass.
+
+**Choices to review.**
+- `merged_vlm_unavailable` caps the job (PM default 3). **M3 must also end such a job `planner_incomplete`** (a failed call returns no plan, example 10); M2 keeps the two reasons distinct in the record.
+- With a rule exclusion and `unclear` together the contract's order gives `rule_excluded`, not `vlm_unclear` (the pre-mortem text says `vlm_unclear`; the test asserts the contract's order).
+- Edit drops are keyword-level (the hash-bound service bundle is never rewritten); generation drops are reference-level and renumber 1..N like `apply_reference_verdicts`.
+- Ambiguity: the PM note "source must not refuse `on`" is kept: M2 adds no refusal. M1's validator gate on `mode: on` remains until M3 and is untouched.
+- Not provided: a `GenerationExcludedRecord` rule-net adapter (nothing produces that record yet; the closed per-concept input takes it).
+
+**Checks (each once on the final bytes unless noted).**
+- Neighbouring slot run (`test_slot`, `-n 2`, 50 files: merged_vlm, auto_reference*, auto_references, correction_negation_judgement, generation_reference*/retrieval*/correction_*, config_key_effect, json_depth, reviewed_authorization*): first run 2681 passed, 1 skipped, 9 failed (1521 s). Five of the 9 were mine (three causes) and are fixed: `test_config_key_effect` x2 (stale ratchet rows), `test_generation_correction_adapter` x2 (the `SimpleNamespace` bundle lacked `merged_concepts`), `test_generation_references::test_every_cap_reason_is_an_allowlisted_protocol_name` (3 new cap names). Rerun of those files plus the M2 and config files: 362 passed.
+- Still failing, not caused by M2 (reasoned, not rerun on base): `test_auto_reference_authority.py::test_revocation_leaves_no_derived_candidate_bytes` x4. The test calls `CandidateCoordinator._persist_candidate` with `SimpleNamespace(_store=store)` as `self`, and `candidate_coordinator.py:3141` reads `self._recorded_reason_codes`; neither file is in the diff. Not fixed (outside M2). The M1-noted pre-existing failures (`test_sqlite_driver`, `test_vlm_diagnostic_config`, `test_config`) were not in this run's file set.
+- Hypothesis (profile `ci`): the survival property (exactly one bound concept, no rule exclusion, verdict `wanted`), the bundle property, and the any-single-forged-field property. Not run: the `explore` profile.
+- Replay: the 92 frozen spike cases through both reference paths with `MergedVlmDouble` (oracle keeps gold `wanted`; wrong double and outage drop as recorded). A double tests the application, not a model.
+- Mutants (12, scratch copy, focused M2 tests, unmutated copy first passed): 11 killed on the first run (M1 ambiguous owner as one, M2 unbound kept, M3 unavailable falls to rows, M4 row `keep` not re-derived, M5 rule exclusion ignored in the drop code, M6 edit evidence skips the keyword outcome, M8 unavailable adds no cap, M9 dropped keyword still audited, M10 frozen bundle reused after an unavailable call, M11 unclear drop capped, M12 second application allowed). **M7 (bundle accepts a sent reference without a kept concept) survived**: no test forged a reference whose `record_id` differs from its sent allocation. Added `test_a_sent_reference_must_name_a_record_with_exactly_one_kept_concept`; M7 rerun: killed. The brief asked for 3-10; the extra two were cheap.
+- `ruff check` (changed src, new tests, edited fixtures): "All checks passed!". `ruff format --check` on the 10 changed src/test files: "10 files already formatted"; on the 4 files edited after that: "4 files already formatted" (the allowlist file alone: "1 file already formatted"). `flake8`: no output. `mypy --platform win32` and `--platform linux` on the changed `src` files: clean before the last test-only edits; no `src` byte changed since. `mypy` on the test files reports hundreds of errors in unrelated test files (tests are not in the project's mypy scope).
+- Not run: all live and paid calls, GPU, the asyncio full-job comparison, the retry/timeout/escalation/lease paths (M3/M4/M5).
+
+### Configuration audit
+
+No profile key is added; `merged_vlm.*` stays as audited in M1 (all 24 profiles `mode: "off"`). The three request-bound keys are now read by the evidence and bundle code through the contract; the five others remain `known-defect:R3-MERGED-VLM` until M3.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Merged step on/off | `merged_vlm.mode` | M1 `Literal`, `on` refused until M3 | all profiles `"off"` | M1 tests; the `merged` argument is optional, `None` leaves every byte unchanged (`test_without_the_merged_input_the_edit_evidence_is_unchanged`, bundle digest test) | configurable |
+| Concept cap, description and reason length | `merged_vlm.max_concepts_per_call`, `description_max_characters`, `max_reason_characters` | M1 `StrictInt >= 1`; the evidence record stores `max_reason_characters` and checks every row reason against it | 8 / 600 / 160 | `test_the_record_bounds_have_no_source_ceiling_for_profile_values` (300 concepts, 5,000 characters), reason-bound forgery in `test_a_forged_evidence_record_is_refused` | configurable |
+| Concept-to-reference binding | caller-supplied `ConceptBinding` | closed ids; unbound or two owners drop | n/a | `test_the_binding_and_rule_inputs_are_validated`, `test_unbound_and_ambiguous_keywords_drop_and_cap`, survival property | configurable (input, no source default) |
+| Per-concept rule net | caller-supplied closed input (`vetoed_mention`, `excluded_span`, `ledger_negative`, `structural_failed`) | closed set, refused otherwise | n/a | `test_rule_net_adapters_are_thin_and_closed`, truth table | safety-bound (the rule net always applies, decision 406) |
+| Cap on unavailable, unbound, ambiguous | cap reasons `merged_vlm_unavailable`, `concept_unbound`, `concept_binding_ambiguous` | validators re-derive caps from the rows | n/a | cap tests on both sides, M8 | safety-bound (never pass on schema alone); the three names protocol-bound |
+| `unclear` drops with no cap | `vlm_unclear` / `concept_not_wanted` | derived, no switch | n/a | `test_an_unclear_concept_is_a_no_cap_drop_examples_4_and_5`, M11 | safety-bound (decision 286c) |
+| Edit and generation reason or outcome names | `concept_not_wanted`, `merged_vlm_unavailable`, `concept_unbound`, `concept_binding_ambiguous`; `dropped_concept_*` outcomes | closed sets | n/a | `test_the_merged_drop_outcomes_are_exactly_the_closed_set`, cap-reason set test | protocol-bound |
+| Row and bound-target limits | `MAX_MERGED_ROWS=1024`, `MAX_BOUND_TARGETS=4096` | record validators | n/a | forgery tests | protocol-bound (parser limits for stored evidence; far above the profile concept cap) |
+| Contract version, template id and sha, `max_reason_characters` binding | `merged-vlm-v1`, `merged_vlm_v01` | digests checked | `prompts/vlm/merged-vlm.md` | `test_the_evidence_contract_version_is_the_wire_contract_version` | artifact-bound |
+| Local attempts, deadlines, `candidate_check` | `merged_vlm.*` | M1 | M1 profiles | M1 tests | configurable; unread until M3 |
+
+No `defect` literal remains in the changed path. The `explore` Hypothesis profile and live behaviour are `not_run`.
+
+### Handoff
+
+- **Current status:** M2 is implemented, linted and tested; uncommitted in the worktree. Remaining failures in the run: 4 pre-existing `test_auto_reference_authority` cases (not mine, reasoned) plus the M1-listed ones outside this file set.
+- **What was already done:** the contract-level verdict application (M1); M2 adds the survival rule, evidence rows and drops on both reference paths, the digest binding, the ratchet bookkeeping, the pre-mortem tests (map above: covered, or deferred with a reason) and 12 mutants (all killed after one new test).
+- **What the next agent must do (M3):** call the merged step from `correction_gate` and the generation runtime and fill `MergedCallResult`; a failed call ends the job `planner_incomplete` and also records `merged_vlm_unavailable` (two distinct reasons); read the five remaining keys and remove their `known-defect` rows; drop the M1 `mode: on` gate; add the `GenerationExcludedRecord` adapter when the generation rule net exists, the F5a untrusted-plan ledger test and the D4 lone-surrogate prompt refusal; the retry, timeout, lease and escalation tests deferred in the map; a full asyncio job comparison for Property 7.
+- **What must not be repeated:** do not rewrite the hash-bound service bundle on the edit side (keyword-level drops); do not re-derive row `keep` in callers (read `keep`); do not add a source refusal of `on` or a source cap on a profile value; do not rerun the 50-file slot run in full (about 25 minutes) for a delta, rerun only the changed files.
+
+## M2 review (fresh reviewer Sonnet 5.5, git diff 517fe26a e1ed7654)
+
+Single pass, read-only on product code, no Git write, no network, no GPU. Probes in `.tmp/m2-rev/` (deleted). Commands through `test_slot`: changed tests + golden (`test_merged_vlm_references*`, `test_generation_references`, `test_generation_correction_adapter`, `test_auto_reference_off_golden`) 284 passed; Hypothesis `explore` on the six property tests 35 passed; my probes 56 + 24 (parity matrix) + 3 passed. The 4 `test_auto_reference_authority` failures were ignored as briefed.
+
+### Findings (none blocking; no P0-P2)
+
+| # | Sev | Where | Probe, observed vs expected |
+|---|---|---|---|
+| F1 | P3 | `merged_vlm_references.py:~330` (`outcome_of` keyed by `(asset, blob)` from `item.record_id` of the reference only) vs `generation_references.py:512` (validator checks every sent allocation's own `record_id`) | The allocator merges a second keyword into an existing reference by `reference_asset_id` (`generation_references.py:~815 try_send`, `prior`), keeping the first record's id while the second allocation keeps its own `record_id`. Probe: one reference shared by two keywords whose records are bound to `cat_c wanted` and `hat_c excluded`, `apply_concepts_to_bundle` raises `ValidationError: an allocation differs from its concept verdict` (same in the opposite order). Expected: a recorded drop (a shared reference survives only if every governing record is kept). Fail closed (no wrong survivor, nothing built) but an unhandled exception on a rare shared-asset input. Fix: derive the reference outcome as the worst over all its sent allocations' records and let the validator accept the drop outcome for each of them; or document and catch in M3. |
+| F2 | P3 | `merged_vlm_references.py` `MergedCallResult.__post_init__` | `reply.judgements` are trusted: a `MergedReply` built by hand with `verdict wanted` but `sha256` of a stored reply that says `excluded` gives a row `wanted/keep=True` (probe `test_result_trusts_the_parsed_reply_object`). The registry (`reviewed_authorizations.py:1170`) checks the stored reply digest exists, not that the rows equal its parse. Same trust as the negation record, caller bug rather than outside attack. Hardening for M3: re-parse `replies[-1].content` against `rendered.request` and require equal judgements. |
+| F3 | P3 | `docs/note/R3-config-effect-findings.md` M1 section, `config_effect_allowlist.py`, report audit row | The three request-bound keys leave `known-defect` because the scanner now sees `merged_vlm_contract.py` as served (imported by the stage). No served code builds `MergedVlmLimits.from_settings(...)`, so the profile values still change nothing until M3; "read on a served module path" overstates. The ratchet forces the row removal, so keep it, but reword the note and keep the three keys on the M3 list. |
+| F4 | P3 | `merged_concept_evidence.py:~60` `MAX_MERGED_ROWS=1024`, `MAX_BOUND_TARGETS=4096` | Parser limits on stored evidence, classified protocol-bound. A profile `max_concepts_per_call` above 1024 would fail closed at evidence build (no source ceiling on the profile itself). `test_the_record_bounds_have_no_source_ceiling_for_profile_values` tests 300, so its name overclaims. Acceptable; M3 should keep the retrieval under it or raise it. |
+| F5 | nit | `test_merged_vlm_references_premortem.py:575` | `..._is_never_a_clean_pass` asserts the caps, not the label. The label path is generic (`deliverable_label.py:311` any `cap_reasons` blocks `passed`; `auto_references.py:716` any cap forces NEEDS_REVIEW), so the claim holds; the name is stronger than the assertion. |
+
+### Focus answers
+
+1. **Survival allowlist: no bypass found.** Probes (all refused or dropped as expected): reference `record_id` swapped to a dropped record; sent allocation `record_id` swapped; unregistered `ghost-1` on reference and allocation; allocation outcome flipped to `sent`; a second kept row claiming the same record (ambiguous, both drop); a concept claimed twice on the edit side and the generation side (`concept_binding_ambiguous`, cap); target spelled `T-a`, `t-a `, `t‐a` (unbound). Near-miss verdicts, 14 variants (`Wanted`, `WANTED`, trailing and leading space, `\n`, `\x00`, Cyrillic а/т/е lookalikes, fullwidth w, zero-width, `kept`, `yes`, empty) are refused by `parse_merged_reply` (`MergedReplyError`), by the row model (`Literal`) and by `apply_merged_verdicts` for a hand-built judgement; a `str` subclass equal to everything cannot keep an `excluded` verdict. The only survival path is `target_outcome == "keep"`, and both validators re-derive it.
+2. **Evidence.** Every drop has an evidence row or a derived outcome: rows for every sent concept, unbound drops are the keyword reason (edit) or the `dropped_concept_unbound` allocation (generation); a removed record, flipped row, hidden drop or false cap is refused by the validators. A row flip with a consistent body but the old `sha256` is refused by `validate_digest`; a reason or reply-digest change changes `AutoReferenceEvidence.sha256`. Mode off: the `merged_concepts` key is absent from the edit dump and the bundle dump, golden tests green. Residual: F2.
+3. **Labels.** `merged_vlm_unavailable`, `concept_unbound`, `concept_binding_ambiguous` are caps on both sides; any cap blocks `passed` generically (`deliverable_label.py:311`, `auto_references.py:716`). `excluded`/`unclear` drop without a cap, as decided. An unavailable record with no matched keyword adds no cap (nothing to lose); the job-level block is M3 (`planner_incomplete`), as the report says.
+4. **Edit vs generation.** Probe over rule x 4 verdicts (incl. unavailable) x owners one/none/two: same keep/drop decision, same cap set on both paths (24 cases). Both call `target_outcome`; the only divergence is F1.
+5. **Pre-mortem map.** All 26 named tests exist; spot-read the outage, cancel, parity, identity and image-verification ones. The deferrals (retry/timeout/lease/escalation/asyncio, weak-model negation) have no code in M2, so they are valid. The `rule_excluded` versus `vlm_unclear` order note matches the contract.
+6. **Configuration.** No new key, no source clamp on a profile value (F4 note). The M1 validator refusal of `mode: on` is an acceptable guard until M3 (nothing reads the call); `rule_net` and `binding` are required keyword arguments with no default, so the rule net cannot be silently off. See F3 for the ratchet wording.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Correctness, survival rule | clean (probes above) |
+| Edge and failure paths | F1 (shared reference); other paths clean |
+| Security, evidence binding | F2 (hardening) |
+| Configuration audit | F3, F4 (wording and note) |
+| Lifecycle, cleanup | clean (pure functions, no I/O, nothing started) |
+| Tests | F5 (name); coverage of the map confirmed |
+| Docs | F3 |
+| Mode-off bytes | clean (golden, key absence) |
+
+**Verdict: ACCEPT.** No P0-P2. F1 and F2 are for the PM to route to M3 (or a delta fix); F3 is a wording correction for the findings note.
+
+## AUTO PROGRESS 2026-10-16T16:53:04+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-merged-vlm):
+  - `## r3-merged-vlm-20261016`
+  - `M src/image_correction/auto_reference_artifacts.py`
+  - `M src/image_correction/auto_reference_evidence.py`
+  - `M src/image_correction/auto_reference_stage.py`
+  - `M src/image_correction/auto_reference_synthesis.py`
+  - `M src/image_correction/generation_references.py`
+  - `M src/image_correction/reviewed_authorizations.py`
+  - `M tasks/R3_MERGED_VLM_TASK.md`
+  - `?? src/image_correction/merged_concept_evidence.py`
+  - `?? src/image_correction/merged_vlm_references.py`
+  - `?? tests/unit/test_merged_vlm_references.py`
+  - `?? tests/unit/test_merged_vlm_references_premortem.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tasks/R3_MERGED_VLM_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/.tmp/mvlm-m2/run_mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tests/unit/test_merged_vlm_references_premortem.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/tests/unit/test_merged_vlm_references.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/src/image_correction/merged_vlm_references.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/src/image_correction/merged_concept_evidence.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/src/image_correction/generation_references.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/.tmp/mvlm-m2/probe_bundle.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/.tmp/mvlm-m2/smoke_import.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-merged-vlm/src/image_correction/auto_reference_stage.py`
+- last assistant text: The neighbouring-file test run is still in progress. I'm holding until it reports.

@@ -22,6 +22,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.merged_concept_evidence import (
+    EDIT_MERGED_REASONS,
+    MergedConceptEvidence,
+    edit_reason_for,
+)
 
 # Protocol-bound schema identifiers. A change is an evidence contract change.
 AUTO_REFERENCE_EVIDENCE_VERSION: Literal["auto-reference-evidence-v1"] = (
@@ -64,6 +69,12 @@ DecisionReason = Literal[
     "placement_not_permitted",
     "placement_rejected",
     "instruction_unsupported",
+    # R3-MERGED-VLM: the merged step's concept judgement removed (or could not keep) the
+    # reference. ``concept_not_wanted`` is a no-reference drop; the other three cap the job.
+    "concept_not_wanted",
+    "merged_vlm_unavailable",
+    "concept_unbound",
+    "concept_binding_ambiguous",
 ]
 ExclusionReason = Literal[
     "negated", "removed", "count_zero", "count_unproven", "negation_scope_unproven"
@@ -96,9 +107,17 @@ CAP_REASON_BY_DECISION: dict[str, str] = {
     "placement_not_permitted": "auto_reference_placement_not_permitted",
     "placement_rejected": "auto_reference_placement_rejected",
     "instruction_unsupported": "auto_reference_instruction_unsupported",
+    "merged_vlm_unavailable": "auto_reference_merged_vlm_unavailable",
+    "concept_unbound": "auto_reference_concept_unbound",
+    "concept_binding_ambiguous": "auto_reference_concept_binding_ambiguous",
 }
 _NO_REFERENCE_REASONS = frozenset(
-    {"audit_matches", "no_match_above_threshold", "reference_contradicts_prompt"}
+    {
+        "audit_matches",
+        "no_match_above_threshold",
+        "reference_contradicts_prompt",
+        "concept_not_wanted",
+    }
 )
 _REFERENCE_EDIT_REASONS = frozenset({"covered_edit", "synthesized_edit"})
 # Text-only reasons that may carry a fixed detail code (a placement or refusal code).
@@ -395,10 +414,16 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     negation_judgement: AutoNegationJudgement | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R3-MERGED-VLM: omitted when the merged step did not run, so every unmerged evidence digest
+    # is unchanged; when present it is part of the evidence digest the overlay binds.
+    merged_concepts: MergedConceptEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_complete(self) -> AutoReferenceEvidence:
         self._validate_negation_judgement()
+        self._validate_merged_concepts()
         expected_ids = tuple(f"K{index}" for index in range(1, len(self.keywords) + 1))
         if tuple(item.keyword_id for item in self.keywords) != expected_ids:
             raise ValueError("keyword identifiers must be K1..Kn in request order")
@@ -471,6 +496,37 @@ class AutoReferenceEvidence(AutoEvidenceModel):
                     raise ValueError("an affirmed requirement becomes a keyword")
             elif excluded.get(item.requirement_id) != expected[item.verdict]:
                 raise ValueError("a negated or unknown verdict excludes its requirement")
+
+    def _validate_merged_concepts(self) -> None:
+        """Bind every keyword outcome to the concept verdicts that produced it (allowlist).
+
+        A matched keyword ends in the outcome its requirement id earns under the survival rule
+        (``target_outcome``); no other keyword may carry a merged reason, and the merged step
+        and the keyword negation judge never both decide.
+        """
+
+        record = self.merged_concepts
+        if record is None:
+            if any(item.decision_reason in EDIT_MERGED_REASONS for item in self.keywords):
+                raise ValueError("a merged concept reason needs the merged concept record")
+            return
+        if self.negation_judgement is not None:
+            raise ValueError("the merged step and the negation judge never both decide")
+        if record.ledger_sha256 != self.ledger_sha256:
+            raise ValueError("the merged concept record belongs to another ledger")
+        if record.retrieved_bundle_sha256 is not None:
+            raise ValueError("an edit record has no retrieved generation bundle")
+        for item in self.keywords:
+            if item.resolution != "matched":
+                if item.decision_reason in EDIT_MERGED_REASONS:
+                    raise ValueError("only a matched keyword is judged by the merged step")
+                continue
+            expected = edit_reason_for(item.requirement_id, record)
+            if expected is None:
+                if item.decision_reason in EDIT_MERGED_REASONS:
+                    raise ValueError("a kept concept cannot drop its reference")
+            elif item.decision_reason != expected:
+                raise ValueError("a keyword outcome differs from its concept verdict")
 
     @property
     def sha256(self) -> str:

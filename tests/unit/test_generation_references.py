@@ -791,4 +791,7 @@ def test_every_cap_reason_is_an_allowlisted_protocol_name() -> None:
         "negation_scope_unproven",
         "query_unsupported",
         "reference_verification_unavailable",
+        "merged_vlm_unavailable",
+        "concept_unbound",
+        "concept_binding_ambiguous",
     } == CAP_REASONS
