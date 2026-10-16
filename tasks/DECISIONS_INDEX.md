@@ -88,3 +88,8 @@ Older story details (C2 nine attempts, agy safety trial, Claude-scarce mode, dri
 - The rule cue tables are frozen as a thin fail-closed safety net. No new per-language or spelling rules are added (board `q-405` is superseded; the Gemini `concept-src-g` F1-F3 are dropped, F4/F5 are fixed).
 - Paid go (365): a Haiku 5.5 feasibility run of at most 6 successful calls (failed calls are not counted) on a multilingual negation set. | applied: pending | |
 | 405 | 2026-10-16 | "Ok nha" (PM proposal): the concept pool load wait is its own required profile key, `load_wait_seconds`, committed as 300.0, and does not reuse `gpu_sharing.lease_timeout_seconds`. | applied: pending (R3-RESIDUAL-P3) | |
+| 407 | 2026-10-16 | "Ok tui đồng ý suggest của bạn còn về con qwen 3.8 27B dùng cái này nha : https://huggingface.co/unsloth/Qwen3.8-27B-GGUF dùng bản 2 bit" (board `q-407`, R3-MERGED-VLM):
+- The 10 merged-VLM examples are approved as written in `tasks/R3_MERGED_VLM_TASK.md` Step 0.
+- The merged call sends text only (concept names and `infor.txt`); reference-image verification stays a separate step.
+- Haiku escalation on 8 GB keeps 3 per job and 15 per day until the user raises it; the 351 counters (40/day, 200 per set) are not applied yet.
+- The large VLM for the GPU round is `unsloth/Qwen3.8-27B-GGUF`, 2-bit `UD-Q2_K_XL` (same as 194/293). Any download still needs a user go. | applied: pending (R3-MERGED-VLM M2-M5) | |
