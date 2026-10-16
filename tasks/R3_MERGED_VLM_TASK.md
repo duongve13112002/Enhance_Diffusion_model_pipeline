@@ -1727,6 +1727,30 @@ Files changed: `src/image_correction/{merged_vlm_service,merged_vlm_generation,m
 - **What the next agent must do:** re-review the delta only (`authoring_descriptor` and its one call site, `check_escalation_label`, `MergedEscalation.repair_baseline`, `_escalate` repair lines, `network_guard.py`, the new tests). M5: NFC excerpt grounding (Gemini F2), whether a code-rejected prompt counts as a window failure (Q3), the Haiku primary arm (Q4).
 - **What must not be repeated:** do not give the edit verifier the merged identity (it follows the reviewed audit plan); do not widen the local-reply label to the per-request trigger; do not make an unsent repair overwrite the first reply's code; do not let `no_network` allow `create_connection` without `sock=`.
 
+## M4 fix round 1 delta review (Sonnet) (fresh reviewer Sonnet 5.5 `claude-sonnet-5-5`, 2026-10-17, delta `0f830a2a..db4123d3`, read-only)
+
+**Verdict: READY.** F1 to F5 are fixed as stated; no P0 to P2 and no regression in the changed lines. Two P3 notes, nonblocking.
+
+**What I ran** (scratch `.tmp/m4-d1`, `test_slot`, at most 2 workers; no network, GPU, key or paid call): the 6 touched or new modules (`test_network_guard`, `..._escalation_identity`, `..._repair`, `..._service`, `test_merged_vlm_references`, `test_merged_vlm_config`): 309 passed. An exhaustive probe of `check_escalation_label` against an independent oracle written by outcome kind (800 cases, 0 mismatches). 3 mutants on the F1 lines (below). Reading of every changed source line and the consumers of the identity.
+
+| # | Finding | Result | Evidence |
+|---|---|---|---|
+| F1 | identity follows the accepted route | fixed | `authoring_descriptor` keys on `call.route`, so it covers a per-request and a window-routed Claude reply alike. Local and Claude replies are both model-checked before `state.model` is set (`merged_vlm_service.py:905`, `:1067`), so a local-accepted plan cannot be labelled Claude and the added model guard is unreachable in production. The only generation consumer of `MergedGenerationPlan.descriptor` is `generation_pipeline_runtime.py:448`; resume reads the stored identity. A Claude provider id is `claude-api`, whose lineage is `claude` (`verification_contracts.py:331`), so `verification_relation` against any Claude verifier is never `different_provider`; the 8 tests assert this through `ProductionGenerationStages.plan`. Edit side: the merged call feeds the gate ledger (stamped per accepted attempt in `_accept`); the verifier planner ids come from the reviewed plan/lineage (`correction_review_operator.py:1439-1455`, a Qwen constant or the lineage record), not the merged descriptor. Reasoned by reading, not exercised. |
+| F2 | closed label table | fixed | Oracle probe above: every combination of route x applied x label (trigger, failure, calls, repair, baseline) agrees with the table. `MergedCallResult` already refuses an applied call with no route; an unknown route string is refused by the record's `Literal`, not by `check_escalation_label` (not producible, P3 note N1). |
+| F3 | network guard | fixed | `create_connection` (hostname and IP literal), `sock_connect` on both loop families and `IocpProactor.connect` are refused and recorded; `sock=` over a connected socket stays allowed. `no_network` is opt-in per module (`usefixtures`); the 5 modules that use it start no loopback server (grep for `127.0.0.1`, `create_server`, `http.server`, `TestClient`: none), so nothing else breaks. The 8 meta-tests read and clear the guard's own list, so the teardown assert still binds. |
+| F4 | `repair_baseline` | fixed | Set from `first is not None` at the send, cleared when the repair is not sent, omitted when nothing was repaired (unrepaired label bytes unchanged), validated both ways with `repaired`. `state.parsed` is reset at the start of every `_accept`, so a stale local parse cannot become the baseline. |
+| F5 | unsent repair keeps the first code | fixed | `prior_failure` is read before the reset and restored only for `repair and not error.sent`; a sent repair that fails reports its own code; `calls`, `claude_calls`, `repaired` and baseline are rolled back together. |
+| Test-side fixes | `test_merged_vlm_references` helper, `test_merged_vlm_config` marker | no weakening | The helper now adds the label that the stricter validator demands for a Claude reply and the assertions are untouched; the marker `# R3-MERGED-VLM (decisions` is narrower, not looser (the test still slices the same block). |
+
+**Mutants (3, scratch copy, `test_merged_vlm_escalation_identity.py`, 2 workers):** A `call.route == "claude"` to `call.escalation is not None` (a local reply after a failed window call reads as Claude): killed (2 tests). B model guard removed: killed (descriptor-guard test). C missing-route guard removed (AttributeError instead of ValueError): killed. The worker's M1 to M6 were not replayed (the target is unchanged since).
+
+**Nonblocking P3 notes (no change required):**
+
+- N1 `check_escalation_label` takes `route: str | None` and does not itself refuse a route that is neither `local` nor `claude`; the producer and the record's `Literal` already do. Tighten to `MergedRoute | None` if the signature is touched again.
+- N2 `no_network` guards TCP connects only; a UDP `sendto` or a Unix-socket connect is not covered. No test in the guarded modules does either.
+
+**Not run:** full suite, GPU, network, paid calls, Windows versus Ubuntu CI, an exercised edit-side identity trace, the worker's mutants M1 to M6. Scratch `.tmp/m4-d1` removed; no code, PM-owned file or Git state was changed.
+
 ## AUTO PROGRESS 2026-10-16T21:24:28+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-merged-vlm-m3b):
