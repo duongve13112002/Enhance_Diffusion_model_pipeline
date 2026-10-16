@@ -33,7 +33,7 @@ concept_model_pool:
   allow_warm_pool: true
   teardown_seconds: 10.0
   warm_pool:
-    approval_decision: '388'
+    approval_decision: '399'
     profile_label: h200-concept-models
     max_resident_workers: 3
     ram_budget_bytes: 25769803776

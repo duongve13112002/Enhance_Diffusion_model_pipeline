@@ -81,10 +81,10 @@ def test_the_committed_h200_profile_is_the_approved_warm_pool() -> None:
     pool = settings.warm_pool
     assert settings.warm and settings.allow_warm_pool and pool is not None
     assert settings.idle_grace_seconds == 900.0
-    # Decision 399: 24 GiB RAM, 6 CPU threads, 12 GiB VRAM; the approval label stays 388.
+    # Decision 399: 24 GiB RAM, 6 CPU threads, 12 GiB VRAM (it raises the budget of 388).
     assert (pool.vram_budget_bytes, pool.ram_budget_bytes) == (12 * GIB, 24 * GIB)
     assert (pool.cpu_threads_budget, pool.max_resident_workers) == (6, 3)
-    assert pool.approval_decision == "388" and pool.shared_gpu_residency == "allow"
+    assert pool.approval_decision == "399" and pool.shared_gpu_residency == "allow"
     assert pool.contention_poll_seconds == 5.0
     assert settings.gpu_sharing is not None and settings.gpu_sharing.mode == "host_lease"
 

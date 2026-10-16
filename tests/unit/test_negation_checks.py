@@ -165,8 +165,10 @@ def test_a1_negative_compounds_fail(text: str) -> None:
 
 
 def test_a1_a_never_lifted_cue_the_planner_read_as_a_syllable_fails() -> None:
-    # "nó" (gate: never lifted) is lifted by rule D1; (a1) requires it to be excluded.
-    assert _a1("nó cat") == "failed"
+    # "nò" (gate: keeps the cue "no"; not on the decision-385 word list) is lifted by rule D1;
+    # (a1) requires it to be excluded. "nó" is the real word "it" since decision 385.
+    assert _a1("nò cat") == "failed"
+    assert _a1("nó cat") == "passed"
 
 
 # Ranks 6 and 14 (N6, N7) for (a1): any negation anywhere fails the whole prompt.
@@ -221,7 +223,7 @@ _FAILED = (
     "khong co non la",
     "mèo thay vì chó",
     "a sugar-free cake",
-    "nó cat",
+    "nò cat",
 )
 _DECOYS = ("ư", "Hà Nội", "Đà Lạt", "phở", "bò", "đẹp", "cat", "red", "lá", "mũ", "ở", "trên")
 

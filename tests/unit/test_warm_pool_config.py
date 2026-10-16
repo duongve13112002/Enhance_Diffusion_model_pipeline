@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
@@ -271,21 +273,157 @@ def test_non_default_override_changes_the_profile_digest() -> None:
     assert _warm().model_dump_json() != managed_segmentation_settings().model_dump_json()
 
 
-def test_approval_decision_must_exist_in_the_decision_records() -> None:
-    approval = _warm().warm_pool
-    assert approval is not None
-    pattern = re.compile(rf"^\| {re.escape(approval.approval_decision)} \|", re.MULTILINE)
+def _decision_is_recorded(decision: object) -> bool:
+    pattern = re.compile(rf"^\| {re.escape(str(decision))} \|", re.MULTILINE)
     records = [_ROOT / "tasks" / "DECISIONS_INDEX.md"]
     records.extend((_ROOT / "tasks" / "archive").glob("DECISIONS_INDEX-*.md"))
-    assert any(
+    return any(
         pattern.search(path.read_text(encoding="utf-8")) for path in records if path.is_file()
     )
 
 
-def test_committed_profiles_keep_the_unload_choice() -> None:
+def test_approval_decision_must_exist_in_the_decision_records() -> None:
+    approval = _warm().warm_pool
+    assert approval is not None
+    assert _decision_is_recorded(approval.approval_decision)
+
+
+# User decisions that approve a resident warm pool in a committed profile. The index rows are
+# prose with no machine-readable marker, so the approving ids are listed here (test-only).
+_WARM_POOL_APPROVALS = frozenset({"388", "399", "400"})
+_WARM_BUDGET_KEYS = ("max_resident_workers", "ram_budget_bytes", "vram_budget_bytes")
+
+
+def _warm_blocks(node: object) -> Iterator[Mapping[str, Any]]:
+    """Every mapping of a parsed profile that selects ``resource_residency: warm_pool``."""
+
+    if isinstance(node, Mapping):
+        if node.get("resource_residency") == "warm_pool":
+            yield node
+        for child in node.values():
+            yield from _warm_blocks(child)
+    elif isinstance(node, list):
+        for child in node:
+            yield from _warm_blocks(child)
+
+
+def _positive_int(value: object) -> bool:
+    return type(value) is int and value >= 1
+
+
+def warm_profile_problems(text: str) -> list[str]:
+    """What is wrong with the warm-pool choices of one committed YAML profile (empty: fine).
+
+    A committed profile may select ``warm_pool`` only when it names an approving user decision
+    that is in the decision index and carries explicit RAM, VRAM, CPU and idle budgets.
+    """
+
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        named = re.search(r"^\s*resource_residency:\s*warm_pool\b", text, re.MULTILINE)
+        return ["unparseable profile selects warm_pool"] if named else []
+    problems: list[str] = []
+    for block in _warm_blocks(data):
+        pool = block.get("warm_pool")
+        if not isinstance(pool, Mapping):
+            problems.append("warm_pool selected without a warm_pool block")
+            continue
+        decision = pool.get("approval_decision")
+        if decision not in _WARM_POOL_APPROVALS:
+            problems.append(f"approval_decision {decision!r} does not approve a warm pool")
+        elif not _decision_is_recorded(decision):
+            problems.append(f"approval_decision {decision!r} is not in the decision index")
+        problems.extend(
+            f"warm_pool.{key} is missing or not a positive integer"
+            for key in (*_WARM_BUDGET_KEYS, "cpu_threads_budget")
+            if not _positive_int(pool.get(key))
+        )
+        grace = block.get("idle_grace_seconds")
+        if type(grace) not in (int, float) or not grace > 0:
+            problems.append("idle_grace_seconds is missing or not positive")
+        if block.get("allow_warm_pool") is not True:
+            problems.append("allow_warm_pool is not true")
+    return problems
+
+
+def test_committed_profiles_keep_the_unload_choice_unless_a_decision_approves_a_pool() -> None:
+    chosen: dict[str, str] = {}
     for path in sorted((_ROOT / "configs").rglob("*.yaml")):
         text = path.read_text(encoding="utf-8")
-        assert not re.search(r"^\s*resource_residency:\s*warm_pool\b", text, re.MULTILINE), path
+        assert warm_profile_problems(text) == [], path
+        for block in _warm_blocks(yaml.safe_load(text)):
+            chosen[path.name] = str(block["warm_pool"]["approval_decision"])
+    # The scan is not vacuous: the H200 concept pool is the one committed warm profile.
+    assert chosen == {"concept-models.h200.example.yaml": "399"}
+
+
+def _warm_profile(**changes: Any) -> str:
+    pool = {
+        "approval_decision": "399",
+        "profile_label": "h200-concept-models",
+        "max_resident_workers": 3,
+        "ram_budget_bytes": 25_769_803_776,
+        "vram_budget_bytes": 12_884_901_888,
+        "cpu_threads_budget": 6,
+        "shared_gpu_residency": "allow",
+        "contention_poll_seconds": 5.0,
+    }
+    block: dict[str, Any] = {
+        "resource_residency": "warm_pool",
+        "idle_grace_seconds": 900.0,
+        "allow_warm_pool": True,
+        "warm_pool": pool,
+    }
+    for key, value in changes.items():
+        target = pool if key in pool else block
+        if value is _GONE:
+            target.pop(key, None)
+        else:
+            target[key] = value
+    return yaml.safe_dump({"section": {"nested": block}})
+
+
+_GONE = object()
+
+
+def test_a_warm_profile_with_an_approving_decision_and_every_budget_is_accepted() -> None:
+    assert warm_profile_problems(_warm_profile()) == []
+    for decision in sorted(_WARM_POOL_APPROVALS):
+        assert warm_profile_problems(_warm_profile(approval_decision=decision)) == []
+    unloading = yaml.safe_dump({"resource_residency": "unload_when_idle"})
+    assert warm_profile_problems(unloading) == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"approval_decision": _GONE},
+        {"approval_decision": "275"},  # a real decision that does not approve this pool
+        {"approval_decision": "999"},
+        {"approval_decision": 399},  # a number, not the id string
+        {"ram_budget_bytes": _GONE},
+        {"vram_budget_bytes": _GONE},
+        {"vram_budget_bytes": None},
+        {"cpu_threads_budget": _GONE},
+        {"cpu_threads_budget": 0},
+        {"max_resident_workers": True},
+        {"idle_grace_seconds": _GONE},
+        {"idle_grace_seconds": 0},
+        {"allow_warm_pool": False},
+        {"warm_pool": _GONE},
+    ],
+)
+def test_a_warm_profile_without_an_approving_decision_or_a_budget_is_refused(
+    changes: dict[str, Any],
+) -> None:
+    assert warm_profile_problems(_warm_profile(**changes)) != []
+
+
+def test_a_warm_profile_is_found_wherever_it_is_nested_or_unparseable() -> None:
+    assert warm_profile_problems("a: [\nresource_residency: warm_pool\n") != []
+    listed = yaml.safe_dump({"profiles": [yaml.safe_load(_warm_profile(approval_decision="999"))]})
+    assert warm_profile_problems(listed) != []
 
 
 @given(
