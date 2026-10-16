@@ -169,3 +169,53 @@ Step 0: settled by the fix brief (PM rulings and finish line); no new unknown.
 - **What was already done:** F1-F5 as above, docs, audit rows, checks.
 - **What the next agent must do:** re-review the delta only (the skip logic in `_spaced_letter_cues`, `_no_family_exempt`, the tokenizer `split` flag); decide on the U+0345-fused residual; run Ubuntu CI.
 - **What must not be repeated:** the Mn/Mc/Me and empty-skeleton sweeps and the F4 sibling list above; the baseline probes of round 0.
+
+## Review 2 (delta)
+
+Reviewer: fresh Sonnet (`claude-sonnet-5-5`, effort not set by the brief, not claimed). Read-only except this section. Scope: `git diff ca29a8af 05ee8eab` (gate, new + accent tests, docs) and the two task-file sections. Last round (decision 112).
+
+**Step 0 (read-only role).** Unknown: none blocking. Plan: (1) all-code-point separator sweep on the letter-run scan, (2) F4 matrix on the seven words, (3) benign/negation/timing regression, (4) U+0345 residual against `a1d69f85`, (5) tests, explore properties, 3 mutants. Finish line: findings, probes, verdict.
+
+### Verdict: ACCEPT (F1-F4 fixed as classes; no finding in the changed lines; one pre-existing P2 residual, R1, outside the delta)
+
+### Findings
+
+**None in the delta.**
+
+**R1 (P2, pre-existing, NOT a regression, residual for a separate small task), `reproduced`.**
+- U+0345 (COMBINING GREEK YPOGEGRAMMENI, Mn) folds to the letter iota, so any cue word with U+0345 fused to a letter has a different skeleton: `noͅ hat`, `notͅ red`, `withoutͅ a hat`, `banͅ hats`, `nͅo hat`, `n ͅo hat`, `z ͅe r o` give `denial_refusal` = `None` and `keyword_refusal` = `None` (HEAD).
+- Present before this task: the same inputs are admitted by the `a1d69f85` gate (scratch copy of the worktree `src` with only the gate file from `a1d69f85`; `noͅ hat`, `notͅ red`, `withoutͅ a hat`, `banͅ hats`, `nͅo hat` all `None`/`None`). The baseline sweep of `no{c} hat` and `not{c} red` over every assigned code point (1932 and 2178 admitted) finds exactly one combining mark, U+0345; everything else admitted is a letter, modifier letter or compatibility symbol that makes a different word (`noa`, `noⓐ`).
+- Reachable today: yes, through `denial_refusal` and `keyword_refusal` on plain text, with one code point and no context needed. It needs a deliberate adversarial input, not natural prose.
+- Grade: P2 (a negation admitted by one code point), unchanged code, so by rule 112(4) not a block for this task; also not a P0/P1 (no authorization or data loss, narrow single code point). Not a COMPOUNDS item either (it is a skeleton fold, not a compound). The author's "a `_skeleton` change would touch all cue words and Greek text" overstates the cost: a fix limited to `_skeleton` of a token that holds Latin letters (drop U+0345 there) leaves Greek text alone.
+- Recommendation: a separate small task (red-first test: each cue word with U+0345 after, before and inside; Greek `ᾳ` still reads as Greek); record it in `docs/generation-pipeline.md` Residuals meanwhile (not there now).
+
+**N1 (nit, no action).** `skipped = skipped or kind is not None` (`generation_keyword_gate.py:~741`): mutant `skipped = True` survives and is equivalent (a new token start always calls `close()`, which resets `skipped`, before it is read). The `kind is not None` is redundant.
+
+### F1-F4 as classes (checked)
+
+- **F1 empty-skeleton separator class.** Sweep: every assigned code point (about 150k, all categories) in seven forms (`n {c} o hat`, `n{c} o hat`, `n {c}o hat`, `b {c} a {c} n`, `z {c}e {c}r {c}o`, `n {c}{c} o`, `n{c}o hat`), `denial_refusal`: the admitted set is only Lu/Ll/Lt/Lm/Lo letters, Nl numerals, So/Sc symbols that fold to other letters (`n a o` is a different word), plus U+0345 **fused** (R1) in the three forms where it touches a letter. Every Mn, Mc, Me, Cf, Cc, Z*, P*, Sk, Sm, Nd/No code point refuses. Spot checks: other combining marks (`n ̀ o hat`, `n ̀́ o hat`, `n ⃝ o hat` Me, `n ः o hat` Mc, `n ̀ͅ o hat`), variation selectors (`n ️ o hat`, `n 󠄀 o hat`), default-ignorables (ZWSP, CGJ U+034F, Mongolian VS U+180B, Hangul filler U+3164), U+0345 as a lone token (`n ͅ o`, `z ͅ e r o`), mixed-script between letters (Hebrew, Cyrillic, Han, Thai, Arabic, chains `n ́ א o`, `n א 中 o`, `b א a א n`): all refuse.
+- **F4 matrix** (seven words x 19 forms, denial/keyword). Plain, upper, title: admitted at denial. NFD/NFKD: admitted at denial (NFC of the raw token is the word), refused by `keyword_refusal` (`compatibility_form`, the query text is not NFC): no leak. Fullwidth, math, circled, superscript `n`, fullwidth word, ZWSP/ZWJ/SHY/VS16/CGJ/tag inside the token (start, middle, last position): refuse in both functions (`RR`). `<ZWSP>` before or after the whole word: admitted at denial only (by design, the control gate refuses it). `NÓ` and `Nơ`: admitted (`NÓ` is then `deixis` on the keyword path, as `nó`). `nơ đỏ`, `NƠ`: admitted in both.
+- **No regression.** `a`, `I`, `x`, `U.S.A.`, `A B C`, `Plan A and B`, `hat ̀ hat`, `a ̀ b`, `I ̀ am`, `x ̀ o x`, `A ́ B`, `I am here`, `the red hat`: admitted in both. `no hat`, `not red`, `n o hat`, `n ̀ o hat`, `without a hat`, `ban hats`: `negation_cue`.
+- **Run time** (`denial_refusal`, Windows): 10x input gives 7-12x time for `a `, `n o `, `n ̀ `, `n ̀o `, `n א א א `, `n ̀ ̀ `, `a ̀ `, a lone mark; one start with 20000 marks 1.5 s; 2000 blocks of `n` + 50 marks 7.2 s. Linear; the skip loop is bounded because every start stops at the first letter that leaves the cue-prefix set.
+
+### Evidence run
+
+- `test_generation_keyword_gate_nofamily.py`, `_accent.py`, `test_generation_keyword_gate.py` through `test_slot.py`, `-n 2`, `-o pythonpath=<worktree>/src`: **1165 passed** (93 s). (The author's wider 2242-test run, including number-sense and ledger files, was not repeated: those files are unchanged in the delta.)
+- `--hypothesis-profile=explore`, the 7 `property` tests of both files: **7 passed** (23 s).
+- Mutants (scratch copy, `PYTHONPATH` and `-o pythonpath` on the scratch `src`, `image_correction.__file__` asserted inside it, new + accent files, `-x -n 2`): M1 `skipped = True`: survived, **equivalent** (N1). M2 `_mark_only` with `any` instead of `all`: **killed** (1 failed). M3 `_spaced_letter_cues` starts at any token (guard `if not _single_letter(first)` removed): **killed** (1 failed).
+- Not rerun by instruction: ruff, mypy. Ubuntu CI `not_run` (second platform; all sweeps use `unicodedata` 15.0.0 here).
+- Scratch `.tmp/nofamily-rev2/` deleted at the end.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| F1-F4 fixed as classes | Clean (full code-point sweep, seven forms) |
+| F4 raw-token exemption, `NÓ`/`Nơ`, invisible and compatibility forms | Clean |
+| Regression: benign, real negation, run time | Clean |
+| Edge and failure paths (`split`, `skipped`, apostrophe views) | Clean (N1 nit) |
+| Skeleton fold of U+0345 | R1 (P2, pre-existing, residual) |
+| Tests, explore properties, mutants | Clean: 2 of 3 killed, 1 equivalent |
+| Docs vs code | Match; R1 missing from Residuals (with R1) |
+| Configuration audit and literal classes | Clean (no deployment value added; `_NO_FAMILY_WORDS` safety-bound) |
+| Lifecycle/cleanup | Clean: background sweeps finished, scratch deleted |
