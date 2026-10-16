@@ -303,7 +303,6 @@ def _store(project_root: Path, project_tmp: Path) -> KnowledgeStore:
             max_read_records=64,
             max_read_connections=3,
             max_write_connections=2,
-            failed_import_blob_policy="retain_content_addressed",
             sqlite_policy=TEST_SQLITE_POLICY,
         ),
     )

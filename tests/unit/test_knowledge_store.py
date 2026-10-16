@@ -73,7 +73,6 @@ def store_limits(**overrides: int) -> KnowledgeStoreLimits:
         "max_read_records": 31,
         "max_read_connections": 3,
         "max_write_connections": 2,
-        "failed_import_blob_policy": "retain_content_addressed",
     }
     values.update(overrides)
     return KnowledgeStoreLimits.model_validate(values)
@@ -520,9 +519,11 @@ def test_store_operational_bounds_reject_zero(field: str) -> None:
         store_limits(**{field: 0})
 
 
-def test_failed_import_blob_lifecycle_policy_is_explicit_and_fail_closed() -> None:
-    with pytest.raises(ValidationError):
-        store_limits(failed_import_blob_policy="delete")  # type: ignore[arg-type]
+@pytest.mark.parametrize("value", ["retain_content_addressed", "delete"])
+def test_removed_failed_import_blob_policy_is_refused_by_name(value: str) -> None:
+    # Safety-bound since R3 Batch 6: retention is not a choice, so the key is gone.
+    with pytest.raises(ValidationError, match="failed_import_blob_policy"):
+        store_limits(failed_import_blob_policy=value)  # type: ignore[arg-type]
 
 
 def test_read_concurrency_limit_uses_injected_busy_timeout(

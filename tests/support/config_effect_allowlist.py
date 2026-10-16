@@ -912,9 +912,6 @@ KNOWLEDGE_EMBEDDING_TEST = (
     + "test_config_r1_edges.py::"
     + "test_external_embedding_profile_rejects_ambiguous_local_or_remote_identity"
 )
-RETRIEVAL_TEST = (
-    _TESTS + "test_external_openai_services.py::test_external_embedding_schema_fails_closed"
-)
 GENERATION_CLIENT_TEST = _TESTS + "test_image_generation.py::test_client_configuration_refusals"
 _GEMINI_TESTS = _TESTS + "test_gemini_model_identities.py::"
 GEMINI_APPROVAL_TEST = _GEMINI_TESTS + "test_gemini_model_id_must_be_both_approved_and_reviewed"
@@ -1079,17 +1076,17 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
     ),
     *_exempt(
-        DEFAULT_DEFECT,
+        SCHEMA_PINNED,
         (
-            "single-value Literal pin of a deployment choice, and nothing in src reads it "
-            "(decision 315: source never pins a choice; R-255)"
+            "format identity of the knowledge index: the snapshot digest, the persisted manifest "
+            "and the threshold-set digest bind these names, and a new value needs a new index "
+            "implementation, not a profile edit (artifact-bound, decision 315)"
         ),
-        "",
+        "315|knowledge_runtime.py|assemble_knowledge_runtime_settings",
         (
             "config.KnowledgeIndexSettings.dense_backend",
             "config.KnowledgeIndexSettings.fusion_algorithm",
             "config.KnowledgeIndexSettings.lexical_backend",
-            "config.KnowledgeStoreSettings.failed_import_blob_policy",
         ),
     ),
     # Section 10 pixel integrity (safety-bound): false is the only admitted value.
@@ -1160,11 +1157,9 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "config.KnowledgeEmbeddingSettings.allow_download",
             # Decision 364(3): the managed listener is the standalone ``embedding`` section; the
             # knowledge copy is validated (limits, ports, keys) and no served path reads it.
             "config.KnowledgeSettings.embedding_service",
-            "config.RetrievalSettings.device",
         ),
     ),
     # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
@@ -1429,12 +1424,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         _TESTS
         + "test_r1_local_routes.py::"
         + "test_named_local_route_refuses_a_ca_bundle_the_client_would_ignore",
-    ),
-    *_gates(
-        "config.RetrievalSettings",
-        "allow_remote_endpoint",
-        "config.py|RetrievalSettings.validate_backend",
-        RETRIEVAL_TEST,
     ),
     *_gates(
         "image_generation_client.GenerationClientSettings",
@@ -1915,18 +1904,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "315|generation_http_client.py|HttpGenerationService.start",
     ),
     *_exempt(
-        DEFAULT_DEFECT,
-        (
-            "no runtime module reads the value: a validator, a resolver output or a tool-free "
-            "copy is all that touches it (F2, F3)"
-        ),
-        "",
-        (
-            "config.RetrievalSettings.embedding_model_path",
-            "config.RetrievalSettings.knowledge_path",
-        ),
-    ),
-    *_exempt(
         "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
         (
             "read only by the diagnostic script (it builds the profile and the ledger from it); "
@@ -1987,17 +1964,6 @@ PINS: tuple[Exemption, ...] = (
     *_exempt(
         SCHEMA_PINNED,
         MARKER_REASON,
-        "315|external_openai_services.py|embedding_config_from_settings",
-        (
-            "config.RetrievalSettings.encoding_format",
-            "config.RetrievalSettings.endpoint_route",
-            "config.RetrievalSettings.external_protocol",
-            "config.RetrievalSettings.protocol_revision",
-        ),
-    ),
-    *_exempt(
-        SCHEMA_PINNED,
-        MARKER_REASON,
         "315|editor_client.py|editor_client_config_from_settings",
         ("config.LocalEditorSettings.external_protocol",),
     ),
@@ -2043,22 +2009,6 @@ PINS: tuple[Exemption, ...] = (
         ),
         "315|sam3_adapter.py|sam3_adapter_config_from_settings",
         ("config.SegmentationSettings.backend",),
-    ),
-    *_exempt(
-        DEFAULT_DEFECT,
-        (
-            "single-value Literal pin of a user or deployment choice (worker count, retry count, "
-            "model, provider, geometry, offline mode, policy); runtime reads the one value, so "
-            "it cannot be changed (decision 315; R-255)"
-        ),
-        "",
-        (
-            "config.KnowledgeApiSettings.server_workers",
-            "config.KnowledgeEmbeddingSettings.transport_retries",
-            "config.ManagedEmbeddingApiSettings.server_workers",
-            "config.RetrievalSettings.backend_extension_policy",
-            "config.RetrievalSettings.transport_retries",
-        ),
     ),
 )
 

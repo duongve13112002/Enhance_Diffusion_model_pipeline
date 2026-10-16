@@ -139,6 +139,7 @@ def build_managed_embedding_settings(
         revision=cast(ManagedEmbeddingRevision, embedding.revision),
         project_root=project_root,
         snapshot_path=snapshot_path,
+        # Safety-bound offline load (section 6): the profile has no download key.
         allow_download=False,
         dimensions=embedding.dimensions,
         instruction=embedding.instruction,
@@ -236,7 +237,6 @@ def assemble_knowledge_runtime_settings(
         max_read_records=knowledge.store.max_read_records,
         max_read_connections=knowledge.store.max_read_connections,
         max_write_connections=knowledge.store.max_write_connections,
-        failed_import_blob_policy=knowledge.store.failed_import_blob_policy,
     )
     embedding = knowledge.embedding
     managed: ManagedEmbeddingSettings | None = None

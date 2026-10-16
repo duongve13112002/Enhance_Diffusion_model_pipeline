@@ -4671,7 +4671,10 @@ class KnowledgeStoreSettings(SqliteSettings):
     max_read_records: StrictInt = Field(gt=0, le=100_000)
     max_read_connections: StrictInt = Field(ge=2, le=1_024)
     max_write_connections: StrictInt = Field(ge=1, le=128)
-    failed_import_blob_policy: Literal["retain_content_addressed"]
+    # safety-bound (R3 Batch 6, decision 315): a failed import never deletes a committed blob.
+    # Blobs are content-addressed and shared across records, and the evidence digests and audit
+    # events name them by hash, so retention is an integrity invariant and not a profile choice
+    # (the former ``failed_import_blob_policy`` key admitted one value and is refused by name).
 
 
 EMBEDDING_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
@@ -4718,7 +4721,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     revision: str | None
     snapshot_path: str | None
-    allow_download: StrictBool | None
+    # No ``allow_download`` key: a served embedding model always loads offline from the verified
+    # snapshot (safety-bound, section 6; ``knowledge_runtime.build_managed_embedding_settings``
+    # passes ``False``); acquisition is the explicit ``embedding-bootstrap`` command.
     dtype: Literal["float32", "float16", "bfloat16"] | None
     allow_tf32: StrictBool = False
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
@@ -4741,7 +4746,10 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     capability_evidence_sha256: str | None
     encoding_format: Literal["float"] | None
     max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
-    transport_retries: Literal[0] | None
+    # External only (null when managed): the SDK retry count, a required profile value
+    # (committed 0). ``KnowledgeSettings`` refuses a count whose (1 + n) x request timeout does
+    # not fit the enclosing knowledge deadline.
+    transport_retries: StrictInt | None = Field(ge=0)
     # ``input_kind_header_v1`` sends raw text plus the role header to this project's own
     # embed-serve, which applies the prompts (R3-E2 PM decision 1).
     backend_extension_policy: Literal["forbid", "input_kind_header_v1"] | None
@@ -4799,7 +4807,6 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         managed = (
             self.revision,
             self.snapshot_path,
-            self.allow_download,
             self.resources,
             self.dtype,
             self.attention_implementation,
@@ -4844,8 +4851,6 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
                 raise ValueError("managed embedding requires every local setting")
             if any(value is not None for value in external) or self.allow_remote_endpoint:
                 raise ValueError("managed embedding cannot claim an external endpoint")
-            if self.allow_download is not False:
-                raise ValueError("managed embedding must be offline")
             assert self.resources is not None
             from .resources import validate_inprocess_embedding_precision
 
@@ -4953,7 +4958,11 @@ class KnowledgeBundleSettings(FrozenConfigModel):
 
 
 class ManagedEmbeddingApiSettings(FrozenConfigModel):
-    """Explicit HTTP boundary for the in-process managed embedding scheduler."""
+    """Explicit HTTP boundary for the in-process managed embedding scheduler.
+
+    The listener always runs one server process (``LISTENER_SERVER_WORKERS``, safety-bound:
+    the admission queue and the scheduler are in-process state); ``server_workers`` is not a key.
+    """
 
     enabled: StrictBool
     bind_host: str | None = Field(default=None, min_length=1, max_length=253)
@@ -4967,7 +4976,6 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
     max_concurrent_requests: StrictInt | None = Field(default=None, ge=2, le=1_024)
     request_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=3_600.0)
     cleanup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=600.0)
-    server_workers: Literal[1] | None
     server_backlog: StrictInt | None = Field(default=None, ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt | None = Field(default=None, ge=1, le=300)
     server_graceful_shutdown_seconds: StrictInt | None = Field(default=None, ge=1, le=600)
@@ -4996,7 +5004,6 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
             self.max_concurrent_requests,
             self.request_timeout_seconds,
             self.cleanup_timeout_seconds,
-            self.server_workers,
             self.server_backlog,
             self.keep_alive_timeout_seconds,
             self.server_graceful_shutdown_seconds,
@@ -5455,6 +5462,8 @@ class KnowledgeCurationLimits(FrozenConfigModel):
 
 
 class KnowledgeApiSettings(FrozenConfigModel):
+    # The listener always runs one server process (``LISTENER_SERVER_WORKERS``, safety-bound:
+    # the admission queue, index builds and ledgers are in-process state); not a profile key.
     bind_host: str = Field(min_length=1, max_length=253)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
@@ -5470,7 +5479,6 @@ class KnowledgeApiSettings(FrozenConfigModel):
     max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
     request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
@@ -5754,6 +5762,8 @@ class KnowledgeConceptRetrievalSettings(FrozenConfigModel):
     sent_concepts: StrictInt = Field(ge=1)
     model_pool_profile: str = Field(min_length=1, max_length=512)
     catalogue_directory: str = Field(min_length=1, max_length=512)
+    # protocol-bound: the wire text ceiling ``concept_retrieval_contracts.MAX_WIRE_TEXT_CHARACTERS``
+    # (config cannot import it; a unit test keeps the two equal).
     max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
     retrieval_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     catalogue_build_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -5836,9 +5846,39 @@ class KnowledgeSettings(FrozenConfigModel):
             if service.bind_host == self.api.bind_host and service.port == self.api.port:
                 raise ValueError("embedding and curator services cannot share one bind address")
             self._validate_embedding_image_limits()
-        elif service.enabled:
-            raise ValueError("external embedding provider cannot enable the managed HTTP service")
+        else:
+            if service.enabled:
+                raise ValueError(
+                    "external embedding provider cannot enable the managed HTTP service"
+                )
+            self._validate_embedding_retries()
         return self
+
+    def _validate_embedding_retries(self) -> None:
+        """Every SDK attempt gets the full embedding timeout, so (1 + n) of them must fit.
+
+        The enclosing deadline is the concept route's ``retrieval_seconds`` when the route exists
+        (it is below the API deadline, ``_validate_concept_retrieval``), else the API deadline.
+        The SDK's own waits between attempts (backoff, a server ``Retry-After``) come on top and
+        cannot be proven at load. Zero retries is exempt: one attempt cannot be a retry that the
+        deadline never lets run, and the route's whole-call deadline already cuts it off (the
+        committed H200 overlay pairs ``retrieval_seconds`` 19.0 with a 60 s attempt timeout).
+        """
+
+        embedding = self.embedding
+        assert embedding.transport_retries is not None
+        if embedding.transport_retries == 0:
+            return
+        concept = self.concept_retrieval
+        deadline = (
+            self.api.request_timeout_seconds if concept is None else concept.retrieval_seconds
+        )
+        worst_case = (1 + embedding.transport_retries) * embedding.request_timeout_seconds
+        if worst_case > deadline:
+            raise ValueError(
+                "embedding transport_retries: (1 + n) x request_timeout_seconds exceeds the "
+                "enclosing knowledge deadline"
+            )
 
     def _validate_concept_retrieval(self) -> None:
         """The concept route and the scope that opens it exist together, inside the API bounds."""
@@ -5931,101 +5971,6 @@ class KnowledgeSettings(FrozenConfigModel):
             raise ValueError("embedding max_image_pixels exceeds the knowledge image limit")
         if not set(embedding.allowed_image_media_types).issubset(limits.allowed_media_types):
             raise ValueError("embedding image media types exceed the knowledge import types")
-
-
-class RetrievalSettings(FrozenConfigModel):
-    backend: Literal["local_semantic_index", "openai_embeddings"] = "local_semantic_index"
-    device: Literal["cpu", "cuda"] | None = "cpu"
-    knowledge_path: str = "./data/knowledge.jsonl"
-    embedding_model_path: str | None = None
-    external_protocol: Literal["openai_embeddings"] | None = None
-    protocol_revision: Literal["openai-3.13.0"] | None = None
-    endpoint_route: Literal["/embeddings"] | None = None
-    base_url: str | None = None
-    allow_remote_endpoint: StrictBool = False
-    service_api_key_file: str | None = None
-    # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
-    tls_ca_bundle_file: str | None = None
-    embedding_model: str | None = None
-    embedding_dimensions: StrictInt | None = Field(default=None, ge=1, le=65_536)
-    encoding_format: Literal["float"] | None = None
-    max_batch_size: StrictInt | None = Field(default=None, ge=1, le=2_048)
-    max_concurrent_requests: StrictInt | None = Field(default=None, ge=2, le=1_024)
-    request_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=3_600)
-    max_input_characters: StrictInt | None = Field(default=None, ge=1, le=16_777_216)
-    max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
-    transport_retries: Literal[0] | None = None
-    backend_extension_policy: Literal["forbid"] | None = None
-
-    @field_validator("transport_retries", mode="before")
-    @classmethod
-    def require_zero_retries(cls, value: object) -> object:
-        if value is not None and (type(value) is not int or value != 0):
-            raise ValueError("external embeddings do not permit automatic retries")
-        return value
-
-    @field_validator("embedding_model", mode="before")
-    @classmethod
-    def reject_unsafe_raw_model_identity(cls, value: object) -> object:
-        if isinstance(value, str):
-            try:
-                validate_openai_model_identifier(value)
-            except ValueError:
-                raise ValueError("embedding model must be an explicit bounded identifier") from None
-        return value
-
-    @model_validator(mode="after")
-    def validate_tls_ca_bundle(self) -> RetrievalSettings:
-        if self.backend == "openai_embeddings" and (
-            "tls_ca_bundle_file" not in self.model_fields_set
-        ):
-            raise ValueError("external retrieval embeddings must declare tls_ca_bundle_file")
-        validate_ca_bundle_setting(
-            self.tls_ca_bundle_file, base_url=self.base_url, label="retrieval embedding"
-        )
-        return self
-
-    @model_validator(mode="after")
-    def validate_backend(self) -> RetrievalSettings:
-        external = (
-            self.external_protocol,
-            self.protocol_revision,
-            self.endpoint_route,
-            self.base_url,
-            self.service_api_key_file,
-            self.embedding_model,
-            self.encoding_format,
-            self.max_batch_size,
-            self.max_concurrent_requests,
-            self.request_timeout_seconds,
-            self.max_input_characters,
-            self.max_response_bytes,
-            self.transport_retries,
-            self.backend_extension_policy,
-        )
-        if self.backend == "local_semantic_index":
-            if self.device is None:
-                raise ValueError("local semantic retrieval requires an explicit device")
-            if any(value is not None for value in external) or self.allow_remote_endpoint:
-                raise ValueError("local semantic retrieval cannot claim an external endpoint")
-            return self
-
-        from image_correction.qwen_client import validate_base_url
-
-        if self.device is not None or self.embedding_model_path is not None:
-            raise ValueError("external embeddings cannot claim a local device or model path")
-        if any(value is None for value in external):
-            raise ValueError("external embeddings require every protocol setting explicitly")
-        if not self.allow_remote_endpoint:
-            raise ValueError("external embeddings require remote endpoint approval")
-        assert self.base_url is not None
-        validate_base_url(self.base_url, allow_remote_endpoint=True)
-        assert self.embedding_model is not None
-        try:
-            validate_openai_model_identifier(self.embedding_model)
-        except ValueError:
-            raise ValueError("embedding model must be an explicit bounded identifier") from None
-        return self
 
 
 class PolicySettings(FrozenConfigModel):
@@ -7956,8 +7901,6 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     if settings.editor.openai_images is not None:
         destinations.append(settings.editor.openai_images)
     destinations.extend(settings.editor.openai_images_routes.values())
-    if settings.retrieval.backend == "openai_embeddings":
-        destinations.append(settings.retrieval)
     if (
         settings.knowledge is not None
         and settings.knowledge.embedding.provider == "openai_embeddings"
@@ -8818,7 +8761,6 @@ class RuntimeSettings(FrozenConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     ocr: OcrSettings | None = Field(default=None, exclude_if=lambda value: value is None)
-    retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings(
         preservation_mode="semantic", allow_global_edit=False, allow_partial_result=False
     )
@@ -9280,10 +9222,6 @@ class RuntimeSettings(FrozenConfigModel):
             or self.model_setup.hf_token_file is not None
         ):
             raise ValueError("loopback test security excludes model acquisition and HF tokens")
-        if self.knowledge is not None and self.knowledge.embedding.allow_download is True:
-            raise ValueError("loopback test security excludes embedding acquisition")
-        if self.embedding is not None and self.embedding.engine.allow_download is True:
-            raise ValueError("loopback test security excludes embedding acquisition")
 
         listeners: list[object] = []
         if self.vision is not None and self.vision.service is not None:
@@ -10201,7 +10139,6 @@ class RuntimeSettings(FrozenConfigModel):
             (images.base_url, images.service_api_key_file)
             for images in self.editor.openai_images_bindings()
         )
-        bindings.append((self.retrieval.base_url, self.retrieval.service_api_key_file))
         if self.knowledge is not None:
             embedding = self.knowledge.embedding
             bindings.append((embedding.base_url, embedding.service_api_key_file))
@@ -11164,11 +11101,6 @@ def resolve_runtime_settings(
             settings.editor.gemini.api_key_file,
         )
     components: dict[str, Path] = {}
-    if settings.knowledge is None:
-        components["knowledge"] = project_paths.resolve(
-            settings.retrieval.knowledge_path,
-            approved_directories={"data"},
-        )
     if settings.knowledge is not None:
         components.update(
             knowledge_database=project_paths.resolve(
@@ -11301,7 +11233,6 @@ def resolve_runtime_settings(
         "segmentation_snapshot": (
             segmentation.model_snapshot_path if segmentation is not None else None
         ),
-        "embedding_model": settings.retrieval.embedding_model_path,
     }
     if settings.vision is not None:
         optional_model_paths.update(
@@ -11507,12 +11438,6 @@ def resolve_runtime_settings(
                 service_paths,
                 images.service_api_key_file,
             )
-    if settings.retrieval.backend == "openai_embeddings":
-        assert settings.retrieval.service_api_key_file is not None
-        credentials["embedding_service"] = _resolve_direct_secret(
-            service_paths,
-            settings.retrieval.service_api_key_file,
-        )
     dino_client = (
         None
         if settings.generation_pipeline is None
@@ -11638,8 +11563,6 @@ def load_runtime_settings(
         if missing_sam_admission:
             missing_key = sorted(missing_sam_admission)[0]
             raise ConfigurationError(f"segmentation must declare {missing_key} explicitly")
-    if service_profile is None and not isinstance(raw.get("retrieval"), dict):
-        raise ConfigurationError("configuration must declare retrieval explicitly as a mapping")
     # R2 WP9: the paid diagnostic arm is declared in every profile, and an enabled
     # block is accepted only from an ignored evaluation profile file, so no tracked
     # development or production profile can switch it on.

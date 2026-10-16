@@ -79,6 +79,10 @@ class OpenAIEmbeddingConfig(BaseModel):
     request_timeout_seconds: StrictFloat
     max_input_characters: StrictInt
     max_response_bytes: StrictInt
+    # SDK ``max_retries`` of both transports (timeouts, connection errors, 408/409/429/5xx);
+    # an embedding request is idempotent. Each attempt gets the full ``request_timeout_seconds``
+    # and the SDK waits between attempts (backoff up to 8 s, or a server ``Retry-After`` up to
+    # 120 s), so the profile validator bounds (1 + n) x timeout by the enclosing deadline.
     transport_retries: StrictInt
     # ``forbid`` sends the plain OpenAI request. ``input_kind_header_v1`` adds only the
     # project role header for this project's own embed-serve, which then owns the prompts
@@ -120,8 +124,8 @@ class OpenAIEmbeddingConfig(BaseModel):
             0.0 < self.request_timeout_seconds <= 3_600.0
         ):
             raise ValueError("request_timeout_seconds must be finite and in (0, 3600]")
-        if self.transport_retries != 0:
-            raise ValueError("automatic embedding transport retries are disabled")
+        if self.transport_retries < 0:
+            raise ValueError("transport_retries cannot be negative")
         return self
 
 
@@ -373,7 +377,7 @@ class _OfficialEmbeddingTransport:
             webhook_secret="",
             base_url=config.base_url,
             timeout=config.request_timeout_seconds,
-            max_retries=0,
+            max_retries=config.transport_retries,
             default_headers={},
             default_query={},
             http_client=DefaultHttpxClient(
@@ -412,7 +416,7 @@ class _OfficialEmbeddingTransport:
 
 
 class _OfficialAsyncEmbeddingTransport:
-    """OpenAI 3.13.0 transport with redirects, ambient proxying and retries disabled."""
+    """OpenAI 3.13.0 transport with redirects and ambient proxying disabled."""
 
     def __init__(
         self,
@@ -440,7 +444,7 @@ class _OfficialAsyncEmbeddingTransport:
             webhook_secret="",
             base_url=config.base_url,
             timeout=config.request_timeout_seconds,
-            max_retries=0,
+            max_retries=config.transport_retries,
             default_headers={},
             default_query={},
             http_client=self._http_client,
