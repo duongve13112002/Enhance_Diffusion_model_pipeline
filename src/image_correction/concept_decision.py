@@ -18,14 +18,15 @@ word window (not vetoed) shows all of the following:
    its reranker top when that reaches ``min_rerank_probability``, together with every
    candidate within ``min_rerank_margin`` of it, whatever the cosine gate says; a longer
    span that the reranker reads as another concept is evidence against the shorter one.
-6. the window is not an ambiguous unaccented-cue window (``concept_mentions`` rule 6), or
-   its ``negation_check`` is ``passed``. An ambiguous window only adds candidates: it never
-   claims, so it vetoes nothing and never hides the whole-prompt fallback. ``window_evidence``
-   binds the check to the mention window, so an ambiguous window cannot be marked
-   ``not_required``.
+6. the window is not flagged (an ambiguous unaccented-cue window, ``concept_mentions`` rule 6,
+   or a window of an unverifiable script, rule 3), or its ``negation_check`` is ``passed``.
+   A flagged window only adds candidates until its check passes: it never claims, so it
+   vetoes nothing. ``window_evidence`` binds the check to both flags of the mention window,
+   so a flagged window cannot be marked ``not_required``, whatever its kind.
 
-The whole-prompt window is a fallback. It is read only when no word window claims any
-concept, and then under rules 1-4. A reranker failure, more accepted concepts than
+The whole-prompt window is a fallback. It is read only when no word window produced a hit and
+none claims any concept (an accepted flagged window is a hit, an unaccepted one is not), and
+then under rules 1-4 and 6. A reranker failure, more accepted concepts than
 ``max_concepts_per_prompt``, or no accepted window gives ``no_concept`` with one reason.
 """
 
@@ -157,8 +158,6 @@ class WindowEvidence:
             raise ValueError("window kind is unknown")
         if self.negation_check not in NEGATION_CHECKS:
             raise ValueError("window negation check is unknown")
-        if self.kind == "whole" and self.negation_check != "not_required":
-            raise ValueError("the whole-prompt window is never an ambiguous window")
         ids = [candidate.concept_id for candidate in self.candidates]
         if len(set(ids)) != len(ids):
             raise ValueError("a window lists one concept once")
@@ -174,16 +173,18 @@ def window_evidence(
     *,
     negation_check: Literal["not_run", "passed", "failed"] | None,
 ) -> WindowEvidence:
-    """Evidence of one mention window; the check state follows ``negation_ambiguous``.
+    """Evidence of one mention window; the check state follows both window flags.
 
-    A plain window takes no check (None); an ambiguous one must name its check state.
+    A plain window takes no check (None). A window flagged ``negation_ambiguous`` (rule 6) or
+    ``negation_unverifiable`` (rule 3), of any kind, must name its check state: no check
+    exists for an unverifiable script today, so it stays ``not_run`` and never accepts.
     """
 
     if not isinstance(window, MentionWindow):
         raise TypeError("window must be a MentionWindow")
-    if window.negation_ambiguous:
+    if window.negation_ambiguous or window.negation_unverifiable:
         if negation_check not in ("not_run", "passed", "failed"):
-            raise ValueError("an ambiguous window needs a negation check state")
+            raise ValueError("a flagged window needs a negation check state")
         state: NegationCheck = negation_check
     elif negation_check is not None:
         raise ValueError("a plain window takes no negation check")
@@ -315,13 +316,17 @@ def decide_concepts(
             reasons.add(CONTAINED_MENTION_VETOED)
             continue
         hits.append((window, status.accepted, status.margin))
-    if not any(statuses[id(window)].claimed for window in words if not window.ambiguous):
+    if not hits and not any(
+        statuses[id(window)].claimed for window in words if not window.ambiguous
+    ):
         for window in windows:
             if window.kind != "whole":
                 continue
             status = statuses[id(window)]
             if status.accepted is None:
                 reasons.add(status.reason or NO_CANDIDATES)
+            elif window.ambiguous and window.negation_check != "passed":
+                reasons.add(NEGATION_CHECK_NOT_PASSED)
             else:
                 hits.append((window, status.accepted, status.margin))
     best: dict[str, tuple[WindowEvidence, ScoredCandidate, float]] = {}
