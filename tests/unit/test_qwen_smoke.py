@@ -39,6 +39,7 @@ from tests.config_factories import (
     managed_vision_settings,
     verification_settings,
 )
+from tests.support.bounded_io import bounded_readline
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -729,12 +730,14 @@ def test_windows_rss_sampler_observes_committed_child_allocation() -> None:
     try:
         assert child.stdout is not None
         assert child.stdin is not None
-        assert child.stdout.readline().strip() == "ready"
+        assert bounded_readline(child.stdout, what="the child's ready line").strip() == "ready"
         before = smoke_module._process_rss_bytes(child.pid)
         assert before is not None
         child.stdin.write("allocate\n")
         child.stdin.flush()
-        assert child.stdout.readline().strip() == "allocated"
+        assert bounded_readline(child.stdout, what="the child's allocated line").strip() == (
+            "allocated"
+        )
         after = smoke_module._process_rss_bytes(child.pid)
         assert after is not None
         assert after >= before + (16 * 1024 * 1024)

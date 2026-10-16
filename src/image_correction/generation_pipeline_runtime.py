@@ -68,6 +68,8 @@ from image_correction.generation_acceptance import (
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
 from image_correction.generation_pipeline import (
     CAP_ENHANCEMENT_TIMEOUT,
+    CAP_ENHANCEMENT_UNAVAILABLE,
+    PLANNER_UNAVAILABLE,
     GeneratedChunk,
     GenerationCorrector,
     GenerationPipelineService,
@@ -130,6 +132,7 @@ from image_correction.image_headers import read_encoded_image_header
 from image_correction.knowledge_auto_bundles import AutoBundleRights
 from image_correction.prompt_enhancement import (
     ENHANCEMENT_OVERRUN_REASONS,
+    ENHANCEMENT_SKIPPED_REASONS,
     ENHANCEMENT_TIMING_SINK,
     PromptEnhancer,
     prompt_budget_refusal,
@@ -418,7 +421,7 @@ class ProductionGenerationStages:
         except PlannerBusyError:
             raise StageFailureError("planner_busy") from None
         except PlannerProviderError:
-            raise StageFailureError("planner_unavailable") from None
+            raise StageFailureError(PLANNER_UNAVAILABLE) from None
         except ValueError:
             raise StageFailureError("planner_request_invalid") from None
         provider_id, model_id = _planner_identity(ledger)
@@ -732,10 +735,17 @@ class ProductionGenerationStages:
                 self._enhancement_timing.pop(context.job_id, None)
             enhanced = result.enhanced_prompt
             lineage = dict(result.lineage)
-            if enhanced is None and lineage.get("reason") in ENHANCEMENT_OVERRUN_REASONS:
+            fallback_reason = lineage.get("reason")
+            fallback_reason = fallback_reason if isinstance(fallback_reason, str) else None
+            if enhanced is None and fallback_reason in ENHANCEMENT_OVERRUN_REASONS:
                 # The enhancer ran out of time: the plain prompt is used, and the job is
                 # capped so it can never end as a plain completion.
                 caps.append(CAP_ENHANCEMENT_TIMEOUT)
+            elif enhanced is None and fallback_reason not in ENHANCEMENT_SKIPPED_REASONS:
+                # Fail closed (decisions 130, 375, E3): every other fallback, whatever its
+                # reason, uses the plain prompt and caps the job, so it is delivered
+                # ``unverified``, never as a pass. Only a deliberate skip is exempt.
+                caps.append(CAP_ENHANCEMENT_UNAVAILABLE)
             shown = lineage.get("reference_images")
             if isinstance(shown, list):
                 saw = tuple(range(1, len(shown) + 1))

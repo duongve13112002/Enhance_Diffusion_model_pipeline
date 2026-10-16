@@ -27,6 +27,7 @@ from image_correction.editor_worker_protocol import (
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
 from image_correction.resource_envelope import ResourceAdmissionError
 from image_correction.sam3_process_ownership import WindowsOwnedProcess
+from tests.support.bounded_io import bounded_readline
 
 _FIXTURE_PROGRAM = r"""
 import sys
@@ -198,7 +199,8 @@ def test_windows_editor_callsite_owns_venv_interpreter_and_descendant(
         job = adapter._job
         assert isinstance(process, WindowsOwnedProcess) and job is not None
         assert process.stdout is not None
-        interpreter_pid, descendant_pid = map(int, process.stdout.readline().split())
+        line = bounded_readline(process.stdout, what="the owned interpreter's pid line")
+        interpreter_pid, descendant_pid = map(int, line.split())
         assert {process.pid, interpreter_pid, descendant_pid} <= set(job.process_ids())
     finally:
         adapter._stop("closed", graceful=False)

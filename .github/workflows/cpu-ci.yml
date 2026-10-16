@@ -32,7 +32,8 @@ permissions:
 
 env:
   # Decision 269: number of test shards per OS; equals the length of matrix.shard.
-  CI_SHARD_TOTAL: "2"
+  # Decision 390 (2026-10-16): 4 shards per OS, because 2 shards took close to 2 hours.
+  CI_SHARD_TOTAL: "4"
 
 jobs:
   test:
@@ -49,7 +50,7 @@ jobs:
         os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["windows-latest", "ubuntu-24.04"]') || fromJSON('["ubuntu-24.04"]') }}
         # User decision 269 (2026-10-11): the test step runs as parallel shards per OS.
         # The workflow-level CI_SHARD_TOTAL must equal the length of this list.
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     env:
       PIP_REQUIRE_VIRTUALENV: "1"
       PYTHONNOUSERSITE: "1"
@@ -152,10 +153,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $shardArgs = "@.tmp/ci-shard.txt"
           $cov = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-report=", "--cov-fail-under=0") }
-          & $python -m pytest -q -rfE --tb=line -n 2 --durations=30 -m "not serial_lifecycle" @cov $shardArgs
+          # Ubuntu only: dump every thread's stack when one test stalls for 15 minutes (the
+          # Windows guard in tests/conftest.py refuses the timer, which crashes CPython 3.12.10).
+          $stall = if ($IsWindows) { @() } else { @("-o", "faulthandler_timeout=900") }
+          & $python -m pytest -q -rfE --tb=line -n 2 --durations=30 -m "not serial_lifecycle" @stall @cov $shardArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $covAppend = if ($IsWindows) { @() } else { @("--cov=image_correction", "--cov-append", "--cov-report=", "--cov-fail-under=0") }
-          & $python -m pytest -q -rfE --tb=line --durations=15 -m serial_lifecycle @covAppend $shardArgs
+          & $python -m pytest -q -rfE --tb=line --durations=15 -m serial_lifecycle @stall @covAppend $shardArgs
           if ($LASTEXITCODE -eq 5) { Write-Host "No serial_lifecycle tests in this shard." }
           elseif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not $IsWindows) { Move-Item -LiteralPath .coverage -Destination ".coverage.shard${{ matrix.shard }}" }

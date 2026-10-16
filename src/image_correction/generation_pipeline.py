@@ -71,7 +71,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, Final, Protocol, TypeVar
+from typing import Any, Final, NoReturn, Protocol, TypeVar
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
@@ -80,6 +80,7 @@ from image_correction.config import (
 )
 from image_correction.deliverable_label import (
     LABEL_AWAITING_REVIEW,
+    LABEL_UNVERIFIED,
     REQUIREMENT_ID,
     SELECTION_TIE_GENERATION_WINS,
     DeliverableLabel,
@@ -105,6 +106,7 @@ from image_correction.generation_acceptance import (
     verdict_measurement_flags,
 )
 from image_correction.generation_jobs import (
+    NO_VERDICT_STATES,
     RESUMABLE_STATES,
     TERMINAL_STATES,
     GenerationArtifactError,
@@ -214,6 +216,10 @@ CAP_RETRIEVAL_UNAVAILABLE: Final = "retrieval_unavailable"
 CAP_REFERENCE_NOT_ASSIGNABLE: Final = "reference_not_assignable"
 CAP_REFERENCES_NOT_VERIFIED: Final = "references_not_verified"
 CAP_ENHANCEMENT_TIMEOUT: Final = "enhancement_timeout"
+CAP_ENHANCEMENT_UNAVAILABLE: Final = "enhancement_unavailable"
+# Protocol-bound stage failure code of an unreachable planner (E3): the one planning failure
+# that degrades to a plain-prompt, unverified delivery instead of ending the job.
+PLANNER_UNAVAILABLE: Final = "planner_unavailable"
 CAP_VERIFICATION_TIMEOUT: Final = "verification_timeout"
 # Protocol-bound: the enhancement modes that admit a caller-supplied enhanced prompt.
 _CALLER_ENHANCED_MODES: Final = frozenset({"caller_supplied", "caller_or_vlm"})
@@ -1173,6 +1179,9 @@ _LABEL_STATES: Final[Mapping[GenerationJobState, GenerationLabelState]] = {
     GenerationJobState.NEEDS_REVIEW: "needs_review",
     GenerationJobState.NOT_COMPLETED: "not_completed",
     GenerationJobState.AWAITING_SELECTION: "awaiting_selection",
+    # Q2 (decision 378): a failed job delivers a candidate only when the store still holds it
+    # intact; without one it ends imageless (the caller of ``_choose_deliverable`` decides).
+    GenerationJobState.FAILED: "failed",
 }
 
 
@@ -1265,7 +1274,7 @@ def _unmet_ids(
 def _choose_deliverable(
     decision: _Decision,
     *,
-    verdict: CandidateVerdict | _RestoredVerdict,
+    verdict: CandidateVerdict | _RestoredVerdict | None,
     candidate_index: int | None,
     candidate_sha256: str | None,
     caps: Sequence[str],
@@ -1282,10 +1291,24 @@ def _choose_deliverable(
     correction's from a bound correction pass or from the correction store's own record with
     a claimed ``passed`` demoted. Both digests are recorded either way. A correction that
     returns the generation candidate's bytes is no other image and never wins.
+
+    A ``failed`` job (Q2) ended without a usable verdict: its candidate, which the caller has
+    re-verified against the store, is delivered as ``unverified`` with the failure reason and
+    never as a correction image, an unmet list or a pass.
     """
 
     label_state = _LABEL_STATES.get(decision.state)
     if label_state is None or candidate_index is None or candidate_sha256 is None:
+        return None
+    if label_state == "failed":
+        failed = generation_label_for(
+            "failed",
+            gate_passed=False,
+            defect_reasons=(decision.reason,),
+            cap_reasons=tuple(caps),
+        )
+        return _Delivery("generation", candidate_index, candidate_sha256, failed, candidate_sha256)
+    if verdict is None:
         return None
     unmet, unmet_available = _unmet_ids(verdict, candidate_sha256)
     own = generation_label_for(
@@ -2160,6 +2183,9 @@ class GenerationPipelineService:
         job = await self.get(actor_id, job_id)
         if job.state not in _RESULT_STATES:
             raise GenerationPipelineError("job_has_no_result", 409)
+        return await self._candidate_blob(job_id, index)
+
+    async def _candidate_blob(self, job_id: str, index: int) -> tuple[bytes, str]:
         if type(index) is not int or index < 0:
             raise GenerationPipelineError("candidate_index_invalid", 400)
         try:
@@ -2188,11 +2214,18 @@ class GenerationPipelineService:
         client never receives an image or a label the job did not declare."""
 
         job = await self.get(actor_id, job_id)
-        if job.state not in _RESULT_STATES:
+        no_verdict = job.state in NO_VERDICT_STATES
+        if job.state not in _RESULT_STATES and not no_verdict:
             raise GenerationPipelineError("job_has_no_result", 409)
         deliverable = deliverable_record(job)
         if deliverable is None:
-            raise GenerationPipelineError("job_has_no_deliverable", 409)
+            # A timed-out job that kept no image still has no result (its code is unchanged).
+            raise GenerationPipelineError(
+                "job_has_no_result"
+                if job.state is GenerationJobState.TIMED_OUT
+                else "job_has_no_deliverable",
+                409,
+            )
         digest = deliverable.get("sha256")
         index = deliverable.get("candidate_index")
         if (
@@ -2210,8 +2243,17 @@ class GenerationPipelineService:
             label.label == LABEL_AWAITING_REVIEW
         ) != (state_label == "awaiting_selection"):
             raise GenerationPipelineError("deliverable_label_inconsistent", 500)
+        if no_verdict and (
+            label.label != LABEL_UNVERIFIED or deliverable.get("kind") != "generation"
+        ):
+            # A failed or recovered timed-out job delivers nothing but its own candidate,
+            # labelled unverified.
+            raise GenerationPipelineError("deliverable_label_inconsistent", 500)
         if deliverable.get("kind") == "generation":
-            data, media_type = await self.candidate_bytes(actor_id, job_id, index)
+            if no_verdict:
+                data, media_type = await self._candidate_blob(job_id, index)
+            else:
+                data, media_type = await self.candidate_bytes(actor_id, job_id, index)
         else:
             correction_job_id = deliverable.get("correction_job_id")
             if (
@@ -2492,11 +2534,13 @@ class GenerationPipelineService:
         except Exception as error:
             logger.error("generation job %s resume failed: %s", job.job_id, type(error).__name__)
             reason = RESUME_FAILED
+        # Q2: the claimed record names the candidates stored so far; a verified one is delivered.
+        delivered = await self._db(self._store.failed_deliverable_update, claimed, reason)
         await self._finalize(
             job.job_id,
             GenerationJobState.FAILED,
             reason,
-            {**claimed.record, "failure": reason, "recovered": True},
+            {**claimed.record, "failure": reason, "recovered": True, **delivered},
         )
         return job.job_id, GenerationJobState.FAILED, reason
 
@@ -2986,6 +3030,12 @@ class GenerationPipelineService:
             except _StageOverrunError:
                 # No ledger exists, so nothing can be generated or verified: failed (F1).
                 raise StageFailureError("planning_timeout") from None
+            except StageFailureError as error:
+                if error.code != PLANNER_UNAVAILABLE:
+                    raise
+                if error.evidence is not None:
+                    run.record["failure_evidence"] = error.evidence
+                await self._generate_without_planner(run, limits)
             if plan.ledger.enhanced_prompt_id is not None:
                 raise StageFailureError("ledger_binding_mismatch")
             trusted = is_trusted_generation_ledger(plan.ledger)
@@ -3133,6 +3183,27 @@ class GenerationPipelineService:
             await self._conclude(pending, selection)
             return
         await self._await_selection(pending)
+
+    async def _generate_without_planner(self, run: _Run, limits: GeneratorLimits) -> NoReturn:
+        """E3, planner down: no ledger exists, so retrieval, enhancement and verification
+        cannot run. The job still generates from the plain prompt, with no reference, and ends
+        ``completed_unverified`` with the reason ``planner_unavailable`` (decision 375): an
+        image nobody verified is delivered labelled so, never passed. With no candidate the
+        generator's own failure ends the job (``failed``), as it does with a planner."""
+
+        prompt = run.submission.prompt
+        run.caps.add(PLANNER_UNAVAILABLE)
+        run.record["retrieval"] = {"status": "skipped", "reason": PLANNER_UNAVAILABLE}
+        run.record["prompt"] = {
+            "enhanced_prompt_sha256": None,
+            "generator_prompt_sha256": _sha256_text(prompt),
+            "send_references": False,
+            "lineage": {"reason": PLANNER_UNAVAILABLE},
+        }
+        await self._advance(run, GenerationJobState.GENERATING)
+        await self._generate(run, limits, prompt, ())
+        run.record["caps"] = sorted(run.caps)
+        raise _UnverifiedError(PLANNER_UNAVAILABLE)
 
     async def _count_reseed(
         self,
@@ -3966,6 +4037,12 @@ class GenerationPipelineService:
             update["result"]["generation_passed"] = generation.passed
         # Every job that has an image delivers it: the label comes from the one label writer,
         # and the record is written in the same terminal write as the state.
+        if (
+            state is GenerationJobState.FAILED
+            and stored is not None
+            and not await self._candidate_intact(run.job_id, stored.index, stored.sha256)
+        ):
+            stored = None  # Q2: a candidate the store no longer holds intact is not delivered
         delivery = _choose_deliverable(
             decision,
             verdict=verdict,
@@ -4337,7 +4414,39 @@ class GenerationPipelineService:
             update["deliverable"] = _Delivery(
                 "generation", first.index, first.sha256, label, first.sha256
             ).document(state)
+        elif state is GenerationJobState.FAILED and run.candidates:
+            # Q2: the run failed after it stored a candidate. Deliver the first one, labelled
+            # unverified with the failure reason, only if the store still holds it intact.
+            first = run.candidates[0]
+            delivery = (
+                _choose_deliverable(
+                    _Decision(state, reason),
+                    verdict=None,
+                    candidate_index=first.index,
+                    candidate_sha256=first.sha256,
+                    caps=tuple(sorted(run.caps)),
+                )
+                if await self._candidate_intact(run.job_id, first.index, first.sha256)
+                else None
+            )
+            if delivery is not None:
+                update["result"] = {
+                    "selected_candidate": first.index,
+                    "selection_status": "unverified_default",
+                    "passed": False,
+                    "reason_codes": [reason],
+                    "label": delivery.label.label,
+                }
+                update["deliverable"] = delivery.document(state)
         await self._finalize(run.job_id, state, reason, update)
+
+    async def _candidate_intact(self, job_id: str, index: int, sha256: str) -> bool:
+        """True when the store still holds the candidate byte for byte (fail closed on error)."""
+
+        try:
+            return bool(await self._db(self._store.candidate_intact, job_id, index, sha256))
+        except (GenerationJobStoreError, OSError, ValueError):
+            return False
 
     # --- restored manual-selection waits (decisions 245, 247) --------------------------
 
@@ -4383,8 +4492,47 @@ class GenerationPipelineService:
                 job_id,
                 GenerationJobState.FAILED,
                 "internal_error",
-                {**wait.record, "failure": "internal_error"},
+                {
+                    **wait.record,
+                    "failure": "internal_error",
+                    **await self._restored_failed(wait, "internal_error"),
+                },
             )
+
+    async def _restored_failed(self, wait: _RestoredWait, reason: str) -> dict[str, Any]:
+        """Q2 for a restored wait that failed with ``reason``: the first ranked candidate the
+        store still holds intact (digest-bound, as for every other failed job), as the
+        ``unverified`` image of the failed job. No intact candidate: no image."""
+
+        caps = wait.record.get("caps")
+        cap_reasons = (
+            tuple(sorted(item for item in caps if isinstance(item, str)))
+            if isinstance(caps, list)
+            else ()
+        )
+        for index, digest in wait.ranking:
+            if not await self._candidate_intact(wait.job_id, index, digest):
+                continue
+            delivery = _choose_deliverable(
+                _Decision(GenerationJobState.FAILED, reason),
+                verdict=None,
+                candidate_index=index,
+                candidate_sha256=digest,
+                caps=cap_reasons,
+            )
+            if delivery is None:
+                return {}
+            return {
+                "deliverable": delivery.document(GenerationJobState.FAILED),
+                "result": {
+                    "selected_candidate": index,
+                    "selection_status": "unverified_default",
+                    "passed": False,
+                    "reason_codes": [reason],
+                    "label": delivery.label.label,
+                },
+            }
+        return {}
 
     async def _recheck_restored(self, wait: _RestoredWait, candidate_index: int) -> _Recheck:
         """Re-hash everything a restored pass would stand on; no state is changed here.
@@ -4457,11 +4605,18 @@ class GenerationPipelineService:
         """
 
         if recheck.failure == _ITEM_CANDIDATE:
+            # Q2: the chosen candidate is lost, another stored one may be intact.
+            reason = "restored_candidate_unavailable"
             await self._finalize(
                 wait.job_id,
                 GenerationJobState.FAILED,
-                "restored_candidate_unavailable",
-                {**wait.record, "failure": "restored_candidate_unavailable", "restored": True},
+                reason,
+                {
+                    **wait.record,
+                    "failure": reason,
+                    "restored": True,
+                    **await self._restored_failed(wait, reason),
+                },
             )
             return
         raw_caps = wait.record.get("caps")
@@ -5022,11 +5177,13 @@ def _generation_view(record: Mapping[str, Any]) -> dict[str, Any] | None:
 __all__ = [
     "CAP_DEADLINE",
     "CAP_ENHANCEMENT_TIMEOUT",
+    "CAP_ENHANCEMENT_UNAVAILABLE",
     "CAP_N_INCOMPLETE",
     "CAP_REFERENCE_NOT_ASSIGNABLE",
     "CAP_RETRIEVAL_UNAVAILABLE",
     "CAP_VERIFICATION_TIMEOUT",
     "PERSIST_FAILED",
+    "PLANNER_UNAVAILABLE",
     "CorrectionHandoff",
     "CorrectionOutcome",
     "GeneratedChunk",

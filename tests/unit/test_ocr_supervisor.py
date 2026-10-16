@@ -34,6 +34,7 @@ from image_correction.ocr_service import OcrService
 from image_correction.ocr_settings import OcrSettings
 from image_correction.paths import ProjectPaths
 from image_correction.sam3_process_ownership import WindowsJob
+from tests.support.bounded_io import bounded_readline
 from tests.support.fake_ocr_backend import code_of, settings_for, uri
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -822,7 +823,7 @@ def test_a_hard_killed_front_does_not_leave_a_busy_worker_behind(tmp_path: Path)
     worker: int | None = None
     try:
         assert front.stdout is not None
-        line = front.stdout.readline()
+        line = bounded_readline(front.stdout, what="the OCR front's WORKER line")
         assert line.startswith("WORKER "), line
         worker = int(line.split()[1])
         assert sup.process_alive(worker)

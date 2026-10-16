@@ -1592,7 +1592,12 @@ def test_held_lock_message_names_concurrent_stale_unreadable_and_unprovisioned(
     lock.write_text(json.dumps({"pid": os.getpid()}), encoding="ascii")
     assert "concurrent reference invocation holds the lock" in refused()
     child = subprocess.Popen([sys.executable, "-c", "pass"])
-    child.wait()
+    try:
+        child.wait(timeout=60)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
     lock.write_text(json.dumps({"pid": child.pid}), encoding="ascii")
     message = refused()
     assert "stale invocation lock remains after a crashed run" in message
@@ -1668,7 +1673,12 @@ def test_oversized_lock_record_is_read_bounded_and_never_a_live_owner(
 
 def test_process_liveness_probe_distinguishes_a_running_and_an_exited_process() -> None:
     child = subprocess.Popen([sys.executable, "-c", "pass"])
-    child.wait()
+    try:
+        child.wait(timeout=60)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
     assert module._process_is_alive(os.getpid())
     assert not module._process_is_alive(child.pid)
     assert not module._process_is_alive(0)

@@ -264,6 +264,14 @@ ENHANCER_SHUTDOWN_TIMEOUT: Final = "enhancer_shutdown_timeout"
 ENHANCEMENT_OVERRUN_REASONS: Final = frozenset(
     {"timeout", "refused_deadline_exceeded", ENHANCER_STARTUP_TIMEOUT, ENHANCER_SHUTDOWN_TIMEOUT}
 )
+# Fail-closed cap rule (decisions 130, 375, E3): an enhancement that ends without an enhanced
+# prompt falls back to the plain prompt, and the job is capped ``enhancement_unavailable`` (an
+# overrun keeps its own cap) so it never ends as a plain completion. Only a fallback that
+# nothing failed in is exempt: the caller or the profile chose no enhancement and no enhancer
+# ran. This is the whole allowlist; every other reason, including one added later or one this
+# module has never emitted, caps. A working enhancer whose answer the checks rejected
+# (``invalid_output``, ``candidate_*``) is capped too: its plain fallback is a degraded run.
+ENHANCEMENT_SKIPPED_REASONS: Final = frozenset({"disabled", "no_enhanced_prompt_supplied"})
 # Startup outcomes of the managed server that are deadline overruns, not server defects.
 _STARTUP_DEADLINE_OUTCOMES: Final = frozenset({"gpu_lease_timeout", "readiness_deadline_exceeded"})
 # A caller that must keep the local attempt's timing even when it cancels this call (the
@@ -1052,28 +1060,38 @@ class PromptEnhancer:
         shared_token = SHARED_STARTUP_BUDGET.set(True)
         timer = "none"
         entered: float | None = None
-        calls_done = False
+        calls_done = calls_failed = False
         try:
             async with asyncio.timeout_at(shutdown_deadline):
                 async with self._context(shutdown_deadline, work_deadline) as client:
                     entered = loop.time()
                     try:
                         async with asyncio.timeout_at(work_deadline):
-                            outcome = await self._calls(
-                                client,
-                                **call_kwargs,
-                                work_deadline=work_deadline,
-                                lineage=lineage,
-                                timing=timing,
-                            )
+                            try:
+                                outcome = await self._calls(
+                                    client,
+                                    **call_kwargs,
+                                    work_deadline=work_deadline,
+                                    lineage=lineage,
+                                    timing=timing,
+                                )
+                            except Exception:
+                                calls_failed = True
+                                raise
                             calls_done = True
                     except TimeoutError:
                         outcome = (None, "timeout")
                         timer = "work_deadline"
         except TimeoutError:
             # A work-deadline timeout already decided the outcome (the model ran out of
-            # time); only an otherwise unexplained overrun is the infrastructure's.
-            if timer != "work_deadline":
+            # time); only an otherwise unexplained overrun is the infrastructure's. A loop
+            # stall can make both deadlines due in one iteration: both timers then cancel
+            # the task, the inner one re-raises ``CancelledError`` instead of ``TimeoutError``
+            # and only this outer handler sees it. The work deadline is the earlier one, so
+            # calls that had started and neither returned nor failed ran out of time first.
+            if entered is not None and not (calls_done or calls_failed):
+                outcome, timer = (None, "timeout"), "work_deadline"
+            elif timer != "work_deadline":
                 reason = ENHANCER_STARTUP_TIMEOUT if entered is None else ENHANCER_SHUTDOWN_TIMEOUT
                 outcome, timer = (None, reason), "shutdown_deadline"
         except asyncio.CancelledError:

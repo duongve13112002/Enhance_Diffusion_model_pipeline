@@ -28,6 +28,7 @@ from image_correction.correction_jobs_api import (
     CorrectionJobsApiLimits,
     CorrectionJobSubmissionEnvelope,
 )
+from image_correction.deliverable_label import DeliverableLabel
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.wp8_contracts import WP8ContractError, load_strict_json
 
@@ -332,7 +333,11 @@ _RECEIPT_OPTIONAL_VALUES: dict[str, frozenset[str]] = {
 }
 # Decision 321(3): a labelled partial result is an object whose ``passed`` is the constant
 # false. The diagnostic suite never asks for one, so the parser only checks that shape.
-_RECEIPT_OPTIONAL_OBJECTS = frozenset({"partial_result"})
+# ``deliverable`` (decisions 375 and 382) is checked field by field in ``_check_deliverable``.
+_RECEIPT_OPTIONAL_OBJECTS = frozenset({"partial_result", "deliverable"})
+# Parity copies of ``CorrectionDeliverableDocument``; tests compare them with the server model.
+_DELIVERABLE_KEYS = frozenset({"kind", "sha256", "label", "reason_codes", "unmet_requirement_ids"})
+_DELIVERABLE_KINDS = frozenset({"source", "raw_candidate", "composite_candidate"})
 
 
 def _strict_object(data: bytes, *, max_bytes: int, label: str) -> dict[str, object]:
@@ -353,6 +358,36 @@ def _bounded_int(value: object, low: int, high: int) -> int | None:
     return value
 
 
+def _check_deliverable(value: object) -> None:
+    """Refuse a receipt ``deliverable`` that is not exactly what the server writes.
+
+    The shape is the server model's; the label (the closed decision 382 vocabulary), its
+    reason tokens and its unmet ids are then rebuilt through the shared ``DeliverableLabel``,
+    so a ``passed`` with a reason or a ``not_met`` without an unmet id (which the server
+    never sends) is refused too.
+    """
+
+    if not isinstance(value, dict) or set(value) != _DELIVERABLE_KEYS:
+        raise WP8LiveError("job receipt deliverable is invalid")
+    kind, sha256, label = value["kind"], value["sha256"], value["label"]
+    reasons, unmet = value["reason_codes"], value["unmet_requirement_ids"]
+    if (
+        not isinstance(kind, str)
+        or kind not in _DELIVERABLE_KINDS
+        or not isinstance(sha256, str)
+        or _SHA256.fullmatch(sha256) is None
+        or not isinstance(label, str)
+        or not isinstance(reasons, list)
+        or not isinstance(unmet, list)
+        or not all(isinstance(item, str) for item in (*reasons, *unmet))
+    ):
+        raise WP8LiveError("job receipt deliverable is invalid")
+    try:
+        DeliverableLabel(label, tuple(reasons), tuple(unmet))
+    except ValueError as error:
+        raise WP8LiveError("job receipt deliverable is invalid") from error
+
+
 def parse_job_receipt(data: bytes, *, expected_job_id: str, max_bytes: int) -> JobReceipt:
     """Parse one job receipt; it must echo the requested job and a known state."""
 
@@ -366,6 +401,8 @@ def parse_job_receipt(data: bytes, *, expected_job_id: str, max_bytes: int) -> J
         not isinstance(partial, dict) or partial.get("passed") is not False
     ):
         raise WP8LiveError("job receipt partial result is invalid")
+    if "deliverable" in value:
+        _check_deliverable(value["deliverable"])
     for name, allowed in _RECEIPT_OPTIONAL_VALUES.items():
         if name in value and (not isinstance(value[name], str) or value[name] not in allowed):
             raise WP8LiveError(f"job receipt {name} is invalid")

@@ -43,6 +43,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
 from image_correction.sam3_service import Sam3ManagedService
 from tests.config_factories import host_lease_sharing
+from tests.support.bounded_io import bounded_readline
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -179,7 +180,8 @@ def test_killed_holder_process_releases_its_lease(project_tmp: Path) -> None:
     )
     try:
         assert child.stdout is not None
-        assert child.stdout.readline().strip() == b"held"
+        held = bounded_readline(child.stdout, what="the lease holder's 'held' line")
+        assert held.strip() == b"held"
         with pytest.raises(GpuLeaseConflictError):
             dedicated(lease_directory).acquire((7,))
         child.kill()

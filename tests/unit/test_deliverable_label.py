@@ -383,6 +383,8 @@ READERS: dict[str, frozenset[str]] = {
     "correction_jobs.py": frozenset({"_parse_deliverable"}),
     "generation_http_client.py": frozenset({"_label_from_headers", "_require_declared"}),
     "generation_pipeline.py": frozenset({"_correction_image", "deliverable_image"}),
+    # The live client re-validates a receipt's label through the shared class (R3-CI-FIX5).
+    "wp8_live_io.py": frozenset({"_check_deliverable"}),
 }
 
 
@@ -574,6 +576,7 @@ GENERATION_STATES = (
     "needs_review",
     "not_completed",
     "awaiting_selection",
+    "failed",  # R3-ALWAYS-IMAGE B2 (Q2): a failed job's stored candidate, never a pass
 )
 reason_tuples = st.lists(reason_tokens, max_size=4).map(tuple)
 id_tuples = st.lists(requirement_ids, max_size=4).map(tuple)

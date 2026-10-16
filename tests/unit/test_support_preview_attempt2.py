@@ -420,7 +420,6 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
             max_gpu_workers=executor._resolved.settings.execution.max_gpu_workers,
             cancel_requested=lambda: False,
         )
-    context = replace(context, support_deadline_monotonic=time.monotonic() + remaining)
     request, sam, _ = frozen_request(operation=operation, capabilities=capabilities)
     policy = request.policy.model_copy(
         update={"allow_cloud": True, "preservation_mode": "semantic"}
@@ -472,6 +471,9 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
     monkeypatch.setattr(route_module, "run_edit_rounds", lambda *, first, **_kw: first)
     # This executes the real route and composer/assembly. Only the pipeline runner is
     # replaced to keep every editor/provider call outside this CPU-only regression.
+    # R3-CI-FIX6: the budget starts here, after the preview and request are built; started
+    # earlier, a loaded runner spent the whole 0.8 s budget before the route ran.
+    context = replace(context, support_deadline_monotonic=time.monotonic() + remaining)
     result = executor.execute(context)
     assert result.support_status is (
         SupportStatus.NEEDS_REVIEW if corrupt_preview else SupportStatus.READY

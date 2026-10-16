@@ -41,6 +41,17 @@ EVENTS = ("shutdown", "cancel", "crash")
 MODES = (("not_passed", False), ("always", False), ("always", True))
 
 
+def assert_failed_candidate_delivered(record: dict[str, Any], reason: str) -> None:
+    """Q2: a failed job's stored candidate, labelled ``unverified`` with the failure reason."""
+
+    declared = record["deliverable"]
+    assert declared["kind"] == "generation" and declared["state"] == "failed"
+    assert declared["label"] == "unverified" and reason in declared["reason_codes"]
+    assert declared["candidate_index"] == record["result"]["selected_candidate"]
+    assert declared["correction_result_sha256"] is None and declared["unmet_requirement_ids"] == []
+    assert record["result"]["label"] == "unverified"
+
+
 def settings_for(path: str, correct_when: str) -> Any:
     correction = GenerationCorrectionSettings.model_validate(
         generation_correction_payload(
@@ -208,8 +219,11 @@ async def test_every_start_path_has_the_same_terminal_mapping_for_shutdown_cance
         assert final.record["correction"]["correction_job_id"] == f"{job_id}-correction"
         assert final.record["result"]["selected_candidate"] == 0
         assert final.record["result"]["passed"] is False
-        # R3-ALWAYS-IMAGE (S0.6): the key is cleared (null), never a stale waiting deliverable.
-        assert "pass_proof" not in final.record and final.record.get("deliverable") is None
+        # R3-ALWAYS-IMAGE B2 (Q2, S0.6 row moved; old: the deliverable key was cleared to null):
+        # the verified candidate is delivered, state-bound to ``failed`` and labelled unverified
+        # with the failure reason, never a pass and never a stale waiting deliverable.
+        assert "pass_proof" not in final.record
+        assert_failed_candidate_delivered(final.record, "correction_interrupted")
 
 
 @pytest.mark.asyncio
@@ -256,7 +270,9 @@ async def test_a_cancel_or_stop_in_the_window_before_the_correction_task_exists_
         assert final.state is GenerationJobState.FAILED
         assert final.reason_code == "correction_interrupted"
         assert correction["status"] == "interrupted"
-        assert "pass_proof" not in final.record and final.record.get("deliverable") is None
+        # B2 (Q2, S0.6 row moved; old: deliverable was null): see the first row above.
+        assert "pass_proof" not in final.record
+        assert_failed_candidate_delivered(final.record, "correction_interrupted")
         assert corrector.closed == 1
     assert service._concluding == {} and service._runs == {} and service._tasks == {}
 

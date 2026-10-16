@@ -339,17 +339,43 @@ async def test_a_restored_wait_whose_verdict_record_is_gone_is_unverified_never_
 
 
 @pytest.mark.asyncio
-async def test_a_restored_wait_with_no_candidate_bytes_has_no_deliverable(tmp_path: Path) -> None:
+async def test_a_restored_wait_that_lost_the_chosen_candidate_delivers_another_intact_one(
+    tmp_path: Path,
+) -> None:
+    """B2 fix round 1 (F1), S0.6 log. Old: the job ended ``failed`` with no deliverable
+    (``final.record.get("deliverable") is None``, 409) although candidate 0 was still intact.
+    New: Q2 delivers the first intact ranked candidate, ``unverified``, with the reason
+    ``restored_candidate_unavailable``; the job state stays ``failed``."""
+
     waiting, store = await waiting_job(tmp_path)
     service, _ = restarted(tmp_path, store, clock=lambda: NOW, sleep=never)
     await service.start()
     artifact = store.artifacts(waiting.job_id, "candidate")[1]
     (store.artifact_root / artifact.relative_path).unlink()
     final = await service.select(ACTOR, waiting.job_id, 1)
+    assert final.state is State.FAILED and final.reason_code == "restored_candidate_unavailable"
+    declared = final.record["deliverable"]
+    assert declared["candidate_index"] == 0 and declared["state"] == "failed"
+    assert declared["label"] == LABEL_UNVERIFIED and "pass_proof" not in final.record
+    assert "restored_candidate_unavailable" in declared["reason_codes"]
+    image = await service.deliverable_image(ACTOR, waiting.job_id)
+    assert image.label.label == LABEL_UNVERIFIED and not image.label.is_pass
+    assert image.sha256 == declared["sha256"] == sha(image.data)
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_restored_wait_with_no_intact_candidate_has_no_deliverable(tmp_path: Path) -> None:
+    waiting, store = await waiting_job(tmp_path)
+    service, _ = restarted(tmp_path, store, clock=lambda: NOW, sleep=never)
+    await service.start()
+    for artifact in store.artifacts(waiting.job_id, "candidate"):
+        (store.artifact_root / artifact.relative_path).unlink()
+    final = await service.select(ACTOR, waiting.job_id, 1)
     assert final.state is State.FAILED and final.record.get("deliverable") is None
     with pytest.raises(GenerationPipelineError) as caught:
         await service.deliverable_image(ACTOR, waiting.job_id)
-    assert caught.value.status == 409
+    assert caught.value.status == 409 and caught.value.code == "job_has_no_deliverable"
     await service.aclose()
 
 
