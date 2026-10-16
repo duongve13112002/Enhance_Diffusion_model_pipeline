@@ -241,3 +241,15 @@ execution:
   allow_warm_pool: false
   warm_pool: null
   gpu_sharing: null
+# R3-MERGED-VLM (decisions 358, 359, 406): the one merged VLM step after concept retrieval.
+# mode stays off until the runtime path is wired; the deadlines are unmeasured placeholders
+# that the GPU round replaces.
+merged_vlm:
+  mode: "off"
+  local_attempts: 1
+  local_timeout_seconds: 60.0
+  escalation_timeout_seconds: 30.0
+  max_concepts_per_call: 8
+  description_max_characters: 600
+  max_reason_characters: 160
+  candidate_check: structured_only

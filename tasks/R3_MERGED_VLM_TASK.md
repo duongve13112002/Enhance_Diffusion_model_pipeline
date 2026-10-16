@@ -166,3 +166,79 @@ Answered: the planner/enhancer/verification/negation-judge flows (code read), th
 3. **Local model and Haiku counters.** The 2B will fail almost every job, so each job pays a local attempt, then Haiku; 15 per day on 8 GB runs out within about 15 jobs. *Default:* one local attempt (`local_attempts: 1`), the window trigger on, committed counters unchanged (3 per job, 15 per day, 25 per key); when spent, example 10. Please give the exact model id/artifact of the larger local model and say whether decision 351's 40 per day plus 200-call counter applies now (F-11).
 4. **Candidate prompt check cost.** Today a rewrite that the structured ledger cannot cover costs a second VLM call. *Default:* `candidate_check: structured_only`; an uncovered rewrite falls back to the compiled/plain prompt (fewer calls, lower rewrite rate). `structured_then_vlm` is one profile value away.
 5. **Role accounting.** *Default:* a new escalation role `merged_vlm` with its own limit and ledger label (one source change in `claude_settings` Literals), so the planner, enhancement and verification roles keep counting the unmerged path. The alternative is to reuse `planner`.
+
+## M1 (plan, head d91f560d)
+
+Sonnet 5.5 `claude-sonnet-5-5`, implementer, 2026-10-16. The Step 0 contract (section 2) is followed without deviation. PM answers from the brief: Q2 `RetrievedConcept` interface, Q3 `local_attempts: 1`, Q4 `structured_only`, Q5 new role in M4 (not now). Decision 407 (user, relayed by the PM mid-task) approves the 10 examples as written, Q1 (text-only merged call; image verification stays separate) and the Haiku counters (3 per job, 15 per day on 8 GB); it names the large VLM of the GPU round as `unsloth/Qwen3.8-27B-GGUF` `UD-Q2_K_XL` (not in any profile; M5). No change to the M1 scope.
+
+Reused, verified in this worktree:
+- Planner text and wire schema: `render_requirement_planner_prompt_for_envelopes` (`requirement_planner.py:1590`) gives the planner `system_text` and the wire-v4 schema; `project_requirement_planner_wire_schema` (`planner_wire_schema.py:110`). The merged `plan` is that schema without `contract_version`/`stage`.
+- Plan authority: `RequirementPlannerPayload` (`requirement_ledger.py:487`), fed the nested `plan` plus `contract_version: "3"` and `stage`. Source binding, coverage and `_trusted` stay in the planner/ledger path (M3 feeds the validated payload to `ledger_from_planner_payload`, `requirement_ledger.py:900`).
+- JSON parse: `parse_single_json_object` (`qwen_client.py:1824`; one finite object, no duplicate keys, size bound).
+- Spike validator: `scripts/negation_vlm_spike.py:249` `make_validator` (exact id set, closed verdicts, bounded non-empty reason).
+- Prompt precedent: code-owned template mirrored by a `.md` and a test (`generation_reference_verification.py:59`, `tests/unit/test_generation_reference_verification.py:906`).
+
+New files:
+- `src/image_correction/merged_vlm_contract.py`: constants (`merged-vlm-v1`, template id), `RetrievedConcept`, `MergedVlmLimits`, `build_merged_request`, `render_merged_request` (system text, user JSON, projected reply schema, sha256), `parse_merged_reply` / `validate_merged_payload` (closed error codes, no reply text in errors), `apply_merged_verdicts` (`final = wanted AND NOT rule_excluded`; `unclear` drops).
+- `prompts/vlm/merged-vlm.md` plus a `MERGED_VLM_V01` row in `prompts/README.md`.
+- `tests/support/merged_vlm_double.py` (`MergedVlmDouble`, labelled test double), `tests/unit/test_merged_vlm_contract.py`, `tests/unit/test_merged_vlm_config.py`.
+- Block `merged_vlm` in `config.py` (`MergedVlmSettings`; optional field of `RuntimeSettings`; explicit in the loader for full and correction profiles like `placement_planning`; optional section of the `correction` standalone profile) and in the committed profiles with `service_profile: null|correction` (24 files). The other standalone service profiles do not host the call and forbid the section.
+- Config-effect ratchet: nothing outside the new module (unreachable until M3) reads the keys, so `tests/support/config_effect_allowlist.py` gets one reviewed `REVIEWED_UNREACHABLE` row and `known-defect:R3-MERGED-VLM` rows, listed in `docs/note/R3-config-effect-findings.md`. `mode: on` is refused by a validator until M3 wires it.
+
+Rule-net input: two values per concept (`excluded` / `passed`), as in section 2 ("wanted only if the rule net does not exclude it and the VLM says wanted"). Section 6 says "rule 3 values", which section 2 does not define, so the truth table is 2 x 3.
+
+## M1 report (Sonnet 5.5 `claude-sonnet-5-5`, 2026-10-16, head `d91f560d`, not committed)
+
+**Result.** The M1 contract, prompt, profile block and doubles exist; nothing is wired (mode `off`, `on` is refused by the profile until M3). No Git write, no network, no GPU, no paid call.
+
+**Changes.**
+- `src/image_correction/merged_vlm_contract.py`: request build/render, per-request projected reply schema, `parse_merged_reply` / `validate_merged_payload` (13 closed codes, no reply text in errors), `apply_merged_verdicts`, `kept_concept_ids`.
+- `config.py`: `MergedVlmSettings` (8 required keys), `RuntimeSettings.merged_vlm`, loader requirement (`merged_vlm:` declared, null allowed) for `service_profile` null or `correction`, optional section of the `correction` standalone profile, dump round trip. 24 committed profiles carry the block with `mode: "off"`; the 24 other profiles with a `vlm_diagnostic` key (standalone services) do not host the call and refuse the section (test).
+- `prompts/vlm/merged-vlm.md`, `prompts/README.md` row `MERGED_VLM_V01`; the `.md` mirrors the code-owned texts (test).
+- `tests/support/merged_vlm_double.py` (`MergedVlmDouble`: oracle, wrong, flaky, outage, malformed x11 kinds; a labelled test double); `tests/unit/test_merged_vlm_contract.py`, `tests/unit/test_merged_vlm_config.py`.
+- Ratchet bookkeeping: `tests/support/config_effect_allowlist.py` (one `REVIEWED_UNREACHABLE` row, one validation gate, 8 `known-defect:R3-MERGED-VLM` rows), `docs/note/R3-config-effect-findings.md` (new section), and the nine pinned profile digests in `tests/unit/test_auto_reference_off_golden.py` (re-pinned; every pin moved by the block alone).
+
+**Choices to review.**
+- The plan sub-object is checked by `RequirementPlannerPayload` plus the wire-v4 `minItems 1`; segment-index membership, source binding and coverage stay in the ledger build (M3), exactly as for a planner reply.
+- Rule net input is two-valued (`excluded` / `passed`).
+- `local_attempts`, the deadlines and `max_concepts_per_call` have no source ceiling (decision 315); Step 0's "1-2" is not enforced. H200 deadlines 6.0 / 9.0 s add up to the 15 s proposal and are unmeasured placeholders; 8 GB 60.0 / 30.0 s.
+- `candidate_check` is stored only (Q4 default `structured_only`); M3 reads it.
+
+**Checks (each run once on the final bytes unless noted).**
+- Final slot (`test_slot`, `-n 2`): `test_merged_vlm_*`, `test_requirement_planner*`, `test_planner_wire*`, `test_prompt_enhancement*`, `test_config_key_effect`, `test_vlm_prompts`, `test_generation_reference_verification`, `test_negation_vlm_spike`, `test_auto_reference_off_golden`: 363 passed, 1 skipped (pinned research converter unavailable), 2 failed.
+- The 2 failures are pre-existing at base `d91f560d` and not in M1's files: `test_config_key_effect.py::test_unreachable_modules_are_reviewed_exactly` (`concept_model_pool`, `entailment_check` unreviewed) and `::test_every_validated_model_is_a_scanned_root_or_a_skipped_root` (`concept_model_pool.ConceptModelPoolSettings`), both from `7b7a5656`.
+- Earlier broader pass of config/profile tests (1058 tests): 3 further failures, all pre-existing and unrelated: `test_sqlite_driver.py::test_driver_import_chokepoint` (`scripts/retrieval_eval/build_concept_cards.py`), `test_vlm_diagnostic_config.py::test_every_tracked_runtime_profile_declares_the_key` (the spike profile `r3-negation-vlm-spike.example.yaml` has no `vlm_diagnostic`), `test_config.py::test_b3_acl_all_tracked_runtime_profiles_still_load` (the `concept-models.*` service profiles use another schema). Not fixed (outside M1).
+- `ruff check src tests scripts`: "All checks passed!". `ruff format --check src tests scripts`: "1121 files already formatted". `flake8 src tests`: no output. `mypy --platform win32`: "Success: no issues found in 343 source files". `mypy --platform linux`: "Success: no issues found in 343 source files".
+- Hypothesis (profile `ci`): id set accepted iff exact; final = wanted and not rule_excluded (any permutation, any rule subset); arbitrary JSON is accepted or refused with a closed code. Not run: the `explore` profile.
+- Replay: 92 frozen spike cases (sha matches the spike profile) through request, double, strict parse and application. Oracle: kept = gold wanted. Wrong double: keeps every excluded concept alone, and the rule net on the gold excluded set drops them. This tests the contract, not a model.
+- Mutants (12, scratch copy, focused tests, unmutated copy first passed 107 tests): all killed: M1 rule net ignored, M2 unclear keeps, M3 missing id allowed, M4 repeated id allowed, M5 reason bound off by one, M6 unexpected plan accepted, M7 contract version unchecked, M8 unknown rule id accepted, M9 description not cut, M10 concept cap off by one, M11 empty plan accepted, M12 verdict enum open. The brief asked for 3-10; the extra two cost nothing.
+- Not run: the local grammar converter on the projected schema with a nested `plan` (research item (a): the pinned converter is unavailable on this checkout, so `test_planner_wire_schema` skips it) and the Claude structured-output projection of the merged schema (research item (b)); both open for M3. All live and paid calls: `not_run` (M5).
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Merged step on/off | `merged_vlm.mode` | `Literal["off","on"]`, string only (unquoted `off` refused), `on` refused until M3 | all 24 profiles `"off"` | `test_mode_on_is_refused_until_the_runtime_path_is_wired`, `test_an_unquoted_off_is_refused_with_the_yaml_hint`; validation-gate row | configurable (gate is temporary, M3 removes it) |
+| Local attempts | `merged_vlm.local_attempts` | `StrictInt >= 1`, no ceiling | 1 | `test_a_non_default_value_is_stored_and_the_rest_stay[local_attempts]`; refusal 0, true, 1.5, missing | configurable; not read before M3 (`known-defect:R3-MERGED-VLM`) |
+| Local deadline | `merged_vlm.local_timeout_seconds` | `StrictFloat > 0`, finite | 60.0 (8 GB), 6.0 (H200) | override test; refusal 0, negative, inf, nan, "5", missing | configurable; not read before M3 |
+| Escalation deadline | `merged_vlm.escalation_timeout_seconds` | `StrictFloat > 0`, finite | 30.0, 9.0 (H200) | override test; refusal 0, "30", missing | configurable; not read before M3 |
+| Concepts per call | `merged_vlm.max_concepts_per_call` | `StrictInt >= 1` | 8 | `test_the_three_limits_change_what_the_contract_does` (refuses the second concept), mutant M10; refusal 0, missing | configurable |
+| Description length | `merged_vlm.description_max_characters` | `StrictInt >= 1` | 600 | same test (cut to 5), mutant M9; refusal 0, missing | configurable |
+| Reason length | `merged_vlm.max_reason_characters` | `StrictInt >= 1` | 160 (the spike's value) | `test_reason_prompt_and_entry_checks` (boundary 60 ok, 61 refused), M5; refusal 0, missing | configurable |
+| Candidate prompt check | `merged_vlm.candidate_check` | `Literal["structured_only","structured_then_vlm"]` | `structured_only` | override test; refusal "always", None, missing | configurable; not read before M3 |
+| Block declared per profile | `RuntimeSettings.merged_vlm` | loader requires the key (null = off) for `service_profile` null or `correction`; standalone service profiles refuse it | 24 profiles | `test_the_loader_refuses_a_profile_that_omits_the_block_and_accepts_null`, `test_a_standalone_service_profile_does_not_host_the_block` | configurable |
+| Max reply size, atomic excerpt units, prompt budget, target family | function arguments (caller passes `requirement_planner.max_response_bytes`, `max_atomic_excerpt_units`, the target's token budget and family in M3) | positive int / family pattern refused at build (`test_request_build_refuses_instead_of_truncating_or_guessing`), size refused in `test_wire_level_refusals` | n/a in M1 | refusal tests listed | configurable (no source default) |
+| Retained literals | `merged-vlm-v1`, the verdict enum, concept-id and family patterns, plan-wire key names | n/a | n/a | `test_malformed_replies_are_refused_with_a_closed_code` | protocol-bound |
+| Template id and system texts | `merged_vlm_v01`, `_SYSTEM_WITH_PLAN`, `_SYSTEM_WITHOUT_PLAN` | digest recorded | `prompts/vlm/merged-vlm.md` | mirror test | artifact-bound |
+| Prompt control-character refusal | `_PROMPT_CONTROL` | refuses C0/DEL except newline and tab | n/a | `test_reason_prompt_and_entry_checks` | safety-bound |
+| Rule net always applies, `unclear` drops | `apply_merged_verdicts` | no switch | n/a | truth table, Hypothesis, M1, M2 | safety-bound |
+
+No `defect` literal remains in the changed path; the seven unread keys and `RuntimeSettings.merged_vlm` are the planned `known-defect:R3-MERGED-VLM` rows (removed when M3 reads them).
+
+### Handoff
+
+- **Scope note:** the brief said "every committed profile"; I read it with Step 0 section 7 as every profile that can host the call (`service_profile` null or `correction`: dev, H200 and the examples). The standalone service profiles refuse the section; if the PM wants it everywhere, `STANDALONE_SECTIONS` and the 24 files change.
+- **Current status:** M1 done and checked, uncommitted in the worktree; two named pre-existing test failures remain in `test_config_key_effect.py` plus three in other files (listed above).
+- **What was already done:** everything under "Changes" and "Checks"; scratch `.tmp/mvlm-m1/` deleted.
+- **What the next agent must do:** M2/M3 build on `MergedRequest`, `RetrievedConcept`, `MergedReply`, `apply_merged_verdicts` and `MergedVlmDouble`; M3 reads the eight keys, removes the `mode: on` refusal and the `known-defect:R3-MERGED-VLM` rows, adds `merged_vlm_contract` to the entry-point imports (and drops its `REVIEWED_UNREACHABLE` row), and checks research items (a) and (b); M4 adds the `merged_vlm` Claude role (the profile has no role key yet).
+- **What must not be repeated:** do not re-derive the reply validator or the schema projection; do not re-pin the nine profile digests unless a profile changes again (the pins now include the block); do not treat the replay or the doubles as model evidence.

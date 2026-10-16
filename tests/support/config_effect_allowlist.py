@@ -58,6 +58,8 @@ TOOL_PREFIX = "consumed-by-tool:"
 DEFECT_PREFIX = "known-defect:"
 DEFAULT_DEFECT_TASK = "R3-CONFIG-EFFECT-FOLLOWUP"
 DEFAULT_DEFECT = DEFECT_PREFIX + DEFAULT_DEFECT_TASK
+# R3-MERGED-VLM batch M1 added the block and its contract; batch M3 wires the served path.
+MERGED_VLM_DEFECT = DEFECT_PREFIX + "R3-MERGED-VLM"
 
 # Project convention (87 signatures): ``resolved: object`` parameters of config-derived helpers,
 # narrowed inside by ``isinstance(resolved, ResolvedRuntimeSettings)`` or attribute access under
@@ -316,6 +318,11 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("gpu_preflight", _PREFLIGHT),
     ("gpu_preflight_profile", _PREFLIGHT),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
+    (
+        "merged_vlm_contract",
+        "R3-MERGED-VLM batch M1 contract (request, reply validator, verdict application); "
+        "only its tests construct it until batch M3 wires the served path",
+    ),
     ("negation_checks", _RETRIEVAL),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
     ("qwen_reranker_artifacts", _RETRIEVAL),
@@ -1095,6 +1102,32 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "claude_settings.py|ClaudeEscalationBudget.job_fits_day",
         _TESTS
         + "test_claude_escalation.py::test_per_key_day_ceiling_is_required_and_bounds_the_share",
+    ),
+    # R3-MERGED-VLM M1: mode on stays refused until batch M3 reads the block on a served path.
+    *_gates(
+        "config.MergedVlmSettings",
+        "mode",
+        "config.py|MergedVlmSettings.refuse_unwired_mode",
+        _TESTS
+        + "test_merged_vlm_config.py::test_mode_on_is_refused_until_the_runtime_path_is_wired",
+    ),
+    *_exempt(
+        MERGED_VLM_DEFECT,
+        (
+            "the merged VLM step is validated and tested in batch M1, but no served path imports "
+            "its contract module until batch M3 wires it (decisions 358, 359, 406)"
+        ),
+        "",
+        (
+            "config.MergedVlmSettings.candidate_check",
+            "config.MergedVlmSettings.description_max_characters",
+            "config.MergedVlmSettings.escalation_timeout_seconds",
+            "config.MergedVlmSettings.local_attempts",
+            "config.MergedVlmSettings.local_timeout_seconds",
+            "config.MergedVlmSettings.max_concepts_per_call",
+            "config.MergedVlmSettings.max_reason_characters",
+            "config.RuntimeSettings.merged_vlm",
+        ),
     ),
     # Decisions 280, 313(d): a Vast-only generator is refused on a host that is not Vast.
     *_gates(
