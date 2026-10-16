@@ -73,6 +73,12 @@ def test_host_figures_say_so_when_procfs_is_missing(tmp_path: Path) -> None:
     assert set(host_figures(tmp_path / "absent").values()) == {UNKNOWN}
 
 
+def test_host_figures_say_so_when_a_procfs_file_is_not_utf8(tmp_path: Path) -> None:
+    (tmp_path / "self").mkdir()
+    (tmp_path / "self" / "status").write_bytes(b"Name:\t\xff\xfe\nVmRSS:\t  2048 kB\n")
+    assert set(host_figures(tmp_path).values()) == {UNKNOWN}
+
+
 def test_a_line_names_the_worker_the_test_and_the_figures() -> None:
     line = format_line("gw1", 42, "tests/unit/test_a.py::test_b", 61.4, {"rss_mb": "9"})
     assert line == (

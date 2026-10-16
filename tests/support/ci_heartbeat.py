@@ -63,7 +63,7 @@ def host_figures(proc: Path = Path("/proc")) -> dict[str, str]:
         figures["mem_available_mb"] = _kib_field(meminfo, "MemAvailable")
         figures["swap_free_mb"] = _kib_field(meminfo, "SwapFree")
         figures["load1"] = (proc / "loadavg").read_text(encoding="utf-8").split()[0]
-    except (OSError, IndexError):
+    except (OSError, IndexError, UnicodeDecodeError):
         pass
     return figures
 

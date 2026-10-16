@@ -621,6 +621,12 @@ class LinuxOwnedProcess:
             self._require_unlatched()
             if self.cleanup_verified:
                 return {"kind": "done", "reaped": True, "code": self.returncode}
+            if self._done_received:
+                # A valid terminal proof was already consumed, so the socket is empty by design
+                # (a deadline ended before the guardian's exit was observed). Finish from that
+                # proof; reading again would mistake the emptied socket for an absent proof.
+                self._finish(deadline)
+                return {"kind": "done", "reaped": True, "code": self.returncode}
             self._control.settimeout(self._remaining(deadline))
             # A terminal proof may already be queued after normal worker exit.
             reply = "ids" if kind == "ids" else "stopping"
