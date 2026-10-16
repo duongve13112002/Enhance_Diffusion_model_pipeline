@@ -1825,6 +1825,29 @@ CI logs read: `.tmp/ci-logs/38944385966-*.log` (read-only). Failing tests in all
 
 **Changed in part 2:** `tests/unit/test_auto_reference_reader_inventory.py`, `tests/fixtures/r3_depth_inventory.json`, this file. **Not run:** Windows CI, repeated runs of the node test (to measure its flake rate), the `test_vast_host_runtime` flake, the full suite, mutants. Scratch `.tmp/r3-merged-vlm-m4fix` removed; no process left running.
 
+## Batch merge fix review (Sonnet)
+
+Reviewer: Sonnet 5.5 `claude-sonnet-5-5`, fresh, read-only, 2026-10-17. Scope `git diff dd568f9d 60fe3192` (11 files). Decision 112, single pass. Requirements R-258, R-261.
+
+**Findings index:** no P0, P1 or P2. One P3 (nonblocking). Every row the brief named was checked against source.
+
+| Dimension | Result | Evidence |
+|---|---|---|
+| Reader inventory (`concept_retrieval_client.py` rows) | Clean | The module imports only asyncio, re, pathlib, httpx, pydantic, `concept_retrieval_contracts`, `config`, `json_depth`, `knowledge_service_identity`, `outbound_tls`: no `auto_reference_access`, `ReferenceWireValue` or `release_to_transport`. `retrieve` (l.80) calls its own `async def _read(self, response)` (l.124): status, media type, encoding and a bounded body read. `ConceptRetrievalRequest` has only `contract_version`, `job_id`, `text` (`concept_retrieval_contracts.py:92`), so no reference bytes enter or leave. The rows are keyed (file, function, name) with a count of 1, so a real reader added to the same function would still change the inventory. |
+| JSON depth, two `BOUNDED` rows | Clean | `_error_code` (l.156): `loads_bounded(await _read_bounded(response, _MAX_ERROR_BYTES), max_depth=MAX_REQUEST_JSON_DEPTH)`, cap 16384 while streaming. `_parse` (l.169): `loads_bounded(data, max_depth=MAX_REQUEST_JSON_DEPTH, ...)`, `data` from `_read_bounded(..., max_response_bytes)`. Both caps precede the decode. `MAX_REQUEST_JSON_DEPTH` = 32 (`json_depth.py:15`). |
+| JSON depth, `merged_vlm_repair.py:91` `GENERATED-from-bounded-source` | Clean (not P2) | `RenderedMergedRequest` is built in one place only, `merged_vlm_contract.py:563`, from `_canonical(payload)`. The payload's nesting is fixed by code: scalar fields, the flat `concepts` and `segments` lists of flat dicts, `source_image` as a flat dict, and `output_schema` from `project_merged_reply_schema` (code-owned shape; the request supplies only ids and bounds). Caller text (prompt, concept names and descriptions, segment text) appears only as JSON string values, which cannot add depth. `previous_reply` (the untrusted model reply) is embedded as a string and is never decoded: only `base.user_text` is. The only production caller is `merged_vlm_service.py:984`, which passes `rendered` from `render_merged_request` (l.729). No path from an untrusted reply or user bytes into `base.user_text` was found. |
+| Evidence manifests | Complete | `grep` for `merged_vlm_references.py` (a sibling in the same lists) finds exactly the four owners edited (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`); `served` and `capacity-one` share the last. `claude_merged_escalation.py` and `merged_vlm_repair.py` are the only new M4 modules the services import (`requirement_runtime.py`, `merged_vlm_service.py`); `test_evidence_hash_scopes.py` (closure equality, all five scopes plus the 10 mutation cases) passes, with `extra` empty by the implementer's account and green by mine. |
+| Overlay composition | Clean | Probe (`.tmp/r3-m4fixrev/probe.py`, run on `.venv`, import origin the worktree `src`): `dev` and `linux-h200` with both overlays validate; each overlay-alone case is refused with `merged_vlm.concepts is required when mode is on...`. Without the 20.0 override `linux-h200` is refused ("needs 190 seconds" against `planning_seconds`), so the helper's value is needed and fits. The merged-concepts overlay itself names 20.0 as the H200 proposal (l.14), so the test literal is `test-only` and traceable. |
+| Mode-off refusal test | Still tests the intended refusal | Probe: mode off with concepts kept fails with the concept rule (the masking the implementer described); mode off with `concepts: null` fails with `claude.escalation.roles.merged_vlm requires merged_vlm.mode on (...)`, which is the `match=` of the test. Exactly one validation error each time. |
+| sqlite exemption | Clean | `overlays not in path.parents` skips only `configs/overlays/*`; every other tracked YAML under `configs/` is still checked, and the new assertion requires a non-empty inventory containing an overlay. No overlay carries `sqlite_driver` or `sqlite_minimum_version` today (grep), so no existing check was lost. |
+| Docs and config | Clean | The `configs/README.md` row and the M4 overlay comment match the tested pairing. No key, default or profile value changed. |
+
+**P3 (nonblocking, no action needed).** `tests/unit/test_sqlite_driver.py:~299`: the exemption is directory-wide, so a future overlay that does carry a full `knowledge.store` block would not be policy-checked. Residual by design (overlays are fragments); a fix is only worth it if such an overlay appears.
+
+**Probes and commands.** `probe.py` (above). Through `test_slot`, 2 workers: `test_evidence_hash_scopes`, `test_auto_reference_reader_inventory`, `test_json_depth`, `test_merged_vlm_escalation_config`, `test_sqlite_driver`: **433 passed, 0 failed** (232 s). **Not run:** full suite, mutants (no logic changed), Ubuntu, GPU, network, Windows CI, the node DOM test and `test_vast_host_runtime` flakes (not in scope). Scratch `.tmp/r3-m4fixrev` removed; no process left running; no code edited.
+
+**Verdict: READY**
+
 ## AUTO PROGRESS 2026-10-16T21:24:28+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-merged-vlm-m3b):
