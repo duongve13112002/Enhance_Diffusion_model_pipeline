@@ -395,7 +395,7 @@ Resolved entries (`RESOLVED_ENTRIES`): key, output, entry, consumer. `resolve_ru
 
 ## R3-MERGED-VLM (keys added after the baseline)
 
-Batch M1 added the `merged_vlm` block and its contract (`merged_vlm_contract.py`); batch M2 made the three request-bound keys (`max_concepts_per_call`, `description_max_characters`, `max_reason_characters`) read through the reference stages. Batch M3a wires the call: all eight keys now have a served-path reader and no `known-defect:R3-MERGED-VLM` row remains. The assembly (`requirement_runtime.requirement_audit_runtime_from_settings`) reads `mode`, builds the service from the three limits, `local_attempts` and the two timeouts (the transport request timeout and the derived stage budget `MergedVlmSettings.stage_seconds`), and `merged_generation_step` reads `candidate_check`. Per-key override tests that exercise those readers are in `tests/unit/test_merged_vlm_assembly.py`. Evidence: code inspection plus tracked tests over labelled doubles; nothing was run live (live behaviour is batch M5).
+Batch M1 added the `merged_vlm` block and its contract (`merged_vlm_contract.py`); batch M2 made the three request-bound keys (`max_concepts_per_call`, `description_max_characters`, `max_reason_characters`) read through the reference stages. Batch M3a wires the call: all eight keys now have a served-path reader and no `known-defect:R3-MERGED-VLM` row remains; fix round 1 added a ninth, `reference_leak_min_span_bytes` (the shortest copied span of a shown concept description that a generation prompt may not repeat, R-261), read by `merged_generation_step`. The assembly (`requirement_runtime.requirement_audit_runtime_from_settings`) reads `mode`, builds the service from the three limits, `local_attempts` and the two timeouts (the transport request timeout and the derived stage budget `MergedVlmSettings.stage_seconds`), and `merged_generation_step` reads `candidate_check`. Per-key override tests that exercise those readers are in `tests/unit/test_merged_vlm_assembly.py`. Evidence: code inspection plus tracked tests over labelled doubles; nothing was run live (live behaviour is batch M5).
 
 | Key | Served-path reader |
 |---|---|
@@ -404,6 +404,7 @@ Batch M1 added the `merged_vlm` block and its contract (`merged_vlm_contract.py`
 | `config.MergedVlmSettings.local_timeout_seconds` | `MergedVlmService.run` (per-call work deadline) and the `QwenMergedTransport` request timeout |
 | `config.MergedVlmSettings.escalation_timeout_seconds` | `MergedVlmService` (derived stage budget; the share is reserved for batch M4) |
 | `config.MergedVlmSettings.candidate_check` | `generation_pipeline_runtime.merged_generation_step` (second VLM call allowed or not) |
+| `config.MergedVlmSettings.reference_leak_min_span_bytes` | `generation_pipeline_runtime.merged_generation_step` into `merged_reference_leak.carries_reference_text` (UTF-8 bytes of the folded letters of a copied span) |
 | `config.MergedVlmSettings.max_concepts_per_call`, `description_max_characters`, `max_reason_characters` | `MergedVlmLimits.from_settings` in the contract; also stored in each evidence record |
 | `config.RuntimeSettings.merged_vlm` | the assembly and `RuntimeSettings.validate_merged_vlm` (cross-field refusals) |
 

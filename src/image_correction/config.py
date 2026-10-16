@@ -8478,14 +8478,18 @@ class MergedVlmSettings(FrozenConfigModel):
     """
 
     mode: Literal["off", "on"]
-    # Capability-bound, like the planner's: the attempt evidence of a ledger holds one normal and
-    # one re-evaluation attempt per provider, so a third local call could not be recorded.
+    # Artifact-bound, like the planner's: the ledger's attempt-kind vocabulary (normal, repair,
+    # re-evaluation, fallback; unique per provider) leaves one normal and one re-evaluation
+    # attempt for a local call, so a third could not be recorded without mislabelling evidence.
     local_attempts: StrictInt = Field(ge=1, le=PLANNER_LOCAL_MAX_ATTEMPTS)
     local_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     escalation_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concepts_per_call: StrictInt = Field(ge=1)
     description_max_characters: StrictInt = Field(ge=1)
     max_reason_characters: StrictInt = Field(ge=1)
+    # R-261: the shortest span (UTF-8 bytes of the folded letters) of a shown concept description
+    # that a generation prompt may not repeat (``merged_reference_leak``).
+    reference_leak_min_span_bytes: StrictInt = Field(ge=1)
     candidate_check: Literal["structured_only", "structured_then_vlm"]
 
     @model_validator(mode="before")

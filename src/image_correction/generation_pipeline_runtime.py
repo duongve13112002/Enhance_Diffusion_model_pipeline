@@ -1100,7 +1100,10 @@ def merged_generation_step(
             "merged_vlm.candidate_check structured_then_vlm needs a configured prompt enhancer"
         )
     return MergedGenerationStep(
-        service=service, concepts=source, candidate_check=merged.candidate_check
+        service=service,
+        concepts=source,
+        candidate_check=merged.candidate_check,
+        leak_min_span_bytes=merged.reference_leak_min_span_bytes,
     )
 
 

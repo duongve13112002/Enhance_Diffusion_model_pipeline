@@ -64,9 +64,11 @@ from tests.unit.generation_pipeline_doubles import (
 from tests.unit.merged_vlm_service_doubles import (
     DESCRIPTOR,
     FAST,
+    TARGET,
     ConceptSourceDouble,
     TransportDouble,
     fast_planning,
+    natural,
     oracle,
     service_for,
 )
@@ -124,6 +126,7 @@ def merged_stages(
         service=service,
         concepts=source,
         candidate_check=candidate_check,  # type: ignore[arg-type]
+        leak_min_span_bytes=24,
     )
     chosen = enabled_references(pipeline_settings())
     built = ProductionGenerationStages(
@@ -514,6 +517,7 @@ def _settings(**block: Any) -> Any:
         "max_concepts_per_call": 8,
         "description_max_characters": 600,
         "max_reason_characters": 160,
+        "reference_leak_min_span_bytes": 24,
         "candidate_check": "structured_only",
     }
     return SimpleNamespace(merged_vlm=MergedVlmSettings.model_validate({**base, **block}))
@@ -557,6 +561,25 @@ def test_the_generation_step_follows_the_profile_mode_and_candidate_check() -> N
         able,  # type: ignore[arg-type]
     )
     assert then is not None and then.structured_only is False
+
+
+def test_the_generation_step_reads_the_leak_span_from_the_profile() -> None:
+    concept = RetrievedConcept("fox_c", "Fox", "A red fox with a bushy tail, seen at dusk.")
+    copy = "a photo. A red fox with a bushy tail, seen at dusk."
+
+    def judged(span: int) -> str | None:
+        transport = TransportDouble(default=oracle({"fox_c": "wanted"}, prompt=copy))
+        service = service_for(transport, planning=fast_planning(), **FAST)
+        runtime = _runtime(
+            merged_service=service, merged_concept_source=ConceptSourceDouble([concept])
+        )
+        step = merged_generation_step(_settings(reference_leak_min_span_bytes=span), runtime, None)
+        assert step is not None
+        plan = _run(step.plan(job_id="job-1", original=natural("a fox"), target=TARGET))
+        return plan.candidate_prompt
+
+    assert judged(24) is None
+    assert judged(1000) == copy
 
 
 # ----------------------------------------------------------------------------- job record

@@ -9,6 +9,7 @@ reason; the plan and the verdicts of the same call stand. The VLM client, the le
 tokenizer are labelled doubles.
 """
 
+# ruff: noqa: RUF001 (fullwidth and non-Latin characters are the fixtures under test)
 from __future__ import annotations
 
 import asyncio
@@ -327,15 +328,21 @@ PLAIN = RetrievedConcept("cat", "Cat", "A domestic cat.")
 
 
 def _plan_with(
-    prompt: str, original: str, concepts: list[RetrievedConcept]
+    prompt: str,
+    original: str,
+    concepts: list[RetrievedConcept],
+    *,
+    leak_bytes: int = 24,
+    **settings_updates: Any,
 ) -> MergedGenerationPlan:
     gold = {item.concept_id: "wanted" for item in concepts}
     transport = TransportDouble(default=oracle(gold, prompt=prompt))
-    service = service_for(transport, planning=fast_planning(), **FAST)
+    service = service_for(transport, planning=fast_planning(), **{**FAST, **settings_updates})
     step = MergedGenerationStep(
         service=service,
         concepts=ConceptSourceDouble(concepts),
         candidate_check="structured_only",
+        leak_min_span_bytes=leak_bytes,
     )
     return _run(step.plan(job_id="job-1", original=natural(original), target=TARGET))
 
@@ -359,6 +366,79 @@ def test_candidate_check_rejects_reference_metadata_leak(leak: str) -> None:
     assert plan.outcome.ledger_trusted and plan.call.reply is not None
 
 
+ZH_CAT = RetrievedConcept("zh_cat", "红猫", "红色的猫身材小巧毛发柔软，喜欢在沙发上睡觉。")
+TH_CAT = RetrievedConcept("th_cat", "แมวแดง", "แมวสีแดงตัวเล็กขนนุ่มชอบนอนบนโซฟาในห้องนั่งเล่น")
+JA_CAT = RetrievedConcept(
+    "ja_cat", "赤猫", "赤い猫は小柄で毛がやわらかく、ソファの上で眠るのが好きです。"
+)
+
+
+@pytest.mark.parametrize(
+    ("concept", "leak"),
+    [
+        (ZH_CAT, "一只红色的猫身材小巧毛发柔软坐在沙发上"),
+        (TH_CAT, "ภาพแมวสีแดงตัวเล็กขนนุ่มชอบนอนบนโซฟาบนพื้น"),
+        (JA_CAT, "赤い猫は小柄で毛がやわらかくソファに座る"),
+    ],
+)
+def test_candidate_check_rejects_reference_text_in_scripts_without_spaces(
+    concept: RetrievedConcept, leak: str
+) -> None:
+    plan = _plan_with(leak, "a pet at home", [concept])
+
+    assert plan.outcome.prompt == leak and plan.candidate_prompt is None
+    assert plan.fallback_reason == REFERENCE_TEXT_LEAK
+
+
+def test_candidate_check_compares_the_description_the_model_was_shown() -> None:
+    # Cut to 30 characters, the model saw "Beef noodle soup of Hanoi, ser".
+    cut = {"description_max_characters": 30}
+    copies = (
+        "A stall. Beef noodle soup of Hanoi, ser",
+        "A stall. Beef noodle soup of Hanoi - ser",
+        "A stall: BEEF NOODLE SOUP OF HANOI, SER.",
+    )
+
+    for copy in copies:
+        plan = _plan_with(copy, "a bowl of soup", [PHO], **cut)
+        assert plan.candidate_prompt is None and plan.fallback_reason == REFERENCE_TEXT_LEAK
+    # The part of the description after the cut was never shown to the model.
+    unseen = _plan_with("A stall. served with herbs and lime wedges", "a bowl", [PHO], **cut)
+    assert unseen.candidate_prompt is not None
+    broth = RetrievedConcept(
+        "broth_c",
+        "Broth",
+        "Clear beef broth simmered overnight, then ladled over rice noodles with fresh basil.",
+    )
+    tail = "A bowl. ladled over rice noodles with fresh basil"
+    hidden = _plan_with(tail, "a bowl", [broth], description_max_characters=30)
+    full = _plan_with(tail, "a bowl", [broth], description_max_characters=600)
+    assert hidden.candidate_prompt == tail
+    assert full.candidate_prompt is None and full.fallback_reason == REFERENCE_TEXT_LEAK
+
+
+def test_the_leak_span_is_the_profile_value() -> None:
+    copy = "A stall. Beef noodle soup of Hanoi, served with herbs."
+
+    assert _plan_with(copy, "a bowl of soup", [PHO], leak_bytes=24).candidate_prompt is None
+    assert _plan_with(copy, "a bowl of soup", [PHO], leak_bytes=500).candidate_prompt == copy
+    with pytest.raises(ValueError, match="leak_min_span_bytes"):
+        _plan_with(copy, "a bowl of soup", [PHO], leak_bytes=0)
+
+
+def test_naming_a_concept_in_any_script_is_not_a_leak() -> None:
+    names = (
+        (ZH_CAT, "一只红色的猫坐在沙发上"),
+        (TH_CAT, "แมวสีส้มนั่งอยู่บนเก้าอี้"),
+        (JA_CAT, "赤い猫がソファの上にいる"),
+        (PHO, "A bowl of Pho bo at dusk"),
+    )
+
+    for concept, prompt in names:
+        plan = _plan_with(prompt, "a pet at home", [concept])
+        assert plan.candidate_prompt == prompt and plan.fallback_reason == MERGED_VLM_UNAVAILABLE
+
+
 def test_a_clean_rewrite_and_a_user_written_marker_are_not_a_leak() -> None:
     clean = _plan_with("A steaming bowl of beef pho at a stall", "a bowl of pho", [PHO])
     user_wrote_it = _plan_with("A bowl of pho_bo, steaming", "pho_bo", [PHO])
@@ -375,7 +455,10 @@ def test_a_failed_call_has_no_candidate_and_the_unavailable_reason() -> None:
     transport = TransportDouble(default=RuntimeError("socket closed"))
     service = service_for(transport, planning=fast_planning(), **FAST)
     step = MergedGenerationStep(
-        service=service, concepts=ConceptSourceDouble([PHO]), candidate_check="structured_only"
+        service=service,
+        concepts=ConceptSourceDouble([PHO]),
+        candidate_check="structured_only",
+        leak_min_span_bytes=24,
     )
 
     plan = _run(step.plan(job_id="job-1", original=natural("a bowl of soup"), target=TARGET))

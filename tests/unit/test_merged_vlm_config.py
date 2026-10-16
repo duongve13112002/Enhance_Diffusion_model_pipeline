@@ -43,6 +43,7 @@ BASE: dict[str, Any] = {
     "max_concepts_per_call": 8,
     "description_max_characters": 600,
     "max_reason_characters": 160,
+    "reference_leak_min_span_bytes": 24,
     "candidate_check": "structured_only",
 }
 
@@ -138,6 +139,7 @@ OVERRIDES: dict[str, Any] = {
     "max_concepts_per_call": 3,
     "description_max_characters": 17,
     "max_reason_characters": 9,
+    "reference_leak_min_span_bytes": 7,
     "candidate_check": "structured_then_vlm",
 }
 
@@ -208,6 +210,9 @@ def test_a_missing_key_is_refused(key: str) -> None:
         ("max_concepts_per_call", 0),
         ("description_max_characters", 0),
         ("max_reason_characters", 0),
+        ("reference_leak_min_span_bytes", 0),
+        ("reference_leak_min_span_bytes", 24.0),
+        ("reference_leak_min_span_bytes", "24"),
         ("candidate_check", "always"),
         ("candidate_check", None),
         ("mode", "auto"),

@@ -815,6 +815,68 @@ No retained literal in the changed path is a `defect`. `test-only`: the doubles'
 
 **Verdict: RETURN.** Fix F1 (P2) and re-review only that delta; F2 reclassification can ride along; F3-F5 are non-blocking.
 
+## M3a fix round 1 (Sonnet 5.5 `claude-sonnet-5-5`, implementer, 2026-10-16, base `dcae3241`, not committed)
+
+**Step 0.** The brief is the approved plan (fix round of the review above, M3 Step 0 stands): fix F1 as a class, reclassify F2, bound or record F5, leave F3/F4. Finish line: the F1 probes of the review (zh, th, ja, truncated, punctuation variant) are refused, naming and short common words are not, tests and checks below green.
+
+**Result.** F1 fixed as a class. `merged_reference_leak.py` (new) replaces the `\w`-boundary match:
+
+- **What it compares.** The concepts exactly as the call showed them (`call.rendered.request.concepts`, description cut by `description_max_characters`), not the full description.
+- **Fold.** NFKC, case fold, then only letters, digits and combining marks by Unicode general category (`L*`, `N*`, `M*`), re-normalized until stable. Punctuation, spacing, width, invisible characters and NFC/NFD variants compare equal. No word model, no per-language rule.
+- **Copy.** A span of the shown description of at least `min_span_bytes` UTF-8 bytes that the prompt holds and neither the user's prompt nor the concept name holds. Bytes are the script-neutral density proxy (24 bytes is about 4 Latin words, 8 Chinese, Japanese or Thai characters). Only each position's minimal window is tested, which covers any longer span.
+- **Id.** Ids are ASCII keys (`_CONCEPT_ID`); a non-alphabetic id is matched between non-alphanumeric ASCII characters, so a neighbouring CJK or Thai letter no longer hides it (the old `\w` bounds did).
+- **Refusal.** Unchanged fallback: `candidate_prompt` is None, `fallback_reason` is `merged_reference_text_leak`, plain prompt plus `enhancement_unavailable`.
+- **Threshold = profile value (decision 315).** New required key `merged_vlm.reference_leak_min_span_bytes` (`StrictInt >= 1`), 24 in all 24 committed profiles that declare `merged_vlm`; read by `merged_generation_step` into `MergedGenerationStep(leak_min_span_bytes=)` and `MergedGenerationPlan`. The nine pinned profile digests are re-pinned with the key as the only change (old digests in the comment in `test_auto_reference_off_golden.py`); `configs/evaluation/r3-negation-vlm-spike.example.yaml` has its own schema and is untouched.
+- **Value choice.** 24 comes from the examples (the 12-character Chinese clause and the Latin clause are caught; two-word names and short phrases are not). It is a first value, not a measurement; the GPU round (M5) and the messy-input set decide whether it moves. A description shorter than the span can never leak by span (it is no longer than a common phrase); the all-letter-id rule is as before.
+- **Accepted limit.** An accent-stripped or transliterated copy of a description is not a copy by this check (no per-language rule); catching it needs a model, see residuals.
+
+**F2.** `local_attempts` cap (`le=PLANNER_LOCAL_MAX_ATTEMPTS`) is `artifact-bound`: the ledger's attempt-kind vocabulary (normal, repair, re-evaluation, fallback; unique per provider) leaves one normal and one re-evaluation attempt for a local call. Code comment in `config.py` corrected; the M3a audit row "capability-bound" is superseded by this.
+
+**F5 (residual).** Not bounded. The stage deadline starts inside `MergedVlmService.run` (`asyncio.timeout(stage_seconds)`), so a timeout around the concept-source await would grant the source a second full stage, not a share of one. A true shared bound needs `run()` to take the share already spent, a service API change that belongs with the M4 escalation spend of the same budget. Today the outer gate and planning deadlines still bound the call. Recorded for M4.
+
+**F3, F4.** Untouched as instructed. F3 is M3b (bind the edit rewrite into the review bundle digest). F4 (`structured_only` falls back on every natural-language rewrite, capped `enhancement_unavailable`) is the user-approved default; the GPU round measures it. **Residual for the pipeline:** with `structured_only` the leak check only matters for prompts that pass the ledger check (tag prompts unchanged, or `structured_then_vlm`); both paths run it before the enhancer.
+
+### Sweep (sibling forms)
+
+| Site | Finding |
+|---|---|
+| `merged_vlm_generation.py` id and description check | Fixed (the class). |
+| `merged_vlm_edit.py:132` edit rewrite (`plan.outcome.prompt`) | No leak check, and none is needed in M3a: the text is evidence only, `not_wired_to_editor`. **M3b must call `carries_reference_text` before the rewrite reaches the editor** (same function, same profile key, edit concepts); recorded in the M3b scope. |
+| `prompt_enhancement.py` (`enhance`, rewrite and candidate-ledger calls) | The enhancer's own VLM calls never receive concept text (no `description`/`infor` reference in the module), so there is nothing to leak. The merged candidate reaches it only after `candidate_prompt`. |
+| Reference description paths (`merged_vlm_references.py`, `merged_concept_evidence.py`) | They store the shown description's hash and rows, never place it in a prompt. No match. |
+| `generation_acceptance.py:655` `(?<!\w)` | Not a leak check: it decides whether a verifier label needs an "(about: ...)" suffix; on unspaced scripts it only adds a harmless suffix. Left. |
+| `prompt_enhancement.py:150-160` `(?<!\w)` | Image-index token grammar (Latin and Vietnamese ordinals), unrelated to reference text; owned by the enhancer's index check. Left. |
+
+### Tests
+
+New `tests/unit/test_merged_reference_leak.py` (44 tests): zh, th, ja, vi, en and mixed-script copies; punctuation, case, fullwidth, no-break space, zero-width and NFC/NFD/NFKC/NFKD variants; shown-versus-full description; user-wrote-it, name and short-common-word guards; id token cases including a CJK or Thai neighbour; span validation; larger span admits. Hypothesis properties: (1) any span of at least k bytes of a random multilingual description, embedded in random separator text with noise, case and normalization variants, is caught; (2) a span below k never is; (3) text the user wrote never is; (4) `minimal_spans` cover every longer span; (5) `letters_only` keeps only L/N/M and is idempotent and NFD-stable. Stage level in `test_merged_vlm_prompt_enhancer.py` (zh/th/ja leaks, truncated-description copies, profile span override and refusal, naming in four scripts) and `test_merged_vlm_generation_wiring.py` (the step reads the profile value). Config: key added to `BASE`, override (7) and refusals (0, `24.0`, `"24"`, missing) in `test_merged_vlm_config.py`; the committed-profile test covers all 24 profiles.
+
+### Configuration audit (delta rows)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Shortest copied description span that is a leak | `merged_vlm.reference_leak_min_span_bytes` | `StrictInt >= 1`; the function refuses a non-int or `< 1` | 24 in all 24 committed profiles (dev, linux-h200, 22 examples) | `C::test_a_non_default_value_is_stored_and_the_rest_stay[reference_leak_min_span_bytes]` (7), `GN::test_the_generation_step_reads_the_leak_span_from_the_profile` (24 refuses, 1000 admits), `PE::test_the_leak_span_is_the_profile_value` (24, 500, 0 refused); refusals 0, `24.0`, `"24"`, missing key | configurable |
+| Letters, digits, combining marks kept by category; ASCII id token boundary | code (`_KEPT_CATEGORIES`, `_CONCEPT_ID` grammar) | n/a | n/a | `test_merged_reference_leak.py` properties and id cases | safety-bound (R-261 zero leaks; the id grammar is protocol-bound) |
+| `REFERENCE_TEXT_LEAK` closed reason | code | n/a | n/a | `GN`, `PE` | safety-bound |
+| `local_attempts` upper bound | `le=PLANNER_LOCAL_MAX_ATTEMPTS` | refused at load | 1 | `C` refuses 3 | artifact-bound (F2) |
+
+No retained literal in the changed path is a `defect`. The 24 in the profiles and the test doubles is a deployment value (`configurable`, `test-only` in the doubles).
+
+### Checks (each once on the final bytes)
+
+- `test_slot`, `-n 2`, changed and new files: `test_merged_reference_leak.py`, `test_merged_vlm_prompt_enhancer.py`, `test_merged_vlm_generation_wiring.py`, `test_merged_vlm_config.py`, `test_merged_vlm_assembly.py`, `test_config_key_effect.py`, `test_auto_reference_off_golden.py`: **248 passed, 0 failed** (53.8 s). One test case was added to `test_merged_vlm_prompt_enhancer.py` after that run (the G06 survivor); that file alone then ran **38 passed**.
+- Hypothesis `explore` profile on the new file: 44 passed. The properties set their own `max_examples` (250), which takes precedence over the profile, so it did not enlarge the search.
+- `ruff format --check`: "10 files already formatted"; `ruff check`: "All checks passed!"; `flake8`: clean; `mypy --platform win32` and `--platform linux` over the 4 changed `src` files: "Success: no issues found in 4 source files" both. The lint covers the 10 changed Python files.
+- Mutants (scratch copy `.tmp/mvlm-m3fix/mut`, focused tests, 2 workers): 8 run, 8 killed. L01 punctuation kept, L02 id boundary back to `\w`, L03 name not exempt, L04 user's own words not exempt, L05 span counted in characters instead of bytes, R07 profile span ignored, L08 NFKC dropped: killed first time. **G06 (full description compared instead of the shown one) survived first**: the truncation test only copied text inside the cut. Added the tail-only case (`hidden` vs `full` in `test_candidate_check_compares_the_description_the_model_was_shown`); G06 then killed.
+- Not run: full suite, GPU, live or paid calls, the `merged_vlm` neighbours beyond the files above (the previous 8,832-test slot run is superseded only for the changed files).
+
+### Handoff
+
+- **Current status:** F1 fixed as a class with a profile threshold; F2 done; F5 recorded as a residual; F3, F4 untouched. Uncommitted in the worktree; the PM commits.
+- **What was already done:** `merged_reference_leak.py`; `MergedVlmSettings.reference_leak_min_span_bytes` and the 24 profiles; the nine digest re-pins; tests above; config-effect note updated.
+- **What the next agent must do:** review the delta only (F1 probes, the key in all profiles, the re-pins). M3b: call `carries_reference_text` on the edit rewrite before it reaches the editor. M4: spend the escalation share and give `run()` the already-spent share to bound the concept source (F5). M5: measure the threshold 24 and F4 on the messy and multilingual sets.
+- **What must not be repeated:** no `\w` word-boundary or exact-description match for reference text; no per-language list; do not compare the full description when the model saw the cut one; do not add a source ceiling on the span.
+
 ## AUTO PROGRESS 2026-10-16T19:51:12+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-merged-vlm):

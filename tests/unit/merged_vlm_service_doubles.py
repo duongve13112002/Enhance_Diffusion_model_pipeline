@@ -56,6 +56,7 @@ SETTINGS: dict[str, Any] = {
     "max_concepts_per_call": 8,
     "description_max_characters": 600,
     "max_reason_characters": 160,
+    "reference_leak_min_span_bytes": 24,
     "candidate_check": "structured_only",
 }
 PLANNING = MergedPlanningLimits(

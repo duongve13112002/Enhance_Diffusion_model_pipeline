@@ -14,12 +14,11 @@ composition, image index tokens, ledger equivalence) before the generator may se
 
 from __future__ import annotations
 
-import re
-import unicodedata
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from image_correction.generation_references import GenerationReferenceBundle
+from image_correction.merged_reference_leak import carries_reference_text
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_references import MergedCallResult, apply_concepts_to_bundle
 from image_correction.merged_vlm_service import (
@@ -40,20 +39,6 @@ RECORD_KEY: Final = "merged_vlm"
 REFERENCE_TEXT_LEAK: Final = "merged_reference_text_leak"
 
 
-def _folded(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
-
-
-def _carries(marker: str, folded_prompt: str) -> bool:
-    """Whether ``marker`` stands as its own token run inside the folded prompt."""
-
-    return (
-        re.search(rf"(?<!\w){re.escape(marker)}(?!\w)", folded_prompt) is not None
-        if marker
-        else False
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class MergedGenerationPlan:
     """What the merged call established for one generation job (in process, never restored).
@@ -65,6 +50,8 @@ class MergedGenerationPlan:
     outcome: MergedStepOutcome
     concepts: tuple[RetrievedConcept, ...]
     descriptor: PlannerProviderDescriptor
+    # ``merged_vlm.reference_leak_min_span_bytes``: the shortest copied span that is a leak.
+    leak_min_span_bytes: int
 
     @property
     def call(self) -> MergedCallResult:
@@ -88,22 +75,19 @@ class MergedGenerationPlan:
     def leaks_reference_text(self, prompt: str) -> bool:
         """Whether ``prompt`` repeats a retrieved concept's internal id or description.
 
-        Only text the user's own prompt does not contain counts, so a user who writes the same
-        words is not refused. An all-letter id is an ordinary word and cannot be told from prose;
-        every other id (an underscore, a digit) is an internal key and is matched as a token.
+        The comparison is against the concepts as the call showed them (the description cut by
+        ``description_max_characters``), script-neutral and without word boundaries
+        (``merged_reference_leak``). Only text the user's own prompt does not contain counts, so
+        a user who writes the same words is not refused.
         """
 
-        original = _folded(self.call.rendered.request.original.raw_content)
-        folded = _folded(prompt)
-        for concept in self.concepts:
-            id_marker = _folded(concept.concept_id)
-            for marker in (
-                id_marker if not id_marker.isalpha() else "",
-                _folded(concept.description),
-            ):
-                if marker and _carries(marker, folded) and not _carries(marker, original):
-                    return True
-        return False
+        request = self.call.rendered.request
+        return carries_reference_text(
+            prompt,
+            original=request.original.raw_content,
+            shown=request.concepts,
+            min_span_bytes=self.leak_min_span_bytes,
+        )
 
     def record(self) -> dict[str, Any]:
         """Payload-free job-record observation: closed codes, counts and the stage duration."""
@@ -132,14 +116,18 @@ class MergedGenerationStep:
         service: MergedVlmService,
         concepts: MergedConceptSource,
         candidate_check: CandidateCheck,
+        leak_min_span_bytes: int,
     ) -> None:
         if not isinstance(service, MergedVlmService):
             raise TypeError("the merged generation step needs a MergedVlmService")
         if candidate_check not in ("structured_only", "structured_then_vlm"):
             raise ValueError("candidate_check must be structured_only or structured_then_vlm")
+        if type(leak_min_span_bytes) is not int or leak_min_span_bytes < 1:
+            raise ValueError("leak_min_span_bytes must be a positive integer")
         self._service = service
         self._concepts = concepts
         self._candidate_check = candidate_check
+        self._leak_min_span_bytes = leak_min_span_bytes
 
     @property
     def service(self) -> MergedVlmService:
@@ -170,6 +158,7 @@ class MergedGenerationStep:
             outcome=outcome,
             concepts=retrieved,
             descriptor=self._service.descriptor,
+            leak_min_span_bytes=self._leak_min_span_bytes,
         )
 
     def apply(
