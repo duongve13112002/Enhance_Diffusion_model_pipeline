@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from image_correction.generation_references import GenerationReferenceBundle
+from image_correction.merged_concept_source import RetrievalSummary, RetrievedConcepts
 from image_correction.merged_reference_leak import REFERENCE_TEXT_LEAK, carries_reference_text
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_equivalence import CandidateCheck
@@ -50,6 +51,11 @@ class MergedGenerationPlan:
     descriptor: PlannerProviderDescriptor
     # ``merged_vlm.reference_leak_min_span_bytes``: the shortest copied span that is a leak.
     leak_min_span_bytes: int
+    # What the product concept source observed (None for a source that reports none).
+    retrieval: RetrievalSummary | None = None
+    # The source answered ok without a complete identity: the pipeline treats the plan as an
+    # untrusted ledger (``ledger_untrusted`` cap, no retrieval, no enhancement).
+    concepts_unbound: bool = False
 
     @property
     def call(self) -> MergedCallResult:
@@ -91,7 +97,7 @@ class MergedGenerationPlan:
         """Payload-free job-record observation: closed codes, counts and the stage duration."""
 
         call = self.outcome.call
-        return {
+        record: dict[str, Any] = {
             "status": "applied" if call.reply is not None else "unavailable",
             "failure": call.failure,
             "plan_requested": self.outcome.plan_requested,
@@ -103,6 +109,10 @@ class MergedGenerationPlan:
             "reply_sha256s": [item.sha256 for item in call.replies],
             "seconds": round(self.outcome.seconds, 6),
         }
+        if self.retrieval is not None:
+            # A sibling key only a retrieval-reporting source adds; other records stay unchanged.
+            record["retrieval"] = self.retrieval.record()
+        return record
 
 
 class MergedGenerationStep:
@@ -140,7 +150,8 @@ class MergedGenerationStep:
     ) -> MergedGenerationPlan:
         """Run the merged call for one job; raises the contract's closed ``ValueError``."""
 
-        retrieved = tuple(await self._concepts.concepts(original=original, job_id=job_id))
+        found = await self._concepts.concepts(original=original, job_id=job_id)
+        retrieved = tuple(found)
         outcome = await self._service.run(
             MergedStep(
                 mode="generate",
@@ -157,6 +168,8 @@ class MergedGenerationStep:
             concepts=retrieved,
             descriptor=self._service.descriptor,
             leak_min_span_bytes=self._leak_min_span_bytes,
+            retrieval=found.retrieval if isinstance(found, RetrievedConcepts) else None,
+            concepts_unbound=isinstance(found, RetrievedConcepts) and found.identity_unbound,
         )
 
     def apply(

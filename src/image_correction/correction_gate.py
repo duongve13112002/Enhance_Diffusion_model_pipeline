@@ -37,6 +37,7 @@ from image_correction.auto_reference_stage import (
     FrozenBundleInput,
 )
 from image_correction.auto_reference_synthesis import verify_auto_plan
+from image_correction.concept_retrieval_client import IDENTITY_UNBOUND
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -426,15 +427,25 @@ class RequirementAuditCoordinator:
                     *(() if self._merged is None else (_merged_unavailable_detail(error),)),
                 )
             ledger = planned.ledger
+            unbound = merged_plan is not None and merged_plan.concepts_unbound
             if (
-                planned.decision is not PlannerServiceDecision.COMPLETE
+                unbound
+                or planned.decision is not PlannerServiceDecision.COMPLETE
                 or ledger.status is not LedgerStatus.COMPLETE
                 or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
                 or ledger.upgraded_from_version is not None
             ):
                 # Only a call that was asked for the plan can end here (a trusted structured
-                # ledger never reaches this branch); the detail names the closed failure.
-                failure = None if merged_plan is None else merged_plan.outcome.failure
+                # ledger never reaches this branch); the detail names the closed failure. A
+                # concept answer without a complete identity is an untrusted plan whatever the
+                # ledger says: nothing is edited on it.
+                failure = (
+                    IDENTITY_UNBOUND
+                    if unbound
+                    else None
+                    if merged_plan is None
+                    else merged_plan.outcome.failure
+                )
                 merged_detail = () if failure is None else (f"{MERGED_VLM_UNAVAILABLE}:{failure}",)
                 return _blocked(
                     invocation.request.request_id,

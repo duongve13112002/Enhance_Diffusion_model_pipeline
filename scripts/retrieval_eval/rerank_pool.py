@@ -61,7 +61,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any
 
 import yaml
 from pydantic import (
@@ -77,6 +77,23 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.concept_pool_stack import (
+    ADDED_ORIGINS,
+    PASSED,
+    RESTORED_PROMPT_SCORING,
+    RerankerCountError,
+    RerankerTimeoutError,
+    admitted,
+    assemble_pool,
+    eligible_order,
+    final_scores,
+    order_pool,
+    origin_checks,
+    score_pairs,
+    score_pool,
+    validate_added_check,
+)
+from image_correction.concept_window_stage import STAGES, WindowSettings
 from image_correction.entailment_check import (
     ENTAILMENT_PROMPT_SCORING,
     NOT_RUN,
@@ -105,33 +122,18 @@ from .evaluate_concept_retrieval import (
 from .metrics import latency_summary, nearest_rank, rank_metrics
 from .store import load_queries, parse_jsonl, resolve_root, sha256_bytes, store_root
 from .vectors import concept_text
-from .window_stage import STAGES, WindowSettings, plan_windows
 
 # Protocol-bound: the profile's single top-level key and the pool member this run uses.
 PROFILE_KEY = "rerank_eval"
 RERANKER_MEMBER = "reranker"
 SIDE_CHOICES = ("fit", "confirm", "all")
-PASSED = "passed"
-# Protocol-bound: the names of the negation checks a profile may assign to an added origin
-# (module docstring); "none" runs no check, so the origin's candidates are never credited.
-CHECK_NAMES = ("structural_check_v1", "restored_check_v1", "none")
-# Safety-bound: ``structural_check_v1`` reads the original prompt only, so it cannot attest
-# an origin whose candidates sit inside a negation scope of that prompt.
-STRUCTURAL_ORIGINS = frozenset({"whole_only"})
-# Protocol-bound: the origin of a pool candidate; added groups in append order, each with
-# the pool-run row field it is read from.
-PLAIN = "plain"
-ADDED_ORIGINS = ("flagged_only", "whole_only", "restored_only")
+# The pool-run row field each added origin is read from (the origins, checks and scoring
+# names live in ``concept_pool_stack``, shared with the product).
 _ADDED_SOURCES = {
     "flagged_only": ("flagged_top", "flagged_pool_size"),
     "whole_only": ("whole_top", "whole_prompt_pool_size"),
     "restored_only": ("restored_top", "restored_pool_size"),
 }
-# Protocol-bound placeholder for an ineligible candidate in the accept-eligible order: it
-# keeps its slot and matches no gold (concept ids never contain a NUL).
-_INELIGIBLE = "\x00ineligible"
-RestoredPromptScoring = Literal["max_of_original_and_restored", "original_only"]
-RESTORED_PROMPT_SCORING: tuple[str, ...] = get_args(RestoredPromptScoring)
 # Protocol-bound: the orders and metric families every gold row reports.
 ORDERS = ("reranked", "pool", "original", "accept_eligible", "accept_eligible_original")
 # Wire-bound: the evaluation profile is a small YAML file.
@@ -160,14 +162,7 @@ class AddedCandidateChecks(BaseModel):
     @field_validator("flagged_only", "whole_only", "restored_only")
     @classmethod
     def known_check(cls, value: str, info: ValidationInfo) -> str:
-        if value not in CHECK_NAMES:
-            raise ValueError(f"{info.field_name} must be one of {', '.join(CHECK_NAMES)}")
-        if value == "structural_check_v1" and info.field_name not in STRUCTURAL_ORIGINS:
-            raise ValueError(
-                f"{info.field_name} may not take structural_check_v1: its candidates sit "
-                "inside a negation scope of the original prompt"
-            )
-        return value
+        return validate_added_check(str(info.field_name), value)
 
 
 class RerankEvalProfile(BaseModel):
@@ -534,28 +529,11 @@ def negation_checks(
     it; ``restoration`` is its row of the pool run's restorations run (None: no run, or the
     run did not select the prompt)."""
 
-    from image_correction.negation_checks import restored_check, structural_check
-
-    original = plan_windows(text, windows, policy)
     status = None if restoration is None else restoration["status"]
-    restored = (
-        plan_windows(restoration["restored_text"], windows, policy)
-        if restoration is not None and status == "restored"
-        else None
+    restored_text = (
+        restoration["restored_text"] if restoration is not None and status == "restored" else None
     )
-    runners: dict[str, Callable[[], str]] = {
-        "structural_check_v1": lambda: structural_check(original),
-        "restored_check_v1": lambda: restored_check(original, status, restored),
-        "none": lambda: "not_run",
-    }
-    return {origin: runners[assignment[origin]]() for origin in ADDED_ORIGINS}
-
-
-def _admitted(concept: str, origins: Mapping[str, str], checks: Mapping[str, str]) -> bool:
-    """Plain, or an added candidate whose own origin's check passed (never another's)."""
-
-    origin = origins[concept]
-    return origin == PLAIN or checks.get(origin) == PASSED
+    return origin_checks(text, status, restored_text, windows, policy, assignment)
 
 
 def _assemble(
@@ -563,58 +541,20 @@ def _assemble(
 ) -> tuple[list[str], dict[str, str]]:
     """The plain pool, then each added group's first concepts the pool lacks (only adds)."""
 
-    pool = [item["concept_id"] for item in pool_row["top"][: profile.pool_size]]
-    origins = dict.fromkeys(pool, PLAIN)
-    for origin in ADDED_ORIGINS:
-        field, size_key = _ADDED_SOURCES[origin]
-        size = getattr(profile, size_key)
-        if not size:
-            continue
-        for item in pool_row[field][:size]:
-            concept = item["concept_id"]
-            if concept not in origins:
-                origins[concept] = origin
-                pool.append(concept)
-    return pool, origins
+    sizes = {origin: getattr(profile, _ADDED_SOURCES[origin][1]) for origin in ADDED_ORIGINS}
+    groups = {
+        origin: [item["concept_id"] for item in pool_row[_ADDED_SOURCES[origin][0]][:size]]
+        for origin, size in sizes.items()
+        if size
+    }
+    plain = [item["concept_id"] for item in pool_row["top"][: profile.pool_size]]
+    return assemble_pool(plain, groups, pool_size=profile.pool_size, sizes=sizes)
 
 
-def _order(pool: Sequence[str], scores: Mapping[str, float]) -> list[str]:
-    position = {concept: index for index, concept in enumerate(pool)}
-    return sorted(pool, key=lambda concept: (-scores[concept], position[concept]))
-
-
-def _eligible(
-    order: Sequence[str],
-    origins: Mapping[str, str],
-    optional: Sequence[str],
-    checks: Mapping[str, str],
-) -> list[str]:
-    """The order acceptance may use: an added candidate without a passed check keeps its
-    slot but is never gold.
-
-    Optional concepts stay (the metrics drop them anyway)."""
-
-    return [
-        concept if _admitted(concept, origins, checks) or concept in optional else _INELIGIBLE
-        for concept in order
-    ]
-
-
-def _scores(
-    pool: Sequence[str], result: Any | None, restored_result: Any | None
-) -> tuple[dict[str, float], dict[str, float] | None, dict[str, float]]:
-    """The original, restored and final (higher of the two) score of each candidate."""
-
-    original = dict(zip(pool, result.scores if result is not None else (), strict=True))
-    restored = (
-        None if restored_result is None else dict(zip(pool, restored_result.scores, strict=True))
-    )
-    final = (
-        original
-        if restored is None
-        else {concept: max(original[concept], restored[concept]) for concept in pool}
-    )
-    return original, restored, final
+_admitted = admitted
+_order = order_pool
+_eligible = eligible_order
+_scores = final_scores
 
 
 def _row(
@@ -723,24 +663,22 @@ async def _rerank(
     latencies: list[float] = []
     stopped: dict[str, Any] = {"stopped": False, "chunks": 0}
 
+    def refused(item: _Work, error: Exception) -> EvaluationError:
+        if isinstance(error, RerankerTimeoutError):
+            return EvaluationError(
+                f"query {item.pool_row['query_id']} exceeded the reranker request timeout"
+            )
+        return EvaluationError(str(error))
+
     async def score(
         item: _Work, text: str, documents: Sequence[str], instruction: str | None = None
     ) -> tuple[Any, float]:
-        started = time.perf_counter()
-        call = (
-            backend.score(text, documents)
-            if instruction is None
-            else backend.score(text, documents, instruction=instruction)
-        )
         try:
-            result = await asyncio.wait_for(call, timeout=request_timeout)
-        except TimeoutError:
-            raise EvaluationError(
-                f"query {item.pool_row['query_id']} exceeded the reranker request timeout"
-            ) from None
-        if len(result.scores) != len(documents):
-            raise EvaluationError("the reranker returned another number of scores")
-        return result, time.perf_counter() - started
+            return await score_pairs(
+                backend, text, documents, timeout=request_timeout, instruction=instruction
+            )
+        except (RerankerTimeoutError, RerankerCountError) as error:
+            raise refused(item, error) from None
 
     async def entail(item: _Work, order: Sequence[str]) -> _Entailment:
         """(d) for one prompt: the slots of ``order``, each scored or ``not_run``."""
@@ -799,10 +737,14 @@ async def _rerank(
                 # Nothing to score: the row stays in the report as a miss.
                 rows.append(_row(item, None, None, None, ks, _Entailment("no_slots", [], {}, None)))
                 continue
-            result, first = await score(item, item.text, item.documents)
-            restored_result, second = None, None
-            if item.restored_text is not None:
-                restored_result, second = await score(item, item.restored_text, item.documents)
+            try:
+                scored = await score_pool(
+                    backend, item.text, item.restored_text, item.documents, timeout=request_timeout
+                )
+            except (RerankerTimeoutError, RerankerCountError) as error:
+                raise refused(item, error) from None
+            result, restored_result = scored.result, scored.restored_result
+            first, second = scored.first_seconds, scored.second_seconds
             # (d) reads the order this pass produced; a failure here ends the run.
             _, _, final = _scores(item.pool, result, restored_result)
             outcome = await entail(item, _order(item.pool, final))

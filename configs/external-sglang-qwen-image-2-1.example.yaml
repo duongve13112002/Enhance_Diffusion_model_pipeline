@@ -501,6 +501,9 @@ knowledge:
     enable_retrieval: true
     enable_bundles: true
     enable_audit_history: true
+  # R3-CONCEPT-WIRING: the concept-retrieval route is off; configs/overlays/concept-retrieval.example.yaml
+  # carries the enabled block.
+  concept_retrieval: null
   # R3-A2 automatic multi-keyword reference bundle for the correction_retrieval service
   # principal. Disabled until an operator creates that principal's key under .secrets/.
   # min_dense_cosine is a raw cosine and PROVISIONAL: it awaits the R3-A4 calibration
@@ -985,3 +988,4 @@ merged_vlm:
   candidate_check: structured_only
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
+  concepts: null

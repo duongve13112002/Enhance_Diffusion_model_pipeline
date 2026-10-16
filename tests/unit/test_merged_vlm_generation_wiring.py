@@ -64,8 +64,12 @@ from tests.unit.generation_pipeline_doubles import (
 from tests.unit.merged_vlm_service_doubles import (
     DESCRIPTOR,
     FAST,
+    SETTINGS,
+    SUMMARY,
     TARGET,
+    UNBOUND,
     ConceptSourceDouble,
+    ReportingConceptSourceDouble,
     TransportDouble,
     fast_planning,
     natural,
@@ -509,19 +513,10 @@ def _runtime(**fields: Any) -> Any:
 
 
 def _settings(**block: Any) -> Any:
-    base = {
-        "mode": "on",
-        "local_attempts": 1,
-        "local_timeout_seconds": 6.0,
-        "escalation_timeout_seconds": 9.0,
-        "max_concepts_per_call": 8,
-        "description_max_characters": 600,
-        "max_reason_characters": 160,
-        "reference_leak_min_span_bytes": 24,
-        "candidate_check": "structured_only",
-        "edit_check_timeout_seconds": 15.0,
-    }
-    return SimpleNamespace(merged_vlm=MergedVlmSettings.model_validate({**base, **block}))
+    merged = {**SETTINGS, **block}
+    if merged["mode"] == "off" and "concepts" not in block:
+        merged["concepts"] = None
+    return SimpleNamespace(merged_vlm=MergedVlmSettings.model_validate(merged))
 
 
 def test_the_generation_step_is_refused_without_the_service_or_the_concept_source() -> None:
@@ -534,7 +529,7 @@ def test_the_generation_step_is_refused_without_the_service_or_the_concept_sourc
         _runtime(merged_concept_source=source),
         _runtime(merged_service=None, merged_concept_source=source),
     ):
-        with pytest.raises(ValueError, match="injected concept source"):
+        with pytest.raises(ValueError, match=r"and a concept source \(the knowledge client of"):
             merged_generation_step(_settings(), runtime, None)
 
 
@@ -613,6 +608,55 @@ async def test_the_job_record_keeps_the_stage_observation_and_the_received_reply
     assert data.decode("utf-8") == merged.call.replies[0].content
     assert "merged_reply" in ARTIFACT_KINDS and "merged_reply" in PURGED_KINDS
     await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_reporting_source_adds_its_retrieval_summary_to_the_record_only() -> None:
+    transport = TransportDouble(default=oracle({}, prompt=PROMPT_TAGS, plan=TAG_PLAN))
+    built, _step = merged_stages(transport, source=ReportingConceptSourceDouble(()))
+    plan = await built.plan(context(PROMPT_TAGS))
+    assert plan.merged is not None
+    plain = await _job_plan(TransportDouble(default=oracle({}, prompt=PROMPT_TAGS, plan=TAG_PLAN)))
+
+    assert plan.merged.retrieval == SUMMARY
+    assert plan.merged.record()["retrieval"] == SUMMARY.record()
+    assert plain.retrieval is None and "retrieval" not in plain.record()
+    # Only the sibling key differs: every other key of the record is the plain run's.
+    assert {k: v for k, v in plan.merged.record().items() if k != "retrieval"}.keys() == (
+        plain.record().keys()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_concept_answer_without_an_identity_makes_the_plan_untrusted_and_caps(
+    tmp_path: Path,
+) -> None:
+    async def job_with(summary: Any, name: str) -> Any:
+        transport = TransportDouble(default=oracle({}, prompt=PROMPT_TAGS, plan=TAG_PLAN))
+        built, _step = merged_stages(
+            transport, source=ReportingConceptSourceDouble((), summary=summary)
+        )
+        merged = (await built.plan(context(PROMPT_TAGS))).merged
+        assert merged is not None
+        settings = pipeline_settings()
+        stages = ScriptedStages(settings)
+        _text, ledger = tags_ledger()
+        stages.plan_override = PlanOutcome(ledger, None, "qwen", "qwen-planner", merged=merged)
+        service, _, _store = make_service(tmp_path / name, stages, settings=settings)
+        try:
+            return merged, await finished(service)
+        finally:
+            await service.aclose()
+
+    bound, bound_job = await job_with(SUMMARY, "bound")
+    unbound, unbound_job = await job_with(UNBOUND, "unbound")
+
+    assert not bound.concepts_unbound and unbound.concepts_unbound
+    assert "ledger_untrusted" not in bound_job.record["caps"]
+    assert "ledger_untrusted" in unbound_job.record["caps"]
+    assert unbound_job.record["retrieval"] == {"status": "skipped", "reason": "ledger_untrusted"}
+    # The merged observation still names the closed failure.
+    assert unbound_job.record["merged_vlm"]["retrieval"]["failure"] == "identity_unbound"
 
 
 @pytest.mark.asyncio

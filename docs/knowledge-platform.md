@@ -92,6 +92,12 @@ The same procedure applies to `knowledge.index.lexical_form` and `knowledge.inde
 
 Every curator profile states `rights_classes` (`{}` for none) and `infor_import` (`null` disables the command); a missing key is refused. Ignored local curator profiles (`configs/**/*.local.yaml`) must add both before their next use.
 
+### Concept retrieval route (`concept-retrieval-v1`)
+
+`knowledge.concept_retrieval` (null disables; every committed profile declares it null) adds `POST /knowledge-v1/concept-retrieval` for the merged VLM step (R-258, R-261; [note](note/R3-concept-wiring.md)). The caller sends the original prompt; the service answers with the concepts of its catalogue (built from the active concept records of assets whose rights policy, and that of each assertion's source evidence, allows text indexing at the service clock as the production index does; rebuilt when the index `active_revision` changes or a granting policy expires) that the fit-measured stack retrieves, each with origin, negation-check verdict, rank, reranker probability, raw cosine, mention spans and asset ids, plus the catalogue, embedder, reranker, restorer and profile digests. Vectors never travel. The route needs a service principal with scope `concepts:retrieve` (add it to the `auto_bundle.principals` entry of the caller) and, off loopback, HTTPS and the receiver-checked key. Failures return HTTP 200 with a closed `failed` status and no concepts; the caller then drops every reference and caps the job, never passes, never falls back to the cloud.
+
+The embedder is the external `embed-serve` bound by `knowledge.embedding`; the service loads no embedding model. The reranker and the diacritics restorer are members of the `ConceptModelPool` named by `model_pool_profile`: they load on first use under the host GPU lease and unload when the last user returns them (8 GB), or stay only under an approved warm profile. Composition loads nothing. `configs/overlays/concept-retrieval.example.yaml` enables the block with the A0 fit values; its deadlines are unmeasured proposals.
+
 ## Safety and acceptance rules
 
 - Imports fail closed on duplicate identities, stale revisions, graph cycles, incompatible links, traversal/link escape, archive expansion, hash mismatch, media/type mismatch, truncated or trailing image content, excessive decoded pixels and invalid JSON.

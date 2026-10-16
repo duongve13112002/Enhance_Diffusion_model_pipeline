@@ -262,19 +262,46 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     *((name, _RECORD) for name in _RECORD_CLASSES),
     (
         "reranker.RerankerProfile",
-        "R3-CONCEPT-RETRIEVAL evaluation reranker profile; no served path reaches the module and "
-        "tests/unit/test_reranker.py covers its override and refusal rows",
+        "reranker member profile of the concept pool, a separate file named by the pool profile "
+        "that knowledge.concept_retrieval.model_pool_profile selects (concept_pool_loaders reads "
+        "it); tests/unit/test_reranker.py covers its override and refusal rows",
     ),
     (
         "diacritics_restoration.RestorerSettings",
-        "R3-CONCEPT-RETRIEVAL evaluation diacritics-restorer profile; no served path reaches the "
-        "module and tests/unit/test_diacritics_restoration.py covers its override and refusal rows",
+        "diacritics-restorer member profile of the concept pool, a separate file named by the "
+        "pool profile (concept_pool_loaders reads it); tests/unit/test_diacritics_restoration.py "
+        "covers its override and refusal rows",
     ),
     (
         "concept_model_pool.ConceptModelPoolSettings",
-        "R3-CONCEPT-RETRIEVAL concept model pool profile; only scripts/retrieval_eval/rerank_pool "
-        "loads it and no served path reaches the module; every key is read by ConceptModelPool "
+        "concept model pool profile, a separate file named by the scanned key "
+        "knowledge.concept_retrieval.model_pool_profile; every key is read by ConceptModelPool "
         "and tests/unit/test_concept_model_pool.py covers its override and refusal rows",
+    ),
+    (
+        "reference_retrieval.HybridRetrievalSettings",
+        "the concept catalogue re-validates the knowledge profile's scanned retrieval settings "
+        "with its own snapshot path; the keys stay those of the scanned model",
+    ),
+    (
+        "concept_retrieval_contracts.ConceptRetrievalRequest",
+        "per-request wire record of the concept-retrieval-v1 route, not profile settings",
+    ),
+    (
+        "concept_retrieval_contracts.ConceptRetrievalResponse",
+        "per-request wire record of the concept-retrieval-v1 answer, not profile settings",
+    ),
+    (
+        "concept_retrieval_contracts.ConceptEvidenceWire",
+        "wire record of one retrieved concept inside the concept-retrieval-v1 answer",
+    ),
+    (
+        "concept_retrieval_contracts.ConceptRetrievalIdentity",
+        "wire record of the snapshot and model identity inside the concept-retrieval-v1 answer",
+    ),
+    (
+        "concept_retrieval_contracts.WithheldWire",
+        "wire record of one withheld candidate inside the concept-retrieval-v1 answer",
     ),
     (
         "evaluation case manifests (tests/evaluation, runs/)",
@@ -309,15 +336,6 @@ _SERVICE_RESOURCES = (
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("concept_cards", _RETRIEVAL),
-    ("concept_decision", _RETRIEVAL),
-    ("concept_mentions", _RETRIEVAL),
-    (
-        "concept_model_pool",
-        "R3-CONCEPT-RETRIEVAL warm/on-demand pool of the restorer, reranker and embedder; "
-        "imported only by scripts/retrieval_eval/rerank_pool, no served path",
-    ),
-    ("diacritics_restoration", _RETRIEVAL),
-    ("diacritics_restorer_backend", _RETRIEVAL),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
     (
         "ocr_worker_core",
@@ -332,11 +350,7 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "only by scripts/retrieval_eval (rerank_pool, entailment_fit); no served path",
     ),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
-    ("negation_checks", _RETRIEVAL),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
-    ("qwen_reranker_artifacts", _RETRIEVAL),
-    ("qwen_reranker_backend", _RETRIEVAL),
-    ("reranker", "R3-CONCEPT-RETRIEVAL reranker stage; only its tests construct it so far"),
     ("sam_count_dump", _SWEEP),
     ("sam_count_dump_records", _SWEEP),
     ("sam_count_sweep", _SWEEP),
@@ -478,11 +492,6 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.config.OcrSettings.gpu_sharing",
         "lease placement of the OCR service (ocr_server builds its lease manager from it; B2)",
-    ),
-    Derivation(
-        "image_correction.resource_admission.HostResourceProfile.vram_totals",
-        "per-GPU totals of the host profile: host_service_set admits every member's claim and "
-        "sizes the budgeted ledger capacity against them (B2)",
     ),
 )
 
@@ -811,6 +820,11 @@ RESOLVED_ENTRIES: tuple[ResolvedRow, ...] = (
         "knowledge_runtime.py",
         "knowledge_embedding_temp",
         ("config.KnowledgeEmbeddingSettings.temp_path",),
+    ),
+    *_resolved(
+        "knowledge_runtime.py",
+        "knowledge_concept_catalogue",
+        ("config.KnowledgeConceptRetrievalSettings.catalogue_directory",),
     ),
     *_resolved(
         "knowledge_runtime.py", "knowledge_index", ("config.KnowledgeIndexSettings.snapshot_path",)
@@ -1376,6 +1390,12 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "allow_remote_endpoint",
         "config.py|CorrectionReferenceKnowledgeSettings.validate_client",
         _OWNER_GATES + "test_the_knowledge_client_gates_remote_endpoints",
+    ),
+    *_gates(
+        "config.MergedConceptClientSettings",
+        "allow_remote_endpoint",
+        "config.py|MergedConceptClientSettings.validate_client",
+        _OWNER_GATES + "test_the_concept_client_gates_remote_endpoints",
     ),
     *_gates(
         "config.GenerationDinoClientSettings",

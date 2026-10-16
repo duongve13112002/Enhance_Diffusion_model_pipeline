@@ -42,6 +42,7 @@ from image_correction.editor_contracts import (
     RewrittenIntent,
     normalize_rewrite_text,
 )
+from image_correction.merged_concept_source import RetrievedConcepts
 from image_correction.merged_reference_leak import REFERENCE_TEXT_LEAK, carries_reference_text
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_equivalence import (
@@ -241,6 +242,8 @@ class MergedEditPlan:
     planning: RequirementPlanningResult
     outcome: MergedStepOutcome
     concepts: tuple[RetrievedConcept, ...]
+    # The concept source answered ok without a complete identity: the gate blocks the plan.
+    concepts_unbound: bool = False
 
 
 class MergedEditPlanner:
@@ -287,11 +290,10 @@ class MergedEditPlanner:
     async def plan(self, planning: RequirementPlanningInvocation) -> MergedEditPlan:
         """Run the merged call for ``planning``; raises the contract's closed ``ValueError``."""
 
-        retrieved = tuple(
-            await self._concepts.concepts(
-                original=planning.original_prompt, job_id=planning.request_id
-            )
+        found = await self._concepts.concepts(
+            original=planning.original_prompt, job_id=planning.request_id
         )
+        retrieved = tuple(found)
         outcome = await self._service.run(
             MergedStep(
                 mode="edit",
@@ -303,7 +305,12 @@ class MergedEditPlanner:
                 target=self._target,
             )
         )
-        return MergedEditPlan(planning=outcome.planning, outcome=outcome, concepts=retrieved)
+        return MergedEditPlan(
+            planning=outcome.planning,
+            outcome=outcome,
+            concepts=retrieved,
+            concepts_unbound=isinstance(found, RetrievedConcepts) and found.identity_unbound,
+        )
 
     def concept_input(self, plan: MergedEditPlan, ledger: RequirementLedger) -> MergedConceptInput:
         """The reference stage input: verdicts, rule net and binding for the trusted ledger."""

@@ -47,8 +47,11 @@ from tests.support.merged_vlm_double import MergedVlmDouble
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
     LEAK_SPAN,
+    SUMMARY,
     TARGET,
+    UNBOUND,
     ConceptSourceDouble,
+    ReportingConceptSourceDouble,
     TransportDouble,
     fast_planning,
     oracle,
@@ -276,6 +279,25 @@ def test_plan_required_failure_causes_planner_incomplete_block(
     assert auditor.calls == 0 and outcome.review_bundle is None
     assert outcome.ledger is not None and outcome.ledger.status is not LedgerStatus.COMPLETE
     assert "CUDA" not in outcome.model_dump_json()
+
+
+def test_a_concept_answer_without_an_identity_blocks_the_plan_whatever_the_ledger(
+    tmp_path: Path,
+) -> None:
+    def served(source: ConceptSourceDouble) -> Any:
+        auditor = ScriptedAuditor(mode="no_op")
+        transport = TransportDouble(default=oracle({"cat_c": "wanted"}))
+        gate, _step, _source = merged_gate(auditor, transport, source=source)
+        return auditor, _run(gate.run(_invocation(tmp_path, "a red cat")))
+
+    # The merged call succeeds and the ledger is trusted; only the concept identity differs.
+    _, bound = served(ReportingConceptSourceDouble((), summary=SUMMARY))
+    assert "planner_incomplete" not in bound.reason_codes
+
+    auditor, unbound = served(ReportingConceptSourceDouble((), summary=UNBOUND))
+    assert unbound.status is PreEditorStatus.NEEDS_REVIEW
+    assert unbound.reason_codes == ("planner_incomplete", "merged_vlm_unavailable:identity_unbound")
+    assert auditor.calls == 0 and unbound.review_bundle is None
 
 
 def test_structured_trusted_failure_preserves_plan_and_caps_references(tmp_path: Path) -> None:

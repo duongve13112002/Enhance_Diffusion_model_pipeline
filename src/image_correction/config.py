@@ -222,9 +222,10 @@ def _undeclared_settings(label: str, missing: set[str]) -> ValueError:
 KNOWLEDGE_IMPORT_MEDIA_TYPES = frozenset(
     {"application/json", "image/jpeg", "image/png", "image/webp", "text/plain"}
 )
-# Protocol-bound (R3-A2): the only scopes the automatic-bundle service principal can hold.
+# Protocol-bound (R3-A2, R3-CONCEPT-WIRING): the only scopes a knowledge service principal can
+# hold; ``concepts:retrieve`` opens the concept-retrieval route and nothing else.
 KNOWLEDGE_AUTO_BUNDLE_SCOPES = frozenset(
-    {"auto_bundles:create", "auto_bundles:read", "auto_bundles:blobs:read"}
+    {"auto_bundles:create", "auto_bundles:read", "auto_bundles:blobs:read", "concepts:retrieve"}
 )
 # Protocol-bound allowlist (GEN-RETRIEVAL): the only automatic-bundle principal ids. The
 # knowledge service stores each bundle under its creator's id and serves it only to that
@@ -5664,6 +5665,125 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
         return self
 
 
+# Protocol-bound vocabularies of the concept-retrieval stack (R3-CONCEPT-WIRING). Config cannot
+# import the stack modules (their imports reach this module), so a unit test compares each
+# literal with the stack's own ``get_args`` and refuses drift.
+ConceptNegationScope = Literal["clause", "phrase_v1"]
+ConceptCueSpans = Literal["exclude", "keep_flagged"]
+ConceptLexicalInput = Literal["windows", "prompt_and_segments"]
+ConceptRestoredScoring = Literal["max_of_original_and_restored", "original_only"]
+ConceptAddedCheck = Literal["structural_check_v1", "restored_check_v1", "none"]
+
+
+class ConceptWindowSettings(FrozenConfigModel):
+    """The mention windows of one prompt (``word_windows`` limits and negation policies)."""
+
+    max_words: StrictInt = Field(ge=1)
+    max_unspaced_characters: StrictInt = Field(ge=1)
+    max_windows: StrictInt = Field(ge=1)
+    include_whole_prompt: StrictBool
+    negation_scope: ConceptNegationScope
+    unaccented_cue_spans: ConceptCueSpans
+    uncovered_script_negation: ConceptCueSpans
+
+
+class ConceptChannelSettings(FrozenConfigModel):
+    """The dense and lexical channels and their reciprocal-rank fusion."""
+
+    lexical_input: ConceptLexicalInput
+    per_channel_limit: StrictInt = Field(ge=1)
+    rrf_k: StrictInt = Field(ge=1)
+    dense_weight: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
+    lexical_weight: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_weights(self) -> Self:
+        if self.dense_weight <= 0.0 and self.lexical_weight <= 0.0:
+            raise ValueError("at least one concept channel weight must be positive")
+        return self
+
+
+class ConceptPoolSettings(FrozenConfigModel):
+    """The reranked pool: the fused top, the added groups, their checks and the prompt scoring."""
+
+    fused_pool_size: StrictInt = Field(ge=1)
+    flagged_pool_size: StrictInt = Field(ge=0)
+    whole_prompt_pool_size: StrictInt = Field(ge=0)
+    restored_pool_size: StrictInt = Field(ge=0)
+    restored_prompt_scoring: ConceptRestoredScoring
+    flagged_check: ConceptAddedCheck
+    whole_check: ConceptAddedCheck
+    restored_check: ConceptAddedCheck
+
+    @model_validator(mode="after")
+    def validate_checks(self) -> Self:
+        # Safety-bound: ``structural_check_v1`` reads the original prompt only, so it cannot
+        # attest candidates that sit inside a negation scope of that prompt.
+        for name in ("flagged_check", "restored_check"):
+            if getattr(self, name) == "structural_check_v1":
+                raise ValueError(f"{name} may not be structural_check_v1")
+        return self
+
+    @property
+    def documents(self) -> int:
+        """The most documents one reranker call can carry."""
+
+        return (
+            self.fused_pool_size
+            + self.flagged_pool_size
+            + self.whole_prompt_pool_size
+            + self.restored_pool_size
+        )
+
+
+class KnowledgeConceptRetrievalSettings(FrozenConfigModel):
+    """R3-CONCEPT-WIRING: the knowledge service's concept-retrieval route (null: no route).
+
+    The route hosts the fit-measured retrieval stack (decisions 387 and 403) over a catalogue of
+    the store's concepts. Every value is a profile value (decision 315): the window, channel and
+    pool numbers are the A0 fit's, ``sent_concepts`` is how many concepts one call may hand to the
+    merged VLM, and the deadlines, admission and bounds belong to this host. The embedder is the
+    external ``embed-serve`` bound by ``knowledge.embedding``; the reranker and the diacritics
+    restorer are members of the pool named by ``model_pool_profile`` (loaded on demand under the
+    host GPU lease, kept only by an approved warm profile).
+    """
+
+    windows: ConceptWindowSettings
+    channels: ConceptChannelSettings
+    pool: ConceptPoolSettings
+    sent_concepts: StrictInt = Field(ge=1)
+    model_pool_profile: str = Field(min_length=1, max_length=512)
+    catalogue_directory: str = Field(min_length=1, max_length=512)
+    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
+    retrieval_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    catalogue_build_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_concurrent_requests: StrictInt = Field(ge=1)
+    max_queue_requests: StrictInt = Field(ge=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("knowledge.concept_retrieval must declare every setting explicitly")
+        return value
+
+    @field_validator("model_pool_profile", "catalogue_directory")
+    @classmethod
+    def validate_relative_path(cls, value: str) -> str:
+        path = PurePosixPath(value.replace("\\", "/"))
+        if path.is_absolute() or ".." in path.parts or re.match(r"^[A-Za-z]:", value):
+            raise ValueError("concept retrieval paths must be relative project paths")
+        return value
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> Self:
+        if self.sent_concepts > self.pool.documents:
+            raise ValueError("sent_concepts exceeds the pool the reranker scores")
+        return self
+
+
 class KnowledgeSettings(FrozenConfigModel):
     enabled: StrictBool
     store: KnowledgeStoreSettings
@@ -5674,13 +5794,19 @@ class KnowledgeSettings(FrozenConfigModel):
     bundle: KnowledgeBundleSettings
     api: KnowledgeApiSettings
     auto_bundle: KnowledgeAutoBundleSettings
+    # The concept-retrieval route (absent or null: no route), omitted from dumps while null, so
+    # the digest of every profile that keeps it null is unchanged and a dumped profile still
+    # validates. Every tracked profile declares it (test_concept_wiring_config).
+    concept_retrieval: KnowledgeConceptRetrievalSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields) - set(value)
+        missing = set(cls.model_fields) - {"concept_retrieval"} - set(value)
         if missing:
             raise ValueError("knowledge profile must declare every setting explicitly")
         return value
@@ -5696,6 +5822,7 @@ class KnowledgeSettings(FrozenConfigModel):
         if self.api.public_retrieval_max_limit > self.index.per_requirement_limit:
             raise ValueError("public retrieval maximum exceeds the index result limit")
         self._validate_auto_bundle_limits()
+        self._validate_concept_retrieval()
         service = self.embedding_service
         if self.embedding.provider == "managed_local":
             if not service.enabled:
@@ -5712,6 +5839,39 @@ class KnowledgeSettings(FrozenConfigModel):
         elif service.enabled:
             raise ValueError("external embedding provider cannot enable the managed HTTP service")
         return self
+
+    def _validate_concept_retrieval(self) -> None:
+        """The concept route and the scope that opens it exist together, inside the API bounds."""
+
+        concept = self.concept_retrieval
+        holders = [
+            principal_id
+            for principal_id, principal in self.auto_bundle.principals.items()
+            if "concepts:retrieve" in principal.scopes
+        ]
+        if concept is None:
+            if holders:
+                raise ValueError(
+                    "a service principal holds concepts:retrieve but knowledge.concept_retrieval "
+                    "is null"
+                )
+            return
+        if not (self.auto_bundle.enabled and holders):
+            raise ValueError(
+                "knowledge.concept_retrieval needs the enabled auto_bundle service and a "
+                "principal holding concepts:retrieve"
+            )
+        if concept.retrieval_seconds >= self.api.request_timeout_seconds:
+            raise ValueError(
+                "concept retrieval_seconds must be below the knowledge API request deadline"
+            )
+        if concept.max_concurrent_requests > self.api.max_concurrent_requests:
+            raise ValueError("concept admission exceeds the knowledge API concurrency")
+        # A prompt of ``max_prompt_characters`` is at most four UTF-8 bytes per character.
+        if 4 * concept.max_prompt_characters > self.api.max_request_bytes:
+            raise ValueError("concept max_prompt_characters exceeds the API request bound")
+        if concept.max_prompt_characters > self.embedding.max_input_characters:
+            raise ValueError("concept max_prompt_characters exceeds one embedding input")
 
     def _validate_auto_bundle_limits(self) -> None:
         """Keep every auto-bundle bound satisfiable by the components it drives (R3-A2).
@@ -8469,6 +8629,53 @@ class ScalingSettings(FrozenConfigModel):
     max_replicas: StrictInt = Field(ge=1)
 
 
+class MergedConceptClientSettings(FrozenConfigModel):
+    """R3-CONCEPT-WIRING: the client of the knowledge service's ``concept-retrieval-v1`` route.
+
+    The merged VLM step reaches concept retrieval only through this versioned HTTP route,
+    authenticated by a scoped service key (a direct ``.secrets`` child). ``retrieval_seconds`` is
+    the whole deadline of one retrieval call, including the connection; a call that fails,
+    times out or returns anything the contract refuses yields no concepts, so every reference of
+    the job drops and the job is capped (never a pass, never a cloud fallback).
+    """
+
+    base_url: str = Field(min_length=1, max_length=2_048)
+    allow_remote_endpoint: StrictBool
+    api_key_file: str = Field(min_length=1, max_length=4_096)
+    tls_ca_bundle_file: str | None
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    retrieval_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_response_bytes: StrictInt = Field(ge=1_024)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("merged_vlm.concepts must declare every setting explicitly")
+        return value
+
+    @field_validator("api_key_file")
+    @classmethod
+    def require_secret_child(cls, value: str) -> str:
+        _require_direct_secret_child(value, "merged_vlm.concepts API key file")
+        return value
+
+    @model_validator(mode="after")
+    def validate_client(self) -> Self:
+        label = "merged_vlm.concepts"
+        normalized = validate_knowledge_client_url(
+            self.base_url, allow_remote_endpoint=self.allow_remote_endpoint
+        )
+        if normalized != self.base_url:
+            raise ValueError(f"{label} base_url must be in canonical form")
+        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label=label)
+        if self.connect_timeout_seconds > self.retrieval_seconds:
+            raise ValueError(f"{label} connect timeout exceeds the retrieval deadline")
+        return self
+
+
 class MergedVlmSettings(FrozenConfigModel):
     """R3-MERGED-VLM (decisions 358, 359, 404, 406): the one VLM step after concept retrieval.
 
@@ -8483,8 +8690,8 @@ class MergedVlmSettings(FrozenConfigModel):
     the planner cleanup reserve fits in what is left of the gate's planning deadline, else the
     rewrite is withdrawn and the plan's own text stands). The stage deadline is derived
     from ``local_attempts``, ``local_timeout_seconds`` and ``escalation_timeout_seconds``
-    (:meth:`stage_seconds`); ``mode: on`` needs an injected concept source
-    at assembly and the cross-field rules of ``RuntimeSettings.validate_merged_vlm``.
+    (:meth:`stage_seconds`); ``mode: on`` needs the ``concepts`` client block (the knowledge
+    service's concept source) and the cross-field rules of ``RuntimeSettings.validate_merged_vlm``.
     """
 
     mode: Literal["off", "on"]
@@ -8505,13 +8712,20 @@ class MergedVlmSettings(FrozenConfigModel):
     # equivalence judgement, one deadline for both calls). Read only under ``structured_then_vlm``;
     # a timeout refuses the rewrite and costs nothing else. Unmeasured until the GPU round.
     edit_check_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # The knowledge-service concept source. Absent or null means no source: omitted from dumps
+    # while null, so the digest of every profile that keeps it null is unchanged and a dumped
+    # profile still validates. Every tracked profile declares it (test_concept_wiring_config);
+    # ``mode: on`` requires it, ``mode: off`` refuses it (it would be ignored).
+    concepts: MergedConceptClientSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value):
+        if set(cls.model_fields) - {"concepts"} - set(value):
             raise ValueError("merged_vlm must declare every setting explicitly")
         if type(value["mode"]) is not str:
             raise ValueError(
@@ -8519,6 +8733,14 @@ class MergedVlmSettings(FrozenConfigModel):
                 "boolean false)"
             )
         return value
+
+    @model_validator(mode="after")
+    def validate_concept_source(self) -> Self:
+        if (self.mode == "on") != (self.concepts is not None):
+            raise ValueError(
+                "merged_vlm.concepts is required when mode is on and must be null when it is off"
+            )
+        return self
 
     def stage_seconds(self, cleanup_timeout_seconds: float) -> float:
         """The derived stage budget: every local attempt, the escalation share, the cleanup reserve.
@@ -10212,22 +10434,28 @@ class RuntimeSettings(FrozenConfigModel):
                 "merged_vlm.mode on replaces the planner chain: it must be exactly local_vlm "
                 "(the cloud escalation is a separate batch)"
             )
-        stage = merged.stage_seconds(planner.cleanup_timeout_seconds)
+        # The concept retrieval runs before the merged call inside the same planning deadline.
+        assert merged.concepts is not None
+        stage = merged.concepts.retrieval_seconds + merged.stage_seconds(
+            planner.cleanup_timeout_seconds
+        )
         pipeline = self.generation_pipeline
         if pipeline is not None and stage > pipeline.deadlines.planning_seconds:
             raise ValueError(
-                "the merged_vlm stage budget (local attempts, escalation share and the planner "
-                "cleanup reserve) must fit generation_pipeline.deadlines.planning_seconds "
-                f"(needs {stage:g} seconds)"
+                "the merged_vlm concept retrieval and stage budget (retrieval deadline, local "
+                "attempts, escalation share and the planner cleanup reserve) must fit "
+                f"generation_pipeline.deadlines.planning_seconds (needs {stage:g} seconds)"
             )
-        edit_stage = merged.edit_stage_seconds(planner.cleanup_timeout_seconds)
-        if correction is not None and edit_stage > correction.service.planning_timeout_seconds:
+        edit_total = merged.concepts.retrieval_seconds + merged.edit_stage_seconds(
+            planner.cleanup_timeout_seconds
+        )
+        if correction is not None and edit_total > correction.service.planning_timeout_seconds:
             raise ValueError(
-                "the merged_vlm stage budget (local attempts, escalation share, the planner "
-                "cleanup reserve and, under structured_then_vlm, edit_check_timeout_seconds "
-                "plus one more cleanup reserve) must fit "
-                "correction.service.planning_timeout_seconds "
-                f"(needs {edit_stage:g} seconds)"
+                "the merged_vlm concept retrieval and stage budget (retrieval deadline, local "
+                "attempts, escalation share, the planner cleanup reserve and, under "
+                "structured_then_vlm, edit_check_timeout_seconds plus one more cleanup reserve) "
+                "must fit correction.service.planning_timeout_seconds "
+                f"(needs {edit_total:g} seconds)"
             )
         return self
 
@@ -10933,6 +11161,11 @@ def resolve_runtime_settings(
                 approved_directories={"data"},
             ),
         )
+        if settings.knowledge.concept_retrieval is not None:
+            components["knowledge_concept_catalogue"] = project_paths.resolve(
+                settings.knowledge.concept_retrieval.catalogue_directory,
+                approved_directories={"data"},
+            )
         embedding = settings.knowledge.embedding
         if embedding.provider == "managed_local":
             assert embedding.snapshot_path is not None
