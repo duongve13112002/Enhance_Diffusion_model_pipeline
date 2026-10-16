@@ -165,6 +165,57 @@ Progress (written at the context nudge):
 **What the next agent must do:** re-review the delta only (the listed findings and the changed lines); decide on M8; integrate docs/STATUS lines (PM-owned files untouched); run Ubuntu CI.
 **What must not be repeated:** the red run, the mutants M1-M7 and the lint/mypy runs on these bytes; do not add `không trung`; do not treat newline or `。` as a clause closer.
 
+## Review 2 (delta) (fresh reviewer, Sonnet 5.5 `claude-sonnet-5-5`; decisions 112, 130, 385, 389; read-only, 2026-10-16)
+
+Verdict: **ACCEPT**. Reviewed `git diff 2c75e716 a31fd737` (src, tests, docs), final bytes. R1-R4 are fixed as classes and ruling 389 is implemented as stated. One P3 test gap (D1: mutant M8 is **not** equivalent; the production code is right). No P0-P2.
+
+### Findings
+
+| # | Sev | Bug class | Where | Input -> observed vs expected | Impact / minimal fix | Evidence |
+|---|---|---|---|---|---|---|
+| D1 | P3 | Untested caller path (mutant M8 not equivalent) | `generation_keywords.py:386` (`_cue_waiver.sweep`), test file has no case | Prompt `Chan dung red.`, planner items `entity "Chan dung"` plus `attribute "red"` (depends on 0), through `extract_generation_keywords`. Real code: `chan dung` is `request`, `waived_cues == {entity: {"dung"}}`. With `sweep` passing `""` as `following`: the span slice `Chan dung` looks clause-final, the cue `dung` is not seen, `words` is empty, the waiver is `None`, the joined query `Chan dung red` keeps the unlifted `dung` cue and the entity is **excluded** (`negation_scope_unproven`). | The survivor changes `requested` and `reasons`, so it is not equivalent. The direction is an over-refusal (fail-closed), no leak, and the implementer's claim "no reachable input" is wrong. Only the unmarked `chan dung` reaches it (`dung` is a liftable key; `khong` marked and `chân không` have key `None`, which `sweep` skips). Add a test: `_extract("Chan dung red.", [("entity", "Chan dung", []), ("attribute", "red", [0])])` -> `_requested == ["Chan dung"]` and `extraction.waived_cues[id] == frozenset({"dung"})` (place it in `test_generation_negation_ledger.py` or the compounds file). | reproduced (probe `m8.py` on the worktree `src` and on a scratch `src` with the one-line mutation; `image_correction.__file__` asserted in both) |
+
+### Checks on the brief's points
+
+1. **R1 (class fix):** sweep of every code point whose NFKD is one ASCII letter (about 2700 spellings, 8 negators `no not without none nothing never sans khong`, each letter position, U+0345 appended): **0 refusals missing**. Spot probes all give a cue: math bold `𝐧𝐨ͅ`, circled `ⓝⓞͅ`, fullwidth `ｎｏͅ`, subscript `ₙₒͅ`, parenthesized `⒩⒪ͅ`, `nͅo`, `ͅno`, mixed `nοͅ` (Greek omicron). Greek-only tokens are unchanged: `νοͅ`, `ᾳ`, `ῳ` give no cue. Benign Latin text stays admitted (258 tests incl. the benign cases).
+2. **R2 (full-text clause end in every view):** `denial_cues(tail + suffix)` for the 3 clause-final entries and 40 suffixes (closers, space, two spaces, LF, CR, `。`, `，`, ZWSP, ZWJ, U+2060, BOM, RLM, SHY, VS16, U+0301, U+0345, U+0323, NBSP, U+3000, U+2028, tab, quotes, `:`, `-`): only the 7 closers admit; `. `, `.a`, `...`, `.<ZWSP>` admit by the closer (as before), `chân không<ZWSP>`, `chân không<U+0301>` refuse. Slice callers: `following` = a closer admits, anything else (letter, `\n`, space, invisible, combining) refuses; the slice's own trailing ZWSP or U+0301 refuses whatever `following` is.
+3. **Ruling 389:** `chân dung` (marked) is head-initial with no follow-up (`chân dung cô gái`, `chân dung, đẹp`, `bé chân dung` admit); `chân đừng vẽ`, `chân dung không có mũ`, `chân dung đừng vẽ` refuse; unmarked `chan dung` stays clause-final (`chan dung co gai` refuses, `ChAn DuNg x` refuses); `trên không trung` refuses (accepted over-refusal, documented in the docs Residuals).
+4. **Regression:** `không có mũ`, `chưa có mũ`, `no hat`, `not red`, `đừng vẽ mũ`, `without hat`, `không không gian`, `không gian không có cây`, `thiếu nữ không mũ`, `không khí không có`, `bé chân không có giày`, `chân không<LF>có giày` all refuse; the seven entries are admitted only in their bound positions. Time is linear: `không gian ` x20000 / x40000 = 2.63 s / 5.24 s; `chân dung chân không, ` x20000 / x40000 = 5.66 s / 11.39 s.
+5. **M8:** see D1 (not equivalent).
+
+### Checks run (once, final bytes)
+
+- Slot run `tests/unit/test_generation_keyword_gate_compounds.py` (`-n 2`, `-o pythonpath=<worktree>/src`, basetemp under `.tmp/compounds-rev2`): **258 passed**. `--hypothesis-profile=explore` on its 7 properties: **7 passed**.
+- Mutants (scratch copies of `src`, `image_correction.__file__` asserted in each): **M8** (`sweep` passes `""`): **survived** the compounds file and `test_generation_negation_ledger.py` (293 passed), killed only by the end-to-end probe above (D1). **M9** (`_YPOGEGRAMMENI in raw` instead of `in plain` in `_token_skeleton`): **killed** (2 failed with `-x`). 1 of 2 killed; a third mutant was not run (the other changed lines are covered by the implementer's M1-M7, which I did not repeat).
+- Not rerun by design: ruff, mypy, the implementer's red run and M1-M7. `not_run`: Ubuntu CI.
+- Docs spot check: N083 and `docs/generation-pipeline.md` agree with the code (`không gian` no longer an over-refusal; Residuals list `không khí hậu`, `trên không trung`, `skeleton_text`).
+- Cleanup: `.tmp/compounds-rev2/` (probes, scratch copies, pytest base temps) deleted before handoff.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| R1 compat-form Latin test (class) | clean |
+| R2 clause end on the full text, per view and per slice caller | clean |
+| Ruling 389 and `trên không trung` | clean |
+| Regression: real negation, bound-position entries, linear time | clean |
+| Failure paths (`following` must be `str`, `clause_final` must be `bool`) | clean by reading and by the implementer's M7 |
+| M8 | D1 (P3, add one test) |
+| Docs, literal classes (R3, R4) | clean |
+
+### Handoff
+
+ACCEPT. The PM or the integrator adds the D1 test (one case, above) at acceptance; no further review round is needed. Residuals unchanged: `trên không trung` over-refusal, `không khí hậu` and `thiếu nữ trang` admitted, `skeleton_text` caveat for the retrieval task.
+
+### PM integration (D1)
+
+- Added `test_an_unmarked_chan_dung_entity_is_lifted_from_the_text_after_its_span` to `tests/unit/test_generation_negation_ledger.py`.
+- Results:
+  - The file run on the worktree `src` gives 36 passed.
+  - M8 (`sweep` passes `""` as `following`) on a scratch `src` is killed: the new test fails, and `image_correction.__file__` was asserted to be the scratch copy.
+  - Ruff check, `ruff format --check` and flake8 are clean.
+- The scratch copy is deleted.
+
 ## AUTO PROGRESS 2026-10-16T09:08:29+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-gate-compounds):
