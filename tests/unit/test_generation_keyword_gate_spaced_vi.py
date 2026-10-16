@@ -2,7 +2,8 @@
 
 Invariant under test (``generation_keyword_gate``), a fail-closed allowlist: a window of two or
 more words of any length (NFC or NFD, any case; single letters take any separator, longer pieces
-a space, hyphen, dot or underscore) whose joined ASCII skeleton equals the skeleton of ANY denial
+the joinable gap class: whitespace, any dash, slash, apostrophe, middle dot, "." and "_", on the
+NFKC form) whose joined ASCII skeleton equals the skeleton of ANY denial
 cue of ANY cue table is a cue, never lifted; the open ``w/o`` and ``n't`` cues count spaced too.
 Review R1 of this task: a cue split into pieces of any length used to leak. The only things that
 free a cue word, the seven no-family words and the compound table (decisions 385, 389), free a
@@ -381,7 +382,6 @@ def test_split_pieces_across_other_punctuation_are_not_one_cue() -> None:
         "N = 2, on a hill",
         "a pot, hole",
         "Mary's in a hat",
-        "the `sed -n` on a file",  # a grave accent is an apostrophe look-alike
     ):
         assert denial_refusal(text) is None, text
 
@@ -417,6 +417,7 @@ def test_an_apostrophe_before_a_piece_does_not_hide_the_cue(text: str) -> None:
         "re-moved the dust",  # "removed"
         "can not",  # "cannot" (also "not")
         "now here",  # "nowhere"
+        "the `sed -n` on a file",  # the grave accent is an apostrophe look-alike: "n" + "on"
     ],
 )
 def test_the_piece_scan_over_refusals_are_pinned(text: str) -> None:
@@ -435,7 +436,28 @@ def test_pieces_joined_by_an_invisible_character_are_left_to_the_word_rules() ->
     assert denial_refusal(f"b{zero_width} àn") == NEGATION_CUE  # a visible separator joins
 
 
-_PIECE_SEPARATORS = (" ", "-", ".", "_", " - ", ". ", "..", "  ", "\t", " ", "-_")  # noqa: RUF001
+# The joinable gap class (fix 2): whitespace, every Pd dash and the minus sign, slashes,
+# apostrophes, middle dots, "." and "_", each in its ASCII and its Unicode forms. The oracle is
+# the Unicode database (category Pd), not the gate's helper.
+_PD_DASHES = (
+    *(chr(code) for code in range(0x10000) if unicodedata.category(chr(code)) == "Pd"),
+    "\u2212",
+)
+_SLASHES = ("/", "\u2044", "\u2215", "\uff0f")
+_DOTS = (".", "_", "\u00b7", "\u2027", "\u22c5", "\u30fb", "\u0387", "\uff65", "\uff0e", "\uff3f")
+_APOSTROPHES = ("'", "\u2019", "\u2018", "\u02bc", "`", "\u00b4", "\uff07")
+_SPACES = (" ", "\t", "\u00a0", "\u3000", "\u2009", "\n")
+_JOINABLE = (*_SPACES, *_PD_DASHES, *_SLASHES, *_DOTS, *_APOSTROPHES)
+_PIECE_SEPARATORS = (
+    *_JOINABLE,
+    *(f" {character} " for character in (*_PD_DASHES[:6], *_SLASHES, *_DOTS[:4], *_APOSTROPHES)),
+    *(f"{character} " for character in _APOSTROPHES),
+    *(f" {character}" for character in _APOSTROPHES),
+    "..",
+    "  ",
+    "-_",
+    ". ",
+)
 _CUE_WORDS = [
     word
     for word in _all_table_words()
@@ -480,7 +502,31 @@ def test_property_any_split_of_any_cue_into_pieces_refuses(
     assert _keyword_refused(text), text.encode("unicode_escape")
 
 
-@pytest.mark.parametrize("separators", [(" ",), ("-",), (".",), ("_",), (" ", "-", ".")])
+@pytest.mark.parametrize(
+    "separators",
+    [
+        (" ",),
+        ("-",),
+        (".",),
+        ("_",),
+        (" ", "-", "."),
+        ("\u2010",),
+        ("\u2013",),
+        ("\u2014",),
+        ("\u2212",),
+        ("\uff0d",),
+        ("/",),
+        (" / ",),
+        ("\uff0f",),
+        ("\u00b7",),
+        ("\u2027",),
+        ("\uff0e",),
+        ("\uff3f",),
+        (" ' ",),
+        ("' ",),
+        (" '",),
+    ],
+)
 def test_every_cue_of_every_table_split_in_two_refuses(separators: tuple[str, ...]) -> None:
     checked = 0
     for word in _CUE_WORDS:
@@ -492,6 +538,155 @@ def test_every_cue_of_every_table_split_in_two_refuses(separators: tuple[str, ..
                 assert denial_refusal(text) in DENIAL_REFUSALS, text.encode("unicode_escape")
                 checked += 1
     assert checked > 2000
+
+
+_SPLIT_CUES = (
+    ("kh", "ông có mũ"),
+    ("k", "hông có mũ"),
+    ("ch", "ưa có mũ"),
+    ("đ", "ừng vẽ mũ"),
+    ("n", "ot a hat"),
+    ("no", "t a hat"),
+    ("wi", "thout hat"),
+    ("with", "out hat"),
+    ("a", "void the hat"),
+)
+
+
+@pytest.mark.parametrize("separator", sorted(set(_JOINABLE)))
+def test_every_joinable_gap_character_joins_the_pieces_of_a_split_cue(separator: str) -> None:
+    # F1, F2, F3, F5 of the fix-1 reviews: a Unicode dash, a slash (also outside "w/o"), an
+    # apostrophe or a middle dot between the pieces joins them as the ASCII separators do.
+    for head, tail in _SPLIT_CUES:
+        for text in (f"{head}{separator}{tail}", f"draw {head} {separator} {tail}"):
+            assert denial_refusal(text) == NEGATION_CUE, text.encode("unicode_escape")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "kh ' ông có mũ",
+        "kh' ông có mũ",
+        "kh 'ông có mũ",
+        "wi ' thout hat",
+        "wi' thout hat",
+        "kh/ông có mũ",
+        "with/out hat",
+        "wi/thout hat",
+        "kh\u00b7ông có mũ",
+        "with\u00b7out hat",
+        "kh\u2027ông có mũ",
+        "kh\u2013ông có mũ",
+        "kh\u2014ông có mũ",
+        "kh\u2010ông có mũ",
+        "kh\u2011ông có mũ",
+        "no\u2013t a hat",
+        "wi\u2013thout hat",
+        "kh\uff0dông có mũ",
+        "kh\uff0eông có mũ",
+        "kh\uff3fông có mũ",
+        "kh\uff0fông có mũ",
+        "w \uff0f o hat",
+        "w \u2044 o hat",
+        "w \u2215 out hat",
+        "draw a man kh\u2212ông có mũ",
+    ],
+)
+def test_the_reviewed_separator_bypasses_refuse(text: str) -> None:
+    assert denial_refusal(text) == NEGATION_CUE, text.encode("unicode_escape")
+    assert denial_cue_spans(text), text.encode("unicode_escape")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "kh,ông có mũ",
+        "kh, ông có mũ",
+        "wi;thout hat",
+        "n:ot hat",
+        "with, out hat",
+        "kh*ông có mũ",
+        "with|out hat",
+        "it's in the garden",
+        "N = 2, on a hill",
+    ],
+)
+def test_clause_punctuation_still_ends_a_split_cue(text: str) -> None:
+    # The comma, colon, semicolon and the other clause punctuation stay outside the class: a
+    # phrase boundary, not a word-internal separator (the accepted residual D2 of the review).
+    assert denial_refusal(text) is None, text.encode("unicode_escape")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "you're move the background",
+        "we're move the text",
+        "they're move the logo",
+        "you\u2019re move the background",
+        "he'd elete the hat",
+        "who'd rop the ball",
+        "let's kip the hat",
+        "he's kips the hat",
+        "they're moval of the hat",
+        "it's not a hat",
+    ],
+)
+def test_a_clitic_tail_starts_a_run_that_spells_an_english_cue(text: str) -> None:
+    # F4: "re" + "move" is "remove", "d" + "elete" is "delete"; a clitic tail is skipped as a run
+    # start only when the joined result is no English removal or negation cue.
+    assert denial_refusal(text) == NEGATION_CUE, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "you're moving the car",
+        "they're moved by the music",
+        "they're more than ten",
+        "it's in the garden",
+        "we're on the beach",
+        "she's kind to the cat",
+        "he's kipping on the couch",
+        "I'm in a hat",
+        "they'd in the rain",
+    ],
+)
+def test_a_clitic_tail_before_an_ordinary_word_stays_admitted(text: str) -> None:
+    # "'re" + "moving" is the participle "they're moving", not a split "removing"; foreign
+    # cues ("sin" in "it's in") stay suppressed after a clitic.
+    assert denial_refusal(text) is None, text
+
+
+def test_a_clitic_run_start_is_bounded_by_the_english_cue_set() -> None:
+    cues = gate._CLITIC_START_CUES
+    assert {"remove", "delete", "skip", "drop"} <= cues
+    assert not {"sin", "pas", "ni", "ne"} & cues  # foreign cues stay suppressed
+    assert not any(cue.endswith(("ing", "ed")) for cue in cues)  # participles are prose
+    assert cues <= {
+        _plain(word) for word in gate._ENGLISH_NEGATION | gate._LIFTABLE_CUES | gate._ZERO_WORDS
+    }
+
+
+@given(
+    word=st.sampled_from(
+        sorted(
+            _plain(w)
+            for w in gate._ENGLISH_NEGATION | gate._LIFTABLE_CUES | gate._ZERO_WORDS
+            if _plain(w).isalpha() and not _plain(w).endswith(("ing", "ed"))
+        )
+    ),
+    stem=st.sampled_from(["you", "we", "he", "she", "they", "who", "let", "it", "I"]),
+    apostrophe=st.sampled_from(_APOSTROPHES[:5]),
+)
+def test_property_a_clitic_tail_run_start_refuses_an_english_cue(
+    word: str, stem: str, apostrophe: str
+) -> None:
+    # Every English cue whose first letters are a clitic tail, written "<stem>'<tail> <rest>".
+    for tail in gate._CLITIC_TAILS:
+        if word.startswith(tail) and len(word) > len(tail):
+            text = f"{stem}{apostrophe}{tail} {word[len(tail) :]} the hat"
+            assert denial_refusal(text) in DENIAL_REFUSALS, text
 
 
 # --- R2: the open regex cues, spelled out --------------------------------------------------

@@ -76,9 +76,12 @@ refuse every spelling except a closed list of seven real words (``nơ``, ``nốt
 only without a default-ignorable character inside it. A run of words is read joined, so ``n o``
 and ``n-o-t`` are the cues ``no`` and ``not``, ``k h ô n g`` and ``kh ông`` are ``không`` (every
 cue table counts, ``_SPACED_CUES``; no exemption frees a spelled-out run); pieces of any length
-count, but once a piece is longer than a letter only a space, hyphen, dot or underscore may sit
-between pieces (``it's in`` is not ``sin``); a lone combining mark between the pieces does not
-break the run. ``w / o`` and ``shan ' t``, the open ``w/o`` and ``n't`` cues, count spaced too.
+count, but once a piece is longer than a letter only whitespace, a dash (any Pd, the minus
+sign), a slash, an apostrophe, a middle dot, ``.`` or ``_`` (NFKC form) may sit between pieces,
+never a comma, colon or semicolon (``it's in`` is not ``sin``); a clitic tail starts a run only
+for an English removal or negation cue (``you're move`` is ``remove``); a lone combining mark
+between the pieces does not break the run. ``w / o`` and ``shan ' t``, the open ``w/o`` and
+``n't`` cues, count spaced too.
 Seven Vietnamese compounds that hold a cue word are no cue (``_COMPOUND_ENTRIES``, decisions 385
 and 389): exact spellings, ASCII spaces only, one occurrence frees only its own cue word, and a
 ``clause_final`` entry counts only before a closer or at the true end of the whole text (a
@@ -1076,15 +1079,36 @@ _SPACED_PREFIXES: Final = frozenset(
     cue[:length] for cue in _SPACED_CUES | _SPACED_SLASH_CUES for length in range(1, len(cue) + 1)
 )
 # Safety-bound: what may sit between two pieces of a cue once a piece is longer than a letter
-# (besides whitespace, invisible and blank characters). Any other punctuation separates phrases
+# (besides whitespace, invisible and blank characters), read on the NFKC form so a fullwidth or
+# compatibility form is its ASCII character: any dash (category Pd) and the minus sign, a slash
+# (also the fraction and division slashes), an apostrophe or look-alike (``_is_apostrophe``), a
+# middle dot, "." and "_". The comma, colon, semicolon and every other mark separate phrases
 # ("it's in", "N = 2, on") and would join their words into a false cue; a run of single letters
 # keeps every separator.
-_PIECE_GAP: Final = frozenset("-._")
+_PIECE_GAP: Final = frozenset(
+    "-._"
+    "\N{MINUS SIGN}"
+    "/\N{FRACTION SLASH}\N{DIVISION SLASH}"
+    "\N{MIDDLE DOT}\N{HYPHENATION POINT}\N{DOT OPERATOR}\N{KATAKANA MIDDLE DOT}"
+)
+_PIECE_SLASHES: Final = frozenset("/\N{FRACTION SLASH}\N{DIVISION SLASH}")
 # Safety-bound: the English clitics an apostrophe splits off a word ("it's", "I'm", "they'd",
 # "we'll", "we're", "we've", "don't"). Such a tail is the end of the word before it, not the first
-# piece of a spelled-out cue, so a window never starts there ("it's in" is not "sin"). Narrower
-# than any apostrophe: "x'n ot" still starts at "n".
+# piece of a spelled-out cue, so a window starting there reports only an English removal or
+# negation cue (``_CLITIC_START_CUES``): "it's in" is not "sin", "you're move" is "remove".
+# Narrower than any apostrophe: "x'n ot" still starts at "n".
 _CLITIC_TAILS: Final = frozenset({"s", "t", "d", "m", "ll", "re", "ve"})
+# Safety-bound: the cues a clitic tail may start ("you're move", "he'd elete", "let's kip"): the
+# skeleton of every English negation, removal, exclusion and zero word, so a foreign cue stays
+# suppressed after a clitic ("it's in" is "sin"). Participles are left out: "they're moving" and
+# "you're moved" are ordinary prose and the split spelling "re" + "moving" cannot be told apart.
+_CLITIC_START_CUES: Final = frozenset(
+    skeleton
+    for skeleton in (
+        _skeleton(_fold(word)) for word in _ZERO_WORDS | _ENGLISH_NEGATION | _LIFTABLE_CUES
+    )
+    if not skeleton.endswith(("ing", "ed"))
+)
 
 
 def _mark_only(token: _Token) -> bool:
@@ -1102,29 +1126,40 @@ def _invisible(token: _Token) -> bool:
     return not token.skeleton or _mark_only(token)
 
 
-def _plain_gap(text: str, left: int, right: int, extra: str = "") -> bool:
+def _plain_gap(text: str, left: int, right: int) -> bool:
     """Whether ``text[left:right]`` is a plain separator between two pieces of a cue.
 
-    Whitespace, hyphen, dot, underscore (``_PIECE_GAP``), blank symbols and the optional
-    ``extra`` characters, with default-ignorable characters allowed beside them; at least one
-    visible separator is required. A gap that is empty or only invisible joins the pieces into
-    one word in the skip view, which applies the word rules (``b<ZWSP>àn`` is the marked
-    syllable "bàn", no "ban"), so the piece scan leaves it alone.
+    The joinable gap class (``_separator``), with default-ignorable characters allowed beside
+    it; at least one visible separator is required. A gap that is empty or only invisible joins
+    the pieces into one word in the skip view, which applies the word rules (``b<ZWSP>àn`` is
+    the marked syllable "bàn", no "ban"), so the piece scan leaves it alone.
     """
 
     gap = text[left:right]
     return all(
-        _separator(character, extra) or is_default_ignorable(character) for character in gap
-    ) and any(_separator(character, extra) for character in gap)
+        _separator(character) or is_default_ignorable(character) for character in gap
+    ) and any(_separator(character) for character in gap)
 
 
-def _separator(character: str, extra: str) -> bool:
-    return (
+def _separator(character: str) -> bool:
+    """Whether one character may join two pieces of a cue: whitespace, a dash (Pd or minus), a
+    slash, an apostrophe, a middle dot, "." or "_", on the NFKC form; or a blank symbol."""
+
+    if (
         character.isspace()
         or character in _PIECE_GAP
-        or character in extra
         or character in _BLANK_SYMBOLS
+        or _is_apostrophe(character)
+    ):
+        return True
+    shown = _shown(character)
+    return bool(shown) and all(
+        item.isspace() or item in _PIECE_GAP or unicodedata.category(item) == "Pd" for item in shown
     )
+
+
+def _has_slash(text: str, left: int, right: int) -> bool:
+    return any(item in _PIECE_SLASHES for item in _shown(text[left:right]))
 
 
 def _clitic_tail(text: str, tokens: Sequence[_Token], index: int) -> bool:
@@ -1169,8 +1204,7 @@ def _spaced_letter_cues(text: str, tokens: Sequence[_Token]) -> list[tuple[int, 
     for index, first in enumerate(tokens):
         if first.kind != "word" or _invisible(first) or first.skeleton not in _SPACED_PREFIXES:
             continue
-        if _clitic_tail(text, tokens, index):
-            continue
+        clitic = _clitic_tail(text, tokens, index)
         joined = ""
         pieces = 0
         longer = False  # a piece longer than a letter is in the window
@@ -1185,13 +1219,10 @@ def _spaced_letter_cues(text: str, tokens: Sequence[_Token]) -> list[tuple[int, 
             if last.kind != "word":
                 break
             if pieces:
-                if _plain_gap(text, previous_end, last.start):
-                    pass
-                elif joined == "w" and "/" in text[previous_end : last.start]:
-                    slash = _plain_gap(text, previous_end, last.start, "/")
-                    plain = plain and slash
-                else:
+                if not _plain_gap(text, previous_end, last.start):
                     plain = False
+                elif joined == "w" and _has_slash(text, previous_end, last.start):
+                    slash = True
             longer = longer or len(last.skeleton) > 1
             if longer and not plain:
                 break
@@ -1200,7 +1231,10 @@ def _spaced_letter_cues(text: str, tokens: Sequence[_Token]) -> list[tuple[int, 
                 break
             pieces += 1
             previous_end = _letters_end(text, last)
-            if pieces > 1 and (joined in _SPACED_CUES or (slash and joined in _SPACED_SLASH_CUES)):
+            if pieces > 1 and (
+                (joined in _SPACED_CUES and (not clitic or joined in _CLITIC_START_CUES))
+                or (slash and joined in _SPACED_SLASH_CUES)
+            ):
                 cues.append((first.start, last.end, None))
     return cues
 

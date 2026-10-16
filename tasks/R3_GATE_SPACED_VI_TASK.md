@@ -171,7 +171,58 @@ Reviewer: Sonnet 5.5 (fresh, read-only; delta review round 2 of 2, decisions 112
 
 Scratch `.tmp/spaced-vi-rev2/` removed after writing this section.
 
-## AUTO PROGRESS 2026-10-16T11:27:58+07:00 (PreCompact, trigger=auto)
+## Fix 2 report
+
+Step 0 (last fix round of an approved task; the PM brief is the approved plan, so work continues). Finish line: the separator class and the clitic class fixed with tracked tests, Hypothesis `ci` and `explore` green, measurement rerunnable, lint and mypy clean.
+
+**Result.**
+- **Separator class (Sonnet D1, D3; Gemini F1 P1, F2, F3, F5): fixed.** One joinable-gap predicate `_separator` (`generation_keyword_gate.py`) on the NFKC form: whitespace, blank symbols, any `Pd` dash plus U+2212, slash (`/`, U+2044, U+2215, fullwidth `／`), apostrophes and quote look-alikes (`_is_apostrophe`), middle dots (U+00B7, U+2027, U+22C5, U+30FB; U+0387 and U+FF65 fold to them), `.` and `_` (fullwidth forms fold). `w/o` no longer needs its own separator branch: the gap is plain, `_has_slash` only marks the slash after the lone `w`. Comma, colon, semicolon and the rest stay outside (Sonnet D2 stays a recorded P3, documented). Tests: every character of the class between the pieces of 9 split cues (`kh ông`, `k hông`, `ch ưa`, `đ ừng`, `n ot`, `no t`, `wi thout`, `with out`, `a void`), alone and spaced; 25 named reviewer inputs; the two-piece table sweep over 20 separator sets incl. Unicode; the Hypothesis split property now draws from the whole class (Pd characters from the Unicode database, slashes, dots, apostrophes, spaces, spaced apostrophe shapes); clause-punctuation rows pinned as admitted.
+- **Clitic class (Gemini F4; Sonnet D4): fixed for the removal/negation cues, D4 stays P3.** A clitic tail may start a run only when the joined skeleton is in `_CLITIC_START_CUES` (skeleton of the zero, English-negation and liftable English tables, without participles ending in `ing` or `ed`). `you're move`, `we're move`, `he'd elete`, `who'd rop`, `let's kip`, `he's kips`, `they're moval` refuse; `it's in` (Spanish `sin`), `we're on`, `she's kind`, `they're more`, `I'm in`, `they'd in` stay admitted. The participle exclusion is needed: with the plain rule `you're moving the car`, `they're moved by the music` and `he's kipping on the couch` refuse (probe, 3 of 3), although the plain rule changes 0 of 23,056 docs sentences and experiment items. Residual (recorded P3): a typo `re` + `moving` after a clitic is read as the participle. D4 (`x'd ont` glued clitic) unchanged, unrealistic text.
+- **Side effect, accepted:** the grave accent is an apostrophe look-alike in the gate, so `n` + backtick + `on` joins (`` `sed -n` on a file``, `` n = 1..`request.max_n` on one endpoint``); the fix-1 admitted row moved to the pinned over-refusals. Two docs sentences, no experiment prompt.
+- Files: `src/image_correction/generation_keyword_gate.py`, `tests/unit/test_generation_keyword_gate_spaced_vi.py`, new `scripts/gate_overrefusal_measure.py`, `docs/generation-pipeline.md`, `docs/note/N083-...md`. Not committed.
+
+**Over-refusal measurement (D5 corrected).** Rerun: `git show <rev>:src/image_correction/generation_keyword_gate.py > <file>`, then `python -B scripts/gate_overrefusal_measure.py --baseline-gate <file> --prompts-dir data/requirement_experiment --docs-dir docs`. Experiment files hold **70 numbered items** (note.txt 27 incl. item 7 written `7, ...`, extra_cases.txt 43) and **90 non-empty lines**; the old 111 and 122 were wrong. Docs: 22,826 sentences (Markdown lines split after `.`, `!`, `?`; the earlier 23,726 used another splitter and docs state).
+
+| Corpus | Items | Refused before (`e349521d`) / after | Verdict changes | vs fix 1 (`21f885e4`) |
+|---|---|---|---|---|
+| experiment numbered items | 70 | 24 / 24 | 0 | 0 |
+| same, grading `(...)` note stripped | 70 | 14 / 14 | 0 | 0 |
+| experiment non-empty lines | 90 | 32 / 32 | 0 | 0 |
+| docs sentences | 22,826 | 9,110 / 9,115 | 5 | 2 |
+
+New refusals on the experiment prompts: none. The 5 docs changes (all None to `negation_cue`), each judged an over-refusal, none a real negation: (1) `editors.md` `425-460 s in WP12-B2` (unit `s` + `in` = `sin`); (2) `46 s load ... 9-12 s in the other runs` (`sin`); (3) `` sweeps n = 1..`request.max_n` on one endpoint`` (`n` + `on` = `non`, fix 2 via the backtick); (4) `"N or more"` (`nor`); (5) `` `sed -n` on a file`` (`non`, fix 2). Fix 2 over fix 1 adds exactly (3) and (5).
+
+**Checks (each once on the final bytes).**
+- Red first: the new tests failed before the gate edit (95 failed, 41 passed).
+- Gate test set (15 files: `test_generation_keyword_gate*` x5, index_heads, keyword_scripts, name_boundaries/identity/numerals, negation_ledger, number_sense, retrieval_attacks/config, language_tables; `test_slot`, `-n 2`): 3166 passed, 2 skipped (symlinks unavailable).
+- Hypothesis `explore` (`-k property`, spaced_vi + nofamily): 9 passed; `ci`: 9 passed.
+- Mutants (8, scratch copy of `src`, `tests`, `configs`, `prompts`, `contracts`, `scripts`, `tasks`; focused tests; baseline run 184 passed): M1 `Pd` dashes not joinable; M2 slash leaves the class; M3 apostrophe leaves the class; M4 middle dots leave the class; M5 clitic start needs no cue; M6 participles count as clitic cues; M7 fraction slash is no `w/o` slash; M8 comma joins pieces: 8 killed, 0 survived.
+- Run time (probe, 2,000 to 16,000 repeats doubling): `n x`, `kh ôn`, en-dash, slash, spaced apostrophe, dots, clitic `x're mo`, long gap, gap-only: ratios 1.84-2.3 per doubling, linear.
+- Ordinary prose probe (33 sentences: `his/her hat`, `and/or`, `n/a`, `sci-fi`, `x-ray`, `mother-in-law`, `a cat – in a hat`, `Paris · France`, `o'clock`, `S.O.S.`): all admitted except sentences that hold a cue word anyway (`yes/no`, `non-smoker`, `re-moving van` is the pinned `re-moved` class).
+- `ruff check`: All checks passed. `ruff format --check`: "3 files already formatted" (`ruff format` run once before, which reformatted one file; second run "3 files left unchanged"). flake8: exit 0. mypy (win32 and linux, `--cache-dir` under `.tmp`, gate + script): "Success: no issues found in 2 source files" both.
+- `not_run`: full suite (Ubuntu CI is canonical); mypy on the test file; GPU, network, paid calls.
+
+**Configuration audit.** Configuration impact: None (cue and separator sets are safety-bound literals; no model, provider, path, device, worker, budget, threshold, timeout or retry added or changed).
+
+| Row | Item | Class | Evidence |
+|---|---|---|---|
+| 1 | `_PIECE_GAP`, `_PIECE_SLASHES` (separator characters, NFKC) | safety-bound (what separates the pieces of a spelled-out word) | M1, M2, M4, M7, M8 killed; class sweep test |
+| 2 | `Pd` category test in `_separator` | safety-bound | M1 killed; Unicode-database oracle in the tests |
+| 3 | `_CLITIC_TAILS` | safety-bound (English clitics) | clitic tests |
+| 4 | `_CLITIC_START_CUES` (derived from the English tables, minus `ing`/`ed`) | safety-bound | M5, M6 killed; bounded-set test |
+| 5 | `_APOSTROPHES` use in the gap | safety-bound (unchanged table) | M3 killed |
+| 6 | `scripts/gate_overrefusal_measure.py` constants (`_PROMPT_FILES`, sentence split, length 3) | test-only (measurement tool; paths are CLI arguments) | run above |
+| 7 | linear-time bounds | test-only | unchanged test |
+
+No user or deployment value exists in the changed path, so there is no override or refusal test to add. No retained literal is classified `defect`.
+
+**Handoff.**
+- **Current status:** fix round 2 implemented, tested, linted, measured; not committed.
+- **What was already done:** separator class and clitic class fixed with tests, Hypothesis property over the whole class, 8 mutants, measurement script and corrected numbers, docs (`docs/generation-pipeline.md`, N083). Scratch deleted.
+- **What the next agent must do:** probe the delta (the PM); commit. Judgement for the PM: the backtick-as-apostrophe over-refusals (2 docs sentences) were accepted to keep the class complete; the participle exclusion in `_CLITIC_START_CUES`.
+- **What must not be repeated:** the red run, the 8 mutants, the 15-file gate set (green on the final source bytes), the measurement.
+
+## AUTO PROGRESS 2026-10-16T12:58:39+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-gate-spaced-vi):
   - `## r3-gate-spaced-vi-20261016`
@@ -180,5 +231,6 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `M src/image_correction/generation_keyword_gate.py`
   - `M tasks/R3_GATE_SPACED_VI_TASK.md`
   - `M tests/unit/test_generation_keyword_gate_spaced_vi.py`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/tests/unit/test_generation_keyword_gate_spaced_vi.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/src/image_correction/generation_keyword_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-fix/probe2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-fix/remeasure_docs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/tasks/R3_GATE_SPACED_VI_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-fix/variants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-fix/mutate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/docs/note/N083-generation-n-batching-negation-scripts.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/docs/generation-pipeline.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-fix/pairs.py`
-- last assistant text: Running lint with literal paths (the guard rejects computed command names).
+  - `?? scripts/gate_overrefusal_measure.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/tasks/R3_GATE_SPACED_VI_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/docs/note/N083-generation-n-batching-negation-scripts.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/docs/generation-pipeline.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-vi-fix2/mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-vi-fix2/probe2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-vi-fix2/probe.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/src/image_correction/generation_keyword_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/.tmp/spaced-vi-fix2/patch7.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/tests/unit/test_generation_keyword_gate_spaced_vi.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-gate-spaced-vi/scripts/gate_overrefusal_measure.py`
+- last assistant text: Let me add a baseline row (unmutated) to the driver so false kills can't hide, then rerun.
