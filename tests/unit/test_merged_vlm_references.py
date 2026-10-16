@@ -44,6 +44,7 @@ from image_correction.merged_concept_evidence import (
     EDIT_MERGED_REASONS,
     MERGED_CONCEPT_CONTRACT_VERSION,
     MergedConceptEvidence,
+    MergedEscalation,
     _reason_text_is_safe,
     edit_reason_for,
     target_outcome,
@@ -136,7 +137,19 @@ def result_for(
     stored = StoredReply(
         stage="merged_vlm", sha256=hashlib.sha256(text.encode()).hexdigest(), content=text
     )
-    return MergedCallResult(rendered, reply, None, model, route, calls, (stored,))
+    # M4: a Claude reply always carries its decision-236 label.
+    label = (
+        MergedEscalation(
+            trigger="per_request",
+            local_failure="provider_failure",
+            claude_calls=1,
+            repaired=False,
+            claude_failure=None,
+        )
+        if route == "claude"
+        else None
+    )
+    return MergedCallResult(rendered, reply, None, model, route, calls, (stored,), label)
 
 
 def failed_result(

@@ -25,9 +25,14 @@ import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Protocol, cast
+from typing import TYPE_CHECKING, Final, Literal, Protocol, cast
 
 from image_correction.auto_reference_artifacts import StoredReply
+from image_correction.merged_concept_evidence import (
+    EscalationTrigger,
+    MergedEscalation,
+    RepairBaseline,
+)
 from image_correction.merged_vlm_contract import (
     MergedMode,
     MergedReply,
@@ -40,6 +45,11 @@ from image_correction.merged_vlm_contract import (
     render_merged_request,
 )
 from image_correction.merged_vlm_references import ConceptBinding, MergedCallResult
+from image_correction.merged_vlm_repair import (
+    UNREPAIRABLE_CODES,
+    render_merged_repair,
+    repair_verdict_refusal,
+)
 from image_correction.prompts import PromptEnvelope
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
 from image_correction.qwen_requirement_provider import (
@@ -54,15 +64,18 @@ from image_correction.requirement_ledger import (
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerEscalationFailureCode,
     PlannerQwenFailureCode,
     RequirementLedger,
     build_structured_requirement_ledger,
 )
 from image_correction.requirement_planner import (
+    ESCALATION_TRIGGER_OUTCOMES,
     PlannerBusyError,
     PlannerImage,
     PlannerProviderDescriptor,
     PlannerProviderError,
+    PlannerProviderKind,
     PlannerServiceDecision,
     RequirementPlanningResult,
     bind_merged_plan,
@@ -80,6 +93,15 @@ STAGE_DEADLINE: Final = "stage_deadline"
 MODEL_MISMATCH: Final = "model_mismatch"
 # The ledger diagnostic of a merged step that established no trusted plan.
 MERGED_VLM_UNAVAILABLE: Final = "merged_vlm_unavailable"
+# Protocol-bound closed code of a failure (lowercase words), shared with the evidence label.
+_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# Protocol-bound closed codes of an escalation that never produced a reply (R3-MERGED-VLM M4).
+CLAUDE_BUDGET_EXHAUSTED: Final = "claude_budget_exhausted"
+CLAUDE_USD_BUDGET_EXHAUSTED: Final = "claude_usd_budget_exhausted"
+CLAUDE_DEADLINE_EXCEEDED: Final = "claude_deadline_exceeded"
+CLAUDE_PROVIDER_FAILURE: Final = "claude_provider_failure"
+CLAUDE_SETUP_REFUSED: Final = "claude_setup_refused"
+CLAUDE_LEDGER_REFUSED: Final = "claude_ledger_refused"
 _OWNER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _FAMILY = re.compile(r"[a-z0-9][a-z0-9_]{0,31}")
 # Outcomes after which a second local attempt cannot help (the deadline is spent, or a refusal or
@@ -153,6 +175,70 @@ class MergedVlmTransport(Protocol):
         attempt: PlannerAttemptKind,
         deadline: float,
         work_deadline: float,
+    ) -> MergedTransportReply: ...
+
+
+class MergedEscalationError(RuntimeError):
+    """A Claude call of the merged step that produced no reply: only closed facts are kept.
+
+    ``code`` is the closed ``claude_*`` label, ``outcome`` the planner attempt outcome it belongs
+    to, ``sent`` whether the ledger admitted the call (a refusal before the reservation is not a
+    call) and ``escalation_failure_code`` the budget label when the ledger refused it. The text
+    of the underlying failure is never kept.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        outcome: PlannerAttemptOutcome,
+        *,
+        sent: bool,
+        response_sha256: str | None = None,
+        escalation_failure_code: PlannerEscalationFailureCode | None = None,
+    ) -> None:
+        super().__init__(f"merged VLM escalation failed: {code}")
+        if not _CODE.fullmatch(code):
+            raise ValueError("an escalation failure code is a closed lowercase label")
+        self.code = code
+        self.outcome = outcome
+        self.sent = sent
+        self.response_sha256 = response_sha256
+        self.escalation_failure_code = escalation_failure_code
+
+
+class MergedEscalationRoute(Protocol):
+    """Decision 236 hook: the merged step's one budgeted, labelled Claude route.
+
+    The hook owns admission (cloud policy, role switch, ledger caps); the service owns when to
+    ask. ``complete`` sends one already rendered request (the merged request or its repair) and
+    returns the reply text; it raises ``MergedEscalationError`` for every failure.
+    """
+
+    descriptor: PlannerProviderDescriptor
+
+    @property
+    def per_request(self) -> bool: ...
+
+    @property
+    def repair_attempts(self) -> int: ...
+
+    async def window_route(self, job_id: str) -> bool: ...
+
+    async def record_local(self, job_id: str, *, failed: bool) -> None: ...
+
+    async def complete(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        image: PlannerImage | None,
+        prompt_revision: str,
+        job_id: str,
+        owner_run_id: str,
+        trigger: EscalationTrigger,
+        repair: bool,
+        deadline: float,
     ) -> MergedTransportReply: ...
 
 
@@ -340,10 +426,23 @@ class MergedStep:
     source_image: PlannerImage | None
     concepts: tuple[RetrievedConcept, ...]
     target: MergedTarget
+    # The request's own cloud permission (decision 236): Claude is asked only when it is True.
+    allow_cloud: bool
+    # The job whose Claude caps and failure window every role shares (the planner's
+    # ``escalation_job_id``); required when the service has an escalation route and the request
+    # allows the cloud, never a per-call id.
+    escalation_job_id: str | None
 
     def __post_init__(self) -> None:
         if not isinstance(self.job_id, str) or not _OWNER_ID.fullmatch(self.job_id):
             raise ValueError("job_id is not a valid identifier")
+        if type(self.allow_cloud) is not bool:
+            raise TypeError("allow_cloud must be a bool")
+        if self.escalation_job_id is not None and (
+            not isinstance(self.escalation_job_id, str)
+            or not _OWNER_ID.fullmatch(self.escalation_job_id)
+        ):
+            raise ValueError("escalation_job_id is not a valid identifier")
         if not isinstance(self.target, MergedTarget):
             raise TypeError("target must be a MergedTarget")
         if self.mode == "edit" and self.source_image is None:
@@ -448,12 +547,21 @@ class MergedVlmService:
         planning: MergedPlanningLimits,
         extraction_method: ExtractionMethod = ExtractionMethod.QWEN,
         clock: Callable[[], float] = time.monotonic,
+        escalation: MergedEscalationRoute | None = None,
     ) -> None:
         if settings.mode != "on":
             raise ValueError("the merged VLM service is composed only for merged_vlm.mode on")
+        if escalation is not None and (
+            escalation.descriptor.provider_kind is not PlannerProviderKind.CLAUDE
+            or escalation.repair_attempts not in {0, 1}
+        ):
+            raise ValueError(
+                "the merged escalation route must be a Claude route with 0 or 1 repair"
+            )
         self._transport = transport
         self._settings = settings
-        # Derived, no key of its own; the escalation share is reserved here and spent by batch M4.
+        self._escalation = escalation
+        # Derived, no key of its own; the escalation share is spent by the Claude route below.
         self._stage_seconds = settings.stage_seconds(planning.cleanup_timeout_seconds)
         self._limits = MergedVlmLimits.from_settings(settings)
         self._planning = planning
@@ -468,6 +576,26 @@ class MergedVlmService:
     @property
     def descriptor(self) -> PlannerProviderDescriptor:
         return self._transport.descriptor
+
+    def authoring_descriptor(self, call: MergedCallResult) -> PlannerProviderDescriptor:
+        """The identity of the route whose reply ``call`` accepted (the local one if none was).
+
+        A Claude-accepted reply names the Claude route, never the local service: a record or a
+        verifier that read the local descriptor would take a Claude-authored ledger for a Qwen
+        one and overstate independence (decision 309). A call with no accepted reply authored
+        nothing, so the nominal local descriptor stands (its ledger is capped untrusted). The
+        accepted model must be the descriptor's own model, else the call is refused.
+        """
+
+        if call.route == "claude":
+            if self._escalation is None:
+                raise ValueError("a Claude reply needs the Claude route that accepted it")
+            descriptor = self._escalation.descriptor
+        else:
+            descriptor = self._transport.descriptor
+        if call.reply is not None and call.model != descriptor.model_id:
+            raise ValueError("the accepted reply's model is not its route's model")
+        return descriptor
 
     @property
     def stage_seconds(self) -> float:
@@ -494,6 +622,10 @@ class MergedVlmService:
     @property
     def transport(self) -> MergedVlmTransport:
         return self._transport
+
+    @property
+    def escalation(self) -> MergedEscalationRoute | None:
+        return self._escalation
 
     @property
     def extraction_method(self) -> ExtractionMethod:
@@ -595,6 +727,12 @@ class MergedVlmService:
             source_image=step.source_image if step.mode == "edit" else None,
         )
         rendered = render_merged_request(request)
+        # Decision 236: escalation only under the request's own cloud permission. A service with
+        # a route refuses a cloud-permitted step without the job id that every role shares (a
+        # per-call id would split one job's caps and window).
+        route = self._escalation if step.allow_cloud else None
+        if route is not None and step.escalation_job_id is None:
+            raise ValueError("Claude escalation needs the job id that every role shares")
         with self._state_lock:
             if self._inflight >= self._max_admitted:
                 self._rejected += 1
@@ -605,10 +743,21 @@ class MergedVlmService:
         try:
             state = _CallState()
             try:
+                loop = asyncio.get_running_loop()
+                # Anchored here, before the semaphore wait: the outer timeout began now, so the
+                # local share and the escalation share are cut from the same origin.
+                stage_start = loop.time()
                 async with asyncio.timeout(self._stage_seconds):
-                    await self._attempts(step, rendered, structured, plan_required, state)
+                    await self._run_stage(
+                        step, rendered, structured, plan_required, state, route, stage_start
+                    )
             except TimeoutError:
-                state.failure = state.failure_if_open(STAGE_DEADLINE)
+                if state.escalation_open and state.claude_failure is None:
+                    # The stage ended while a Claude call was in flight: it did not settle, and
+                    # that, not the earlier local failure, is why the call has no reply.
+                    state.claude_failure = state.failure = STAGE_DEADLINE
+                else:
+                    state.failure = state.failure_if_open(STAGE_DEADLINE)
             outcome = self._outcome(step, rendered, structured, plan_required, state, started)
             with self._state_lock:
                 self._completed += 1
@@ -617,14 +766,81 @@ class MergedVlmService:
             with self._state_lock:
                 self._inflight -= 1
 
-    async def _attempts(
+    async def _run_stage(
         self,
         step: MergedStep,
         rendered: RenderedMergedRequest,
         structured: RequirementLedger,
         plan_required: bool,
         state: _CallState,
+        route: MergedEscalationRoute | None,
+        stage_start: float,
     ) -> None:
+        """The local attempts, then (decision 236) the Claude route when it is due.
+
+        The stage budget is ``local_attempts * local_timeout + escalation_timeout + cleanup``. The
+        local attempts end ``escalation_timeout + cleanup`` before the stage ends, so the
+        escalation share is always left; a window-routed job spends no local time first, so after a
+        failed Claude call its local attempts may use the share the Claude call did not.
+        """
+
+        settings = self._settings
+        cleanup = self._planning.cleanup_timeout_seconds
+        stage_end = stage_start + self._stage_seconds
+        local_end = stage_end - settings.escalation_timeout_seconds - cleanup
+        if route is None:
+            await self._local(step, rendered, structured, plan_required, state, local_end)
+            return
+        job_id = cast("str", step.escalation_job_id)
+        if await route.window_route(job_id):
+            # Trigger (b): the job goes straight to Claude and is not a local outcome.
+            await self._escalate(
+                step,
+                rendered,
+                structured,
+                plan_required,
+                state,
+                route,
+                "failure_rate_window",
+                stage_end - cleanup,
+            )
+            if state.reply is None:
+                await self._local(
+                    step, rendered, structured, plan_required, state, stage_end - cleanup
+                )
+            return
+        await self._local(step, rendered, structured, plan_required, state, local_end)
+        if state.reply is not None:
+            await route.record_local(job_id, failed=False)
+            return
+        # Only an allowlisted model failure enters the window or escalates; a refusal, a rate
+        # limit, a setup failure, a busy queue or a spent stage records nothing.
+        if not state.attempts or state.attempts[-1].outcome not in ESCALATION_TRIGGER_OUTCOMES:
+            return
+        await route.record_local(job_id, failed=True)
+        if route.per_request and asyncio.get_running_loop().time() < stage_end - cleanup:
+            await self._escalate(
+                step,
+                rendered,
+                structured,
+                plan_required,
+                state,
+                route,
+                "per_request",
+                stage_end - cleanup,
+            )
+
+    async def _local(
+        self,
+        step: MergedStep,
+        rendered: RenderedMergedRequest,
+        structured: RequirementLedger,
+        plan_required: bool,
+        state: _CallState,
+        stage_end: float,
+    ) -> None:
+        """The bounded local attempts, none of which may end after ``stage_end``."""
+
         loop = asyncio.get_running_loop()
         planning = self._planning
         descriptor = self._transport.descriptor
@@ -635,14 +851,7 @@ class MergedVlmService:
                 self._active += 1
                 self._max_active = max(self._max_active, self._active)
             try:
-                # The local attempts end before the escalation share and the cleanup reserve.
                 settings = self._settings
-                stage_end = (
-                    loop.time()
-                    + self._stage_seconds
-                    - settings.escalation_timeout_seconds
-                    - planning.cleanup_timeout_seconds
-                )
                 for index in range(settings.local_attempts):
                     remaining = stage_end - loop.time()
                     if remaining <= 0:
@@ -707,31 +916,214 @@ class MergedVlmService:
                         )
                         state.failure = MODEL_MISMATCH
                         continue
-                    if self._accept(
-                        step, rendered, structured, plan_required, completion, kind, state
-                    ):
+                    code = self._accept(
+                        step,
+                        rendered,
+                        plan_required,
+                        completion,
+                        kind,
+                        state,
+                        descriptor=descriptor,
+                        method=self._extraction_method,
+                    )
+                    if code is None:
                         state.model = completion.model_id
+                        state.route = "local"
                         return
+                    state.failure = code
             finally:
                 with self._state_lock:
                     self._active -= 1
         finally:
             self._semaphore.release()
 
-    def _accept(
+    async def _escalate(
         self,
         step: MergedStep,
         rendered: RenderedMergedRequest,
         structured: RequirementLedger,
         plan_required: bool,
+        state: _CallState,
+        route: MergedEscalationRoute,
+        trigger: EscalationTrigger,
+        work_end: float,
+    ) -> None:
+        """Ask Claude (decision 236): the merged request and, when allowed, one strict repair.
+
+        Nothing here is trusted for its source: every reply goes through ``_accept``, the same
+        parse and plan binding as a local reply. One work deadline covers the call and its repair
+        (``escalation_timeout_seconds``, never past ``work_end``). A failure leaves the call
+        without a reply and names the Claude side's closed code; it never raises except for
+        cancellation.
+        """
+
+        loop = asyncio.get_running_loop()
+        deadline = min(loop.time() + self._settings.escalation_timeout_seconds, work_end)
+        job_id = cast("str", step.escalation_job_id)
+        state.trigger = trigger
+        state.local_failure = (
+            (state.failure or STAGE_DEADLINE) if trigger == "per_request" else None
+        )
+        image = rendered.request.source_image if rendered.include_source_image else None
+        descriptor = route.descriptor
+        method = ExtractionMethod(descriptor.provider_kind.value)
+        previous: tuple[str, MergedReply | None] | None = None
+        for repair in (False, True):
+            if repair:
+                # Decision 296b: one strict repair of a readable but refused reply, only for the
+                # per-request trigger and only when the profile allows it.
+                if (
+                    previous is None
+                    or trigger != "per_request"
+                    or route.repair_attempts < 1
+                    or state.claude_failure in UNREPAIRABLE_CODES
+                ):
+                    return
+                content, first = previous
+                try:
+                    repair_request = render_merged_repair(
+                        rendered,
+                        previous_reply=content,
+                        issue_codes=(cast("str", state.claude_failure),),
+                    )
+                except ValueError:
+                    # Includes ``MergedRequestError``: an unrenderable repair leaves the first
+                    # reply's failure standing.
+                    return
+                system_text = repair_request.system_text
+                user_text = repair_request.user_text
+                revision = repair_request.prompt_revision
+            else:
+                first = None
+                system_text, user_text = rendered.system_text, rendered.user_text
+                revision = rendered.prompt_revision
+            if loop.time() >= deadline:
+                # A repair that cannot start leaves the first reply's failure standing.
+                if not repair:
+                    state.claude_failure = state.failure = CLAUDE_DEADLINE_EXCEEDED
+                return
+            kind = PlannerAttemptKind.REPAIR if repair else PlannerAttemptKind.FALLBACK
+            # Counted before the await: a cancelled call was still reserved by the ledger.
+            state.calls += 1
+            state.claude_calls += 1
+            state.repaired = repair
+            # A repair of an unreadable first reply has no verdicts to be held to: it is judged by
+            # the same parse, plan binding and survival checks as a first reply, and no more.
+            state.repair_baseline = (
+                None if not repair else ("first_verdicts" if first is not None else "none")
+            )
+            # The first reply's code stands if a repair is refused before it is sent (F5).
+            prior_failure = state.claude_failure
+            state.claude_failure = None
+            try:
+                completion = await route.complete(
+                    system_text=system_text,
+                    user_text=user_text,
+                    response_schema=rendered.response_schema,
+                    image=image,
+                    prompt_revision=revision,
+                    job_id=job_id,
+                    owner_run_id=step.job_id,
+                    trigger=trigger,
+                    repair=repair,
+                    deadline=deadline,
+                )
+            except Exception as raised:
+                error = (
+                    raised
+                    if isinstance(raised, MergedEscalationError)
+                    else MergedEscalationError(
+                        CLAUDE_PROVIDER_FAILURE, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=True
+                    )
+                )
+                if not error.sent:
+                    state.calls -= 1
+                    state.claude_calls -= 1
+                    state.repaired = False
+                    state.repair_baseline = None
+                state.attempts.append(
+                    PlannerAttemptEvidence(
+                        provider_id=descriptor.provider_id,
+                        model_id=descriptor.model_id,
+                        runtime_revision=descriptor.runtime_revision,
+                        attempt=kind,
+                        outcome=error.outcome,
+                        response_sha256=error.response_sha256,
+                        escalation_trigger=trigger,
+                        escalation_failure_code=error.escalation_failure_code,
+                    )
+                )
+                # A repair the ledger or setup refused never reached Claude, so the first reply's
+                # code still names why the call has no reply (the refusal stays in the attempts).
+                state.claude_failure = state.failure = (
+                    prior_failure if repair and not error.sent else error.code
+                )
+                return
+            state.replies.append(
+                StoredReply(
+                    stage="merged_vlm", sha256=completion.sha256, content=completion.content
+                )
+            )
+            if completion.model_id != descriptor.model_id:
+                state.attempts.append(
+                    PlannerAttemptEvidence(
+                        provider_id=descriptor.provider_id,
+                        model_id=descriptor.model_id,
+                        runtime_revision=descriptor.runtime_revision,
+                        attempt=kind,
+                        outcome=PlannerAttemptOutcome.RESPONSE_FAILURE,
+                        response_sha256=completion.sha256,
+                        escalation_trigger=trigger,
+                    )
+                )
+                state.claude_failure = state.failure = MODEL_MISMATCH
+                return
+            code = self._accept(
+                step,
+                rendered,
+                plan_required,
+                completion,
+                kind,
+                state,
+                descriptor=descriptor,
+                method=method,
+                trigger=trigger,
+                hold=repair,
+                first=first,
+            )
+            if code is None:
+                state.model = completion.model_id
+                state.route = "claude"
+                state.claude_failure = None
+                return
+            state.claude_failure = state.failure = code
+            previous = (completion.content, state.parsed)
+
+    def _accept(
+        self,
+        step: MergedStep,
+        rendered: RenderedMergedRequest,
+        plan_required: bool,
         completion: MergedTransportReply,
         kind: PlannerAttemptKind,
         state: _CallState,
-    ) -> bool:
-        """Parse one reply and, if a plan was asked for, bind it through the planner authority."""
+        *,
+        descriptor: PlannerProviderDescriptor,
+        method: ExtractionMethod,
+        trigger: EscalationTrigger | None = None,
+        hold: bool = False,
+        first: MergedReply | None = None,
+    ) -> str | None:
+        """Parse one reply and, if a plan was asked for, bind it through the planner authority.
 
-        descriptor = self._transport.descriptor
+        Returns ``None`` when the reply is accepted (``state.reply`` and ``state.ledger`` are
+        set) or the closed failure code. ``hold`` is a repair: its verdicts may not be looser than
+        those of ``first`` (``None`` when the first reply produced no verdicts).
+        """
+
         planning = self._planning
+        local = descriptor.provider_kind is PlannerProviderKind.QWEN
+        state.parsed = None
         try:
             reply = parse_merged_reply(
                 completion.content,
@@ -753,19 +1145,35 @@ class MergedVlmService:
                     ),
                     response_sha256=completion.sha256,
                     qwen_failure_code=(
-                        PlannerQwenFailureCode.RESPONSE_TOO_LARGE if too_large else None
+                        PlannerQwenFailureCode.RESPONSE_TOO_LARGE if too_large and local else None
                     ),
+                    escalation_trigger=trigger,
                 )
             )
-            state.failure = error.code
-            return False
+            return error.code
+        state.parsed = reply
+        if hold:
+            refusal = repair_verdict_refusal(first, reply)
+            if refusal is not None:
+                state.attempts.append(
+                    PlannerAttemptEvidence(
+                        provider_id=descriptor.provider_id,
+                        model_id=descriptor.model_id,
+                        runtime_revision=descriptor.runtime_revision,
+                        attempt=kind,
+                        outcome=PlannerAttemptOutcome.DOMAIN_FAILURE,
+                        response_sha256=completion.sha256,
+                        escalation_trigger=trigger,
+                    )
+                )
+                return refusal
         if plan_required:
             assert reply.plan is not None
             binding = bind_merged_plan(
                 original=step.original,
                 enhanced=step.enhanced,
                 payload=reply.plan,
-                extraction_method=self._extraction_method,
+                extraction_method=method,
                 descriptor=descriptor,
                 attempt=kind,
                 response_sha256=completion.sha256,
@@ -773,11 +1181,11 @@ class MergedVlmService:
                 max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
                 min_blocking_uncovered_run_units=planning.min_blocking_uncovered_run_units,
                 max_uncovered_unit_fraction=planning.max_uncovered_unit_fraction,
+                escalation_trigger=trigger,
             )
             state.attempts.append(binding.attempt)
             if not binding.trusted or binding.ledger is None:
-                state.failure = PLAN_UNTRUSTED
-                return False
+                return PLAN_UNTRUSTED
             state.ledger = binding.ledger
         else:
             state.attempts.append(
@@ -788,10 +1196,11 @@ class MergedVlmService:
                     attempt=kind,
                     outcome=PlannerAttemptOutcome.SUCCEEDED,
                     response_sha256=completion.sha256,
+                    escalation_trigger=trigger,
                 )
             )
         state.reply = reply
-        return True
+        return None
 
     def _outcome(
         self,
@@ -822,14 +1231,29 @@ class MergedVlmService:
             # the prompt are lost.
             ledger = structured
             failure = state.failure or STAGE_DEADLINE
+        label: MergedEscalation | None = None
+        if state.trigger is not None:
+            label = MergedEscalation(
+                trigger=state.trigger,
+                local_failure=state.local_failure,
+                claude_calls=state.claude_calls,
+                repaired=state.repaired,
+                repair_baseline=state.repair_baseline,
+                claude_failure=(
+                    None
+                    if accepted and state.route == "claude"
+                    else (state.claude_failure or STAGE_DEADLINE)
+                ),
+            )
         call = MergedCallResult(
             rendered=rendered,
             reply=state.reply,
             failure=failure,
             model=state.model if accepted else None,
-            route="local" if accepted else None,
+            route=state.route if accepted else None,
             calls=state.calls,
             replies=tuple(state.replies),
+            escalation=label,
         )
         result = RequirementPlanningResult(
             ledger=ledger,
@@ -838,7 +1262,7 @@ class MergedVlmService:
                 if ledger.status is LedgerStatus.COMPLETE
                 else PlannerServiceDecision.NEEDS_REVIEW
             ),
-            fallback_used=False,
+            fallback_used=accepted and state.route == "claude",
         )
         trusted = (
             ledger.status is LedgerStatus.COMPLETE
@@ -859,7 +1283,23 @@ class MergedVlmService:
 class _CallState:
     """The mutable bookkeeping of one call; created per call, never shared."""
 
-    __slots__ = ("attempts", "calls", "failure", "ledger", "model", "replies", "reply")
+    __slots__ = (
+        "attempts",
+        "calls",
+        "claude_calls",
+        "claude_failure",
+        "failure",
+        "ledger",
+        "local_failure",
+        "model",
+        "parsed",
+        "repair_baseline",
+        "repaired",
+        "replies",
+        "reply",
+        "route",
+        "trigger",
+    )
 
     def __init__(self) -> None:
         self.attempts: list[PlannerAttemptEvidence] = []
@@ -869,6 +1309,22 @@ class _CallState:
         self.ledger: RequirementLedger | None = None
         self.reply: MergedReply | None = None
         self.model: str | None = None
+        self.route: Literal["local", "claude"] | None = None
+        # The reply of the latest ``_accept`` that parsed (a repair is held to the first one).
+        self.parsed: MergedReply | None = None
+        # Decision 236: why Claude was asked and what the Claude side did (None: never asked).
+        self.trigger: EscalationTrigger | None = None
+        self.local_failure: str | None = None
+        self.claude_calls = 0
+        self.claude_failure: str | None = None
+        self.repaired = False
+        self.repair_baseline: RepairBaseline | None = None
+
+    @property
+    def escalation_open(self) -> bool:
+        """Claude was asked and the call still has no reply."""
+
+        return self.trigger is not None and self.reply is None
 
     def failure_if_open(self, code: str) -> str:
         """The earlier failure of the call if one was recorded, else ``code``."""
@@ -877,6 +1333,12 @@ class _CallState:
 
 
 __all__ = [
+    "CLAUDE_BUDGET_EXHAUSTED",
+    "CLAUDE_DEADLINE_EXCEEDED",
+    "CLAUDE_LEDGER_REFUSED",
+    "CLAUDE_PROVIDER_FAILURE",
+    "CLAUDE_SETUP_REFUSED",
+    "CLAUDE_USD_BUDGET_EXHAUSTED",
     "MERGED_VLM_UNAVAILABLE",
     "MODEL_MISMATCH",
     "PLAN_UNTRUSTED",
@@ -884,6 +1346,8 @@ __all__ = [
     "ConceptInputs",
     "MergedConceptSource",
     "MergedConcurrencySnapshot",
+    "MergedEscalationError",
+    "MergedEscalationRoute",
     "MergedPlanningLimits",
     "MergedStep",
     "MergedStepOutcome",

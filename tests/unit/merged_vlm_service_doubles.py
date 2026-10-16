@@ -22,6 +22,7 @@ from image_correction.merged_vlm_contract import RenderedMergedRequest, Retrieve
 from image_correction.merged_vlm_references import ConceptBinding
 from image_correction.merged_vlm_service import (
     ConceptInputs,
+    MergedEscalationRoute,
     MergedPlanningLimits,
     MergedStep,
     MergedTarget,
@@ -256,9 +257,15 @@ def service_for(
     transport: TransportDouble,
     *,
     planning: MergedPlanningLimits = PLANNING,
+    escalation: MergedEscalationRoute | None = None,
     **updates: Any,
 ) -> MergedVlmService:
-    return MergedVlmService(transport=transport, settings=settings(**updates), planning=planning)
+    return MergedVlmService(
+        transport=transport,
+        settings=settings(**updates),
+        planning=planning,
+        escalation=escalation,
+    )
 
 
 def step_for(
@@ -270,6 +277,8 @@ def step_for(
     original: PromptEnvelope | None = None,
     source_image: Any = None,
     target: MergedTarget = TARGET,
+    allow_cloud: bool = False,
+    escalation_job_id: str | None = None,
 ) -> MergedStep:
     return MergedStep(
         mode=mode,
@@ -279,6 +288,8 @@ def step_for(
         source_image=source_image,
         concepts=tuple(concepts),
         target=target,
+        allow_cloud=allow_cloud,
+        escalation_job_id=escalation_job_id,
     )
 
 

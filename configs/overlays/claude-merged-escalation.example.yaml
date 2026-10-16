@@ -1,0 +1,100 @@
+# R3-MERGED-VLM M4 local overlay example: Claude Haiku 5.5 escalation of the merged VLM step.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself.
+# Copy configs/dev.yaml (8 GB) or configs/linux-h200.yaml (Vast/H200) to an untracked
+# local profile and apply these keys to it. Committed profiles keep escalation off.
+#
+# Apply it together with configs/overlays/merged-concepts.example.yaml: this overlay turns the
+# merged step on but carries no merged_vlm.concepts block (the concept endpoint, key file and
+# deadlines belong to that overlay), and a profile with mode on and no concepts block is refused.
+#
+# The merged step replaces the planner call, the prompt-rewrite call and the keyword negation
+# judge, so its escalation replaces the planner and prompt_enhancement escalation roles (a
+# profile that enables both is refused). Verification escalation stays independent and shares
+# the per-job cap: the merged call and its repair take at most two of the three calls of a job.
+# The role escalates only when policy.allow_cloud, claude.enabled, claude.escalation.enabled
+# and the role switch are on, the request itself allows the cloud and the ledger admits the
+# call. Every escalated result is labelled (claude-api, claude-haiku-5-5, trigger) and keeps
+# the local failure evidence. Any paid run needs the user's per-run go (decision 365).
+policy:
+  allow_cloud: true
+# The merged call replaces the planner chain, so the chain stays exactly local_vlm (the cloud
+# step is the merged role below, not a chain member).
+merged_vlm:
+  mode: "on"
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  # Decision 316(3): the approved Claude identities; client, escalation and count models
+  # must each be one of these and have a USD price row.
+  approved_model_ids: [claude-haiku-5-5]
+  # Merged replies carry a plan, one reason per concept and a prompt; thinking counts toward it.
+  max_output_tokens: 8192
+  escalation:
+    enabled: true
+    model_id: claude-haiku-5-5
+    roles:
+      planner:
+        enabled: false
+      prompt_enhancement:
+        enabled: false
+      verification:
+        enabled: true
+      # R-256 primary Claude count route (label primary_count_route); on exactly when
+      # count_verification uses claude.
+      count:
+        enabled: false
+      # Haiku cards for failed local concept cards (R3-CONCEPT-RETRIEVAL evaluation runner).
+      concept_card:
+        enabled: false
+      merged_vlm:
+        enabled: true
+      # Refused at load until a provider-neutral audit receipt exists (R-093, 202j).
+      audit:
+        enabled: false
+    triggers:
+      # (a) after the bounded local attempts (merged_vlm.local_attempts) fail.
+      per_request:
+        enabled: true
+        # One strict repair after a readable but untrusted escalated reply (R-246, decision
+        # 296b): a second ledger call of the same job. It needs max_calls_per_job >= 2 calls.
+        repair_attempts: 1
+      # (b) at least failure_threshold of the last window_jobs local jobs failed: the
+      # next cooldown_jobs new jobs skip the local attempts and use Claude.
+      failure_rate_window:
+        enabled: true
+        window_jobs: 10
+        failure_threshold: 0.5
+        cooldown_jobs: 10
+    # User caps (decision 236): raising one needs the user's instruction. Decision 296a: 25 calls
+    # per rolling 24 h is per API key, not per host; the 8 GB host carries 15, the H200 host 10
+    # (the shares sum to at most 25).
+    budget:
+      max_calls_per_job: 3
+      max_calls_per_key_per_day: 25
+      max_calls_per_day: 15
+      max_api_errors: 20
+      # Decision 297c: monthly USD guard. Credit and pacing are per ledger (per host).
+      usd:
+        time_zone: Asia/Ho_Chi_Minh
+        pacing: even_daily
+        monthly_credit_usd:
+          '2026-10': 100.0
+        prices_usd_per_mtok:
+          claude-haiku-5-5:
+            standard:
+              input: 0.1
+              cache_write_5m: 0.125
+              cache_write_1h: 0.2
+              cache_read: 0.01
+              output: 0.5
+            long_prompt:
+              over_prompt_tokens: 100000
+              input: 0.5
+              cache_write_5m: 0.625
+              cache_write_1h: 1.0
+              cache_read: 0.05
+              output: 2.5
+            us_inference_multiplier: 1.1
+    # Decision 242: one JSON record per local/Claude verification disagreement, for review.
+    disagreement_directory: ./runs/claude-provider/escalation-disagreements

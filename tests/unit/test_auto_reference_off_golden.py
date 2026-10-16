@@ -209,7 +209,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-MERGED-VLM M3c: merged_vlm.edit_check_timeout_seconds (15.0) in all nine profiles; each
     # pin changed by the key alone (pre-change digests in entry order: 110dbc61, a9702c44,
     # 5a17c9cd, 27839075, e9a4d1e8, 063a6657, c6b4fcc2, 13f43631, 95a5f9bd).
-    "configs/dev.yaml": "175e6559e5dd4c42e737c3a6faec8052c43d33ef9f103dae2146d1da3c8bab79",
+    # R3-MERGED-VLM M4: claude.escalation.roles.merged_vlm (off) added to dev and linux-h200;
+    # only those two pins change (175e6559... and 99fc429f... are the M3c digests) and the
+    # other seven pinned profiles are unchanged.
+    "configs/dev.yaml": "f492e35f340f7fa6cf7102d113f4cc4daf03e483f1ac2aee2118611543bb36a1",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -231,7 +234,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # Batch sync: the same union of batch and branch keys (c55633fb... is the branch-only digest).
     # Concept-retrieval sync: roles.concept_card (off) on top of the batch digest (a4b71c54... is
     # the batch-only digest; 3fad574a... the concept-branch digest before the sync).
-    "configs/linux-h200.yaml": "99fc429f6f1a057cc025501dd36d09fb94c862940796eb03d4c89e34564b8074",
+    "configs/linux-h200.yaml": "436add65a810618bc75e77487e8b6af70a9190f1efc9acd6c722af7c0cc2e2dc",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

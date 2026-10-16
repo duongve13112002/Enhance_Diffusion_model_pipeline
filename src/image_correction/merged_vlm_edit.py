@@ -303,6 +303,8 @@ class MergedEditPlanner:
                 source_image=planning.source_image,
                 concepts=retrieved,
                 target=self._target,
+                allow_cloud=planning.allow_cloud,
+                escalation_job_id=planning.escalation_job_id,
             )
         )
         return MergedEditPlan(

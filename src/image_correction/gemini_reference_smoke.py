@@ -237,6 +237,7 @@ IMPLEMENTATION_FILES = (
     "merged_vlm_edit.py",
     "merged_vlm_equivalence.py",
     "merged_vlm_references.py",
+    "merged_vlm_repair.py",
     "merged_vlm_service.py",
     # R3-CONCEPT-WIRING: the product concept source and the retrieval stack the gate and the
     # merged edit step import.
@@ -472,6 +473,7 @@ IMPLEMENTATION_FILES = (
     "claude_capabilities.py",
     "claude_client.py",
     "claude_escalation.py",
+    "claude_merged_escalation.py",
     "claude_requirement_provider.py",
     "claude_runtime.py",
     "claude_schema.py",
