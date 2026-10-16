@@ -740,6 +740,9 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # digest-checked stored artifact and is never serialized into authorization bytes
         # (tests/unit/test_user_mask_api.py).
         "user_mask",
+        # B4a: the drop scope is derived per route attempt from the mask and never stored
+        # (tests/unit/test_out_of_region_drop.py).
+        "dropped_edit_ids",
     }
     assert {field.name for field in fields(SupportAssemblyEvidence)} == set(_EVIDENCE_FIELDS) | {
         "evidence_id",

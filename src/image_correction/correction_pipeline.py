@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Annotated, Literal, Protocol, Self
+from typing import Annotated, Literal, Protocol, Self, TypedDict
 
 from pydantic import (
     BaseModel,
@@ -100,6 +100,7 @@ from image_correction.reference_multipass import (
     retarget_pass_source,
 )
 from image_correction.reference_prompt_compiler import ROUTE_PROMPT_IDS, ReferencePromptError
+from image_correction.region_scope import validated_drop, withheld_requirement_ids
 from image_correction.result_gate import (
     BLOCK_OPTIONAL_CHECKS,
     EDITOR_PLACED_EXTERIOR_MISSING_REASON,
@@ -190,6 +191,8 @@ TimedStage = Literal[
     "whole_visual_verify",
     # The automatic reference identity judge calls of one finalization, summed.
     "identity_verify",
+    # B4a: the SAM probe that finds the edits the user's mask leaves out (a masked chain).
+    "region_drop",
 ]
 
 
@@ -250,6 +253,15 @@ class CorrectionPipelineInput(PipelineModel):
     auto_reference_assignments: tuple[AutoEditAssignment, ...] = Field(
         default=(), max_length=512, exclude_if=lambda value: not value
     )
+    # B4a (decisions 375-378, 384): the reviewed edits whose own support lies wholly outside
+    # the user mask, and the requirements only they served. The edit request omits both; the
+    # requirements stay in ``requirements`` so the result gate cannot pass without them.
+    dropped_edit_ids: tuple[RegistryId, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
+    dropped_requirement_ids: tuple[RegistryId, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
 
     @field_validator("deadline_monotonic")
     @classmethod
@@ -295,6 +307,17 @@ class CorrectionPipelineInput(PipelineModel):
             for item in self.auto_reference_assignments
         ):
             raise ValueError("automatic reference assignments must extend reviewed edits")
+        if self.dropped_edit_ids or self.dropped_requirement_ids:
+            plan = self.reviewed_plan.plan
+            # The scope is a pure function of the reviewed plan: a narrowing, never an edit
+            # that is not planned, and at least one planned edit stays.
+            if (
+                validated_drop(plan, self.dropped_edit_ids) != self.dropped_edit_ids
+                or len(self.dropped_edit_ids) >= len(plan.edits)
+                or withheld_requirement_ids(plan, self.dropped_edit_ids)
+                != self.dropped_requirement_ids
+            ):
+                raise ValueError("dropped edit scope differs from the reviewed plan")
         return self
 
 
@@ -413,6 +436,11 @@ class CorrectionPipelineResult(PipelineModel):
     # (and omitted) when references are off or the job has no automatic evidence.
     auto_references: AutoReferenceRecord | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    # B4a: the reviewed edits left unedited because their support lies wholly outside the
+    # user mask; the job can never pass while this is set. Omitted when empty.
+    dropped_edit_ids: tuple[RegistryId, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
     )
     multipass: tuple[CorrectionPipelineResult, ...] = Field(
         default=(), max_length=64, exclude_if=lambda value: not value
@@ -790,19 +818,29 @@ def attempt_stage_timings(
     identity judgement of pass N against the chain's final). A chain's own result copies
     its terminal pass, round, whole check or final verification, so it contributes only the
     whole-check stages, which no pass or round run makes; each final verification copies
-    the whole check, so only its own ``identity_verify`` stage is read.
+    the whole check, so only its own ``identity_verify`` stage is read. The B4a region-drop
+    probe runs once before the chain and is read from the chain's result with scope ``probe``.
     """
 
+    probe = tuple(("probe", item) for item in result.stage_timings if item.stage == "region_drop")
+    return (*probe, *_attempt_stage_timings(result))
+
+
+def _attempt_stage_timings(
+    result: CorrectionPipelineResult,
+) -> tuple[tuple[str, StageTiming], ...]:
     if result.multipass:
         name, children = "pass", result.multipass
     elif result.edit_rounds:
         name, children = "round", result.edit_rounds
     else:
-        return tuple(("attempt", item) for item in result.stage_timings)
+        return tuple(
+            ("attempt", item) for item in result.stage_timings if item.stage != "region_drop"
+        )
     nested = (
         (f"{name}-{index}" if scope == "attempt" else f"{name}-{index}/{scope}", item)
         for index, child in enumerate(children, start=1)
-        for scope, item in attempt_stage_timings(child)
+        for scope, item in _attempt_stage_timings(child)
     )
     whole = (("whole", item) for item in result.stage_timings if item.stage in _WHOLE_STAGES)
     finals = (
@@ -953,6 +991,7 @@ class VisualVerifier(Protocol):
         verification_reference_inputs: tuple[EditorReferenceBinding, ...] | None = None,
         verification_region_inputs: tuple[RegionBinding, ...] | None = None,
         deadline_monotonic: float | None = None,
+        withheld_requirement_ids: tuple[str, ...] = (),
     ) -> VerificationReport | None: ...
 
 
@@ -1635,14 +1674,20 @@ class CorrectionPipeline:
                             editor_result,
                             technical,
                             final_candidate=None if composite is None else composite.final,
-                            pending_requirement_ids=work._reference_pass.pending_requirement_ids,
+                            pending_requirement_ids=_pending_requirement_ids(work),
                             verification_suffix=f"pass-{work._reference_pass.ordinal}",
                             deadline_monotonic=work.deadline_monotonic,
+                            **_withheld_kwargs(work),
                         )
                 elif composite is None:
                     with self._timed("visual_verify"):
                         visual = self._use(
-                            work, self._visual_verifier, request, editor_result, technical
+                            work,
+                            self._visual_verifier,
+                            request,
+                            editor_result,
+                            technical,
+                            **_withheld_kwargs(work),
                         )
                 else:
                     with self._timed("visual_verify"):
@@ -1653,6 +1698,7 @@ class CorrectionPipeline:
                             editor_result,
                             technical,
                             final_candidate=composite.final,
+                            **_withheld_kwargs(work),
                         )
             except AutoReferenceRevokedError as error:
                 return _revoked(
@@ -1717,7 +1763,7 @@ class CorrectionPipeline:
                     requirements=tuple(
                         item.model_copy(update={"applicable": False})
                         if work._reference_pass is not None
-                        and item.requirement_id in work._reference_pass.pending_requirement_ids
+                        and item.requirement_id in _pending_requirement_ids(work)
                         else item
                         for item in work.requirements
                     ),
@@ -1885,6 +1931,7 @@ class CorrectionPipeline:
                         if work._reference_pass
                         else None,
                         deadline_monotonic=work.deadline_monotonic,
+                        **_withheld_kwargs(work),
                     )
             stop = self._stop_result(
                 work,
@@ -2469,6 +2516,32 @@ def _validate_reason_codes(values: object) -> tuple[RegistryId, ...]:
     return values
 
 
+class _WithheldKwargs(TypedDict, total=False):
+    withheld_requirement_ids: tuple[str, ...]
+
+
+def _withheld_kwargs(work: CorrectionPipelineInput) -> _WithheldKwargs:
+    """The verifier keyword that keeps dropped requirements in the verification list.
+
+    Empty when nothing was dropped, so a verifier that predates the scope is called as before.
+    """
+
+    if not work.dropped_requirement_ids:
+        return {}
+    return {"withheld_requirement_ids": work.dropped_requirement_ids}
+
+
+def _pending_requirement_ids(work: CorrectionPipelineInput) -> frozenset[str]:
+    """Requirements an intermediate pass defers: the pass's own and the dropped ones.
+
+    A dropped requirement is judged only by the whole check, never by a partial pass.
+    """
+
+    execution = work._reference_pass
+    pending = frozenset() if execution is None else execution.pending_requirement_ids
+    return pending | frozenset(work.dropped_requirement_ids)
+
+
 def _request_binding_problem(
     work: CorrectionPipelineInput,
     request: EditRequest,
@@ -2481,7 +2554,9 @@ def _request_binding_problem(
     if request.prompt_revision != provenance.prompt_revision:
         return "edit_request_prompt_revision_mismatch"
     if {item.requirement_id for item in request.requirements} != {
-        item.requirement_id for item in work.requirements
+        item.requirement_id
+        for item in work.requirements
+        if item.requirement_id not in work.dropped_requirement_ids
     }:
         return "edit_request_requirement_mismatch"
     if {item.preservation_id for item in request.preservation} != {
@@ -2490,8 +2565,10 @@ def _request_binding_problem(
         return "edit_request_preservation_mismatch"
     plan = work.reviewed_plan.plan
     execution = work._reference_pass
+    # B4a: an edit dropped for lying outside the user mask is never part of the request.
+    kept_edits = tuple(edit for edit in plan.edits if edit.id not in work.dropped_edit_ids)
     selected_edits = tuple(
-        edit for edit in plan.edits if execution is None or edit.id in execution.scope.edit_ids
+        edit for edit in kept_edits if execution is None or edit.id in execution.scope.edit_ids
     )
     if execution is not None and set(execution.scope.edit_ids) != {
         edit.id for edit in selected_edits
@@ -2501,7 +2578,7 @@ def _request_binding_problem(
         return "edit_request_edit_mismatch"
     selected_regions = (
         {item.id for item in plan.regions}
-        if execution is None
+        if execution is None and not work.dropped_edit_ids
         else {value for edit in selected_edits for value in edit.region_ids}
     )
     if {item.region_id for item in request.regions} != selected_regions:
@@ -2525,7 +2602,7 @@ def _request_binding_problem(
             or item.change_instruction != planned.change_instruction
         ):
             return "edit_request_binding_mismatch"
-    planned_preservation = {text for edit in plan.edits for text in edit.preserve_content}
+    planned_preservation = {text for edit in kept_edits for text in edit.preserve_content}
     if {item.text for item in request.preservation} != planned_preservation:
         return "edit_request_preservation_text_mismatch"
     return None
@@ -2685,6 +2762,10 @@ def _support_identity_sha256(work: CorrectionPipelineInput) -> str:
     if work.user_mask_png is not None:
         # Only a masked job carries the key, so every mask-free identity stays unchanged.
         document["user_mask_sha256"] = digest(work.user_mask_png)
+    if work.dropped_edit_ids:
+        # A dropped scope changes the request and the verification list: never replayed across.
+        document["dropped_edit_ids"] = list(work.dropped_edit_ids)
+        document["dropped_requirement_ids"] = list(work.dropped_requirement_ids)
     encoded = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(_SUPPORT_IDENTITY_DOMAIN + encoded.encode("utf-8")).hexdigest()
 
@@ -2754,6 +2835,7 @@ def _result(
         final_decision=decision,
         composite=composite,
         reference_aspect_refusal=reference_aspect_refusal,
+        dropped_edit_ids=work.dropped_edit_ids,
         reference_pass=None if work._reference_pass is None else work._reference_pass.scope,
         chained_support="pass"
         if work._reference_pass is not None and work._reference_pass.own_support

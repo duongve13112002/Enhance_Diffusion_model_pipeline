@@ -89,9 +89,17 @@ def assert_unverified_delivery(store, job_id: str) -> None:  # type: ignore[no-u
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("frozen_mode", ["automatic", None])
-async def test_automatic_and_none_mode_soft_guide_results_are_unverified(
-    project_tmp, frozen_mode: str | None
+@pytest.mark.parametrize(
+    ("frozen_mode", "state", "reason"),
+    [
+        ("automatic", CorrectionJobState.COMPLETED_UNVERIFIED, USER_MASK_SOFT_GUIDE),
+        # B4a fix round: an unfrozen job has no exits, and must not accept what a frozen
+        # one delivers as unverified, so a person decides (it was COMPLETED before).
+        (None, CorrectionJobState.AWAITING_CANDIDATE_REVIEW, "candidate_review_required"),
+    ],
+)
+async def test_automatic_and_none_mode_soft_guide_results_are_never_accepted(
+    project_tmp, frozen_mode: str | None, state: CorrectionJobState, reason: str
 ) -> None:
     store = job_store(project_tmp)
     job = queue_candidate(store, f"soft-{frozen_mode}", "gemini", candidate_review_mode=frozen_mode)
@@ -102,12 +110,13 @@ async def test_automatic_and_none_mode_soft_guide_results_are_unverified(
         settings=settings("gemini", review_mode=CandidateReviewMode.AUTOMATIC),
     )
     outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
-    assert outcome.state in {
-        CorrectionJobState.COMPLETED,
-        CorrectionJobState.COMPLETED_UNVERIFIED,
-    }
+    assert (outcome.state, outcome.reason_code) == (state, reason)
     assert USER_MASK_SOFT_GUIDE in recorded_reasons(store, job.job_id)
-    assert_unverified_delivery(store, job.job_id)
+    if frozen_mode is None:
+        delivered = store.read_deliverable(job.job_id)
+        assert delivered is None or not delivered[0].label.is_pass
+    else:
+        assert_unverified_delivery(store, job.job_id)
 
 
 @pytest.mark.asyncio

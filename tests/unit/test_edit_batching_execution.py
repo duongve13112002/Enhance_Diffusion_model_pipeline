@@ -775,7 +775,8 @@ def _round_inputs(plan: Any, violated: set[str]) -> tuple[Any, Any]:
             requirements=tuple(
                 SimpleNamespace(requirement_id=item.id, mandatory=True, applicable=True)
                 for item in plan.requirements
-            )
+            ),
+            dropped_edit_ids=(),
         )
     )
     return result, binding
