@@ -1,0 +1,117 @@
+# R3-HAIKU-ARM local overlay example (decision 412): Claude Haiku 5.5 as the PRIMARY VLM of the
+# merged step for the 8 GB requalification window. This is the only tracked place that enables
+# it; every committed profile keeps claude.escalation.roles.merged_vlm_primary off.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself.
+# Copy configs/dev.yaml (8 GB) to an untracked local profile and apply these keys to it, together
+# with configs/overlays/merged-concepts.example.yaml (the concept endpoint belongs to that
+# overlay; a profile with merged_vlm.mode on and no concepts block is refused).
+#
+# What it is: the merged call goes to Claude first and only. There is no local attempt before it,
+# no fallback after it and no failure-rate window: a failed arm job is a failed arm job, with its
+# closed claude_* code. Every result is labelled (role merged_vlm_primary, trigger
+# primary_vlm_route, claude-api / claude-haiku-5-5) and is reported as its own arm, never as
+# Qwen 2B evidence. Only the merged call and its repair move: verification, count, placement and
+# the rest keep the providers the base profile names.
+#
+# The window: the user granted at most 40 calls for it (decision 412, registry
+# AUTHORIZED_ARM_WINDOWS). The ledger counts calls (a strict repair is one, SDK retries are not)
+# under the authorizing decision, so a new arm_id never grants calls, and the window is counted in
+# the one ledger the decision names (claude.ledger.path must stay ./runs/claude-provider/
+# call-ledger.sqlite3: another path is refused at load); the day, job, API-error and
+# USD caps below still apply (the 8 GB host share is 15 a day, so 40 calls take at least three
+# days). The jobs are pre-registered in a manifest pinned by digest: the example manifest is a
+# placeholder, so replace job_manifest_path and job_manifest_sha256 with the PM's registered one.
+# Any paid run needs the user's per-run go (decision 365).
+policy:
+  allow_cloud: true
+# No local call runs: the local attempt settings are null exactly under the primary arm, and the
+# merged step makes no local VLM check call.
+merged_vlm:
+  mode: "on"
+  local_attempts: null
+  local_timeout_seconds: null
+  candidate_check: structured_only
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  # Decision 316(3): the approved Claude identities; client, escalation and count models
+  # must each be one of these and have a USD price row.
+  approved_model_ids: [claude-haiku-5-5]
+  # Merged replies carry a plan, one reason per concept and a prompt; thinking counts toward it.
+  max_output_tokens: 8192
+  # SDK transport retries are not counted in the 40-call window but do weigh the day and job caps
+  # (decision 321(2)); the profile bounds them.
+  sdk_max_retries: 0
+  escalation:
+    enabled: true
+    model_id: claude-haiku-5-5
+    roles:
+      planner:
+        enabled: false
+      prompt_enhancement:
+        enabled: false
+      verification:
+        enabled: false
+      count:
+        enabled: false
+      concept_card:
+        enabled: false
+      # The fallback role of the merged call; refused beside the primary arm.
+      merged_vlm:
+        enabled: false
+      merged_vlm_primary:
+        enabled: true
+      # Refused at load until a provider-neutral audit receipt exists (R-093, 202j).
+      audit:
+        enabled: false
+    # The primary arm has no trigger; these stay declared and off.
+    triggers:
+      per_request:
+        enabled: false
+        repair_attempts: 0
+      failure_rate_window:
+        enabled: false
+        window_jobs: 10
+        failure_threshold: 0.5
+        cooldown_jobs: 10
+    # User caps (decision 236): raising one needs the user's instruction. Decision 296a: 25 calls
+    # per rolling 24 h is per API key; the 8 GB host carries 15.
+    budget:
+      max_calls_per_job: 3
+      max_calls_per_key_per_day: 25
+      max_calls_per_day: 15
+      max_api_errors: 20
+      # Decision 297c: monthly USD guard. Credit and pacing are per ledger (per host).
+      usd:
+        time_zone: Asia/Ho_Chi_Minh
+        pacing: even_daily
+        monthly_credit_usd:
+          '2026-10': 100.0
+        prices_usd_per_mtok:
+          claude-haiku-5-5:
+            standard:
+              input: 0.1
+              cache_write_5m: 0.125
+              cache_write_1h: 0.2
+              cache_read: 0.01
+              output: 0.5
+            long_prompt:
+              over_prompt_tokens: 100000
+              input: 0.5
+              cache_write_5m: 0.625
+              cache_write_1h: 1.0
+              cache_read: 0.05
+              output: 2.5
+            us_inference_multiplier: 1.1
+    # Decision 412. The window is keyed on authorizing_decision (a new arm_id grants nothing);
+    # max_window_calls may not exceed what that decision granted. repair_attempts 1 counts toward
+    # the 40 (the PM reading of "not counting retries": only SDK transport retries are outside it).
+    primary_vlm_arm:
+      authorizing_decision: '412'
+      arm_id: haiku-8gb-20261017
+      max_window_calls: 40
+      repair_attempts: 1
+      job_manifest_path: ./configs/evaluation/haiku-arm-jobs.example.json
+      job_manifest_sha256: ac87de1234710ddf20d520313756ce7d4159ff59d6b23b275192b409e4611158
+    disagreement_directory: ./runs/claude-provider/escalation-disagreements

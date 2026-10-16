@@ -8624,8 +8624,11 @@ class MergedVlmSettings(FrozenConfigModel):
 
     One call returns the edit plan, the rewritten editor or generation prompt and a judgement
     per retrieved concept (``merged_vlm_contract``). ``off`` keeps the separate planner,
-    enhancer and negation judge. ``local_attempts`` bounded local calls run first; every
-    deadline and limit is a profile value, never a source constant. ``candidate_check`` says
+    enhancer and negation judge. ``local_attempts`` bounded local calls run first, except under
+    the primary Haiku arm of decision 412 (``claude.escalation.roles.merged_vlm_primary``), which
+    makes no local call: there ``local_attempts`` and ``local_timeout_seconds`` are null (set,
+    they would be ignored) and ``RuntimeSettings.validate_merged_vlm`` requires exactly that.
+    Every deadline and limit is a profile value, never a source constant. ``candidate_check`` says
     whether a rewrite that the structured ledger cannot cover costs further VLM calls: for
     generation one ledger-extraction call (the enhancer), for the edit rewrite the candidate-ledger
     extraction plus the per-requirement equivalence judgement (``merged_vlm_equivalence``), both
@@ -8641,8 +8644,8 @@ class MergedVlmSettings(FrozenConfigModel):
     # Artifact-bound, like the planner's: the ledger's attempt-kind vocabulary (normal, repair,
     # re-evaluation, fallback; unique per provider) leaves one normal and one re-evaluation
     # attempt for a local call, so a third could not be recorded without mislabelling evidence.
-    local_attempts: StrictInt = Field(ge=1, le=PLANNER_LOCAL_MAX_ATTEMPTS)
-    local_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    local_attempts: StrictInt | None = Field(ge=1, le=PLANNER_LOCAL_MAX_ATTEMPTS)
+    local_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
     escalation_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concepts_per_call: StrictInt = Field(ge=1)
     description_max_characters: StrictInt = Field(ge=1)
@@ -8683,7 +8686,17 @@ class MergedVlmSettings(FrozenConfigModel):
             raise ValueError(
                 "merged_vlm.concepts is required when mode is on and must be null when it is off"
             )
+        if (self.local_attempts is None) != (self.local_timeout_seconds is None):
+            raise ValueError(
+                "merged_vlm.local_attempts and local_timeout_seconds are both set or both null"
+            )
         return self
+
+    @property
+    def local_calls(self) -> bool:
+        """Whether the merged call has local attempts (false only under the primary arm)."""
+
+        return self.local_attempts is not None
 
     def stage_seconds(self, cleanup_timeout_seconds: float) -> float:
         """The derived stage budget: every local attempt, the escalation share, the cleanup reserve.
@@ -8692,11 +8705,12 @@ class MergedVlmSettings(FrozenConfigModel):
         the service never disagree.
         """
 
-        return (
-            self.local_attempts * self.local_timeout_seconds
-            + self.escalation_timeout_seconds
-            + cleanup_timeout_seconds
+        local = (
+            0.0
+            if self.local_attempts is None or self.local_timeout_seconds is None
+            else self.local_attempts * self.local_timeout_seconds
         )
+        return local + self.escalation_timeout_seconds + cleanup_timeout_seconds
 
     def edit_stage_seconds(self, cleanup_timeout_seconds: float) -> float:
         """The edit planning budget: the merged stage plus the rewrite check when it is enabled.
@@ -9007,6 +9021,27 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     "Claude merged_vlm escalation excludes the Claude planner roles and "
                     "the Gemini planner fallback"
+                )
+        if escalation.allows("merged_vlm_primary"):
+            # Decision 412: the primary Haiku arm answers the merged call, which exists only with
+            # the merged step on; it needs the cloud policy and has no Claude or Gemini planner
+            # beside it (they would answer the same call twice).
+            if self.merged_vlm is None or self.merged_vlm.mode != "on":
+                raise ValueError(
+                    "claude.escalation.roles.merged_vlm_primary requires merged_vlm.mode on "
+                    "(the role would otherwise be silently ignored)"
+                )
+            if self.policy.allow_cloud is not True:
+                raise ValueError("the primary Haiku VLM arm requires policy.allow_cloud")
+            if planner is None or claude.roles.allows("planner") or planner.gemini_fallback.enabled:
+                raise ValueError(
+                    "the primary Haiku VLM arm excludes the Claude planner roles and "
+                    "the Gemini planner fallback"
+                )
+            if self.merged_vlm.candidate_check != "structured_only":
+                raise ValueError(
+                    "the primary Haiku VLM arm makes no local VLM call: "
+                    "merged_vlm.candidate_check must be structured_only"
                 )
         gemini_paths = []
         if planner is not None:
@@ -10367,8 +10402,23 @@ class RuntimeSettings(FrozenConfigModel):
         """
 
         merged = self.merged_vlm
+        claude_block = self.claude
+        primary_arm = claude_block is not None and claude_block.escalation.allows(
+            "merged_vlm_primary"
+        )
         if merged is None or merged.mode != "on":
+            if merged is not None and merged.local_attempts is None:
+                raise ValueError(
+                    "merged_vlm.local_attempts and local_timeout_seconds are null only under the "
+                    "primary Haiku VLM arm of a profile whose merged step is on"
+                )
             return self
+        if (merged.local_attempts is None) != primary_arm:
+            raise ValueError(
+                "merged_vlm.local_attempts and local_timeout_seconds are null exactly when "
+                "claude.escalation.roles.merged_vlm_primary is on (a setting that is set there "
+                "would be ignored, and one that is null elsewhere leaves no local call)"
+            )
         correction = self.correction
         references = None if correction is None else correction.references
         if references is not None and references.negation_judgement.mode == "vlm":

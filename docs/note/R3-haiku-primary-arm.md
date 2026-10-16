@@ -1,0 +1,41 @@
+# Haiku 5.5 as the primary VLM of the merged step (decision 412)
+
+Task: [R3_HAIKU_ARM_TASK.md](../../tasks/R3_HAIKU_ARM_TASK.md). Requirements R-258, R-261; decisions 236, 309, 315, 316, 321(2), 365, 382, 407, 412.
+
+## What it is
+
+User words (decision 412): "với VLM thì bạn có thể thay thế thành haiku 5.5 nha nhưng max call là 40 lần ko tính retry". In the 8 GB requalification window the merged VLM call goes to Claude Haiku 5.5 first and only. It is a labelled arm, not a default: every committed profile keeps `claude.escalation.roles.merged_vlm_primary` off, and [the overlay](../../configs/overlays/claude-haiku-primary-arm.example.yaml) is the only place that turns it on.
+
+| Question | Answer |
+|---|---|
+| What moves | The merged call and its strict repair. Verification, count, placement, the editor and every other role keep the providers of the base profile. |
+| Local VLM | Not called: no attempt before, no fallback after, no failure-rate window. `merged_vlm.local_attempts` and `local_timeout_seconds` are `null` exactly under the arm (a value there would be an ignored setting and is refused); `candidate_check` must be `structured_only`. |
+| On failure | The job ends with its closed `claude_*` code (`claude_arm_window_exhausted`, `claude_job_not_registered`, `claude_setup_refused`, budget, deadline, provider); it is a failed arm job, never a pass and never a local retry. |
+| Evidence | Role `merged_vlm_primary`, label `primary_vlm_route`, `claude-api` / `claude-haiku-5-5`; the first arm call is the `normal` attempt (a fallback attempt exists only after a local one). A run is one arm (`vlm-arm.json`, summary `vlm_arm`); every row is labelled by the route that planned it (planner attribution), and a contradicting row fails the run. The blind page takes the label and the role table from the run directory by code (`hidden_arm_identity.run_directory`), and the unblinder re-reads them and refuses a key that omits or contradicts them; it reports each arm on its own and never pools. The Haiku section carries the banner "Haiku 5.5 primary VLM arm (decision 412), not Qwen 2B evidence" and asserts no R-261 qualification. |
+
+## The 40 calls
+
+PM reading, pending user review (it can be widened by the user alone): **the 40 count calls, and a strict repair is a call**; only SDK transport retries are outside the 40. The profile bounds those (`claude.sdk_max_retries`), and each retry weighs the day and job caps (decision 321(2)).
+
+- The window lives in the ledger, keyed on the authorizing decision (`claude_arm_windows.authorizing_decision` is the primary key and `arm_id` is `UNIQUE`). A reservation is admitted only in the same `BEGIN IMMEDIATE` transaction that counts the decision's non-cancelled arm calls (no time clause, so a clock step changes nothing; two processes cannot both take the last slot).
+- Changing `arm_id` or `max_window_calls` in a profile grants nothing: the ledger refuses a second window under the decision and a changed ceiling. A new window needs a new decision from the user, whom the PM records in `tasks/DECISIONS_INDEX.md`.
+- `AUTHORIZED_ARM_WINDOWS` in `claude_settings.py` (a read-only mapping proxy; `AUTHORIZED_ARM_CEILINGS` is derived from it) is the only literal (safety-bound, source: the decision index): for `"412"` the ceiling 40 and the one ledger `runs/claude-provider/call-ledger.sqlite3`. `max_window_calls` is a validated profile value no larger than the ceiling of its decision; an unknown decision is refused.
+- **One window, one ledger (review F1).** The window is counted in a single file, so a profile that declares the arm must name exactly the registered ledger (`claude.ledger.path`; case, aliases, `..` and streams are refused), and the ledger refuses an arm admission unless the file it really opened is that path under the project root with no link or junction. A `<ledger>.arm-412.witness` file beside it records the window id, the ledger identity and the admissions made, written inside each reservation transaction and checked before the next: a deleted or replaced ledger (new identity) or an older copy restored over it (fewer admissions) is refused instead of opening a fresh window. No setting or environment value selects a window table or file.
+- **Named residual.** Deleting the ledger and its witness together (or the whole `runs/claude-provider` directory) looks like a first use and cannot be detected in code; the day and USD caps live in the same ledger and reset with it. Another project root (a second worktree or checkout) has its own `runs/` and so its own ledger and window; the PM uses one root for the paid window. Both are process rules, not code checks; the per-run go of the user (decision 365) is where they are confirmed.
+- Day caps stay (15 per host, 25 per key), so 40 calls take at least three days.
+
+## The job list
+
+The PM pre-registers the jobs: `scripts/r3_e2e/register_arm_jobs.py --plan <plan.json> --decision 412 --output configs/evaluation/<name>.json` writes a create-only manifest (`mode`, SHA-256 of the original prompt as the merged step sees it) and prints its digest. The profile pins path and digest (`primary_vlm_arm.job_manifest_path`, `job_manifest_sha256`); the runtime refuses a manifest that does not match or lists more jobs than the window, and the step refuses any job not in it before the ledger is touched. The example manifest is a placeholder.
+
+## Verification status
+
+CPU tests with labelled doubles only (`tests/unit/test_claude_arm_*.py`; a `no_network` guard fails any socket). No live Claude call, key read, GPU run or paid run has happened; Haiku plan quality is `not_run`. Any paid run needs the user's per-run go (decision 365).
+
+## Known limits
+
+- The arm is an exploratory sample of at most 40 jobs; its gate statuses are information, not a qualification.
+- A profile renamed after the window opened reports `claude_ledger_refused` and counts as a sent call in the job label (conservative, nothing reaches the client).
+- HTTP-mode runs carry the arm of the profile: the server runtime digest must equal this run digest before any case runs.
+- The role table lists merged_vlm, verification, count, placement, candidate_check and diagnostic; a role served by the own VLM of the profile is `profile_vlm`, a role that is not run is `none`.
+- A key hand-edited to carry neither a label nor a `run_directory` reads as legacy (the key alone cannot name a run); the generator closes that gap by refusing a case whose images sit inside a labelled run unless it names that run.

@@ -315,6 +315,7 @@ SWITCH_ROWS = (
     "roles.count.enabled",
     "roles.concept_card.enabled",
     "roles.merged_vlm.enabled",
+    "roles.merged_vlm_primary.enabled",
     "triggers.per_request.enabled",
     "triggers.failure_rate_window.enabled",
 )
@@ -324,7 +325,17 @@ REFUSAL_ONLY_ROWS = {
     "model_id": ("claude-sonnet-5-5", "claude-opus-5-5", "gpt-4o", "claude-haiku-5-5 "),
     "roles.audit.enabled": (True,),
 }
-ESCALATION_LEAVES = {*VALUE_ROWS, *SWITCH_ROWS, *REFUSAL_ONLY_ROWS}
+# Decision 412: the arm window is all-or-none (one leaf cannot be overridden alone), so its six
+# leaves have their override and refusal rows in test_claude_arm_config.py.
+ARM_ROWS = (
+    "primary_vlm_arm.authorizing_decision",
+    "primary_vlm_arm.arm_id",
+    "primary_vlm_arm.max_window_calls",
+    "primary_vlm_arm.repair_attempts",
+    "primary_vlm_arm.job_manifest_path",
+    "primary_vlm_arm.job_manifest_sha256",
+)
+ESCALATION_LEAVES = {*VALUE_ROWS, *SWITCH_ROWS, *REFUSAL_ONLY_ROWS, *ARM_ROWS}
 
 
 def _leaves(value: dict[str, Any], prefix: str = "") -> set[str]:

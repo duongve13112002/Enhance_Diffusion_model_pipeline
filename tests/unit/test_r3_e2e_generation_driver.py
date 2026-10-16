@@ -1008,7 +1008,16 @@ def _wire(
         pipeline = SimpleNamespace(enabled=True, acceptance=SimpleNamespace(selection="automatic"))
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(tmp_path),
-        settings=SimpleNamespace(generation_pipeline=pipeline, claude=claude),
+        settings=SimpleNamespace(
+            generation_pipeline=pipeline,
+            claude=claude,
+            # The fields the run's VLM arm label reads (decision 412); no arm is configured.
+            verification=SimpleNamespace(provider_id="local_vlm", model_id=None),
+            count_verification=None,
+            merged_vlm=None,
+            vlm_diagnostic=None,
+            placement_planning=None,
+        ),
     )
     runtime = _Runtime()
     monkeypatch.setattr(drv, "load_runtime_settings", lambda _config, _root: resolved)

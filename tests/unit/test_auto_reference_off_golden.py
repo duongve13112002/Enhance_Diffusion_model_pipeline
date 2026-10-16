@@ -219,7 +219,13 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-MERGED-VLM M4: claude.escalation.roles.merged_vlm (off) added to dev and linux-h200;
     # only those two pins change (175e6559... and 99fc429f... are the M3c digests) and the
     # other seven pinned profiles are unchanged.
-    "configs/dev.yaml": "b34018f167ed7037492fdfe27e74600d0ab7920f8d22003498d8f6d998d6a092",
+    # R3-HAIKU-ARM (decision 412): roles.merged_vlm_primary (off) and the all-null
+    # claude.primary_vlm_arm block added to dev and linux-h200 only (f492e35f... and 436add65...
+    # are the M4 digests); the other seven pinned profiles are unchanged.
+    # Merge of r3-batch-20261011 (HAIKU-ARM) into CONFIG Batch 6: dev and linux-h200 carry both
+    # changes (Batch 6-only pins b34018f1... and 076c88ab...; HAIKU-ARM-only 055ef832... and
+    # df0bba42...); both pins recomputed from the merged settings with this test's procedure.
+    "configs/dev.yaml": "9833ebeb132d10fe5e0d76b657c679884010c9f990dd621b27fb41f7dc2b8877",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -241,7 +247,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # Batch sync: the same union of batch and branch keys (c55633fb... is the branch-only digest).
     # Concept-retrieval sync: roles.concept_card (off) on top of the batch digest (a4b71c54... is
     # the batch-only digest; 3fad574a... the concept-branch digest before the sync).
-    "configs/linux-h200.yaml": "076c88ab2183adf8e9d5a1863b9cdfb7a514f1488b65b3889083f1e7d183be7c",
+    "configs/linux-h200.yaml": "1e61967beae3610a2da53a140fcc2a5f605cf6561b03b14d334870525529162d",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

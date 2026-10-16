@@ -16,8 +16,10 @@ from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeImage, ClaudeStageRequest
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
 from image_correction.claude_requirement_provider import claude_planner_descriptor
+from image_correction.claude_settings import ClaudeCallRole
 from image_correction.merged_concept_evidence import EscalationTrigger
 from image_correction.merged_vlm_service import (
+    CLAUDE_ARM_WINDOW_EXHAUSTED,
     CLAUDE_BUDGET_EXHAUSTED,
     CLAUDE_DEADLINE_EXCEEDED,
     CLAUDE_LEDGER_REFUSED,
@@ -37,31 +39,42 @@ _UNVERIFIED_MODEL = "unverified-response-model"
 _BUDGET_CODES = {
     PlannerEscalationFailureCode.BUDGET_EXHAUSTED: CLAUDE_BUDGET_EXHAUSTED,
     PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED: CLAUDE_USD_BUDGET_EXHAUSTED,
+    PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED: CLAUDE_ARM_WINDOW_EXHAUSTED,
 }
 
 
 class ClaudeMergedEscalation:
-    """The merged VLM role's ``MergedEscalationRoute`` over the shared escalation controller."""
+    """The merged VLM role's ``MergedEscalationRoute`` over the shared escalation controller.
+
+    ``_ROLE`` and ``_PREFIX`` are the only things the primary arm route
+    (``claude_merged_primary``) changes: the role it is admitted under and its ledger call ids.
+    """
+
+    _ROLE: ClaudeCallRole = "merged_vlm"
+    _PREFIX = _CALL_PREFIX
+    # The fallback route asks Claude after (or instead of) the local call; the primary arm never
+    # makes a local call (decision 412).
+    primary = False
 
     def __init__(self, controller: ClaudeEscalationController) -> None:
-        if not controller.allows("merged_vlm"):
+        if not controller.allows(self._ROLE):
             raise ClaudeSetupError("Claude merged VLM escalation is not enabled by the profile")
         self._controller = controller
         self.descriptor = claude_planner_descriptor(controller.model_id)
 
     @property
     def per_request(self) -> bool:
-        return self._controller.per_request("merged_vlm")
+        return self._controller.per_request(self._ROLE)
 
     @property
     def repair_attempts(self) -> int:
-        return self._controller.repair_attempts("merged_vlm")
+        return self._controller.repair_attempts(self._ROLE)
 
     async def window_route(self, job_id: str) -> bool:
-        return await self._controller.window_route(job_id, "merged_vlm") is not None
+        return await self._controller.window_route(job_id, self._ROLE) is not None
 
     async def record_local(self, job_id: str, *, failed: bool) -> None:
-        await self._controller.record_local(job_id, "merged_vlm", failed=failed)
+        await self._controller.record_local(job_id, self._ROLE, failed=failed)
 
     async def complete(
         self,
@@ -79,16 +92,16 @@ class ClaudeMergedEscalation:
     ) -> MergedTransportReply:
         """One Claude call; the job's caps cover every merged call in it (the id names the call)."""
 
-        if repair and self._controller.repair_attempts("merged_vlm") < 1:
+        if repair and self._controller.repair_attempts(self._ROLE) < 1:
             raise MergedEscalationError(
                 CLAUDE_SETUP_REFUSED, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False
             )
         try:
             parts = (job_id, owner_run_id, trigger, *(("repair",) if repair else ()))
             request = ClaudeStageRequest(
-                role="merged_vlm",
+                role=self._ROLE,
                 call_id=await self._controller.resumed_call_id(
-                    escalation_call_id(_CALL_PREFIX, *parts)
+                    escalation_call_id(self._PREFIX, *parts)
                 ),
                 prompt_revision=prompt_revision,
                 system_text=system_text,

@@ -365,6 +365,10 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ),
     ("sprint4_evaluation", "evaluation scoring helper imported only by the WP8 live driver"),
     ("verifier_switch", "verifier comparison helper imported only by method_comparison"),
+    (
+        "vlm_arm",
+        "decision 412 evidence label of a run, imported only by scripts/r3_e2e (driver, unblinder)",
+    ),
     ("vlm_diagnostic", "driven by scripts/wp9_gemini_diagnostic.py; constructed only in tests"),
     ("wp8_evaluation", _WP8),
     ("wp8_grounding", _WP8),
@@ -541,6 +545,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "claude_settings.ClaudeEscalationRoles.concept_card",
             "claude_settings.ClaudeEscalationRoles.count",
             "claude_settings.ClaudeEscalationRoles.merged_vlm",
+            "claude_settings.ClaudeEscalationRoles.merged_vlm_primary",
             "claude_settings.ClaudeEscalationRoles.planner",
             "claude_settings.ClaudeEscalationRoles.prompt_enhancement",
             "claude_settings.ClaudeEscalationRoles.verification",
