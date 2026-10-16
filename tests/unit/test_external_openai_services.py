@@ -16,14 +16,12 @@ from image_correction.config import (
     WEELLM_REVISION,
     EditorSettings,
     OpenAIImagesEditorSettings,
-    RetrievalSettings,
     load_runtime_settings,
 )
 from image_correction.external_openai_services import (
     MAX_CAPABILITY_EVIDENCE_BYTES,
     OPENAI_IMAGES_EXTENSION_POLICY,
     ExternalServiceConfigurationError,
-    embedding_config_from_settings,
     load_openai_images_capability_evidence,
     managed_listener_for,
     openai_images_config_from_settings,
@@ -224,68 +222,6 @@ def test_reference_cap_keys_are_required_without_a_source_default(key: str) -> N
             OpenAIImagesEditorSettings.model_validate(values)
     assert OpenAIImagesEditorSettings.model_fields[key].is_required()
     assert OpenAIImagesEditConfig.model_fields[key].is_required()
-
-
-def test_embedding_example_maps_every_external_setting(project_root: Path) -> None:
-    resolved = load_runtime_settings("configs/external-embeddings.example.yaml", project_root)
-
-    mapped = embedding_config_from_settings(resolved)
-
-    assert mapped.protocol == "openai_embeddings"
-    assert mapped.protocol_revision == "openai-3.13.0"
-    assert mapped.endpoint_route == "/embeddings"
-    assert mapped.base_url == "https://embeddings.internal.example:8443/v1"
-    assert mapped.model == "operator-qualified-embedding-model"
-    assert mapped.max_batch_size == 64
-    assert mapped.max_concurrent_requests == 4
-    assert mapped.request_timeout_seconds == 30.0
-    assert resolved.credential_paths["embedding_service"].name == "embedding-service.api-key"
-
-
-@pytest.mark.parametrize(
-    ("updates", "message"),
-    [
-        ({"device": "cpu"}, "local device"),
-        ({"service_api_key_file": None}, "every protocol setting"),
-        ({"allow_remote_endpoint": False}, "remote endpoint approval"),
-        ({"transport_retries": 1}, "automatic retries"),
-        ({"embedding_model": "bad\nmodel"}, "bounded identifier"),
-        ({"embedding_model": "bad\tmodel"}, "bounded identifier"),
-        ({"embedding_model": "bad\x7fmodel"}, "bounded identifier"),
-        ({"embedding_model": " leading-model"}, "bounded identifier"),
-    ],
-)
-def test_external_embedding_schema_fails_closed(
-    updates: dict[str, Any],
-    message: str,
-) -> None:
-    values = RetrievalSettings(
-        backend="openai_embeddings",
-        device=None,
-        knowledge_path="./data/knowledge.jsonl",
-        embedding_model_path=None,
-        external_protocol="openai_embeddings",
-        protocol_revision="openai-3.13.0",
-        endpoint_route="/embeddings",
-        base_url="https://embeddings.internal.example:8443/v1",
-        allow_remote_endpoint=True,
-        service_api_key_file="./.secrets/embedding-service.api-key",
-        tls_ca_bundle_file=None,
-        embedding_model="qualified-model",
-        embedding_dimensions=None,
-        encoding_format="float",
-        max_batch_size=4,
-        max_concurrent_requests=2,
-        request_timeout_seconds=10.0,
-        max_input_characters=1_024,
-        max_response_bytes=4_096,
-        transport_retries=0,
-        backend_extension_policy="forbid",
-    ).model_dump(mode="python")
-    values.update(updates)
-
-    with pytest.raises((ValueError, ValidationError), match=message):
-        RetrievalSettings.model_validate(values)
 
 
 def test_openai_images_example_resolves_but_cannot_invent_evidence(project_root: Path) -> None:

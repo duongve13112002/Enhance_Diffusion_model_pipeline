@@ -834,13 +834,6 @@ def validate_loopback_dependencies(resolved: ResolvedRuntimeSettings, route: Rou
     if vision.deployment_mode == "external" and _loopback_endpoint(vision.base_url):
         raise WP8DependencyError()
 
-    retrieval = runtime.retrieval
-    if (
-        retrieval.backend == "openai_embeddings"
-        and retrieval.base_url is not None
-        and _loopback_endpoint(retrieval.base_url)
-    ):
-        raise WP8DependencyError()
     knowledge = runtime.knowledge
     if knowledge is not None and knowledge.enabled:
         embedding = knowledge.embedding

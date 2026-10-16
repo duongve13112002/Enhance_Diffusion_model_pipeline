@@ -3568,6 +3568,17 @@ Behaviour, format, protocol and keys: [docs/retrieval.md](docs/retrieval.md#nume
 - **Deadlines.** The caller's retrieval seconds run before the merged call, outside its timeout, so `validate_merged_vlm` adds them to both planning deadlines. Overlay values (8 GB 150.0 s; H200 proposal 20.0 s caller / 19.0 s service, see the budget table of the task) are unmeasured proposals. A deadline shorter than a cold model load aborts the load, so the pool would never warm (open point 5 of the note). **Superseded by [R3-CONCEPT-BUDGET](#r3-concept-budget-2026-10-17):** a warm pool now owns its loads, so a request deadline no longer aborts a load and the pool warms; H200 values are 20.0 caller / 19.0 service (unmeasured), not 30.0.
 - **Not run.** Live model, GPU, network, H200 and Linux runs; the full suite (CI is canonical). `AGENTS.md` and `CLAUDE.md` are unchanged.
 
+## 2026-10-17 R3-CONFIG-EFFECT-FOLLOWUP Batch 6 (R-254, R-261; decisions 315, 354, 364(3), 411; Step 0 choices approved in decision 413)
+
+- **Retired.** The legacy top-level `retrieval:` block (`RetrievalSettings`) had no runtime reader; it and the dead embedding client factories (`embedding_client_from_settings` and siblings) are removed, and a profile that still declares the block is refused ("Extra inputs"). One reader the first grep missed (`wp8_evaluation.validate_loopback_dependencies`, found by mypy) is removed too; the knowledge embedding loopback check stays.
+- **Safety-bound, removed from the profile.** `server_workers` on the three listeners (source constant `LISTENER_SERVER_WORKERS = 1`, as in Batch 4), `allow_download` on the knowledge and standalone embeddings (offline loading is hard-wired), `knowledge.store.failed_import_blob_policy` (committed blobs are content-addressed and retained; only temp files are unlinked).
+- **Schema-pinned.** `knowledge.index.{lexical_backend,dense_backend,fusion_algorithm}`: the index format identity is in the snapshot digest.
+- **Unpinned.** `knowledge.embedding.transport_retries` is a profile value passed as the SDK `max_retries` (sync and async). Load refuses `(1 + n) x embedding.request_timeout_seconds` above the enclosing deadline (`concept_retrieval.retrieval_seconds` when present, else `knowledge.api.request_timeout_seconds`).
+- **Deviation, pending user review.** `n = 0` is exempt from the fit check: the literal PM formula would refuse the committed H200 overlay (`retrieval_seconds: 19.0` against a 60 s attempt timeout) although a single attempt is bounded by the call timeout. The check ignores SDK backoff and `Retry-After`.
+- **Protocol-bound.** `max_prompt_characters` keeps `le=65_536`; a test pins it to `MAX_WIRE_TEXT_CHARACTERS`.
+- **Evidence.** Capability evidence does not depend on `transport_retries` (test). The `test_auto_reference_off_golden` profile digests and the evidence hash-scope digests are re-recorded because `config.py` and the other knowledge modules are in the hashed scopes.
+- **Not run.** Full suite, live providers, GPU, Linux symlink cases; reranker/restorer validator-only keys (decision 411) stay a separate task.
+
 ## R3-HAIKU-ARM (2026-10-17)
 
 Decision 412: Haiku 5.5 may answer the merged VLM call in the 8 GB window, at most 40 calls, retries excluded. Contract, ledger window, manifest and report rules: [note](docs/note/R3-haiku-primary-arm.md); steps, pre-mortem map and audit: [task file](tasks/R3_HAIKU_ARM_TASK.md).

@@ -73,7 +73,7 @@ from image_correction.service_boundary import (
     wrap_inbound_app,
 )
 
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
 # Decision 364(3): the curator never loads an embedding model; production binds the external
 # embed-serve service through ``knowledge.embedding`` (provider openai_embeddings).
@@ -498,7 +498,7 @@ def serve_curator_service(
             composition.app,
             host=api.bind_host,
             port=api.port,
-            workers=api.server_workers,
+            workers=LISTENER_SERVER_WORKERS,
             backlog=api.server_backlog,
             # Uvicorn 0.52 rejects when protocol bookkeeping is already equal to
             # the limit. Reserve its one bookkeeping slot while the application

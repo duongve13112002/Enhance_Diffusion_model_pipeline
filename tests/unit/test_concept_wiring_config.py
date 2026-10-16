@@ -451,6 +451,41 @@ def test_the_admission_must_fit_the_api_concurrency() -> None:
         RuntimeSettings.model_validate(_knowledge_payload(max_concurrent_requests=api + 1))
 
 
+def test_embedding_retries_must_fit_the_concept_retrieval_deadline() -> None:
+    payload = _knowledge_payload()
+    knowledge = payload["knowledge"]
+    timeout = knowledge["embedding"]["request_timeout_seconds"]
+    seconds = knowledge["concept_retrieval"]["retrieval_seconds"]
+    api = knowledge["api"]["request_timeout_seconds"]
+    # Three attempts fit the API deadline but not the tighter route deadline, so the route binds.
+    assert 3 * timeout <= api and 3 * timeout > seconds >= 2 * timeout
+
+    knowledge["embedding"]["transport_retries"] = 1
+    RuntimeSettings.model_validate(payload)
+    knowledge["embedding"]["transport_retries"] = 2
+    with pytest.raises(ValueError, match="exceeds the enclosing knowledge deadline"):
+        RuntimeSettings.model_validate(payload)
+    knowledge["embedding"]["request_timeout_seconds"] = seconds / 3
+    RuntimeSettings.model_validate(payload)
+
+
+def test_the_prompt_character_ceiling_is_the_concept_wire_limit() -> None:
+    # protocol-bound: config cannot import the contracts module, so the literal is pinned here.
+    from image_correction.concept_retrieval_contracts import MAX_WIRE_TEXT_CHARACTERS
+
+    field = KnowledgeConceptRetrievalSettings.model_fields["max_prompt_characters"]
+    ceilings = [item.le for item in field.metadata if hasattr(item, "le")]
+    assert ceilings == [MAX_WIRE_TEXT_CHARACTERS]
+    block = _concept_block()
+    KnowledgeConceptRetrievalSettings.model_validate(
+        {**block, "max_prompt_characters": MAX_WIRE_TEXT_CHARACTERS}
+    )
+    with pytest.raises(ValidationError):
+        KnowledgeConceptRetrievalSettings.model_validate(
+            {**block, "max_prompt_characters": MAX_WIRE_TEXT_CHARACTERS + 1}
+        )
+
+
 def test_the_prompt_bound_must_fit_the_request_bytes_and_one_embedding_input() -> None:
     bytes_payload = _knowledge_payload(max_prompt_characters=2_000)
     api = bytes_payload["knowledge"]["api"]

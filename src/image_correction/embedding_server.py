@@ -84,7 +84,7 @@ from image_correction.service_boundary import (
     wrap_inbound_app,
 )
 
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
 _EMBEDDINGS_ROUTE: Literal["/v1/embeddings"] = "/v1/embeddings"
 _INPUT_KIND_HEADER = "X-Image-Correction-Input-Kind"
@@ -631,7 +631,7 @@ def serve_managed_embedding_service(
             composition.app,
             host=_required(api.bind_host),
             port=_required(api.port),
-            workers=_required(api.server_workers),
+            workers=LISTENER_SERVER_WORKERS,
             backlog=_required(api.server_backlog),
             # Uvicorn 0.52 rejects at equality, so one protocol bookkeeping slot
             # is required in addition to the application's configured capacity.
