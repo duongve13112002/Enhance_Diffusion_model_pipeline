@@ -35,7 +35,7 @@ def arm_for(data: bytes, **updates: Any) -> ClaudePrimaryVlmArm:
     values: dict[str, Any] = {
         "authorizing_decision": "412",
         "arm_id": "haiku-test-arm",
-        "max_window_calls": 40,
+        "max_window_calls": 60,
         "repair_attempts": 1,
         "job_manifest_path": "./configs/evaluation/jobs.json",
         "job_manifest_sha256": hashlib.sha256(data).hexdigest(),
@@ -203,7 +203,9 @@ def test_the_job_count_runs_from_one_to_the_window_size() -> None:
     assert len(parse(document(jobs=jobs(3)), max_window_calls=3).jobs) == 3
     with pytest.raises(ClaudeSetupError, match="between one job"):
         parse(document(jobs=jobs(4)), max_window_calls=3)
-    assert len(parse(document(jobs=jobs(40))).jobs) == 40
+    assert len(parse(document(jobs=jobs(60))).jobs) == 60
+    with pytest.raises(ClaudeSetupError, match="between one job"):
+        parse(document(jobs=jobs(61)))
 
 
 def test_a_profile_without_an_arm_declares_no_manifest() -> None:
@@ -235,7 +237,7 @@ def test_the_modes_are_the_merged_step_modes() -> None:
             st.binary(min_size=1, max_size=8).map(lambda raw: hashlib.sha256(raw).hexdigest()),
         ),
         min_size=1,
-        max_size=40,
+        max_size=60,
     ),
     probe=st.tuples(
         st.sampled_from([*ARM_JOB_MODES, "generation", ""]),

@@ -54,7 +54,7 @@ WIDE = escalation_budget(
 )
 
 
-def admission(arm_id: str = "arm-one", ceiling: int = 40, decision: str = "412") -> Any:
+def admission(arm_id: str = "arm-one", ceiling: int = 60, decision: str = "412") -> Any:
     return ClaudeArmAdmission(decision, arm_id, ceiling)
 
 
@@ -118,20 +118,21 @@ def arm_rows(store: ClaudeCallLedger) -> int:
 # ----------------------------------------------------------------------------- the ceiling
 
 
-def test_the_registry_grants_forty_calls_to_decision_412_and_nothing_else() -> None:
-    assert dict(AUTHORIZED_ARM_CEILINGS) == {"412": 40}
+def test_the_registry_grants_sixty_calls_to_decision_412_and_nothing_else() -> None:
+    # Decision 423 widened the decision-412 window from 40 to 60 calls.
+    assert dict(AUTHORIZED_ARM_CEILINGS) == {"412": 60}
 
 
-def test_forty_calls_are_admitted_and_the_forty_first_leaves_no_row(project_tmp: Path) -> None:
+def test_sixty_calls_are_admitted_and_the_sixty_first_leaves_no_row(project_tmp: Path) -> None:
     store = ledger_at(project_tmp)
-    for index in range(40):
+    for index in range(60):
         reserve(store, index)
 
     with pytest.raises(ClaudeArmWindowExhaustedError):
-        reserve(store, 40)
+        reserve(store, 60)
 
-    assert reservation_count(store) == 40 and arm_rows(store) == 40
-    assert store.arm_window_status("412") == ArmWindowStatus("412", "arm-one", 40, 40)
+    assert reservation_count(store) == 60 and arm_rows(store) == 60
+    assert store.arm_window_status("412") == ArmWindowStatus("412", "arm-one", 60, 60)
     assert window_remaining(store) == 0
 
 
@@ -151,7 +152,7 @@ def test_the_window_is_opened_by_the_first_call_and_not_before(project_tmp: Path
 
     reserve(store, 0)
 
-    assert store.arm_window_status("412") == ArmWindowStatus("412", "arm-one", 40, 1)
+    assert store.arm_window_status("412") == ArmWindowStatus("412", "arm-one", 60, 1)
 
 
 @pytest.mark.parametrize("state", ["succeeded", "api_error", "no_response", "ambiguous"])
@@ -191,7 +192,7 @@ def test_a_reserved_but_unsettled_call_counts_against_the_window(project_tmp: Pa
 
 
 def test_a_repair_call_is_a_call_of_the_window(project_tmp: Path) -> None:
-    # PM reading: a strict repair counts toward the 40; the ledger cannot tell it from any call.
+    # PM reading: a strict repair counts toward the 60; the ledger cannot tell it from any call.
     store = ledger_at(project_tmp)
     arm = admission(ceiling=2)
     reserve(store, 0, arm, job="job-a")
@@ -206,7 +207,7 @@ def test_a_repair_call_is_a_call_of_the_window(project_tmp: Path) -> None:
 
 def test_sdk_attempts_are_not_calls_of_the_window_but_weigh_the_day_cap(project_tmp: Path) -> None:
     store = ledger_at(project_tmp)
-    arm = admission(ceiling=40)
+    arm = admission(ceiling=60)
     retrying = replace(USD_CALL, attempts=3)
     budget = escalation_budget(
         max_calls_per_job=6, max_calls_per_day=6, max_calls_per_key_per_day=6, max_api_errors=20
@@ -251,10 +252,10 @@ def test_the_job_cap_still_binds_inside_the_window(project_tmp: Path) -> None:
 
 def test_a_second_arm_id_under_the_same_decision_grants_no_calls(project_tmp: Path) -> None:
     store = ledger_at(project_tmp)
-    reserve(store, 0, admission("arm-one", 40))
+    reserve(store, 0, admission("arm-one", 60))
 
     with pytest.raises(ClaudeLedgerError):
-        reserve(store, 1, admission("arm-two", 40))
+        reserve(store, 1, admission("arm-two", 60))
 
     assert window_used(store) == 1
     assert reservation_count(store) == 1
@@ -280,7 +281,7 @@ def test_a_changed_ceiling_for_an_open_window_is_refused(project_tmp: Path) -> N
     store = ledger_at(project_tmp)
     reserve(store, 0, admission("arm-one", 5))
 
-    for ceiling in (4, 6, 40):
+    for ceiling in (4, 6, 40, 60):
         with pytest.raises(ClaudeLedgerError):
             reserve(store, 1, admission("arm-one", ceiling))
 
@@ -298,7 +299,7 @@ def test_an_arm_id_bound_to_one_window_cannot_open_another_decision_window(
             connection.execute("INSERT INTO claude_arm_windows VALUES ('999', 'arm-one', 1, 0.0)")
         with pytest.raises(sqlite3.IntegrityError):
             connection.execute(
-                "INSERT INTO claude_arm_windows VALUES ('412', 'other-arm', 40, 0.0)"
+                "INSERT INTO claude_arm_windows VALUES ('412', 'other-arm', 60, 0.0)"
             )
 
 
@@ -308,10 +309,16 @@ def test_an_unregistered_decision_has_no_admission(decision: str) -> None:
         ClaudeArmAdmission(decision, "arm-one", 1)
 
 
-@pytest.mark.parametrize("ceiling", [0, -1, 41, 1000, True, 1.0, "40", None])
+@pytest.mark.parametrize("ceiling", [0, -1, 61, 1000, True, 1.0, "60", None])
 def test_a_ceiling_beyond_the_registry_or_not_an_int_has_no_admission(ceiling: Any) -> None:
     with pytest.raises(ClaudeLedgerError):
         ClaudeArmAdmission("412", "arm-one", ceiling)
+
+
+def test_the_decision_412_ceiling_admits_sixty_and_refuses_sixty_one() -> None:
+    assert ClaudeArmAdmission("412", "arm-one", 60).ceiling == 60
+    with pytest.raises(ClaudeLedgerError):
+        ClaudeArmAdmission("412", "arm-one", 61)
 
 
 @pytest.mark.parametrize(

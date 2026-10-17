@@ -14,13 +14,13 @@
 # Qwen 2B evidence. Only the merged call and its repair move: verification, count, placement and
 # the rest keep the providers the base profile names.
 #
-# The window: the user granted at most 40 calls for it (decision 412, registry
-# AUTHORIZED_ARM_WINDOWS). The ledger counts calls (a strict repair is one, SDK retries are not)
-# under the authorizing decision, so a new arm_id never grants calls, and the window is counted in
-# the one ledger the decision names (claude.ledger.path must stay ./runs/claude-provider/
-# call-ledger.sqlite3: another path is refused at load); the day, job, API-error and
-# USD caps below still apply (the 8 GB host share is 15 a day, so 40 calls take at least three
-# days). The jobs are pre-registered in a manifest pinned by digest: the example manifest is a
+# The window: the user granted at most 60 calls for it (decision 412, widened from 40 by decision
+# 423; registry AUTHORIZED_ARM_WINDOWS). The ledger counts calls (a strict repair is one, SDK
+# retries are not) under the authorizing decision, so a new arm_id never grants calls, and the
+# window is counted in the one ledger the decision names (claude.ledger.path must stay
+# ./runs/claude-provider/call-ledger.sqlite3: another path is refused at load); the day, job,
+# API-error and USD caps below still apply (decision 423: 30 a day per host and per key, so 60
+# calls take at least two days). The jobs are pre-registered in a manifest pinned by digest: the example manifest is a
 # placeholder, so replace job_manifest_path and job_manifest_sha256 with the PM's registered one.
 # Any paid run needs the user's per-run go (decision 365).
 policy:
@@ -40,7 +40,7 @@ claude:
   approved_model_ids: [claude-haiku-5-5]
   # Merged replies carry a plan, one reason per concept and a prompt; thinking counts toward it.
   max_output_tokens: 8192
-  # SDK transport retries are not counted in the 40-call window but do weigh the day and job caps
+  # SDK transport retries are not counted in the 60-call window but do weigh the day and job caps
   # (decision 321(2)); the profile bounds them.
   sdk_max_retries: 0
   escalation:
@@ -75,12 +75,13 @@ claude:
         window_jobs: 10
         failure_threshold: 0.5
         cooldown_jobs: 10
-    # User caps (decision 236): raising one needs the user's instruction. Decision 296a: 25 calls
-    # per rolling 24 h is per API key; the 8 GB host carries 15.
+    # User caps (decision 236): raising one needs the user's instruction. Decision 423 (PM
+    # reading, pending user review): 30 calls per rolling 24 h per API key and per host for this
+    # run (decision 296a had 25 per key, 15 for the 8 GB host).
     budget:
       max_calls_per_job: 3
-      max_calls_per_key_per_day: 25
-      max_calls_per_day: 15
+      max_calls_per_key_per_day: 30
+      max_calls_per_day: 30
       max_api_errors: 20
       # Decision 297c: monthly USD guard. Credit and pacing are per ledger (per host).
       usd:
@@ -104,13 +105,14 @@ claude:
               cache_read: 0.05
               output: 2.5
             us_inference_multiplier: 1.1
-    # Decision 412. The window is keyed on authorizing_decision (a new arm_id grants nothing);
-    # max_window_calls may not exceed what that decision granted. repair_attempts 1 counts toward
-    # the 40 (the PM reading of "not counting retries": only SDK transport retries are outside it).
+    # Decision 412 (window widened to 60 by decision 423, key unchanged). The window is keyed on
+    # authorizing_decision (a new arm_id grants nothing); max_window_calls may not exceed what
+    # that decision granted. repair_attempts 1 counts toward the 60 (the PM reading of "not
+    # counting retries": only SDK transport retries are outside it).
     primary_vlm_arm:
       authorizing_decision: '412'
       arm_id: haiku-8gb-20261017
-      max_window_calls: 40
+      max_window_calls: 60
       repair_attempts: 1
       job_manifest_path: ./configs/evaluation/haiku-arm-jobs.example.json
       job_manifest_sha256: ac87de1234710ddf20d520313756ce7d4159ff59d6b23b275192b409e4611158
