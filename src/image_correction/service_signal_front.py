@@ -61,6 +61,7 @@ from image_correction.service_drain import (
     DrainHooks,
 )
 from image_correction.service_signals import (
+    BACKEND_MISMATCH_CODE,
     SERVICE_SIGNALS_PROTOCOL,
     SERVICE_STARTING_CODE,
     SIGNAL_PATHS,
@@ -70,10 +71,6 @@ from image_correction.service_signals import (
     ServiceState,
 )
 
-# Protocol-bound: the fault code of an attached backend that serves another model or release than
-# the profile declares (S5 fix round 1). A ``starting`` source carrying it is a configuration
-# fault that no wait clears.
-BACKEND_MISMATCH_CODE = "backend_identity_mismatch"
 # Protocol-bound: the fault codes of a ``starting`` source that replace ``service_starting`` as
 # the ``/ready`` reason (not advised: the operator must change the backend or the profile).
 STARTING_FAULT_REASONS = frozenset({BACKEND_MISMATCH_CODE})

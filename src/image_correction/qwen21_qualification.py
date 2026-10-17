@@ -313,6 +313,13 @@ HTTP_IMPLEMENTATION_FILES = (
     "resource_settings.py",
     "service_signals.py",
     "service_signal_front.py",
+    # R3-SERVICE-RESOURCES S3: the client endpoint pool and the config models and SDK
+    # dispatcher that import it.
+    "client_dispatch.py",
+    "endpoint_identity.py",
+    "endpoint_settings.py",
+    "sdk_dispatch.py",
+    "service_dispatch.py",
     "service_drain.py",
     "store_instance.py",
     "sam3_process_ownership.py",

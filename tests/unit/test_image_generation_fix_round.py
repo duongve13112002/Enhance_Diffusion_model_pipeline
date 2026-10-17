@@ -495,22 +495,50 @@ async def test_qualified_requests_keep_heartbeat_and_cache_loaded_source_identit
 @pytest.mark.parametrize(
     "listener,expected",
     [
-        ("flux2-klein", "73fe14081cf147301d5d4ea60581571e5bfda83e7e491680022b186bf63f8efa"),
-        ("qwen-image", "bb11feea41955f0f71821b356277d1bf2a794f8f41f5822bbcf332654997847a"),
-        ("qwen-image-2048", "563e780af09b7cb9e5cfb5d75405d00ce1990b9812b2bf7ebd415a40e2c45df0"),
-        ("sdxl", "011c71142438e9c697e2178c89a96173fb82aa7222f5a637670c4680eac872d4"),
+        ("flux2-klein", "7164469d204f154e493df6c317a31c4a76553bd3131681882b3ff901f73c73e4"),
+        ("qwen-image", "f9f15393ec4dc7e9407b0edf5a988ee7ed6f6904d3067c994f1194753aeee4dd"),
+        ("qwen-image-2048", "3805e74481e8135a7afda6e43d654a343471c733b477337f472bbb9c6e586674"),
+        ("sdxl", "bd5db9ff9276f61dac1805c4f178399efb853d78e8e9fa03d1b1a6397965fc57"),
     ],
 )
 def test_removed_config_keys_leave_listener_digest_bytes_unchanged(
     listener: str, expected: str
 ) -> None:
     # R3-CONFIG-EFFECT-FOLLOWUP Q2: removing restating or pinned keys must not change the
-    # recorded listener identity; these digests were computed before the removals.
+    # recorded listener identity. Re-pinned once by R3-CI-FIX16: R3-SERVICE-RESOURCES B3
+    # (b9f81091) moved 17 deployment keys (device, gpu_ids, gpu_count, worker counts, host RAM
+    # and VRAM floors/fractions, WeeLLM byte budgets, residency, idle grace, warm-pool switch)
+    # into the bound ``resources`` block and renamed ``gpu_sharing`` to ``gpu_lease``; the
+    # Q2 constants are unchanged (see the next test). The values were identical on Windows
+    # and Ubuntu in CI run 39000861347.
     from image_correction.managed_service_server import generation_listener_digest
 
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     local = LocalEditorSettings.model_validate(raw["editor"]["local_services"][listener])
     assert generation_listener_digest(local) == expected
+
+
+def test_listener_digest_still_binds_the_removed_constants_under_their_old_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The Q2 invariant independent of the pins: every removed constant stays in the material.
+    import image_correction.managed_service_server as server
+    from image_correction.config import OFFLINE_ARTIFACT_LOADING
+
+    seen: list[dict[str, Any]] = []
+    original = server.json_digest
+    monkeypatch.setattr(
+        server, "json_digest", lambda material: (seen.append(material), original(material))[1]
+    )
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    local = LocalEditorSettings.model_validate(raw["editor"]["local_services"]["sdxl"])
+    server.generation_listener_digest(local)
+    material = seen[0]
+    assert OFFLINE_ARTIFACT_LOADING
+    assert {name: material[name] for name in OFFLINE_ARTIFACT_LOADING} == dict(
+        OFFLINE_ARTIFACT_LOADING
+    )
+    assert material["service"]["server_workers"] == server.LISTENER_SERVER_WORKERS
 
 
 def test_generation_listener_digest_and_consistent_evidence_pair(project_tmp: Path) -> None:

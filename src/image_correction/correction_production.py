@@ -1957,10 +1957,13 @@ def _ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | None) -> Pat
 
 def _sam_client(resolved: ResolvedRuntimeSettings) -> Sam3ExternalClient:
     segmentation = resolved.settings.require_segmentation()
-    loopback = urlsplit(segmentation.base_url).hostname in {"127.0.0.1", "::1"}
+    urls = tuple(entry.url for entry in segmentation.endpoints)
+    loopback = all(urlsplit(url).hostname in {"127.0.0.1", "::1"} for url in urls)
     return Sam3ExternalClient(
         Sam3ExternalClientConfig(
-            base_url=segmentation.base_url,
+            base_url=urls[0],
+            endpoints=urls,
+            dispatch=segmentation.dispatch,
             authorization_value=_authorization_value(
                 resolved,
                 segmentation.service_api_key_file,

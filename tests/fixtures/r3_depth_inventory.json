@@ -452,6 +452,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "client_dispatch.py",
+    "function": "probe_body",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "R3-SERVICE-RESOURCES S3: the relative .json_depth import is the project-owned bounded decoder at depth MAX_REQUEST_JSON_DEPTH; the answer of a /ready or service-info probe is refused above PROBE_BODY_MAX_BYTES (65536) before decoding and any decode failure is an unknown reading. The static resolver records the relative spelling without claiming bounded=True."
+  },
+  {
     "file": "concept_model_pool.py",
     "function": "_member_caps",
     "parser": "yaml.load",

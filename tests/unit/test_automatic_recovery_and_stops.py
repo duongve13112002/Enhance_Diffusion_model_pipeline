@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any
 import pytest
 from test_automatic_dispatch import automatic_runtime, run_to_end
 from test_automatic_mode import add_candidate, disposition, visited_states
+from test_candidate_coordinator import passed_result
 from test_correction_jobs_api import reviewed_dispatcher
 from test_correction_runtime import gate_invocation, png_bytes, request
 
@@ -193,6 +195,71 @@ async def test_f02_restart_runs_each_resting_job_exactly_once(project_tmp: Path)
         runtime.store.get_job(n).state is CorrectionJobState.COMPLETED
         for n in ("rest-run-a", "rest-run-b")
     )
+
+
+@pytest.mark.asyncio
+async def test_f02_a_repeated_recover_never_settles_a_job_the_dispatcher_is_running(
+    project_tmp: Path,
+) -> None:
+    """R3-CI-FIX15: the store's recovery fails every running job; a live owner is not a restart.
+
+    Labelled double: the editor blocks until released, so the second recover() deterministically
+    runs while the candidate is CANDIDATE_RUNNING (CI hit this window by scheduling alone and saw
+    ``candidate_coordination_exception`` from a stale ETag after the job had been failed).
+    """
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def blocking_editor(context: Any) -> Any:
+        calls.append(context.authorization_id)
+        entered.set()
+        release.wait(30.0)
+        return passed_result(context.job_id)
+
+    runtime = automatic_runtime(project_tmp, calls, execute=blocking_editor)
+    source = png_bytes()
+    correction_request = request(source).model_copy(
+        update={"request_id": "rest-live", "output_dir": "runs/rest-live"}
+    )
+    submission = runtime.submit(
+        correction_request,
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key="submit-rest-live",
+        evaluated_at=datetime.now(UTC),
+    )
+    planned, _ = await runtime.execute_planning(
+        submission, gate_invocation(project_tmp, correction_request, source)
+    )
+    assert planned.state is CorrectionJobState.AWAITING_PLAN_REVIEW
+    dispatcher = reviewed_dispatcher(runtime, project_tmp)
+    try:
+        await dispatcher.recover()
+        assert await asyncio.get_running_loop().run_in_executor(None, entered.wait, 30.0)
+        running = runtime.store.get_job("rest-live")
+        assert running is not None and running.state is CorrectionJobState.CANDIDATE_RUNNING
+        await dispatcher.recover()
+        still = runtime.store.get_job("rest-live")
+        assert still is not None and still.state is CorrectionJobState.CANDIDATE_RUNNING
+        release.set()
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            job = runtime.store.get_job("rest-live")
+            if job is not None and job.state.is_terminal:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("the running automatic job did not finish")
+    finally:
+        release.set()
+        await dispatcher.close()
+    assert calls == ["route-authorization-rest-live"]
+    final = runtime.store.get_job("rest-live")
+    assert final is not None and final.state is CorrectionJobState.COMPLETED
 
 
 @pytest.mark.asyncio

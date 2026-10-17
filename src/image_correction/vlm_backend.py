@@ -40,8 +40,9 @@ import httpx
 
 from .concurrency import ServiceBusyError
 from .json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
-from .service_signal_front import BACKEND_MISMATCH_CODE, SignalCounters
-from .service_signals import SERVICE_STARTING_CODE, ServiceState
+from .service_signal_front import SignalCounters
+from .service_signals import BACKEND_MISMATCH_CODE, SERVICE_STARTING_CODE, ServiceState
+from .vlm_runtime import attached_freshness_seconds
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,8 +51,6 @@ AttachedKind = Literal["vllm", "sglang"]
 # Parser-bound: the largest probe body read (health, models, version, metrics). SGLang's
 # ``/server_info`` carries the resolved server arguments; a larger body is a protocol error.
 PROBE_BODY_BYTES = 4_194_304
-# Protocol-bound: probes sequentially issued by one poll (health, models, version, metrics).
-PROBES_PER_CYCLE = 4
 # Parser-bound: the longest version string accepted from a backend (it is echoed in service-info).
 _MAX_VERSION_CHARACTERS = 64
 _VERSION_TEXT = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]*")
@@ -69,7 +68,14 @@ REASON_UNHEALTHY = "backend_unhealthy"
 REASON_IDENTITY = BACKEND_MISMATCH_CODE
 REASON_VERSION = "backend_version_mismatch"
 REASON_PROTOCOL = "backend_protocol_error"
-_IDENTITY_REASONS = frozenset({REASON_IDENTITY, REASON_VERSION})
+# The classification rule (S5 integration, review P3-2): an HTTP 200 whose body the pinned
+# protocol refuses (another model or release, an unreadable model list or version, an oversize
+# body) is a configuration fault no wait clears. It is operator-visible (one WARNING per episode,
+# the fixed ``/ready`` reason, the ``service_ready_fault`` gauge) and carries no ``Retry-After``;
+# clients exclude the endpoint (``backend_identity_mismatch``). A non-200 status or a transport
+# failure on any route, a single version-route 404 included, is transient: ``backend_unhealthy``
+# or ``backend_unreachable``, chat code ``upstream_unavailable`` with ``Retry-After``.
+_FAULT_REASONS = frozenset({REASON_IDENTITY, REASON_VERSION, REASON_PROTOCOL})
 
 
 class BackendProtocolError(ValueError):
@@ -318,14 +324,9 @@ class AttachedBackendSpec:
 
     @property
     def freshness_seconds(self) -> float:
-        """How long a reading is trusted, counted from the start of the cycle that made it.
+        """How long a reading is trusted (``attached_freshness_seconds``; finite by validation)."""
 
-        The next reading is stamped one cycle plus one poll gap later and is stored only after its
-        own cycle ends, so a healthy backend needs the poll gap plus two full cycles (each probe
-        is bounded by the probe timeout in total) to keep a fresh reading without a gap.
-        """
-
-        return self.poll_interval_seconds + 2 * PROBES_PER_CYCLE * self.probe_timeout_seconds
+        return attached_freshness_seconds(self.poll_interval_seconds, self.probe_timeout_seconds)
 
 
 class AttachedBackend:
@@ -364,7 +365,7 @@ class AttachedBackend:
         except Exception:
             # The poller must outlive any parser or transport surprise: it reads as not ready.
             reading = self._unready(started, REASON_PROTOCOL)
-        mismatch = reading.reason if reading.reason in _IDENTITY_REASONS else None
+        mismatch = reading.reason if reading.reason in _FAULT_REASONS else None
         with self._lock:
             self._latest = reading
             announce = mismatch is not None and mismatch != self._announced
@@ -412,7 +413,8 @@ class AttachedBackend:
             require_listed_alias(body, spec.alias)
             status, body = self._get(self._protocol.version_path)
             if status != 200:
-                return self._unready(started, REASON_VERSION)
+                # A route that does not answer is a transient outage, not a different release.
+                return self._unready(started, REASON_UNHEALTHY)
             version = parse_reported_version(body)
             if not release_matches(spec.release, version):
                 return self._unready(started, REASON_VERSION, version)
@@ -470,7 +472,7 @@ class AttachedBackend:
     def _run(self) -> None:
         while not self._stop.is_set():
             self.poll_once()
-            self._stop.wait(self.spec.poll_interval_seconds)
+            self._stop.wait(min(self.spec.poll_interval_seconds, threading.TIMEOUT_MAX))
 
     def stop(self) -> None:
         """Stop the poller; a probe in flight ends within its own timeout."""
@@ -479,7 +481,9 @@ class AttachedBackend:
         thread, self._thread = self._thread, None
         if thread is None:
             return
-        thread.join(timeout=self.spec.freshness_seconds)
+        # The platform wait limit (``threading.TIMEOUT_MAX``) caps a huge but finite window; a
+        # larger value would raise ``OverflowError`` out of ``stop``.
+        thread.join(timeout=min(self.spec.freshness_seconds, threading.TIMEOUT_MAX))
         if thread.is_alive():
             raise AttachedPoolError("attached backend poller did not stop")
 
@@ -590,7 +594,7 @@ class AttachedBackendPool:
         reading = self.backend.fresh()
         if reading is None or not reading.ready:
             code = "upstream_unavailable"
-            if reading is not None and reading.reason in _IDENTITY_REASONS:
+            if reading is not None and reading.reason in _FAULT_REASONS:
                 code = REASON_IDENTITY
             raise BackendNotReadyError(code)
 
@@ -662,15 +666,16 @@ class AttachedBackendPool:
         attached gateway ends ``stopped_resident`` (the gateway stopped, nothing was released),
         a failed close ``failed``.
 
-        A reading that is not ready because of an identity or version mismatch carries the fixed
-        fault code ``backend_identity_mismatch`` in state ``starting`` (a configuration fault no
-        wait clears: ``/ready`` gives no ``Retry-After`` and ``/metrics`` names it).
+        A reading that is not ready because of an identity, version or protocol fault (the rule
+        above ``_FAULT_REASONS``) carries the fixed fault code ``backend_identity_mismatch`` in
+        state ``starting`` (a configuration fault no wait clears: ``/ready`` gives no
+        ``Retry-After`` and ``/metrics`` names it); ``backend.reason`` names which fault.
         """
 
         state, block, running, waiting = self._view()
         local = self.busy_replicas
         busy = min(self.capacity, local if running is None else max(local, running))
-        mismatch = state == "starting" and block["reason"] in _IDENTITY_REASONS
+        mismatch = state == "starting" and block["reason"] in _FAULT_REASONS
         return SignalCounters(
             state=state,
             requests_limit=requests_limit,

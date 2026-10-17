@@ -135,11 +135,19 @@ and a failed close still exits 4. The
 server's declared GPU bytes are admitted by the host file as a `resident`
 member. While the server is unreachable, unhealthy or not yet polled, `/ready` is
 503 `service_starting` with `Retry-After` (never `failed`: restarting the
-gateway would not help); swapped to another alias or version, the keyed `/ready`
-reason is `backend_identity_mismatch` without `Retry-After`, the keyed
+gateway would not help); swapped to another alias or version, or answering a
+200 the protocol refuses (a model list or version that is not readable), the keyed
+`/ready` reason is `backend_identity_mismatch` without `Retry-After`, the keyed
 `/metrics` carries `service_ready_fault` and the log names the reason once per
-episode. Chats get 503
-`service_starting`, `upstream_unavailable` or `backend_identity_mismatch`.
+episode. A route that merely does not answer (a 404 or 5xx from the version
+route included) is an outage, not a mismatch: `service_starting` with
+`Retry-After`, no fault code and no log line. Chats get 503
+`service_starting`, `upstream_unavailable` or `backend_identity_mismatch`; a
+client of the S3 dispatch waits out the advice of the first two (never past its
+deadline) and excludes the endpoint for the rest of the call on the third.
+The two readiness timeouts have no ceiling, but their derived freshness window
+(`readiness_poll_interval_seconds` + 2 x 4 x `readiness_probe_timeout_seconds`)
+must be finite or the profile is refused.
 See [configs/README.md](../configs/README.md#standalone-service-profiles-r2-wp12-a1)
 and the [protocol note](note/R3-s5-backend-protocols.md).
 

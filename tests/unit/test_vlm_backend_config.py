@@ -288,12 +288,22 @@ def _set(path: str, value: object) -> tuple[str, object]:
         ((_set("allow_remote_endpoint", True),), "cannot use remote credentials"),
         ((_set("service_api_key_file", "./.secrets/x.key"),), "cannot use remote credentials"),
         (
-            (_set("base_url", "http://10.0.0.5:8000/v1"),),
+            (_set("endpoints", [{"url": "http://10.0.0.5:8000/v1"}]),),
             "non-loopback base_url requires explicit authorization",
         ),
         (
-            (_set("base_url", "https://127.0.0.1:8000/v1"),),
+            (_set("endpoints", [{"url": "https://127.0.0.1:8000/v1"}]),),
             "loopback HTTPS endpoint requires tls_ca_bundle_file",
+        ),
+        # S5 integration: a gateway (managed or attached) is one process, so one endpoint.
+        (
+            (
+                _set(
+                    "endpoints",
+                    [{"url": "http://127.0.0.1:8000/v1"}, {"url": "http://127.0.0.1:8001/v1"}],
+                ),
+            ),
+            "accepts 1 endpoint",
         ),
         ((_set("runtime", "llama_cpp"),), "llama.cpp serves only the approved"),
         ((_set("image_min_tokens", 256),), "launch settings"),
@@ -365,6 +375,35 @@ def test_a_readiness_timeout_must_stay_a_finite_positive_float(
     payload = _payload(project_root)
     payload["vision"][key] = value
     _refused(payload, match)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    ("poll", "probe"),
+    [
+        (2.0, 1.0e308),  # 8 x probe overflows although each value is finite (review P3-1)
+        (2.0, 1.7e308),
+        (1.0e308, 1.0e308),
+        (1.7976931348623157e308, 1.0e307),
+    ],
+)
+def test_a_readiness_pair_whose_freshness_window_is_not_finite_is_refused(
+    project_root: Path, kind: str, poll: float, probe: float
+) -> None:
+    payload = _payload(project_root, kind)
+    payload["vision"]["readiness_poll_interval_seconds"] = poll
+    payload["vision"]["readiness_probe_timeout_seconds"] = probe
+    _refused(payload, "readiness window .* must be finite")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_huge_but_finite_freshness_window_is_a_profile_choice(
+    project_root: Path, kind: str
+) -> None:
+    payload = _payload(project_root, kind)
+    payload["vision"]["readiness_probe_timeout_seconds"] = 1.0e300
+    vision = RuntimeSettings.model_validate(payload).require_vision()
+    assert vision.readiness_probe_timeout_seconds == 1.0e300
 
 
 @pytest.mark.parametrize(

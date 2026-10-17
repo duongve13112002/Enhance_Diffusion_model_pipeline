@@ -433,11 +433,20 @@ def test_another_or_unreadable_version_reads_a_version_mismatch(kind: str, body:
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_version_route_status_other_than_200_reads_a_version_mismatch(kind: str) -> None:
+@pytest.mark.parametrize("status", [404, 500, 503, 204, 302])
+def test_a_version_route_status_other_than_200_is_transient_not_a_version_mismatch(
+    kind: str, status: int
+) -> None:
+    # Review P3-2: a route that does not answer says nothing about the release, so it reads
+    # like any other outage (``backend_unhealthy``: chat code ``upstream_unavailable`` with
+    # ``Retry-After``, no fault code, no WARNING), and the next good cycle serves again.
     attached, transport, _ = backend(kind)
-    transport.routes[VERSION_PATHS[kind]] = (404, b"")
+    transport.routes[VERSION_PATHS[kind]] = (status, b"")
     reading = attached.poll_once()
-    assert not reading.ready and reading.reason == "backend_version_mismatch"
+    assert not reading.ready and reading.reason == "backend_unhealthy"
+    assert "/metrics" not in transport.paths()
+    transport.routes[VERSION_PATHS[kind]] = good_routes(kind)[VERSION_PATHS[kind]]
+    assert attached.poll_once().ready
 
 
 def test_the_declared_build_label_is_accepted_for_the_declared_release() -> None:
@@ -642,6 +651,24 @@ def test_the_poller_thread_polls_and_leaves_nothing_after_stop() -> None:
     attached.stop()
 
 
+@pytest.mark.parametrize(
+    ("poll", "probe"), [(2.0, 1.0e300), (1.0e300, 0.05), (1.0e300, 1.0e300)], ids=str
+)
+def test_a_finite_but_huge_wait_does_not_overflow_the_platform_wait_limit(
+    poll: float, probe: float
+) -> None:
+    # Review P3-1, sibling form: a finite window above ``threading.TIMEOUT_MAX`` made
+    # ``Thread.join`` / ``Event.wait`` raise ``OverflowError`` (in ``stop`` and in the poller).
+    attached, _, _ = backend("vllm", poll_interval_seconds=poll, probe_timeout_seconds=probe)
+    attached.start()
+    deadline = time.monotonic() + 5
+    while attached.latest() is None and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert attached.latest() is not None
+    attached.stop()
+    assert attached._thread is None
+
+
 def test_stopping_an_unstarted_poller_is_a_noop_and_touches_nothing() -> None:
     attached, transport, _ = backend()
     attached.stop()
@@ -679,7 +706,10 @@ def test_a_pool_refuses_before_the_first_poll_with_service_starting() -> None:
         ({"/v1/models": (200, models_body("x"))}, "backend_identity_mismatch"),
         ({"/version": (200, b'{"version":"1.0.0"}')}, "backend_identity_mismatch"),
         ({"/health": connect_error()}, "upstream_unavailable"),
-        ({"/v1/models": (200, b"junk")}, "upstream_unavailable"),
+        # Review P3-2: a 200 the protocol refuses is a fault, a version route that does not
+        # answer is an outage.
+        ({"/v1/models": (200, b"junk")}, "backend_identity_mismatch"),
+        ({"/version": (404, b"")}, "upstream_unavailable"),
     ],
 )
 def test_a_not_ready_reading_refuses_the_lease_with_a_fixed_code(
@@ -857,10 +887,15 @@ def test_signal_counters_map_the_backend_reading_into_the_protocol_fields() -> N
         ("version", b'{"version":"0.0.1"}', True),
         ("version", b'{"version":7}', True),
         ("/health", (503, b""), False),
-        ("/v1/models", b"junk", False),
+        ("/v1/models", (503, b"{}"), False),
+        ("version", (404, b""), False),
+        ("version", (500, b""), False),
+        # A 200 body the pinned protocol refuses is a configuration fault too (review P3-2).
+        ("/v1/models", b"junk", True),
+        ("version", b"junk", True),
     ],
 )
-def test_only_an_identity_or_version_mismatch_carries_the_fixed_fault_code(
+def test_only_a_200_answer_the_protocol_refuses_carries_the_fixed_fault_code(
     kind: str, route: str, body: Any, mismatch: bool
 ) -> None:
     attached_pool, transport, clock = pool(kind)

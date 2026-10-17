@@ -47,7 +47,17 @@ vision:
   runtime: vllm
   deployment_mode: attached
   # The attached server's OpenAI base URL: loopback only (a remote backend is a later task).
-  base_url: http://127.0.0.1:8000/v1
+  # One endpoint: the gateway fronts a single attached server (R3-SERVICE-RESOURCES S3 dispatch).
+  endpoints:
+  - url: http://127.0.0.1:8000/v1
+  dispatch:
+    policy: least_loaded
+    readings: none
+    idempotent: false
+    capacity_poll_seconds: 5.0
+    capacity_ttl_seconds: 15.0
+    cooldown_seconds: 10.0
+    max_endpoint_attempts: 1
   tls_ca_bundle_file: null
   allow_remote_endpoint: false
   service_api_key_file: null

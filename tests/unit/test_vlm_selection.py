@@ -689,7 +689,7 @@ def test_external_role_refuses_plaintext_loopback_without_provider_call() -> Non
     remote = yaml.safe_load(
         (ROOT / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
     )["vision"]
-    remote["base_url"] = "http://127.0.0.1:8080/v1"
+    remote["endpoints"] = [{"url": "http://127.0.0.1:8080/v1"}]
     remote["allow_remote_endpoint"] = True
     raw["vision"] = remote
     raw["vlm"]["providers"]["qwen-requirement-planner"]["endpoint_mode"] = "external"

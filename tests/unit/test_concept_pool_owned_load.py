@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from image_correction.concept_model_pool import (
@@ -145,6 +145,24 @@ async def use_once(pool: ConceptModelPool, name: str, results: list[str]) -> Non
         results.append(backend.name)
 
 
+async def settle_loads(pool: ConceptModelPool) -> None:
+    """Wait for every load task the pool owns, then for its done callbacks.
+
+    A load ends by releasing its lease, which crosses a worker-thread hop
+    (``AsyncResourceManager.release``), and frees its reservation in a done callback. A
+    wall-clock sleep only guesses that this finished: CI run 39000861347 lost that guess on a
+    slow Windows runner (reservation still held, example ``cancel_at=[4, 7], release_at=7``).
+    The wait is bounded by the scenario deadline; a reservation with no load task behind it is
+    still a leak and is seen by the caller's assertions.
+    """
+
+    tasks = [load.task for load in pool._loads.values()]
+    if tasks:
+        await asyncio.wait(tasks)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+
 def test_a1_ten_simultaneous_callers_share_one_load(tmp_path: Path) -> None:
     log: list[str] = []
     loader = Loader(log, "reranker")
@@ -239,18 +257,7 @@ def test_a_prefetch_that_nobody_waits_for_unloads_at_once_when_a_peer_waits(
     run_checked(scenario)
 
 
-@settings(
-    max_examples=40,
-    deadline=None,
-    suppress_health_check=[HealthCheck.function_scoped_fixture],
-)
-@given(
-    cancel_at=st.lists(st.one_of(st.none(), st.integers(0, 7)), min_size=1, max_size=5),
-    release_at=st.integers(0, 7),
-)
-def test_a3_a10_any_interleaving_of_cancelled_waiters_leaks_nothing(
-    tmp_path: Path, cancel_at: list[int | None], release_at: int
-) -> None:
+def run_cancelled_waiters(tmp_path: Path, cancel_at: list[int | None], release_at: int) -> None:
     log: list[str] = []
     loader = Loader(log, "reranker")
 
@@ -270,7 +277,7 @@ def test_a3_a10_any_interleaving_of_cancelled_waiters_leaks_nothing(
         outcomes = await asyncio.gather(*waiters, return_exceptions=True)
         for outcome in outcomes:
             assert outcome is None or isinstance(outcome, asyncio.CancelledError)
-        await asyncio.sleep(0.05)
+        await settle_loads(pool)
         assert loader.calls <= 1
         assert pool._reserved == {} and pool._loads == {}
         for state, leases in (await states(pool)).values():
@@ -280,6 +287,43 @@ def test_a3_a10_any_interleaving_of_cancelled_waiters_leaks_nothing(
         assert set((await states(pool)).values()) == {("stopped", 0)}
 
     run_checked(scenario)
+
+
+@settings(
+    max_examples=40,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@example(cancel_at=[4, 7], release_at=7)  # CI run 39000861347 (Windows), replayed as a case
+@given(
+    cancel_at=st.lists(st.one_of(st.none(), st.integers(0, 7)), min_size=1, max_size=5),
+    release_at=st.integers(0, 7),
+)
+def test_a3_a10_any_interleaving_of_cancelled_waiters_leaks_nothing(
+    tmp_path: Path, cancel_at: list[int | None], release_at: int
+) -> None:
+    run_cancelled_waiters(tmp_path, cancel_at, release_at)
+
+
+@pytest.mark.parametrize("hop_seconds", [0.0, 0.3])
+def test_a3_a10_a_slow_release_hop_ends_with_nothing_reserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hop_seconds: float
+) -> None:
+    # The load's lease release crosses a worker thread; a stalled runner makes that hop slower
+    # than any fixed sleep. The reservation lasts until the load task ends (by design), so the
+    # scenario must wait for that task, not for the clock (the 2026-10-17 Windows flake).
+    import time
+
+    import image_correction.resources as resources
+
+    original = resources._shared_gpu_admits
+
+    def slow_hop(shared: Any) -> bool:
+        time.sleep(hop_seconds)
+        return original(shared)
+
+    monkeypatch.setattr(resources, "_shared_gpu_admits", slow_hop)
+    run_cancelled_waiters(tmp_path, [4, 7], 7)
 
 
 def test_a8_a_failed_load_reaches_every_waiter_once_and_starts_no_storm(tmp_path: Path) -> None:
@@ -408,7 +452,7 @@ def test_a7_a_loader_that_ignores_cancellation_is_reported_and_keeps_its_lease(
             go.set()
         with pytest.raises(ConceptModelPoolError):
             await caller
-        await asyncio.sleep(0.05)
+        await settle_loads(pool)
         assert pool._loads == {} and pool._reserved == {}
         await close(pool)
         assert leases_balanced(log)
@@ -477,7 +521,7 @@ def test_a_stuck_load_does_not_keep_another_resident_member_loaded(
             assert len(outcome) == 1
             assert isinstance(outcome[0], ConceptModelPoolError)
             assert "closed while it was in use" in str(outcome[0])
-        await asyncio.sleep(0.05)
+        await settle_loads(pool)
         assert pool._loads == {} and pool._reserved == {}
         await close(pool)
         await close(pool)  # idempotent

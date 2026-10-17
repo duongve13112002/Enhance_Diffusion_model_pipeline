@@ -51,7 +51,11 @@ from image_correction.paths import ProjectPaths
 from image_correction.result_gate import FinalResultStatus
 from image_correction.secrets import LoadedSecret, SecretLoadError
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
-from tests.config_factories import generation_acceptance_payload, generation_dino_client_payload
+from tests.config_factories import (
+    endpoint_dispatch_payload,
+    generation_acceptance_payload,
+    generation_dino_client_payload,
+)
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
     PROMPT_TAGS,
@@ -366,8 +370,8 @@ async def test_request_is_the_dino_v1_pooled_float_contract_with_the_bearer_head
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [429, 502, 503, 504])
-async def test_retryable_statuses_are_retried_within_max_attempts(status: int) -> None:
+@pytest.mark.parametrize("status", [429, 503])
+async def test_refusals_before_start_are_retried_within_max_attempts(status: int) -> None:
     calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -379,6 +383,134 @@ async def test_retryable_statuses_are_retried_within_max_attempts(status: int) -
     client = _client("m", _mock(handler), max_attempts=3, retry_backoff_seconds=0.25)
     assert (await client.embed([_png("red")])).vectors == ((1.0,),)
     assert calls["n"] == 2 and client.slept == [0.25]  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [502, 504])
+async def test_a_gateway_answer_is_retried_on_a_lone_endpoint_up_to_the_profile_total(
+    status: int,
+) -> None:
+    # 502/504 may follow work, so they are ambiguous; the DINO call is idempotent and unpaid, so
+    # a one-entry list is tried again until dispatch.max_endpoint_attempts is used (the
+    # pre-S3 contract, no source cap: decision 315).
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return _resp(status, json={"error": {"code": "service_busy"}})
+
+    with pytest.raises(DinoIdentityClientError) as caught:
+        await _client("m", _mock(handler), max_attempts=4).embed([_png("red")])
+    assert caught.value.code == "service_busy" and calls["n"] == 4
+
+    recovered = {"n": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        recovered["n"] += 1
+        if recovered["n"] <= 3:
+            return _resp(status, json={"error": {"code": "service_busy"}})
+        return _ok("m", [[1.0]])
+
+    client = _client("m", _mock(flaky), max_attempts=4, retry_backoff_seconds=0.25)
+    assert (await client.embed([_png("red")])).vectors == ((1.0,),)
+    assert recovered["n"] == 4 and client.slept == [0.25] * 3  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [httpx.ReadTimeout("slow"), httpx.ReadError("reset"), httpx.WriteTimeout("body")],
+)
+async def test_a_lost_reply_is_retried_on_a_lone_endpoint_up_to_the_profile_total(
+    error: httpx.TransportError,
+) -> None:
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] < 4:
+            raise type(error)(str(error), request=request)
+        return _ok("m", [[1.0]])
+
+    client = _client("m", _mock(handler), max_attempts=4)
+    assert (await client.embed([_png("red")])).vectors == ((1.0,),)
+    assert calls["n"] == 4
+
+    always = {"n": 0}
+
+    def never(request: httpx.Request) -> httpx.Response:
+        always["n"] += 1
+        raise type(error)(str(error), request=request)
+
+    with pytest.raises(DinoIdentityClientError) as caught:
+        await _client("m", _mock(never), max_attempts=3).embed([_png("red")])
+    assert caught.value.code == "dino_unavailable" and always["n"] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_connect_timeout_is_a_failed_connect_that_proves_nothing_was_sent() -> None:
+    # F8: ConnectTimeout is raised by httpcore only while the connection opens, before any
+    # request byte is written, so DINO, SAM 3 and the SDK dispatcher all say ``not_sent``.
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        raise httpx.ConnectTimeout("black hole", request=request)
+
+    client = _client("m", _mock(handler), max_attempts=3)
+    with pytest.raises(DinoIdentityClientError):
+        await client.embed([_png("red")])
+    assert calls["n"] == 3
+    slot = next(iter(client._pool._slots.values()))  # type: ignore[attr-defined]
+    assert slot.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_backoff_pause_releases_the_endpoint_slot() -> None:
+    # F4: the reservation made by the send step is released when the backoff sleep is
+    # cancelled, otherwise the pool would see a permanently busy endpoint.
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return _resp(502, json={"error": {"code": "service_busy"}})
+
+    client = _client("m", _mock(handler), max_attempts=4, retry_backoff_seconds=0.5)
+
+    async def cancelled(seconds: float) -> None:
+        raise asyncio.CancelledError
+
+    client._sleep = cancelled  # type: ignore[attr-defined]
+    with pytest.raises(asyncio.CancelledError):
+        await client.embed([_png("red")])
+    slot = next(iter(client._pool._slots.values()))  # type: ignore[attr-defined]
+    assert calls["n"] == 1 and slot.in_flight == 0 and slot.sent_since_reading == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_probe_frees_the_probe_slot_without_judging_the_endpoint() -> None:
+    # D3 (mutant B3 for DINO): two endpoints with readings, so the first step is a probe. A
+    # caller cancelled inside it leaves nothing marked as probing and no cooldown.
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        raise asyncio.CancelledError
+
+    client = _client(
+        "m",
+        _mock(handler),
+        endpoints=[{"url": "https://a.example:8443"}, {"url": "https://b.example:8443"}],
+        dispatch=endpoint_dispatch_payload(
+            readings="service_signals", idempotent=True, max_endpoint_attempts=3
+        ),
+        allow_remote_endpoint=True,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await client.embed([_png("red")])
+    slots = list(client._pool._slots.values())  # type: ignore[attr-defined]
+    assert calls["n"] == 1 and len(slots) == 2
+    assert all(not s.probing and s.cooldown_until == 0.0 and s.in_flight == 0 for s in slots)
 
 
 @pytest.mark.asyncio

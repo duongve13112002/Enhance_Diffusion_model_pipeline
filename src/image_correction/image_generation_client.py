@@ -14,6 +14,7 @@ from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr, model
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 
+from .endpoint_settings import refuse_endpoint_list
 from .image_generation import (
     EXTENSION_FIELDS,
     SERVER_ERROR_CODES,
@@ -61,6 +62,12 @@ class GenerationClientSettings(GenerationModel):
     reference_generation: ReferenceGenerationClientSettings | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_endpoint_list_input(cls, value: object) -> object:
+        # The URL is bound into the generation evidence (``deployment()``): one URL only.
+        return refuse_endpoint_list(value, label="generation client")
 
     @model_validator(mode="after")
     def endpoint(self) -> Self:

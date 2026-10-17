@@ -309,6 +309,9 @@ def test_a_swapped_backend_is_refused_between_polls_and_recovers(kind: str) -> N
 MISMATCHES = {
     "identity": ("backend_identity_mismatch", "SECRET-OTHER-MODEL"),
     "version": ("backend_version_mismatch", "SECRET-0.0.1"),
+    # Review P3-2: a 200 answer the pinned protocol refuses (here a models route that is not JSON)
+    # is the same operator-visible configuration fault as a mismatch, not a silent ``starting``.
+    "protocol": ("backend_protocol_error", "SECRET-HTML-PAGE"),
 }
 MISMATCH_CODE = "backend_identity_mismatch"
 FAULT_GAUGE = f'service_ready_fault{{service="qwen-vlm-gateway",reason="{MISMATCH_CODE}"}} 1'
@@ -318,6 +321,8 @@ def break_backend(gateway: Attached, kind: str, mismatch: str) -> None:
     if mismatch == "identity":
         body = json.dumps({"data": [{"id": "SECRET-OTHER-MODEL"}]}).encode()
         gateway.transport.routes["/v1/models"] = (200, body)
+    elif mismatch == "protocol":
+        gateway.transport.routes["/v1/models"] = (200, b"<html>SECRET-HTML-PAGE</html>")
     else:
         gateway.transport.routes[VERSION_PATHS[kind]] = (200, b'{"version":"SECRET-0.0.1"}')
 
@@ -422,6 +427,33 @@ def test_other_unready_reasons_are_not_logged_as_mismatches(
         gateway.backend.poll_once()
     gateway.transport.routes["/health"] = (503, b"")
     gateway.backend.poll_once()
+    assert [r for r in caplog.records if r.name == "image_correction.vlm_backend"] == []
+
+
+@pytest.mark.parametrize("kind", ATTACHED)
+def test_a_version_route_that_does_not_answer_is_transient_not_a_mismatch(
+    kind: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Review P3-2: one non-200 from the version route says nothing about the release. It reads
+    # like any outage: ``Retry-After``, chat code ``upstream_unavailable``, no fault code, no
+    # WARNING; the next good cycle serves again.
+    gateway = Attached(kind, metrics_enabled=True)
+    caplog.set_level("WARNING", logger="image_correction.vlm_backend")
+    with TestClient(gateway.app) as client:
+        gateway.wait_ready(client)
+        gateway.transport.routes[VERSION_PATHS[kind]] = (404, b"")
+        answer = wait_for_reason(client, "service_starting")
+        assert answer.status_code == 503 and answer.json()["backend"]["reason"] == (
+            "backend_unhealthy"
+        )
+        assert answer.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
+        assert FAULT_GAUGE not in client.get("/metrics", headers=AUTH).text
+        refused = client.post(CHAT, json=chat(kind), headers=AUTH)
+        assert refused.status_code == 503
+        assert refused.json() == {"error": {"code": "upstream_unavailable"}}
+        assert refused.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
+        gateway.transport.routes[VERSION_PATHS[kind]] = good_routes(kind)[VERSION_PATHS[kind]]
+        gateway.wait_ready(client)
     assert [r for r in caplog.records if r.name == "image_correction.vlm_backend"] == []
 
 

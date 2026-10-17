@@ -273,7 +273,7 @@ def _external_payload() -> dict[str, Any]:
         base[name] = None
     base.update(
         deployment_mode="external",
-        base_url="https://sam.example.invalid:8443/v1",
+        endpoints=[{"url": "https://sam.example.invalid:8443/v1"}],
         allow_remote_endpoint=True,
         service_api_key_file=".secrets/sam3.key",
         allow_tf32=False,
