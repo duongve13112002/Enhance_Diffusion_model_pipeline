@@ -96,3 +96,84 @@ The VLM gateway keeps `limit_concurrency = max_open_connections` (Step 0 Q2 defa
 ## Handoff
 
 Current status: review done, verdict RETURN on F1 only; F2-F8 are non-blocking. What the next agent must do: fix F1 in `knowledge_api.py` with a tracked test (timed-out signal request leaves count 0 and `/ready` 200) and a mutant on the guard; optionally F2-F4 in the same attempt; delta re-review of those lines only. What must not be repeated: the 811-test run, the hash-scope run, the SAM 3 matrix, M1-M3 (unless the touched bytes change).
+
+## Delta review (Sonnet)
+
+Sonnet 5.5, single pass (decision 112(4)), read-only except this section. Scope: `git diff a8e61a63 b3a08efc`, the knowledge/DINO/embedding/VLM/editor/signal-front/`gpu_lease` source lines, the new accounting test, the docs. **Verdict: READY.** No P0-P2. One P3 sibling of the F1 class (embedding and knowledge outer cancel) is reproduced but not reachable by a new request in production; four more P3 notes.
+
+### Per-finding status
+
+| Finding | Status | Evidence |
+|---|---|---|
+| F1 P1 | **fixed, for the class** | The drain takes `release=counted` (`knowledge_api.py:564,590,612`), `release_capacity = False` and the drain exist before the first await (`559-566`), `_release_capacity` is synchronous (`645-649`). The same class was swept: DINO/embedding releases are synchronous (`dino_server.py:213-215`, `embedding_server.py:275-277`); VLM `active += 1` sits directly before `try` (`vlm_gateway.py:333`). New test file run on the **old** sources (scratch, `git show a8e61a63:` of knowledge/dino/embedding): `9 failed, 31 passed`, incl. the Hypothesis property `[knowledge]`; green on the new bytes |
+| F2 P3 | fixed | composed-app `/ready` tests in the DINO, embedding, OCR files (in the 651-test run); `public_paths` mutant was killed in the implementer's run, not re-run by me |
+| F3 P3 | fixed | `service_signal_front.py:342-353`: the handler sets `Retry-After` when `reason in ADVISED_READY_REASONS`; the middleware no longer reads a ready reason (`_advised`, `396-405`); `reason None` and `service_failed` get none |
+| F4 P3 | fixed | `ADVISED_READY_REASONS = {service_starting, service_draining}` (`service_signal_front.py:72-79`); `TRANSIENT_503_CODES` built from it |
+| F5 P3 | documented | `contracts/README.md` Auth bullet (key classes, principal key 403 on knowledge) |
+| F6 P3 | fixed, one nit (N3) | `editor_service.py:1836-1875`: `requests_free` is 0 while the global slot is taken; the capacity-one editor is unchanged |
+| F7 P3 | documented | `contracts/README.md` Admission, `docs/deployment.md` |
+| F8 P3 | fixed | `gpu_lease.py:463-532`: `is_file()` inside the `try`; `_read_ledger_without_writing` opens the mutex without `O_CREAT`, non-blocking lock, no write; verified below |
+| Gemini P3-1 | documented and tested | peek bound note in contracts/notes; `/ready` bodies bounded by a test. Gemini P3-2 stays the PM's patch |
+
+### Sweep table: `file:line` claims checked (all eight services)
+
+All acquire/release lines match the source, with one drift: knowledge's normal `finally` release is at `knowledge_api.py:587-588`, not `585-586` (the line numbers moved by two; no code consequence). Confirmed by reading: knowledge `527,548 / 559-573 / 590-615`; DINO `183-189 / 209-215` (cancel branch `_stop_owned`, then `finally`); embedding `249-255 / 274-277`; OCR `167-171 / 184-188` (cancel branch `_stop_owned`); SAM 3 endpoint `1134 / 1209` plus the inner admission `307-326` (held while the worker thread submits, so a cancelled handler cannot free the thread's slot); editor `2129/2163`, `2296/2327-2329/2366-2368`, `2415/2467` (no await between `acquire` and `try`; `global_held` set right after the global acquire); VLM `333 / 359-360`; correction `646` (load is `len(_tasks)`), added `868` with no await after `create_task`, popped in `owned()` `finally` `841-844`; the only `cancel()` of those tasks is `close()` (`722-731`), so a cancel before first step cannot strand an entry on a live service. Editor `510-554, 580-614, 653-691` (late-completion release owned by the scheduler) were not re-read beyond the acquire/release lines (`not_run`).
+
+### Residual verdict: the embedding outer-cancel form
+
+**It is a sibling of the F1 class** (a release tied to the middleware coroutine, not to the work it guarded), and it is wider than the report says: **knowledge has it too.** Probe `.tmp/s1-drev/test_probe_cancel.py` (production boundaries, scripted inner app, cap 2, two admitted requests, one client cancelled, then one more request): `dino: count=1 running=1`, `ocr: count=1 running=1` (both stop the work in an explicit `CancelledError` branch), **`embedding: count=1 running=2`, `knowledge: count=1 running=2`**; after the extra request `running = 3` against a cap of 2. Each outer cancel lets one more unit of work past the cap. Reproduced.
+
+**Severity: P3, non-blocking** (no concrete wrong outcome on a live service):
+
+- The only producer of an outer cancel at these boundaries is uvicorn's graceful-shutdown timeout (`uvicorn/server.py:296-298`: `t.cancel(...)` on the running request tasks). That runs after `server.close()` and `connection.shutdown()` (`server.py:272-280`), so no new request can be admitted afterwards. Keep-alive, client disconnect and timeouts do not cancel the app task (`h11_impl.py`: only the keep-alive timer is cancelled); the middlewares above the boundary (`RetryAfterMiddleware`, `InboundKeyMiddleware`) contain no `wait_for`/cancel (grep).
+- The orphan in embedding is a waiter on `ManagedEmbeddingService` (its own queue, limits and `close()` drain); knowledge's task is tracked in `_requests` and cancelled by `_shutdown_owned_requests` at lifespan shutdown. So GPU or model work is bounded by the service's own limits, not by this count.
+- It does matter for an in-process harness or a future wrapper that cancels the app call while the process lives (the probe): there the cap is exceeded and the signal says `requests_free` > 0.
+- Other services, same form: VLM (handler cancel: `finally` frees the slot, `cancel` event is set only on `TimeoutError`, `vlm_gateway.py:346-348`, so the upstream thread runs on) and SAM 3 (inner admission holds, bounded). Same shutdown-only reachability.
+
+Minimal fix (post-S1, not blocking): in embedding and knowledge add `except asyncio.CancelledError:` that cancels and drains the work task (as DINO/OCR do with `_stop_owned`) before re-raising, and extend the property so the scripted app counts running work and asserts `running <= CAP`; that assertion is red today for embedding and knowledge on a `cancel` action. Record it as a follow-up in the PM's list.
+
+### New findings (all P3, none blocks)
+
+- **N1 - P3 - class 13, `reproduced`:** the residual above (embedding, knowledge; VLM by `reasoned`).
+- **N2 - P3 - test gap, `reproduced`:** `test_service_admission_accounting.py` drives the production middlewares (real classes, scripted inner app, real tiny deadlines; settings are `SimpleNamespace`/`_api_settings` doubles) and fails on the old code (9 failures), but it asserts only `0 <= count <= CAP` and `count == 0` at the end. It cannot see "count freed while the work still runs" (N1). Fix: count running work in `Script.app`.
+- **N3 - P3 - `reasoned`:** editor `_EditorSignals.counters` (`editor_service.py:1860-1873`) reports `requests_active = limit - max(free, 0)`. While the global slot is taken and the endpoint cap is above 1, `requests_active` shows `limit` although one request runs, and `requests_free` is 0 although a masked edit would be admitted. The contract documents the `requests_free` part only. A conservative, safe overstatement; add one sentence on `requests_active` or leave.
+- **N4 - P3 - style:** `gpu_lease.py:522` calls the private `gpu_ledger._holder_alive`. Correct and read-only (see below); a public reader in S0 later, as the implementer noted.
+- **N5 - P3 - doc nit:** `contracts/README.md` Retry-After bullet lost a separator ("except `resource_limited` (...) to a `503`...").
+
+### Regression checks
+
+- **Public paths, keyed `/ready`:** unchanged lines only add the `reason` return and the handler header; the composed-app tests (DINO, embedding, OCR) pass in the 651-test run. **`Retry-After`:** only `service_starting`, `service_draining` (handler) and the 429/transient-503 allowlists (middleware); `_advised` without the document branch returns `False` for an unparsable or error-less 503 (same as before), and a 429 is advised as before.
+- **`ledger_view` (`gpu_lease.py:463-532`):** creates and writes nothing. Missing directory or ledger file: `is_file()` false, `not_initialised`, no `mkdir`; a mutex file removed after the check: `os.open` without `O_CREAT` raises `FileNotFoundError`, an `OSError`, so `unavailable`; `PermissionError` on the check is inside the `try`. The mutex is taken non-blocking (`None` becomes the fixed busy code) and released in `finally` before `os.close`. `read_ledger` is read-only; dead holders are dropped from the in-memory records only. A holder file missing from disk raises `LedgerError`, so `unavailable`.
+- **`gpu_ledger._holder_alive` (`gpu_ledger.py:335-358`):** correct to call. It opens the holder file with `create=False` (`_open`, same flags as the mutex open here), takes a non-blocking lock (held means alive), and unlocks and closes immediately; no write. Its only side effect is a transient lock on the holder file of a **dead** holder, under the ledger mutex, exactly what `_prune` does. Mutant B (always keep dead holders) was killed by two `test_gpu_ledger.py` tests.
+- **Docs vs code:** `contracts/README.md`, `docs/deployment.md`, `implementation-notes.md` match the code (transient set, `ADVISED_READY_REASONS`, sync releases, ledger view, VLM plain-text 503, principal-key 403), except N3 and N5.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| 11 changed or new test files through `test_slot`, `-n 2`, worktree `src` first (origin asserted), `ANTHROPIC_*` unset | `651 passed, 1 skipped` (the Linux `flock` row, `not_run`) |
+| New accounting file on the **pre-fix** knowledge/DINO/embedding sources (scratch) | `9 failed, 31 passed` (property `[knowledge]` among the failures) |
+| Hypothesis hunt, scratch file importing the production `_drive`, `max_examples=120`, `derandomize=False`, no deadline, 4 services, `-n 2` | `4 passed`. The `explore` profile is registered in `tests/conftest.py`; the committed test sets its own `max_examples=25` (the profile does not widen it), so the hunt used its own settings |
+| Probe outer cancel, 4 services | N1 reproduced (embedding, knowledge) |
+| Mutant A: drop `release_capacity = False` in the knowledge timeout branch (double release) | killed (5 failures in the accounting file) |
+| Mutant B: `_read_ledger_without_writing` keeps dead holders | killed (`test_ledger_view_reports_the_reservations_without_tokens_or_paths`, `test_ledger_view_writes_nothing_when_it_drops_a_dead_holder`) |
+| Mutant C: DINO `finally` decrements for signal requests too | killed (5 failures, `[dino]`) |
+| Scratch | `.tmp/s1-drev/mut` (copy of `src tests prompts configs contracts scripts tasks`); `image_correction.__file__` printed under the scratch tree before each mutant run; mutants run on the scratch copy only |
+| ruff, mypy, hash-scope and golden runs | `not_run` (no concrete suspicion; the implementer's runs stand) |
+
+### Coverage
+
+| Dimension | Status |
+|---|---|
+| Each listed finding fixed or documented | clean |
+| F1 class sweep, eight services (release, timeout, cancel, exception) | clean for the counter; N1/N2 residual (P3) |
+| Hypothesis property drives production, fails on old code | clean (N2 gap) |
+| Authorization, public paths, `/ready` keying | clean (unchanged lines; composed-app tests pass) |
+| `Retry-After` scope | clean |
+| `ledger_view` read-only | clean |
+| Editor `requests_free` | clean (N3) |
+| Docs vs code | clean (N5) |
+
+### Handoff
+
+Current status: delta review done, **READY**; no file other than this section was edited; scratch `.tmp/s1-drev/` (mutant copy, two probe files, basetemp) is **not deleted**: the delete command was denied by the harness, so the PM removes it; nothing is left running. For the PM: follow-up for the embedding/knowledge (and VLM) outer-cancel form (N1/N2), not a blocker for S1; the 8 ignored local profiles and Ubuntu CI stay the PM's. What must not be repeated: the 651-test run, mutants A-C, the old-source comparison, the hunt (unless the touched bytes change).
