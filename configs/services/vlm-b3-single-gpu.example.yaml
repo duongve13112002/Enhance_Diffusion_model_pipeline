@@ -134,6 +134,9 @@ vision:
     lease_timeout_seconds: null
     host_service_set: ./configs/hosts/gpu-host.example.yaml
   resource_probe_timeout_seconds: 5.0
+  # S5: declared sizing of an attached vLLM or SGLang server; null for managed llama.cpp
+  # (sized by server_parallel_slots, context_size and resources) and for external endpoints.
+  backend: null
   service:
     service_id: qwen-vlm
     bind_host: 0.0.0.0

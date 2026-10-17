@@ -2546,6 +2546,143 @@ Both attached examples and all 23 committed profiles load; each new key has an o
 
 **Stop for PM** (decision 336): awaiting answers to Q1-Q5 (defaults apply if unanswered) and the instruction to start.
 
+## Batch 11: S5 report
+
+Sonnet 5.5 implementer, worktree `r3-svcres-s5`, branch `r3-svcres-s5-20261017`, head `3958c49c` (S2 drain merged) plus the uncommitted changes below; decisions 315, 371, 373, 407-410, 413; R-254, R-255, R-261. High risk (protocol, identity, lifecycle). Step 0 approved; PM answers Q1-Q5 applied (pending user review, logged by the PM in STATUS). No Git write was made. Client dispatch (S3) and drain code (S2) are untouched.
+
+### Result
+
+`vision.deployment_mode: attached` fronts an operator-started vLLM v0.30.0 or SGLang v0.5.20 on loopback with the existing gateway. The gateway starts, stops and sizes nothing; it polls `/health`, `/v1/models` (exactly the alias), the version route (`/version` or `/server_info`) and an optional `/metrics`, and serves only on a fresh, ready reading. Readiness and capacity map into `service-signals/1`; an unready or swapped backend is state `starting` (never `failed`). Images stay inline-only. Identity is `declared`, never verified at the weight level. **Live vLLM and SGLang qualification is `not_run`** (no Linux GPU host here); every backend body in the tests is a double reconstructed from the pinned sources, not recorded traffic. llama.cpp keeps its supervised path unchanged.
+
+### What changed
+
+| Area | Change |
+|---|---|
+| `vlm_backend.py` (new) | Parsers (`require_listed_alias`, `parse_reported_version`, `release_matches`, `parse_prometheus_gauges`), bounded no-proxy no-redirect transport, `AttachedBackend` poller (thread, `poll_once` never raises), `AttachedBackendPool` (gateway pool surface, capacity, signals mapping, `backend` block), `LlamaCppAdapter` (passthrough) and `AttachedAdapter` (fixed codes, alias echo), `attached_spec` / `attached_pool` factories |
+| `vlm_gateway.py` | `GatewayPool` union, `adapter` seam (`finish`), `BackendNotReadyError` -> 503, poller start in the lifespan, `backend` block in service-info, `serve_vlm_gateway` accepts `attached` (factory seam), inline-only rule comment classified |
+| `config.py` | `deployment_mode: attached`, `VisionBackendSettings` / `VisionParallelism`, `ATTACHED_VLM_CAPABILITIES`, `_validate_attached` / `_validate_attached_gateway`, `server_parallel_slots` `le=16` clamp removed (managed keeps 2..16 in its validator), only a `service_profile: vlm` profile may own an attached backend, messages say "external or attached" |
+| `resource_settings.py`, `resource_admission.py` | `unload: resident` and `release_proof: none` (valid exactly together); a resident member claims idle residency `model` |
+| `vlm_selection.py` | `endpoint_mode` accepts `attached` (reads as `configured_external_expectation`); qualification unchanged, so an attached backend is still `unqualified_model_runtime_format_quantization` for planner binding |
+| Profiles | all 23 committed `vision:` profiles state `backend: null`; new `configs/services/vlm-attached-vllm.example.yaml`, `vlm-attached-sglang.example.yaml` and host files `configs/hosts/gpu-host-attached-vlm.example.yaml`, `gpu-host-attached-vlm-sglang.example.yaml` (declared values, unmeasured) |
+| Evidence manifests | `vlm_backend.py` added to the four implementation-hash manifests (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`) |
+| Tests | `test_vlm_backend_config.py` (112), `test_vlm_backend_protocol.py` (228), `test_vlm_backend_gateway.py` (206), `tests/support/vlm_backend_doubles.py`; effect-scan rows in `config_effect_allowlist.py`; nine golden pins re-pinned; three existing assertions updated |
+| Docs (once) | `docs/note/R3-s5-backend-protocols.md` + index, `configs/README.md`, `docs/deployment.md`, `docs/qwen-vlm.md`, `contracts/README.md`, `implementation-notes.md` |
+
+### Findings (self-review, fixed in this attempt)
+
+| # | Sev | Class | Finding | Fix |
+|---|---|---|---|---|
+| F1 | P2 | binding | A full profile (`service_profile: null`) with an attached vision validated, but no in-process client exists for it; the pipeline branches on `deployment_mode == "external"` and would have fallen through to the managed path. | `RuntimeSettings.validate_standalone_roles` refuses an attached backend outside a `vlm` service profile (`protocol-bound`); test `test_a_full_profile_cannot_own_an_attached_vision_backend`. This also closes the central-client-guard item: no pipeline path can reach an attached vision. |
+| F2 | P3 | wrong message | Attached profiles hit "external vision deployment cannot claim local artifacts / set launch defaults / claim local topology". | Messages say "external or attached"; matrix tests assert the exact text. |
+| F3 | P3 | registry | Four evidence manifests did not list `vlm_backend.py`, so their closure test failed. | Added to all four; `test_evidence_hash_scopes.py` green. |
+| F4 | P3 | lint | `BackendResponseRefused` broke N818; E501, format and a non-breaking hyphen in a test literal. | Renamed `BackendResponseRefusedError`; `ruff format`; escape in the literal. |
+| F5 | P3 | hygiene | New files written by the editor tool had CRLF. | Converted to LF; `eol_check.py` clean. |
+
+Residual (not fixed, named): (a) `service_starting` on a chat carries `Retry-After` (it is in `ADVISED_READY_REASONS`), `backend_identity_mismatch`, `upstream_rejected` and `invalid_upstream_response` do not; S3's endpoint-list dispatch must classify the two new codes (`service_starting` retry later, `backend_identity_mismatch` try another endpoint). (b) The declared bytes of the resident member are unmeasured and never compared with the real board. (c) `identity: declared`: a backend that serves other weights under the right alias and version is not detected. (d) vLLM `/health` stays 200 while the engine is alive, not proof of the model; SGLang `/health` may cost a generation (20 s default), hence the long probe timeout. (e) The poll thread is a daemon with a bounded join; a poller still alive after `freshness_seconds` at stop raises `AttachedPoolError` from `stop()` (tested with a gated probe); how the S2 close reports that error was not exercised end to end. (f) `/ready` with `ready_public: true` stays `{"ready":bool}`; the `backend` block (kind, versions, reason) is behind the service key.
+
+### Configuration audit
+
+Configuration impact (Step 0): new required block `vision.backend` and mode `attached`, no clamp, no hidden default. Removed key: none (the `le=16` clamp on `server_parallel_slots` is gone, the managed 2..16 rule moved into its validator).
+
+| Row | Value | Config key / source | Override test | Refusal test | Example / profile | Result |
+|---|---|---|---|---|---|---|
+| model family / variant / format | Qwen3.5-2B safetensors identity (no new identity, Q3) | `vision.artifact_*`, `required_weight_format`, `vlm.providers.*` | existing identity tests | `test_the_attached_mode_matrix_refuses_what_the_gateway_cannot_own` (artifacts) | both attached examples | pass |
+| backend kind | `vllm` / `sglang` | `vision.runtime` | `test_the_attached_examples_load_with_the_declared_identity[vllm,sglang]` | matrix row `runtime=llama_cpp` | examples | pass |
+| version pin | `v0.30.0` / `v0.5.20` | `runtime_release`, `runtime_revision` | poller tests with `+build` label | matrix rows other release / revision; poller mismatch | examples | pass |
+| endpoint | loopback `http://127.0.0.1:8000/v1` | `vision.base_url` | root-url test | matrix rows remote host, https | examples | pass |
+| parallelism | tensor 1, pipeline 1, data 1 | `vision.backend.parallelism.*` | `test_parallelism_override_multiplies_to_the_declared_gpus`, `test_parallelism_data_raises_the_admitted_sequences` | mismatch product, each degree 0 / -1 / float / str / bool / null, missing | examples | pass |
+| sequences | 8 | `server_parallel_slots` | pool-capacity tests | gateway cap above data x slots | examples | pass |
+| context | 28672 | `context_size` | existing | matrix `context_size=None`, output budget above context | examples | pass |
+| quantization | `fp8` (declared) | `weight_quantization` | existing | existing identity refusals | examples | pass |
+| queue limit | 16 / null | `vision.backend.max_queue_requests` | `test_queue_limit_override_is_accepted` (null, 1, 4, 1024) | 0, -1, float, str, bool, missing | examples (16) | pass |
+| image limit | 66 | `vision.backend.image_limit_per_prompt` | `test_image_limit_override_must_cover_the_gateway_image_count` | below gateway count, 0, -1, float, str, null, bool | examples | pass |
+| backend block by mode | `null` or block | `vision.backend` | `test_every_committed_profile_states_the_backend_key` | attached without block, managed / external with a block, missing key | all 23 profiles + examples | pass |
+| devices / VRAM / RAM | cuda, GPU 0, 41e9 + 2e9 reserve, 16 GiB, 4 threads (declared, unmeasured) | `vision.resources.*` | `test_a_host_too_small_for_the_resident_claim_refuses_the_member` (45e9 fits, 40e9 refused) | cpu, `time_shared`, `budgeted`, cap, workers 2 | examples + host files | pass (values unmeasured) |
+| lifecycle | `resident` / `none` | `resources.lifecycle` | host-set admission of both examples | pairing table (8 rows), other capability tables refuse `resident` | examples | pass |
+| lease / host set | no lease taken; host admits | `vision.gpu_lease` | `test_the_attached_examples_are_admitted_as_resident_members_of_their_host` | timeout set | examples | pass |
+| readiness | poll 2 s / 10 s, probe 5 s / 25 s | `readiness_poll_interval_seconds`, `readiness_probe_timeout_seconds` | freshness-window test | matrix rows null | examples | pass |
+| gateway limits | cap 8, images 66, deadline 300 s | `vision.service.*` | gateway tests | port collision, cap, deadline | examples | pass |
+| media | inline `data:image` only | none (`safety-bound`) | `test_an_inline_image_is_accepted_for_every_backend_kind` | 24 non-inline forms x 3 kinds + property | - | pass |
+| request fields | per-kind allowlist | `vlm_runtime.py` adapter table | - | other-kind fields and 20 undocumented fields refused for every kind | - | pass |
+| retries / cache / temp / output paths / workers | none added; the gateway scope dirs are the existing `managed_runtime_environment` | existing | - | - | - | n/a (reason: no new retry, path or worker) |
+
+### Literal classification (changed path)
+
+| Literal | Class | Reason |
+|---|---|---|
+| `/health`, `/version`, `/server_info`, `/v1/models`, `/metrics`, gauge names (`vllm:num_requests_*`, `sglang:num_*_reqs`) | `protocol-bound` | pinned server routes |
+| `PROBE_BODY_BYTES` 4 MiB, `_MAX_VERSION_CHARACTERS` 64, `_MAX_GAUGE_COUNT` 2**53 | `protocol-bound` | parser bounds on a foreign body; 2**53 is where floats stop being exact |
+| `PROBES_PER_CYCLE` 4 | `protocol-bound` | probes issued by one cycle; scales the configurable timeout into the freshness window |
+| reason / code strings (`backend_*`, `service_starting`, `upstream_*`, `invalid_upstream_response`) | `protocol-bound` | wire codes |
+| `data:image/(png|jpeg|webp);base64` | `safety-bound` | SSRF: vLLM fetches http(s) and `file` media, SGLang http(s), `file://`, paths and bare base64; no profile key (PM answer 5) |
+| attached capability table (`exclusive`, `none`, `resident`, `none`) | `safety-bound` | the gateway owns no process, memory or lease, so no other sharing or release claim is honest |
+| attached forbidden launch keys (`image_*_tokens`, timeouts, `server_gpu_layers`, ...) | `protocol-bound` | llama-server launch settings with no meaning for an operator-started server |
+| attached only in a `vlm` service profile | `protocol-bound` | no in-process client exists |
+| `SUPPORTED_RUNTIME_PINS` entries | `artifact-bound` | unchanged |
+| managed `server_parallel_slots` 2..16 | `protocol-bound` | the supervised `llama-server` wire limit, moved from a schema clamp into the managed validator |
+| thread name `vlm-backend-poller`, `identity: "declared"`, `gpu: "operator_owned"` | `protocol-bound` | service-info vocabulary |
+| poll interval, probe timeout, queue limit, image limit, parallelism, capacity | `configurable` | profile values |
+| test literals (ports, aliases, bodies) | `test-only` | doubles |
+| defects | none | - |
+
+### Checks (each once on the final bytes unless stated)
+
+| Check | Result |
+|---|---|
+| Targeted tests through the limiter, `-n 2`, 34 files (config, VLM, identity, planner binding, token limit, vast host, effect gates / scan / key-effect, selection, resources, admission, B3, host set, runtime, drain, signals, golden pins, hash scopes, the three new files, count qualification, qwen smoke, cli, gpu preflight, requirement runtime, warm resources) | `1 failed, 3210 passed, 4 skipped in 304.42s`. The one failure, `test_config.py::test_qwen_inference_profile_overrides_and_fail_closed_boundaries`, was my own wording change ("server launch defaults" dropped "server"); fixed, then `test_config.py`, `test_vlm_backend_config.py`, `test_wp12_service_profiles.py`, `test_config_effect_scan.py`, `test_config_key_effect.py`: `416 passed in 54.62s`. The 4 skips are Windows symlink / SIGTERM limits |
+| Earlier on intermediate bytes (superseded, not repeated) | existing-test fallout run (two assertions updated), hash-scope run after adding `vlm_backend.py` to four manifests (93 passed), golden re-pin (11 passed), effect scan rows (123 passed) |
+| `ruff check` (18 changed files) | `All checks passed!` |
+| `ruff format --check` (same files) | `18 files already formatted` (the last full run); after the final one-message edit, `config.py` and `test_vlm_backend_config.py`: `2 files already formatted` |
+| `flake8` (same files) | no output, exit 0 |
+| `mypy --platform win32` and `--platform linux` (374 source files) | `Success: no issues found in 374 source files` (both) |
+| `eol_check.py` | `eol_check: clean`; the nine new untracked files were converted to LF by hand |
+| Hypothesis | `ci` profile (derandomised) only; properties: alias listing, release match, Prometheus gauges (two), answer acceptance, inline-only media gate |
+| Not run | full suite, Ubuntu CI, Hypothesis `explore`, any live server |
+
+An abandoned wider run (157 test files, about 3,300+ tests) was stopped at 4% because it would not finish in a useful time; its processes were stopped by PID and nothing from it is claimed.
+
+### Mutants (scratch copy `.tmp/s5/mut`, focused tests, `-n 2`; all 12 killed)
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | drop the alias check in `_probe` | killed (2 failed) |
+| M2 | drop the version check | killed (2 failed) |
+| M3 | return the backend error body instead of the fixed 502 | killed (1 failed) |
+| M4 | serve (state `serving`) without a reading | killed (2 failed) |
+| M5 | `AttachedBackendPool.stop` no longer stops the poller | killed (1 failed) |
+| M6 | accept a negative gauge | killed (1 failed) |
+| M7 | drop the `resident`/`none` pairing | killed (1 failed) |
+| M8 | widen the attached capability table to `time_shared` | killed (1 failed) |
+| M9 | ignore `parallelism.data` in the pool capacity | killed (1 failed) |
+| M10 | trust a stale reading | killed (1 failed) |
+| M11 | closed pool reports the backend's load | killed (1 failed) |
+| M12 | accept any version with the declared prefix | killed (1 failed) |
+
+Baseline in the scratch copy: 546 passed (the three new files). Mutants never replace tracked tests; the harness is deleted with `.tmp/s5/`.
+
+### Stale hash scopes and re-pins (expected)
+
+`config_sha256` of all 23 profiles (the key `vision.backend` is added; stripping it from the identity payload reproduces the old nine golden digests, checked for dev, linux-h200 and r1-white-mug); the nine golden pins in `test_auto_reference_off_golden.py` re-pinned (old -> new 8-hex: dev 7668ff21 -> 4f3b7760, linux-h200 64848bfa -> fc09a893, correction 8581539f -> 25216c9e, klein-9b 4421a474 -> eacf5e02, klein add737a0 -> 668b44bf, r1-c06 a367600f -> 5ba48a0a, r1-gemini 6d88df18 -> 269c1c2c, r1-private 2dc21d20 -> f7ee772e, r1-white-mug 45c05f56 -> 95826669); the implementation hashes through `config.py`, `vlm_gateway.py`, `vlm_backend.py`, `vlm_selection.py`, `resource_settings.py`, `resource_admission.py` (manifests list `vlm_backend.py` now); the llama.cpp `connection_sha256` of a role call identity moves with the new key, the `VlmProviderDescriptor.digest` of the llama.cpp descriptor does not (only the `endpoint_mode` annotation was widened; the dump is identical). No earlier evidence is reused. Ignored `*.local.yaml` profiles need `backend: null` added by the PM patch (not visible to this worktree).
+
+### `not_run`
+
+| Item | Reason |
+|---|---|
+| live vLLM v0.30.0 / SGLang v0.5.20 start, `/version`, `/server_info`, `/metrics`, image chat, `json_schema` enforcement | no Linux GPU host; bodies are reconstructed doubles |
+| multi-GPU tensor / pipeline / data parallelism, `--max-num-queued-reqs`, `--limit-mm-per-prompt.image` | same |
+| the 8 GB / H200 sizing of the declared budgets | unmeasured |
+| full suite, Ubuntu CI, Windows+Ubuntu dispatch | worktrees never run the full suite (workflow rule 111) |
+| non-loopback attached backend (HTTPS plus backend key) | later task (PM answer 2) |
+| FP8 27B identity | Vast brief (PM answer 3) |
+| Hypothesis `explore` profile | reviewers' hunt; the `ci` profile ran |
+
+### Handoff
+
+- **Current status:** S5 implemented, self-reviewed, uncommitted in the worktree; checks above; scratch `.tmp/s5/` deleted.
+- **What was already done:** Step 0 (approved), research closed from the pinned clones, all code, 23 profiles + 2 examples + 2 host files, tests, docs, mutants.
+- **What the next agent must do:** review the delta; S3 should classify the new chat codes; the Vast brief adds the FP8 identity and measures the real budgets; a Linux GPU round qualifies both servers (checklist in `docs/qwen-vlm.md`).
+- **What must not be repeated:** the pinned-source reads (recorded in `docs/note/R3-s5-backend-protocols.md`), the mutant set, the profile migration.
+
 ## Batch 7: S2 fix round 1 report
 
 Sonnet 5.5 implementer, fresh session; worktree `r3-svcres-s2` at `2386bcb5` plus the untracked review `tasks/R3_SERVICE_RESOURCES_S2_REVIEW.md` (kept); decisions 112, 130, 315, 384, 415; R-254, R-261; Step 0 `trivial`. Reviews: Sonnet (RETURN, F1-F6) and Gemini (RETURN, F1-F4). Uncommitted; no Git write.

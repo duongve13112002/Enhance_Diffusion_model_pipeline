@@ -182,6 +182,9 @@ vision:
   resources: null
   gpu_lease: null
   resource_probe_timeout_seconds: null
+  # S5: declared sizing of an attached vLLM or SGLang server; null for managed llama.cpp
+  # (sized by server_parallel_slots, context_size and resources) and for external endpoints.
+  backend: null
   service: null
 requirement_planner:
   sqlite_driver: pysqlite3

@@ -1187,13 +1187,62 @@ VLM_CUDA_CAPABILITIES: Final = ResourceCapabilities(
     release_proofs=frozenset({"process_exit"}),
 )
 
+# S5 attached backend (decisions 371, 408): a vLLM or SGLang server the operator started. The
+# gateway owns no process and takes no lease, so it can cap nothing (``none``), prove no release
+# (``none``) and never unloads (``resident``). The server takes most of its board by engine
+# default (vLLM ``gpu_memory_utilization`` 0.92 in v0.30.0; SGLang v0.5.20 derives
+# ``mem_fraction_static`` from the board), so only ``exclusive`` is honest: the host file proves
+# the GPU is not shared. A co-resident share would need a lease and a cap the gateway lacks.
+ATTACHED_VLM_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"none"}),
+    shares=frozenset({"exclusive"}),
+    unloads=frozenset({"resident"}),
+    release_proofs=frozenset({"none"}),
+)
+
+
+class VisionParallelism(FrozenConfigModel):
+    """How many GPUs an attached server spreads one model over (engine launch arguments).
+
+    ``tensor`` and ``pipeline`` shard one engine; ``data`` is the number of engines one URL
+    fronts (vLLM ``--data-parallel-size``, SGLang ``--dp``). The product is the GPU count the
+    operator declares in ``resources.gpu_ids``; no ceiling, because a deployment decides it.
+    """
+
+    tensor: StrictInt = Field(ge=1)
+    pipeline: StrictInt = Field(ge=1)
+    data: StrictInt = Field(ge=1)
+
+    @property
+    def gpu_count(self) -> int:
+        return self.tensor * self.pipeline * self.data
+
+
+class VisionBackendSettings(FrozenConfigModel):
+    """Declared sizing of an attached vLLM or SGLang server (the gateway cannot read or set it).
+
+    The kind is ``vision.runtime``, the version pin ``runtime_release``/``runtime_revision``, the
+    concurrent sequences per engine ``server_parallel_slots``, the context ``context_size`` and the
+    weight quantization ``weight_quantization``; this block holds only what has no other home.
+    ``max_queue_requests`` is the server's own queue limit (vLLM ``--max-num-queued-reqs``, SGLang
+    ``--max-queued-requests``), null when it queues without limit; ``image_limit_per_prompt`` is
+    its per-prompt image cap (vLLM ``--limit-mm-per-prompt``). Remote media fetching is never
+    enabled: the gateway forwards inline ``data:`` images only (a safety rule in source).
+    """
+
+    parallelism: VisionParallelism
+    max_queue_requests: StrictInt | None = Field(ge=1)
+    image_limit_per_prompt: StrictInt = Field(ge=1)
+
 
 class VisionSettings(FrozenConfigModel):
     provider: Literal["openai_compatible"] = "openai_compatible"
     protocol: Literal["openai_chat_completions"] = "openai_chat_completions"
     # Chat runtime identity; its request fields come only from the N030 adapter table.
     runtime: VlmRuntime
-    deployment_mode: Literal["managed_local", "external"] = "managed_local"
+    # ``attached`` (S5): the gateway fronts a vLLM or SGLang server an operator started on
+    # loopback; it owns no process and no artifact (``vlm_backend.py``).
+    deployment_mode: Literal["managed_local", "external", "attached"] = "managed_local"
     base_url: str = "http://127.0.0.1:8080/v1"
     allow_remote_endpoint: StrictBool = False
     service_api_key_file: str | None = None
@@ -1268,7 +1317,9 @@ class VisionSettings(FrozenConfigModel):
     # retries timeouts, connection errors, 408/409/429/5xx and ``x-should-retry``; each attempt
     # gets the full request timeout). Required; committed profiles state 0 (no retry).
     transport_retries: StrictInt = Field(ge=0)
-    server_parallel_slots: StrictInt | None = Field(default=2, ge=2, le=16)
+    # Concurrent sequences per engine. A managed llama-server needs 2..16 slots (checked in
+    # ``validate_deployment_and_artifacts``); an attached server declares its own count.
+    server_parallel_slots: StrictInt | None = Field(default=2, ge=1)
     # llama.cpp offloads at most the model's layers, so a larger value means "all" (no ceiling).
     server_gpu_layers: StrictInt | None = Field(default=99, ge=0)
     server_strategy: Literal["replicated", "sharded"] | None = None
@@ -1288,6 +1339,8 @@ class VisionSettings(FrozenConfigModel):
     gpu_lease: GpuLeaseSettings | None
     # Deadline of the bounded host-memory and nvidia-smi probe behind that sizing check.
     resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0)
+    # S5: the declared sizing of an attached server; null for managed llama.cpp and external.
+    backend: VisionBackendSettings | None
     # R2 WP12-A1: the optional authenticated gateway used by ``vlm-serve``.
     service: VisionServiceSettings | None
     # Footprint of one managed replica for the execution warm pool (decision 320(2)); the
@@ -1340,10 +1393,13 @@ class VisionSettings(FrozenConfigModel):
     def replica_device_groups(self) -> tuple[tuple[int, ...], ...]:
         """Return the CUDA indices each managed server process occupies."""
 
-        if self.deployment_mode != "managed_local" or self.placement != "cuda":
+        if self.deployment_mode == "external" or self.placement != "cuda":
             return ()
         assert self.resources is not None
         indices = tuple(self.resources.gpu_ids)
+        if self.deployment_mode == "attached":
+            # One server (possibly sharded or data-parallel inside) holds every declared GPU.
+            return (indices,)
         if (self.server_strategy or "replicated") == "sharded":
             return (indices,)
         return tuple((index,) for index in indices)
@@ -1470,6 +1526,14 @@ class VisionSettings(FrozenConfigModel):
                     f"managed Qwen {stage} settings require explicit top-k and min-p values"
                 )
             stage_max_output_tokens.append(parameters.max_output_tokens)
+        if self.deployment_mode == "attached":
+            if self.runtime == "llama_cpp":
+                raise ValueError(
+                    "attached vision deployment serves only vllm or sglang; llama.cpp is "
+                    "supervised (managed_local)"
+                )
+        elif self.backend is not None:
+            raise ValueError("vision.backend is declared only by an attached vision deployment")
         if self.deployment_mode == "managed_local":
             if self.runtime != "llama_cpp":
                 raise ValueError("managed-local vision deployment supports only llama.cpp")
@@ -1481,14 +1545,20 @@ class VisionSettings(FrozenConfigModel):
             elif self.server_reasoning_budget_tokens != 0:
                 raise ValueError("non-thinking Qwen requires a zero reasoning budget")
         elif self.server_reasoning is not None or self.server_reasoning_budget_tokens is not None:
-            raise ValueError("external vision deployment cannot set server launch defaults")
+            raise ValueError(
+                "external or attached vision deployment cannot set server launch defaults"
+            )
+        if self.deployment_mode == "attached" and self.backend is None:
+            raise ValueError("attached vision deployment requires the vision.backend block")
         if self.deployment_mode == "external":
             if not self.allow_remote_endpoint:
                 raise ValueError("external vision deployment requires remote endpoint approval")
             if self.service_api_key_file is None:
                 raise ValueError("external vision deployment requires a service credential file")
         elif self.allow_remote_endpoint or self.service_api_key_file is not None:
-            raise ValueError("managed-local vision deployment cannot use remote credentials")
+            raise ValueError(
+                "managed-local and attached vision deployments cannot use remote credentials"
+            )
         artifact_values = (
             self.artifact_repository,
             self.artifact_revision,
@@ -1515,8 +1585,8 @@ class VisionSettings(FrozenConfigModel):
         claimed = (
             artifact_values[2:] if self.required_weight_format == "safetensors" else artifact_values
         )
-        if self.deployment_mode == "external" and any(value is not None for value in claimed):
-            raise ValueError("external vision deployment cannot claim local artifacts")
+        if self.deployment_mode != "managed_local" and any(value is not None for value in claimed):
+            raise ValueError("external or attached vision deployment cannot claim local artifacts")
         if (
             self.deployment_mode == "managed_local"
             and self.context_size is not None
@@ -1526,6 +1596,14 @@ class VisionSettings(FrozenConfigModel):
             >= self.context_size // self.server_parallel_slots
         ):
             raise ValueError("Qwen output and image budgets must fit below per-slot context")
+        if (
+            self.deployment_mode == "managed_local"
+            and self.server_parallel_slots is not None
+            and not 2 <= self.server_parallel_slots <= 16
+        ):
+            raise ValueError("a managed llama-server runs 2 to 16 parallel slots")
+        if self.deployment_mode == "attached":
+            self._validate_attached(max(stage_max_output_tokens))
         local_server_values = (
             self.resources,
             self.resource_probe_timeout_seconds,
@@ -1549,6 +1627,9 @@ class VisionSettings(FrozenConfigModel):
             any(value is not None for value in local_server_values) or self.gpu_lease is not None
         ):
             raise ValueError("external vision deployment cannot configure server placement")
+        if self.deployment_mode == "attached" and self.resource_probe_timeout_seconds is not None:
+            # No replica starts here, so there is no sizing probe for the setting to bound.
+            raise ValueError("attached vision deployment starts no replica and probes no sizing")
         if (
             self.deployment_mode == "managed_local"
             and self.placement == "cpu"
@@ -1563,7 +1644,7 @@ class VisionSettings(FrozenConfigModel):
             raise ValueError("CUDA vision placement requires an explicit GPU device")
         strategy = self.server_strategy or "replicated"
         devices = self.server_gpu_devices or ()
-        if self.deployment_mode == "external" and any(
+        if self.deployment_mode != "managed_local" and any(
             value is not None
             for value in (
                 self.server_strategy,
@@ -1573,7 +1654,7 @@ class VisionSettings(FrozenConfigModel):
                 self.server_failure_cooldown_seconds,
             )
         ):
-            raise ValueError("external vision deployment cannot claim local GPU topology")
+            raise ValueError("external or attached vision deployment cannot claim local topology")
         if self.deployment_mode == "managed_local":
             assert self.resources is not None
             self._validate_resources(self.resources)
@@ -1675,9 +1756,56 @@ class VisionSettings(FrozenConfigModel):
         ):
             raise ValueError("vision resource probe timeout must be finite")
 
+    def _validate_attached(self, max_output_tokens: int) -> None:
+        """An attached vLLM or SGLang server: declared sizing, loopback, nothing it would own."""
+
+        backend, resources = self.backend, self.resources
+        if backend is None or resources is None or self.gpu_lease is None or self.service is None:
+            raise ValueError(
+                "attached vision deployment requires backend, resources, gpu_lease and service"
+            )
+        if (
+            self.context_size is None
+            or self.server_parallel_slots is None
+            or self.readiness_poll_interval_seconds is None
+            or self.readiness_probe_timeout_seconds is None
+        ):
+            raise ValueError("attached vision deployment requires server settings")
+        if any(
+            value is not None
+            for value in (
+                self.image_min_tokens,
+                self.image_max_tokens,
+                self.startup_timeout_seconds,
+                self.shutdown_timeout_seconds,
+                self.server_gpu_layers,
+                self.mmproj_offload,
+                self.warm_footprint,
+            )
+        ):
+            raise ValueError("attached vision deployment cannot claim llama-server launch settings")
+        if max_output_tokens >= self.context_size:
+            raise ValueError("attached vision output budget must fit below the declared context")
+        if resources.device != "cuda":
+            raise ValueError("an attached vision backend declares the GPUs it occupies (cuda)")
+        check_capabilities(resources, ATTACHED_VLM_CAPABILITIES)
+        if resources.workers_per_gpu != 1:
+            raise ValueError("an attached vision backend is one server process per GPU group")
+        if backend.parallelism.gpu_count != len(resources.gpu_ids):
+            raise ValueError("vision.backend.parallelism must multiply to the number of gpu_ids")
+        validate_resource_lease(
+            resources,
+            self.gpu_lease,
+            deadline_seconds=self.request_timeout_seconds,
+            label="attached vision",
+        )
+
     def _validate_gateway(self) -> None:
         service = self.service
         if service is None:
+            return
+        if self.deployment_mode == "attached":
+            self._validate_attached_gateway(service)
             return
         if self.deployment_mode != "managed_local":
             raise ValueError("only managed-local vision can run the project VLM gateway")
@@ -1701,6 +1829,26 @@ class VisionSettings(FrozenConfigModel):
             raise ValueError("vision gateway deadline must cover replica startup plus inference")
         if service.graceful_shutdown_seconds < self.shutdown_timeout_seconds * 2:
             raise ValueError("vision gateway shutdown must cover both replica stop phases")
+
+    def _validate_attached_gateway(self, service: VisionServiceSettings) -> None:
+        backend = self.backend
+        assert backend is not None and self.server_parallel_slots is not None
+        parsed = urlsplit(self.base_url)
+        assert parsed.port is not None
+        if service.port == parsed.port:
+            raise ValueError("vision gateway port collides with the attached backend port")
+        if service.max_concurrent_requests > backend.parallelism.data * self.server_parallel_slots:
+            raise ValueError("vision gateway admission exceeds the attached sequences")
+        if service.max_images_per_request > backend.image_limit_per_prompt:
+            raise ValueError(
+                "vision gateway image count exceeds the backend per-prompt image limit"
+            )
+        if service.max_request_bytes < 4 * ((self.max_total_image_bytes + 2) // 3):
+            raise ValueError("vision gateway request limit cannot carry the image budget")
+        if service.max_response_bytes < self.max_response_bytes:
+            raise ValueError("vision gateway response limit undercuts the vision response limit")
+        if service.request_timeout_seconds < self.request_timeout_seconds:
+            raise ValueError("vision gateway deadline must cover one inference")
 
 
 SEGMENTATION_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
@@ -9053,7 +9201,7 @@ class RuntimeSettings(FrozenConfigModel):
 
         candidates: list[tuple[str, float]] = []
         vision = self.vision
-        if vision is not None and vision.deployment_mode == "managed_local" and vision.service:
+        if vision is not None and vision.deployment_mode != "external" and vision.service:
             candidates.append(
                 ("vision.service.request_timeout_seconds", vision.service.request_timeout_seconds)
             )
@@ -10029,6 +10177,10 @@ class RuntimeSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_standalone_roles(self) -> RuntimeSettings:
         kind = self.service_profile
+        if kind != "vlm" and self.vision is not None and self.vision.deployment_mode == "attached":
+            # Protocol-bound: an attached backend is reached only through the VLM gateway; no
+            # in-process client exists for it, so a pipeline never owns one.
+            raise ValueError("an attached vision backend belongs to a VLM service profile")
         if kind == "dino":
             if self.dino is None:
                 raise ValueError("DINO service requires its explicit settings")
@@ -10046,8 +10198,8 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("an editor service profile must own a managed local editor")
         elif kind == "vlm":
             vision = self.require_vision()
-            if vision.deployment_mode != "managed_local" or vision.service is None:
-                raise ValueError("a VLM service profile must own a managed gateway")
+            if vision.deployment_mode == "external" or vision.service is None:
+                raise ValueError("a VLM service profile must own a managed or attached gateway")
         elif kind == "embedding":
             if self.embedding is None:
                 raise ValueError("an embedding service profile requires its embedding section")

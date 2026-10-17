@@ -170,7 +170,7 @@ def test_vlm_standalone_profile_with_external_vision_must_own_a_managed_gateway(
     donor = _payload(project_root, "configs/external-qwen.example.yaml")
     payload["vision"] = donor["vision"]
     payload["vlm"] = donor["vlm"]
-    with pytest.raises(ValueError, match="managed gateway"):
+    with pytest.raises(ValueError, match="managed or attached gateway"):
         RuntimeSettings.model_validate(payload)
 
 

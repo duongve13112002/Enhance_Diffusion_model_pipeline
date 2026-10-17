@@ -1,0 +1,14 @@
+# Host service set of an attached VLM backend (R3-SERVICE-RESOURCES S5): one L40S-class GPU
+# held by an operator-started vLLM or SGLang server behind the VLM gateway. The member is
+# resident and exclusive, so no other member may claim GPU 0; its declared budget plus reserve
+# must fit the total below. vram_total_bytes is the 45 GB cap of decision 218 (unmeasured on a
+# Linux host here; replace it with the measured nvidia-smi memory.total in bytes).
+schema_version: host-resources/1
+lease_directory: ./.tmp/gpu-leases
+gpus:
+- id: 0
+  vram_total_bytes: 45000000000
+members:
+- profile: ./configs/services/vlm-attached-vllm.example.yaml
+  kind: vlm
+  service_id: null

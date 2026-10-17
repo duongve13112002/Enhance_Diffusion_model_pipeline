@@ -523,6 +523,21 @@ def _mapping(
 
 CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
     *_mapping(
+        "vlm_backend.py",
+        "attached_pool",
+        (
+            "the attached pool is built from the validated vision profile: the sequence capacity "
+            "is server_parallel_slots x backend.parallelism.data and the queue limit is "
+            "backend.max_queue_requests (S5)"
+        ),
+        (
+            "config.VisionSettings.backend",
+            "config.VisionBackendSettings.parallelism",
+            "config.VisionBackendSettings.max_queue_requests",
+            "config.VisionParallelism.data",
+        ),
+    ),
+    *_mapping(
         "config.py",
         "VisionSettings.request_parameters",
         (
@@ -1218,6 +1233,39 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             ),
             # B3: the editor and segmentation allow_warm_pool keys are views of
             # resources.lifecycle.unload now, not profile keys, so they need no exemption.
+        )
+    ),
+    # S5: the attached backend's declared sizing the gateway can only check, never apply (the
+    # operator started the server); the validators refuse a profile that contradicts it.
+    *(
+        Exemption(
+            key,
+            VALIDATION_GATE,
+            reason,
+            f"config.py|{validator}|{_TESTS}test_vlm_backend_config.py::{test}",
+        )
+        for key, reason, validator, test in (
+            (
+                "config.VisionParallelism.tensor",
+                "tensor x pipeline x data must equal the declared gpu_ids; the server's own "
+                "launch flag is operator-owned, so the gateway only refuses a contradiction",
+                "VisionParallelism.gpu_count",
+                "test_parallelism_that_does_not_match_gpu_ids_is_refused_by_vision_parallelism",
+            ),
+            (
+                "config.VisionParallelism.pipeline",
+                "tensor x pipeline x data must equal the declared gpu_ids; the server's own "
+                "launch flag is operator-owned, so the gateway only refuses a contradiction",
+                "VisionParallelism.gpu_count",
+                "test_parallelism_that_does_not_match_gpu_ids_is_refused_by_vision_parallelism",
+            ),
+            (
+                "config.VisionBackendSettings.image_limit_per_prompt",
+                "the server's per-prompt image cap is operator-owned; the gateway refuses a "
+                "profile that admits more images per request than the backend accepts",
+                "VisionSettings._validate_attached_gateway",
+                "test_image_limit_below_the_gateway_image_count_is_refused_by_the_gateway_check",
+            ),
         )
     ),
     *(
