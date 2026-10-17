@@ -1096,6 +1096,214 @@ def test_a_second_peer_reset_latches_the_owner_mock(monkeypatch, method) -> None
         call_with_deadline_room(harness.process, method)
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(BrokenPipeError(errno.EPIPE, "Broken pipe"), id="broken_pipe"),
+        pytest.param(ConnectionAbortedError(errno.ECONNABORTED, "aborted"), id="aborted"),
+        pytest.param(ConnectionRefusedError(errno.ECONNREFUSED, "refused"), id="refused"),
+        pytest.param(ConnectionError("test-owned generic connection error"), id="generic"),
+        pytest.param(OSError(errno.EIO, "I/O error"), id="oserror"),
+    ],
+)
+@pytest.mark.parametrize("method", PROOF_METHODS)
+def test_only_a_connection_reset_is_tolerated_on_the_control_read_mock(
+    monkeypatch, method, failure
+) -> None:
+    # R3-CI-FIX14 P3-2: the tolerance is exactly ECONNRESET (ConnectionResetError). Every other
+    # socket error escapes as before, unswallowed, and the queued proof behind it stays unread.
+    harness = StopHarness(monkeypatch, [failure, DONE_FRAME])
+    with pytest.raises(type(failure)) as raised:
+        call_with_deadline_room(harness.process, method)
+    assert raised.value is failure
+    assert not harness.process._reset_seen
+    assert not harness.process.cleanup_verified and not harness.process._done_received
+    assert next(harness.replies) == DONE_FRAME  # The error ended the read; nothing was skipped.
+
+
+def _wrong_stage_frame(method: str) -> bytes:
+    # A well-formed frame this protocol state cannot explain: a reply nobody is waiting for.
+    return b'{"kind":"stopping"}\n' if method == "process_ids" else b'{"kind":"ids","ids":[101]}\n'
+
+
+@pytest.mark.parametrize("method", PROOF_METHODS)
+def test_a_peer_reset_followed_by_a_wrong_stage_frame_does_not_certify_mock(
+    monkeypatch, method
+) -> None:
+    harness = StopHarness(monkeypatch, [peer_reset(), _wrong_stage_frame(method), DONE_FRAME])
+    with pytest.raises(ProcessOwnershipError, match=r"where|unsolicited"):
+        call_with_deadline_room(harness.process, method)
+    assert harness.process._unverified_reason is not None
+    assert not harness.process.cleanup_verified and not harness.process._done_received
+
+
+@pytest.mark.parametrize(
+    "frame,reason",
+    [
+        pytest.param(
+            b'{"kind":"done","reaped":false,"code":0}\n', "reaping is unverified", id="not_reaped"
+        ),
+        pytest.param(b"invalid\n", "malformed", id="malformed"),
+        pytest.param(b'{"kind":"unknown"}\n', "unknown control frame", id="unknown_kind"),
+    ],
+)
+@pytest.mark.parametrize("method", PROOF_METHODS)
+def test_a_peer_reset_followed_by_an_invalid_frame_does_not_certify_mock(
+    monkeypatch, method, frame, reason
+) -> None:
+    harness = StopHarness(monkeypatch, [peer_reset(), frame, DONE_FRAME])
+    with pytest.raises(ProcessOwnershipError, match=reason):
+        call_with_deadline_room(harness.process, method)
+    assert harness.process._unverified_reason is not None
+    assert not harness.process.cleanup_verified and not harness.process._done_received
+
+
+@pytest.mark.parametrize("method", ["poll", "wait", "stop"])
+def test_a_peer_reset_before_a_valid_proof_with_a_failed_guardian_exit_latches_mock(
+    monkeypatch, method
+) -> None:
+    frames = [peer_reset()] + CERTIFYING_STREAMS[method]
+    harness = StopHarness(monkeypatch, frames)
+    harness.process._process.wait = lambda timeout=None: 1  # The guardian exited non-zero.
+    with pytest.raises(ProcessOwnershipError, match="without successful reaping proof"):
+        call_with_deadline_room(harness.process, method)
+    assert harness.process._unverified_reason is not None
+    assert not harness.process.cleanup_verified
+
+
+def test_a_peer_reset_during_the_launch_handshake_before_ready_still_launches_mock(
+    monkeypatch,
+) -> None:
+    control = ScriptedControl([peer_reset(), READY_FRAME])
+    owner = spawn_with(monkeypatch, control)
+    assert owner._ready_seen and owner._reset_seen and owner._unverified_reason is None
+    assert control.events == []  # Launched: neither half-closed nor closed.
+
+
+@pytest.mark.parametrize(
+    "script,reason",
+    [
+        pytest.param([peer_reset(), b""], "proof is absent", id="reset_then_eof"),
+        pytest.param([peer_reset(), peer_reset(), READY_FRAME], "reset twice", id="reset_twice"),
+        pytest.param([peer_reset(), DONE_FRAME], "failed before worker launch", id="stale_done"),
+        pytest.param(
+            [peer_reset(), b'{"kind":"ids","ids":[101]}\n', READY_FRAME],
+            "unsolicited ids",
+            id="stale_ids",
+        ),
+        pytest.param([peer_reset(), b"invalid\n"], "malformed", id="malformed"),
+    ],
+)
+def test_a_peer_reset_during_the_launch_handshake_never_certifies_a_failed_launch_mock(
+    monkeypatch, script, reason
+) -> None:
+    control = ScriptedControl(script)
+    with pytest.raises(ownership.LinuxLaunchError) as failure:
+        spawn_with(monkeypatch, control)
+    owner = failure.value.owner
+    assert owner is not None and not failure.value.cleanup_verified
+    assert owner._unverified_reason is not None and reason in owner._unverified_reason
+    assert not owner._done_received
+
+
+# R3-CI-FIX14 P3-1: the kernel ordering that `_receive` relies on, on real AF_UNIX
+# SOCK_SEQPACKET sockets. Expected on Linux (net/unix/af_unix.c unix_release_sock sets the
+# peer's sk_err when the closing end still has unread data; net/core/datagram.c
+# __skb_try_recv_datagram reports sock_error before it looks at the queue): the first recv
+# raises ECONNRESET, the next returns the frame the peer had already queued, then EOF.
+# Locally not_run (no Linux); Ubuntu CI is the canonical run.
+LINUX_ONLY = pytest.mark.skipif(
+    sys.platform != "linux", reason="Linux AF_UNIX SOCK_SEQPACKET kernel behaviour; locally not_run"
+)
+
+
+def _seqpacket_pair() -> tuple[socket.socket, socket.socket]:
+    owner_end, guardian_end = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    owner_end.settimeout(5.0)
+    return owner_end, guardian_end
+
+
+@LINUX_ONLY
+def test_linux_seqpacket_close_with_an_unread_command_resets_once_before_the_queued_frame() -> None:
+    owner_end, guardian_end = _seqpacket_pair()
+    try:
+        owner_end.sendall(b'{"kind":"stop"}\n')  # Never read by the guardian side.
+        guardian_end.sendall(DONE_FRAME)
+        guardian_end.close()
+        with pytest.raises(ConnectionResetError):
+            owner_end.recv(4096)
+        assert owner_end.recv(4096) == DONE_FRAME
+        assert owner_end.recv(4096) == b""  # Drained: the missing-proof case is plain EOF.
+    finally:
+        owner_end.close()
+        guardian_end.close()
+
+
+@LINUX_ONLY
+def test_linux_seqpacket_close_without_an_unread_command_reports_no_reset() -> None:
+    owner_end, guardian_end = _seqpacket_pair()
+    try:
+        guardian_end.sendall(DONE_FRAME)
+        guardian_end.close()
+        assert owner_end.recv(4096) == DONE_FRAME
+        assert owner_end.recv(4096) == b""
+    finally:
+        owner_end.close()
+        guardian_end.close()
+
+
+class ClosingPeerControl:
+    """Real owner-side socket; the guardian side closes right after our first command is queued."""
+
+    def __init__(self, control: socket.socket, peer: socket.socket | None) -> None:
+        self._control = control
+        self._peer = peer
+
+    def settimeout(self, bound: float | None) -> None:
+        self._control.settimeout(bound)
+
+    def sendall(self, data: bytes) -> None:
+        self._control.sendall(data)
+        if self._peer is not None:
+            self._peer.close()  # Closes with our command unread: the kernel resets the owner.
+            self._peer = None
+
+    def recv(self, bound: int) -> bytes:
+        return self._control.recv(bound)
+
+    def close(self) -> None:
+        self._control.close()
+
+
+@LINUX_ONLY
+@pytest.mark.parametrize("method", PROOF_METHODS)
+def test_linux_owner_reads_a_proof_queued_behind_a_real_kernel_reset(method: str) -> None:
+    # Expected: the proof certifies (reset, then the queued done). If a kernel ordered it
+    # differently the only acceptable outcome is the fail-closed latch, never a raw reset and
+    # never a certificate without a done frame.
+    owner_end, guardian_end = _seqpacket_pair()
+    guardian_end.sendall(DONE_FRAME)  # A guardian that already finished and answered done.
+    if method in {"poll", "wait"}:
+        owner_end.sendall(b'{"kind":"stop"}\n')  # A command it never read.
+        guardian_end.close()
+        control = ClosingPeerControl(owner_end, None)
+    else:
+        control = ClosingPeerControl(owner_end, guardian_end)  # Closes after the request.
+    process = ownership.LinuxOwnedProcess(exited_guardian(0), control, 0.17, 0.29)
+    try:
+        try:
+            call_with_deadline_room(process, method)
+        except ProcessOwnershipError:
+            assert process._unverified_reason is not None and not process.cleanup_verified
+        else:
+            assert process.cleanup_verified and process._done_received
+            assert process.returncode == 0 and process._unverified_reason is None
+            assert process._reset_seen  # The reset was really reported and tolerated.
+    finally:
+        owner_end.close()
+        guardian_end.close()
+
+
 def test_public_wait_without_a_shorter_caller_timeout_keeps_the_ownership_error_mock(
     monkeypatch,
 ) -> None:
