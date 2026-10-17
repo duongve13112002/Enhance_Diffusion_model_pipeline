@@ -45,6 +45,7 @@ from .host_service_set import HostServiceSetError, budgeted_lease_claim
 from .json_depth import JsonDepthError, validate_json_bounded
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .paths import ProjectPaths
+from .process_origin import child_origin_refusal
 from .service_boundary import PUBLIC_HEALTH_PATHS, load_inbound_security, wrap_inbound_app
 from .service_drain import DrainHooks, draining_runner
 from .service_signal_front import (
@@ -467,6 +468,10 @@ def compose_dino(
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Operators also start the front directly, so the origin is checked only when a parent
+    # pinned one (required=False); the cold-start harness is such a parent.
+    if (refused := child_origin_refusal(required=False)) is not None:
+        return refused
     parser = argparse.ArgumentParser(description="Serve pinned local DINO image embeddings")
     parser.add_argument("--config", required=True)
     parser.add_argument("--project-root", required=True)

@@ -53,6 +53,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.secrets import LoadedSecret
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
+from image_correction.service_cold_start import LoadReading
 from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
@@ -217,6 +218,10 @@ class _FakePool:
     @property
     def busy_replicas(self) -> int:
         return min(self.in_flight, len(self.supervisors))
+
+    def load_reading(self) -> LoadReading:
+        # The lock-free start count the gateway signal front reads (S6); this pool never starts.
+        return LoadReading(0, None, "server_spawn_to_ready")
 
     def lease(self, **_kwargs: object) -> Any:
         pool = self
