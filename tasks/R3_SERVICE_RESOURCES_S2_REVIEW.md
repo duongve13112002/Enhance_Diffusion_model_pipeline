@@ -91,3 +91,50 @@ Scope: `git diff 9830ade7 2386bcb5` in worktree `r3-svcres-s2` (S2 work `c59db0f
 ## Verdict
 
 **RETURN.** Fix F1, F2 (blocking: wrong-authorisation on revoke), F3 in one attempt; F4-F6 are non-blocking and may ride along.
+
+## Delta review (fix round 1)
+
+Sonnet 5.5 fresh reviewer; decisions 112, 130, 384, 415; R-254, R-261; `git diff 2386bcb5 a8d7b152`. Read-only; no Git write, no `.secrets/` access. Windows only (Linux rows `not_run`).
+
+**Step 0 (read-only role):** unknowns none; plan: read the `src/` delta, probe trigger orders, allowlist variants and the floor over all committed profiles, run the changed tests once, one Hypothesis `explore` run, at most 3 mutants. Finish line: per-finding verdict, new findings, READY or RETURN.
+
+**Verdict: READY.** F1-F3 fixed as claimed; no P0-P2 found in the changed lines; two P3 test gaps (below) are non-blocking.
+
+### Per-finding verdicts
+
+| Finding | Verdict | Evidence |
+| --- | --- | --- |
+| F1 trigger order (P2) | **fixed** | `service_drain.py:200-215`. The first request fixes `_trigger` and `_requested_at` whatever its kind. `_expedited` is set only when an operator signal (`sigterm`/`sigint`/`sigbreak`) arrives with `_signalled` already true; `http` and `server` never set `_signalled`. Orders: `http,sigterm` keep; `http,sigbreak` keep; `http,http,sigint` keep; `http,sigterm,sigterm` expedite; `server,sigterm` keep (disclosed in the report); `server,sigterm,sigint` expedite; `sigterm,http` keep; `sigterm,sigterm` expedite. All in `test_only_an_operator_signal_after_an_earlier_one_expedites`, plus a real-service `http` then `sigterm` wait test. Hypothesis `explore`: 76 passed, 1 skipped (Linux SIGTERM), no counterexample; `first` is drawn from `sigterm`/`http` (`sigint`, `sigbreak` and `server` first are covered only by the ordered table). Mutant A (HTTP counts as an earlier signal) killed. |
+| F2 admission by effect (P2) | **fixed** | `service_signal_front.py:443-457` and `correction_jobs_api.py:1670-1684`. Admitted only when `drain.state == "draining"` (never `closing`), only for `effect(scope) is True`, a raising predicate admits nothing, a stop request is tracked and waited for. Only correction wires the hook (grep: one `admitted_while_draining=` in `src/`). Probe `probe_stops.py` over 22 method/path variants plus 4 malformed scopes: 0 mismatches. Admitted: `POST .../cancel` and `POST .../automatic-references/revoke` only. Refused: trailing slash, `Cancel`, `/V1/...`, GET/DELETE/PUT/OPTIONS/lowercase `post`, trailing newline or `;x` or `?x`, empty or extra segment, a path prefix, `plan-review`, `candidate-review`, submit. `scope["path"]` is the decoded path (the one Starlette routes on), so an encoded `%2F` becomes extra segments and does not match; fail-closed either way. Refused siblings go through the same `_refuse` path and the outermost `RetryAfterMiddleware`: tests assert 503 `service_draining` and `Retry-After` for submit, `plan-review`, `candidate-review`, `support-preview`, `reviewed-authorizations`, knowledge `/retrieval` and `/imports/validate`. Cancel and revoke answer their own result (the correction test asserts `200/202` and `204/409`). |
+| F3 drain floor (P2) | **fixed** | `config.py:8878-8943`. Every served section is now covered: SAM 3 and every managed `editor.local*` use `end_to_end_deadline_seconds` (the value the SAM 3 and editor services enforce: `sam3_service.py:1150`, `editor_service` via config); the VLM gateway `request_timeout_seconds` is validated to cover startup plus inference (`config.py:1656`); OCR validates `worker_start_timeout_seconds < request_timeout_seconds`; DINO, embedding, knowledge and correction have no worker-start term. Eight drain-hooked services, eight floor terms. `probe_floor.py` loaded 48 profiles (the 49th file, `overlays/concept-retrieval.example.yaml`, is an overlay and not a standalone profile): 0 below the floor, and an independent recomputation of every managed end-to-end and VLM gateway deadline is at or below each profile's value. The 17 raised profiles load. `test_every_profile_declares_a_deadline_covering_its_cited_floor` passes (key and value cited in the comment). The refusal test names the new keys. |
+| F4 (P3) | fixed | `test_a_cancel_after_the_response_started_is_not_answered_twice` (one `http.response.start` only); passes. |
+| F5 (P3) | fixed | `test_a_cancelled_caller_is_still_cancelled_once_its_work_has_stopped` over every boundary builder; passes. |
+| F6 (P3) | fixed with a disclosed limit | `released` docstring now matches decision 384; `contracts/README.md` lists the admitted cancel/revoke and the refused siblings; `configs/README.md` floor wording matches the raised values. `test_editor_process.py` autouse fixture redirects only the literal `"runs/editor-worker-logs"` request of `resolve_project_path` (the adapter's only caller, `editor_process.py:1042`) into `project_tmp/editor-worker-logs`; the per-file log path is then an absolute path under it, so no write under `runs/` remains from that file. Not verifiable here: the 17 spawning tests are skipped in a worktree (no `.venv`); `runs/editor-worker-logs/` stays at 24 files across my runs (no new write). The Linux-only `test_linux_process_ownership.py:1600` still writes and unlinks (disclosed). Gemini F4 (`_state = "draining"`): no behaviour change; see N2. |
+
+### New findings
+
+- **N1 P3 (test gap, surviving mutant B).** Replacing `_STOP_WORK_ROUTE.fullmatch(path)` with `.match(path)` in `_stops_work` passes `test_service_drain.py` and `test_correction_signals.py` (84 passed). No test pins the exact-match property through the gate (trailing slash, case, other verbs, extra segments). Impact if it regressed: `POST .../cancel/extra` would pass the gate and then answer 404 from the router; no wrong authorisation, so P3. Fix: a parametrised test over `_stops_work` with the variants in `probe_stops.py` (the probe can be promoted verbatim).
+- **N2 P3 (test gap, surviving mutant C, near-equivalent).** `_run` now tests `self._state in {"serving", "draining"}` (`service_drain.py:276`) because `request()` sets `"draining"`. Mutant C (`== "serving"`) passes the same 84 tests. The state still becomes `closing` one loop tick later when `_close` starts, so the only difference is a one-tick window after `_cancel_requests()` in which a new read or stop request is admitted and not cancelled. No wrong result reproduced. Fix: one test that asserts `drain.state == "closing"` right after the deadline cancel and before the close hook runs.
+
+No P0/P1 in unchanged code was found in the files read.
+
+### Checks (each once)
+
+- 7 test files once through `test_slot` (`test_service_drain`, `test_correction_signals`, `test_knowledge_signals`, `test_auto_reference_client`, `test_service_admission_accounting`, `test_editor_process`, `test_service_signal_front`; worktree cwd, `-o pythonpath=<worktree>/src`, `--rootdir`, `--basetemp`, `-n 2`, `ANTHROPIC_*` cleared): **302 passed, 18 skipped, 0 failed** in 37 s (skips: 17 editor-process tests that need the root `.venv`, one other). The author's 1612-test run and its Ruff/mypy results were not repeated (decision 111).
+- `--hypothesis-profile=explore` on `test_service_drain.py`: 76 passed, 1 skipped.
+- Mutants (scratch copy, `image_correction.__file__` verified under the scratch tree each time): A killed; B survived (N1); C survived (N2).
+- Probes: `probe_floor.py` (0 problems over 48 profiles), `probe_stops.py` (0 mismatches).
+- `not_run`: Linux SIGTERM child test; the 17 root-`.venv` editor process tests (no `.venv` in a worktree); live GPU drain; full suite and the 3 known `test_b3_cluster_smoke` worktree failures (those files were not selected).
+- Scratch `.tmp/s2-drev/` deleted; no process left running.
+
+### Coverage table
+
+| Dimension | Result |
+| --- | --- |
+| F1 trigger orders and idempotence | clean |
+| F2 allowlist (state, `is True`, variants, Retry-After, siblings) | clean (test gap N1) |
+| F3 floor over all eight services and 48 profiles | clean |
+| Regression in changed lines (`request`, `_run`, `DrainGate`, `drain_floor`) | none (N2 test gap) |
+| Config audit rows (override and refusal tests) | clean |
+| P3 items and docs | clean (F6 limit disclosed) |
+| Secrets | not read |
