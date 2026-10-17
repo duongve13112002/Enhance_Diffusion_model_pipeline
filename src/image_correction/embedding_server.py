@@ -83,6 +83,14 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from image_correction.service_signal_front import (
+    ActiveRequests,
+    SignalContext,
+    SignalCounters,
+    is_signal_request,
+    merged_active,
+    with_signal_front,
+)
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
@@ -148,7 +156,6 @@ class EmbeddingServerRunner(Protocol):
         port: int,
         workers: int,
         backlog: int,
-        limit_concurrency: int,
         timeout_keep_alive: int,
         timeout_graceful_shutdown: int,
         access_log: bool,
@@ -160,6 +167,45 @@ class EmbeddingServerRunner(Protocol):
         ssl_certfile: str | None,
         ssl_keyfile: str | None,
     ) -> None: ...
+
+
+class _EmbeddingSignals:
+    """The managed embedding service's counters for ``service-signals/1``."""
+
+    def __init__(
+        self,
+        service: ManagedEmbeddingService,
+        api_settings: ManagedEmbeddingApiSettings,
+        active: ActiveRequests,
+        healthy: Callable[[], bool],
+    ) -> None:
+        self._service = service
+        self._api = api_settings
+        self._active = active
+        self._healthy = healthy
+
+    def counters(self) -> SignalCounters:
+        lifecycle = self._service.snapshot()
+        settings = self._service.settings
+        state: Literal["serving", "closed", "failed"] = "serving"
+        if lifecycle.cleanup_error_code is not None:
+            state = "failed"
+        elif lifecycle.closed:
+            state = "closed"
+        return SignalCounters(
+            state=state,
+            requests_limit=_required(self._api.max_concurrent_requests),
+            requests_active=merged_active(lifecycle.active_requests, self._active),
+            queue_limit=settings.max_queue_requests,
+            queue_depth=lifecycle.queue_depth,
+            slots_total=settings.worker_count,
+            slots_busy=lifecycle.active_batches,
+            # A live worker owns a loaded backend (workers start on demand and stop on drain).
+            loaded=lifecycle.worker_count > 0,
+            unit="requests",
+            stranded=not self._healthy(),
+            fault_code=lifecycle.cleanup_error_code,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,10 +222,17 @@ class ManagedEmbeddingComposition:
 class _EmbeddingBoundaryMiddleware:
     """Bound HTTP bytes, admission and elapsed time before model work."""
 
-    def __init__(self, app: ASGIApp, *, settings: ManagedEmbeddingApiSettings) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        settings: ManagedEmbeddingApiSettings,
+        active: ActiveRequests | None = None,
+    ) -> None:
         self._app = app
         self._settings = settings
-        self._active = 0
+        # The one count of admitted requests: this boundary writes it, the signal source reads it.
+        self._load = ActiveRequests() if active is None else active
         self._lock = asyncio.Lock()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -192,11 +245,14 @@ class _EmbeddingBoundaryMiddleware:
         if _content_length(scope) > max_request:
             await _send_error(send, 413, "request_too_large", request_id)
             return
-        async with self._lock:
-            if self._active >= _required(self._settings.max_concurrent_requests):
-                await _send_error(send, 503, "service_busy", request_id)
-                return
-            self._active += 1
+        # Signal routes report saturation, so they never count against the cap.
+        counted = not is_signal_request(scope)
+        if counted:
+            async with self._lock:
+                if self._load.count >= _required(self._settings.max_concurrent_requests):
+                    await _send_error(send, 503, "service_busy", request_id)
+                    return
+                self._load.count += 1
         task = asyncio.create_task(
             self._serve(scope, receive, send, request_id, max_request, max_response)
         )
@@ -205,19 +261,35 @@ class _EmbeddingBoundaryMiddleware:
                 asyncio.shield(task), timeout=_required(self._settings.request_timeout_seconds)
             )
         except TimeoutError:
-            task.cancel()
-            with suppress(asyncio.CancelledError, TimeoutError):
-                await asyncio.wait_for(
-                    task, timeout=_required(self._settings.cleanup_timeout_seconds)
-                )
+            await self._stop_owned(task)
             await _send_error(send, 504, "request_timeout", request_id)
         except _RequestTooLargeError:
             await _send_error(send, 413, "request_too_large", request_id)
         except _ResponseTooLargeError:
             await _send_error(send, 502, "response_too_large", request_id)
+        except asyncio.CancelledError:
+            # The shield keeps the work task alive when only the caller is cancelled, so the
+            # slot is held until the task has really stopped.
+            await self._stop_owned(task)
+            raise
         finally:
-            async with self._lock:
-                self._active -= 1
+            if counted:
+                # Synchronous: a lock wait here could be cancelled away, leaking the slot.
+                self._load.count -= 1
+
+    async def _stop_owned(self, task: asyncio.Task[None]) -> None:
+        """Cancel the work and return only once it has stopped, whatever else is cancelled."""
+        task.cancel()
+        with suppress(asyncio.CancelledError, TimeoutError):
+            await asyncio.wait_for(
+                asyncio.shield(task), timeout=_required(self._settings.cleanup_timeout_seconds)
+            )
+        # Past the cleanup deadline the work is still not abandoned: the slot stays taken.
+        while not task.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(task)
+        with suppress(asyncio.CancelledError, Exception):
+            task.result()
 
     async def _serve(
         self,
@@ -266,10 +338,19 @@ def create_managed_embedding_app(
     model: str,
     dimensions: int,
     gpu_lease_snapshot: Callable[[], dict[str, Any] | None] = lambda: None,
+    gpu_ledger_view: Callable[[], dict[str, Any]] | None = None,
     healthy: Callable[[], bool] = lambda: True,
     prompts: EmbeddingGemma2Prompts | None = None,
+    signals: SignalContext | None = None,
 ) -> FastAPI:
     """Create the bounded API without loading the configured model.
+
+    ``gpu_ledger_view`` (``GpuLeaseManager.ledger_view``) blocks briefly on the host ledger, so
+    only the keyed ``/v1/service-info`` calls it, in a worker thread; ``/ready`` and ``/health``
+    never do.
+
+    ``signals`` is the ``service-signals/1`` seam: every composition passes it (from the
+    profile's ``signals`` block); only unit tests that exercise the wire alone omit it.
 
     The served identity (decision 162c) is never supplied: it is derived here from the
     service settings, plus, for ``embeddinggemma2``, the prompt record read from the
@@ -302,7 +383,17 @@ def create_managed_embedding_app(
         redoc_url=None,
         openapi_url=None,
     )
-    app.add_middleware(_EmbeddingBoundaryMiddleware, settings=api_settings)
+    active = ActiveRequests()
+    app.add_middleware(_EmbeddingBoundaryMiddleware, settings=api_settings, active=active)
+    front = (
+        None
+        if signals is None
+        else signals.front(
+            "managed-embedding", _EmbeddingSignals(service, api_settings, active, healthy)
+        )
+    )
+    if front is not None:
+        with_signal_front(app, front)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
@@ -331,6 +422,8 @@ def create_managed_embedding_app(
             if service.snapshot().cleanup_error_code is not None
             else None
         )
+        if reason is None and front is not None:
+            reason = front.health_failure()
         if reason is not None:
             return JSONResponse(
                 status_code=503,
@@ -348,7 +441,15 @@ def create_managed_embedding_app(
         # ``identity`` holds exactly the values the A2 threshold-set digest v2 binds.
         from .resources import current_precision_ownership
 
+        signals_block = {} if front is None else {"signals": front.info_block()}
+        ledger_block = (
+            {}
+            if gpu_ledger_view is None
+            else {"gpu_ledger": await asyncio.to_thread(gpu_ledger_view)}
+        )
         return {
+            **signals_block,
+            **ledger_block,
             "schema_version": _SERVICE_INFO_SCHEMA_VERSION,
             "service": "managed-embedding",
             "model": model,
@@ -581,21 +682,24 @@ def compose_managed_embedding_service(
     factory = leased_embedding_backend_factory(resolved, selected_factory)
     service = ManagedEmbeddingService(settings, factory)
     lease_manager = factory.manager if isinstance(factory, LeasedBackendFactory) else None
+    signals = SignalContext.from_runtime(resolved.settings)
     app = create_managed_embedding_app(
         service=service,
         api_settings=api,
         model=settings.model,
         dimensions=settings.dimensions,
         gpu_lease_snapshot=(lambda: None) if lease_manager is None else lease_manager.snapshot,
+        gpu_ledger_view=None if lease_manager is None else lease_manager.ledger_view,
         healthy=(
             (lambda: factory.healthy)
             if isinstance(factory, LeasedBackendFactory)
             else (lambda: True)
         ),
         prompts=prompts,
+        signals=signals,
     )
     return ManagedEmbeddingComposition(
-        app=wrap_inbound_app(app, security, bearer=True),
+        app=wrap_inbound_app(app, security, bearer=True, public_paths=signals.policy.public_paths),
         service=service,
         api_settings=api,
         security=security,
@@ -633,9 +737,9 @@ def serve_managed_embedding_service(
             port=_required(api.port),
             workers=LISTENER_SERVER_WORKERS,
             backlog=_required(api.server_backlog),
-            # Uvicorn 0.52 rejects at equality, so one protocol bookkeeping slot
-            # is required in addition to the application's configured capacity.
-            limit_concurrency=_required(api.max_concurrent_requests) + 1,
+            # No ``limit_concurrency``: uvicorn counts idle keep-alive connections against it
+            # and answers plain-text 503 on the signal routes of a saturated service (N037);
+            # the boundary middleware bounds requests.
             timeout_keep_alive=_required(api.keep_alive_timeout_seconds),
             timeout_graceful_shutdown=_required(api.server_graceful_shutdown_seconds),
             access_log=_required(api.access_log_enabled),

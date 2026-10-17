@@ -460,6 +460,77 @@ class GpuLeaseManager:
         except (OSError, UnicodeError):
             return
 
+    def ledger_view(self) -> dict[str, Any]:
+        """A read-only view of the budgeted ledger for the keyed service-info (blocking).
+
+        It creates and writes nothing (no directory, no mutex file, no pruned ledger) and never
+        waits for the mutex: a busy ledger, an unreadable one and one nobody has written answer
+        with a fixed ``error`` code. Holders whose process died are left out of the answer; the
+        next admission prunes them from disk. Holder tokens, paths and OS error text never leave
+        this method. Call it off the event loop, never from ``/ready`` or ``/health``.
+        """
+
+        if self.policy.mode != "budgeted":
+            return {"mode": self.policy.mode, "error": "not_budgeted"}
+        directory = self.policy.directory
+        try:
+            if not (directory / gpu_ledger.LEDGER_NAME).is_file():
+                return {"mode": "budgeted", "error": "not_initialised"}
+            records = self._read_ledger_without_writing(directory)
+        except (LedgerError, OSError):
+            return {"mode": "budgeted", "error": "unavailable"}
+        if records is None:
+            return {"mode": "budgeted", "error": "busy"}
+        gpus: dict[str, Any] = {}
+        for gpu in sorted(records):
+            record = records[gpu]
+            reserved = sum(entry.need_bytes for entry in record.entries)
+            gpus[str(gpu)] = {
+                "vram_total_bytes": record.vram_total_bytes,
+                "capacity_bytes": record.capacity_bytes,
+                "reserved_bytes": reserved,
+                "free_bytes": max(0, record.capacity_bytes - reserved),
+                "holders": [
+                    {"label": entry.label, "need_bytes": entry.need_bytes}
+                    for entry in record.entries
+                ],
+            }
+        return {"mode": "budgeted", "gpus": gpus}
+
+    @staticmethod
+    def _read_ledger_without_writing(directory: Path) -> dict[int, gpu_ledger.GpuRecord] | None:
+        """The ledger with dead holders dropped in memory, or ``None`` while the mutex is busy.
+
+        ``snapshot_ledger`` creates the directory and the mutex file and writes the pruned
+        ledger, so a ledger removed after the caller's check would be recreated. Here the mutex
+        file is opened without ``O_CREAT`` (a missing one is an ``OSError``), and nothing is
+        written. A holder file the ledger lists but the host lost raises ``LedgerError``.
+        """
+
+        flags = os.O_RDWR | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        mutex = os.open(directory / gpu_ledger.LEDGER_LOCK_NAME, flags)
+        try:
+            if not _lock_file(mutex):
+                return None
+            try:
+                records = gpu_ledger.read_ledger(directory)
+                alive: dict[str, bool] = {}
+                for gpu in list(records):
+                    kept = []
+                    for entry in records[gpu].entries:
+                        if entry.holder not in alive:
+                            alive[entry.holder] = gpu_ledger._holder_alive(directory, entry.holder)
+                        if alive[entry.holder]:
+                            kept.append(entry)
+                    records[gpu].entries = kept
+                    if not kept:
+                        del records[gpu]
+                return records
+            finally:
+                _unlock_file(mutex)
+        finally:
+            os.close(mutex)
+
     def missing_protocol(self, labels: Iterable[str]) -> tuple[str, ...]:
         """Return the labels that have not published ``gpu-lease/2`` in this directory."""
 

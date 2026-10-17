@@ -235,6 +235,8 @@ class ManagedEmbeddingLifecycle:
     max_observed_batch_requests: int
     cleanup_error_code: str | None
     closed: bool
+    # Batches a worker is computing now (the ``slots_busy`` of the service signals).
+    active_batches: int = 0
 
 
 @dataclass(slots=True)
@@ -298,6 +300,7 @@ class ManagedEmbeddingService:
             max_observed_batch_requests=self._max_observed_batch_requests,
             cleanup_error_code=(None if self._cleanup_error is None else self._cleanup_error.code),
             closed=self._closed,
+            active_batches=len(self._active_batches),
         )
 
     async def embed(

@@ -54,6 +54,7 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from tests.support.signal_doubles import signal_settings
 
 DUMMY_KEY = "test-owned-dummy-inbound-key-" + "a" * 16
 WRONG_KEY = "test-owned-dummy-inbound-key-" + "b" * 16
@@ -437,9 +438,9 @@ DOC_PATHS = ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect")
 NON_ASCII_AUTHORIZATION = (b"\xe9" + DUMMY_KEY.encode(), "khóa-ключ".encode())
 
 
-def assert_raw_key_contract(app: Any, path: str) -> None:
+def assert_raw_key_contract(app: Any, path: str, *, health_status: int = 200) -> None:
     with TestClient(app) as client:
-        assert client.get("/health").status_code == 200
+        assert client.get("/health").status_code == health_status
         for headers in ({}, {"Authorization": WRONG_KEY}, {"Authorization": f"Bearer {DUMMY_KEY}"}):
             denied = client.get(path, headers=headers)
             assert denied.status_code == 401 and DUMMY_KEY not in denied.text
@@ -463,7 +464,7 @@ def test_sam3_serve_wires_the_inbound_key_as_its_authorization_value(
     resolved = SimpleNamespace(
         managed_paths={"cache_root": root / ".cache", "temp_root": root / ".tmp"},
         project_paths=ProjectPaths(root),
-        settings=SimpleNamespace(
+        settings=signal_settings(
             segmentation=SimpleNamespace(
                 deployment_mode="managed_local", service=api_namespace(key_file)
             )
@@ -472,7 +473,9 @@ def test_sam3_serve_wires_the_inbound_key_as_its_authorization_value(
     monkeypatch.setattr(server_module, "sam3_service_from_settings", lambda _resolved: service)
     apps: list[Any] = []
     server_module.serve_sam3_service(resolved, run_server=lambda app, **_kwargs: apps.append(app))
-    assert_raw_key_contract(apps[0], "/v1/service-info")
+    # The runner closed the service when ``run_server`` returned, so the public /health is the
+    # truthful 503 of a closed service (S1), still reachable without the key.
+    assert_raw_key_contract(apps[0], "/v1/service-info", health_status=503)
 
 
 def test_run_composition_requires_loaded_security_and_closes_the_service() -> None:
@@ -527,7 +530,7 @@ def test_editor_serve_wires_the_inbound_key_as_its_authorization_value(
     resolved = SimpleNamespace(
         managed_paths={"cache_root": root / ".cache", "temp_root": root / ".tmp"},
         project_paths=ProjectPaths(root),
-        settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
+        settings=signal_settings(editor=SimpleNamespace(local=local)),
     )
     monkeypatch.setattr(server_module, "_load_editor_capabilities", lambda *_args: object())
     monkeypatch.setattr(
@@ -537,7 +540,8 @@ def test_editor_serve_wires_the_inbound_key_as_its_authorization_value(
     server_module.serve_editor_service(
         resolved, service_id="svc", run_server=lambda app, **_kwargs: apps.append(app)
     )
-    assert_raw_key_contract(apps[0], "/v1/service-info")
+    # Closed by the runner on return: the public /health is 503 (S1), reachable without the key.
+    assert_raw_key_contract(apps[0], "/v1/service-info", health_status=503)
 
 
 KNOWLEDGE_PROFILE = "configs/dev.yaml"
@@ -673,7 +677,7 @@ def test_correction_serve_requires_the_key_and_maps_it_to_the_gateway_actor(
     service.max_queue_jobs = 1
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(root),
-        settings=SimpleNamespace(correction=SimpleNamespace(service=service)),
+        settings=signal_settings(correction=SimpleNamespace(service=service)),
     )
     monkeypatch.setattr(
         production_module,
@@ -687,8 +691,10 @@ def test_correction_serve_requires_the_key_and_maps_it_to_the_gateway_actor(
     )
     assert_bearer_contract(apps[0], "/v1/correction-jobs/probe", health="/health/live")
     with TestClient(apps[0]) as client:
-        # Only the correction liveness route is public; the generic /health is not.
-        assert client.get("/health").status_code == 401
+        # Liveness (/health/live and the S1 /health) is public; the keyed /ready is not
+        # (``inner`` has no /health route, so the public path reaches a 404, never a 401).
+        assert client.get("/health").status_code == 404
+        assert client.get("/ready").status_code == 401
     with TestClient(apps[0]) as client:
         body = client.get(
             "/v1/correction-jobs/probe", headers={"Authorization": f"Bearer {DUMMY_KEY}"}

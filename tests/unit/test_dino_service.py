@@ -7,6 +7,7 @@ import base64
 import io
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import httpx
@@ -31,9 +32,12 @@ from image_correction.dino_server import DinoRequest, create_dino_app
 from image_correction.dino_service import DinoService
 from image_correction.dino_settings import DinoSettings, load_dino_service_settings
 from image_correction.embedding_inputs import EmbeddingImage
+from image_correction.service_signal_front import SignalContext, SignalPolicy
+from image_correction.service_signals import Replication
 from tests.config_factories import make_runtime_settings, verification_settings
 from tests.support.module_view import ModuleView
 from tests.support.resource_profiles import gpu_resource_overrides, lease_block, resource_block
+from tests.support.signal_doubles import signal_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -491,8 +495,6 @@ async def test_lease_contention_recovers_after_drain(tmp_path: Path, code: str) 
 
 @given(st.integers(1, 4096), st.integers(1, 4096))
 def test_processor_intermediate_geometry_property(height: int, width: int) -> None:
-    from types import SimpleNamespace
-
     # Metadata-only double: property hunting allocates no image/tensor buffers.
     item = SimpleNamespace(
         height=height,
@@ -916,7 +918,9 @@ def test_composition_preserves_credential_context(
     from image_correction import dino_server
     from image_correction.service_boundary import InboundSecurity
 
-    context = object()  # Labelled sentinel; the shared loader performs actual context validation.
+    # Labelled double; the shared loader performs actual context validation. Its ``settings``
+    # carry the profile values the composition reads for ``service-signals/1``.
+    context = SimpleNamespace(settings=signal_settings())
     seen: list[Any] = []
 
     def loader(paths: Any, **kwargs: Any) -> InboundSecurity:
@@ -931,6 +935,58 @@ def test_composition_preserves_credential_context(
     dino_server.compose_dino(profile(), tmp_path, credential_context=cast(Any, context))
     # The same loaded context also validates the declared host set (B2).
     assert seen == [context, (context, "dino")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ready_public", [False, True])
+async def test_the_composed_dino_app_opens_ready_only_when_its_profile_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ready_public: bool
+) -> None:
+    """S1 fix round 1 (F2): the key middleware's public set comes from the composed policy."""
+
+    from image_correction import dino_server
+    from image_correction.secrets import LoadedSecret
+    from image_correction.service_boundary import InboundSecurity
+    from tests.support.signal_doubles import signals_block
+
+    key = "TEST_ONLY_" * 8
+    monkeypatch.setattr(
+        dino_server,
+        "load_inbound_security",
+        lambda paths, **kwargs: InboundSecurity(tls_mode="none", api_key=LoadedSecret(key)),
+    )
+    monkeypatch.setattr(dino_server, "budgeted_lease_claim", lambda resolved, kind: None)
+    context = SimpleNamespace(
+        settings=SimpleNamespace(
+            signals=signals_block(ready_public=ready_public),
+            replication=lambda: Replication(True, ()),
+        )
+    )
+    backends: list[LabelledBackend] = []
+
+    async def factory(settings: DinoSettings, root: Path, device: str) -> LabelledBackend:
+        backends.append(LabelledBackend(settings))
+        return backends[-1]
+
+    app, service, _ = dino_server.compose_dino(
+        profile(), tmp_path, factory, credential_context=cast(Any, context)
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get("/health")).status_code == 200
+        anonymous = await client.get("/ready")
+        assert anonymous.status_code == (200 if ready_public else 401)
+        if ready_public:
+            assert anonymous.json() == {"ready": True}
+        assert (await client.get("/v1/service-info")).status_code == 401
+        keyed = await client.get("/ready", headers={"Authorization": "Bearer " + key})
+        assert keyed.status_code == 200
+        # The keyed body is the capacity block, unless the profile made readiness public.
+        assert ("requests_limit" in keyed.json()) is not ready_public
+        wrong = await client.get("/ready", headers={"Authorization": "Bearer nope"})
+        assert wrong.status_code == (200 if ready_public else 401)
+    await service.close()
 
 
 @pytest.mark.asyncio
@@ -1009,3 +1065,85 @@ def test_dimensions_property(value: Any) -> None:
     else:
         with pytest.raises(ValidationError):
             DinoRequest.model_validate({"model": "test", "input": "test", "dimensions": value})
+
+
+def _signals(**changes: Any) -> SignalContext:
+    return SignalContext(
+        SignalPolicy(
+            **{
+                "retry_after_seconds": 11,
+                "metrics_enabled": False,
+                "ready_public": False,
+                **changes,
+            }
+        ),
+        Replication(True, ()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_signal_routes_answer_outside_the_cap_and_the_cap_refuses_with_retry_after(
+    tmp_path: Path,
+) -> None:
+    """S1 (class 8/20): the cap is the application's; /ready and /health never count."""
+
+    gate = asyncio.Event()
+    service, _backends = service_with(profile(), tmp_path, gate=gate)
+    cap = service.settings.api.max_concurrent_requests
+    app = create_dino_app(service, signals=_signals(ready_public=False))
+    body = {"model": service.settings.model, "input": uri()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        held = [asyncio.create_task(client.post("/v1/embeddings", json=body)) for _ in range(cap)]
+        deadline = asyncio.get_running_loop().time() + 10
+        while (await client.get("/ready")).json()["requests_active"] < cap:
+            assert asyncio.get_running_loop().time() < deadline, "held requests not admitted"
+            await asyncio.sleep(0.01)
+        refused = await client.post("/v1/embeddings", json=body)
+        ready = await client.get("/ready")
+        health = await client.get("/health")
+        info = await client.get("/v1/service-info")
+        gate.set()
+        results = await asyncio.gather(*held)
+    await service.close()
+    assert refused.status_code == 503 and refused.json()["error"]["code"] == "service_busy"
+    assert refused.headers["retry-after"] == "11"
+    assert [item.status_code for item in results] == [200] * cap
+    assert ready.status_code == 200 and ready.json()["saturated"] is True
+    assert ready.json()["unit"] == "images" and ready.json()["requests_free"] == 0
+    assert health.status_code == 200
+    assert info.json()["signals"]["capacity"]["requests_limit"] == cap
+    assert info.json()["signals"]["replicable"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_closed_dino_service_is_not_ready_and_not_live(tmp_path: Path) -> None:
+    service, _backends = service_with(profile(), tmp_path)
+    app = create_dino_app(service, signals=_signals())
+    await service.close()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        ready = await client.get("/ready")
+        health = await client.get("/health")
+    assert ready.status_code == 503 and ready.json()["reason"] == "service_closed"
+    # A closed service needs a restart: no advice to wait.
+    assert "retry-after" not in ready.headers
+    assert health.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_the_dino_metrics_route_exists_only_when_enabled(tmp_path: Path) -> None:
+    service, _backends = service_with(profile(), tmp_path)
+    plain = create_dino_app(service, signals=_signals())
+    metered = create_dino_app(service, signals=_signals(metrics_enabled=True))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=plain), base_url="http://test"
+    ) as client:
+        assert (await client.get("/metrics")).status_code == 404
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=metered), base_url="http://test"
+    ) as client:
+        assert (await client.get("/metrics")).status_code == 200
+    await service.close()

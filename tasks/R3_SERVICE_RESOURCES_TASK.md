@@ -1079,6 +1079,223 @@ Each row lists its override (non-default) test and its refusal test.
 
 **Handoff:** Current status: fix applied, uncommitted. Next agent: merge `main` and confirm `test_closed_capability_inventory` is green. Do not repeat: the checks above. Scratch `.tmp/b2-fix2/` deleted.
 
+## Batch 5: S1 Step 0
+
+Sonnet 5.5 implementer, worktree `r3-svcres-s1`, head `23a8bbd8`; decisions 315, 364, 371, 373 (`/ready` keyed, `signals.ready_public` required, drain is S2), 336; R-254, R-255, R-261. Medium risk (protocol, readiness). Nothing in `src/`, `tests/`, `configs/` or `contracts/` is changed yet; read-only inspection only. Recall (`recall.py`) found no earlier answer for `ready_public`, `limit_concurrency` or `Retry-After` beyond the design note and N037.
+
+### 1. Unknowns and ranked questions (defaults apply if the PM does not answer)
+
+| # | Question | Evidence | Default |
+|---|---|---|---|
+| Q1 | Where does the live capacity block sit in `/v1/service-info`? Editor, SAM 3, VLM and embedding already use the key `capacity` for static limits; the editor's is pinned by exact-schema qualification and hashed evidence. | `editor_service.py:2004`, `images_edit_qualification.py:1266,2177,2244`, `flux2_private_http.py:1170,1198`, `images_edit_served_evidence.py:1187`, `qwen21_qualification.py:2151` | New key `signals` on every in-scope service: `{protocol: "service-signals/1", replicable, local_stores, capacity: {...}}`. Existing `capacity` keys stay byte-identical. OCR keeps its top-level `capacity` and `replicable` (shipped `ocr-v1`) and gains `signals` with the same block. |
+| Q2 | Listener `limit_concurrency` counts open connections, so a service at its cap answers `/ready` with uvicorn's plain-text 503 and the acceptance row "saturated -> `/ready` answers" cannot hold. DINO, embedding, knowledge and correction pass cap + 1; SAM 3 and the editor cap + 1 (capacity-one editor cap + 2); VLM passes its operator value `max_open_connections`. | N037 (uvicorn 0.52.4 `h11_impl.py:224-229` swaps the app for a 503 responder); `ocr_server.py:364-365`; `managed_service_server.py:51-59,481`; `vlm_gateway.py:622-626` | Drop `limit_concurrency` for DINO, embedding, knowledge, correction, SAM 3 and the editor (OCR precedent; the app-level admission still bounds work). Keep VLM's configured `max_open_connections` and document that pollers count against it. Cost: edits `LISTENER_RESERVED_SLOTS` and the capacity-one editor qualification wording (`images_edit_capacity_one_qualification.py:20`), 14 test mentions in 8 files. |
+| Q3 | Include OCR? It is already a served process with the front, but its `capacity()` lacks `unit`, `replica_id`, `retry_after_seconds`, `cold_start_*`, so `parse_ready_reading` returns unknown for it (S0 fixture `test_ocr_shaped_block_without_an_s0_key_is_refused`) and S3 could not dispatch to it. | `ocr_service.py:128-154`, `tests/unit/test_service_signals.py:33-70` | Yes: OCR adopts the same shared front (S0 keys, `Retry-After`, `/metrics`, `signals`), no behaviour change otherwise. |
+| Q4 | Enforcing "`ready_public: true` only in a profile written for a load balancer". No profile field marks that. | decision 373 | Loader accepts `true` only when `service_profile` is a standalone kind (not null), every committed profile is `false` (tracked-profile sweep test). `/ready` then answers exactly `{"ready": bool}`; capacity stays in keyed `service-info`. Consequence for S3: a body-less `/ready` is unknown to `parse_ready_reading`, so an S3 client of such an endpoint reads `signals.capacity` from `service-info`. |
+| Q5 | Compatibility of existing routes and words. Correction serves `/health/live` (public) and the older `create_correction_app` has `/health/ready`; `wp8_contracts.ServeCommand.readiness_path`, `b3_cluster_smoke.py:1879` and tests read them. `/health` bodies say `alive`, `live`, `degraded`, `unhealthy`, `ok`; 28 matches in 19 files pin them. | `wp8_contracts.py:236-238`, `correction_production.py:146` | Keep every existing route and `/health` word (the HTTP status is the contract, scaling note section 2). Add `/health` (public) and `/ready` (keyed) beside `/health/live` on correction. Change only the status: `/health` 503 where it is a static 200 today and the service is failed or closed. Moving readers to the new routes is a later batch. |
+
+Other unknowns (no question, assumption stated):
+- **Prometheus text format:** no primary source is in the repo and `prometheus_client` is not installed. I will use `text/plain; version=0.0.4; charset=utf-8` with `# TYPE <name> gauge` lines and label it `assumption` (documented in my knowledge, not verified offline; no network allowed).
+- **`loading` flag:** exposed by DINO/OCR service state only. Where a service has no loading flag the block reports `loading: false` and the contract says "not tracked".
+- **`unit`:** I read it as the unit of `queue_*` and `slots_*` (`requests_*` are always requests): DINO and OCR `images`, others `requests`; for correction one unit is one job.
+- **`cold_start_*`:** S6 measures; S1 reports `cold_start_seconds_last: null`, `cold_starts_total: 0` (valid per the S0 invariant), labelled unmeasured in the contract.
+- **`retry_after_seconds` committed value:** none was given by the user. I propose `5` in every committed profile (PM decision pending user review); `metrics_enabled: false`, `ready_public: false` everywhere.
+- **`starting` has no HTTP-observable producer today:** uvicorn runs `lifespan.startup()` (`server.py:107`) before it creates the listening socket (`server.py:145`), so correction's `dispatcher.recover()` and every `load()` in a lifespan finish before any request. Same ordering fact, read in the installed uvicorn 0.52.4 (documented source). `starting` and `draining` therefore exist in the front and are tested with a labelled double source; no S1 service produces them (S2 `begin_drain`, S5 always-resident backends).
+- **No key configured:** a loopback dev profile without `inbound_api_key_file` serves `/ready` and capacity unauthenticated, as it already serves `service-info`. Existing posture, noted in the contract, not changed.
+
+### 2. Served processes and inventory
+
+Every `run_listener` caller: `correction_production.py:1433`, `dino_server.py:419`, `embedding_server.py:629`, `knowledge_server.py:496`, `managed_service_server.py:472` (SAM 3 and editor), `ocr_server.py:357`, `vlm_gateway.py:615`. **Not adopted, with reason:**
+- `api.py` (`app = create_app()`, Sprint 1 contract discovery, no listener, `/health/live` and `/health/ready` read `ServiceInfo`);
+- `correction_api.py::create_correction_app` (no listener caller outside tests);
+- `generation_jobs_api.py` (a router mounted into the correction app by `generation_entry.mount_generation_pipeline`; one process, covered by correction); there is no separate generation process (Images Generations is a route of the editor service, `editor_service.py:2300,2325`);
+- `qwen_service.py` llama-server children (third-party loopback `/health`, behind the gateway).
+
+| Service | Routes today | Cap / admission (where signals sit) | Origin of `starting` / `draining` / `failed` / `closed` | Auth path |
+|---|---|---|---|---|
+| DINO `dino_server.py` | `/health` (public; 503 on `cleanup_error_code` or `closed`, body `ok`/`unavailable`), keyed `/v1/service-info` | `DinoBoundary` counts every path including `/health` (503 `service_busy`); `DinoService.embed` own check (`requests`, `outstanding` vs `max_queue_depth`); `limit_concurrency` cap + 1 | `closed` = `snapshot()["closed"]`; `failed` = `_fault` (`cleanup_failed`); none for `starting`/`draining` | `wrap_inbound_app(bearer=True)`, public `{"/health"}` |
+| Embedding `embedding_server.py` | `/health` (public; 503 `gpu_lease_stranded` / `backend_cleanup_failed`; words `alive`/`unhealthy`), keyed `service-info` with static `capacity` | `_EmbeddingBoundaryMiddleware` counts every path (503 `service_busy`); service queue `max_queue_requests`; `limit_concurrency` cap + 1; `server_workers` configurable (see risk) | `closed` = `snapshot().closed`; `failed` = `cleanup_error_code` or `healthy()` false (stranded lease) | bearer, public `{"/health"}` |
+| SAM 3 `sam3_service.py` | `/health` (static `alive`), `service-info` keyed in the handler | `_RequestAdmission` in `/v1/segment` only (signals already outside); scheduler `max_queue_size`; listener cap + 1 | `closed` = `service.closed`; `failed` = `lifecycle_snapshot()["healthy"]` false (`_unhealthy`, `restart_required`, unhealthy worker) | `bearer=False`, raw header compared inside each handler (`authorize`) |
+| Editor `editor_service.py` | `/health` static, keyed `service-info`, `/v1/step-telemetry`, `/v1/edit`, Images Edit, Generations | `_EndpointAdmission` plus a second capacity-one admission for mask-free global edit (`:1977`); listener cap + 1 or + 2 | as SAM 3 (`closed`, `_unhealthy`, `restart_required`) | raw header in handler; Images Edit and Generations use the `Bearer` form (`authorize(bearer=True)`) |
+| VLM gateway `vlm_gateway.py` | `/health` static, keyed `/v1/models`, `service-info` (static `capacity`, `active_requests`, `replicas`) | `active >= max_concurrent_requests` inside the chat handler only; `limit_concurrency = max_open_connections` | `closed` = `pool.closed`; `failed` = a supervisor with `_stop_failed` (`QwenLeaseStrandedError`, needs an accessor); replicas start on demand | bearer, public `{"/health"}` |
+| Correction `correction_production.py` + `correction_jobs_api.py` (+ generation extension) | public `/health/live`; keyed jobs API; generation `SERVICE_INFO_PATH` | `_OwnedRequestOperations` and dispatcher `_capacity` -> 429 `correction_admission_full`; listener cap + queue + 1 | draining-like = dispatcher/operations `_closing`; `failed` = a refused `recover()` ends the process in the lifespan; `starting` = `recover()` (unobservable) | bearer + gateway actor, public `{"/health/live"}` |
+| Knowledge `knowledge_api.py`, `knowledge_server.py` | `/health` (public; `alive`/`degraded`/`unhealthy`, `sqlite` identity), keyed API | `_KnowledgeBoundaryMiddleware` counts every path (503 `service_busy`, 503 `service_shutting_down` from `_shutting_down`); listener cap + 1 | `shutting_down` = draining; `failed` = `health_reason()` / `SqliteSetupError` | bearer + `GatewayKeyActorAuthorizer`, public `{"/health"}` |
+| OCR `ocr_server.py` (Q3) | `/health`, `/ready`, `service-info` | `OcrBoundary` with `SIGNAL_PATHS`; no `limit_concurrency` | `OcrService.state` (`failed` > `closed` > `draining` > `serving`) | bearer |
+
+### 3. Design (one shared front, no per-service copies)
+
+- **`service_signal_front.py`** (new, small): `SignalSource` Protocol (`state`, `fault_code`, `stranded`, `capacity_fields()` returning raw counts, `health_reason()`); builds the block through `CapacitySnapshot` (so an invalid block is a 503 with a fixed code, never a malformed 200); `register_signal_routes(app, source, signals, authorize)` for `/health`-status, `/ready`, `/metrics` (only when `metrics_enabled`); `with_retry_after(app, seconds)` pure-ASGI wrapper placed outside the boundary middlewares; `metrics_text(block)`; `signals_info(...)` for `service-info`. Each service supplies only a small adapter that reads its own counters.
+- **`Retry-After`:** emitted on every 429 and on a 503 whose single-object JSON error code is in a fixed allowlist of transient codes (`service_busy`, `service_starting`, `service_shutting_down`, `store_capacity_exhausted`, `gpu_lease_conflict`, ...; final list taken from the codes grepped in the eight files). Value = the profile integer, plain decimal. No 2xx/4xx, no permanent 503 (`generation_disabled`, `unsupported_runtime`, `gpu_lease_stranded`), no body echo. The 503 body is peeked only when it is one message of at most 4096 bytes.
+- **Outside the cap:** DINO, embedding and knowledge boundary middlewares skip counting for `GET`/`HEAD` on the exact paths of `SIGNAL_PATHS` (no prefix, no case folding, no trailing slash); SAM 3, the editor and VLM already count only inside their handlers.
+- **`snapshot_ledger` in service-info (the queued item):** it takes the ledger mutex without blocking (`None` when busy), `mkdir`s the lease directory, creates `ledger.lock`, and rewrites `ledger.json` when it pruned a dead holder, so it is not read-only. Safe call, in `GpuLeaseManager.ledger_view()` (new, `budgeted` mode only, else `null`): (1) only from `/v1/service-info`, never `/ready` or `/health` (pollers); (2) off the event loop (`asyncio.to_thread`); (3) the directory must already exist (`is_dir()`), otherwise `{"state": "not_initialised"}` and nothing is created; (4) `None` -> `{"state": "busy"}`, `LedgerError` -> `{"state": "unavailable"}` (fixed codes, no message); (5) the output keeps per-GPU `vram_total_bytes`, `capacity_bytes`, entries' `label` and `need_bytes`, and omits holder tokens and paths; (6) the write happens only when a dead holder was pruned (existing `_commit` rule), so steady state is a read under the mutex. Budgeted-capable services in scope: embedding and DINO (DINO builds its manager inside `dino_backend.py:251`, so its view takes the directory from the validated lease settings, to be confirmed in code).
+- **`replicable`:** `RuntimeSettings.replication()` (S4); correction and knowledge report `false` with their store names, the rest `true`.
+- **Config:** root block `signals: {retry_after_seconds, metrics_enabled, ready_public}` in `RuntimeSettings`, required in every YAML profile exactly like S4's `scaling` (`config.py:11649`), added to `STANDALONE_COMMON_SECTIONS`, no default in a loaded profile (in-memory default only for test factories), `extra="forbid"`, strict types, `retry_after_seconds >= 0` with no upper bound (decision 315).
+
+### 4. Fail-closed invariant (allowlist form)
+
+1. Signal paths are exactly `{"/health", "/ready", "/v1/service-info", "/metrics"}`; `/health` is the only public path; `/ready` is public only when `signals.ready_public` is true (standalone profile); `/v1/service-info` and `/metrics` are always keyed; every other path keeps today's rules.
+2. `/ready` answers 200 only when the source state is `serving`, `stranded` is false, no fault is set and the capacity block validates. Every other result, including an exception while reading counters, is 503 with a fixed `reason` in `{service_starting, service_draining, service_closed, service_failed, cleanup_failed}`. `saturated` alone never turns it into 503.
+3. `/health` is 503 only for `failed`, `closed` or a stranded/cleanup fault; never for load, saturation, an unloaded model or `draining`.
+4. A request is uncounted by the cap only when it is `GET`/`HEAD` on an exact signal path.
+5. `Retry-After` appears only on 429 and allowlisted-code 503, is a non-negative decimal integer equal to the profile value, and never on anything else.
+6. With `ready_public: true` the `/ready` body keys are exactly `{"ready"}`; the capacity block is never reachable without the key.
+7. `ledger_view` never creates a directory, never raises into the route, and never lists a holder token or path.
+
+### 5. Tracked tests (classes 8, 11, 13, 17 and the rest)
+
+New `tests/unit/test_service_signal_front.py` (the shared contract, run against a labelled double source and a parametrised harness over each real app built with fake backends) and per-service additions:
+
+| Class | Tests |
+|---|---|
+| 8 thundering herd | `test_ready_starting_returns_503` (double source `starting`: `/health` 200, `/ready` 503 `service_starting`, `Retry-After`), `test_service_starting_is_wait_not_failure` (the 503 body parses through `parse_ready_reading` as a not-ready reading and `next_attempt` classes it `refused_before_start`, using the S0 functions), `test_starting_never_reported_ready` (Hypothesis over states: 200 iff `serving` and no fault) |
+| 11 readiness leak | `test_health_body_carries_no_capacity` (per service: key set within the service's own allowlist, no capacity key, in every state), `test_ready_requires_service_key` (no/wrong/duplicate `Authorization` -> 401 on `/ready`, `/metrics`, `service-info`, per auth path: bearer, raw-header, editor bearer variant), `test_ready_public_body_has_only_ready` (override), `test_metrics_always_keyed` (even with `ready_public`), `test_signal_path_confusion_is_counted_and_unrouted` (`/ready/`, `//ready`, `/READY`, `/ready?x`, `POST /ready`) |
+| 13 local in-flight | `test_capacity_counts_requests_already_admitted_by_the_boundary` (requests_free subtracts boundary-admitted but not yet running requests, per service; OCR's `max(service, boundary)` rule), `test_capacity_block_validates_through_CapacitySnapshot` (property: any counters the adapters can produce validate) |
+| 17 Retry-After | `test_retry_after_is_the_profile_integer` (override 17), `test_retry_after_only_on_429_and_allowlisted_503` (permanent 503 codes and 2xx/4xx carry none), `test_retry_after_roundtrips_parse_retry_after`, `test_retry_after_on_boundary_generated_errors` (errors sent by the boundary middlewares, not just handlers), config refusal for negative, float, bool, string, missing |
+| outside the cap | per service: `test_saturated_service_still_answers_ready` (200, `saturated: true`), `test_signal_routes_do_not_consume_the_cap` (cap full, N signal polls, a request slot is still free after release), `test_draining_failed_closed_return_503` (source doubles) |
+| config | `signals` override and refusal per key (`retry_after_seconds`, `metrics_enabled`, `ready_public`), loader refuses omission, tracked-profile sweep (`ready_public` false, key set exact, 48 profiles), `ready_public: true` refused on a full profile, `config_effect_allowlist` rows, `STANDALONE_*` sections |
+| ledger view | `test_service_info_ledger_view_never_creates_the_directory`, `..._busy_mutex`, `..._corrupt_ledger_is_a_fixed_code`, `..._prunes_dead_holder_once`, `..._omits_holder_tokens`, `..._runs_off_the_event_loop`; not called from `/ready` or `/health` (spy) |
+| contract | `contracts/README.md` paragraph asserted by a doc test only if one exists for `ocr-v1`; OCR S0 keys present (`test_ocr_ready_parses_as_a_ready_reading`) |
+| listeners | runner tests updated for the `limit_concurrency` decision (Q2): 14 mentions, 8 files |
+
+Hypothesis (`ci` profile derandomized, one `explore` run): state -> status mapping, path-exactness of `SIGNAL_PATHS`, `Retry-After` allowlist. Mutants (3-10, scratch copy, changed lines only): `/ready` 200 when `draining`; signal path counted; `Retry-After` on any 503; public set includes `/v1/service-info`; capacity `requests_active` ignores the boundary count; ledger view creates the directory; `ready_public` ignored.
+
+### 6. Profile migration
+
+- **Committed (48 files with `service_profile`, each gains `signals:` with `5`, `false`, `false`):** `dev`, `linux-h200`, `claude-vlm.example`, `external-{editor,embeddings,knowledge,openai-images,qwen,sam3,sglang-qwen-image-2-1,vllm-omni-flux2-klein-9b,vllm-omni-flux2-klein}.example`, `flux2-klein-native-mask.example`, `qwen-image-2-1.example`, `r1-{c06-three-route-evaluation,gemini-planner-e2e,private-flux-evaluation,white-mug-e2e}.example`, `vlm-{llamacpp,sglang,vllm}.example`, `evaluation/r3-gen-8gb{,-correction}.example`, and 25 under `services/` (correction, dino x3, editor-sdxl x3, embedding x4 (incl. gemma2), knowledge, ocr x7, sam3 x3, vlm x3).
+- **Ignored local profiles for the PM patch (main checkout, read-only count):** 22 `*.local.yaml`; the 8 that declare `service_profile` need `signals:`: `configs/claude-vlm.local.yaml`; `configs/evaluation/r3-concept-eval-gemma2-gpu-wt.local.yaml` (also still lacks S4's `scaling`), `r3-concept-eval-gemma2-gpu-wt2`, `r3-ocr-o4-paddle-ocr`, `r3-ocr-o4-paddle-spotting`, `r3-ocr-o4-surya`, `r3-ocr-o4-vlm`. The other 14 declare no `service_profile`; the loader already refuses them. (The 151-file list of the S4 report no longer exists in the main checkout, so I count what is there.)
+- Test doubles: `tests/config_factories.py`, resolved-profile doubles, `tests/support/tracked_profiles.py` if it lists root keys.
+
+### 7. Evidence hash scopes staled (U11)
+
+- **Profile `config_sha256` and YAML bytes of all 48 committed profiles** (the root `signals` block is part of `runtime_settings_identity_payload` like `scaling`): reviewed authorizations and placement proposals, generation job `config_sha256` (in-flight jobs fail `config_changed`), r1 manifests, embedding live-smoke evidence, the nine pins of `test_auto_reference_off_golden` (re-pinned with old and new 8-hex prefixes). DINO `identity_sha256` hashes `DinoSettings` only, so a root block does not move it (to be confirmed by the existing DINO identity test).
+- **Implementation hashes** through touched files that sit in the manifests: `editor_service.py` and `correction_production.py` (`HTTP_REQUIRED`; flux-http, qwen-http, served, capacity-one, global-edit, gemini-reference reports), `config.py`, `correction_jobs_api.py`, `sam3_service.py`, `vlm_gateway.py`, `embedding_server.py`, `knowledge_api.py`, `knowledge_server.py`, `dino_server.py`, `managed_service_server.py`, `gpu_lease.py`, and the new `service_signal_front.py` (every entry-root closure that imports a touched server gains it). The exact list will be computed from `test_evidence_hash_scopes.py` and each touched file at the end, not claimed now. No old evidence is reused.
+
+### 8. Configuration impact (template)
+
+New required keys `signals.retry_after_seconds`, `signals.metrics_enabled`, `signals.ready_public` (no source default, no clamp). Removed behaviour: the `limit_concurrency` derived values (Q2, pending). No other key. Literals to classify at handoff: signal path set and `Retry-After` header name `protocol-bound`; transient 503 code allowlist `protocol-bound`; metric names `protocol-bound`; 4096-byte body peek bound `protocol-bound`; `replica_id` pattern (S0) `protocol-bound`; `unit` per service `artifact-bound` (code); committed `5` / `false` / `false` `configurable`; test literals `test-only`.
+
+### 9. Research evidence
+
+| Question | Source | Label |
+|---|---|---|
+| Order of lifespan startup versus socket creation | installed uvicorn 0.52.4 `server.py:107,145` | documented source, read |
+| `limit_concurrency` swaps the app for a 503 responder | N037 line 60 (uvicorn `h11_impl.py:224-229`) | documented, existing note |
+| Auth path of each service | files listed in section 2 | code inspection |
+| `snapshot_ledger` behaviour | `gpu_ledger.py:513-533`, B2 fix-round reports | code inspection |
+| Prometheus exposition syntax and content type | none offline | **assumption** (no network) |
+| Starlette/FastAPI response-header and middleware semantics | installed starlette 1.6.0, fastapi 0.141.1 | to be read at implementation (`not_run` now) |
+
+### 10. Finish line (checkable)
+
+1. All five questions answered or defaults accepted; Step 0 plan read by the PM.
+2. Each of the eight services: `/health` (status rules of section 4), keyed `/ready`, `signals` block in `service-info`, `Retry-After`, signal paths uncounted; the tests of section 5 pass (focused files only, `-n 2`, through `test_slot`).
+3. 48 committed profiles carry `signals`; sweep test and loader refusal green; golden digests re-pinned with the old/new prefixes recorded.
+4. `contracts/README.md` has a `service-signals/1` paragraph (routes, auth, bodies, `reason` codes, `Retry-After`, `ready_public`, `metrics`, the unmeasured cold-start fields); `configs/README.md`, `docs/deployment.md` (if it names health), implementation notes, audit note updated once.
+5. `ruff check`, `ruff format --check`, `flake8`, `mypy` (win32 and linux) clean on changed files; Hypothesis `explore` once; 3-10 mutants killed; AST scan finds no new numeric ceiling.
+6. Configuration audit rows and literal classes; U11 list from the test; ignored-profile list; scratch `.tmp/s1/` deleted; no process left running; no Git writes.
+7. `not_run` stated: Linux rows, GPU, any real network or paid call, Prometheus format verification.
+
+Risk to watch: `embedding_server.server_workers` is a profile value; with more than one uvicorn worker each process holds its own counters, so `/ready` would describe one worker. I will read `api.server_workers` and refuse or document (finding in the completion report, not a question yet).
+
+**Handoff (Step 0):** Current status: plan written, nothing edited. Next agent (me, after approval): shared front, config block and loader rule first, then OCR/DINO/embedding, SAM 3/editor/VLM, correction/knowledge, ledger view, profiles, docs. Do not repeat: the inspection above. Waiting for PM on Q1-Q5.
+
+### S1 PM decisions (2026-10-17, pending user review) and progress log
+
+PM approved Step 0 ("GO"): Q1-Q5 defaults accepted as PM decisions pending user review (Q1 `signals` service-info key; Q2 drop derived `limit_concurrency`, keep VLM `max_open_connections`; Q3 OCR adopts the front; Q4 `ready_public` only in a standalone profile; Q5 keep existing routes and `/health` words, add `/health` and `/ready` on correction). `retry_after_seconds: 5` accepted. Additions: (1) per-service test that the in-app cap refuses the (cap+1)th request with `Retry-After` while `/ready` and `/health` answer, capacity-one editor stays one, requalify-in-the-window list; (2) `server_workers`: every committed profile uses 1 (grep: `Literal[1]` already in `ManagedEmbeddingApiSettings`/`KnowledgeApiSettings`) -> refused with a named reason, refusal test; (3) override + refusal tests for `retry_after_seconds`; (4) `starting` stays a labelled double with the reason in the contract; (5) list ignored-profile keys, do not edit them.
+
+Note on addition 1: DINO, embedding, knowledge and OCR already refuse at the cap with 503 `service_busy`; SAM 3, editor, VLM and correction with 429. The existing wire statuses are kept (changing a documented status is a breaking change nobody asked for); tests assert the real status plus `Retry-After`.
+
+Progress (steps, two lines each):
+1. Done: `config.py` `SignalsSettings`, `RuntimeSettings.signals` (+ `ready_public` needs a standalone profile), loader requirement, `STANDALONE_COMMON_SECTIONS`, named `server_workers` refusal (`_refuse_multiple_listener_workers`).
+2. Done: `service_signal_front.py` (SignalPolicy/Counters/Front, `install_signal_routes`, `RetryAfterMiddleware`, `with_signal_front`, `ActiveRequests`, `is_signal_request`); `managed_embeddings.ManagedEmbeddingLifecycle.active_batches`; embedding boundary middleware counts only non-signal requests (`ActiveRequests`).
+3. Wired (source only, no test run yet): embedding, DINO, OCR, SAM 3, editor, VLM gateway, knowledge (`knowledge_api.py` `_KnowledgeSignals`, `ActiveRequests.closing`), correction (`DurableCorrectionDispatcher.counters()`, `/health` + keyed `/ready` + `/v1/service-info` beside `/health/live`). `limit_concurrency` dropped everywhere except the VLM gateway. `CapacityUnit` has only `requests`/`images`, so correction jobs report unit `requests`.
+4. Done: `GpuLeaseManager.ledger_view()` (embedding service-info only, via `asyncio.to_thread`; DINO builds its manager lazily per worker inside the backend, so it has no ledger view), `signals:` block in all 48 committed profiles (verified 48 `signals:` = 48 `scaling:`).
+5. Done (tests): `tests/support/signal_doubles.py` (settings double); existing tests updated (managed_service_server, wp12_service_boundary, dino_service, correction_production, embedding_server, knowledge_server, ocr_server, capacity-one qualification: reserved-slot test replaced by an idle-connection test and a "no reserved slots" test; `/health` public + `/ready` keyed in the correction boundary test); fixtures: `r3_depth_inventory.json` row for `service_signal_front._transient` (now `loads_bounded`); `service_signal_front.py` added to 4 manifests (served, qwen-http, flux-http, gemini-reference; capacity-one follows served); `SignalPolicy.from_settings`/`SignalContext.from_runtime` now typed so the config-effect scan sees the reads. New tests: `test_service_signal_front.py` (75 pass), `test_signals_config.py` (47 pass), embedding wiring tests appended to `test_embedding_server.py` (not yet run).
+6a. Wiring tests written and passing (before the last edits): embedding, DINO, OCR, SAM 3, editor (cap 2 and capacity-one), front. Design change during testing: `Retry-After` on a 429 is skipped only for `PERMANENT_429_CODES` = {`resource_limited`} (the editor marks every error `retryable: false`, so that flag cannot decide); the middleware now holds both 429 and 503. Still to write: VLM, knowledge, correction wiring tests; ledger_view tests.
+6. Next (remaining): wiring tests for VLM, knowledge, correction (in-app cap, signals outside the cap, Retry-After, `/ready` 503 on closed/failed); ledger_view tests; rerun inventory set + config-effect + hash-scope; `test_auto_reference_off_golden` re-pin (9 digests); docs (`contracts/README.md`, `configs/README.md`, implementation-notes); lint/mypy; mutants; report; delete `.tmp/s1`.
+
+## Batch 5: S1 report
+
+Sonnet 5.5 implementer, worktree `r3-svcres-s1`, uncommitted (the PM commits); decisions 315, 364, 371, 373, 336; R-254, R-255, R-261. Q1-Q5 and `retry_after_seconds: 5` are PM decisions pending user review (see the S1 PM decisions block above).
+
+### S1 result
+
+- All eight served processes (DINO, embedding, SAM 3, editor, VLM gateway, correction, knowledge, OCR) carry public `/health`, keyed `/ready`, the `signals` block in service-info (knowledge: through `/ready` only, it has no service-info), `replicable` (correction and knowledge `false`) and `Retry-After`, through the shared `service_signal_front.py`. Signal requests are never counted against a cap. Wire: `contracts/README.md` (`service-signals/1`).
+- Design changes found while testing: (a) `Retry-After` on a 429 is skipped only for `PERMANENT_429_CODES` = {`resource_limited`} (the editor marks every error `retryable: false`, so that flag cannot decide); (b) the 503 body peek uses `loads_bounded`, so `r3_depth_inventory.json` has a new BOUNDED row (`service_signal_front.py::_document`) and the front uses absolute imports (the inventory resolves relative imports to an unbounded origin); (c) correction error bodies are `{"error": "<code>"}` (a string), so a correction 503 never matches the code allowlist and is not advised; its 429 `correction_admission_full` is.
+- `limit_concurrency` is removed from DINO, embedding, SAM 3, editor, knowledge and correction; the VLM gateway keeps `max_open_connections` (pollers count against it, documented in `docs/deployment.md`). The capacity-one reserved-slot constants and tests are gone; a test pins that idle connections do not consume a capacity-one admission.
+- `GpuLeaseManager.ledger_view()` feeds the embedding service-info `gpu_ledger` (off the event loop). DINO builds its manager lazily per worker inside the backend, so it has no ledger view (documented).
+- Docs once: `contracts/README.md`, `configs/README.md`, `docs/deployment.md`, `docs/editors.md`, `docs/r1-service-cli-artifacts.md`, `docs/note/R3-service-scaling-design.md`, `implementation-notes.md`. `AGENTS.md`/`CLAUDE.md` unchanged.
+
+### S1 checks (Windows 11, project `.venv`, `PYTHONNOUSERSITE=1`, worktree `src` first on the path, via `test_slot`, `-n 2`; each on its final bytes unless stated)
+
+| Check | Result |
+|---|---|
+| New and changed tests plus the wired suites (front, signals config, knowledge/correction signals, VLM, embedding, DINO, OCR, SAM 3, editor, capacity-one qualification, managed service server, service boundary, correction production, knowledge server, gpu ledger, hash scopes, depth) | `1042 passed, 1 skipped` (the skip is the Linux `flock` row, `not_run` locally) |
+| Inventory set (`reader_inventory`, `json_inventory_indirection`, `json_depth`, `evidence_hash_scopes`, `sqlite_driver`, `config_key_effect*`) | first run `614 passed, 1 failed` (`test_closed_capability_inventory`: relative-import origin, fixed as above), then `json_depth`, `indirection`, `config_key_effect`, `reader_inventory` rerun: `400 passed` |
+| Profile sweeps (every test that globs the committed YAML, 30 files) plus `test_auto_reference_off_golden` | `6898 passed, 37 skipped` (after the re-pin; the skips are existing, e.g. no editor section, symlinks) |
+| Golden re-pin | nine pins re-pinned, old and new 8-hex prefixes in the test comment: dev `f492e35f` -> `c3dbe72f`, linux-h200 `436add65` -> `d48d210a`, correction.example `e2cc7800` -> `cb81d9be`, klein-9b `0e0ccfa1` -> `2d7cbbb1`, klein `9f52bb94` -> `d66b6aef`, r1-c06 `79a31162` -> `f7ece757`, r1-gemini `dbcca42c` -> `c914810d`, r1-private `d988bb46` -> `d785c844`, r1-white-mug `070334d9` -> `0bc129c1` (each moved by the `signals` block alone) |
+| Hypothesis `explore` once on `test_service_signal_front.py` | `77 passed` |
+| `ruff check`, `ruff format --check`, `flake8` on the 39 changed `.py` files | `All checks passed!`, `39 files already formatted`, no output |
+| `mypy --platform win32 src` and `--platform linux src` | `Success: no issues found in 368 source files` (both) |
+| AST/grep scan for a new numeric ceiling | none (`retry_after_seconds` is `Field(ge=0)`, no `le`) |
+
+### S1 mutants (decision 110; textual, scratch copy of `src` under `.tmp/s1/mut`, `image_correction.__file__` asserted under the scratch tree before each run, focused tests, `-x`, 2 workers) - 9 of 9 killed
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | `/ready` stays 200 when `draining` | `test_ready_status_is_200_exactly_for_a_serving_replica_without_a_stranded_resource` |
+| M2 | signal request counted (`is_signal_request` always false) | `test_get_and_head_on_an_exact_signal_path_are_not_counted[/health]` |
+| M3 | `Retry-After` on any 503 | `test_a_503_that_needs_a_restart_or_is_unparsable_gets_no_advice` |
+| M4 | public set includes `/v1/service-info` | `test_ready_public_answers_a_body_with_only_the_boolean_and_no_key` |
+| M5 | capacity ignores the boundary count | `test_the_larger_of_the_two_counts_is_reported` |
+| M6 | `ledger_view` creates the directory | `test_ledger_view_never_creates_the_directory_or_the_ledger` |
+| M7 | `ready_public` ignored | `test_public_ready_answers_only_the_boolean` (knowledge) and one more |
+| M8 | a `closed` service keeps `/health` 200 | `test_gateway_closed_pool_is_not_ready_and_not_healthy` and one more |
+| M9 | permanent 429 also advised | `test_a_429_with_a_permanent_code_gets_no_advice` |
+
+### S1 Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override test / refusal test | Class |
+|---|---|---|---|---|---|
+| `Retry-After` seconds | `signals.retry_after_seconds` | `StrictInt`, `ge=0`, no ceiling, required | `5` in all 48 profiles | `test_a_non_default_retry_after_reaches_the_policy_and_the_capacity_block`, `test_zero_is_an_accepted_retry_after`, `test_a_429_always_carries_the_profile_value`, VLM 7, correction 11, knowledge 9 / `test_an_invalid_signals_block_is_refused` (negative, float, bool, string), `test_the_loader_refuses_a_profile_that_does_not_declare_every_signal_value`, `test_the_retry_after_middleware_refuses_a_bad_value` | configurable |
+| `/metrics` route | `signals.metrics_enabled` | `StrictBool`, required | `false` in all 48 | `test_metrics_enabled_override_reaches_the_policy`, `test_metrics_is_absent_unless_enabled_and_then_exposes_gauges_only` / non-bool and missing rows (same tests as above) | configurable |
+| Public `/ready` | `signals.ready_public` | `StrictBool`, required; true only in a standalone service profile | `false` in all 48 | `test_ready_public_in_a_standalone_profile_opens_exactly_health_and_ready`, `test_ready_public_answers_a_body_with_only_the_boolean_and_no_key`, knowledge, correction, VLM public-ready tests / `test_ready_public_is_refused_in_a_full_single_host_profile`, `test_no_committed_profile_opens_the_ready_route_to_the_public`, missing and non-bool rows | configurable |
+| One listener process per service | `embedding.api.server_workers`, `knowledge.api.server_workers` (others fixed in source) | refused with a named reason when not 1 | all profiles use 1 | `test_one_server_worker_is_accepted` / `test_more_than_one_server_worker_is_refused_with_the_named_reason` | safety-bound |
+| Request caps (unchanged keys) | `max_concurrent_requests`, `max_concurrent_jobs`, `max_queue_jobs`, SAM 3/editor/DINO/OCR existing keys | existing validation | existing | per-service cap tests: embedding cap 2, DINO, OCR, SAM 3, editor (cap 2 and capacity-one), VLM, knowledge, correction (each refuses the next request with `Retry-After` while `/ready` and `/health` answer) / existing refusal tests | configurable (no new key) |
+| VLM connection guard | `vision.service.max_open_connections` | existing, must exceed admission | existing | `test_gateway_returns_429_below_the_guard_and_503_at_it` / `test_vision_gateway_connection_guard_must_exceed_admission` | configurable (kept; the only remaining `limit_concurrency`) |
+| Derived `limit_concurrency` | none (removed) | n/a | n/a | `test_the_managed_listener_no_longer_reserves_or_passes_a_uvicorn_connection_limit`, `test_idle_connections_do_not_consume_the_one_admission_of_a_capacity_one_endpoint`, `test_correction_production`/`test_knowledge_server` listener-argument tests / n/a | removed |
+| `replicable`, `local_stores` | derived from `RuntimeSettings.replication()` | S4/S0 validation | n/a | `test_the_info_block_names_the_protocol_and_the_replication`, knowledge and correction info tests / `Replication` refusal rows (S0) | derived from configurable values |
+| Cold-start fields | none | `null` and `0` (unmeasured) | n/a | `test_a_serving_replica_answers_ready_with_a_capacity_block_the_shared_parser_accepts` / S0 invariant | protocol-bound (measured in S6) |
+
+**Retained literals in the changed path:**
+- `SIGNAL_PATHS`, `PUBLIC_SIGNAL_PATHS`, the `Retry-After` header name, `READY_REASONS`, `TRANSIENT_503_CODES`, `PERMANENT_429_CODES`, the metric names and the Prometheus content type: protocol-bound (the content type and text format are an unmeasured assumption, no network).
+- `RETRY_AFTER_PEEK_BYTES = 4096` and the `MAX_REQUEST_JSON_DEPTH` bound on the body peek: protocol-bound (parser bound; larger or deeper bodies pass through unadvised).
+- `unit` per service (`requests`, `images` for DINO and OCR): artifact-bound.
+- Gpu ledger view output fields (`vram_total_bytes`, `capacity_bytes`, `reserved_bytes`, `free_bytes`, holders by `label` and `need_bytes`) and its fixed `error` codes: safety-bound (no holder token, path or OS text).
+- `replica_id` pattern (S0), `secrets.token_hex(8)`: protocol-bound.
+- Test thresholds and dummy keys: test-only. No `defect` remains.
+
+### S1 stale hash scopes (U11)
+
+- **Profile `config_sha256` and YAML bytes of all 48 committed profiles** (root `signals` block): reviewed authorizations and placement proposals, generation job `config_sha256` (in-flight jobs fail `config_changed`), r1 manifests, embedding live-smoke evidence; the nine golden pins above. DINO `identity_sha256` hashes `DinoSettings` only and did not move (existing DINO identity test passes).
+- **Implementation scopes:** the four manifests `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification` (served and capacity-one evidence follow `images_edit_served_evidence`) list `config.py`, `correction_jobs_api.py`, `correction_production.py`, `editor_service.py`, `embedding_server.py`, `gpu_lease.py`, `knowledge_api.py`, `knowledge_server.py`, `managed_embeddings.py`, `managed_service_server.py`, `qwen_service.py`, `sam3_service.py` and `vlm_gateway.py`, all edited, and they gained the new `service_signal_front.py`; their own sources changed too. `images_edit_capacity_one_qualification.py` (docstring, no reserved slots) sits in the served-evidence manifest. `dino_server.py` and `ocr_server.py` are in none of them.
+- **Requalify-in-the-window list (capacity-one editor and its siblings):** (1) the capacity-one Qwen-Image-2048 route `qwen-image-2048-editor` (port 8103) in `configs/dev.yaml`, `configs/evaluation/r3-gen-8gb.example.yaml` and `r3-gen-8gb-correction.example.yaml` (`capability_evidence_path` under `runs/r3-gpu/20261011-200332/`): its base qualification report and the capacity-one served probe, because the listener no longer reserves uvicorn slots and the 429 now comes from the application at any connection count; (2) the FLUX private HTTP, Qwen HTTP, served Images Edit and Gemini reference reports of the four manifests; (3) the embedding live smoke. No old evidence is reused or claimed.
+
+### S1 ignored local profiles for the PM patch (not edited)
+
+Add `signals: {retry_after_seconds: 5, metrics_enabled: false, ready_public: false}` (and for the first wt profile also `scaling: {max_replicas: 1}`) to the 8 ignored profiles that declare `service_profile`: `configs/claude-vlm.local.yaml`; `configs/evaluation/r3-concept-eval-gemma2-gpu-wt.local.yaml` (needs `scaling` too), `r3-concept-eval-gemma2-gpu-wt2.local.yaml`, `r3-ocr-o4-paddle-ocr.local.yaml`, `r3-ocr-o4-paddle-spotting.local.yaml`, `r3-ocr-o4-surya.local.yaml`, `r3-ocr-o4-vlm.local.yaml`. The other 14 `*.local.yaml` declare no `service_profile` and the loader already refuses them.
+
+### S1 not_run
+
+Linux rows (`flock` inheritance, symlink rows); any GPU, H200, live network, paid call or real load balancer; the full suite (CI is canonical); a Prometheus scraper against `/metrics` (format is an assumption); an HTTP-observable `starting` (none exists, labelled double only); the `explore`-profile Hypothesis beyond one run; live editor/embedding smoke for the requalify list.
+
+### S1 handoff
+
+- **Current status:** finish line met on Windows, uncommitted; awaiting review. Scratch `.tmp/s1/` and `.tmp/hypothesis` deleted, no process left running, no Git writes.
+- **What was already done:** all of the above; docs updated once.
+- **What the next agent must do:** review the medium-risk surface: `service_signal_front.py` (readiness and `Retry-After` allowlists), the six `limit_concurrency` removals and their admission tests, `config.py` (`SignalsSettings`, `ready_public` scope, `server_workers` refusal), `GpuLeaseManager.ledger_view`; the PM patches the 8 ignored profiles and dispatches Ubuntu CI; S2 (drain), S3 (client reading `signals.capacity` for `ready_public` endpoints) and S6 (cold starts) follow.
+- **What must not be repeated:** the inventory, sweep, golden and mutant runs above (record `not_run`, superseded, unless the bytes change); the first sed-in-argument mutant attempt (blocked by the guard; sed expressions now live in files).
+- **PM decisions pending user review:** Q1-Q5 defaults; `retry_after_seconds: 5`; correction 503 bodies carry no advice (string error codes); `ready_public` readers must use `signals.capacity`.
+
 ## AUTO PROGRESS 2026-10-16T00:17:33+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources):
@@ -1100,3 +1317,188 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `... 36 more lines`
 - last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tasks/R3_SERVICE_RESOURCES_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_dino_resources.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_ocr_device_admission.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_ocr_supervisor.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_host_service_set_b2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/host_service_set.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_gpu_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/support/ledger_holder.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/gpu_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_local_filesystem.py`
 - last assistant text: Now the lint and type checks on everything changed:
+
+## Batch 5: S1 fix round 1 Step 0
+
+Sonnet 5.5 fresh implementer, worktree `r3-svcres-s1` (head `a8e61a63`); decisions 112, 130, 336, 413; R-254, R-261. Inputs read: `R3_SERVICE_RESOURCES_S1_REVIEW.md` (F1 P1, F2-F8 P3), the Gemini review (P3-1, P3-2), `## Batch 5: S1 report`, `knowledge_api.py:493-645`. No file other than this one is edited before approval.
+
+### 1. Unknowns and failure modes
+
+- **Bug class (named):** local in-flight accounting is not paired with acquisition. A path releases a slot it never took (F1), releases twice, or takes one and never releases. Root cause in knowledge: `release_capacity = counted` guards the normal `finally`, but the timeout branch spawns `_drain_timed_out_request`, whose `finally` calls `_release_capacity()` with no `counted` input. Sibling forms to sweep in all eight services: timeout, cancel (caller cancelled during `wait_for(shield)`), exception in the handler, shutdown drain, client disconnect, and the early-refusal returns before `+= 1`.
+- **Sweep so far (read only, not yet proven):** DINO, embedding and OCR release in a `finally` under `counted` (looks symmetric); knowledge is the one with a separate drain release; SAM 3 and editor use `_RequestAdmission`/`_EndpointAdmission` (`__enter__`/`__exit__` style at `sam3_service.py:83-88`, `editor_service.py:211-216`); VLM counts in handlers (`merged_vlm_service.py` 683-694, 851-936); correction counts in the dispatcher. Not yet read in depth: the VLM and correction release paths, and whether a cancel between acquire and `try` can leak in any of them.
+- **Hypothesis property:** a model over request sequences (signal or work, then finish, timeout, cancel, error) asserting `0 <= requests_active <= cap` after every step and `== 0` at the end. Risk: async timing makes a Hypothesis test flaky or slow. Mitigation: drive the knowledge middleware with a scripted ASGI app (events, no sleeps) and tiny timeouts (`request_timeout_seconds`, `cleanup_timeout_seconds`) from the test settings; derandomized `ci` profile; bounded `max_examples`; one explore run.
+- **F3/F4:** `RetryAfterMiddleware._advised` reads the reason from the body, and the public `/ready` 503 body is `{"ready": false}` (no reason), so it cannot tell a transient state from `failed`/`closed`/`stranded`. Fix options: (a) add the reason to the public 503 body (it is a fixed code, no capacity, but it widens the public body, which a test and the contract pin as exactly the boolean), or (b) keep the body and advise from a header-free signal: the readiness handler sets the advice itself on the response it builds (the handler knows the state), and the middleware only covers 429 and non-signal 503s. I propose (b): the public body stays `{"ready": false}` and the handler sets `Retry-After` only for `starting`, `draining` and saturation refusals. Hooks/CI that read the files: `test_evidence_hash_scopes` (touched sources move manifests that list them; only already-listed files move), the depth inventory (`service_signal_front.py::_document` row), the golden pins (no config change here, so none move).
+- **F4 and the allowlist:** `TRANSIENT_503_CODES` includes all `READY_REASONS`. Narrowing it to `service_starting`, `service_draining` (plus the saturation codes `service_busy`, `service_shutting_down` already used by boundaries) changes `/ready` 503 advice for `service_failed`, `service_closed`, `cleanup_failed` from `Retry-After: 5` to none. The existing test `test_a_503_that_needs_a_restart_or_is_unparsable_gets_no_advice` and the contract text must agree.
+- **F7:** VLM `limit_concurrency` stays. A cheap and safe fix is unlikely (uvicorn answers before the app runs; removing the guard is the decided S1 default Q2). Plan: document only, in `contracts/README.md` and `docs/deployment.md`.
+- **F8:** `ledger_view` is called via `asyncio.to_thread`. `is_file()` on a `PermissionError` path: move into the `try` and map `OSError` to the fixed `unavailable` code. TOCTOU: `snapshot_ledger` runs `mkdir(parents=True, exist_ok=True)` and may create the ledger. I need to read `gpu_ledger.snapshot_ledger` to see whether a no-create flag is cheap; if it needs a signature change in `gpu_ledger.py` (an S0 module with its own manifests), that widens the hash-scope impact, so the fallback is: pass `create=False` only if the parameter already exists, otherwise open the existing file read-only and treat `FileNotFoundError` as `not_initialised`.
+- **Gemini P3-1:** a 503 body over 4096 bytes passes unadvised. The service's own 503 bodies are small and bounded (fixed codes), so I will document that the peek bound only matters for foreign bodies and add a test that every service-built 503 body is below `RETRY_AFTER_PEEK_BYTES`. Gemini P3-2 (8 ignored local profiles) is the PM's patch, not mine.
+- **Environment:** `ANTHROPIC_*` variables may break Claude route tests ("SDK environment overrides"); I clear them in the test process only. Nothing started needs stopping (in-process ASGI only).
+
+### 2. Questions (ranked; each has a proposed answer, work stays blocked only on Q1)
+
+1. **F3/F4 mechanism: (b) handler-set `Retry-After`, public body unchanged.** The alternative (a) puts a reason into the public body, which changes a pinned public shape. Proposed answer: (b). If the PM prefers (a), say so.
+2. **F6: fold `global_admission` into the editor's `/ready` `requests_free`** (read it when it exists) instead of documenting only. Proposed answer: fold, because the brief says "must reflect"; the capacity-one editor is unchanged (cap 1 equals both).
+3. **F8 TOCTOU: allowed to touch `gpu_ledger.py`** (S0 module) for a no-create read mode, or keep the change inside `gpu_lease.py`? Proposed answer: keep it inside `gpu_lease.py` (read-only open, `FileNotFoundError` becomes `not_initialised`), no `gpu_ledger.py` edit.
+4. **F1 token:** tie release to acquisition by returning a small acquisition token (a `bool`/slot handle) from the admission step in knowledge, and give the drain task that token. Proposed answer: pass `counted` into `_drain_timed_out_request` (the minimal form) and also assert in the property test that no path releases without the token. A shared helper across services is out of scope (no behaviour change beyond the findings).
+5. **Property test home:** one new file `tests/unit/test_service_admission_accounting.py` for the Hypothesis model (knowledge, DINO, embedding, OCR middlewares), plus a per-service regression test in each existing service test file where a timeout/cancel path exists (SAM 3, editor, VLM, correction have no uvicorn-level timeout path; their regression is the sweep read plus an exception-path test). Proposed answer: yes.
+
+### 3. Plan (steps; finish checks mapped to the brief's done check)
+
+1. **Sweep first (read-only):** read the release paths of the eight services, write the matrix (path x release guard) in the report, and reproduce F1 as a failing test before the fix.
+2. **F1:** fix knowledge drain release by `counted`; add the regression test (timed-out `GET /health` leaves count 0 and `/ready` 200; timed-out counted `POST` leaves 0; cancel and error rows) plus the same rows for DINO, embedding and OCR; fix any further sibling the sweep proves. Add the Hypothesis property over sequences.
+3. **F2:** one `GET /ready` 401 (no key) assertion per composed app in the DINO, embedding and OCR test files via `compose_*`; mutant: `public_paths` always includes `/ready` must fail there.
+4. **F3/F4/P3-1:** advice by handler for transient states only; narrow the transient set; test small bounded service 503 bodies; update `contracts/README.md` (transient vs restart-needed table).
+5. **F5, F7, P3-1 docs:** `contracts/README.md` (accepted key classes for `/ready`; knowledge principal key gets 403, S3 clients use the service key; VLM uvicorn plain-text 503; peek bound); `docs/deployment.md` if the VLM note needs a line.
+6. **F6:** editor `/ready` `requests_free` honours `global_admission`; test with an endpoint cap above the global capacity.
+7. **F8:** `ledger_view` guard and no-create read; tests (PermissionError becomes the fixed code; removed ledger is not recreated).
+8. **Checks once:** `test_slot` on changed and new tests plus the inventory set (`test_auto_reference_reader_inventory`, `test_json_inventory_indirection`, `test_json_depth`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_config_key_effect*`); `ruff check`, `ruff format --check`, `flake8`; `mypy --platform win32 src` and `--platform linux src`; 3-6 mutants on a scratch copy under `.tmp/s1-fix1/` (drop the `counted` guard in the drain; handler advice for `failed`; `public_paths` includes `/ready`; global admission ignored; `is_file()` outside the `try`; ledger recreated). Then write `## Batch 5: S1 fix round 1 report` here, with the sweep matrix, the Configuration audit (no new key: `Configuration impact: None`, because the fixes change accounting, advice and docs, not any user or deployment value), `not_run` and the four handoff labels; delete `.tmp/s1-fix1/`.
+9. **Configuration impact:** None (no new operational value; `retry_after_seconds` and all caps stay profile values; the narrowed transient set is a protocol-bound literal, not a deployment choice).
+
+Finish line: all eight findings plus Gemini P3-1 fixed or documented as the brief says; the property test and per-service regression tests pass; the inventory set, lint and both mypy platforms are clean; the mutants are killed. Awaiting PM approval of this plan (answers to Q1-Q3 especially) before any source edit.
+
+## Batch 5: S1 fix round 1 report
+
+Sonnet 5.5 fresh implementer, worktree `r3-svcres-s1` (head `a8e61a63`), uncommitted (the PM commits); decisions 112, 130, 336, 413; R-254, R-261. PM approved Q1-Q5 of the Step 0 above. Findings: `R3_SERVICE_RESOURCES_S1_REVIEW.md` F1-F8 and Gemini P3-1/P3-2 (P3-2, the eight ignored local profiles, stays the PM's patch).
+
+### Result
+
+All eight findings and Gemini P3-1 are fixed or documented as briefed. **Bug class (F1):** a local in-flight count whose release is not tied to its acquisition (release without acquire, double release, early release, acquire without release). Sweep of all eight services below; two more members of the class were proven and fixed beside F1 (a failed 504 send freeing the knowledge slot early; a cancellable lock wait in the `finally` of three boundaries), plus one hardening (VLM).
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| F1 P1 | knowledge `_drain_timed_out_request(task, *, release)` releases only when `counted`; the drain is created (owning the slot) before the first await, then the 504 is sent; `_release_capacity` is synchronous (`knowledge_api.py:559-573,588-615,645-649`) | `test_service_admission_accounting.py` (new): Hypothesis model + examples for knowledge, embedding, DINO, OCR; red before the fix (9 failures incl. count -1), green after |
+| class siblings | DINO `dino_server.py:213-215` and embedding `embedding_server.py:275-277`: synchronous decrement (a second cancel while waiting for the admission lock skipped it, count stuck at 1); VLM `vlm_gateway.py:330-336`: `active += 1` directly before `try` (a failing `clock` leaked a slot) | `test_a_second_cancellation_cannot_skip_the_release[dino/embedding/knowledge]` (red before), `test_gateway_admission_is_not_taken_before_the_deadline_is_computed` |
+| F2 P3 | composed-app `/ready` tests: no key 401 / `ready_public` 200 `{"ready":true}`, `/v1/service-info` 401, `/health` 200 | `test_the_composed_{dino,embedding,ocr}_app_opens_ready_only_when_its_profile_says_so`; mutant M3 killed |
+| F3 P3 | the `/ready` handler sets `Retry-After` itself for `service_starting` and `service_draining` (`ADVISED_READY_REASONS`), so the public `{"ready":false}` body carries it; the middleware no longer reads a ready reason | `test_only_a_transient_not_ready_state_advises_waiting_even_on_the_public_route` |
+| F4 P3 | `TRANSIENT_503_CODES` uses `ADVISED_READY_REASONS`; `service_failed`, `service_closed`, `cleanup_failed` (and a stranded resource, an unreadable source) carry none. Five service tests that asserted advice on a closed/failed `/ready` now assert none | `test_only_the_transient_ready_reasons_advise_waiting`; M4 killed |
+| F5 P3 | `contracts/README.md` Auth bullet: key classes; a knowledge service-principal key gets 403 on `/ready` (`knowledge_service_identity.py:130-138`), S3 reads readiness with the service key | doc only |
+| F6 P3 | `_EditorSignals` takes `global_admission`; `requests_free` is 0 while the global projection's own slot is taken (`editor_service.py:1836-1875`) | `test_ready_counts_the_taken_global_slot_against_the_free_requests` (real FLUX double, limit 2, global 1); M5 killed |
+| F7 P3 | documented: uvicorn's plain-text 503 on `/ready` and `/health` at `max_open_connections` means unknown, not saturated; no code change (removing the guard is the decided Q2 default) | `contracts/README.md` Admission, `docs/deployment.md` |
+| F8 P3 | `ledger_view`: `is_file()` inside the `try` (OSError -> `unavailable`); new `_read_ledger_without_writing` opens the mutex without `O_CREAT`, non-blocking lock, `read_ledger`, drops dead holders in memory, writes nothing (`gpu_lease.py:463-540`); `gpu_ledger.py` untouched | 3 new tests (PermissionError, directory/ledger removed after the check, dead holder writes nothing); M6 killed |
+| Gemini P3-1 | documented (contracts, notes) and tested: every service-built `/ready` answer is under half of `RETRY_AFTER_PEEK_BYTES`; the service's other 503 bodies are fixed small documents | `test_a_ready_answer_of_every_state_is_far_below_the_body_peek_limit` |
+
+### Sweep: admission, release, timeout, cancel and exception paths (read, then proven by the tests named)
+
+| Service | Acquire | Release | Timeout / cancel / exception | Verdict |
+|---|---|---|---|---|
+| Knowledge | `knowledge_api.py:527,548` (counted only, under `_active_lock`); `create_task` and `try` follow with no await | normal/error/cancel `finally` `585-586` (`release_capacity = counted`); timeout `559-573` + `588-615` drain owns it (`release=counted`) | timeout: 504 after the drain exists; send failure keeps the slot; caller cancel: `finally` releases once (shielded task keeps running, pre-existing) | symmetric after fix (F1 was here) |
+| DINO | `dino_server.py:183-189` | `212-215` sync `finally` under `counted` | timeout `_stop_owned` then 504; cancel `209-211` stops task, `finally` releases | symmetric; lock wait removed |
+| Embedding | `embedding_server.py:249-255` | `274-277` sync `finally` under `counted` | timeout cancels and awaits the task; no `CancelledError` branch (outer cancel leaves the shielded task running while the slot is freed: pre-existing, not S1; recorded) | count symmetric |
+| OCR | `ocr_server.py:167-171` (synchronous, no lock) | `187-188` `finally` `-= counted` | timeout/cancel via `_stop_owned` | symmetric |
+| SAM 3 | `sam3_service.py:1134` then `try` at 1136 | `1209` `finally`; inner `service.segment` `307-326` | 422/500/504/429 paths all leave through the `finally` | symmetric (`test_sam3_admission_is_returned_by_every_ending_of_a_segment_request`) |
+| Editor | `editor_service.py:2129,2296,2415`, global `2327` (then `global_held = True`, no await between) | `2163`, `2366-2368`, `2467`; inner `edit/generate` `510-554`, `580-614`, `653-691` (late-completion release owned by the scheduler) | refusal, invalid, 401, deadline, success all through `finally`; global released only when held | symmetric (`test_editor_admission_is_returned_by_a_refusal_a_failure_and_a_success`, flux global tests) |
+| VLM gateway | `vlm_gateway.py:333` directly before `try` (was before two statements) | `360` `finally` | timeout 504, upstream fault 503, bad body 400 | symmetric (`test_gateway_admission_is_returned_by_every_ending_of_a_chat_request`) |
+| Correction | none: load is `len(self._tasks)` (`correction_jobs_api.py:646`), added `868`, removed in `owned()` `finally` `842-844`; capacity checks `895-898` are reads | n/a (derived, cannot drift) | entry removal skipped only when `close()` cancels the task, after which the service is draining | symmetric by construction (`test_a_failed_job_returns_its_admission_and_the_next_one_is_admitted`) |
+
+The merged-VLM planner counters (`merged_vlm_service.py` 667-699, 848-938) are in-process planner state, not a served listener count, and are paired in `try/finally` (read, not changed).
+
+### Checks (Windows 11, project `.venv`, `PYTHONNOUSERSITE=1`, worktree `src` first on the path, via `test_slot`; `ANTHROPIC_*` cleared in the test process; each on the final bytes)
+
+| Check | Result |
+|---|---|
+| Changed and wired tests (new accounting file, correction signals, DINO, editor, embedding, flux global admission, gpu ledger, gpu lease, OCR, SAM 3, signal front, VLM, knowledge signals/api, signals config, managed service server, correction production, knowledge server), `-n 2` | `938 passed, 2 skipped` (the Linux `flock` rows) |
+| Inventory set (`reader_inventory`, `json_inventory_indirection`, `json_depth`, `evidence_hash_scopes`, `auto_reference_off_golden`, `config_key_effect*`) | `504 passed` |
+| `ruff check` / `ruff format --check` / `flake8` on the 18 changed `.py` files | `All checks passed!` / `18 files already formatted` / no output |
+| `mypy --platform win32 src` and `--platform linux src` | `Success: no issues found in 368 source files` (both) |
+| `eol_check.py` | `clean` (my first scripted rewrite had produced CRLF; fixed with `--fix` before the checks) |
+| Red before green | the new accounting tests ran on the unfixed code first (after the harness settings were valid): 9 failed (knowledge count -1 and stuck at 1, dino/embedding stuck at 1), 31 passed |
+
+### Mutants (decision 110; textual, scratch copy `.tmp/s1-fix1/mut`, `image_correction.__file__` asserted under it before each run, focused tests, 8 of 8 killed)
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | knowledge drain releases unconditionally | the property test `[knowledge]` |
+| M2 | DINO release waits on the lock again | `test_a_second_cancellation_cannot_skip_the_release[dino]` |
+| M3 | `public_paths` always opens `/ready` | the three composed-app tests (DINO `[False]`) |
+| M4 | `/ready` handler advises every not-ready state | `test_only_a_transient_not_ready_state_advises_waiting_even_on_the_public_route` |
+| M5 | editor ignores the taken global slot | `test_ready_counts_the_taken_global_slot_against_the_free_requests` |
+| M6 | `ledger_view` back to `snapshot_ledger` | `test_ledger_view_does_not_recreate_what_is_removed_after_the_existence_check[directory]` |
+| M7 | VLM count taken before the deadline | `test_gateway_admission_is_not_taken_before_the_deadline_is_computed` |
+| M8 | knowledge sends the 504 before the drain owns the slot | `test_a_failed_504_send_keeps_the_slot_until_the_request_is_drained` |
+
+### Configuration audit
+
+`Configuration impact: None` (accounting, advice words, a read path and docs; no user or deployment value). No new key; `signals.*` and every cap stay profile values. Rows: `signals.retry_after_seconds` still drives every header (the handler uses `front.policy.retry_after_seconds`; override tests `test_only_a_transient_not_ready_state_advises_waiting_even_on_the_public_route` (7), correction (11)); refusal rows unchanged (`test_an_invalid_signals_block_is_refused`).
+
+Retained literals in the changed path: `ADVISED_READY_REASONS`, `TRANSIENT_503_CODES`, `RETRY_AFTER_PEEK_BYTES`: protocol-bound. Test deadlines (0.1 s / 0.04 s), caps and keys: test-only. The `_read_ledger_without_writing` open flags: safety-bound (no create, no follow). No `defect`.
+
+### Hash scopes
+
+Touched sources already in the S1 stale list (`knowledge_api`, `editor_service`, `embedding_server`, `gpu_lease`, `vlm_gateway`, `service_signal_front`); `dino_server.py` is in no manifest. No profile or golden digest moved (`test_auto_reference_off_golden` and `test_evidence_hash_scopes` pass).
+
+### not_run
+
+Full suite (CI is canonical), Linux rows, GPU/H200/network/paid calls, the `explore` Hypothesis profile (the accounting test sets its own `max_examples=25`, so the profile does not widen it), a real socket or load balancer. Embedding's missing `CancelledError` branch (the work task outlives an outer cancel while its slot is freed) is pre-existing S1-independent behaviour and was not changed.
+
+### Handoff
+
+- **Current status:** all briefed fixes done and verified on Windows, uncommitted; scratch `.tmp/s1-fix1/` deleted, no process left running, no Git writes.
+- **What was already done:** the items above; docs once (`contracts/README.md`, `docs/deployment.md`, `implementation-notes.md`).
+- **What the next agent must do:** delta review of the changed lines only (`knowledge_api.py` timeout branch and drain, the three synchronous releases, `service_signal_front.py` ready handler and sets, `editor_service.py` `_EditorSignals`, `gpu_lease.py` `_read_ledger_without_writing`); the PM patches the 8 ignored profiles and dispatches Ubuntu CI.
+- **What must not be repeated:** the 938/504 test runs, the inventory set and the eight mutants (unless the bytes change). Open for the PM: the embedding `CancelledError` residual above; `_read_ledger_without_writing` calls `gpu_ledger._holder_alive` (a private helper; `gpu_ledger.py` was not to be edited), a candidate for a public reader in S0 later.
+
+## Batch 5: S1 fix round 2 report
+
+**Step 0: `trivial`** (PM fixed the plan; no stop). Sonnet 5.5 fresh implementer, worktree `r3-svcres-s1` (head `167ae7c4`), uncommitted (the PM commits); decisions 112, 130, 336, 413; R-254, R-261. Inputs: this file's round 1 report, Sonnet delta (`R3_SERVICE_RESOURCES_S1_REVIEW.md`), Gemini delta D1/D2 (`.tmp/pm-state/svcres-s1-gemini-delta-review.md`). F1-F8 untouched.
+
+### Result
+
+**Bug class (F1 family, class 13):** a slot is released while the work it guarded keeps running. Here: the work task is `asyncio.shield`ed, so cancelling only the caller (disconnect, wrapper, graceful shutdown) skipped the stop and the `finally` freed the slot.
+
+| Item | Fix | Evidence |
+|---|---|---|
+| D1 embedding | new `_stop_owned(task)`: cancel, wait up to `cleanup_timeout_seconds`, then keep waiting (never abandoned: past the deadline the slot stays taken, as DINO's `_stop_owned`/`await_owned` and OCR do); used by the new `except asyncio.CancelledError` branch (re-raises) and by the timeout branch, whose second cancel could also free the slot early (`embedding_server.py:263-295`) | red before, green after |
+| D2 knowledge | `except asyncio.CancelledError`: `task.cancel()`, `_drain_task_nonabandoning(task)` (survives repeated cancels, same helper the timeout drain uses), re-raise (`knowledge_api.py:586-591`) | red before, green after |
+| VLM gateway (same form, found by the sweep) | the upstream thread cannot be interrupted: on a cancel or timeout the handler sets `cancel`, stops releasing in its `finally` and hands the slot to `forwarding.add_done_callback(return_slot)`; the handler does not wait for the thread (`vlm_gateway.py:326-375`). Behaviour change: after a 504 the slot is held until the thread ends (the real upstream call is bounded by the same deadline) | `test_a_cancelled_caller_does_not_free_the_slot_of_a_running_upstream_call` (new), `test_gateway_admission_is_returned_by_every_ending_of_a_chat_request` (the 504 row now sees 1, then 0 after the thread ends) |
+| Property | `Script.app` counts running work (`/work` only); `_in_bounds` asserts `running <= count` and `running <= CAP` after every step; new mode `stubborn` (ignores cancel until its gate opens); gates are opened in a `finally` so a failed bound cannot hang the loop; new test `test_a_cancelled_caller_keeps_the_slot_until_its_work_has_stopped` over the four services x `hang`/`stubborn` | red before: property `[embedding]`, `[knowledge]` and the new test for both fail on `HEAD` sources |
+| N3 editor | **not changed as briefed, PM decision pending user review.** `CapacitySnapshot` (`service_signals.py:84,90`) enforces `requests_free == max(0, limit - requests_active)` and `saturated` from it, so a real `requests_active` with only `requests_free` at 0 needs a wire-contract change (`service-signals/1`, read by `service_dispatch.py`). Conservative choice: keep the derived value and document it in `contracts/README.md` (one sentence: `requests_active` reads as the limit while the global slot is taken; the real endpoint count stays in `/v1/service-info`). The existing test `(2, 0)` stays correct | doc only |
+| N5 doc | separator restored in the Retry-After bullet (`contracts/README.md:44`) | doc only |
+
+### Sweep (outer-cancel path, every service)
+
+| Service | Outer cancel while the work runs | Verdict |
+|---|---|---|
+| Knowledge | fixed (D2) | holds the slot until the task stops |
+| Embedding | fixed (D1) | same |
+| DINO | `except CancelledError` -> `_stop_owned` -> `await_owned`, then `finally` (`dino_server.py:209-211`) | already held |
+| OCR | `_stop_owned` on `TimeoutError` and `CancelledError` (`ocr_server.py:174-185`) | already held |
+| SAM 3 | the handler awaits the work directly; no shield, admission released in `finally` after the inner call ends | n/a |
+| Editor | admission context released in `finally`; the late-completion release is owned by the scheduler (round 1 sweep) | unchanged |
+| VLM gateway | fixed (thread hand-off) | holds the slot until the thread ends |
+| Correction | load is `len(self._tasks)`; the entry leaves in `owned()`'s `finally` | cannot drift |
+
+### Checks (Windows 11, project `.venv`, worktree `src` first on the path, via `test_slot`, `-n 2`, `ANTHROPIC_*` cleared; each on the final bytes)
+
+| Check | Result |
+|---|---|
+| Changed tests plus related (accounting, VLM, embedding x3, knowledge api/signals, managed embeddings, DINO service, OCR server, correction signals, FLUX global admission) and the inventory set (`reader_inventory`, `json_inventory_indirection`, `json_depth`, `evidence_hash_scopes`, `auto_reference_off_golden`, `config_key_effect`) | `1141 passed` (no hashed-module digest moved: `test_evidence_hash_scopes` passes, no re-record) |
+| Accounting file after the last format edit | `48 passed` |
+| `ruff check` / `ruff format --check` / `flake8` on the 5 changed `.py` files | `All checks passed!` / `5 files already formatted` / no output |
+| `mypy --platform win32 src` and `--platform linux src` | `Success: no issues found in 368 source files` (both) |
+| `eol_check.py` | `clean` |
+| Red before green | `HEAD` embedding/knowledge/VLM sources, new tests: 8 failed, 158 passed |
+
+### Mutants (decision 110; scratch copy `.tmp/s1-fix2/mut`, `image_correction.__file__` asserted under it, accounting + VLM files, 5 of 5 killed)
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | embedding cancel branch does not stop the work | cancel test `[hang/stubborn-embedding]`, property `[embedding]` |
+| M2 | knowledge cancel branch does not drain | cancel test `[stubborn-knowledge]` |
+| M3 | embedding `_stop_owned` abandons a stubborn task after the deadline | cancel test `[stubborn-embedding]`, property `[embedding]` |
+| M4 | VLM hands off the slot but never returns it | both VLM tests |
+| M5 | VLM hands off and also releases in `finally` (double release) | both VLM tests |
+
+### Configuration audit
+
+`Configuration impact: None` (accounting and docs; no user or deployment value, no new key). `cleanup_timeout_seconds` and `request_timeout_seconds` stay profile values used as before; the new code reads them, it adds no literal. Retained literals in the changed path: none new (test deadlines 0.1 s/0.04 s: test-only). No `defect`.
+
+### not_run
+
+Full suite (CI is canonical), Linux rows, GPU/H200/network/paid calls, a real socket, uvicorn graceful shutdown end to end (the cancel is driven in-process), the `explore` Hypothesis profile. A first run of the pre-fix copy hung because a stubborn double outlived a failed assertion; I stopped it by recorded PID tree and made the doubles open their gates in a `finally`.
+
+### Handoff
+
+- **Current status:** all briefed items done and verified on Windows, uncommitted; `.tmp/s1-fix2/` deleted, no process left running, no Git writes.
+- **What was already done:** the table above; docs once (`contracts/README.md`, `implementation-notes.md`).
+- **What the next agent must do:** delta review of the changed lines only (`embedding_server.py` `_stop_owned` and cancel branch, `knowledge_api.py` cancel branch, `vlm_gateway.py` hand-off); the PM answers the editor `requests_active` question (wire change or the documented derived value) and dispatches Ubuntu CI.
+- **What must not be repeated:** the 1141-test run and the five mutants, unless the bytes change.

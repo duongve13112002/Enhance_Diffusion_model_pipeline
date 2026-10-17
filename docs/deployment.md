@@ -182,7 +182,10 @@ load time and at request time:
   its `local`/`local_services` entries, but two different `--service-id`
   processes must never share a key.
 - **`GET`/`HEAD /health` (and correction's `/health/live`) stay public**, so
-  liveness probes need no credential.
+  liveness probes need no credential. `GET /ready`, `GET /metrics` and
+  `GET /v1/service-info` need the service key, unless the profile sets
+  `signals.ready_public: true` (a load-balancer profile; `/ready` then answers
+  only `{"ready": bool}`).
 
 Key-to-actor mapping: knowledge and correction map one inbound key to exactly
 one `gateway_actor_id` through `GatewayKeyActorAuthorizer` /
@@ -302,6 +305,22 @@ queue, and per-request deadlines:
 | Knowledge | `max_concurrent_requests` | 503 `service_busy` (also `store_capacity_exhausted`) | existing per-route deadlines |
 | Embedding | `max_concurrent_requests` | 503 `service_busy` | existing deadlines |
 
+**Signals and the connection guard (R3-SERVICE-RESOURCES S1).** The in-application
+cap above is the only cap on SAM 3, the editor, DINO, embedding, correction,
+knowledge and OCR: their uvicorn `limit_concurrency` is gone, because it counts
+every open connection (health and readiness pollers included) and answers a
+plain-text 503. `GET /health`, keyed `GET /ready` and `GET /v1/service-info` are
+never counted against a cap and are answered while it is full; a full cap is
+`/ready` 200 with `"saturated": true`. Refusals carry
+`Retry-After: <signals.retry_after_seconds>` (every 429 except
+`resource_limited`; a 503 only for a transient code or a `/ready` that is
+`service_starting` or `service_draining`, never for a state that needs a restart).
+**The VLM gateway keeps its `max_open_connections` guard, so pollers count against
+it; at that count `/ready` and `/health` get uvicorn's plain-text 503 (no JSON, no
+`Retry-After`), which is "unknown", not "saturated". Size it for the expected
+number of pollers.** Wire and reasons: [contracts/README.md](../contracts/README.md)
+(`service-signals/1`).
+
 CPU tests show non-sequential execution with explicit test doubles (two
 in-flight VLM gateway requests admitted while a third gets 429; parallel SAM
 slots and overlapping editor workers on distinct simulated GPUs; parallel
@@ -320,9 +339,12 @@ completed batches with each caller's admission time as `recent_batches` for ever
 backend since WP12-B1, and for FLUX/Qwen additionally `server_pid`); the VLM gateway exposes
 `GET /v1/service-info` and `GET /v1/models`; knowledge exposes
 `GET /health` and `GET /runtime-config.json` (client-runtime config, not a
-capacity probe); embedding exposes only `GET /health` (added in WP12-A1) and
-`POST /v1/embeddings` itself. A uniform minimum contract across all six
-services was not made a WP12 requirement; see N036 finding 8.
+capacity probe); embedding exposes `GET /health` (added in WP12-A1), `GET
+/v1/service-info` (S1) and `POST /v1/embeddings` itself. Since S1 every served
+service also carries the uniform `service-signals/1` set (keyed `/ready`, the
+`signals` capacity block, `replicable`); the existing per-service `capacity` keys
+are unchanged. Knowledge has no service-info route and reports the block through
+`/ready` only.
 
 ## 7. Scaling from one GPU to several
 

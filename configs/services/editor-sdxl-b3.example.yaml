@@ -19,6 +19,10 @@ verification:
 service_profile: editor
 scaling:
   max_replicas: 1
+signals:
+  retry_after_seconds: 5
+  metrics_enabled: false
+  ready_public: false
 loopback_test_security: null
 # B3 qualifier override (docs/deployment.md section 10): set an explicit owned .tmp run,
 # disable model_setup.hf_token_file, retain service TLS, bind to a literal loopback IP

@@ -25,6 +25,8 @@ from image_correction.ocr_supervisor import OcrSupervisor
 from image_correction.ocr_vlm_reader import VlmReaderBackend
 from image_correction.secrets import LoadedSecret
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
+from image_correction.service_signal_front import SignalContext, SignalPolicy
+from image_correction.service_signals import Replication, parse_ready_reading
 from tests.support.fake_ocr_backend import (
     ROOT,
     VLM,
@@ -39,6 +41,7 @@ from tests.support.fake_ocr_backend import (
 )
 
 KEY = "TEST_ONLY_" * 8
+SIGNALS = SignalContext(SignalPolicy(5, False, False), Replication(True, ()))
 
 
 def build(
@@ -49,7 +52,7 @@ def build(
     settings = settings or settings_for(VLM)
     backend = FakeBackend(settings, answer, delay=delay)
     service = OcrService(settings, backend)
-    return create_ocr_app(service), service, backend
+    return create_ocr_app(service, signals=SIGNALS), service, backend
 
 
 def client(app: Any) -> httpx.AsyncClient:
@@ -397,6 +400,40 @@ async def test_every_route_but_health_needs_the_inbound_key() -> None:
 # --- composition and launcher -----------------------------------------------------------
 
 
+@pytest.mark.parametrize("ready_public", [False, True])
+async def test_the_composed_ocr_app_opens_ready_only_when_its_profile_says_so(
+    monkeypatch: pytest.MonkeyPatch, ready_public: bool
+) -> None:
+    """S1 fix round 1 (F2): the key middleware's public set comes from the composed policy."""
+
+    from image_correction.config import SignalsSettings
+
+    monkeypatch.setattr(
+        ocr_server,
+        "load_inbound_security",
+        lambda paths, **kwargs: InboundSecurity(tls_mode="none", api_key=LoadedSecret(KEY)),
+    )
+    base = resolved_for(VLM)
+    signals = SignalsSettings(
+        retry_after_seconds=5, metrics_enabled=False, ready_public=ready_public
+    )
+    resolved = replace(base, settings=base.settings.model_copy(update={"signals": signals}))
+    settings = require_ocr_service_settings(resolved)
+    app, service, _ = ocr_server.compose_ocr(resolved, FakeBackend(settings, vlm_answer))
+    async with client(app) as http:
+        assert (await http.get("/health")).status_code == 200
+        anonymous = await http.get("/ready")
+        assert anonymous.status_code == (200 if ready_public else 401)
+        if ready_public:
+            assert anonymous.json() == {"ready": True}
+        assert (await http.get("/v1/service-info")).status_code == 401
+        keyed = await http.get("/ready", headers={"Authorization": f"Bearer {KEY}"})
+        assert keyed.status_code == 200
+        # The keyed body is the capacity block, unless the profile made readiness public.
+        assert ("requests_limit" in keyed.json()) is not ready_public
+    await service.close()
+
+
 def resolved_for(name: str, **changes: Any) -> Any:
     resolved = load_ocr_service_settings(ROOT / f"configs/services/{name}.example.yaml", ROOT)
     if not changes:
@@ -511,6 +548,53 @@ def test_signal_routes_answer_json_through_a_real_listener_under_idle_and_held_l
     assert ready.status_code == 200 and ready.json()["saturated"] is True
     assert busy.status_code == 503 and busy.json() == {"error": {"code": "service_busy"}}
     assert [response.status_code for response in held] == [200] * limit
+
+
+async def test_ocr_ready_is_the_shared_reading_and_keeps_its_own_limit_keys(served: Any) -> None:
+    http, service, _ = served
+    response = await http.get("/ready")
+    reading = parse_ready_reading(response.status_code, response.json())
+    assert reading is not None and reading.ready and reading.capacity.unit == "images"
+    assert reading.capacity.retry_after_seconds == 5
+    assert "images_per_request_limit" in response.json()
+    info = (await http.get("/v1/service-info")).json()
+    assert info["replicable"] is True
+    assert info["signals"]["protocol"] == "service-signals/1"
+    assert info["signals"]["capacity"]["requests_limit"] == service.capacity()["requests_limit"]
+
+
+async def test_a_busy_ocr_service_refuses_with_retry_after_while_signals_answer() -> None:
+    base = settings_for(VLM)
+    limit = 2
+    settings = with_api(base, max_concurrent_requests=limit)
+    app, service, backend = build(settings)
+    backend.gate = asyncio.Event()
+    async with client(app) as http:
+        held = [
+            asyncio.create_task(http.post("/v1/ocr", json=payload(settings, uri())))
+            for _ in range(limit)
+        ]
+        while service.capacity()["requests_active"] < limit:
+            await asyncio.sleep(0.01)
+        busy = await http.post("/v1/ocr", json=payload(settings, uri()))
+        ready = await http.get("/ready")
+        health = await http.get("/health")
+        backend.gate.set()
+        assert [item.status_code for item in await asyncio.gather(*held)] == [200] * limit
+    await service.close()
+    assert busy.status_code == 503 and busy.headers["retry-after"] == "5"
+    assert ready.status_code == 200 and ready.json()["saturated"] is True
+    assert health.status_code == 200
+
+
+async def test_a_closed_ocr_service_is_not_ready() -> None:
+    app, service, _ = build()
+    await service.close()
+    async with client(app) as http:
+        ready = await http.get("/ready")
+    assert ready.status_code == 503 and ready.json()["reason"] == "service_closed"
+    # A closed service needs a restart: no advice to wait.
+    assert "retry-after" not in ready.headers
 
 
 def test_the_launcher_loads_the_profile_and_serves_it(monkeypatch: pytest.MonkeyPatch) -> None:

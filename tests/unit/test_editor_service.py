@@ -722,5 +722,156 @@ async def test_asgi_rejects_backend_candidate_over_raw_output_bound() -> None:
                     "retryable": False,
                 }
             }
+            # Waiting cannot help an output over its limit: no Retry-After advice.
+            assert "retry-after" not in response.headers
     finally:
         managed.close()
+
+
+def _edit_files(request: EditRequest) -> tuple[tuple[str, tuple[str, bytes, str]], ...]:
+    assert request.native_mask is not None
+    return (
+        ("metadata", ("request.json", _request_metadata(request), "application/json")),
+        ("source", ("source.png", request.source.data, "image/png")),
+        ("mask", ("mask.png", request.native_mask.image.data, "image/png")),
+    )
+
+
+def _gated_service(gate: threading.Event, *, concurrent: int) -> EditorManagedService:
+    class GatedBackend(TrackingBackend):
+        def edit_batch(self, work_items: tuple[EditorWorkItem, ...]) -> tuple[EditorResult, ...]:
+            assert gate.wait(timeout=15)
+            return super().edit_batch(work_items)
+
+    state = tracker()
+
+    def factory(slot: int) -> EditorBackendRegistry:
+        registry = EditorBackendRegistry()
+        registry.register(GatedBackend(slot, state))
+        return registry
+
+    return EditorManagedService(
+        make_editor_service_config(
+            max_image_bytes=1_000_000,
+            max_image_pixels=1_000_000,
+            max_request_body_bytes=2_000_000,
+            max_output_bytes=1_000_000,
+            max_queue_size=16,
+            max_batch_size=1,
+            max_concurrent_requests=concurrent,
+            batch_window_seconds=0.0,
+            request_deadline_seconds=30.0,
+            worker_startup_timeout_seconds=5.0,
+            worker_count=1,
+        ),
+        _capacity_one() if concurrent == 1 else capabilities(max_concurrent_requests=concurrent),
+        factory,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concurrent", [2, 1])
+async def test_editor_signals_are_keyed_outside_the_cap_and_the_cap_refuses_with_retry_after(
+    concurrent: int,
+) -> None:
+    """S1 (class 8/11/20), including the capacity-one shape: the listener no longer helps."""
+
+    from image_correction.service_signal_front import SignalContext, SignalPolicy
+    from image_correction.service_signals import Replication
+
+    gate = threading.Event()
+    managed = _gated_service(gate, concurrent=concurrent)
+    signals = SignalContext(SignalPolicy(19, False, False), Replication(True, ()))
+    app = create_editor_app(managed, authorization_value="Bearer service-test", signals=signals)
+    auth = {"Authorization": "Bearer service-test"}
+    requests = [
+        make_request(f"request-complete-{index}", active_capabilities=managed.capabilities)
+        for index in range(concurrent + 1)
+    ]
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            assert (await client.get("/ready")).status_code == 401
+            assert (await client.get("/health")).status_code == 200
+            held = [
+                asyncio.create_task(
+                    client.post("/v1/edit", headers=auth, files=_edit_files(request))
+                )
+                for request in requests[:concurrent]
+            ]
+            deadline = time.monotonic() + 10
+            while (await client.get("/ready", headers=auth)).json()["requests_active"] < concurrent:
+                assert time.monotonic() < deadline, "held requests were never admitted"
+                await asyncio.sleep(0.01)
+            refused = await client.post(
+                "/v1/edit", headers=auth, files=_edit_files(requests[concurrent])
+            )
+            ready = await client.get("/ready", headers=auth)
+            info = await client.get("/v1/service-info", headers=auth)
+            gate.set()
+            results = await asyncio.gather(*held)
+    finally:
+        gate.set()
+        managed.close()
+    assert refused.status_code == 429 and refused.headers["retry-after"] == "19"
+    assert [item.status_code for item in results] == [200] * concurrent
+    assert ready.status_code == 200 and ready.json()["saturated"] is True
+    assert ready.json()["requests_limit"] == concurrent
+    assert info.json()["signals"]["capacity"]["requests_limit"] == concurrent
+    # The existing capacity key (pinned by qualification evidence) is untouched.
+    assert info.json()["capacity"]["max_concurrent_requests"] == concurrent
+
+
+@pytest.mark.asyncio
+async def test_editor_admission_is_returned_by_a_refusal_a_failure_and_a_success() -> None:
+    """S1 fix round 1 (class 13): the one capacity-one slot is free after every ending."""
+
+    from image_correction.service_signal_front import SignalContext, SignalPolicy
+    from image_correction.service_signals import Replication
+
+    managed = service(1, tracker())
+    signals = SignalContext(SignalPolicy(19, False, False), Replication(True, ()))
+    app = create_editor_app(managed, authorization_value="Bearer service-test", signals=signals)
+    auth = {"Authorization": "Bearer service-test"}
+    request = make_request("request-complete", active_capabilities=managed.capabilities)
+
+    async def active(client: httpx.AsyncClient) -> int:
+        return int((await client.get("/ready", headers=auth)).json()["requests_active"])
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            invalid = await client.post(
+                "/v1/edit",
+                headers=auth,
+                files={"metadata": ("request.json", b"{}", "application/json")},
+            )
+            assert 400 <= invalid.status_code < 500 and await active(client) == 0
+            unauthorized = await client.post("/v1/edit", files=_edit_files(request))
+            assert unauthorized.status_code == 401 and await active(client) == 0
+            served = await client.post("/v1/edit", headers=auth, files=_edit_files(request))
+            assert served.status_code == 200 and await active(client) == 0
+    finally:
+        managed.close()
+
+
+@pytest.mark.asyncio
+async def test_a_closed_editor_service_is_not_ready_and_not_live() -> None:
+    from image_correction.service_signal_front import SignalContext, SignalPolicy
+    from image_correction.service_signals import Replication
+
+    managed = service(1, tracker())
+    signals = SignalContext(SignalPolicy(19, False, False), Replication(True, ()))
+    app = create_editor_app(managed, authorization_value="Bearer service-test", signals=signals)
+    managed.close()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        ready = await client.get("/ready", headers={"Authorization": "Bearer service-test"})
+        health = await client.get("/health")
+    assert ready.status_code == 503 and ready.json()["reason"] == "service_closed"
+    # A closed service needs a restart: no advice to wait.
+    assert "retry-after" not in ready.headers
+    assert health.status_code == 503 and health.json()["status"] == "unhealthy"
