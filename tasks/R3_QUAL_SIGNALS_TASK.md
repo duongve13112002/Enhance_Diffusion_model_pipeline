@@ -119,6 +119,14 @@ Fail-closed allowlist invariant: a `signals` block is accepted only if every key
 4. Tests: new `tests/unit/test_images_edit_signals_projection.py` (53+ cases incl. 2 Hypothesis properties); helper parameter `signals` in `_served_app`; 3 runner/digest tests added to `test_b3_response_boundary.py`, `test_flux2_private_http.py`, `test_qwen21_qualification.py`.
 5. Checks and mutants: see Completion report.
 
+## Review follow-up (Sonnet READY, P3 items 1-4; test-only, no src change)
+
+- Item 4 (recorded): `warm` is bound only through `configuration_sha256` (it hashes `local.edit_evidence_projection()`, which includes `warm_pool`, `resource_residency`, `idle_grace_seconds`). Neither HTTP runner reads the served `lifecycle.residency` mode, so the live check of the served residency against the config stays a follow-up (not done here).
+- Item 1: producer-built warmed `signals` block (real `SignalFront` + `ColdStartRecorder` close, real sha256, float seconds, scope string, `serving`/`closed`/`failed`) accepted; one-field mutations refused. Item 2: `capacity-huge-float` (total 1, seconds 1e300). Item 3: served `capacity` of the real app equals the digest in FLUX and Qwen.
+- Done (test-only; no src change): `test_images_edit_signals_projection.py` gains `_warmed_block` (real `SignalFront` + `ColdStartRecorder`, sha256 digest, float seconds, scope `worker_spawn_to_ready_slowest`), `test_a_producer_built_warmed_block_is_accepted[serving|closed|failed]`, 13 one-field refusals (`test_one_changed_field_of_a_warmed_block_is_refused`), and `..._huge_float_is_refused_by_the_bound` (pins the `signals.capacity.cold_start_seconds_last` message, which pydantic alone cannot produce). Shared helper `served_capacity_and_config` reads the real `create_editor_app` document; `test_flux2_private_http.py` and `test_qwen21_qualification.py` assert `_wire_config_digests(...)[0] == _json_sha256(served capacity)` with and without a warm policy.
+- Observation: pydantic `StrictFloat` accepts an int (`cold_start_seconds_last=4`), so that is not a refusal case; harmless (finite number), not tested as a refusal.
+- Checks: ruff format/check clean on the 3 files; one `test_slot` run of the 3 files (174 passed, 3 skipped for platform or checkout reasons, 1 failure = the int case above, removed); unmutated scratch baseline 72 passed (new file + the 2 digest tests). Mutants on a scratch copy, all killed: R1 reviewer's "digest and scope must be None" (3 failures), R2 reviewer's "float bound deleted" (2 failures), R3 flux digest back to `asdict`, R4 qwen the same. Scratch deleted.
+
 ## Completion report
 
 ### Research evidence

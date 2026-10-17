@@ -10,7 +10,9 @@ import asyncio
 import concurrent.futures
 import dataclasses
 import functools
+import hashlib
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -23,16 +25,22 @@ from test_images_edit_qualification import _record, _served_app
 import image_correction.images_edit_qualification as driver
 from image_correction.editor_service import EditorServiceConfig, EditorWarmPolicy
 from image_correction.json_depth import loads_bounded
+from image_correction.service_cold_start import LoadReading
 from image_correction.service_demand import DEMAND_SERVICES, DemandGauge
-from image_correction.service_signal_front import SignalContext, SignalPolicy
+from image_correction.service_signal_front import (
+    SignalContext,
+    SignalCounters,
+    SignalFront,
+    SignalPolicy,
+)
 from image_correction.service_signals import SERVICE_SIGNALS_PROTOCOL, Replication
 
 SECRET = "sk-qual-signals-dummy-0123456789"
 
 
 @functools.cache
-def _real_document_text() -> str:
-    """The genuine ``service-info`` of the real editor app with a signal front attached."""
+def _read_real_app() -> tuple[str, EditorServiceConfig]:
+    """The ``service-info`` text of the real editor app (signal front attached) and its config."""
 
     signals = SignalContext(SignalPolicy(19, False, False), Replication(True, ()))
     served, managed = _served_app(_record(), window=0.0, signals=signals)
@@ -44,9 +52,20 @@ def _real_document_text() -> str:
 
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            return pool.submit(lambda: asyncio.run(read())).result()
+            return pool.submit(lambda: asyncio.run(read())).result(), managed.config
     finally:
         managed.close()
+
+
+def _real_document_text() -> str:
+    return _read_real_app()[0]
+
+
+def served_capacity_and_config() -> tuple[dict[str, Any], EditorServiceConfig]:
+    """The ``capacity`` block the real app serves and the config it serves from."""
+
+    text, config = _read_real_app()
+    return json.loads(text)["capacity"], config
 
 
 def served_service_configs() -> tuple[EditorServiceConfig, EditorServiceConfig]:
@@ -333,3 +352,93 @@ def test_the_closed_schema_equals_what_the_producers_serve() -> None:
     document = _document()
     document["signals"] = json.loads(json.dumps(block))
     assert "signals" not in driver.project_service_info(document)
+
+
+def _warmed_block(state: Any = "serving") -> dict[str, Any]:
+    """A ``signals`` block after one cold start, built by the real front and recorder."""
+
+    scope = "worker_spawn_to_ready_slowest"
+    ticks = iter((10.0, 14.0))
+
+    class _Source:
+        def counters(self) -> SignalCounters:
+            return SignalCounters(
+                state=state,
+                requests_limit=2,
+                requests_active=0,
+                queue_limit=4,
+                queue_depth=0,
+                slots_total=1,
+                slots_busy=0,
+                loaded=True,
+                unit="requests",
+                load=LoadReading(1, 2.5, scope),
+            )
+
+    front = SignalFront(
+        service="local-editor",
+        source=_Source(),
+        policy=SignalPolicy(19, False, False),
+        replication=Replication(True, ()),
+        replica_id="replica-0123",
+        profile_sha256=hashlib.sha256(b"profile").hexdigest(),
+        cold_start_clock=lambda: next(ticks),
+    )
+    ticket = front.cold_start.open(
+        serving=True, loaded=False, loading=False, load=LoadReading(0, None, scope)
+    )
+    assert ticket is not None
+    assert front.cold_start.close(ticket, status=200, load=LoadReading(1, 2.5, scope))
+    return json.loads(json.dumps(front.info_block()))
+
+
+@pytest.mark.parametrize("state", ["serving", "closed", "failed"])
+def test_a_producer_built_warmed_block_is_accepted(state: str) -> None:
+    """The mid-run reading (after the first request) carries every non-null kind."""
+
+    block = _warmed_block(state)
+    cold = block["cold_start"]
+    assert cold["cold_starts_total"] == 1 and isinstance(cold["seconds_last"], float)
+    assert re.fullmatch(r"[0-9a-f]{64}", cold["profile_sha256"])
+    assert cold["load_scope"] == "worker_spawn_to_ready_slowest"
+    assert isinstance(block["capacity"]["cold_start_seconds_last"], float)
+    assert block["capacity"]["state"] == state
+    document = _document()
+    document["signals"] = block
+    assert "signals" not in driver.project_service_info(document)
+
+
+_WARMED_MUTATIONS: dict[str, Callable[[dict[str, Any]], None]] = {
+    "digest-uppercase": lambda s: s["cold_start"].update(profile_sha256="A" * 64),
+    "digest-short": lambda s: s["cold_start"].update(profile_sha256="a" * 63),
+    "digest-int": lambda s: s["cold_start"].update(profile_sha256=5),
+    "scope-uppercase": lambda s: s["cold_start"].update(load_scope="Worker Spawn"),
+    "scope-int": lambda s: s["cold_start"].update(load_scope=3),
+    "cold-key-extra": lambda s: s["cold_start"].update(extra=1),
+    "cold-key-missing": lambda s: s["cold_start"].pop("load_scope"),
+    "seconds-string": lambda s: s["cold_start"].update(seconds_last="4.0"),
+    "seconds-negative": lambda s: s["cold_start"].update(seconds_last=-4.0),
+    "load-seconds-string": lambda s: s["cold_start"].update(load_seconds_last="2.5"),
+    "capacity-seconds-none": lambda s: s["capacity"].update(cold_start_seconds_last=None),
+    "capacity-huge-float": lambda s: s["capacity"].update(cold_start_seconds_last=1e300),
+    "capacity-key-extra": lambda s: s["capacity"].update(extra=1),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_WARMED_MUTATIONS))
+def test_one_changed_field_of_a_warmed_block_is_refused(name: str) -> None:
+    block = _warmed_block()
+    _WARMED_MUTATIONS[name](block)
+    document = _document()
+    document["signals"] = block
+    assert _refused(document).startswith("service-info signals")
+
+
+def test_a_consistent_warmed_capacity_with_a_huge_float_is_refused_by_the_bound() -> None:
+    """Pydantic accepts a finite 1e300; only the projection's number bound refuses it."""
+
+    block = _warmed_block()
+    assert block["capacity"]["cold_starts_total"] == 1
+    block["capacity"]["cold_start_seconds_last"] = 1e300
+    message = _refused({**_document(), "signals": block})
+    assert message == "service-info signals.capacity.cold_start_seconds_last is invalid"
