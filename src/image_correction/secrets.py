@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import stat
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +22,7 @@ from .windows_acl_adapter import (
     trusted_powershell_working_directory,
 )
 
+_LOGGER = logging.getLogger(__name__)
 _SDDL_ACE_PATTERN = re.compile(
     r"\((?P<type>[^;]+);[^;]*;(?P<rights>[^;]*);[^;]*;[^;]*;"
     r"(?P<trustee>[^;)]+)[^)]*\)"
@@ -84,9 +87,13 @@ class SecretLoader:
     def load(self, configured_path: str | Path) -> LoadedSecret:
         """Read a configured secret without exposing its location or contents in errors."""
 
+        stage = "path"
+        started = time.monotonic()
         try:
             path = self._validate_path(configured_path)
+            stage = "permissions"
             self._validate_permissions(path)
+            stage = "read"
             value = self._read_one_line(path)
         except (
             OSError,
@@ -94,7 +101,16 @@ class SecretLoader:
             ProjectPathError,
             ValueError,
             subprocess.SubprocessError,
-        ):
+        ) as error:
+            # Only the stage, the exception class and the elapsed time are logged (never the
+            # path, the text or the value), so a refusal caused by a stalled Windows ACL probe
+            # (``TimeoutExpired`` after the full probe timeout) differs from a real policy one.
+            _LOGGER.warning(
+                "secret_load_refused stage=%s exception_class=%s elapsed_seconds=%.1f",
+                stage,
+                type(error).__name__,
+                time.monotonic() - started,
+            )
             raise SecretLoadError() from None
         return LoadedSecret(value)
 

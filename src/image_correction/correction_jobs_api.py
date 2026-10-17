@@ -556,19 +556,24 @@ class DurableCorrectionDispatcher:
             self._instance = ensure_store_instance(
                 self._instance, self._runtime.store.database_path
             )
-            try:
-                await run_non_abandonable_thread(
-                    lambda: self._runtime.store.recover_interrupted(
-                        automatic_settler=self._runtime.settle_recovered_automatic
+            # The store treats every PLANNING or CANDIDATE_RUNNING job as interrupted by a
+            # restart. Once this dispatcher owns work those jobs are live, so a repeated
+            # call must not run it: it would fail a running edit as
+            # ``restart_after_ambiguous_work`` while its owner task is still dispatching.
+            if not (self._tasks or self._interrupts):
+                try:
+                    await run_non_abandonable_thread(
+                        lambda: self._runtime.store.recover_interrupted(
+                            automatic_settler=self._runtime.settle_recovered_automatic
+                        )
                     )
-                )
-            except CorrectionJobLimitError:
-                # The human-queue bound refuses startup. No work runs on a refused startup
-                # (no authorizer, SAM or grant minting, no candidates): settle only the
-                # outcomes that need none, leave the other rests logged for the next
-                # startup, then surface the same refusal (R-070).
-                await self._settle_resting_automatic_locked(allow_work=False)
-                raise
+                except CorrectionJobLimitError:
+                    # The human-queue bound refuses startup. No work runs on a refused
+                    # startup (no authorizer, SAM or grant minting, no candidates): settle
+                    # only the outcomes that need none, leave the other rests logged for the
+                    # next startup, then surface the same refusal (R-070).
+                    await self._settle_resting_automatic_locked(allow_work=False)
+                    raise
             # R3-A3 T11: purge the automatic reference images of ended jobs and of
             # expired or unverifiable bundles. Each failure was already logged per job,
             # its job stays a purge target and its material reload fails closed, so a
