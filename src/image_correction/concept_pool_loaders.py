@@ -7,11 +7,12 @@ within its teardown bound. The pool, not the loader, takes the host GPU lease, s
 acquires one and a failed load releases it.
 
 Why these two are in-process members: no served ``rerank-v1`` or restorer process exists in the
-repository (the reranker's service wrapper is a later step and the restorer has no protocol), and
-decision 399 approved exactly this pool. The embedder is not a member: the knowledge service
-reaches the external ``embed-serve`` through its own embedding runtime (decision 364(3)).
-``PoolModelLender`` is the ``ModelLender`` port of the stack over the pool, so a later served
-reranker replaces the loader without touching the stack.
+repository (decision 411 keeps both in process; a served route would return through a new
+decision), and decision 399 approved exactly this pool. The embedder is not a member: the
+knowledge service reaches the external ``embed-serve`` through its own embedding runtime
+(decision 364(3)). ``PoolModelLender`` is the ``ModelLender`` port of the stack over the pool.
+Both members declare ``resources`` (``pool_member_resources``); their release proof is the
+pool's allocator-zero check once the last model has closed (``ConceptModelPool``).
 """
 
 from __future__ import annotations
@@ -103,6 +104,26 @@ def load_pool_profiles(
     return PoolProfiles(pool=pool, reranker=reranker, restorer=restorer)
 
 
+def cuda_allocated_bytes(index: int) -> int | None:
+    """Tensor bytes the CUDA allocator holds on device ``index``; ``None`` when unknown.
+
+    The ``AllocatorProbe`` of a pool with real members (imported only when serving). A process
+    without torch, or without a CUDA device ``index``, answers ``None``, which proves nothing.
+    """
+
+    import importlib
+
+    try:
+        torch = importlib.import_module("torch")
+        cuda = torch.cuda
+        if not cuda.is_available() or index >= cuda.device_count():
+            return None
+        allocated = cuda.memory_allocated(index)
+    except Exception:
+        return None
+    return allocated if type(allocated) is int else None
+
+
 def default_factories(root: Path, code_root: Path) -> tuple[BackendFactory, BackendFactory]:
     """The Transformers factories the evaluation harness used (imported only when serving)."""
 
@@ -184,6 +205,7 @@ __all__ = [
     "PoolModelLender",
     "PoolProfiles",
     "PrecisionInitializer",
+    "cuda_allocated_bytes",
     "default_factories",
     "load_pool_profiles",
     "pool_loaders",

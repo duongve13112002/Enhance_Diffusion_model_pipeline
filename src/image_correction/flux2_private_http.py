@@ -331,6 +331,7 @@ IMPLEMENTATION_FILES = (
     "diacritics_restorer_backend.py",
     "merged_concept_source.py",
     "negation_checks.py",
+    "pool_member_resources.py",
     "qwen_reranker_artifacts.py",
     "qwen_reranker_backend.py",
     "reranker.py",

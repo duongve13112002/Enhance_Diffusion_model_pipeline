@@ -46,6 +46,13 @@ from pydantic import (
 )
 
 from .concept_mentions import normalize_query, trigram_fold, unaccented_prompt
+from .config import (
+    GpuLeaseSettings,
+    GpuSharingSettings,
+    gpu_sharing_view,
+    refuse_removed_resource_keys,
+    validate_resource_lease,
+)
 from .model_artifacts import (
     ArtifactBootstrapError,
     ArtifactBootstrapper,
@@ -60,8 +67,17 @@ from .model_artifacts import (
     relocate_artifact_manifest,
 )
 from .paths import ProjectPaths
+from .pool_member_resources import (
+    MEMBER_REMOVED_RESOURCE_KEYS,
+    pool_member_device_ids,
+    pool_member_vram_budget_bytes,
+    validate_pool_member_resources,
+)
+from .resource_settings import ResourceSettings
 
-# Artifact-bound: the approved immutable snapshot identity (PM go, 2026-10-16).
+# Artifact-bound: the approved immutable snapshot identity (PM go, 2026-10-16); the family names
+# the restoration implementation (the ViT5 text-to-text pipeline) that this snapshot belongs to.
+RESTORER_FAMILY: Final = "vit5_diacritics"
 RESTORER_MODEL: Final = "nrl-ai/vn-diacritic-vit5-base"
 RESTORER_REVISION: Final = "30ea5a9e4a0b9436e18915fd4dbb5876eaee7325"
 RESTORER_MANIFEST_PATH: Final = (
@@ -99,12 +115,9 @@ RESTORATION_STATUSES: Final[tuple[str, ...]] = (
     "restored",
 )
 
-# Protocol-bound: Hugging Face repository ids, git revisions, device ids and digests.
+# Protocol-bound: Hugging Face repository ids, git revisions and digests.
 _REPOSITORY: Final = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
 _REVISION: Final = r"^[0-9a-f]{40}$"
-# Safety-bound: the CUDA index range the host lease recognises (gpu_lease.cuda_index_of),
-# so no accepted GPU id can load outside the lease.
-_DEVICE: Final = re.compile(r"cpu|cuda:(0|[1-9][0-9]?)")
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 # Wire-bound: a restorer profile is a small YAML file.
 _MAX_PROFILE_BYTES: Final = 65_536
@@ -176,32 +189,13 @@ class RestorerIdentity(_Model):
     num_beams: StrictInt = Field(ge=1)
 
 
-class RestorerHostLease(_Model):
-    mode: Literal["host_lease"]
-    lease_directory: StrictStr
-    lease_timeout_seconds: StrictFloat = Field(gt=0)
-
-    @field_validator("lease_directory")
-    @classmethod
-    def under_tmp(cls, value: str) -> str:
-        return _relative_under(value, ".tmp", "restorer lease_directory")
-
-    @field_validator("lease_timeout_seconds")
-    @classmethod
-    def finite(cls, value: float) -> float:
-        if not math.isfinite(value):
-            raise ValueError("restorer lease_timeout_seconds must be finite")
-        return value
-
-
 class RestorerSettings(_Model):
-    """The restorer host: artifacts, device, admission, bounds and lifecycle."""
+    """The restorer pool member: artifacts, resources, bounds and deadlines."""
 
     identity: RestorerIdentity
     snapshot_path: StrictStr
     manifest_sha256: StrictStr
     allow_download: StrictBool
-    device_ids: tuple[StrictStr, ...] = Field(min_length=1)
     attention_implementation: RestorerAttention
     max_batch_prompts: StrictInt = Field(ge=1)
     max_prompt_characters: StrictInt = Field(ge=1)
@@ -209,11 +203,18 @@ class RestorerSettings(_Model):
     load_timeout_seconds: StrictFloat = Field(gt=0)
     close_timeout_seconds: StrictFloat = Field(gt=0)
     resource_probe_timeout_seconds: StrictFloat = Field(gt=0)
-    max_ram_bytes: StrictInt = Field(ge=1)
-    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
-    gpu_sharing: RestorerHostLease | None
+    # Device, RAM, per-GPU VRAM budget, reserve, threads, sharing and unload live here; the
+    # pool-member capability table (``pool_member_resources``) bounds the choices.
+    resources: ResourceSettings
+    gpu_lease: GpuLeaseSettings | None
     cache_path: StrictStr
     temp_path: StrictStr
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_removed_keys(cls, value: object) -> object:
+        refuse_removed_resource_keys(value, MEMBER_REMOVED_RESOURCE_KEYS, "restorer")
+        return value
 
     @field_validator("snapshot_path")
     @classmethod
@@ -237,17 +238,6 @@ class RestorerSettings(_Model):
             raise ValueError("restorer manifest_sha256 must be sha256 hex")
         return value
 
-    @field_validator("device_ids")
-    @classmethod
-    def devices(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if any(_DEVICE.fullmatch(item) is None for item in value):
-            raise ValueError("restorer device ids are cpu or cuda:<index>")
-        if len(set(value)) != len(value):
-            raise ValueError("restorer device ids must be unique")
-        if "cpu" in value and len(value) > 1:
-            raise ValueError("restorer cpu cannot be mixed with GPU devices")
-        return value
-
     @model_validator(mode="after")
     def consistent(self) -> Self:
         timeouts = (
@@ -258,15 +248,36 @@ class RestorerSettings(_Model):
         )
         if any(not math.isfinite(value) for value in timeouts):
             raise ValueError("restorer timeouts must be finite")
-        on_cpu = self.device_ids == ("cpu",)
-        if on_cpu and (self.gpu_sharing is not None or self.max_vram_bytes_per_worker != 0):
-            raise ValueError("a CPU restorer takes no GPU lease and no VRAM budget")
-        if not on_cpu and (self.gpu_sharing is None or self.max_vram_bytes_per_worker == 0):
-            raise ValueError("a GPU restorer needs the host lease and a VRAM budget")
+        validate_pool_member_resources(self.resources)
+        # The lease is awaited while the pool loads the member, so its wait must end before
+        # the load deadline.
+        validate_resource_lease(
+            self.resources,
+            self.gpu_lease,
+            deadline_seconds=self.load_timeout_seconds,
+            label="restorer",
+        )
         # The snapshot is acquired once from the pinned revision, never at run time.
         if self.allow_download:
             raise ValueError("a pinned restorer snapshot is verified, not downloaded")
         return self
+
+    @property
+    def device_ids(self) -> tuple[str, ...]:
+        """The member's device: ``("cpu",)`` or ``cuda:<id>``."""
+        return pool_member_device_ids(self.resources)
+
+    @property
+    def max_ram_bytes(self) -> int:
+        return self.resources.ram_budget_bytes
+
+    @property
+    def gpu_sharing(self) -> GpuSharingSettings | None:
+        return gpu_sharing_view(self.resources, self.gpu_lease)
+
+    def vram_budget_bytes(self, device: str) -> int:
+        """The VRAM budget of the member on ``device`` (0 on the CPU)."""
+        return pool_member_vram_budget_bytes(self.resources, device)
 
 
 def load_restorer_profile(root: Path, profile: Path) -> RestorerSettings:
@@ -312,7 +323,8 @@ def verify_restorer_snapshot(
     try:
         identity = settings.identity
         if (
-            identity.model != RESTORER_MODEL
+            identity.family != RESTORER_FAMILY
+            or identity.model != RESTORER_MODEL
             or identity.revision != RESTORER_REVISION
             or settings.manifest_sha256 != RESTORER_MANIFEST_SHA256
         ):

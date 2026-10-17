@@ -88,6 +88,8 @@ _MAX_PROFILE_BYTES: Final = 65_536
 _EVENT_LOG_LIMIT: Final = 256
 
 Loader = Callable[[], Awaitable[Any]]
+# CUDA index -> tensor bytes the allocator holds on it (``None``: unknown, proves nothing).
+AllocatorProbe = Callable[[int], int | None]
 
 
 class ConceptModelPoolError(ValueError):
@@ -260,7 +262,11 @@ def _check_host(code_root: Path, settings: ConceptModelPoolSettings) -> None:
     """The GPU must be declared by the host file, every member must fit its total, and a
     warm pool's VRAM budget must fit it too (the 8 GB host refuses the H200 pool)."""
 
-    from .host_service_set import HostServiceSetError, load_host_service_set
+    from .host_service_set import (
+        HostServiceSetError,
+        load_host_service_set,
+        validate_pool_host_members,
+    )
 
     index = settings.gpu_index
     if index is None:
@@ -281,6 +287,18 @@ def _check_host(code_root: Path, settings: ConceptModelPoolSettings) -> None:
     pool = settings.warm_pool
     if settings.warm and pool is not None and (pool.vram_budget_bytes or 0) > total:
         raise ConceptModelPoolError("the warm pool VRAM budget exceeds the host GPU total")
+    # A host that lists the reranker and the restorer admits their byte claims beside its
+    # other members (decision 411); one that lists neither declares no claim for the pool.
+    try:
+        validate_pool_host_members(
+            code_root,
+            sharing.host_service_set,
+            lease_directory=sharing.lease_directory,
+            reranker_profile=settings.members.reranker.profile,
+            restorer_profile=settings.members.restorer.profile,
+        )
+    except HostServiceSetError as error:
+        raise ConceptModelPoolError(f"the pool's host set is refused: {error}") from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,18 +314,19 @@ def _member_caps(name: str, profile: Path, code_root: Path) -> _MemberCaps:
     if name == "restorer":
         from .diacritics_restoration import load_restorer_profile
 
-        restorer = load_restorer_profile(code_root, profile)
-        return _MemberCaps(restorer.max_ram_bytes, restorer.max_vram_bytes_per_worker or None, None)
+        return _resource_caps(load_restorer_profile(code_root, profile).resources)
     if name == "reranker":
         from .reranker import load_reranker_profile
 
-        service = load_reranker_profile(code_root, profile).service
-        return _MemberCaps(service.max_ram_bytes, service.max_vram_bytes_per_worker or None, None)
+        return _resource_caps(load_reranker_profile(code_root, profile).service.resources)
     data = profile.read_bytes()
     if not 0 < len(data) <= _MAX_PROFILE_BYTES:
         raise ConceptModelPoolError("the profile is empty or too large")
     raw = yaml.load(data.decode("utf-8"), Loader=UniqueKeySafeLoader)
-    resources = ResourceSettings.model_validate(raw["embedding"]["engine"]["resources"])
+    return _resource_caps(ResourceSettings.model_validate(raw["embedding"]["engine"]["resources"]))
+
+
+def _resource_caps(resources: ResourceSettings) -> _MemberCaps:
     # The per-GPU reserve is a ledger admission margin, not model residency: not charged here.
     vram = (
         sum(resources.gpu_vram_budget_bytes.values()) * resources.workers_per_gpu
@@ -411,6 +430,7 @@ class ConceptModelPool:
         shared_leases: Any | None = None,
         lease_manager: Any | None = None,
         code_root: Path | None = None,
+        allocator_probe: AllocatorProbe | None = None,
     ) -> None:
         unknown = set(loaders) - set(MEMBERS)
         if unknown:
@@ -426,6 +446,7 @@ class ConceptModelPool:
         if root is not None:
             _check_members(root, settings)
         self._settings = settings
+        self._allocator_probe = allocator_probe
         self._loaders = dict(loaders)
         self._backends: dict[str, Any] = {}
         self._held: dict[str, Any] = {}
@@ -540,11 +561,33 @@ class ConceptModelPool:
                         f"pool member {name!r} did not close and keeps its GPU lease"
                     ) from error
                 del self._backends[name]
+            self._prove_allocator_zero(name)
             lease = self._held.pop(name, None)
             if lease is not None:
                 lease.release()
 
         return stop
+
+    def _prove_allocator_zero(self, name: str) -> None:
+        """The members' ``allocator_zero_on_drain`` release proof (``pool_member_resources``).
+
+        Two members share this process, so zero is provable only once the last model is closed
+        and no load is in flight (a warm load holds a reservation from admission on; an
+        on-demand load is serialized behind the host lease this stop still holds). A probe that
+        answers anything but an integer zero keeps the member's lease: a peer must not take a
+        GPU whose release is unproven. The check runs on every stop, so a retry repeats it.
+        """
+
+        index = self._settings.gpu_index
+        probe = self._allocator_probe
+        if index is None or probe is None or self._backends or self._reserved:
+            return
+        allocated = probe(index)
+        if type(allocated) is not int or allocated != 0:
+            raise ConceptModelPoolError(
+                f"pool member {name!r} closed but the GPU allocator did not return to zero; "
+                "it keeps its GPU lease"
+            )
 
     @asynccontextmanager
     async def use(self, name: str) -> AsyncIterator[Any]:
@@ -866,6 +909,7 @@ __all__ = [
     "CONCEPT_POOL_LEASE_LABEL",
     "MEMBERS",
     "PROFILE_KEY",
+    "AllocatorProbe",
     "ConceptModelPool",
     "ConceptModelPoolError",
     "ConceptModelPoolSettings",

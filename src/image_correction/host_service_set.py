@@ -13,7 +13,9 @@ set when:
   (``resource_admission.admit_static``: per-worker budget plus reserve, phases, idle bytes);
 * a ``budgeted`` member shares a GPU with a member that has no ``resources`` block (its
   bytes are unknown; SAM 3, editor and VLM until batch B3; PM answer Q2);
-* a ``reranker`` member is listed (no reranker service exists until batch B4; Q3).
+* ``reranker`` and ``restorer`` are in-process members of the knowledge host's concept pool
+  (decision 411): each is read from its own profile (``resources`` + ``gpu_lease``), and a host
+  lists both or neither (:func:`validate_pool_host_members`); neither is ever a serving process.
 
 The serving process must itself be a member, so an undeclared service cannot use the
 declaration of another one. A ``budgeted`` service also obtains its ledger claim here
@@ -55,6 +57,8 @@ from .resource_settings import ResourceSettings
 MAX_HOST_SERVICE_SET_BYTES = 65_536
 # The host-file vocabulary; kept under the historic names for existing callers.
 GpuServiceKind = HostServiceKind
+# Members the knowledge host's concept pool loads in process (decision 411).
+POOL_MEMBER_KINDS = frozenset({"reranker", "restorer"})
 HostServiceMember = HostMember
 HostServiceSet = HostResourceProfile
 
@@ -121,8 +125,29 @@ def _member_claim(
         if ocr is None:
             raise HostServiceSetError("ocr member has no ocr section")
         return ocr.gpu_sharing, _cuda_ids(ocr.resources), ocr.resources
-    # The vocabulary names it so a host file can be written ahead; no service exists yet.
-    raise HostServiceSetError("reranker members are refused: no reranker service exists (B4)")
+    # The reranker and the restorer are in-process members of the knowledge host's concept pool
+    # (decision 411): they have no RuntimeSettings, so they are never the serving process of a
+    # host set; the pool validates them through ``validate_pool_host_members``.
+    raise HostServiceSetError(
+        f"{kind} members are loaded in process by the concept model pool; "
+        "the pool validates its host set"
+    )
+
+
+def _pool_member_claim(
+    root: Path, member: HostMember
+) -> tuple[GpuSharingSettings | None, frozenset[int], ResourceSettings]:
+    """The claim of a concept-pool member, read from its own profile file."""
+
+    from .diacritics_restoration import load_restorer_profile
+    from .reranker import load_reranker_profile
+
+    profile = Path(member.profile)
+    if member.kind == "reranker":
+        service = load_reranker_profile(root, profile).service
+        return service.gpu_sharing, _cuda_ids(service.resources), service.resources
+    restorer = load_restorer_profile(root, profile)
+    return restorer.gpu_sharing, _cuda_ids(restorer.resources), restorer.resources
 
 
 def _cuda_ids(resources: ResourceSettings) -> frozenset[int]:
@@ -224,29 +249,9 @@ def _validate(
     own_profile = resolved.config_path.resolve()
     claims: list[GpuClaim] = []
     own: GpuClaim | None = None
-    for member in host.members:
-        if member.kind == "reranker":
-            raise HostServiceSetError(
-                "reranker members are refused: no reranker service exists (B4)"
-            )
-        member_path = (root / member.profile).resolve()
-        try:
-            member_settings = _load_member(root, member)
-        except ConfigurationError as error:
-            raise HostServiceSetError("a host service set member profile is invalid") from error
-        sharing, gpu_ids, resources = _member_claim(
-            member_settings.settings, member.kind, member.service_id
-        )
-        if sharing is None or not gpu_ids:
-            raise HostServiceSetError("a host service set member uses no shared GPU")
-        if _normal(sharing.lease_directory) != _normal(host.lease_directory):
-            raise HostServiceSetError("a host service set member uses another lease directory")
-        if sharing.host_service_set is None or _normal(sharing.host_service_set) != _normal(
-            own_sharing.host_service_set
-        ):
-            raise HostServiceSetError("a host service set member declares another host set")
-        claim = GpuClaim(member=member, sharing=sharing, gpu_ids=gpu_ids, resources=resources)
+    for member_path, claim in _member_claims(root, host, own_sharing.host_service_set):
         claims.append(claim)
+        member = claim.member
         if member_path == own_profile and member.kind == kind and member.service_id == service_id:
             own = claim
     if own is None:
@@ -274,6 +279,84 @@ def _validate(
     return tuple(claims), ledger_claim
 
 
+def _member_claims(
+    root: Path, host: HostResourceProfile, host_ref: str
+) -> list[tuple[Path, GpuClaim]]:
+    """Every member's claim, each loaded through the loader its own service applies.
+
+    ``host_ref`` is the host file the validating service names; a service member must name the
+    same one. A concept-pool member's profile is shared by every pool profile, so it names no
+    host file (the pool's own reference is authoritative).
+    """
+
+    result: list[tuple[Path, GpuClaim]] = []
+    for member in host.members:
+        member_path = (root / member.profile).resolve()
+        pooled = member.kind in POOL_MEMBER_KINDS
+        sharing, gpu_ids, resources = _load_member_claim(root, member)
+        if sharing is None or not gpu_ids:
+            raise HostServiceSetError("a host service set member uses no shared GPU")
+        if _normal(sharing.lease_directory) != _normal(host.lease_directory):
+            raise HostServiceSetError("a host service set member uses another lease directory")
+        if not pooled and (
+            sharing.host_service_set is None
+            or _normal(sharing.host_service_set) != _normal(host_ref)
+        ):
+            raise HostServiceSetError("a host service set member declares another host set")
+        claim = GpuClaim(member=member, sharing=sharing, gpu_ids=gpu_ids, resources=resources)
+        result.append((member_path, claim))
+    return result
+
+
+def _load_member_claim(
+    root: Path, member: HostMember
+) -> tuple[GpuSharingSettings | None, frozenset[int], ResourceSettings | None]:
+    if member.kind in POOL_MEMBER_KINDS:
+        try:
+            return _pool_member_claim(root, member)
+        except (ValueError, OSError) as error:
+            raise HostServiceSetError("a host service set member profile is invalid") from error
+    try:
+        member_settings = _load_member(root, member)
+    except ConfigurationError as error:
+        raise HostServiceSetError("a host service set member profile is invalid") from error
+    return _member_claim(member_settings.settings, member.kind, member.service_id)
+
+
+def validate_pool_host_members(
+    project_root: Path,
+    host_ref: str,
+    *,
+    lease_directory: str,
+    reranker_profile: str,
+    restorer_profile: str,
+) -> tuple[GpuClaim, ...]:
+    """The concept pool's host check: its members' claims against the declared host set.
+
+    A host that lists neither pool member declares no claim for the pool (no claims). A host
+    that lists one must list both, under the profiles this pool loads, so no member's bytes stay
+    hidden from its peers; the whole set must then admit (``admit_static``). The pool shares one
+    lease directory with the host.
+    """
+
+    host = load_host_service_set(project_root, host_ref)
+    if _normal(host.lease_directory) != _normal(lease_directory):
+        raise HostServiceSetError("the pool lease directory differs from its host service set")
+    listed = [member for member in host.members if member.kind in POOL_MEMBER_KINDS]
+    if not listed:
+        return ()
+    expected = {"reranker": reranker_profile, "restorer": restorer_profile}
+    for kind, profile in expected.items():
+        named = [member for member in listed if member.kind == kind]
+        if len(named) != 1 or _normal(named[0].profile) != _normal(profile):
+            raise HostServiceSetError(
+                f"the host lists pool members but not exactly this pool's {kind} profile"
+            )
+    claims = [claim for _, claim in _member_claims(project_root, host, host_ref)]
+    _check_gpus(host, claims)
+    return tuple(claims)
+
+
 def _load_member(root: Path, member: HostMember) -> ResolvedRuntimeSettings:
     """Load a member so its claim obeys the rules its own service applies.
 
@@ -285,8 +368,9 @@ def _load_member(root: Path, member: HostMember) -> ResolvedRuntimeSettings:
         from .ocr_settings import load_ocr_service_settings
 
         return load_ocr_service_settings(member.profile, root)
-    if member.kind == "reranker":  # refused by the caller; no loader exists until B4
-        raise HostServiceSetError("reranker members are refused: no reranker service exists (B4)")
+    if member.kind == "reranker" or member.kind == "restorer":
+        # Pool members have no RuntimeSettings; ``_load_member_claim`` reads them by profile.
+        raise HostServiceSetError(f"{member.kind} members are loaded by the concept model pool")
     return load_service_settings(member.profile, root, member.kind)
 
 
@@ -331,6 +415,7 @@ def _normal(value: str) -> str:
 
 
 __all__ = [
+    "POOL_MEMBER_KINDS",
     "GpuClaim",
     "GpuServiceKind",
     "HostServiceMember",
@@ -341,4 +426,5 @@ __all__ = [
     "member_gpu_claim",
     "peer_lease_labels",
     "validate_host_service_set",
+    "validate_pool_host_members",
 ]

@@ -46,10 +46,12 @@ from image_correction.model_artifacts import (
 from image_correction.negation_checks import structural_check
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.support.pool_member_profiles import set_vram_budget, to_cpu
 from tests.support.precision import configured_cudnn, precision_backends
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = Path("configs/services/diacritics-restorer.example.yaml")
+GIB = 1 << 30
 
 
 def _profile_data() -> dict[str, Any]:
@@ -59,7 +61,7 @@ def _profile_data() -> dict[str, Any]:
 
 def cpu_settings(**changes: Any) -> RestorerSettings:
     block = _profile_data()
-    block.update(device_ids=["cpu"], gpu_sharing=None, max_vram_bytes_per_worker=0)
+    to_cpu(block, ram_budget_bytes=changes.pop("ram_budget_bytes", None))
     identity = changes.pop("identity", {})
     block["identity"] = {**block["identity"], **identity}
     block.update(changes)
@@ -68,6 +70,9 @@ def cpu_settings(**changes: Any) -> RestorerSettings:
 
 def gpu_settings(**changes: Any) -> RestorerSettings:
     block = _profile_data()
+    budget = changes.pop("vram_budget_bytes", None)
+    if budget is not None:
+        set_vram_budget(block, budget)
     block.update(changes)
     return RestorerSettings.model_validate(block)
 
@@ -192,16 +197,12 @@ def test_a_missing_identity_key_is_refused(key: str) -> None:
         {"identity": {"allow_tf32": "false"}},
         {"identity": {"family": "t5"}},
         {"identity": {"revision": "main"}},
-        {"device_ids": ["cuda:100"]},
-        {"device_ids": ["cpu", "cuda:0"]},
-        {"device_ids": []},
         {"allow_download": True},
         {"manifest_sha256": "abc"},
         {"snapshot_path": "../models/x"},
         {"cache_path": "./models/cache"},
         {"temp_path": "/tmp/restorer"},
-        {"gpu_sharing": None},  # a GPU restorer needs the host lease
-        {"max_vram_bytes_per_worker": 0},
+        {"gpu_lease": None},  # a GPU restorer needs the host lease
         {"request_timeout_seconds": float("nan")},
         {"load_timeout_seconds": 0.0},
         {"max_batch_prompts": 0},
@@ -220,11 +221,24 @@ def test_an_invalid_profile_value_is_refused(changes: dict[str, Any]) -> None:
         RestorerSettings.model_validate(block)
 
 
+def test_a_restorer_that_downloads_is_refused() -> None:
+    # The restorer pins one verified snapshot acquired once; RestorerSettings.consistent refuses
+    # allow_download on any device (a key that can only be false is a gate, not a choice).
+    block = _profile_data()
+    block["allow_download"] = True
+    with pytest.raises(ValueError, match="verified, not downloaded"):
+        RestorerSettings.model_validate(block)
+    to_cpu(block)
+    with pytest.raises(ValueError, match="verified, not downloaded"):
+        RestorerSettings.model_validate(block)
+
+
 def test_a_cpu_restorer_takes_no_lease_or_vram_and_overrides_are_kept() -> None:
     settings = cpu_settings(identity={"dtype": "bfloat16", "num_beams": 2}, max_batch_prompts=2)
     assert settings.identity.dtype == "bfloat16" and settings.identity.num_beams == 2
-    with pytest.raises(ValueError, match="no GPU lease"):
-        cpu_settings(max_vram_bytes_per_worker=1)
+    assert settings.device_ids == ("cpu",) and settings.gpu_sharing is None
+    with pytest.raises(ValueError, match="cannot configure a gpu_lease"):
+        cpu_settings(gpu_lease=_profile_data()["gpu_lease"])
 
 
 def test_a_profile_outside_configs_or_with_a_second_block_is_refused(project_tmp: Path) -> None:
@@ -551,10 +565,10 @@ def _raise_artifact_error(_root: Path, _settings: RestorerSettings) -> Path:
 @pytest.mark.parametrize(
     ("settings", "device", "factory_changes", "code"),
     [
-        (cpu_settings(max_ram_bytes=100_000_000), "cpu", {}, "restorer_ram_unavailable"),
+        (cpu_settings(ram_budget_bytes=100_000_000), "cpu", {}, "restorer_ram_unavailable"),
         (gpu_settings(), "cuda:0", {}, "restorer_vram_unavailable"),
         (
-            gpu_settings(max_vram_bytes_per_worker=500_000_000),
+            gpu_settings(vram_budget_bytes=500_000_000),
             "cuda:0",
             {"resource_probe": lambda _t, _g: _inventory(with_cuda=True)},
             "restorer_vram_unavailable",
@@ -584,6 +598,27 @@ async def test_unsafe_or_mismatched_loads_are_refused(
     with pytest.raises(RestorerBackendError) as caught:
         await _factory(project_tmp, **factory_changes)(settings, device_id=device)
     assert caught.value.code == code
+
+
+@pytest.mark.parametrize("reserve", [GIB, 3 * GIB], ids=["committed", "override"])
+def test_the_vram_admission_needs_the_budget_plus_the_profile_reserve_free(reserve: int) -> None:
+    # decision 366(3): a new worker needs budget + reserve free; both are profile values.
+    block = _profile_data()
+    set_vram_budget(block, 2 * GIB)
+    block["resources"]["gpu_reserve_bytes"] = reserve
+    settings = RestorerSettings.model_validate(block)
+    selection = backend_module._DeviceSelection(torch_device="cuda:0", inventory_id=0)
+
+    def inventory(free: int) -> ResourceInventory:
+        device = DeviceMemory(device_id=0, total_bytes=64 * GIB, available_bytes=free)
+        return ResourceInventory(
+            host=HostMemory(total_bytes=32 * GIB, available_bytes=16 * GIB), devices=(device,)
+        )
+
+    backend_module._admit_resources(settings, selection, inventory(2 * GIB + reserve))
+    with pytest.raises(RestorerBackendError) as caught:
+        backend_module._admit_resources(settings, selection, inventory(2 * GIB + reserve - 1))
+    assert caught.value.code == "restorer_vram_unavailable"
 
 
 async def test_a_foreign_model_or_tokenizer_fails_the_load_and_releases(project_tmp: Path) -> None:

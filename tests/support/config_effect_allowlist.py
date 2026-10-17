@@ -81,6 +81,8 @@ EXTRA_ROOTS: tuple[tuple[str, str, str], ...] = (
     ("launcher", "image_correction.b3_cluster_smoke", "LauncherSettings"),
     ("sam_count_sweep", "image_correction.sam_count_sweep_profile", "SweepProfile"),
     ("wp8_evaluation", "image_correction.wp8_contracts", "WP8Settings"),
+    ("reranker", "image_correction.reranker", "RerankerProfile"),
+    ("diacritics_restorer", "image_correction.diacritics_restoration", "RestorerSettings"),
 )
 
 # Roots that were evaluated and are not scanned (F3). ``discover_validated_classes`` finds every
@@ -260,18 +262,6 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     ),
     *((module, _RECORD) for module in _RECORD_TOOL_MODULES),
     *((name, _RECORD) for name in _RECORD_CLASSES),
-    (
-        "reranker.RerankerProfile",
-        "reranker member profile of the concept pool, a separate file named by the pool profile "
-        "that knowledge.concept_retrieval.model_pool_profile selects (concept_pool_loaders reads "
-        "it); tests/unit/test_reranker.py covers its override and refusal rows",
-    ),
-    (
-        "diacritics_restoration.RestorerSettings",
-        "diacritics-restorer member profile of the concept pool, a separate file named by the "
-        "pool profile (concept_pool_loaders reads it); tests/unit/test_diacritics_restoration.py "
-        "covers its override and refusal rows",
-    ),
     (
         "concept_model_pool.ConceptModelPoolSettings",
         "concept model pool profile, a separate file named by the scanned key "
@@ -496,6 +486,16 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.config.OcrSettings.gpu_sharing",
         "lease placement of the OCR service (ocr_server builds its lease manager from it; B2)",
+    ),
+    Derivation(
+        "image_correction.reranker.RerankerServiceSettings.gpu_sharing",
+        "lease placement of the reranker pool member (host_service_set reads it for the pool's "
+        "host admission; B4)",
+    ),
+    Derivation(
+        "image_correction.diacritics_restoration.RestorerSettings.gpu_sharing",
+        "lease placement of the restorer pool member (host_service_set reads it for the pool's "
+        "host admission; B4)",
     ),
 )
 
@@ -1416,6 +1416,14 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "config.py|KnowledgeEmbeddingSettings.validate_provider",
         KNOWLEDGE_EMBEDDING_TEST,
     ),
+    # R3-SERVICE-RESOURCES B4: the restorer pins one verified snapshot, so a download is refused
+    # (the reranker honours allow_download; its backend reads it).
+    *_gates(
+        "diacritics_restoration.RestorerSettings",
+        "allow_download",
+        "diacritics_restoration.py|RestorerSettings.consistent",
+        _TESTS + "test_diacritics_restoration.py::test_a_restorer_that_downloads_is_refused",
+    ),
     *_gates(
         "config.LocalEditorSettings",
         "allow_remote_endpoint",
@@ -2014,6 +2022,26 @@ PINS: tuple[Exemption, ...] = (
         ),
         "315|sam3_adapter.py|sam3_adapter_config_from_settings",
         ("config.SegmentationSettings.backend",),
+    ),
+    *_exempt(
+        SCHEMA_PINNED,
+        (
+            "model family of a pinned snapshot (artifact-bound, like its model and revision): the "
+            "family names the scoring implementation that the verified snapshot belongs to, and "
+            "the snapshot check refuses a profile written for another family"
+        ),
+        "315|qwen_reranker_artifacts.py|verify_qwen3_reranker_snapshot",
+        ("reranker.RerankerIdentity.family",),
+    ),
+    *_exempt(
+        SCHEMA_PINNED,
+        (
+            "model family of a pinned snapshot (artifact-bound, like its model and revision): the "
+            "family names the restoration implementation that the verified snapshot belongs to, "
+            "and the snapshot check refuses a profile written for another family"
+        ),
+        "315|diacritics_restoration.py|verify_restorer_snapshot",
+        ("diacritics_restoration.RestorerIdentity.family",),
     ),
 )
 
