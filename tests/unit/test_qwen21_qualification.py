@@ -2157,7 +2157,8 @@ def test_the_qwen_capacity_digest_is_of_the_served_capacity_wire(
         monkeypatch.setattr(
             q, "editor_service_config_from_settings", lambda *_a, _c=config, **_k: _c
         )
-        digests.append(q._wire_config_digests(object(), binding, object())[0])  # type: ignore[arg-type]
+        digest = q._wire_config_digests(object(), binding, object())  # type: ignore[arg-type]
+        digests.append(digest[0])
     served = q._json_sha256(editor_capacity_wire(plain))
     assert digests == [served, served]
 
