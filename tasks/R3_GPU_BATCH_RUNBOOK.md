@@ -105,8 +105,8 @@ $flipsE = @(
 $flipsB = @(
  @("      reference_generation:`n        enabled: false`n        max_reference_images: 4`n        max_total_pixels: 67108864`n",
    "      reference_generation:`n        enabled: true`n        max_reference_images: 4`n        max_total_pixels: 67108864`n"),
- @("      request_deadline_seconds: 300.0`n      worker_startup_timeout_seconds: 180.0`n      gpu_ids: [0]`n      gpu_count: 1`n      max_gpu_workers: 1`n      max_cpu_workers: 1`n      worker_shutdown_seconds: 5.0`n      worker_kill_seconds: 5.0`n      worker_max_frame_bytes: 134217728`n",
-   "      request_deadline_seconds: 300.0`n      worker_startup_timeout_seconds: 180.0`n      gpu_ids: [0]`n      gpu_count: 1`n      max_gpu_workers: 1`n      max_cpu_workers: 1`n      worker_shutdown_seconds: 5.0`n      worker_kill_seconds: 5.0`n      worker_max_frame_bytes: 268435456`n"),
+ @("      request_deadline_seconds: 300.0`n      worker_startup_timeout_seconds: 180.0`n      worker_shutdown_seconds: 5.0`n      worker_kill_seconds: 5.0`n      worker_max_frame_bytes: 134217728`n",
+   "      request_deadline_seconds: 300.0`n      worker_startup_timeout_seconds: 180.0`n      worker_shutdown_seconds: 5.0`n      worker_kill_seconds: 5.0`n      worker_max_frame_bytes: 268435456`n"),
  @("        reference_generation:`n          enabled: false`n          max_reference_images: 4`n          max_reference_bytes: 16777216`n",
    "        reference_generation:`n          enabled: true`n          max_reference_images: 4`n          max_reference_bytes: 16777216`n")
 )
@@ -304,7 +304,7 @@ Verified from source, `docs/editors.md`, `tasks/R3_GPU_ROUND3_TASK.md` step 8 an
 
 ## 7. 8 GB end-to-end generation
 
-Residency on the 8,151 MiB board: the FLUX listener peaked at 6,110 MiB (R2 WP5) and managed Qwen3.5-2B samples about 2,328 MiB (`docs/dev-8gb.md`); together they exceed the card, so they must never co-reside. They are compatible only through `gpu_sharing.mode: host_lease` (`./.tmp/gpu-leases`) plus `resource_residency: unload_when_idle`, which serialise heavy stages and free each model when its queue drains. That the VLM has released its VRAM before the listener loads, across two processes, is **unverified**; the sampler below measures the combined peak for the first time. Embedding VRAM: `not_run` (unmeasured); the embedding model loads on the first retrieval request and unloads when the queue drains.
+Residency on the 8,151 MiB board: the FLUX listener peaked at 6,110 MiB (R2 WP5) and managed Qwen3.5-2B samples about 2,328 MiB (`docs/dev-8gb.md`); together they exceed the card, so they must never co-reside. They are compatible only through `gpu_lease` (`./.tmp/gpu-leases`) plus `resources.lifecycle.unload: on_drain`, which serialise heavy stages and free each model when its queue drains. That the VLM has released its VRAM before the listener loads, across two processes, is **unverified**; the sampler below measures the combined peak for the first time. Embedding VRAM: `not_run` (unmeasured); the embedding model loads on the first retrieval request and unloads when the queue drains.
 
 Arms (the default plan's five prompts are text-only, so references are exercised only by arm B):
 
