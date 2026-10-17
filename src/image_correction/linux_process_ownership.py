@@ -324,6 +324,7 @@ class LinuxOwnedProcess:
         self.returncode: int | None = None
         self.cleanup_verified = False
         self._done_received = False
+        self._reset_seen = False
         self._ready_seen = False
         self._setup_refused = False
         # Reply kinds still owed for requests already sent, oldest first. The guardian
@@ -503,7 +504,18 @@ class LinuxOwnedProcess:
         while b"\n" not in self._buffer:
             if deadline is not None:
                 self._control.settimeout(self._remaining(deadline))
-            data = self._control.recv(MAX_CONTROL_BYTES + 1 - len(self._buffer))
+            try:
+                data = self._control.recv(MAX_CONTROL_BYTES + 1 - len(self._buffer))
+            except ConnectionResetError as error:
+                # An AF_UNIX SEQPACKET peer that closes with a command of ours still unread
+                # (a stop or ids sent as it exited) reports ECONNRESET once on the next recv,
+                # ahead of the frames it had already queued. The reset proves nothing either
+                # way: read on so the queued terminal proof can certify, and let a missing
+                # proof latch as absent. A second reset is not a kernel report of that close.
+                if self._reset_seen:
+                    raise self._latch("Linux ownership control channel was reset twice") from error
+                self._reset_seen = True
+                continue
             if not data:
                 raise self._latch("Linux ownership proof is absent")
             if len(self._buffer) + len(data) > MAX_CONTROL_BYTES:
