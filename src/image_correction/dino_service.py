@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from .dino_capacity import DinoCapacityError
 from .dino_identity import approved_dino_identity
 from .dino_settings import DinoSettings
 from .gpu_lease import GpuLeaseConflictError, GpuLeaseTimeoutError
+from .service_cold_start import LoadReading
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,13 @@ class DinoService:
         self._capacity: dict[str, Any] | None = None
         self._parallel_load: asyncio.Task[None] | None = None
         self._ready_slots: set[int] = set()
+        # Cold-start evidence (S6): slots this process finished loading, and the latest time on
+        # the real monotonic clock (a parallel load reports the last slot to finish).
+        self._loads_total = 0
+        self._last_load_seconds: float | None = None
+
+    def load_reading(self) -> LoadReading:
+        return LoadReading(self._loads_total, self._last_load_seconds, "worker_load")
 
     @property
     def identity_sha256(self) -> str:
@@ -218,12 +227,17 @@ class DinoService:
             self._dispatcher = None
 
     async def _load_slot(self, slot: int) -> None:
+        began = time.monotonic()
+        newly_loaded = slot not in self._ready_slots
         if slot not in self._backends:
             self._backends[slot] = await self._factory(
                 self.settings, self.root, self.settings.device_ids[slot]
             )
         await self._backends[slot].load()
         self._ready_slots.add(slot)
+        if newly_loaded:
+            self._last_load_seconds = time.monotonic() - began
+            self._loads_total += 1
         capacity = getattr(self._backends[slot], "capacity", None)
         if isinstance(capacity, dict):
             self._capacity = dict(capacity)

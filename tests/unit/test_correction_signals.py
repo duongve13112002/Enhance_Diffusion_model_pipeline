@@ -376,3 +376,57 @@ async def test_public_ready_answers_only_the_boolean(project_tmp: Path) -> None:
         ready = await client.get("/ready")
         assert ready.status_code == 200 and ready.json() == {"ready": True}
         assert (await client.get("/v1/service-info")).status_code == 401
+
+
+_JOB = "/v1/correction/jobs/job-1"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "admitted"),
+    [
+        ("POST", f"{_JOB}/cancel", True),
+        ("POST", f"{_JOB}/automatic-references/revoke", True),
+        ("POST", f"{_JOB}/cancel/", False),
+        ("POST", f"{_JOB}/cancel/extra", False),
+        ("POST", f"{_JOB}/cancel/extra/more", False),
+        ("POST", f"{_JOB}/Cancel", False),
+        ("POST", f"{_JOB}/CANCEL", False),
+        ("POST", f"{_JOB}/automatic-references/revoke/", False),
+        ("POST", f"{_JOB}/automatic-references/revoke/x", False),
+        ("POST", f"{_JOB}/automatic-references", False),
+        ("POST", f"{_JOB}/automatic-references/Revoke", False),
+        ("POST", f"{_JOB}/plan-review", False),
+        ("POST", f"{_JOB}/candidate-review", False),
+        ("POST", "/V1/correction/jobs/job-1/cancel", False),
+        ("POST", "/v1/correction/jobs//cancel", False),
+        ("POST", "/v1/correction/jobs/a/b/cancel", False),
+        ("POST", "/prefix/v1/correction/jobs/job-1/cancel", False),
+        ("POST", "/v1/correction/jobs/job-1/cancel\n", False),
+        ("POST", "/v1/correction/jobs/job-1/cancel;x", False),
+        ("POST", "/v1/correction/jobs/job-1/cancel?x", False),
+        ("POST", "/v1/correction/jobs", False),
+        ("GET", f"{_JOB}/cancel", False),
+        ("DELETE", f"{_JOB}/cancel", False),
+        ("PUT", f"{_JOB}/cancel", False),
+        ("OPTIONS", f"{_JOB}/cancel", False),
+        ("post", f"{_JOB}/cancel", False),
+        (None, f"{_JOB}/cancel", False),
+        ("POST", None, False),
+        ("POST", b"/v1/correction/jobs/job-1/cancel", False),
+    ],
+)
+def test_the_work_stopping_allowlist_matches_the_whole_path_and_only_post(
+    method: Any, path: Any, admitted: bool
+) -> None:
+    # S2 review N1: a prefix match (``match`` instead of ``fullmatch``) would admit
+    # ``cancel/extra`` through the drain gate and leave the router to answer 404.
+    from image_correction.correction_jobs_api import _stops_work
+
+    scope = {"type": "http", "method": method, "path": path}
+    assert _stops_work(scope) is admitted  # type: ignore[arg-type]
+
+
+def test_a_scope_without_a_method_or_path_is_not_a_stop_request() -> None:
+    from image_correction.correction_jobs_api import _stops_work
+
+    assert _stops_work({"type": "http"}) is False  # type: ignore[typeddict-item]

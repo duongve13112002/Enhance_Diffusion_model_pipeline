@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from .ocr_image import OcrImageLimits, PreparedImage, prepare_images
 from .ocr_results import paddle_image_result, surya_image_result, vlm_image_result
 from .ocr_settings import OcrSettings
 from .ocr_supervisor import StopEvidence
+from .service_cold_start import LoadReading
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,10 @@ class OcrService:
         self._draining = False
         self._closed = False
         self._loading = False
+        # Cold-start evidence (S6): reader starts this process finished, and the latest time on
+        # the real monotonic clock.
+        self._loads_total = 0
+        self._last_load_seconds: float | None = None
         self._fault: str | None = None
         self._requests = 0
         self._boundary_active: Callable[[], int] = lambda: 0
@@ -86,6 +92,9 @@ class OcrService:
     @property
     def identity_sha256(self) -> str:
         return self._identity
+
+    def load_reading(self) -> LoadReading:
+        return LoadReading(self._loads_total, self._last_load_seconds, "reader_start")
 
     def bind_boundary_load(self, active: Callable[[], int]) -> None:
         """Let ``capacity()`` count the requests the HTTP boundary already admitted."""
@@ -312,8 +321,11 @@ class OcrService:
 
     async def _load(self) -> None:
         self._loading = True
+        began = time.monotonic()
         try:
             await self._backend.start(deadline=min(job.deadline for job in self._pending))
+            self._last_load_seconds = time.monotonic() - began
+            self._loads_total += 1
         except OcrError as error:
             self._load_failed(error.code)
         except Exception:

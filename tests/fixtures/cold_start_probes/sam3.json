@@ -1,0 +1,26 @@
+{
+  "label": "sam3-first-request-synthetic-512",
+  "synthetic": true,
+  "path": "/v1/segment",
+  "images": {"source": {"kind": "uniform_png", "width": 512, "height": 512}},
+  "parts": [
+    {
+      "name": "metadata",
+      "filename": "request.json",
+      "content_type": "application/json",
+      "json": {
+        "schema_version": "0.1",
+        "request_id": "cold-start-probe",
+        "image_id": "cold-start-probe",
+        "image_sha256": "@sha256:source",
+        "image_width": 512,
+        "image_height": 512,
+        "timeout_seconds": 300.0,
+        "queries": [
+          {"query_id": "probe", "text": "object", "selection": "one", "max_candidates": 1}
+        ]
+      }
+    },
+    {"name": "image", "filename": "source.png", "content_type": "image/png", "image": "source"}
+  ]
+}

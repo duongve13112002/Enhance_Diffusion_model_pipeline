@@ -228,6 +228,7 @@ class _OcrSignals:
             unit="images",
             stranded=self._service.stranded,
             fault_code=self._service.fault_code,
+            load=self._service.load_reading(),
             extra={
                 key: capacity[key]
                 for key in ("images_per_request_limit", "batch_images_limit", "batches_in_flight")

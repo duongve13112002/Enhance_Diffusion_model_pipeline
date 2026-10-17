@@ -1,0 +1,7 @@
+{
+  "label": "dino-first-request-synthetic-224",
+  "synthetic": true,
+  "path": "/v1/embeddings",
+  "images": {"source": {"kind": "uniform_png", "width": 224, "height": 224}},
+  "json": {"model": "facebook/dinov2-small", "input": ["@image:source"]}
+}

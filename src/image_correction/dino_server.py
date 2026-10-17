@@ -242,6 +242,7 @@ class _DinoSignals:
             loaded=snapshot["resident_workers"] > 0,
             unit="images",
             fault_code=snapshot["cleanup_error_code"],
+            load=self._service.load_reading(),
         )
 
 
