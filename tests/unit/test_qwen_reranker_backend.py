@@ -31,10 +31,12 @@ from image_correction.qwen_reranker_backend import (
 )
 from image_correction.reranker import RerankerServiceSettings, load_reranker_profile
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.support.pool_member_profiles import set_vram_budget, to_cpu
 from tests.support.precision import configured_cudnn, precision_backends
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = Path("configs/services/reranker.example.yaml")
+GIB = 1 << 30
 YES, NO = 9693, 2152
 # The card's judge template (README lines 110-149 at the pinned revision), restated here
 # so a source edit of the template fails this test.
@@ -48,11 +50,9 @@ CARD_SUFFIX = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 
 def cpu_settings(**changes: Any) -> RerankerServiceSettings:
     service = load_reranker_profile(ROOT, EXAMPLE).service.model_dump(mode="json")
+    to_cpu(service, ram_budget_bytes=changes.pop("ram_budget_bytes", None))
     service.update(
         {
-            "device_ids": ["cpu"],
-            "gpu_sharing": None,
-            "max_vram_bytes_per_worker": 0,
             "max_batch_pairs": 2,
             "max_documents_per_request": 4,
             "max_query_characters": 64,
@@ -67,6 +67,9 @@ def cpu_settings(**changes: Any) -> RerankerServiceSettings:
 
 def gpu_settings(**changes: Any) -> RerankerServiceSettings:
     service = load_reranker_profile(ROOT, EXAMPLE).service.model_dump(mode="json")
+    budget = changes.pop("vram_budget_bytes", None)
+    if budget is not None:
+        set_vram_budget(service, budget)
     service.update(changes)
     return RerankerServiceSettings.model_validate(service)
 
@@ -351,21 +354,21 @@ def _raise_artifact_error(_root: Path, _settings: RerankerServiceSettings) -> Pa
     ("settings", "device", "factory_changes", "code"),
     [
         (
-            cpu_settings(identity={"dtype": "float16"}, max_ram_bytes=1_000_000_000),
+            cpu_settings(identity={"dtype": "float16"}, ram_budget_bytes=1_000_000_000),
             "cpu",
             {},
             "reranker_ram_unavailable",
         ),
         # Float32 doubles the 16-bit weight bytes, so 2 GB no longer covers them.
         (
-            cpu_settings(identity={"dtype": "float32"}, max_ram_bytes=2_000_000_000),
+            cpu_settings(identity={"dtype": "float32"}, ram_budget_bytes=2_000_000_000),
             "cpu",
             {},
             "reranker_ram_unavailable",
         ),
         (gpu_settings(), "cuda:0", {}, "reranker_vram_unavailable"),
         (
-            gpu_settings(max_vram_bytes_per_worker=1_000_000_000),
+            gpu_settings(vram_budget_bytes=1_000_000_000),
             "cuda:0",
             {"resource_probe": lambda _t, _g: _inventory(with_cuda=True)},
             "reranker_vram_unavailable",
@@ -395,6 +398,27 @@ async def test_unsafe_or_mismatched_loads_are_refused(
     with pytest.raises(QwenRerankerBackendError) as caught:
         await _factory(project_tmp, **factory_changes)(settings, device_id=device)
     assert caught.value.code == code
+
+
+@pytest.mark.parametrize("reserve", [GIB, 3 * GIB], ids=["committed", "override"])
+def test_the_vram_admission_needs_the_budget_plus_the_profile_reserve_free(reserve: int) -> None:
+    # decision 366(3): a new worker needs budget + reserve free; both are profile values.
+    service = load_reranker_profile(ROOT, EXAMPLE).service.model_dump(mode="json")
+    set_vram_budget(service, 3 * GIB)
+    service["resources"]["gpu_reserve_bytes"] = reserve
+    settings = RerankerServiceSettings.model_validate(service)
+    selection = backend_module._DeviceSelection(torch_device="cuda:0", inventory_id=0)
+
+    def inventory(free: int) -> ResourceInventory:
+        device = DeviceMemory(device_id=0, total_bytes=64 * GIB, available_bytes=free)
+        return ResourceInventory(
+            host=HostMemory(total_bytes=32 * GIB, available_bytes=16 * GIB), devices=(device,)
+        )
+
+    backend_module._admit_resources(settings, selection, inventory(3 * GIB + reserve))
+    with pytest.raises(QwenRerankerBackendError) as caught:
+        backend_module._admit_resources(settings, selection, inventory(3 * GIB + reserve - 1))
+    assert caught.value.code == "reranker_vram_unavailable"
 
 
 class _ObservedCuda:

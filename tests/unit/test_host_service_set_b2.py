@@ -158,18 +158,25 @@ def test_members_that_do_not_fit_the_declared_total_are_refused(root: Path) -> N
         validate_host_service_set(resolved(root, DINO, "dino"), "dino")
 
 
-@pytest.mark.parametrize("kind", ["dino", "ocr"])
-def test_a_reranker_member_is_refused_by_name_until_b4(root: Path, kind: str) -> None:
+@pytest.mark.parametrize("kind", ["reranker", "restorer"])
+def test_a_pool_member_is_never_a_serving_process_of_a_host_set(root: Path, kind: str) -> None:
+    # B4 lifted the B2 refusal of the reranker: the two concept-pool members are read from their
+    # own profiles as peers, but no host-set service process is one of them.
+    with pytest.raises(HostServiceSetError, match="loaded in process by the concept model pool"):
+        validate_host_service_set(resolved(root, DINO, "dino"), kind)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("kind", ["reranker", "restorer"])
+def test_a_listed_pool_member_without_a_profile_fails_the_set(root: Path, kind: str) -> None:
     edit(
         root,
         HOST,
         lambda payload: payload["members"].append(
-            {"profile": "./configs/services/reranker.yaml", "kind": "reranker", "service_id": None}
+            {"profile": f"./configs/services/{kind}.yaml", "kind": kind, "service_id": None}
         ),
     )
-    relative = DINO if kind == "dino" else SURYA
-    with pytest.raises(HostServiceSetError, match="reranker members are refused"):
-        validate_host_service_set(resolved(root, relative, kind), kind)
+    with pytest.raises(HostServiceSetError, match="member profile is invalid"):
+        validate_host_service_set(resolved(root, DINO, "dino"), "dino")
 
 
 def test_the_0_1_schema_is_refused_by_name(root: Path) -> None:
