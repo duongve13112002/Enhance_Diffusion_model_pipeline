@@ -90,7 +90,7 @@ def _run_flux(
         project_root=project_tmp,
         output_directory=project_tmp,
         timeout_seconds=5.0,
-        backend=SimpleNamespace(allow_tf32=False, ram_budget_gb=1.0),
+        backend=SimpleNamespace(allow_tf32=False, ram_budget_bytes=1 << 30),
     )
     runner = flux_smoke.SubprocessFlux2QualificationRunner(
         plan,  # type: ignore[arg-type]

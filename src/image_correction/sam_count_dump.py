@@ -466,19 +466,44 @@ def adapter_configs(
 
     Built by the route's own ``sam3_adapter_config_from_settings`` (same snapshot, artifact,
     attention backend, TF32 policy and mask threshold); only the device, the dtype under test
-    and the floor threshold come from the sweep profile.
+    and the floor threshold come from the sweep profile. A CUDA device takes that GPU's budget
+    and reserve from ``segmentation.resources`` (B3); a GPU without one is refused, and the CPU
+    carries none.
     """
 
     segmentation = runtime.settings.segmentation
     if segmentation is None or segmentation.deployment_mode != "managed_local":
         raise DumpRunError("the runtime profile has no managed local segmentation service")
+    resources = segmentation.resources
+    if resources is None:
+        raise DumpRunError("the runtime profile has no segmentation resources")
     dump = loaded.profile.dump
-    devices = ("cpu",) if dump.device == "cpu" else tuple(f"cuda:{item}" for item in dump.gpu_ids)
+    budgets: tuple[tuple[str, int | None, int | None], ...]
+    if dump.device == "cpu":
+        budgets = (("cpu", None, None),)
+    else:
+        missing = [gpu for gpu in dump.gpu_ids if gpu not in resources.gpu_vram_budget_bytes]
+        if resources.device != "cuda" or missing:
+            raise DumpRunError(
+                "the SAM 3 configuration is invalid: segmentation.resources has no GPU budget "
+                f"for the dump GPUs {missing or list(dump.gpu_ids)}"
+            )
+        budgets = tuple(
+            (f"cuda:{gpu}", resources.gpu_vram_budget_bytes[gpu], resources.gpu_reserve_bytes)
+            for gpu in dump.gpu_ids
+        )
     try:
         base = sam3_adapter_config_from_settings(runtime)
         return tuple(
-            replace(base, device=device, dtype=dump.dtype, instance_threshold=dump.floor_threshold)
-            for device in devices
+            replace(
+                base,
+                device=device,
+                dtype=dump.dtype,
+                instance_threshold=dump.floor_threshold,
+                vram_budget_bytes=budget,
+                vram_reserve_bytes=reserve,
+            )
+            for device, budget, reserve in budgets
         )
     except (KeyError, ValueError) as error:
         raise DumpRunError(f"the SAM 3 configuration is invalid: {error}") from error

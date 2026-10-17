@@ -67,6 +67,8 @@ from .resources import (
     exact_weellm_dtype,
     tf32_environment,
     torch_tf32_scope,
+    validate_weellm_budget_bytes,
+    weellm_budget_gb,
     weellm_ram_cache_fits,
 )
 from .runtime_pins import (
@@ -154,9 +156,10 @@ class Flux2BackendConfig:
     enable_vae_slicing: bool
     prefetch: bool
     cache_to_ram: bool
-    vram_budget_gb: float
-    vram_reserve_gb: float
-    ram_budget_gb: float
+    # Integer bytes (B3): the streaming VRAM budget excludes the reserve (None on the CPU).
+    vram_budget_bytes: int | None
+    vram_reserve_bytes: int
+    ram_budget_bytes: int
     prompt_max_tokens: int
     allow_tf32: bool
     max_prompt_characters: int
@@ -255,28 +258,18 @@ class Flux2BackendConfig:
             or self.max_prompt_characters > 65_536
         ):
             raise ValueError("FLUX geometry, step, or output bounds are invalid")
-        for numeric_value in (
-            self.guidance_scale,
-            self.strength,
-            self.vram_budget_gb,
-            self.vram_reserve_gb,
-            self.ram_budget_gb,
-        ):
+        for numeric_value in (self.guidance_scale, self.strength):
             if (
                 isinstance(numeric_value, bool)
                 or not isinstance(numeric_value, (int, float))
                 or not math.isfinite(numeric_value)
             ):
                 raise ValueError("FLUX numeric setting must be finite")
-        if (
-            not 0 < self.strength < 1
-            or not 0 <= self.guidance_scale <= 30
-            or not 0 < self.vram_budget_gb <= 64
-            or not 0 < self.vram_reserve_gb < self.vram_budget_gb
-            or self.vram_budget_gb - self.vram_reserve_gb < 1
-            or not 0 < self.ram_budget_gb <= 512
-        ):
-            raise ValueError("FLUX strength, guidance, or memory budget is invalid")
+        if not 0 < self.strength < 1 or not 0 <= self.guidance_scale <= 30:
+            raise ValueError("FLUX strength or guidance is invalid")
+        validate_weellm_budget_bytes(
+            self.device, self.vram_budget_bytes, self.vram_reserve_bytes, self.ram_budget_bytes
+        )
         if any(
             type(value) is not bool
             for value in (
@@ -942,14 +935,16 @@ def _load_pinned_weellm_pipeline(
                 config.transformer_gguf_path,
                 config.text_encoder_gguf_path,
             ),
-            config.ram_budget_gb,
+            config.ram_budget_bytes,
         )
     except WeeLLMRamCacheLinkError as error:
         raise LocalEditorError(
             "setup_required", "WeeLLM cache_to_ram refuses a linked artifact path."
         ) from error
     if not cache_fits:
-        raise LocalEditorError("resource_limited", "WeeLLM RAM cache exceeds weellm_ram_budget_gb.")
+        raise LocalEditorError(
+            "resource_limited", "WeeLLM RAM cache exceeds resources.ram_budget_bytes."
+        )
     with torch_tf32_scope(torch, config.allow_tf32):
         wrapper = NativeInpaintBuilder.from_pretrained(
             config.component_snapshot_path,
@@ -959,8 +954,8 @@ def _load_pinned_weellm_pipeline(
             cache_to_ram=config.cache_to_ram,
             transformer_path=config.transformer_gguf_path,
             text_encoder_path=config.text_encoder_gguf_path,
-            vram_budget_gb=config.vram_budget_gb - config.vram_reserve_gb,
-            ram_budget_gb=config.ram_budget_gb,
+            vram_budget_gb=weellm_budget_gb(config.vram_budget_bytes),
+            ram_budget_gb=weellm_budget_gb(config.ram_budget_bytes),
             is_distilled=True,
         )
         pipeline = getattr(wrapper, "_pipeline", None)

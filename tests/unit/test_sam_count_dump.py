@@ -193,12 +193,16 @@ class DumpModel:
 def adapter_config(
     snapshot: Path, device: str = "cpu", dtype: str = "float32"
 ) -> Sam3AdapterConfig:
+    cuda = device != "cpu"
     return Sam3AdapterConfig(
         allow_tf32=False,
         snapshot_path=snapshot,
         device=device,
         dtype=dtype,
         attention_backend="eager",
+        vram_budget_bytes=3 << 30 if cuda else None,
+        vram_reserve_bytes=1 << 30 if cuda else None,
+        ram_budget_bytes=4 << 30,
     )
 
 
@@ -668,6 +672,7 @@ class Run:
         snapshot: Path,
         *,
         reuse_vision_features: bool = True,
+        segmentation_gpu_ids: tuple[int, ...] = (),
         **sections: dict[str, Any],
     ) -> None:
         self.root = root
@@ -676,6 +681,15 @@ class Run:
         self.loaded = loaded_profile(root, **sections)
         document = sam_document(self.count_set)
         document["segmentation"]["reuse_vision_features"] = reuse_vision_features
+        if segmentation_gpu_ids:
+            # B3: a CUDA dump takes each device's budget from ``segmentation.resources``; the
+            # host list and the managed VLM follow the same GPUs (R-132).
+            ids = list(segmentation_gpu_ids)
+            document["execution"].update(gpu_ids=ids, max_gpu_workers=len(ids))
+            for section in ("segmentation", "vision"):
+                resources = document[section]["resources"]
+                budget = next(iter(resources["gpu_vram_budget_bytes"].values()))
+                resources.update(gpu_ids=ids, gpu_vram_budget_bytes=dict.fromkeys(ids, budget))
         self.runtime = SimpleNamespace(
             settings=runtime(document),
             component_paths={"segmentation_snapshot": snapshot},
@@ -799,7 +813,12 @@ def test_many_devices_run_images_in_parallel_and_all_are_unloaded(
         return value.to(dtype=dtype) if value.is_floating_point() else value
 
     monkeypatch.setattr(dump_module, "move_tensor", cpu_move)
-    run = Run(project_tmp, snapshot, dump={"device": "cuda", "gpu_ids": [0, 1]})
+    run = Run(
+        project_tmp,
+        snapshot,
+        segmentation_gpu_ids=(0, 1),
+        dump={"device": "cuda", "gpu_ids": [0, 1]},
+    )
     barrier = threading.Barrier(2, timeout=10)
     seen: list[str] = []
 

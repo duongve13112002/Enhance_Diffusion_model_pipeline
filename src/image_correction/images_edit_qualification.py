@@ -3277,8 +3277,6 @@ def listener_process_config(
 def _weellm_process_config(
     resolved: ResolvedRuntimeSettings, local: LocalEditorSettings
 ) -> EditorProcessConfig:
-    from .resource_envelope import GIB_BYTES
-
     assert local.service is not None and local.service.capability_evidence_path is not None
     paths = resolved.project_paths
     settings = resolved.settings
@@ -3308,15 +3306,8 @@ def _weellm_process_config(
             transformer_gguf_path=local.transformer_gguf_path,
             text_encoder_gguf_path=local.text_encoder_gguf_path,
         )
-        envelope = _recompute_reported_resource_envelope(local, base.resource_envelope)
-        assert envelope.effective_device_vram_bytes is not None
-        backend = flux2_backend_config(
-            paths.root,
-            bundle,
-            local,
-            effective_ram_budget_gb=envelope.per_worker_host_ram_bytes / GIB_BYTES,
-            effective_vram_budget_gb=envelope.effective_device_vram_bytes / GIB_BYTES,
-        )
+        _recompute_reported_resource_envelope(local, base.resource_envelope)
+        backend = flux2_backend_config(paths.root, bundle, local)
         return flux2_process_config(paths.root, backend, local)
     from .qwen21_qualification import _backend_config as qwen21_backend_config
     from .qwen21_qualification import _process_config as qwen21_process_config

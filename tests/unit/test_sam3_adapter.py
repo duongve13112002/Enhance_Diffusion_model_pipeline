@@ -13,6 +13,7 @@ import torch
 from PIL import Image
 
 import image_correction.sam3_adapter as adapter_module
+from image_correction.resource_envelope import HostMemory, ResourceProbeError
 from image_correction.sam3_adapter import (
     Sam3Adapter,
     Sam3AdapterConfig,
@@ -155,6 +156,7 @@ def adapter(
             attention_backend="eager",
             reuse_vision_features=reuse_vision_features,
             max_response_bytes=max_response_bytes,
+            ram_budget_bytes=4 << 30,
         ),
         runtime_loader=lambda _: (processor, model, torch),
     )
@@ -188,11 +190,13 @@ def test_runtime_loader_uses_verified_local_safetensors_arguments(project_tmp: P
         device="cpu",
         dtype="float32",
         attention_backend="sdpa",
+        ram_budget_bytes=4 << 30,
     )
     TransformersSam3RuntimeLoader(
         processor_class=ProcessorClass,
         model_class=ModelClass,
         torch_module=torch,
+        host_probe=lambda: HostMemory(16 << 30, 8 << 30),
     )(config)
 
     assert calls["processor"][1] == {
@@ -465,6 +469,7 @@ def test_missing_snapshot_fails_before_runtime_import(project_tmp: Path) -> None
             device="cpu",
             dtype="float32",
             attention_backend="eager",
+            ram_budget_bytes=4 << 30,
         ),
         runtime_loader=loader,
     )
@@ -487,6 +492,21 @@ def test_missing_snapshot_fails_before_runtime_import(project_tmp: Path) -> None
         {"transformers_version": "0.0"},
         {"local_files_only": False},
         {"use_safetensors": False},
+        # B3: the host-RAM budget is required on every device; GPU budgets only on CUDA.
+        {"ram_budget_bytes": None},
+        {"ram_budget_bytes": 0},
+        {"ram_budget_bytes": True},
+        {"ram_budget_bytes": float(4 << 30)},
+        {"vram_budget_bytes": 3 << 30, "vram_reserve_bytes": 0},
+        {"device": "cuda:0", "dtype": "bfloat16"},
+        {"device": "cuda:0", "dtype": "bfloat16", "vram_budget_bytes": 0, "vram_reserve_bytes": 0},
+        {"device": "cuda:0", "dtype": "bfloat16", "vram_budget_bytes": 1, "vram_reserve_bytes": -1},
+        {
+            "device": "cuda:0",
+            "dtype": "bfloat16",
+            "vram_budget_bytes": 1.0,
+            "vram_reserve_bytes": 0,
+        },
     ],
 )
 def test_adapter_config_rejects_unsupported_runtime_contracts(
@@ -498,9 +518,171 @@ def test_adapter_config_rejects_unsupported_runtime_contracts(
         "device": "cpu",
         "dtype": "float32",
         "attention_backend": "eager",
+        "ram_budget_bytes": 4 << 30,
     }
+    Sam3AdapterConfig(**values)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         Sam3AdapterConfig(**(values | override))  # type: ignore[arg-type]
+
+
+class _AllocatorTorch:
+    """Labelled CUDA allocator double that records the B3 admission order."""
+
+    def __init__(self, events: list[str], *, free: int, total: int = 8 << 30) -> None:
+        self.events = events
+
+        def fraction(value: float, index: int) -> None:
+            events.append(f"fraction:{value:.6f}:{index}")
+
+        self.cuda = type(
+            "Cuda",
+            (),
+            {
+                "memory_allocated": staticmethod(lambda _index: 0),
+                "get_device_properties": staticmethod(
+                    lambda _index: type("Props", (), {"total_memory": total})()
+                ),
+                "set_per_process_memory_fraction": staticmethod(fraction),
+                "mem_get_info": staticmethod(
+                    lambda _index: (events.append("free-probe"), (free, total))[1]
+                ),
+            },
+        )
+
+
+def _cuda_sam_config(project_tmp: Path, **changes: Any) -> Sam3AdapterConfig:
+    values: dict[str, Any] = {
+        "allow_tf32": False,
+        "snapshot_path": project_tmp,
+        "device": "cuda:0",
+        "dtype": "bfloat16",
+        "attention_backend": "sdpa",
+        "vram_budget_bytes": 3 << 30,
+        "vram_reserve_bytes": 1 << 30,
+        "ram_budget_bytes": 4 << 30,
+    }
+    return Sam3AdapterConfig(**(values | changes))
+
+
+def test_ram_admission_then_allocator_fraction_precede_the_free_check(project_tmp: Path) -> None:
+    events: list[str] = []
+    probe = lambda: (events.append("ram-probe"), HostMemory(16 << 30, 4 << 30))[1]  # noqa: E731
+    config = _cuda_sam_config(project_tmp)
+
+    adapter_module.admit_worker_ram(config, probe)
+    adapter_module.cap_worker_allocator(_AllocatorTorch(events, free=4 << 30), config)
+
+    # 3 GiB of 8 GiB: the budget over the device's own total (decision 366(3)).
+    assert events == ["ram-probe", "fraction:0.375000:0", "free-probe"]
+
+
+@pytest.mark.parametrize(
+    ("available", "budget", "code"),
+    [
+        ((4 << 30) - 1, 4 << 30, "out_of_memory"),
+        (8 << 30, 9 << 30, "out_of_memory"),
+        (8 << 30, 8 << 30, None),
+    ],
+)
+def test_ram_admission_uses_the_configured_budget(
+    project_tmp: Path, available: int, budget: int, code: str | None
+) -> None:
+    config = _cuda_sam_config(project_tmp, ram_budget_bytes=budget)
+    probe = lambda: HostMemory(32 << 30, available)  # noqa: E731
+    if code is None:
+        adapter_module.admit_worker_ram(config, probe)
+        return
+    with pytest.raises(Sam3AdapterError) as refused:
+        adapter_module.admit_worker_ram(config, probe)
+    assert refused.value.code == code
+
+
+def test_ram_probe_failure_is_a_setup_error(project_tmp: Path) -> None:
+    def broken() -> HostMemory:
+        raise ResourceProbeError("private probe detail")
+
+    with pytest.raises(Sam3AdapterError) as refused:
+        adapter_module.admit_worker_ram(_cuda_sam_config(project_tmp), broken)
+    assert refused.value.code == "setup_required"
+    assert "private" not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("free", "budget", "reserve", "admitted"),
+    [
+        (4 << 30, 3 << 30, 1 << 30, True),
+        ((4 << 30) - 1, 3 << 30, 1 << 30, False),
+        (6 << 30, 5 << 30, 1 << 30, True),
+        (6 << 30, 5 << 30, 2 << 30, False),
+    ],
+)
+def test_allocator_cap_uses_the_configured_budget_and_reserve(
+    project_tmp: Path, free: int, budget: int, reserve: int, admitted: bool
+) -> None:
+    events: list[str] = []
+    config = _cuda_sam_config(project_tmp, vram_budget_bytes=budget, vram_reserve_bytes=reserve)
+    torch_double = _AllocatorTorch(events, free=free)
+    if admitted:
+        adapter_module.cap_worker_allocator(torch_double, config)
+        assert events[0] == f"fraction:{budget / (8 << 30):.6f}:0"
+        return
+    with pytest.raises(Sam3AdapterError) as refused:
+        adapter_module.cap_worker_allocator(torch_double, config)
+    assert refused.value.code == "out_of_memory"
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [
+        "memory_allocated",
+        "get_device_properties",
+        "set_per_process_memory_fraction",
+        "mem_get_info",
+    ],
+)
+def test_a_cuda_failure_while_capping_the_allocator_is_a_setup_error(
+    project_tmp: Path, failing: str
+) -> None:
+    torch_double = _AllocatorTorch([], free=4 << 30)
+
+    def broken(*_args: object) -> object:
+        raise RuntimeError("CUDA error: private device detail")
+
+    setattr(torch_double.cuda, failing, staticmethod(broken))
+    # The loader runs outside the inference error mapping, so a raw RuntimeError would escape.
+    with pytest.raises(Sam3AdapterError) as refused:
+        adapter_module.cap_worker_allocator(torch_double, _cuda_sam_config(project_tmp))
+    assert refused.value.code == "setup_required"
+    assert "private" not in str(refused.value)
+
+
+def test_a_ram_refusal_loads_no_weights(project_tmp: Path) -> None:
+    loads: list[str] = []
+
+    class Factory:
+        @classmethod
+        def from_pretrained(cls, *_args: Any, **_kwargs: Any) -> object:
+            loads.append("load")
+            return object()
+
+    config = Sam3AdapterConfig(
+        allow_tf32=False,
+        snapshot_path=project_tmp,
+        device="cpu",
+        dtype="float32",
+        attention_backend="sdpa",
+        ram_budget_bytes=4 << 30,
+    )
+    loader = TransformersSam3RuntimeLoader(
+        processor_class=Factory,
+        model_class=Factory,
+        torch_module=torch,
+        host_probe=lambda: HostMemory(8 << 30, (4 << 30) - 1),
+    )
+    with pytest.raises(Sam3AdapterError) as refused:
+        loader(config)
+    assert refused.value.code == "out_of_memory"
+    assert loads == []
 
 
 def test_adapter_rejects_invalid_source_bytes_and_unloads_loaded_runtime(project_tmp: Path) -> None:

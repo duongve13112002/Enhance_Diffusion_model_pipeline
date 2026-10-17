@@ -120,18 +120,22 @@ def test_two_budgeted_members_must_fit_together(root: Path) -> None:
     assert claim.capacity == ocr.capacity  # one GPU, one capacity for the whole group
 
 
-def test_a_budgeted_member_beside_a_member_without_resources_is_refused(root: Path) -> None:
+def test_a_budgeted_member_beside_sam3_admits_the_sam3_bytes(root: Path) -> None:
+    # B3: SAM 3 declares ``resources``, so a budgeted member beside it is admitted by bytes
+    # (pre-B3 a SAM 3 member had no resources block and this set was refused outright).
     edit(root, DINO, share("dino", "budgeted"))
 
-    def time_shared_sam(payload: dict[str, Any]) -> None:
-        payload["segmentation"]["gpu_sharing"] = {
-            "mode": "host_lease",
-            "lease_directory": "./.tmp/gpu-leases",
-            "lease_timeout_seconds": 30.0,
-            "host_service_set": f"./{HOST}",
-        }
+    def time_shared_sam(budget: int) -> Callable[[dict[str, Any]], None]:
+        def change(payload: dict[str, Any]) -> None:
+            section = payload["segmentation"]
+            section["resources"].update(
+                share="time_shared", gpu_ids=[0], gpu_vram_budget_bytes={0: budget}
+            )
+            section["gpu_lease"].update(lease_timeout_seconds=30.0, host_service_set=f"./{HOST}")
 
-    edit(root, SAM3, time_shared_sam)
+        return change
+
+    edit(root, SAM3, time_shared_sam(3 * GIB))
     edit(
         root,
         HOST,
@@ -139,11 +143,12 @@ def test_a_budgeted_member_beside_a_member_without_resources_is_refused(root: Pa
             {"profile": f"./{SAM3}", "kind": "sam3", "service_id": None}
         ),
     )
-    with pytest.raises(HostServiceSetError, match="member without a resources block"):
+    claims = validate_host_service_set(resolved(root, DINO, "dino"), "dino")
+    assert "sam3" in {claim.member.kind for claim in claims}
+    # A SAM 3 holding phase larger than the board is refused by its bytes.
+    edit(root, SAM3, time_shared_sam(MEASURED_TOTAL))
+    with pytest.raises(HostServiceSetError, match="exceed"):
         validate_host_service_set(resolved(root, DINO, "dino"), "dino")
-    # The same set is accepted while DINO time-shares (whole-GPU phases).
-    edit(root, DINO, share("dino", "time_shared"))
-    validate_host_service_set(resolved(root, DINO, "dino"), "dino")
 
 
 def test_a_member_on_an_undeclared_gpu_is_refused(root: Path) -> None:

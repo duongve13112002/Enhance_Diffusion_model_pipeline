@@ -69,7 +69,6 @@ from .paths import ProjectPathError, resolve_project_path
 from .process_origin import child_origin_refusal
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .resource_envelope import (
-    GIB_BYTES,
     DeviceMemory,
     HostMemory,
     ResourceEnvelope,
@@ -481,14 +480,14 @@ class SubprocessFlux2QualificationRunner:
                 current_rss = _process_tree_rss_bytes(owned_process_ids)
                 if current_rss is not None:
                     rss.append(current_rss)
-                    if current_rss > int(self.plan.backend.ram_budget_gb * (1 << 30)):
+                    if current_rss > self.plan.backend.ram_budget_bytes:
                         _write_new_json(
                             self.plan.output_directory / f"flux2-resource-limit-{suffix}.json",
                             {
                                 "schema_version": "0.1",
                                 "limit": "process_tree_rss",
                                 "observed_bytes": current_rss,
-                                "budget_bytes": int(self.plan.backend.ram_budget_gb * (1 << 30)),
+                                "budget_bytes": self.plan.backend.ram_budget_bytes,
                                 "process_terminated": True,
                             },
                         )
@@ -627,7 +626,6 @@ def run_flux2_live_qualification(
         resolved,
         resource_inventory_probe=resource_inventory_probe,
     )
-    assert resource_envelope.effective_device_vram_bytes is not None
     try:
         source_path = resolve_project_path(
             paths.root, source_image, approved_directories={"runs"}, require_exists=True
@@ -644,13 +642,7 @@ def run_flux2_live_qualification(
         raise Flux2QualificationError("FLUX qualification output directory must be empty")
     bundle = _verified_package(paths, local)
     identity = _configured_identity(paths, local)
-    backend = _backend_config(
-        paths.root,
-        bundle,
-        local,
-        effective_ram_budget_gb=resource_envelope.per_worker_host_ram_bytes / GIB_BYTES,
-        effective_vram_budget_gb=resource_envelope.effective_device_vram_bytes / GIB_BYTES,
-    )
+    backend = _backend_config(paths.root, bundle, local)
     process = _process_config(paths.root, backend, local)
     source_bytes, width, height = _normalize_source(source_path.read_bytes(), backend)
     _write_new_bytes(output / "source.png", source_bytes)
@@ -764,15 +756,8 @@ def validate_flux2_qualification_report(
         require_package_identity(report.package_identity, _configured_identity(paths, local))
     except PackageIdentityError as error:
         raise Flux2QualificationError(str(error)) from error
-    resource_envelope = _recompute_reported_resource_envelope(local, report.resource_envelope)
-    assert resource_envelope.effective_device_vram_bytes is not None
-    backend = _backend_config(
-        paths.root,
-        bundle,
-        local,
-        effective_ram_budget_gb=resource_envelope.per_worker_host_ram_bytes / GIB_BYTES,
-        effective_vram_budget_gb=resource_envelope.effective_device_vram_bytes / GIB_BYTES,
-    )
+    _recompute_reported_resource_envelope(local, report.resource_envelope)
+    backend = _backend_config(paths.root, bundle, local)
     if (
         report.implementation_sha256 != _implementation_sha256()
         or report.config_sha256 != _config_sha256(backend)
@@ -855,9 +840,6 @@ def _backend_config(
     root: Path,
     bundle: Flux2ArtifactBundle | SafetensorsPackageProof,
     settings: object,
-    *,
-    effective_ram_budget_gb: float | None = None,
-    effective_vram_budget_gb: float | None = None,
 ) -> Flux2BackendConfig:
     names = (
         "device",
@@ -876,13 +858,13 @@ def _backend_config(
         "enable_vae_slicing",
         "weellm_prefetch",
         "weellm_cache_to_ram",
-        "weellm_vram_budget_gb",
-        "weellm_vram_reserve_gb",
-        "weellm_ram_budget_gb",
+        "resources",
+        "vram_budget_bytes",
     )
     values = {name: getattr(settings, name, None) for name in names}
     if any(value is None for value in values.values()) or not values["gpu_ids"]:
         raise Flux2QualificationError("managed FLUX settings are incomplete")
+    resources = cast(Any, values["resources"])
     prompt_contract = getattr(settings, "flux_prompt_contract", None)
     if prompt_contract is None:
         raise Flux2QualificationError("FLUX prompt contract is unavailable")
@@ -921,17 +903,9 @@ def _backend_config(
         enable_vae_slicing=cast(bool, values["enable_vae_slicing"]),
         prefetch=cast(bool, values["weellm_prefetch"]),
         cache_to_ram=cast(bool, values["weellm_cache_to_ram"]),
-        vram_budget_gb=(
-            cast(float, values["weellm_vram_budget_gb"])
-            if effective_vram_budget_gb is None
-            else effective_vram_budget_gb
-        ),
-        vram_reserve_gb=cast(float, values["weellm_vram_reserve_gb"]),
-        ram_budget_gb=(
-            cast(float, values["weellm_ram_budget_gb"])
-            if effective_ram_budget_gb is None
-            else effective_ram_budget_gb
-        ),
+        vram_budget_bytes=cast(int, values["vram_budget_bytes"]),
+        vram_reserve_bytes=cast(int, resources.gpu_reserve_bytes),
+        ram_budget_bytes=cast(int, resources.ram_budget_bytes),
         # Protocol-bound: this single-image qualification smoke never evaluates references.
         reference_evaluation_enabled=False,
         reference_hard_limit=0,
@@ -964,14 +938,10 @@ def _recompute_reported_resource_envelope(
     envelope = evaluate_resource_envelope(
         inventory,
         selected_device_ids=cast(tuple[int, ...], raw.gpu_ids),
-        minimum_host_ram_gb=cast(float, raw.minimum_host_ram_gb),
-        minimum_device_vram_gb=cast(float, raw.minimum_device_vram_gb),
-        maximum_ram_fraction=cast(float, raw.maximum_ram_fraction),
-        maximum_vram_fraction=cast(float, raw.maximum_vram_fraction),
-        requested_host_ram_gb=cast(float, raw.weellm_ram_budget_gb),
-        requested_device_vram_gb=cast(float, raw.weellm_vram_budget_gb),
-        device_vram_reserve_gb=cast(float, raw.weellm_vram_reserve_gb),
-        host_worker_count=cast(int, raw.max_gpu_workers),
+        worker_ram_budget_bytes=cast(int, raw.resources.ram_budget_bytes),
+        device_vram_budget_bytes=cast(int, raw.vram_budget_bytes),
+        device_vram_reserve_bytes=cast(int, raw.resources.gpu_reserve_bytes),
+        host_worker_count=cast(int, raw.resources.worker_count),
     )
     if ResourceEnvelopeEvidence.from_envelope(envelope) != evidence:
         raise Flux2QualificationError("FLUX resource admission evidence is inconsistent")
@@ -995,7 +965,7 @@ def _process_config(
         shutdown_seconds=cast(float, raw.worker_shutdown_seconds),
         kill_seconds=cast(float, raw.worker_kill_seconds),
         cpu_threads=cast(int, raw.worker_cpu_threads),
-        max_process_rss_bytes=int(backend.ram_budget_gb * (1 << 30)),
+        max_process_rss_bytes=backend.ram_budget_bytes,
     )
 
 

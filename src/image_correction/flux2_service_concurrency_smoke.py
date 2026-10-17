@@ -676,9 +676,10 @@ def _service_config_sha256(resolved: object) -> str:
         "worker_kill_seconds": local.worker_kill_seconds,
         "worker_max_frame_bytes": local.worker_max_frame_bytes,
         "worker_cpu_threads": local.worker_cpu_threads,
-        "ram_budget_gb": local.weellm_ram_budget_gb,
-        "vram_budget_gb": local.weellm_vram_budget_gb,
-        "vram_reserve_gb": local.weellm_vram_reserve_gb,
+        # B3: the byte budgets (the pre-B3 GB floats are gone, so old digests are stale).
+        "ram_budget_bytes": local.resources.ram_budget_bytes,
+        "vram_budget_bytes": local.vram_budget_bytes,
+        "vram_reserve_bytes": local.resources.gpu_reserve_bytes,
     }
     if isinstance(resolved, ResolvedRuntimeSettings):
         test_identity = loopback_test_security_identity(resolved)

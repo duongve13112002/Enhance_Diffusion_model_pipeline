@@ -206,8 +206,8 @@ def _streaming_config(tmp_path: Path, device: Any, ram_bytes: int, usable_vram_b
     snapshot = tmp_path / "models"
     snapshot.mkdir(exist_ok=True)
     (snapshot / "test-only.safetensors").write_bytes(b"test-only")
-    gib = float(1 << 30)
-    # Labelled config double: only the fields the admission reads.
+    # Labelled config double: only the fields the admission reads (B3 bytes; the VRAM budget
+    # already excludes the reserve).
     return SimpleNamespace(
         dtype="float32",
         device=device,
@@ -216,9 +216,9 @@ def _streaming_config(tmp_path: Path, device: Any, ram_bytes: int, usable_vram_b
         text_encoder_gguf_path=tmp_path / "te",
         text_encoder_path=tmp_path / "te",
         vae_path=tmp_path / "v",
-        ram_budget_gb=ram_bytes / gib,
-        vram_budget_gb=1.0 + usable_vram_bytes / gib,
-        vram_reserve_gb=1.0,
+        ram_budget_bytes=ram_bytes,
+        vram_budget_bytes=usable_vram_bytes,
+        vram_reserve_bytes=1 << 30,
     )
 
 
@@ -291,9 +291,9 @@ def test_safetensors_load_refuses_unknown_device_before_model_import(
         dtype="float32",
         allow_tf32=False,
         safetensors_package_json=local.safetensors_package.model_dump_json(),
-        ram_budget_gb=64.0,
-        vram_budget_gb=64.0,
-        vram_reserve_gb=1.0,
+        ram_budget_bytes=64 << 30,
+        vram_budget_bytes=63 << 30,
+        vram_reserve_bytes=1 << 30,
     )
     with pytest.raises(EditorModelPackageError) as refusal:
         editor_safetensors.load_safetensors_pipeline(config, "flux2_klein_native_mask")

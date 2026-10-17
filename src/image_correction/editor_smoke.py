@@ -863,6 +863,11 @@ def _backend_config(root: Path, snapshot: Path, settings: Any) -> SdxlBackendCon
         enable_vae_slicing=settings.enable_vae_slicing,
         max_prompt_characters=settings.max_prompt_characters,
         negative_prompt=settings.negative_prompt,
+        # The child caps its allocator from the same profile bytes as the service (B3).
+        vram_budget_bytes=settings.vram_budget_bytes,
+        vram_reserve_bytes=(
+            settings.resources.gpu_reserve_bytes if settings.device == "cuda" else None
+        ),
     )
 
 

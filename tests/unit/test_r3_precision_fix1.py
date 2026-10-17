@@ -30,6 +30,7 @@ from image_correction.config import (
 from image_correction.embedding_families import qwen3_prompt_identity
 from image_correction.local_editor import LocalEditorError, SdxlDiffusersBackend
 from image_correction.paths import ProjectPaths
+from image_correction.resource_envelope import HostMemory
 from image_correction.resources import (
     configured_tf32,
     read_tf32,
@@ -187,6 +188,11 @@ def native_torch(supported: bool, events: list[str]) -> Any:
             is_bf16_supported=native,
             is_available=lambda: True,
             device_count=lambda: 4,
+            # B3 allocator cap (SDXL and SAM 3): an empty 8 GiB device with 7.5 GiB free.
+            memory_allocated=lambda _index: 0,
+            get_device_properties=lambda _index: SimpleNamespace(total_memory=8 << 30),
+            set_per_process_memory_fraction=lambda _fraction, _index: events.append("fraction"),
+            mem_get_info=lambda _index: (15 << 29, 8 << 30),
         ),
         _C=SimpleNamespace(_cuda_clearCublasWorkspaces=lambda: None),
         backends=precision_backends(),
@@ -239,12 +245,18 @@ def test_native_bf16_admission_all_loader_routes_before_load(
             dtype="bfloat16",
             attention_backend="sdpa",
             allow_tf32=False,
+            vram_budget_bytes=3 << 30,
+            vram_reserve_bytes=1 << 30,
+            ram_budget_bytes=4 << 30,
         )
         factory = SimpleNamespace(from_pretrained=pipeline_loader)
 
         def call() -> Any:
             return TransformersSam3RuntimeLoader(
-                processor_class=factory, model_class=factory, torch_module=fake
+                processor_class=factory,
+                model_class=factory,
+                torch_module=fake,
+                host_probe=lambda: HostMemory(16 << 30, 8 << 30),
             )(config_sam)
     elif route in ("flux", "qwen"):
         from tests.unit.test_editor_safetensors import _package
@@ -279,9 +291,9 @@ def test_native_bf16_admission_all_loader_routes_before_load(
             device="cuda",
             gpu_id=3,
             allow_tf32=False,
-            ram_budget_gb=100.0,
-            vram_budget_gb=100.0,
-            vram_reserve_gb=0.0,
+            ram_budget_bytes=100 << 30,
+            vram_budget_bytes=100 << 30,
+            vram_reserve_bytes=0,
             enable_vae_tiling=False,
             enable_vae_slicing=False,
         )
@@ -335,6 +347,9 @@ def test_native_bf16_admission_all_loader_routes_before_load(
         assert "native-probe" in events
         if route in ("sdxl", "sam", "flux", "qwen"):
             assert events.index("native-probe") < events.index("load")
+        if route in ("sdxl", "sam"):
+            # B3 (decision 366(3)): the allocator fraction is set before any weight loads.
+            assert events.index("fraction") < events.index("load")
     else:
         with pytest.raises(
             (RuntimeError, LocalEditorError, Sam3AdapterError), match="native bfloat16"
@@ -934,6 +949,7 @@ def test_conflicting_environment_refuses_before_torch_or_model_loader(
         dtype="float32",
         attention_backend="sdpa",
         allow_tf32=False,
+        ram_budget_bytes=4 << 30,
     )
     loader = TransformersSam3RuntimeLoader(
         processor_class=SimpleNamespace(), model_class=SimpleNamespace()

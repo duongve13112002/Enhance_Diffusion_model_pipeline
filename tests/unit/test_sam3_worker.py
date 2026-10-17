@@ -82,6 +82,7 @@ def launch_config(root: Path) -> dict[str, object]:
             dtype="float32",
             attention_backend="sdpa",
             max_response_bytes=4096,
+            ram_budget_bytes=4 << 30,
         )
     )
     adapter["snapshot_path"] = str(adapter["snapshot_path"])
