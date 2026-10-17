@@ -36,7 +36,9 @@ WINDOWS_CUDA = ArtifactPlatform(
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = "configs/dev.yaml"
 SEGMENTATION_KEYS = (
-    "device",
+    # B3: device, GPUs and workers moved into the required resources block.
+    "resources",
+    "gpu_lease",
     "dtype",
     "attention_backend",
     "allow_tf32",
@@ -53,8 +55,6 @@ SEGMENTATION_KEYS = (
     "max_concurrent_requests",
     "batch_window_milliseconds",
     "request_deadline_seconds",
-    "gpu_ids",
-    "max_gpu_workers",
 )
 EXECUTION_KEYS = (
     "gpu_ids",

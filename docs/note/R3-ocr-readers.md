@@ -32,3 +32,4 @@ Purpose: one place for what the OCR service is, how to run it, what is verified.
 | Hard-killed front leaves no busy worker | verified on Windows (Job object); Linux `prctl` logic unit-tested with a libc double, real call `not_run` |
 | Surya, PaddleOCR-VL and VLM accuracy and 8 GB latency, peak VRAM, release | verified live in O4 (task file, canonical `runs/r3-ocr-readers/`), before the O5 fixes |
 | O5 fixes on the GPU, Linux, H200, multi-GPU | `not_run` |
+| B4 (R3-SERVICE-RESOURCES): both committed OCR profiles pass `OCR_CAPABILITIES` and the host admission beside the reranker and restorer pool members (`test_pool_member_resources.py`); no OCR key changed | verified, CPU. The Paddle reader runs on Transformers and torch 2.14.0+cu130 (`requirements-ocr-paddle.txt`; no `paddlepaddle` package in `.venv-ocr-paddle`), so the audit note's `paddlepaddle-gpu` row was a planning-time reading; no live Paddle run in B4 (`not_run`) |

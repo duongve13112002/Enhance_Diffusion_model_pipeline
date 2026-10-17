@@ -40,10 +40,12 @@ from tests.config_factories import (
     make_qwen_server_config,
     make_runtime_settings,
     managed_segmentation_settings,
+    managed_vision_on_gpus,
     managed_vision_payload,
     managed_vision_settings,
     verification_settings,
 )
+from tests.support.resource_profiles import gpu_resource_overrides
 
 
 class FakeProcess:
@@ -494,12 +496,10 @@ def test_managed_factory_honors_cpu_placement(
             "vlm": vlm_selection_payload(),
             "vision": managed_vision_payload()
             | {
-                "placement": "cpu",
                 "server_gpu_layers": 0,
-                "server_device": None,
-                "server_gpu_devices": (),
                 "mmproj_offload": False,
-                "gpu_sharing": None,
+                # B3: the CPU placement is a CPU resources block without a GPU lease.
+                **gpu_resource_overrides(ram=4 << 30, cpu_threads=3),
             },
         }
     )
@@ -516,6 +516,8 @@ def test_managed_factory_honors_cpu_placement(
     assert config.gpu_layers == 0
     assert "--device" not in command
     assert command[-1] == "--no-mmproj-offload"
+    # A non-default resources.cpu_threads reaches llama-server as --threads.
+    assert command[command.index("--threads") + 1] == "3"
 
 
 def test_managed_factory_builds_all_replicas_without_starting_them(
@@ -530,9 +532,8 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
             "profile": "managed-replicas",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": vlm_selection_payload(),
-            "vision": managed_vision_payload()
+            "vision": managed_vision_on_gpus((0, 1))
             | {
-                "server_gpu_devices": ("CUDA0", "CUDA1"),
                 "readiness_poll_interval_seconds": 0.25,
                 "readiness_probe_timeout_seconds": 3.5,
             },

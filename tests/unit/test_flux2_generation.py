@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import threading
@@ -59,6 +60,7 @@ from image_correction.managed_service_server import (
 )
 from tests.config_factories import make_editor_service_config
 from tests.support.precision import precision_backends
+from tests.support.resource_profiles import gpu_resource_overrides
 
 ROOT = Path(__file__).resolve().parents[2]
 assert Path(__import__("image_correction").__file__).resolve().is_relative_to(ROOT / "src")
@@ -1116,47 +1118,79 @@ def test_generation_encoder_overrides_reach_real_encoder(project_tmp: Path, monk
             core.unload()
 
 
+_H200_FLUX_BUDGET = 64424509440  # configs/linux-h200.yaml flux2-klein (60 GiB, B3).
+
+
 @pytest.mark.parametrize(
-    "change",
+    ("change", "resource_change"),
     [
-        {"gpu_ids": (1, 2)},
-        {"gpu_ids": (0,), "gpu_count": 1, "max_gpu_workers": 1},
-        {"max_batch_size": 3, "images_generations": policy(mode="disabled")},
-        {"max_concurrent_requests": 8},
-        {"weellm_vram_budget_gb": 32.0},
-        {"weellm_vram_reserve_gb": 5.0},
-        {"weellm_ram_budget_gb": 32.0},
-        {"minimum_host_ram_gb": 48.0},
-        {"minimum_device_vram_gb": 64.0},
-        {"request_deadline_seconds": 700.0},
-        {"worker_startup_timeout_seconds": 200.0},
-        {"worker_cpu_threads": 6},
-        {
-            "source_max_side": 1536,
-            "source_max_pixels": 2359296,
-            "images_generations": policy(mode="disabled"),
-        },
+        (
+            {},
+            {"gpu_ids": [1, 2], "gpu_vram_budget_bytes": dict.fromkeys((1, 2), _H200_FLUX_BUDGET)},
+        ),
+        ({}, {"gpu_ids": [0], "gpu_vram_budget_bytes": {0: _H200_FLUX_BUDGET}}),
+        ({"max_batch_size": 3, "images_generations": policy(mode="disabled")}, {}),
+        ({"max_concurrent_requests": 8}, {}),
+        ({}, {"gpu_vram_budget_bytes": dict.fromkeys((0, 1), 32 << 30)}),
+        ({}, {"gpu_vram_budget_bytes": dict.fromkeys((0, 1), 100 << 30)}),
+        ({}, {"gpu_reserve_bytes": 5 << 30}),
+        ({}, {"ram_budget_bytes": 32 << 30}),
+        ({}, {"ram_budget_bytes": 256 << 30}),
+        ({"request_deadline_seconds": 700.0}, {}),
+        ({"worker_startup_timeout_seconds": 200.0}, {}),
+        ({}, {"cpu_threads": 6}),
+        (
+            {
+                "source_max_side": 1536,
+                "source_max_pixels": 2359296,
+                "images_generations": policy(mode="disabled"),
+            },
+            {},
+        ),
     ],
 )
-def test_h200_topology_budget_overrides_and_missing_keys(change: dict[str, Any]) -> None:
+def test_h200_topology_budget_overrides_and_missing_keys(
+    change: dict[str, Any], resource_change: dict[str, Any]
+) -> None:
     local = load_runtime_settings("configs/linux-h200.yaml", ROOT).settings.editor.local_services[
         "flux2-klein"
     ]
     values = local.model_dump()
     # The profile selects one GPU; a two-GPU listener is the fixture for the worker rule.
-    values.update(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2)
+    values["resources"].update(
+        gpu_ids=[0, 1], gpu_vram_budget_bytes=dict.fromkeys((0, 1), _H200_FLUX_BUDGET)
+    )
     values.update(change)
+    values["resources"].update(resource_change)
     changed = LocalEditorSettings.model_validate(values)
     for key, value in change.items():
         assert getattr(changed, key) == value
-        missing = values.copy()
+        missing = copy.deepcopy(values)
         missing.pop(key)
         with pytest.raises(ValidationError):
             LocalEditorSettings.model_validate(missing)
-    inconsistent = local.model_dump()
-    inconsistent.update(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=1)
+    assert changed.resources is not None
+    for key, value in resource_change.items():
+        observed = getattr(changed.resources, key)
+        assert (list(observed) if key == "gpu_ids" else observed) == value
+        missing = copy.deepcopy(values)
+        missing["resources"].pop(key)
+        with pytest.raises(ValidationError):
+            LocalEditorSettings.model_validate(missing)
+    inconsistent = copy.deepcopy(values)
+    inconsistent["resources"]["workers_per_gpu"] = 2
     with pytest.raises(ValidationError, match="one worker for every selected GPU"):
         LocalEditorSettings.model_validate(inconsistent)
+    # The kept WeeLLM floors, refused by name (B3: no ceiling, the floors are today's).
+    for key, value in (
+        ("gpu_vram_budget_bytes", dict.fromkeys(values["resources"]["gpu_ids"], (1 << 30) - 1)),
+        ("gpu_reserve_bytes", 0),
+        ("ram_budget_bytes", (4 << 30) - 1),
+    ):
+        floored = copy.deepcopy(values)
+        floored["resources"][key] = value
+        with pytest.raises(ValidationError, match="WeeLLM editor"):
+            LocalEditorSettings.model_validate(floored)
 
 
 def test_cpu_float32_selection_reaches_pipeline_device(project_tmp: Path, monkeypatch) -> None:
@@ -1166,16 +1200,12 @@ def test_cpu_float32_selection_reaches_pipeline_device(project_tmp: Path, monkey
     ]
     values = local.model_dump()
     values.update(
-        device="cpu",
         dtype="float32",
-        gpu_ids=(),
-        gpu_count=0,
-        max_gpu_workers=0,
         images_generations=selected.model_dump(),
         source_min_side=16,
         source_max_side=64,
         source_max_pixels=4096,
-        gpu_sharing=None,
+        **gpu_resource_overrides(ram=16 << 30, cpu_threads=2),
     )
     LocalEditorSettings.model_validate(values)
     pipe = RegularPipeline()
@@ -1190,6 +1220,9 @@ def test_cpu_float32_selection_reaches_pipeline_device(project_tmp: Path, monkey
             gpu_id=None,
             dtype="float32",
             generation_settings_json=selected.model_dump_json(),
+            # B3: the CPU child carries no VRAM budget and a zero reserve.
+            vram_budget_bytes=None,
+            vram_reserve_bytes=0,
         ),
         pipeline_loader=lambda _: (pipe, shared_torch),
     )
@@ -1206,7 +1239,8 @@ def test_cpu_float32_selection_reaches_pipeline_device(project_tmp: Path, monkey
     from image_correction.paths import ProjectPaths
     from image_correction.resource_envelope import GIB_BYTES, HostMemory, ResourceInventory
 
-    values["max_cpu_workers"] = 2
+    # B3: two CPU workers are ``resources.workers_per_gpu: 2`` on the CPU block.
+    values["resources"]["workers_per_gpu"] = 2
     local = LocalEditorSettings.model_validate(values)
     resolved = SimpleNamespace(
         settings=SimpleNamespace(editor=SimpleNamespace(local=local)),

@@ -31,7 +31,6 @@ from image_correction.qwen_smoke import (
     run_qwen_image_dependence_smoke,
 )
 from tests.config_factories import (
-    host_lease_sharing,
     make_execution_settings,
     make_runtime_settings,
     managed_segmentation_settings,
@@ -40,6 +39,7 @@ from tests.config_factories import (
     verification_settings,
 )
 from tests.support.bounded_io import bounded_readline
+from tests.support.resource_profiles import lease_block
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -443,7 +443,7 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
             | {
                 "startup_timeout_seconds": 31.0,
                 "request_timeout_seconds": 2.0,
-                "gpu_sharing": host_lease_sharing(lease_timeout_seconds=30.0).model_dump(),
+                "gpu_lease": lease_block(directory="./.tmp/gpu-leases", timeout_seconds=30.0),
             },
         }
     )

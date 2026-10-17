@@ -12,10 +12,9 @@ import threading
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 GIB_BYTES = 1 << 30
 MIB_BYTES = 1 << 20
@@ -23,7 +22,6 @@ MAX_MEMINFO_BYTES = 64 * 1024
 MAX_NVIDIA_SMI_OUTPUT_BYTES = 64 * 1024
 MAX_GPU_DEVICE_COUNT = 64
 MAX_CAPACITY_BYTES = (1 << 64) - 1
-MAX_RESOURCE_PROBE_TIMEOUT_SECONDS = 60.0
 PROBE_OUTPUT_READ_CHUNK_BYTES = 8 * 1024
 PROBE_READER_JOIN_SECONDS = 1.0
 GPU_VISIBILITY_ENVIRONMENT_VARIABLES = (
@@ -48,16 +46,6 @@ class ResourceAdmissionError(ResourceEnvelopeError):
     """Raised before model construction when configured capacity is unavailable."""
 
     code = "resource_unavailable"
-
-
-class ResourceAdjustmentCode(StrEnum):
-    """Stable non-secret evidence codes for effective-budget adjustments."""
-
-    HOST_RAM_FRACTION_NORMALIZED = "host_ram_fraction_normalized_to_one"
-    DEVICE_VRAM_FRACTION_NORMALIZED = "device_vram_fraction_normalized_to_one"
-    HOST_RAM_CLAMPED_TO_FRACTION = "host_ram_clamped_to_capacity_fraction"
-    DEVICE_VRAM_CLAMPED_TO_FRACTION = "device_vram_clamped_to_capacity_fraction"
-    DEVICE_VRAM_BOUNDED_BY_SELECTED_MINIMUM = "device_vram_bounded_by_selected_minimum"
 
 
 def validate_managed_cuda_environment(
@@ -112,24 +100,12 @@ class DeviceResourceEvidence(_EvidenceModel):
         return self
 
 
-class ResourceAdjustmentEvidence(_EvidenceModel):
-    code: ResourceAdjustmentCode
-    resource: str = Field(min_length=1, max_length=64)
-    device_id: StrictInt | None = Field(default=None, ge=0, le=MAX_GPU_DEVICE_COUNT - 1)
-    requested_bytes: StrictInt | None = Field(default=None, ge=0, le=MAX_CAPACITY_BYTES)
-    effective_bytes: StrictInt | None = Field(default=None, ge=0, le=MAX_CAPACITY_BYTES)
-    ceiling_bytes: StrictInt | None = Field(default=None, ge=0, le=MAX_CAPACITY_BYTES)
-    configured_fraction: StrictFloat | None = Field(default=None, gt=0, allow_inf_nan=False)
-    effective_fraction: StrictFloat | None = Field(
-        default=None,
-        gt=0,
-        le=1,
-        allow_inf_nan=False,
-    )
-
-
 class ResourceEnvelopeEvidence(_EvidenceModel):
-    """Strict serializable form used to bind live evidence to admitted budgets."""
+    """Strict serializable form used to bind live evidence to admitted budgets.
+
+    B3 removed the pre-B3 ``adjustments`` list (budgets are no longer clamped), so a recorded
+    pre-B3 envelope is refused (``extra="forbid"``) rather than reinterpreted.
+    """
 
     host: HostResourceEvidence
     devices: tuple[DeviceResourceEvidence, ...]
@@ -138,7 +114,6 @@ class ResourceEnvelopeEvidence(_EvidenceModel):
         ge=1,
         le=MAX_CAPACITY_BYTES,
     )
-    adjustments: tuple[ResourceAdjustmentEvidence, ...]
 
     @model_validator(mode="after")
     def validate_consistency(self) -> ResourceEnvelopeEvidence:
@@ -200,47 +175,6 @@ class ResourceInventory:
 
 
 @dataclass(frozen=True, slots=True)
-class ResourceAdjustment:
-    code: ResourceAdjustmentCode
-    resource: str
-    requested_bytes: int | None = None
-    effective_bytes: int | None = None
-    ceiling_bytes: int | None = None
-    device_id: int | None = None
-    configured_fraction: float | None = None
-    effective_fraction: float | None = None
-
-    def __post_init__(self) -> None:
-        if (
-            not isinstance(self.code, ResourceAdjustmentCode)
-            or not self.resource
-            or len(self.resource) > 64
-        ):
-            raise ValueError("resource adjustment identity is invalid")
-        for value in (self.requested_bytes, self.effective_bytes, self.ceiling_bytes):
-            if value is not None and (
-                type(value) is not int or not 0 <= value <= MAX_CAPACITY_BYTES
-            ):
-                raise ValueError("resource adjustment byte value is invalid")
-        if self.device_id is not None and (
-            type(self.device_id) is not int
-            or self.device_id < 0
-            or self.device_id >= MAX_GPU_DEVICE_COUNT
-        ):
-            raise ValueError("resource adjustment device ID is invalid")
-        for fraction in (self.configured_fraction, self.effective_fraction):
-            if fraction is not None and (
-                isinstance(fraction, bool)
-                or not isinstance(fraction, (int, float))
-                or not math.isfinite(fraction)
-                or fraction <= 0
-            ):
-                raise ValueError("resource adjustment fraction is invalid")
-        if self.effective_fraction is not None and self.effective_fraction > 1:
-            raise ValueError("resource adjustment fraction is invalid")
-
-
-@dataclass(frozen=True, slots=True)
 class DeviceResourceBudget:
     device_id: int
     total_bytes: int
@@ -274,7 +208,6 @@ class ResourceEnvelope:
     per_worker_host_ram_bytes: int
     device_budgets: tuple[DeviceResourceBudget, ...]
     effective_device_vram_bytes: int | None
-    adjustments: tuple[ResourceAdjustment, ...]
 
     def __post_init__(self) -> None:
         HostMemory(self.host_total_bytes, self.host_available_bytes)
@@ -314,10 +247,6 @@ class ResourceEnvelope:
             )
         ):
             raise ValueError("device budget summary is inconsistent")
-        if type(self.adjustments) is not tuple or any(
-            not isinstance(item, ResourceAdjustment) for item in self.adjustments
-        ):
-            raise ValueError("resource adjustments must be immutable")
 
     def evidence(self) -> dict[str, object]:
         """Return structured non-secret evidence suitable for lifecycle reports."""
@@ -342,52 +271,27 @@ class ResourceEnvelope:
                 for item in self.device_budgets
             ),
             "effective_device_vram_bytes": self.effective_device_vram_bytes,
-            "adjustments": tuple(
-                {
-                    "code": item.code.value,
-                    "resource": item.resource,
-                    "device_id": item.device_id,
-                    "requested_bytes": item.requested_bytes,
-                    "effective_bytes": item.effective_bytes,
-                    "ceiling_bytes": item.ceiling_bytes,
-                    "configured_fraction": item.configured_fraction,
-                    "effective_fraction": item.effective_fraction,
-                }
-                for item in self.adjustments
-            ),
         }
 
 
 ResourceInventoryProbe = Callable[[float, bool], ResourceInventory]
 
 
-def gib_to_bytes(value: float) -> int:
-    """Convert a validated positive GiB value into an integral byte budget."""
-
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError("resource GiB value must be finite")
-    if value <= 0:
-        raise ValueError("resource GiB value must be positive")
-    if float(value) > MAX_CAPACITY_BYTES / GIB_BYTES:
-        raise ValueError("resource GiB value exceeds the supported capacity")
-    converted = int(float(value) * GIB_BYTES)
-    if converted < 1:
-        raise ValueError("resource GiB value is below one byte")
-    if converted > MAX_CAPACITY_BYTES:
-        raise ValueError("resource GiB value exceeds the supported capacity")
-    return converted
+def _require_probe_timeout(timeout_seconds: float) -> None:
+    # The deadline is a profile value with no source ceiling (decision 315, B3).
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not math.isfinite(timeout_seconds)
+        or timeout_seconds <= 0
+    ):
+        raise ValueError("resource probe timeout must be finite and positive")
 
 
 def discover_resource_inventory(timeout_seconds: float, include_gpus: bool) -> ResourceInventory:
     """Discover local capacity without shell use or model/runtime initialization."""
 
-    if (
-        isinstance(timeout_seconds, bool)
-        or not isinstance(timeout_seconds, (int, float))
-        or not math.isfinite(timeout_seconds)
-        or not 0 < timeout_seconds <= MAX_RESOURCE_PROBE_TIMEOUT_SECONDS
-    ):
-        raise ValueError("resource probe timeout must be finite and in (0, 60]")
+    _require_probe_timeout(timeout_seconds)
     if type(include_gpus) is not bool:
         raise TypeError("GPU discovery selection must be boolean")
     host = probe_host_memory()
@@ -473,13 +377,7 @@ def probe_nvidia_gpu_memory(
 ) -> tuple[DeviceMemory, ...]:
     """Query per-device NVIDIA memory through one bounded no-shell prerequisite call."""
 
-    if (
-        isinstance(timeout_seconds, bool)
-        or not isinstance(timeout_seconds, (int, float))
-        or not math.isfinite(timeout_seconds)
-        or not 0 < timeout_seconds <= MAX_RESOURCE_PROBE_TIMEOUT_SECONDS
-    ):
-        raise ValueError("GPU probe timeout must be finite and in (0, 60]")
+    _require_probe_timeout(timeout_seconds)
     try:
         executable = executable_finder("nvidia-smi")
     except Exception:
@@ -673,26 +571,27 @@ def evaluate_resource_envelope(
     inventory: ResourceInventory,
     *,
     selected_device_ids: tuple[int, ...],
-    minimum_host_ram_gb: float,
-    minimum_device_vram_gb: float,
-    maximum_ram_fraction: float,
-    maximum_vram_fraction: float,
-    requested_host_ram_gb: float | None,
-    requested_device_vram_gb: float | None,
-    device_vram_reserve_gb: float | None,
+    worker_ram_budget_bytes: int,
+    device_vram_budget_bytes: int | None,
+    device_vram_reserve_bytes: int,
     host_worker_count: int,
 ) -> ResourceEnvelope:
-    """Validate physical/current capacity and derive effective managed budgets."""
+    """Admit the declared budgets against current capacity; never reduce one (B3).
 
-    minimum_host = gib_to_bytes(minimum_host_ram_gb)
-    minimum_device = gib_to_bytes(minimum_device_vram_gb)
-    effective_ram_fraction = _normalize_fraction(maximum_ram_fraction, "RAM")
-    effective_vram_fraction = _normalize_fraction(maximum_vram_fraction, "VRAM")
-    requested_host = None if requested_host_ram_gb is None else gib_to_bytes(requested_host_ram_gb)
-    requested_device = (
-        None if requested_device_vram_gb is None else gib_to_bytes(requested_device_vram_gb)
-    )
-    reserve = None if device_vram_reserve_gb is None else gib_to_bytes(device_vram_reserve_gb)
+    The host must have ``host_worker_count * worker_ram_budget_bytes`` available. Each
+    selected GPU must exist and hold ``budget + reserve`` in total and free now (one worker per
+    GPU). A budget that does not fit is refused (``ResourceAdmissionError``), never clamped.
+    """
+
+    for value in (worker_ram_budget_bytes, device_vram_reserve_bytes):
+        if type(value) is not int or value < 0:
+            raise ValueError("resource budgets must be non-negative integer byte counts")
+    if worker_ram_budget_bytes < 1:
+        raise ValueError("the worker RAM budget must be positive")
+    if device_vram_budget_bytes is not None and (
+        type(device_vram_budget_bytes) is not int or device_vram_budget_bytes < 1
+    ):
+        raise ValueError("the device VRAM budget must be a positive integer byte count")
     if type(host_worker_count) is not int or not 1 <= host_worker_count <= MAX_GPU_DEVICE_COUNT:
         raise ValueError("host worker count is outside its supported range")
     if (
@@ -705,130 +604,49 @@ def evaluate_resource_envelope(
         or len(set(selected_device_ids)) != len(selected_device_ids)
     ):
         raise ValueError("selected GPU IDs must be a unique non-negative tuple")
-    if requested_device is not None and not selected_device_ids:
-        raise ResourceAdmissionError("Requested device VRAM requires a selected GPU.")
-    if inventory.host.total_bytes < minimum_host:
-        raise ResourceAdmissionError("Host RAM is below the configured physical minimum.")
-    if requested_host is not None and requested_host < minimum_host:
-        raise ResourceAdmissionError("Requested host RAM is below the configured minimum.")
-    adjustments: list[ResourceAdjustment] = []
-    if effective_ram_fraction != maximum_ram_fraction:
-        adjustments.append(
-            ResourceAdjustment(
-                code=ResourceAdjustmentCode.HOST_RAM_FRACTION_NORMALIZED,
-                resource="maximum_ram_fraction",
-                configured_fraction=maximum_ram_fraction,
-                effective_fraction=effective_ram_fraction,
-            )
-        )
-    if effective_vram_fraction != maximum_vram_fraction:
-        adjustments.append(
-            ResourceAdjustment(
-                code=ResourceAdjustmentCode.DEVICE_VRAM_FRACTION_NORMALIZED,
-                resource="maximum_vram_fraction",
-                configured_fraction=maximum_vram_fraction,
-                effective_fraction=effective_vram_fraction,
-            )
-        )
-    host_ceiling = min(
-        inventory.host.total_bytes,
-        int(inventory.host.total_bytes * effective_ram_fraction),
-    )
-    if host_ceiling < minimum_host:
-        raise ResourceAdmissionError("Host RAM ceiling cannot satisfy the configured minimum.")
-    effective_host = minimum_host if requested_host is None else min(requested_host, host_ceiling)
-    if inventory.host.available_bytes < effective_host:
+    if (device_vram_budget_bytes is None) != (not selected_device_ids):
+        raise ValueError("a device VRAM budget is declared exactly when GPUs are selected")
+    if device_vram_budget_bytes is None and device_vram_reserve_bytes != 0:
+        raise ValueError("a device VRAM reserve requires a device VRAM budget")
+    host_need = worker_ram_budget_bytes * host_worker_count
+    if inventory.host.total_bytes < host_need:
+        raise ResourceAdmissionError("Host RAM is below the configured RAM budget.")
+    if inventory.host.available_bytes < host_need:
         raise ResourceAdmissionError("Currently available host RAM cannot satisfy the budget.")
-
-    if requested_host is not None and effective_host < requested_host:
-        adjustments.append(
-            ResourceAdjustment(
-                code=ResourceAdjustmentCode.HOST_RAM_CLAMPED_TO_FRACTION,
-                resource="host_ram",
-                requested_bytes=requested_host,
-                effective_bytes=effective_host,
-                ceiling_bytes=host_ceiling,
-            )
-        )
-    if requested_device is not None and requested_device < minimum_device:
-        raise ResourceAdmissionError("Requested device VRAM is below the configured minimum.")
-    if reserve is not None and requested_device is None:
-        raise ResourceAdmissionError("Device VRAM reserve requires a requested VRAM budget.")
-
+    device_need = (
+        None
+        if device_vram_budget_bytes is None
+        else device_vram_budget_bytes + device_vram_reserve_bytes
+    )
     by_id = {item.device_id: item for item in inventory.devices}
-    preliminary_devices: list[tuple[DeviceMemory, int, int]] = []
+    device_budgets: list[DeviceResourceBudget] = []
     for device_id in selected_device_ids:
+        assert device_need is not None
         discovered = by_id.get(device_id)
         if discovered is None:
             raise ResourceAdmissionError("A selected GPU is missing from the local inventory.")
-        if discovered.total_bytes < minimum_device:
-            raise ResourceAdmissionError("Selected GPU VRAM is below the physical minimum.")
-        ceiling = min(
-            discovered.total_bytes,
-            int(discovered.total_bytes * effective_vram_fraction),
-        )
-        if ceiling < minimum_device:
-            raise ResourceAdmissionError("GPU VRAM ceiling cannot satisfy the configured minimum.")
-        effective = minimum_device if requested_device is None else min(requested_device, ceiling)
-        preliminary_devices.append((discovered, effective, ceiling))
-        if requested_device is not None and effective < requested_device:
-            adjustments.append(
-                ResourceAdjustment(
-                    code=ResourceAdjustmentCode.DEVICE_VRAM_CLAMPED_TO_FRACTION,
-                    resource="device_vram",
-                    device_id=device_id,
-                    requested_bytes=requested_device,
-                    effective_bytes=effective,
-                    ceiling_bytes=ceiling,
-                )
-            )
-    effective_device = (
-        min(effective for _, effective, _ in preliminary_devices) if preliminary_devices else None
-    )
-    if effective_device is not None:
-        if reserve is not None and effective_device - reserve < minimum_device:
-            raise ResourceAdmissionError(
-                "Effective GPU VRAM leaves insufficient streaming capacity."
-            )
-        if any(item.available_bytes < effective_device for item, _, _ in preliminary_devices):
+        if discovered.total_bytes < device_need:
+            raise ResourceAdmissionError("Selected GPU VRAM is below the budget plus reserve.")
+        if discovered.available_bytes < device_need:
             raise ResourceAdmissionError("Currently available GPU VRAM cannot satisfy the budget.")
-    device_budgets = [
-        DeviceResourceBudget(
-            device_id=item.device_id,
-            total_bytes=item.total_bytes,
-            available_bytes=item.available_bytes,
-            requested_bytes=requested_device,
-            effective_bytes=effective_device,
-        )
-        for item, _, _ in preliminary_devices
-        if effective_device is not None
-    ]
-    if effective_device is not None:
-        adjustments.extend(
-            ResourceAdjustment(
-                code=ResourceAdjustmentCode.DEVICE_VRAM_BOUNDED_BY_SELECTED_MINIMUM,
-                resource="device_vram",
-                device_id=item.device_id,
-                requested_bytes=requested_device,
-                effective_bytes=effective_device,
-                ceiling_bytes=preliminary,
+        device_budgets.append(
+            DeviceResourceBudget(
+                device_id=device_id,
+                total_bytes=discovered.total_bytes,
+                available_bytes=discovered.available_bytes,
+                requested_bytes=device_need,
+                effective_bytes=device_need,
             )
-            for item, preliminary, _ in preliminary_devices
-            if preliminary > effective_device
         )
-    per_worker_host = effective_host // host_worker_count
-    if per_worker_host < 1:
-        raise ResourceAdmissionError("Host RAM budget cannot be divided across configured workers.")
     return ResourceEnvelope(
         host_total_bytes=inventory.host.total_bytes,
         host_available_bytes=inventory.host.available_bytes,
-        requested_host_ram_bytes=requested_host,
-        effective_host_ram_bytes=effective_host,
+        requested_host_ram_bytes=host_need,
+        effective_host_ram_bytes=host_need,
         host_worker_count=host_worker_count,
-        per_worker_host_ram_bytes=per_worker_host,
+        per_worker_host_ram_bytes=worker_ram_budget_bytes,
         device_budgets=tuple(device_budgets),
-        effective_device_vram_bytes=effective_device,
-        adjustments=tuple(adjustments),
+        effective_device_vram_bytes=device_need,
     )
 
 
@@ -842,17 +660,6 @@ def _validate_capacity(total_bytes: int, available_bytes: int, label: str) -> No
         or available_bytes > total_bytes
     ):
         raise ValueError(f"{label} capacity is invalid")
-
-
-def _normalize_fraction(value: float, label: str) -> float:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not math.isfinite(value)
-        or value <= 0
-    ):
-        raise ValueError(f"maximum {label} fraction is invalid")
-    return min(float(value), 1.0)
 
 
 def _read_linux_meminfo() -> str:

@@ -171,9 +171,9 @@ def _child_launch(project_tmp: Path) -> tuple[Path, Path]:
         enable_vae_slicing=True,
         prefetch=False,
         cache_to_ram=False,
-        vram_budget_gb=1.5,
-        vram_reserve_gb=0.25,
-        ram_budget_gb=4.0,
+        vram_budget_bytes=5 << 28,
+        vram_reserve_bytes=1 << 28,
+        ram_budget_bytes=4 << 30,
         reference_evaluation_enabled=True,
         reference_hard_limit=2,
         reference_soft_limit=1,
@@ -346,7 +346,9 @@ def test_probe_parent_case_measures_and_reaps_fake_owned_child(
         "a",
         {"test": True},
         SimpleNamespace(request_timeout_seconds=10, shutdown_seconds=1, kill_seconds=1),
-        SimpleNamespace(ram_budget_gb=1, vram_budget_gb=1),  # type: ignore[arg-type]
+        SimpleNamespace(  # type: ignore[arg-type]
+            ram_budget_bytes=1 << 30, vram_budget_bytes=1 << 30, vram_reserve_bytes=0
+        ),
         SimpleNamespace(memory_used_mib=0),
     )
 
@@ -393,7 +395,9 @@ def test_probe_parent_closes_job_when_atomic_spawn_fails(
             "a",
             {"test": True},
             SimpleNamespace(request_timeout_seconds=1, shutdown_seconds=1, kill_seconds=1),
-            SimpleNamespace(ram_budget_gb=1, vram_budget_gb=1),  # type: ignore[arg-type]
+            SimpleNamespace(  # type: ignore[arg-type]
+                ram_budget_bytes=1 << 30, vram_budget_bytes=1 << 30, vram_reserve_bytes=0
+            ),
             SimpleNamespace(memory_used_mib=0),
         )
 

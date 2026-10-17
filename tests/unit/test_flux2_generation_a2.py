@@ -443,9 +443,10 @@ def test_safetensors_device_budget_before_runtime_import(
         dtype="float32" if device == "cpu" else "bfloat16",
         allow_tf32=False,
         safetensors_package_json=local.safetensors_package.model_dump_json(),
-        ram_budget_gb=ram,
-        vram_budget_gb=6.0,
-        vram_reserve_gb=1.0,
+        ram_budget_bytes=int(ram * (1 << 30)),
+        # B3: the budget excludes the reserve (the former 6.0 GiB minus 1.0 GiB).
+        vram_budget_bytes=None if device == "cpu" else 5 << 30,
+        vram_reserve_bytes=0 if device == "cpu" else 1 << 30,
     )
     with pytest.raises(ReachedLoaderError if admitted else EditorModelPackageError):
         module.load_safetensors_pipeline(config, backend_id)

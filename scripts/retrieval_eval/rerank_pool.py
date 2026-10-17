@@ -803,6 +803,7 @@ def run(
         ConceptModelPoolError,
         load_concept_model_pool,
     )
+    from image_correction.concept_pool_loaders import lease_mismatch_message, lease_terms
     from image_correction.paths import ProjectPaths
     from image_correction.reranker import load_reranker_profile
 
@@ -812,8 +813,7 @@ def run(
     reranker_path = _under_configs(code_root, Path(profile.reranker_profile))
     reranker = load_reranker_profile(code_root, reranker_path)
     service = reranker.service
-    if len(service.device_ids) != 1:
-        raise EvaluationError("the evaluation runs one reranker worker on exactly one device")
+    # The member profile admits exactly one device, so ``device_ids[0]`` below is the only one.
     if profile.documents_per_query > service.max_documents_per_request:
         raise EvaluationError(
             "pool_size plus the added pool sizes exceeds the reranker max_documents_per_request"
@@ -829,12 +829,10 @@ def run(
     if model_pool.device_id != service.device_ids[0]:
         raise EvaluationError("the model pool runs on another device than the reranker")
 
-    def lease_terms(sharing: Any) -> Any:
-        return None if sharing is None else (sharing.mode, sharing.lease_directory)
-
-    # The pool holds the reranker's GPU lease, so both must name the same lease protocol.
-    if lease_terms(model_pool.gpu_sharing) != lease_terms(service.gpu_sharing):
-        raise EvaluationError("the model pool and the reranker use different GPU leases")
+    # The pool holds the reranker's GPU lease, so both must name the same lease terms.
+    pool_terms = lease_terms(model_pool.gpu_sharing)
+    if pool_terms != lease_terms(service.gpu_sharing):
+        raise EvaluationError(lease_mismatch_message("reranker", pool_terms, service.gpu_sharing))
     # D7: (d) scores carry their own identity digest, so they can never pass for the first's.
     entailment_identity = service.identity.model_copy(
         update={"instruction": profile.entailment_instruction}

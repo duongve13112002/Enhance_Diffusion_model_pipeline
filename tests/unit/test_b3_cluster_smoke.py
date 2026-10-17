@@ -627,15 +627,22 @@ def _share_gpu_zero(
         path = root / selected.profile_paths[service]
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if service == "vlm":
-            raw["vision"].update(server_device="CUDA0", server_gpu_devices=["CUDA0"])
+            _move_resources_to_gpu(raw["vision"], 0)
         elif service == "embedding":
             _move_embedding_to_gpu(raw, 0)
         elif service == "sam3":
-            raw["segmentation"]["gpu_ids"] = [0]
+            _move_resources_to_gpu(raw["segmentation"], 0)
         else:
-            raw["editor"]["local"]["gpu_ids"] = [0]
-            raw["editor"]["local_services"]["sdxl"]["gpu_ids"] = [0]
+            _move_resources_to_gpu(raw["editor"]["local"], 0)
+            _move_resources_to_gpu(raw["editor"]["local_services"]["sdxl"], 0)
         path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+
+def _move_resources_to_gpu(section: dict[str, Any], gpu: int) -> None:
+    """Select one GPU in a B3 ``resources`` block, keeping its (uniform) per-GPU budget."""
+    resources = section["resources"]
+    budget = next(iter(resources["gpu_vram_budget_bytes"].values()))
+    resources.update(gpu_ids=[gpu], gpu_vram_budget_bytes={gpu: budget})
 
 
 def test_b3_cli_refuses_unsatisfiable_shared_gpu_before_runtime_start(
@@ -3857,15 +3864,15 @@ def test_b3_service_lease_must_be_strictly_below_own_deadline(
         raw = overlays[service].raw
         if service == "vlm":
             raw["vision"]["startup_timeout_seconds"] = 500.0
-            raw["vision"]["gpu_sharing"]["lease_timeout_seconds"] = 500.0
+            raw["vision"]["gpu_lease"]["lease_timeout_seconds"] = 500.0
         elif service == "sam3":
             raw["segmentation"]["request_deadline_seconds"] = 320.0
-            raw["segmentation"]["gpu_sharing"]["lease_timeout_seconds"] = 500.0
+            raw["segmentation"]["gpu_lease"]["lease_timeout_seconds"] = 500.0
         elif service == "editor":
             raw["editor"]["local"]["request_deadline_seconds"] = 240.0
             raw["editor"]["local_services"]["sdxl"]["request_deadline_seconds"] = 240.0
-            raw["editor"]["local"]["gpu_sharing"]["lease_timeout_seconds"] = 420.0
-            raw["editor"]["local_services"]["sdxl"]["gpu_sharing"]["lease_timeout_seconds"] = 420.0
+            raw["editor"]["local"]["gpu_lease"]["lease_timeout_seconds"] = 420.0
+            raw["editor"]["local_services"]["sdxl"]["gpu_lease"]["lease_timeout_seconds"] = 420.0
         else:
             raw["embedding"]["engine"]["request_timeout_seconds"] = 500.0
             raw["embedding"]["engine"]["gpu_lease"]["lease_timeout_seconds"] = 500.0
@@ -3910,10 +3917,10 @@ def test_every_service_wait_map_value_reaches_overlay(root: Path, settings: Any)
             "sam3": overlays["sam3"].raw["segmentation"],
             "editor": overlays["editor"].raw["editor"]["local"],
         }
+        # Every GPU service declares ``resources`` + ``gpu_lease`` (R-255; SAM 3, VLM, editor: B3).
         assert all(
-            section["gpu_sharing"]["lease_timeout_seconds"] == 0.02 for section in sections.values()
+            section["gpu_lease"]["lease_timeout_seconds"] == 0.02 for section in sections.values()
         )
-        # The embedding service has moved to ``resources`` + ``gpu_lease`` (R-255).
         embedding = overlays["embedding"].raw["embedding"]["engine"]
         assert embedding["gpu_lease"]["lease_timeout_seconds"] == 0.02
     finally:

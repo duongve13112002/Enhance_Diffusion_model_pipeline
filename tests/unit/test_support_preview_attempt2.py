@@ -96,6 +96,7 @@ def test_all_cap_reaches_real_sam_parser_and_never_authorizes_truncation(project
             device="cpu",
             dtype="float32",
             attention_backend="eager",
+            ram_budget_bytes=4 << 30,
         )
     )
     count = cap + extra

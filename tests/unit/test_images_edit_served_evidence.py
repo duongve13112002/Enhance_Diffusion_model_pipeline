@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 from test_external_openai_services import weellm_payload
 from test_flux2_editor import flux_capabilities
 from test_images_edit_endpoint import _qwen_capabilities
@@ -472,7 +473,7 @@ def _set_first_lease_counter(report: dict[str, Any]) -> None:
         (lambda r: r["listener"].update(source_max_side=1), "other listener settings"),
         (lambda r: r.update(service_id="other-editor"), "names another managed listener"),
         (
-            lambda r: r["managed_listener_budget"].update(weellm_vram_budget_gb=5.0),
+            lambda r: r["managed_listener_budget"].update(vram_budget_bytes=(5 << 30) + 1),
             "listener budget differs",
         ),
         (
@@ -715,16 +716,17 @@ def test_the_gpu_lease_is_compared_by_configuration_only(
     path, bound = _bind(project_tmp, report, evidence)
     with pytest.raises(ServedReportError, match="GPU lease differs"):
         _validate(project_root, editor, path, bound)
-    # A listener without a lease: a recorded lease differs, and no lease is accepted.
-    unleased = listener.model_copy(update={"gpu_sharing": None})
+    # A recorded lease that is missing differs from the listener's.
     report = _report(editor, evidence, project_root=project_root)
-    report["listener"] = unleased.model_dump(mode="json")
-    path, bound = _bind(project_tmp, report, evidence)
-    with pytest.raises(ServedReportError, match="GPU lease differs"):
-        _validate(project_root, editor, path, bound, listener=unleased)
     report["served"]["gpu_lease"] = None
     path, bound = _bind(project_tmp, report, evidence)
-    assert _validate(project_root, editor, path, bound, listener=unleased)
+    with pytest.raises(ServedReportError, match="GPU lease differs"):
+        _validate(project_root, editor, path, bound)
+    # B3: the pre-B3 lease-free CUDA listener is no longer representable; it is refused.
+    payload = listener.model_dump(mode="python")
+    payload["gpu_lease"] = None
+    with pytest.raises(ValidationError, match="gpu_lease"):
+        LocalEditorSettings.model_validate(payload)
 
 
 def test_listener_settings_that_form_no_served_configuration_are_refused(

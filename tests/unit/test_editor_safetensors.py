@@ -322,9 +322,9 @@ def test_loader_consumes_selected_layout(
     config = SimpleNamespace(
         project_root=tmp_path,
         safetensors_package_json=selection.model_dump_json(),
-        ram_budget_gb=16.0,
-        vram_budget_gb=6.0,
-        vram_reserve_gb=1.0,
+        ram_budget_bytes=16 << 30,
+        vram_budget_bytes=5 << 30,
+        vram_reserve_bytes=1 << 30,
         gpu_id=3,
         device="cuda",
         dtype="bfloat16",
@@ -545,10 +545,10 @@ def test_materialized_budget_refuses_before_loader(
         allow_tf32=False,
         project_root=tmp_path,
         safetensors_package_json=selection.model_dump_json(),
-        ram_budget_gb=0.000000001,
+        ram_budget_bytes=1,
         device="cuda",
-        vram_budget_gb=6.0,
-        vram_reserve_gb=1.0,
+        vram_budget_bytes=5 << 30,
+        vram_reserve_bytes=1 << 30,
     )
     with pytest.raises(EditorModelPackageError) as error:
         loaders.load_safetensors_pipeline(config, backend)
@@ -1224,11 +1224,10 @@ def test_tied_alias_budget_boundary(
             allow_tf32=False,
             project_root=tmp_path,
             safetensors_package_json=selection.model_dump_json(),
-            # Dyadic ratios are exact, so the budget boundary is exact in GiB floats.
-            ram_budget_gb=budget_bytes / (1 << 30),
+            ram_budget_bytes=budget_bytes,
             device="cuda",
-            vram_budget_gb=64.0,
-            vram_reserve_gb=1.0,
+            vram_budget_bytes=63 << 30,
+            vram_reserve_bytes=1 << 30,
         )
 
     if case in {"alias_values", "nan_alias"}:
@@ -1295,27 +1294,29 @@ def test_tied_payload_comparison_reads_every_byte(
 
 @pytest.mark.parametrize(
     "ram,vram,reserve",
-    [(4.0, 6.0, 1.0), (16.0, 5.0, 1.0), (16.0, 6.0, 2.0)],
+    # GiB; the VRAM budget excludes the reserve (B3), so these equal the former (4, 6, 1),
+    # (16, 5, 1) and (16, 6, 2) cases.
+    [(4, 5, 1), (16, 4, 1), (16, 4, 2)],
     ids=["ram", "vram", "nondefault_reserve"],
 )
 def test_independent_materialized_budgets_before_loader_or_device(
     tmp_path: Path,
     project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
-    ram: float,
-    vram: float,
-    reserve: float,
+    ram: int,
+    vram: int,
+    reserve: int,
 ) -> None:
     selection = _package(
         tmp_path, "flux2_klein_native_mask", "complete_diffusers_snapshot", monkeypatch
     )
     raw, _ = _local_settings(project_root, "flux2_klein_native_mask", "complete_diffusers_snapshot")
-    raw.update(
-        weellm_ram_budget_gb=ram,
-        weellm_vram_budget_gb=vram,
-        weellm_vram_reserve_gb=reserve,
-    )
+    resources = raw["resources"]
+    resources["ram_budget_bytes"] = ram << 30
+    resources["gpu_vram_budget_bytes"] = dict.fromkeys(resources["gpu_ids"], vram << 30)
+    resources["gpu_reserve_bytes"] = reserve << 30
     settings = LocalEditorSettings.model_validate(raw)
+    assert settings.resources is not None
     proof = loaders.preflight_safetensors_package(
         tmp_path, selection, "flux2_klein_native_mask", dtype="bfloat16"
     )
@@ -1331,10 +1332,10 @@ def test_independent_materialized_budgets_before_loader_or_device(
         allow_tf32=False,
         project_root=tmp_path,
         safetensors_package_json=selection.model_dump_json(),
-        ram_budget_gb=settings.weellm_ram_budget_gb,
+        ram_budget_bytes=settings.resources.ram_budget_bytes,
         device="cuda",
-        vram_budget_gb=settings.weellm_vram_budget_gb,
-        vram_reserve_gb=settings.weellm_vram_reserve_gb,
+        vram_budget_bytes=settings.vram_budget_bytes,
+        vram_reserve_bytes=settings.resources.gpu_reserve_bytes,
     )
     # Fixture preflight is header-only with synthetic shapes. Owned-precision ownership
     # precedes preflight (R3-PREC fix 1), so Torch resolves to a labelled selector-only

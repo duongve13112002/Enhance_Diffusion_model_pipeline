@@ -41,11 +41,13 @@ from image_correction.flux2_service_concurrency_smoke import (
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from image_correction.resource_settings import ResourceSettings
 from tests.config_factories import (
     gguf_package_identity,
     make_editor_service_config,
     safetensors_package_identity,
 )
+from tests.support.resource_profiles import resource_block
 
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
 
@@ -482,7 +484,7 @@ def test_flux_qualification_registry_uses_the_normal_backend_identity(
     qualification.unload()
 
 
-def test_two_flux_workers_share_the_aggregate_host_budget(
+def test_two_flux_workers_each_receive_the_per_worker_host_budget(
     project_tmp, project_root, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     snapshot = project_tmp / "models" / "components"
@@ -495,7 +497,12 @@ def test_two_flux_workers_share_the_aggregate_host_budget(
     configured = profile.settings.editor.local
     assert configured is not None
     payload = configured.model_dump(mode="python")
-    payload.update(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=2)
+    gib = 1 << 30
+    # B3: ram_budget_bytes is per worker, so two workers need twice the host RAM.
+    budget = payload["resources"]["gpu_vram_budget_bytes"][0]
+    payload["resources"].update(
+        gpu_ids=[0, 1], gpu_vram_budget_bytes={0: budget, 1: budget}, ram_budget_bytes=8 * gib
+    )
     settings = LocalEditorSettings.model_validate(payload)
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(project_tmp),
@@ -507,7 +514,6 @@ def test_two_flux_workers_share_the_aggregate_host_budget(
         lambda *_args, **_kwargs: Flux2ArtifactBundle(snapshot, transformer, text_encoder),
     )
 
-    gib = 1 << 30
     envelope = service_module.editor_resource_envelope_from_settings(
         resolved,
         resource_inventory_probe=lambda _timeout, include_gpus: ResourceInventory(
@@ -531,7 +537,7 @@ def test_two_flux_workers_share_the_aggregate_host_budget(
             backend = adapter.config.backend
             assert isinstance(backend, Flux2BackendConfig)
             assert backend.gpu_id == slot
-            assert backend.ram_budget_gb == pytest.approx(8.0)
+            assert backend.ram_budget_bytes == 8 * gib
             assert adapter.config.max_process_rss_bytes == 8 * gib
     finally:
         for registry in registries:
@@ -563,7 +569,6 @@ def test_flux_service_orchestration_and_report_validation_are_cpu_bound(
         backend="flux2_klein_native_mask",
         max_concurrent_requests=2,
         max_batch_size=2,
-        max_gpu_workers=1,
         allow_tf32=False,
         request_deadline_seconds=1.0,
         worker_startup_timeout_seconds=2.0,
@@ -571,17 +576,22 @@ def test_flux_service_orchestration_and_report_validation_are_cpu_bound(
         worker_shutdown_seconds=0.5,
         worker_kill_seconds=0.5,
         batch_window_milliseconds=20,
-        device="cuda",
-        minimum_host_ram_gb=4.0,
-        minimum_device_vram_gb=1.0,
-        maximum_ram_fraction=0.85,
-        maximum_vram_fraction=0.85,
         resource_probe_timeout_seconds=1.0,
+        resources=ResourceSettings.model_validate(
+            resource_block(
+                (0,),
+                vram=5 << 30,
+                reserve=1 << 30,
+                ram=16 << 30,
+                cpu_threads=1,
+                cap="library_budget",
+                release_proof="process_exit",
+            )
+        ),
         gpu_ids=(0,),
+        max_gpu_workers=1,
         max_cpu_workers=1,
-        weellm_ram_budget_gb=16.0,
-        weellm_vram_budget_gb=6.0,
-        weellm_vram_reserve_gb=1.0,
+        vram_budget_bytes=5 << 30,
     )
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(root),

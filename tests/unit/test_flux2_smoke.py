@@ -21,12 +21,14 @@ from image_correction.flux2_editor import (
 from image_correction.paths import ProjectPaths
 from image_correction.process_origin import PARENT_PACKAGE_ROOT, package_root
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from image_correction.resource_settings import ResourceSettings
 from tests.config_factories import (
     gguf_package_identity,
     make_flux2_backend_config,
     safetensors_package_identity,
 )
 from tests.support.precision import labelled_owner_marker
+from tests.support.resource_profiles import resource_block
 
 FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
 
@@ -72,9 +74,27 @@ def _backend(
         enable_vae_slicing=True,
         prefetch=True,
         cache_to_ram=False,
-        vram_budget_gb=1.5,
-        vram_reserve_gb=0.25,
-        ram_budget_gb=4.0,
+        vram_budget_bytes=5 << 28,
+        vram_reserve_bytes=1 << 28,
+        ram_budget_bytes=4 << 30,
+    )
+
+
+def _flux_resources(
+    *, vram: int = 5 << 30, reserve: int = 1 << 30, ram: int = 16 << 30, cpu_threads: int = 1
+) -> ResourceSettings:
+    """The FLUX listener's ``resources`` (B3 bytes; the VRAM budget excludes the reserve)."""
+
+    return ResourceSettings.model_validate(
+        resource_block(
+            (0,),
+            vram=vram,
+            reserve=reserve,
+            ram=ram,
+            cpu_threads=cpu_threads,
+            cap="library_budget",
+            release_proof="process_exit",
+        )
     )
 
 
@@ -190,17 +210,11 @@ def _resolved(root: Path, *, source_max_side: int = 64, source_max_pixels: int =
         model_snapshot_path="models/components",
         transformer_gguf_path="models/transformer.gguf",
         text_encoder_gguf_path="models/text.gguf",
-        minimum_host_ram_gb=4.0,
-        minimum_device_vram_gb=1.0,
-        maximum_ram_fraction=0.85,
-        maximum_vram_fraction=0.85,
         resource_probe_timeout_seconds=1.0,
+        resources=_flux_resources(),
+        # The ``LocalEditorSettings`` views of that block.
         gpu_ids=(0,),
-        max_gpu_workers=1,
-        max_cpu_workers=1,
-        weellm_ram_budget_gb=16.0,
-        weellm_vram_budget_gb=6.0,
-        weellm_vram_reserve_gb=1.0,
+        vram_budget_bytes=5 << 30,
     )
     return SimpleNamespace(
         project_paths=ProjectPaths(root),
@@ -383,7 +397,6 @@ def test_flux_report_never_claims_production_or_pixel_exact() -> None:
                 },
             ),
             "effective_device_vram_bytes": 6 * (1 << 30),
-            "adjustments": (),
         },
         source_file="source.png",
         source_sha256=source_hash,
@@ -920,9 +933,8 @@ def test_flux_backend_and_process_settings_are_complete_and_project_bound(
         enable_vae_slicing=True,
         weellm_prefetch=False,
         weellm_cache_to_ram=False,
-        weellm_vram_budget_gb=1.5,
-        weellm_vram_reserve_gb=0.25,
-        weellm_ram_budget_gb=4.0,
+        resources=_flux_resources(vram=5 << 28, reserve=1 << 28, ram=4 << 30),
+        vram_budget_bytes=5 << 28,
         max_image_bytes=10_000,
         max_request_body_bytes=20_000,
         worker_max_frame_bytes=100_000,

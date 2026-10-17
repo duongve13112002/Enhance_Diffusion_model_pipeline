@@ -251,9 +251,10 @@ def qwen_config(root: Path, *, name: str = "q21", **updates: Any) -> Qwen21Backe
         "enable_vae_slicing": False,
         "prefetch": True,
         "cache_to_ram": False,
-        "vram_budget_gb": 3.0,
-        "vram_reserve_gb": 0.5,
-        "ram_budget_gb": 4.0,
+        # B3 bytes; the budget excludes the reserve (2.5 GiB streamed, 0.5 GiB reserved).
+        "vram_budget_bytes": 5 << 29,
+        "vram_reserve_bytes": 1 << 29,
+        "ram_budget_bytes": 4 << 30,
         "max_prompt_characters": 4096,
         "reference_evaluation_enabled": False,
         "reference_hard_limit": 0,
@@ -379,8 +380,11 @@ def test_position_budget_counts_text_and_condition_frames() -> None:
         ({"max_prompt_tokens": 32}, "geometry"),
         ({"device": "cpu"}, "device"),
         ({"gpu_id": None}, "GPU ID"),
-        ({"vram_reserve_gb": 2.5}, "memory"),
-        ({"ram_budget_gb": float("nan")}, "finite"),
+        ({"vram_reserve_bytes": 0}, "memory"),
+        ({"vram_budget_bytes": (1 << 30) - 1}, "memory"),
+        ({"vram_budget_bytes": 2.5 * (1 << 30)}, "memory"),
+        ({"ram_budget_bytes": float(4 << 30)}, "memory"),
+        ({"ram_budget_bytes": 0}, "memory"),
         ({"reference_evaluation_enabled": True}, "reference"),
         ({"reference_hard_limit": 1}, "reference"),
     ),
@@ -813,7 +817,12 @@ def test_pinned_loader_builds_the_audited_pipeline_offline(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events = _pinned_modules(monkeypatch)
-    config = qwen_config(project_tmp, vram_budget_gb=6.0, vram_reserve_gb=1.0, ram_budget_gb=16.0)
+    config = qwen_config(
+        project_tmp,
+        vram_budget_bytes=5 << 30,
+        vram_reserve_bytes=1 << 30,
+        ram_budget_bytes=16 << 30,
+    )
 
     pipeline, torch = qwen_editor._load_pinned_qwen21_pipeline(config)
 
@@ -821,7 +830,7 @@ def test_pinned_loader_builds_the_audited_pipeline_offline(
     assert path == config.official_snapshot_path
     assert kwargs["device"] == "cuda:0"
     assert kwargs["torch_dtype"] == "bf16"
-    assert kwargs["vram_budget_gb"] == 5.0  # budget minus the configured reserve
+    assert kwargs["vram_budget_gb"] == 5.0  # the budget, which excludes the reserve (B3)
     assert kwargs["ram_budget_gb"] == 16.0
     assert kwargs["cache_to_ram"] is False
     assert kwargs["transformer_path"] == config.transformer_gguf_path
@@ -838,13 +847,13 @@ def test_ram_cache_loads_only_when_the_ram_budget_covers_the_shards(
     # Decision 369 (Q4): ``cache_to_ram`` is a profile choice; the loader measures the
     # weight files it would hold and refuses before WeeLLM loads anything.
     events = _pinned_modules(monkeypatch)
-    covered = qwen_config(project_tmp, cache_to_ram=True, ram_budget_gb=16.0)
+    covered = qwen_config(project_tmp, cache_to_ram=True, ram_budget_bytes=16 << 30)
     qwen_editor._load_pinned_qwen21_pipeline(covered)
     assert events["kwargs"][1]["cache_to_ram"] is True
 
     events["kwargs"] = None
-    # About one byte of budget: every listed weight file is larger.
-    starved = qwen_config(project_tmp, cache_to_ram=True, ram_budget_gb=1e-9)
+    # One byte of budget: every listed weight file is larger.
+    starved = qwen_config(project_tmp, cache_to_ram=True, ram_budget_bytes=1)
     with pytest.raises(LocalEditorError, match="RAM cache exceeds"):
         qwen_editor._load_pinned_qwen21_pipeline(starved)
     assert events["kwargs"] is None

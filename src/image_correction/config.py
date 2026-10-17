@@ -111,6 +111,8 @@ from .qwen_prompt_contract import (
     require_supported_qwen_prompt_mapping,
 )
 from .reference_generation import REFERENCE_TOTAL_PIXELS_LIMIT, REFERENCE_WIRE_MAX_IMAGES
+from .resource_admission import check_warm_binding
+from .resource_envelope import GIB_BYTES
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
 from .rights_classes import RightsClassUse, parse_rights_class_uses
 from .sam3_contracts import SamProvenance
@@ -157,7 +159,6 @@ MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
 # Safety-bound: the only (Git-ignored) profile location that may enable the paid
 # VLM diagnostic arm (R2 WP9).
 _VLM_DIAGNOSTIC_PROFILE_DIRECTORY = "configs/evaluation"
-MAX_QWEN_GPU_DEVICES = 16
 # Vision keys added after profiles were written (R2 WP12-A2); absent means null. The warm
 # footprint is null unless the execution warm pool is on, and then it is required.
 _OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint"})
@@ -1166,6 +1167,27 @@ class VisionServiceSettings(FrozenConfigModel):
         return self
 
 
+VISION_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "placement": "resources.device",
+        "server_device": "resources.gpu_ids",
+        "server_gpu_devices": "resources.gpu_ids",
+        "gpu_sharing": "resources.share and the gpu_lease block",
+    }
+)
+
+# B3 VLM capability table (R-254): llama.cpp has no allocator cap, so only ``none`` (sizing
+# checks) is honoured; ``budgeted`` needs an enforced cap (B2). ``warm`` is the execution warm
+# pool keeping replicas loaded (``RuntimeSettings`` binds the two); ``llama-server`` exit
+# proves the release.
+VLM_CUDA_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"none"}),
+    shares=frozenset({"exclusive", "time_shared"}),
+    unloads=frozenset({"on_drain", "warm"}),
+    release_proofs=frozenset({"process_exit"}),
+)
+
+
 class VisionSettings(FrozenConfigModel):
     provider: Literal["openai_compatible"] = "openai_compatible"
     protocol: Literal["openai_chat_completions"] = "openai_chat_completions"
@@ -1208,7 +1230,6 @@ class VisionSettings(FrozenConfigModel):
     runtime_executable_path: str | None = (
         "./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe"
     )
-    placement: Literal["cpu", "cuda"] | None = "cuda"
     # Managed llama.cpp launch defaults (``--reasoning``/``--reasoning-budget``). They
     # only apply to a request that omits its own thinking fields, which this client
     # never does; they are kept distinct from the per-request ``thinking`` below.
@@ -1218,6 +1239,8 @@ class VisionSettings(FrozenConfigModel):
     thinking: StrictBool
     thinking_budget_tokens: StrictInt | None = Field(ge=1, le=65_536)
     structured_output: Literal["json_schema", "json_object"]
+    # Artifact-bound ceiling (B3 R11): ``qwen35.context_length`` of the pinned GGUF header is
+    # 262144, the trained context of the only approved VLM identity.
     context_size: StrictInt | None = Field(default=16_384, ge=1_024, le=262_144)
     max_output_tokens: StrictInt = Field(ge=1, le=65_536)
     sampling_temperature: StrictFloat = Field(ge=0.0, le=2.0)
@@ -1246,18 +1269,26 @@ class VisionSettings(FrozenConfigModel):
     # gets the full request timeout). Required; committed profiles state 0 (no retry).
     transport_retries: StrictInt = Field(ge=0)
     server_parallel_slots: StrictInt | None = Field(default=2, ge=2, le=16)
-    server_gpu_layers: StrictInt | None = Field(default=99, ge=0, le=1_000)
-    server_device: str | None = "CUDA0"
+    # llama.cpp offloads at most the model's layers, so a larger value means "all" (no ceiling).
+    server_gpu_layers: StrictInt | None = Field(default=99, ge=0)
     server_strategy: Literal["replicated", "sharded"] | None = None
-    server_gpu_devices: tuple[str, ...] | None = None
     server_split_mode: Literal["none", "layer", "row", "tensor"] | None = None
     server_tensor_split: tuple[StrictFloat, ...] | None = None
     server_main_gpu: StrictInt | None = Field(default=None, ge=0, le=255)
     server_failure_cooldown_seconds: StrictFloat | None = Field(gt=0, le=60)
     mmproj_offload: StrictBool | None = True
-    # R2 WP12-A1: cross-process GPU coordination for managed CUDA replicas, and the
-    # optional authenticated gateway used by ``vlm-serve``. Both are declared explicitly.
-    gpu_sharing: GpuSharingSettings | None
+    # B3 (decisions 364, 366): device, GPU ids (one llama-server replica per id, or one
+    # sharded process over all of them, ``--device CUDA<id>``), ``--threads``, the
+    # per-process VRAM budget and reserve, RAM, share, cap and lifecycle; null for an external
+    # VLM, and ``gpu_lease`` null on the CPU. llama.cpp has no allocator cap, so ``cap: none``
+    # only sizes: before a replica starts its GPUs must have budget plus reserve free and the
+    # host its RAM budget available, and after readiness its board-use delta must stay within
+    # budget plus reserve (``watcher`` enforcement is batch B5).
+    resources: ResourceSettings | None
+    gpu_lease: GpuLeaseSettings | None
+    # Deadline of the bounded host-memory and nvidia-smi probe behind that sizing check.
+    resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0)
+    # R2 WP12-A1: the optional authenticated gateway used by ``vlm-serve``.
     service: VisionServiceSettings | None
     # Footprint of one managed replica for the execution warm pool (decision 320(2)); the
     # runtime profile requires it exactly when ``execution.allow_warm_pool`` is on.
@@ -1274,19 +1305,45 @@ class VisionSettings(FrozenConfigModel):
             raise ValueError(
                 "vision.verification_protocol moved to verification.protocol; remove it"
             )
+        refuse_removed_resource_keys(value, VISION_REMOVED_RESOURCE_KEYS, "vision")
         if set(cls.model_fields).difference(value, _OPTIONAL_VISION_KEYS):
             raise ValueError("vision profile must declare every setting explicitly")
         return value
+
+    # Read-only views of ``resources`` under the pre-B3 names, so callers keep one meaning.
+    @property
+    def placement(self) -> Literal["cpu", "cuda"] | None:
+        return None if self.resources is None else self.resources.device
+
+    @property
+    def server_gpu_devices(self) -> tuple[str, ...] | None:
+        """The llama.cpp ``--device`` names of the configured GPUs, in config order.
+
+        ``None`` off CUDA, as the removed field was, so route fingerprints keep their values.
+        """
+
+        if self.resources is None or self.resources.device != "cuda":
+            return None
+        return tuple(f"CUDA{gpu}" for gpu in self.resources.gpu_ids)
+
+    @property
+    def server_device(self) -> str | None:
+        devices = self.server_gpu_devices
+        return devices[0] if devices else None
+
+    @property
+    def gpu_sharing(self) -> GpuSharingSettings | None:
+        if self.resources is None:
+            return None
+        return gpu_sharing_view(self.resources, self.gpu_lease)
 
     def replica_device_groups(self) -> tuple[tuple[int, ...], ...]:
         """Return the CUDA indices each managed server process occupies."""
 
         if self.deployment_mode != "managed_local" or self.placement != "cuda":
             return ()
-        devices = self.server_gpu_devices or (
-            (self.server_device,) if self.server_device is not None else ()
-        )
-        indices = tuple(int(device.removeprefix("CUDA")) for device in devices)
+        assert self.resources is not None
+        indices = tuple(self.resources.gpu_ids)
         if (self.server_strategy or "replicated") == "sharded":
             return (indices,)
         return tuple((index,) for index in indices)
@@ -1470,7 +1527,8 @@ class VisionSettings(FrozenConfigModel):
         ):
             raise ValueError("Qwen output and image budgets must fit below per-slot context")
         local_server_values = (
-            self.placement,
+            self.resources,
+            self.resource_probe_timeout_seconds,
             self.context_size,
             self.image_min_tokens,
             self.image_max_tokens,
@@ -1488,38 +1546,27 @@ class VisionSettings(FrozenConfigModel):
         ):
             raise ValueError("managed-local vision deployment requires server settings")
         if self.deployment_mode == "external" and (
-            any(value is not None for value in local_server_values)
-            or self.server_device is not None
+            any(value is not None for value in local_server_values) or self.gpu_lease is not None
         ):
             raise ValueError("external vision deployment cannot configure server placement")
         if (
             self.deployment_mode == "managed_local"
             and self.placement == "cpu"
-            and (
-                self.server_gpu_layers != 0
-                or self.server_device is not None
-                or self.mmproj_offload is not False
-            )
+            and (self.server_gpu_layers != 0 or self.mmproj_offload is not False)
         ):
             raise ValueError("CPU vision placement cannot allocate GPU resources")
         if (
             self.deployment_mode == "managed_local"
             and self.placement == "cuda"
-            and (
-                self.server_gpu_layers == 0
-                or (self.server_device is None and not self.server_gpu_devices)
-            )
+            and self.server_gpu_layers == 0
         ):
             raise ValueError("CUDA vision placement requires an explicit GPU device")
         strategy = self.server_strategy or "replicated"
-        devices = self.server_gpu_devices or (
-            (self.server_device,) if self.server_device is not None else ()
-        )
+        devices = self.server_gpu_devices or ()
         if self.deployment_mode == "external" and any(
             value is not None
             for value in (
                 self.server_strategy,
-                self.server_gpu_devices,
                 self.server_split_mode,
                 self.server_tensor_split,
                 self.server_main_gpu,
@@ -1528,24 +1575,8 @@ class VisionSettings(FrozenConfigModel):
         ):
             raise ValueError("external vision deployment cannot claim local GPU topology")
         if self.deployment_mode == "managed_local":
-            if (
-                (not 0 < len(devices) <= MAX_QWEN_GPU_DEVICES and self.placement == "cuda")
-                or len(devices) != len(set(devices))
-                or any(
-                    re.fullmatch(r"CUDA(?:0|[1-9][0-9]{0,2})", device) is None for device in devices
-                )
-            ):
-                raise ValueError("Qwen GPU device topology is invalid")
-            if self.placement == "cpu" and devices:
-                raise ValueError("CPU vision placement cannot configure GPU devices")
-            if self.placement == "cuda" and not devices:
-                raise ValueError("CUDA vision placement requires GPU devices")
-            if (
-                self.server_gpu_devices is not None
-                and self.server_device is not None
-                and self.server_device != devices[0]
-            ):
-                raise ValueError("legacy Qwen server_device must match the first GPU device")
+            assert self.resources is not None
+            self._validate_resources(self.resources)
             if strategy == "replicated" and any(
                 value is not None
                 for value in (
@@ -1622,15 +1653,27 @@ class VisionSettings(FrozenConfigModel):
                 and not manifest.startswith("./models/")
             ):
                 raise ValueError("source-build manifest must be stored with the runtime")
-        managed_cuda = self.deployment_mode == "managed_local" and self.placement == "cuda"
-        _validate_gpu_sharing(
-            self.gpu_sharing,
-            uses_gpu=managed_cuda,
+        self._validate_gateway()
+        return self
+
+    def _validate_resources(self, resources: ResourceSettings) -> None:
+        cuda = resources.device == "cuda"
+        if resources.cap == "watcher":
+            # Accepting it now would be a setting with no effect.
+            raise ValueError("vision cap=watcher needs the VRAM watcher of batch B5; use cap none")
+        check_capabilities(resources, VLM_CUDA_CAPABILITIES if cuda else CPU_PROCESS_CAPABILITIES)
+        if resources.workers_per_gpu != 1:
+            raise ValueError("managed Qwen runs one llama-server process per GPU group")
+        validate_resource_lease(
+            resources,
+            self.gpu_lease,
             deadline_seconds=self.startup_timeout_seconds or 0.0,
             label="managed Qwen vision",
         )
-        self._validate_gateway()
-        return self
+        if self.resource_probe_timeout_seconds is not None and not math.isfinite(
+            self.resource_probe_timeout_seconds
+        ):
+            raise ValueError("vision resource probe timeout must be finite")
 
     def _validate_gateway(self) -> None:
         service = self.service
@@ -1660,6 +1703,39 @@ class VisionSettings(FrozenConfigModel):
             raise ValueError("vision gateway shutdown must cover both replica stop phases")
 
 
+SEGMENTATION_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "device": "resources.device",
+        "gpu_ids": "resources.gpu_ids",
+        "max_gpu_workers": "resources.workers_per_gpu",
+        "max_cpu_workers": "resources.workers_per_gpu",
+        "worker_cpu_threads": "resources.cpu_threads",
+        "resource_residency": "resources.lifecycle.unload",
+        "idle_grace_seconds": "resources.lifecycle.idle_timeout_seconds",
+        "allow_warm_pool": "resources.lifecycle.unload",
+        "gpu_sharing": "resources.share and the gpu_lease block",
+    }
+)
+
+# B3 capability tables (R-254). A SAM 3 or SDXL CUDA worker is a child process that sets its
+# own allocator fraction before loading, so process exit proves the release. ``budgeted`` is
+# not offered: their lease paths pass no ledger claim (the B2 ``budget=`` hook); PM decision
+# pending user review. ``warm`` needs the approved ``warm_pool`` block (``check_warm_binding``).
+SAM3_CUDA_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"allocator_fraction"}),
+    shares=frozenset({"exclusive", "time_shared"}),
+    unloads=frozenset({"on_drain", "warm"}),
+    release_proofs=frozenset({"process_exit"}),
+)
+# A CPU worker process holds no GPU memory: no cap, no sharing, process exit as the proof.
+CPU_PROCESS_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"none"}),
+    shares=frozenset({"exclusive"}),
+    unloads=frozenset({"on_drain", "warm"}),
+    release_proofs=frozenset({"process_exit"}),
+)
+
+
 class SegmentationSettings(FrozenConfigModel):
     # R-255: every field is declared by the profile (``require_explicit_profile``); external
     # routes declare local fields null. Offline loading is safety-bound, not a profile key: the
@@ -1675,7 +1751,6 @@ class SegmentationSettings(FrozenConfigModel):
     artifact_revision: str | None
     artifact_manifest_path: str | None
     model_snapshot_path: str | None
-    device: Literal["cpu", "cuda"] | None
     dtype: Literal["float32", "float16", "bfloat16"] | None
     allow_tf32: StrictBool
     attention_backend: Literal["sdpa", "eager"] | None
@@ -1695,24 +1770,18 @@ class SegmentationSettings(FrozenConfigModel):
     # Spawn-to-ready budget of one transient SAM worker: a managed profile declares it,
     # an external profile declares null.
     worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, le=600)
-    # The selected GPU count is len(gpu_ids); a separate count field only restated it.
-    gpu_ids: tuple[StrictInt, ...] | None
-    max_gpu_workers: StrictInt | None = Field(ge=0)
-    max_cpu_workers: StrictInt | None = Field(ge=1, le=32)
     worker_shutdown_seconds: StrictFloat | None = Field(gt=0, le=60)
     worker_kill_seconds: StrictFloat | None = Field(gt=0, le=60)
     worker_max_frame_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
     worker_max_response_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
-    worker_cpu_threads: StrictInt | None = Field(ge=1, le=64)
-    # R3 POLICY (b): residency is a profile choice. ``warm_pool`` keeps the SAM worker
-    # resident for ``idle_grace_seconds`` after its queue drains, under the budgets of the
-    # ``warm_pool`` block (null iff ``unload_when_idle``); decisions 275, 320.
-    resource_residency: Literal["unload_when_idle", "warm_pool"]
-    idle_grace_seconds: StrictInt | StrictFloat
-    allow_warm_pool: StrictBool
+    # B3: device, GPU ids, workers, CPU threads, per-worker VRAM budget and reserve, RAM,
+    # share, cap and lifecycle (decisions 364, 366). ``lifecycle.unload: warm`` keeps the SAM
+    # worker resident for ``idle_timeout_seconds`` under the approved ``warm_pool`` block
+    # (decisions 275, 320). Both blocks are null for external segmentation; ``gpu_lease`` is
+    # null on the CPU.
+    resources: ResourceSettings | None
+    gpu_lease: GpuLeaseSettings | None
     warm_pool: WarmPoolSettings | None
-    # R2 WP12-A1: required key, null for CPU or external segmentation.
-    gpu_sharing: GpuSharingSettings | None
     service: ManagedServiceApiSettings | None
 
     @model_validator(mode="before")
@@ -1720,6 +1789,7 @@ class SegmentationSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
+        refuse_removed_resource_keys(value, SEGMENTATION_REMOVED_RESOURCE_KEYS, "segmentation")
         missing = set(cls.model_fields).difference(value)
         if missing:
             raise _undeclared_settings("segmentation profile", missing)
@@ -1744,6 +1814,51 @@ class SegmentationSettings(FrozenConfigModel):
         """Return the caller budget: worker startup plus inference when managed."""
 
         return self.request_deadline_seconds + (self.worker_startup_timeout_seconds or 0.0)
+
+    # Read-only views of ``resources`` under the pre-B3 names, so callers keep one meaning.
+    @property
+    def device(self) -> Literal["cpu", "cuda"] | None:
+        return None if self.resources is None else self.resources.device
+
+    @property
+    def gpu_ids(self) -> tuple[int, ...] | None:
+        return None if self.resources is None else tuple(self.resources.gpu_ids)
+
+    @property
+    def max_gpu_workers(self) -> int | None:
+        if self.resources is None:
+            return None
+        return self.resources.worker_count if self.resources.device == "cuda" else 0
+
+    @property
+    def max_cpu_workers(self) -> int | None:
+        if self.resources is None:
+            return None
+        return self.resources.worker_count if self.resources.device == "cpu" else 1
+
+    @property
+    def worker_cpu_threads(self) -> int | None:
+        return None if self.resources is None else self.resources.cpu_threads
+
+    @property
+    def resource_residency(self) -> Literal["unload_when_idle", "warm_pool"]:
+        return "warm_pool" if self.allow_warm_pool else "unload_when_idle"
+
+    @property
+    def allow_warm_pool(self) -> bool:
+        return self.resources is not None and self.resources.lifecycle.unload == "warm"
+
+    @property
+    def idle_grace_seconds(self) -> float:
+        if self.resources is None:
+            return 0.0
+        return self.resources.lifecycle.idle_timeout_seconds or 0.0
+
+    @property
+    def gpu_sharing(self) -> GpuSharingSettings | None:
+        if self.resources is None:
+            return None
+        return gpu_sharing_view(self.resources, self.gpu_lease)
 
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> SegmentationSettings:
@@ -1803,17 +1918,13 @@ class SegmentationSettings(FrozenConfigModel):
             self.model_snapshot_path,
         )
         local_execution = (
-            self.device,
+            self.resources,
             self.dtype,
             self.attention_backend,
-            self.gpu_ids,
-            self.max_gpu_workers,
-            self.max_cpu_workers,
             self.worker_shutdown_seconds,
             self.worker_kill_seconds,
             self.worker_max_frame_bytes,
             self.worker_max_response_bytes,
-            self.worker_cpu_threads,
             self.worker_startup_timeout_seconds,
         )
         if self.deployment_mode == "managed_local":
@@ -1831,31 +1942,28 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("managed-local segmentation requires the approved SAM3 snapshot")
             if any(value is None for value in local_execution):
                 raise ValueError("managed-local segmentation requires local execution settings")
-            if self.device == "cpu" and self.dtype != "float32":
+            resources = self.resources
+            assert resources is not None
+            cuda = resources.device == "cuda"
+            check_capabilities(
+                resources, SAM3_CUDA_CAPABILITIES if cuda else CPU_PROCESS_CAPABILITIES
+            )
+            if not cuda and self.dtype != "float32":
                 raise ValueError("CPU segmentation requires float32")
-            if self.gpu_ids is None or self.max_gpu_workers is None or self.max_cpu_workers is None:
-                raise ValueError("managed-local segmentation GPU settings are incomplete")
-            if len(set(self.gpu_ids)) != len(self.gpu_ids):
-                raise ValueError("segmentation gpu_ids must be unique")
-            if self.device == "cuda" and self.max_gpu_workers != len(self.gpu_ids):
+            if cuda and resources.workers_per_gpu != 1:
                 raise ValueError("CUDA segmentation requires one worker for every selected GPU")
-            if self.device == "cuda" and self.max_cpu_workers != 1:
-                raise ValueError("CUDA segmentation cannot configure multiple CPU model workers")
-            if self.max_gpu_workers > self.max_concurrent_requests:
+            if cuda and resources.worker_count > self.max_concurrent_requests:
                 raise ValueError("segmentation concurrency must admit every selected GPU worker")
-            if self.device == "cuda" and (not self.gpu_ids or self.max_gpu_workers == 0):
-                raise ValueError("CUDA segmentation requires at least one GPU worker")
-            if self.device == "cpu" and (self.max_gpu_workers != 0 or self.gpu_ids != ()):
-                raise ValueError("CPU segmentation cannot allocate GPU workers")
             if self.service is None:
                 raise ValueError("managed segmentation requires service runner settings")
             self.service.validate_client_url(self.base_url, label="segmentation")
-            _validate_gpu_sharing(
-                self.gpu_sharing,
-                uses_gpu=self.device == "cuda",
+            validate_resource_lease(
+                resources,
+                self.gpu_lease,
                 deadline_seconds=self.end_to_end_deadline_seconds,
                 label="managed segmentation",
             )
+            check_warm_binding(resources, self.warm_pool)
             assert self.worker_shutdown_seconds is not None
             assert self.worker_kill_seconds is not None
             if self.service.graceful_shutdown_seconds < (
@@ -1864,15 +1972,8 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("segmentation server shutdown cannot cover worker teardown")
             self._validate_warm_pool()
         else:
-            if self.resource_residency != "unload_when_idle" or self.warm_pool is not None:
+            if self.warm_pool is not None:
                 raise ValueError("external segmentation cannot claim a warm pool")
-            _validate_warm_residency(
-                label="segmentation",
-                residency=self.resource_residency,
-                idle_grace_seconds=self.idle_grace_seconds,
-                allow_warm_pool=self.allow_warm_pool,
-                warm_pool=self.warm_pool,
-            )
             if not self.allow_remote_endpoint:
                 raise ValueError("external segmentation requires remote endpoint approval")
             if self.service_api_key_file is None:
@@ -1885,37 +1986,24 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("external segmentation cannot select local allow_tf32")
             if self.service is not None:
                 raise ValueError("external segmentation cannot claim a managed service runner")
-            if self.gpu_sharing is not None:
+            if self.gpu_lease is not None:
                 raise ValueError("external segmentation cannot claim GPU sharing settings")
         return self
 
     def _validate_warm_pool(self) -> None:
-        warm = _validate_warm_residency(
-            label="segmentation",
-            residency=self.resource_residency,
-            idle_grace_seconds=self.idle_grace_seconds,
-            allow_warm_pool=self.allow_warm_pool,
-            warm_pool=self.warm_pool,
-        )
         pool = self.warm_pool
-        if not warm or pool is None:
+        resources = self.resources
+        if pool is None or resources is None:
             return
         # The managed SAM route always runs a child process (``warm_pool_requires_process_worker``):
         # only process exit is accepted as the proof that a worker released its memory.
-        assert self.worker_cpu_threads is not None
         assert self.worker_shutdown_seconds is not None
         assert self.worker_kill_seconds is not None
-        if self.device == "cuda":
-            assert self.max_gpu_workers is not None
-            workers = self.max_gpu_workers
-        else:
-            assert self.max_cpu_workers is not None
-            workers = self.max_cpu_workers
         _validate_worker_warm_pool(
             pool,
-            uses_gpu=self.device == "cuda",
-            workers=workers,
-            worker_cpu_threads=self.worker_cpu_threads,
+            uses_gpu=resources.device == "cuda",
+            workers=resources.worker_count,
+            worker_cpu_threads=resources.cpu_threads,
             teardown_seconds=self.worker_shutdown_seconds + self.worker_kill_seconds,
             sharing=self.gpu_sharing,
         )
@@ -2117,6 +2205,45 @@ _QWEN21_PACKAGE_IDENTITY = (
 )
 # Managed backends that run through the pinned WeeLLM streamer (artifact-bound).
 WEELLM_EDITOR_BACKENDS = frozenset({"flux2_klein_native_mask", "qwen_image_2_1"})
+EDITOR_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "device": "resources.device",
+        "gpu_ids": "resources.gpu_ids",
+        "gpu_count": "resources.gpu_ids",
+        "max_gpu_workers": "resources.workers_per_gpu",
+        "max_cpu_workers": "resources.workers_per_gpu",
+        "worker_cpu_threads": "resources.cpu_threads",
+        "weellm_vram_budget_gb": (
+            "resources.gpu_vram_budget_bytes, which excludes the reserve: "
+            "(budget_gb - reserve_gb) * 2**30"
+        ),
+        "weellm_vram_reserve_gb": "resources.gpu_reserve_bytes (reserve_gb * 2**30)",
+        "weellm_ram_budget_gb": "resources.ram_budget_bytes (gb * 2**30)",
+        "minimum_host_ram_gb": "removed: resources.ram_budget_bytes is admitted or refused",
+        "minimum_device_vram_gb": "removed: budget plus reserve is admitted or refused",
+        "maximum_ram_fraction": "removed: a budget is never clamped",
+        "maximum_vram_fraction": "removed: a budget is never clamped",
+        "resource_residency": "resources.lifecycle.unload",
+        "idle_grace_seconds": "resources.lifecycle.idle_timeout_seconds",
+        "allow_warm_pool": "resources.lifecycle.unload",
+        "gpu_sharing": "resources.share and the gpu_lease block",
+    }
+)
+# SDXL runs in a child process that sets its own allocator fraction (same table as SAM 3).
+SDXL_CUDA_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"allocator_fraction"}),
+    shares=frozenset({"exclusive", "time_shared"}),
+    unloads=frozenset({"on_drain", "warm"}),
+    release_proofs=frozenset({"process_exit"}),
+)
+# FLUX.2 and Qwen-Image stream weights under the WeeLLM budget (``library_budget``). They are
+# heavy and single-use: no ``budgeted`` sharing (Q1) and no warm residency.
+WEELLM_CUDA_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"library_budget"}),
+    shares=frozenset({"exclusive", "time_shared"}),
+    unloads=frozenset({"on_drain"}),
+    release_proofs=frozenset({"process_exit"}),
+)
 # Versioned Images Edit extension form fields and mask encodings (protocol-bound).
 ImagesEditExtensionField = Literal["seed", "strength"]
 ImagesEditMaskEncoding = Literal["openai_alpha", "binary", "none"]
@@ -2320,7 +2447,6 @@ class LocalEditorSettings(FrozenConfigModel):
     qwen_image: QwenImageRouteSettings | None = None
     # Protocol-bound: white mask pixels mark the edit region on the Images Edit wire, so
     # mask polarity is not a profile value.
-    device: Literal["cpu", "cuda"] | None = "cuda"
     dtype: Literal["float32", "float16", "bfloat16"] | None = None
     allow_tf32: StrictBool = False
     weights_variant: Literal["fp16", "none"] | None = None
@@ -2340,17 +2466,21 @@ class LocalEditorSettings(FrozenConfigModel):
     enable_vae_slicing: StrictBool | None = True
     weellm_prefetch: StrictBool | None = False
     # WeeLLM ``cache_to_ram``: hold the full safetensors shards in host RAM. True loads
-    # only when ``weellm_ram_budget_gb`` covers those shards on disk; the worker measures
-    # them and refuses otherwise (``resources.weellm_ram_cache_fits``, decision 369).
+    # only when ``resources.ram_budget_bytes`` covers those shards on disk; the worker
+    # measures them and refuses otherwise (``resources.weellm_ram_cache_fits``, decision 369).
     weellm_cache_to_ram: StrictBool | None = False
-    weellm_vram_budget_gb: StrictFloat | None = Field(default=6.0, ge=1, le=64)
-    weellm_vram_reserve_gb: StrictFloat | None = Field(default=1.0, gt=0, le=16)
-    weellm_ram_budget_gb: StrictFloat | None = Field(default=16.0, ge=4, le=512)
-    minimum_host_ram_gb: StrictFloat | None = Field(default=None, gt=0, le=512)
-    minimum_device_vram_gb: StrictFloat | None = Field(default=None, gt=0, le=128)
-    maximum_ram_fraction: StrictFloat | None = Field(default=None, gt=0)
-    maximum_vram_fraction: StrictFloat | None = Field(default=None, gt=0)
-    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=60)
+    # B3 (decisions 364, 366): device, GPU ids, workers, CPU threads, the per-worker VRAM
+    # budget and reserve, the per-worker RAM budget, share, cap and lifecycle; null on an
+    # external listener, ``gpu_lease`` null on the CPU. The VRAM budget is allocator-level and
+    # excludes the reserve: SDXL sets it as the child's allocator fraction, FLUX.2 and
+    # Qwen-Image hand it to WeeLLM as ``vram_budget_gb`` (bytes / 2**30), and the parent admits
+    # a worker only while every GPU has budget plus reserve free. The pre-B3 envelope clamps
+    # (``maximum_*_fraction``) and floors (``minimum_*_gb``) are gone: a budget that does not
+    # fit is refused, never reduced.
+    resources: ResourceSettings | None
+    gpu_lease: GpuLeaseSettings | None
+    # Deadline of the bounded host-memory and nvidia-smi probe (no source ceiling, 315).
+    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0)
     max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
     max_image_pixels: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_request_body_bytes: StrictInt = Field(default=67_108_864, ge=1, le=268_435_456)
@@ -2384,24 +2514,14 @@ class LocalEditorSettings(FrozenConfigModel):
     # Spawn-to-ready budget of one transient editor worker for this route. Every
     # profile declares it (``require_explicit_profile``); external routes use null.
     worker_startup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=1_800)
-    gpu_ids: tuple[StrictInt, ...] | None = (0,)
-    gpu_count: StrictInt | None = Field(default=1, ge=0)
-    max_gpu_workers: StrictInt | None = Field(default=1, ge=0)
-    max_cpu_workers: StrictInt | None = Field(default=1, ge=1, le=32)
     worker_shutdown_seconds: StrictFloat | None = Field(default=5.0, gt=0, le=60)
     worker_kill_seconds: StrictFloat | None = Field(default=5.0, gt=0, le=60)
     worker_max_frame_bytes: StrictInt | None = Field(default=134_217_728, ge=1, le=536_870_912)
-    worker_cpu_threads: StrictInt | None = Field(default=2, ge=1, le=64)
-    # R3 POLICY (320): a managed SDXL listener may keep its compute child resident for
-    # ``idle_grace_seconds`` under an approved ``warm_pool`` block (null iff
-    # ``unload_when_idle``). Required keys (315); null on an external listener. FLUX and
-    # Qwen cores are single-use, so they refuse a warm pool (``validate_editor_warm_pool``).
-    resource_residency: Literal["unload_when_idle", "warm_pool"] | None
-    idle_grace_seconds: StrictInt | StrictFloat | None
-    allow_warm_pool: StrictBool | None
+    # R3 POLICY (320): ``resources.lifecycle.unload: warm`` keeps a managed SDXL compute child
+    # resident for ``idle_timeout_seconds`` under this approved block. Required key (315);
+    # null on an external listener. FLUX and Qwen cores are single-use, so they refuse a warm
+    # pool (``validate_editor_warm_pool``).
     warm_pool: WarmPoolSettings | None
-    # R2 WP12-A1: required key (``require_explicit_profile``), null for CPU or external.
-    gpu_sharing: GpuSharingSettings | None = None
     # Every profile declares ``service`` explicitly (``require_explicit_profile``).
     service: ManagedServiceApiSettings | None = None
     # R2 WP12-A2: the served ``POST /v1/images/edits`` endpoint; null serves none.
@@ -2429,6 +2549,8 @@ class LocalEditorSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object, info: ValidationInfo) -> object:
         if not isinstance(value, Mapping):
             return value
+        # Also refuses a pre-B3 recorded projection: that evidence is stale, never reinterpreted.
+        refuse_removed_resource_keys(value, EDITOR_REMOVED_RESOURCE_KEYS, "local editor")
         if info.context == EDIT_EVIDENCE_PROJECTION_CONTEXT:
             # A recorded ``edit_evidence_projection()`` carries every setting except the
             # independent operation policies. An absent policy keeps its unset default and
@@ -2453,19 +2575,75 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("local editor profile must declare every setting explicitly")
         return value
 
-    @field_validator("maximum_ram_fraction", "maximum_vram_fraction")
-    @classmethod
-    def require_finite_resource_fraction(cls, value: float | None) -> float | None:
-        if value is not None and not math.isfinite(value):
-            raise ValueError("resource fraction must be finite")
-        return value
-
-    @field_validator("worker_startup_timeout_seconds", "request_deadline_seconds")
+    @field_validator(
+        "worker_startup_timeout_seconds",
+        "request_deadline_seconds",
+        "resource_probe_timeout_seconds",
+    )
     @classmethod
     def require_finite_editor_deadline(cls, value: float | None) -> float | None:
         if value is not None and not math.isfinite(value):
             raise ValueError("editor deadline must be finite")
         return value
+
+    # Read-only views of ``resources`` under the pre-B3 names, so callers keep one meaning.
+    @property
+    def device(self) -> Literal["cpu", "cuda"] | None:
+        return None if self.resources is None else self.resources.device
+
+    @property
+    def gpu_ids(self) -> tuple[int, ...] | None:
+        return None if self.resources is None else tuple(self.resources.gpu_ids)
+
+    @property
+    def gpu_count(self) -> int | None:
+        return None if self.resources is None else len(self.resources.gpu_ids)
+
+    @property
+    def max_gpu_workers(self) -> int | None:
+        if self.resources is None:
+            return None
+        return self.resources.worker_count if self.resources.device == "cuda" else 0
+
+    @property
+    def max_cpu_workers(self) -> int | None:
+        if self.resources is None:
+            return None
+        return self.resources.worker_count if self.resources.device == "cpu" else 1
+
+    @property
+    def worker_cpu_threads(self) -> int | None:
+        return None if self.resources is None else self.resources.cpu_threads
+
+    @property
+    def resource_residency(self) -> Literal["unload_when_idle", "warm_pool"] | None:
+        if self.resources is None:
+            return None
+        return "warm_pool" if self.resources.lifecycle.unload == "warm" else "unload_when_idle"
+
+    @property
+    def idle_grace_seconds(self) -> float | None:
+        if self.resources is None:
+            return None
+        return self.resources.lifecycle.idle_timeout_seconds or 0.0
+
+    @property
+    def allow_warm_pool(self) -> bool | None:
+        return None if self.resources is None else self.resources.lifecycle.unload == "warm"
+
+    @property
+    def gpu_sharing(self) -> GpuSharingSettings | None:
+        if self.resources is None:
+            return None
+        return gpu_sharing_view(self.resources, self.gpu_lease)
+
+    @property
+    def vram_budget_bytes(self) -> int | None:
+        """One worker's allocator-level VRAM budget (uniform over its GPUs; None on the CPU)."""
+
+        if self.resources is None or not self.resources.gpu_vram_budget_bytes:
+            return None
+        return next(iter(self.resources.gpu_vram_budget_bytes.values()))
 
     @field_validator("negative_prompt", mode="before")
     @classmethod
@@ -2771,21 +2949,52 @@ class LocalEditorSettings(FrozenConfigModel):
                 "Edit listener with capacity, batch and queue 1, no window and no references"
             )
 
+    def _validate_editor_resources(self, resources: ResourceSettings) -> None:
+        """Check the managed listener's resource block against its backend (B3, R-254)."""
+
+        cuda = resources.device == "cuda"
+        weellm = self.backend in WEELLM_EDITOR_BACKENDS
+        if weellm and resources.share == "budgeted":
+            # Q1: a heavy model holds the whole GPU while resident; the lease serialises it.
+            raise ValueError(
+                "FLUX.2 and Qwen-Image are heavy models: share budgeted is refused "
+                "(use exclusive or time_shared)"
+            )
+        if not cuda:
+            capabilities = CPU_PROCESS_CAPABILITIES
+        elif weellm:
+            capabilities = WEELLM_CUDA_CAPABILITIES
+        else:
+            capabilities = SDXL_CUDA_CAPABILITIES
+        check_capabilities(resources, capabilities)
+        budgets = set(resources.gpu_vram_budget_bytes.values())
+        if len(budgets) > 1:
+            # The envelope and the child config carry one budget for every worker slot.
+            raise ValueError("editor gpu_vram_budget_bytes must be equal on every GPU")
+        if weellm and cuda:
+            # Pre-B3 floors kept unchanged: ``budget - reserve >= 1 GiB`` (now the budget alone,
+            # which excludes the reserve), a positive reserve, and 4 GiB of RAM.
+            if min(budgets) < GIB_BYTES:
+                raise ValueError("WeeLLM editor VRAM reserve leaves no streaming capacity")
+            if resources.gpu_reserve_bytes < 1:
+                raise ValueError("WeeLLM editor requires a positive VRAM reserve")
+        if weellm and resources.ram_budget_bytes < 4 * GIB_BYTES:
+            raise ValueError("WeeLLM editor RAM budget must be at least 4 GiB")
+        validate_resource_lease(
+            resources,
+            self.gpu_lease,
+            deadline_seconds=self.end_to_end_deadline_seconds,
+            label="managed local editor",
+        )
+
     def _validate_editor_warm_pool(self) -> None:
         """Validate the managed listener's residency choice (decision 320)."""
 
-        assert self.resource_residency is not None
-        assert self.idle_grace_seconds is not None
-        assert self.allow_warm_pool is not None
-        warm = _validate_warm_residency(
-            label="editor",
-            residency=self.resource_residency,
-            idle_grace_seconds=self.idle_grace_seconds,
-            allow_warm_pool=self.allow_warm_pool,
-            warm_pool=self.warm_pool,
-        )
+        resources = self.resources
+        assert resources is not None
+        check_warm_binding(resources, self.warm_pool)
         pool = self.warm_pool
-        if not warm or pool is None:
+        if pool is None:
             return
         if self.backend != "sdxl_inpainting":
             # The FLUX.2 and Qwen-Image compute cores raise ``lifecycle_reuse_unsupported``
@@ -2794,20 +3003,13 @@ class LocalEditorSettings(FrozenConfigModel):
                 "editor warm pool is supported for the SDXL inpainting backend only: the "
                 "FLUX.2 and Qwen-Image compute cores are single-use"
             )
-        assert self.worker_cpu_threads is not None
         assert self.worker_shutdown_seconds is not None
         assert self.worker_kill_seconds is not None
-        if self.device == "cuda":
-            assert self.max_gpu_workers is not None
-            workers = self.max_gpu_workers
-        else:
-            assert self.max_cpu_workers is not None
-            workers = self.max_cpu_workers
         _validate_worker_warm_pool(
             pool,
-            uses_gpu=self.device == "cuda",
-            workers=workers,
-            worker_cpu_threads=self.worker_cpu_threads,
+            uses_gpu=resources.device == "cuda",
+            workers=resources.worker_count,
+            worker_cpu_threads=resources.cpu_threads,
             teardown_seconds=self.worker_shutdown_seconds + self.worker_kill_seconds,
             sharing=self.gpu_sharing,
         )
@@ -2920,7 +3122,7 @@ class LocalEditorSettings(FrozenConfigModel):
             self.model_package_support_status,
         )
         local_execution = (
-            self.device,
+            self.resources,
             self.dtype,
             self.source_min_side,
             self.source_max_side,
@@ -2930,36 +3132,16 @@ class LocalEditorSettings(FrozenConfigModel):
             self.enable_model_cpu_offload,
             self.enable_vae_tiling,
             self.enable_vae_slicing,
-            self.gpu_ids,
-            self.gpu_count,
-            self.max_gpu_workers,
-            self.max_cpu_workers,
             self.worker_shutdown_seconds,
             self.worker_kill_seconds,
             self.worker_startup_timeout_seconds,
             self.worker_max_frame_bytes,
-            self.worker_cpu_threads,
             self.max_queue_depth,
             self.max_batch_size,
             self.batch_window_milliseconds,
-            self.resource_residency,
-            self.idle_grace_seconds,
-            self.allow_warm_pool,
         )
-        flux_execution = (
-            self.weellm_prefetch,
-            self.weellm_cache_to_ram,
-            self.weellm_vram_budget_gb,
-            self.weellm_vram_reserve_gb,
-            self.weellm_ram_budget_gb,
-        )
-        resource_execution = (
-            self.minimum_host_ram_gb,
-            self.minimum_device_vram_gb,
-            self.maximum_ram_fraction,
-            self.maximum_vram_fraction,
-            self.resource_probe_timeout_seconds,
-        )
+        flux_execution = (self.weellm_prefetch, self.weellm_cache_to_ram)
+        resource_execution = (self.resource_probe_timeout_seconds,)
         if self.deployment_mode == "managed_local":
             if self.external_protocol is not None:
                 raise ValueError("managed local editor cannot select an external protocol")
@@ -2970,12 +3152,9 @@ class LocalEditorSettings(FrozenConfigModel):
             if self.service is None:
                 raise ValueError("managed local editor requires service runner settings")
             self.service.validate_client_url(self.base_url, label="editor")
-            _validate_gpu_sharing(
-                self.gpu_sharing,
-                uses_gpu=self.device == "cuda",
-                deadline_seconds=self.end_to_end_deadline_seconds,
-                label="managed local editor",
-            )
+            if self.resources is None:
+                raise ValueError("managed local editor requires local execution settings")
+            self._validate_editor_resources(self.resources)
             assert self.worker_shutdown_seconds is not None
             assert self.worker_kill_seconds is not None
             if self.service.graceful_shutdown_seconds < (
@@ -3063,13 +3242,10 @@ class LocalEditorSettings(FrozenConfigModel):
                     "FLUX editor requires the approved GGUF artifact bundle; "
                     "selected package or variant is unsupported by the managed loader"
                 )
-            if self.backend in WEELLM_EDITOR_BACKENDS:
-                if any(value is None for value in flux_execution):
-                    raise ValueError("WeeLLM editor requires WeeLLM execution settings")
-                assert self.weellm_vram_budget_gb is not None
-                assert self.weellm_vram_reserve_gb is not None
-                if self.weellm_vram_budget_gb - self.weellm_vram_reserve_gb < 1:
-                    raise ValueError("WeeLLM editor VRAM reserve leaves no streaming capacity")
+            if self.backend in WEELLM_EDITOR_BACKENDS and any(
+                value is None for value in flux_execution
+            ):
+                raise ValueError("WeeLLM editor requires WeeLLM execution settings")
             if self.backend == "flux2_klein_native_mask" and self.safetensors_package is None:
                 assert self.transformer_gguf_path is not None
                 assert self.text_encoder_gguf_path is not None
@@ -3091,8 +3267,8 @@ class LocalEditorSettings(FrozenConfigModel):
                 # the pinned stack, so the setting is refused rather than ignored (N039).
                 raise ValueError(
                     "FLUX.2 and Qwen-Image editors cannot enable Diffusers model CPU offload "
-                    "on WeeLLM-streamed components; bound memory with weellm_vram_budget_gb "
-                    "and weellm_ram_budget_gb"
+                    "on WeeLLM-streamed components; bound memory with "
+                    "resources.gpu_vram_budget_bytes and resources.ram_budget_bytes"
                 )
             flux_regular_float32 = self.dtype == "float32" and (
                 (self.images_generations is not None and self.images_generations.mode != "disabled")
@@ -3122,10 +3298,6 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError("managed local editor requires local execution settings")
             if any(value is None for value in resource_execution):
                 raise ValueError("managed local editor requires resource-envelope settings")
-            assert self.gpu_ids is not None
-            assert self.gpu_count is not None
-            assert self.max_gpu_workers is not None
-            assert self.max_cpu_workers is not None
             assert self.max_batch_size is not None
             assert self.source_min_side is not None
             assert self.source_max_side is not None
@@ -3162,24 +3334,13 @@ class LocalEditorSettings(FrozenConfigModel):
                 )
             ):
                 raise ValueError("editor worker frame cannot contain a reference input batch")
-            if len(set(self.gpu_ids)) != len(self.gpu_ids):
-                raise ValueError("editor gpu_ids must be unique")
-            if self.gpu_count != len(self.gpu_ids):
-                raise ValueError("editor gpu_count must match gpu_ids")
-            if self.device == "cuda" and self.max_gpu_workers != self.gpu_count:
+            resources = self.resources
+            if resources.device == "cuda" and resources.workers_per_gpu != 1:
                 raise ValueError("CUDA editor requires one worker for every selected GPU")
-            if self.device == "cuda" and self.max_cpu_workers != 1:
-                raise ValueError("CUDA editor cannot configure multiple CPU model workers")
-            if self.max_gpu_workers > self.max_concurrent_requests:
+            if resources.device == "cuda" and resources.worker_count > self.max_concurrent_requests:
                 raise ValueError("editor concurrency must admit every selected GPU worker")
-            if self.device == "cuda" and (self.gpu_count == 0 or self.max_gpu_workers == 0):
-                raise ValueError("CUDA editor requires a GPU worker")
-            if self.device == "cpu" and (
-                self.dtype != "float32"
-                or self.gpu_ids != ()
-                or self.gpu_count != 0
-                or self.max_gpu_workers != 0
-                or self.enable_model_cpu_offload
+            if resources.device == "cpu" and (
+                self.dtype != "float32" or self.enable_model_cpu_offload
             ):
                 raise ValueError("CPU editor cannot allocate GPU resources")
         else:
@@ -3207,7 +3368,7 @@ class LocalEditorSettings(FrozenConfigModel):
                     self.strength,
                     self.qwen_image,
                     self.safetensors_package,
-                    self.gpu_sharing,
+                    self.gpu_lease,
                 )
             ):
                 raise ValueError("external editor cannot claim local artifacts or execution")
@@ -9928,6 +10089,24 @@ class RuntimeSettings(FrozenConfigModel):
         execution = self.execution
         vision = self.vision
         footprint = None if vision is None else vision.warm_footprint
+        lifecycle = (
+            None if vision is None or vision.resources is None else vision.resources.lifecycle
+        )
+        # One truth for VLM residency (B3, Q5): the managed VLM is warm exactly while the
+        # execution warm pool keeps its replicas, for the pool's idle grace.
+        if lifecycle is not None and (lifecycle.unload == "warm") != execution.allow_warm_pool:
+            raise ValueError(
+                "vision.resources.lifecycle.unload is warm exactly when execution.allow_warm_pool"
+            )
+        if (
+            lifecycle is not None
+            and lifecycle.idle_timeout_seconds is not None
+            and lifecycle.idle_timeout_seconds != float(execution.idle_grace_seconds)
+        ):
+            raise ValueError(
+                "vision.resources.lifecycle.idle_timeout_seconds must equal "
+                "execution.idle_grace_seconds"
+            )
         if not execution.allow_warm_pool:
             if footprint is not None:
                 raise ValueError("vision.warm_footprint requires execution.allow_warm_pool")
@@ -10843,13 +11022,13 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     "planner cleanup timeout must exceed both managed Qwen stop phases"
                 )
-        devices = vision.server_gpu_devices or (
-            (vision.server_device,) if vision.server_device is not None else ()
-        )
+        devices = vision.server_gpu_devices or ()
         # A standalone VLM profile carries no execution section (R2 WP12-A1).
         if vision.placement == "cuda" and self.service_profile != "vlm":
-            device_ids = tuple(int(device.removeprefix("CUDA")) for device in devices)
-            if device_ids != self.execution.gpu_ids:
+            assert vision.resources is not None
+            # ``resources.gpu_ids`` is ascending while the host list keeps its order, so the
+            # replica devices must be the same set (B3; pre-B3 the device list mirrored it).
+            if tuple(vision.resources.gpu_ids) != tuple(sorted(self.execution.gpu_ids)):
                 raise ValueError("managed Qwen devices must match execution GPU IDs")
         parsed = urlsplit(vision.base_url)
         assert parsed.port is not None

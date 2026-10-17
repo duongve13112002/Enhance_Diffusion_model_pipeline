@@ -201,31 +201,25 @@ class ManagedListenerBudget(BaseModel):
     R2 WP12-B2 (the A2 gap): the correction side loads only the capability evidence, so
     the streaming budgets the endpoint was qualified with are recorded here, where a
     profile that also defines the listener can compare them with its current values.
-    The bounds mirror ``LocalEditorSettings``.
+    B3: integer bytes as in ``LocalEditorSettings.resources`` (the VRAM budget excludes the
+    reserve), with the same floors and no source ceiling; a pre-B3 GB record is refused.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     backend: Literal["flux2_klein_native_mask", "qwen_image_2_1"]
-    weellm_vram_budget_gb: StrictFloat
-    weellm_vram_reserve_gb: StrictFloat
-    weellm_ram_budget_gb: StrictFloat
+    vram_budget_bytes: StrictInt
+    vram_reserve_bytes: StrictInt
+    ram_budget_bytes: StrictInt
     weellm_prefetch: StrictBool
     weellm_cache_to_ram: StrictBool
 
     @model_validator(mode="after")
     def validate_budget(self) -> ManagedListenerBudget:
-        vram, reserve, ram = (
-            self.weellm_vram_budget_gb,
-            self.weellm_vram_reserve_gb,
-            self.weellm_ram_budget_gb,
-        )
         if (
-            not all(math.isfinite(value) for value in (vram, reserve, ram))
-            or not 1 <= vram <= 64
-            or not 0 < reserve <= 16
-            or vram - reserve < 1
-            or not 4 <= ram <= 512
+            self.vram_budget_bytes < 1 << 30
+            or self.vram_reserve_bytes < 1
+            or self.ram_budget_bytes < 4 << 30
         ):
             raise ValueError("listener memory budget is outside its supported range")
         return self
@@ -239,9 +233,9 @@ def managed_listener_budget(local: Any) -> ManagedListenerBudget | None:
         return None
     return ManagedListenerBudget(
         backend=backend,
-        weellm_vram_budget_gb=local.weellm_vram_budget_gb,
-        weellm_vram_reserve_gb=local.weellm_vram_reserve_gb,
-        weellm_ram_budget_gb=local.weellm_ram_budget_gb,
+        vram_budget_bytes=local.vram_budget_bytes,
+        vram_reserve_bytes=local.resources.gpu_reserve_bytes,
+        ram_budget_bytes=local.resources.ram_budget_bytes,
         weellm_prefetch=local.weellm_prefetch,
         weellm_cache_to_ram=local.weellm_cache_to_ram,
     )

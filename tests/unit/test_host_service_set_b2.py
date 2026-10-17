@@ -120,18 +120,22 @@ def test_two_budgeted_members_must_fit_together(root: Path) -> None:
     assert claim.capacity == ocr.capacity  # one GPU, one capacity for the whole group
 
 
-def test_a_budgeted_member_beside_a_member_without_resources_is_refused(root: Path) -> None:
+def test_a_budgeted_member_beside_sam3_admits_the_sam3_bytes(root: Path) -> None:
+    # B3: SAM 3 declares ``resources``, so a budgeted member beside it is admitted by bytes
+    # (pre-B3 a SAM 3 member had no resources block and this set was refused outright).
     edit(root, DINO, share("dino", "budgeted"))
 
-    def time_shared_sam(payload: dict[str, Any]) -> None:
-        payload["segmentation"]["gpu_sharing"] = {
-            "mode": "host_lease",
-            "lease_directory": "./.tmp/gpu-leases",
-            "lease_timeout_seconds": 30.0,
-            "host_service_set": f"./{HOST}",
-        }
+    def time_shared_sam(budget: int) -> Callable[[dict[str, Any]], None]:
+        def change(payload: dict[str, Any]) -> None:
+            section = payload["segmentation"]
+            section["resources"].update(
+                share="time_shared", gpu_ids=[0], gpu_vram_budget_bytes={0: budget}
+            )
+            section["gpu_lease"].update(lease_timeout_seconds=30.0, host_service_set=f"./{HOST}")
 
-    edit(root, SAM3, time_shared_sam)
+        return change
+
+    edit(root, SAM3, time_shared_sam(3 * GIB))
     edit(
         root,
         HOST,
@@ -139,11 +143,12 @@ def test_a_budgeted_member_beside_a_member_without_resources_is_refused(root: Pa
             {"profile": f"./{SAM3}", "kind": "sam3", "service_id": None}
         ),
     )
-    with pytest.raises(HostServiceSetError, match="member without a resources block"):
+    claims = validate_host_service_set(resolved(root, DINO, "dino"), "dino")
+    assert "sam3" in {claim.member.kind for claim in claims}
+    # A SAM 3 holding phase larger than the board is refused by its bytes.
+    edit(root, SAM3, time_shared_sam(MEASURED_TOTAL))
+    with pytest.raises(HostServiceSetError, match="exceed"):
         validate_host_service_set(resolved(root, DINO, "dino"), "dino")
-    # The same set is accepted while DINO time-shares (whole-GPU phases).
-    edit(root, DINO, share("dino", "time_shared"))
-    validate_host_service_set(resolved(root, DINO, "dino"), "dino")
 
 
 def test_a_member_on_an_undeclared_gpu_is_refused(root: Path) -> None:
@@ -158,18 +163,25 @@ def test_members_that_do_not_fit_the_declared_total_are_refused(root: Path) -> N
         validate_host_service_set(resolved(root, DINO, "dino"), "dino")
 
 
-@pytest.mark.parametrize("kind", ["dino", "ocr"])
-def test_a_reranker_member_is_refused_by_name_until_b4(root: Path, kind: str) -> None:
+@pytest.mark.parametrize("kind", ["reranker", "restorer"])
+def test_a_pool_member_is_never_a_serving_process_of_a_host_set(root: Path, kind: str) -> None:
+    # B4 lifted the B2 refusal of the reranker: the two concept-pool members are read from their
+    # own profiles as peers, but no host-set service process is one of them.
+    with pytest.raises(HostServiceSetError, match="loaded in process by the concept model pool"):
+        validate_host_service_set(resolved(root, DINO, "dino"), kind)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("kind", ["reranker", "restorer"])
+def test_a_listed_pool_member_without_a_profile_fails_the_set(root: Path, kind: str) -> None:
     edit(
         root,
         HOST,
         lambda payload: payload["members"].append(
-            {"profile": "./configs/services/reranker.yaml", "kind": "reranker", "service_id": None}
+            {"profile": f"./configs/services/{kind}.yaml", "kind": kind, "service_id": None}
         ),
     )
-    relative = DINO if kind == "dino" else SURYA
-    with pytest.raises(HostServiceSetError, match="reranker members are refused"):
-        validate_host_service_set(resolved(root, relative, kind), kind)
+    with pytest.raises(HostServiceSetError, match="member profile is invalid"):
+        validate_host_service_set(resolved(root, DINO, "dino"), "dino")
 
 
 def test_the_0_1_schema_is_refused_by_name(root: Path) -> None:

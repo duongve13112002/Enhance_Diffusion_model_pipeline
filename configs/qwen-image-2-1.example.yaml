@@ -15,7 +15,6 @@ segmentation:
   artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
   artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
   model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
-  device: cuda
   dtype: bfloat16
   attention_backend: sdpa
   instance_threshold: 0.5
@@ -23,19 +22,30 @@ segmentation:
   reuse_vision_features: true
   max_queries_per_request: 16
   max_query_bytes: 4096
-  gpu_ids: [0]
-  max_gpu_workers: 1
-  max_cpu_workers: 1
   worker_shutdown_seconds: 2.0
   worker_kill_seconds: 2.0
   worker_max_frame_bytes: 134217728
   worker_max_response_bytes: 134217728
-  worker_cpu_threads: 1
   allow_tf32: false
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
-  gpu_sharing:
-    mode: host_lease
+  # B3: 3 GiB covers the 2,994 MiB board peak and 4 GiB RAM the 3.77 GB child RSS measured on 8 GB (docs/sam3-transformers.md).
+  resources:
+    device: cuda
+    gpu_ids: [0]
+    workers_per_gpu: 1
+    gpu_vram_budget_bytes:
+      0: 3221225472
+    gpu_reserve_bytes: 1073741824
+    ram_budget_bytes: 4294967296
+    cpu_threads: 1
+    share: time_shared
+    cap: allocator_fraction
+    lifecycle:
+      unload: on_drain
+      idle_timeout_seconds: null
+      release_proof: process_exit
+  gpu_lease:
     lease_directory: ./.tmp/gpu-leases
     lease_timeout_seconds: 60.0
     host_service_set: null
@@ -66,9 +76,6 @@ segmentation:
   max_concurrent_requests: 2
   batch_window_milliseconds: 10
   request_deadline_seconds: 120.0
-  resource_residency: unload_when_idle
-  idle_grace_seconds: 0
-  allow_warm_pool: false
   warm_pool: null
 profile: qwen_image_2_1_example
 verification:
@@ -119,7 +126,6 @@ vision:
   runtime_revision: 91f6a6cf361385700bbe15981f0f39909df77498
   runtime_artifact_manifest_path: ./configs/artifacts/llama-b10883-windows-x86_64-cuda13.json
   runtime_executable_path: ./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe
-  placement: cuda
   server_reasoning: false
   server_reasoning_budget_tokens: 0
   thinking: false
@@ -159,19 +165,33 @@ vision:
   transport_retries: 0
   server_parallel_slots: 2
   server_gpu_layers: 25
-  server_device: CUDA0
   server_strategy: replicated
-  server_gpu_devices: [CUDA0]
   server_split_mode: null
   server_tensor_split: null
   server_main_gpu: null
   server_failure_cooldown_seconds: 1.0
   mmproj_offload: true
-  gpu_sharing:
-    mode: host_lease
+  # B3: 3 GiB covers the 2,350 MiB measured at context 28,672 on 8 GB (docs/note/R3-phase-a0-measurements.md); RAM and threads unmeasured.
+  resources:
+    device: cuda
+    gpu_ids: [0]
+    workers_per_gpu: 1
+    gpu_vram_budget_bytes:
+      0: 3221225472
+    gpu_reserve_bytes: 1073741824
+    ram_budget_bytes: 4294967296
+    cpu_threads: 4
+    share: time_shared
+    cap: none
+    lifecycle:
+      unload: on_drain
+      idle_timeout_seconds: null
+      release_proof: process_exit
+  gpu_lease:
     lease_directory: ./.tmp/gpu-leases
     lease_timeout_seconds: 60.0
     host_service_set: null
+  resource_probe_timeout_seconds: 5.0
   service: null
 model_setup:
   download_missing: true
@@ -312,7 +332,6 @@ editor:
       condition_size_policy: runtime_default
       use_kv_cache: false
       max_prompt_tokens: 2048
-    device: cuda
     dtype: bfloat16
     allow_tf32: false
     weights_variant: null
@@ -330,13 +349,6 @@ editor:
     enable_vae_slicing: false
     weellm_prefetch: true
     weellm_cache_to_ram: false
-    weellm_vram_budget_gb: 6.0
-    weellm_vram_reserve_gb: 1.0
-    weellm_ram_budget_gb: 16.0
-    minimum_host_ram_gb: 4.0
-    minimum_device_vram_gb: 1.0
-    maximum_ram_fraction: 0.85
-    maximum_vram_fraction: 0.85
     resource_probe_timeout_seconds: 5.0
     max_image_bytes: 16777216
     max_image_pixels: 16777216
@@ -355,20 +367,27 @@ editor:
     batch_window_milliseconds: 10
     request_deadline_seconds: 600.0
     worker_startup_timeout_seconds: 180.0
-    gpu_ids: [0]
-    gpu_count: 1
-    max_gpu_workers: 1
-    max_cpu_workers: 1
     worker_shutdown_seconds: 5.0
     worker_kill_seconds: 5.0
     worker_max_frame_bytes: 268435456
-    worker_cpu_threads: 2
-    resource_residency: unload_when_idle
-    idle_grace_seconds: 0
-    allow_warm_pool: false
     warm_pool: null
-    gpu_sharing:
-      mode: host_lease
+    # B3: budget = the former weellm budget minus its reserve, so WeeLLM receives the same GiB; free check budget + reserve.
+    resources:
+      device: cuda
+      gpu_ids: [0]
+      workers_per_gpu: 1
+      gpu_vram_budget_bytes:
+        0: 5368709120
+      gpu_reserve_bytes: 1073741824
+      ram_budget_bytes: 17179869184
+      cpu_threads: 2
+      share: time_shared
+      cap: library_budget
+      lifecycle:
+        unload: on_drain
+        idle_timeout_seconds: null
+        release_proof: process_exit
+    gpu_lease:
       lease_directory: ./.tmp/gpu-leases
       lease_timeout_seconds: 120.0
       host_service_set: null

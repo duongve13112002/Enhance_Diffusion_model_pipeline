@@ -482,6 +482,13 @@ def _resolved_editor(project_root: Path, **overrides: Any) -> Any:
     return resolve_runtime_settings(RuntimeSettings.model_validate(data), project_root)
 
 
+def _grace(seconds: float) -> dict[str, Any]:
+    """B3: the warm idle grace is ``resources.lifecycle.idle_timeout_seconds``."""
+    from tests.unit.test_editor_warm_config import _WARM_LIFECYCLE
+
+    return {"resources": {"lifecycle": {**_WARM_LIFECYCLE, "idle_timeout_seconds": seconds}}}
+
+
 def test_the_committed_choice_has_no_editor_warm_policy(project_root: Path) -> None:
     resolved = load_runtime_settings_for_test(project_root)
     assert editor_service_config_from_settings(resolved).warm is None
@@ -494,7 +501,7 @@ def load_runtime_settings_for_test(project_root: Path) -> Any:
 
 
 def test_the_profile_values_reach_the_editor_service_policy(project_root: Path) -> None:
-    resolved = _resolved_editor(project_root, idle_grace_seconds=45)
+    resolved = _resolved_editor(project_root, **_grace(45.0))
     warm = editor_service_config_from_settings(resolved).warm
     assert warm is not None
     assert warm.idle_grace_seconds == 45.0
@@ -509,14 +516,14 @@ def test_the_profile_values_reach_the_editor_service_policy(project_root: Path) 
 def test_the_qualification_service_never_gets_a_warm_policy(project_root: Path) -> None:
     resolved = _resolved_editor(project_root)
     assert editor_service_config_from_settings(resolved, qualification=True).warm is None
-    warm_resolved = _resolved_editor(project_root, idle_grace_seconds=45)
+    warm_resolved = _resolved_editor(project_root, **_grace(45.0))
     assert editor_service_config_from_settings(warm_resolved, qualification=True).warm is None
 
 
 def test_the_capacity_one_service_shrinks_the_pool_with_its_worker(project_root: Path) -> None:
     from test_editor_service import _capacity_one
 
-    resolved = _resolved_editor(project_root, idle_grace_seconds=45)
+    resolved = _resolved_editor(project_root, **_grace(45.0))
     config = editor_service_config_from_settings(resolved, capabilities=_capacity_one())
     assert config.worker_count == 1
     assert config.warm is not None and config.warm.max_resident_workers == 1
@@ -565,8 +572,8 @@ def test_the_factory_runs_a_persistent_child_only_for_a_warm_profile(
     )
     for resolved, qualification_only in (
         (_resolved_editor(project_root), False),
-        (_resolved_editor(project_root, idle_grace_seconds=45), False),
-        (_resolved_editor(project_root, idle_grace_seconds=45), True),
+        (_resolved_editor(project_root, **_grace(45.0)), False),
+        (_resolved_editor(project_root, **_grace(45.0)), True),
     ):
         envelope = service_module.editor_resource_envelope_from_settings(
             resolved, resource_inventory_probe=_ample_resource_probe
@@ -641,7 +648,7 @@ def test_the_service_info_capacity_wire_omits_the_warm_policy(project_root: Path
     resolved = resolve_runtime_settings(
         RuntimeSettings.model_validate(
             _warm(
-                idle_grace_seconds=45,
+                **_grace(45.0),
                 warm_pool=_pool(approval_decision="320b", profile_label="ops.warm-2"),
             )
         ),

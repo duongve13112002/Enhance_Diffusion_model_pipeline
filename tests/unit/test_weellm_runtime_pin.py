@@ -251,7 +251,12 @@ def test_qwen_image_loader_passes_weellm_only_the_audited_keywords(
     """No ``lora_*`` keyword reaches WeeLLM, so its ``hf_hub_download`` path stays closed."""
 
     events = _pinned_modules(monkeypatch)
-    config = qwen_config(project_tmp, vram_budget_gb=6.0, vram_reserve_gb=1.0, ram_budget_gb=16.0)
+    config = qwen_config(
+        project_tmp,
+        vram_budget_bytes=5 << 30,
+        vram_reserve_bytes=1 << 30,
+        ram_budget_bytes=16 << 30,
+    )
 
     qwen21_editor._load_pinned_qwen21_pipeline(config)
 
@@ -282,7 +287,12 @@ def test_qwen_image_loader_checks_the_weellm_commit_before_model_construction(
     monkeypatch.setattr(qwen21_editor, "_verify_weellm_provenance", _verify_weellm_provenance)
     metadata = qwen21_editor.importlib.metadata
     monkeypatch.setattr(metadata, "distribution", lambda _name: FakeDistribution(commit=commit))
-    config = qwen_config(project_tmp, vram_budget_gb=6.0, vram_reserve_gb=1.0, ram_budget_gb=16.0)
+    config = qwen_config(
+        project_tmp,
+        vram_budget_bytes=5 << 30,
+        vram_reserve_bytes=1 << 30,
+        ram_budget_bytes=16 << 30,
+    )
 
     if refused:
         with pytest.raises(LocalEditorError, match="not approved") as caught:
@@ -484,9 +494,9 @@ def test_images_edit_route_with_a_superseded_weellm_label_is_refused_by_its_evid
         backend_id="flux2_klein_native_mask",
         managed_listener_budget={
             "backend": "flux2_klein_native_mask",
-            "weellm_vram_budget_gb": 6.0,
-            "weellm_vram_reserve_gb": 1.0,
-            "weellm_ram_budget_gb": 16.0,
+            "vram_budget_bytes": 5 << 30,
+            "vram_reserve_bytes": 1 << 30,
+            "ram_budget_bytes": 16 << 30,
             "weellm_prefetch": False,
             "weellm_cache_to_ram": False,
         },

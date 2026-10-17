@@ -660,9 +660,9 @@ def supported_qwen_route(tag_style: str) -> OpenAIImagesEditConfig:
             "reference_prompt_projection": None,
             "managed_listener_budget": {
                 "backend": "qwen_image_2_1",
-                "weellm_vram_budget_gb": 6.0,
-                "weellm_vram_reserve_gb": 1.0,
-                "weellm_ram_budget_gb": 24.0,
+                "vram_budget_bytes": 5 << 30,
+                "vram_reserve_bytes": 1 << 30,
+                "ram_budget_bytes": 24 << 30,
                 "weellm_prefetch": False,
                 "weellm_cache_to_ram": False,
             },

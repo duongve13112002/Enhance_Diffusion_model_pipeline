@@ -70,6 +70,7 @@ from image_correction.vlm_runtime import MAX_SEED, MAX_TOP_K, runtime_adapter
 from tests.config_factories import (
     make_execution_settings,
     managed_segmentation_settings,
+    managed_vision_on_gpus,
     managed_vision_payload,
     plaintext_loopback_tls,
     verification_settings,
@@ -176,7 +177,7 @@ def test_managed_pool_binds_each_replica_to_its_device_group(
             "profile": "managed-replica-leases",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vlm": vlm_selection_payload(),
-            "vision": managed_vision_payload() | {"server_gpu_devices": ("CUDA0", "CUDA1")},
+            "vision": managed_vision_on_gpus((0, 1)),
             "execution": make_execution_settings(gpu_ids=(0, 1), max_gpu_workers=2).model_dump(
                 mode="python"
             ),

@@ -1552,6 +1552,709 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
 - last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tasks/R3_SERVICE_RESOURCES_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_dino_resources.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_ocr_device_admission.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_ocr_supervisor.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_host_service_set_b2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/host_service_set.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_gpu_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/support/ledger_holder.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/gpu_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_local_filesystem.py`
 - last assistant text: Now the lint and type checks on everything changed:
 
+## Batch 6: B3 Step 0
+
+Brief 2026-10-17, Opus 5.5, worktree `r3-svcres-b3`, head `23a8bbd8`. Decisions 315, 364, 366, 371, 373; R-254, R-255, R-261. High risk: GPU and process lifecycle, editor and VLM loading. No source edit yet. Recall was run (build plus 5 searches); no B3 point is settled beyond 366, 373, Q1-Q5, U3 and the B1/B2 rows.
+
+### B3 research evidence (primary sources, read-only)
+
+| # | Question | Answer | Source |
+|---|---|---|---|
+| R5 | WeeLLM `vram_budget_gb` unit and use | **GiB (2^30).** `from_pretrained` pops `vram_budget_gb`/`ram_budget_gb` (`weebasepipeline.py:356-372`) and stores them as `BaseTransformerStreamer._global_*_budget_gb`. The streamer multiplies by `1024 ** 3` (`base_transformer_streamer.py:176, 236, 609, 663`; the VAE does the same at `autoencoder_kl_minimax_h3.py:337`). The project uses GiB too (`resource_envelope.GIB_BYTES = 1 << 30`, `gib_to_bytes`). Today's call path: `budget_gb` -> envelope `gib_to_bytes`, clamped to `int(total * maximum_vram_fraction)` -> `effective_bytes / GIB_BYTES` (`editor_service.py:1670`) -> child passes `vram_budget_gb - vram_reserve_gb` to WeeLLM (`flux2_editor.py:962`, `qwen21_editor.py:1556`). | WeeLLM 0.1.0 in `.venv` (installed source) |
+| R6 | torch `set_per_process_memory_fraction` | torch **2.14.0+cu130**. The fraction must be a `float` in [0, 1]. The call runs `_lazy_init()` (CUDA context) and limits the caching allocator to `total_memory * fraction`. `get_per_process_memory_fraction` exists, so a test can read the order back. | `.venv/.../torch/cuda/memory.py:174-214` |
+| R11 | Qwen3.5-2B maximum context, to classify `context_size le=262_144` | Open. Read the pinned GGUF metadata or the model card (official docs only). Until then the bound stays `defect` (U10). | to do in attempt 1 |
+| M | Measured peaks (8 GB, board use including the CUDA context) | SAM 3: 2,994 MiB (`docs/sam3-transformers.md:59`). SDXL FP16 with offload, two-item batch: 7,254 MiB of 8,151 MiB (`docs/editors.md:22`). FLUX.2 Klein, budget 6.0/1.0: 6,110 MiB (`N032:24`). Qwen-Image d4: 7,754 MiB (`N033:50`). VLM: 2,328-2,350 MiB, measured at context 16,384 and stale for 28,672 (`docs/dev-8gb.md:15`). No torch allocator peak exists for SAM 3, SDXL or the VLM, and there is no H200 figure. | repository evidence |
+
+### 1. Unknowns and failure modes
+
+| # | Unknown or failure mode | Handling |
+|---|---|---|
+| V1 | "Heavy models refuse any sharing other than `exclusive`" conflicts with the 8 GB full profiles. `dev.yaml`, `r3-gen-8gb*`, `r1-*`, `flux2-klein-native-mask`, `qwen-image-2-1` and `linux-h200` run FLUX.2 and Qwen-Image on GPU 0 under `host_lease` (= `time_shared`) beside SAM 3, the VLM and SDXL. A full profile refuses `dedicated` (`config.py:9819-9825`), and `exclusive` never waits. Read literally, the rule makes FLUX and Qwen-Image unservable on 8 GB. | **Q1** |
+| V2 | No committed profile has a byte budget for SAM 3, SDXL or the VLM. SDXL's envelope `effective_device` is only `minimum_device_vram_gb` (1 GiB), and nothing consumes it. An allocator cap chosen too low is a new OOM, which is a behaviour change. | **Q2**; the values are labelled unmeasured and requalified in the GPU round |
+| V3 | Editor budget semantics. Old `weellm_vram_budget_gb` includes the reserve: WeeLLM streams within `budget - reserve`, and admission needs `free >= budget`. Under 366(3) the budget sits at allocator level with a separate reserve. | **Q3**: new budget = old budget - old reserve |
+| V4 | The envelope clamps declared budgets silently (`maximum_*_fraction`, recorded only as `ResourceAdjustment`), and `minimum_*_gb` duplicate the host-total refusal. Neither is a 366 concept. | **Q3**: remove and refuse by name |
+| V5 | SDXL RAM: today it has no child RSS cap (`max_process_rss_bytes=None`, `editor_service.py:1818-1822`). A required `ram_budget_bytes` must have an effect, or it becomes an ignored setting. | **Q3**: admission only (available host RAM >= budget); the RSS cap stays WeeLLM-only |
+| V6 | VLM sizing check. llama.cpp has no hard cap (audit 3), WDDM has no per-process VRAM (R7), and the watcher is B5. Accepting `cap: watcher` now would be a setting with no effect. | **Q4** |
+| V7 | Residency has two truths: `resource_residency`/`idle_grace_seconds`/`allow_warm_pool` (SAM 3, editor) versus `resources.lifecycle`. The execution warm pool keeps VLM replicas resident through `execution.gpu_sharing == vision.gpu_sharing` (`config.py:9852`). No committed profile enables a warm pool. | **Q5** |
+| V8 | Child processes. The SAM 3 worker launch JSON has a fixed key set (`sam3_worker.py:62-74`), and the model loads in `TransformersSam3RuntimeLoader.__call__` (`from_pretrained` then `.to`, `sam3_adapter.py:161-171`). SDXL loads in `local_editor._load` (`AutoPipelineForInpainting.from_pretrained` then `.to` or offload, `local_editor.py:520-547`). Both take injectable torch and loader seams, so an ordering double is possible. | The fraction and `admit_free` run inside the loader, after `_lazy_init` and before the first `from_pretrained` (the snapshot `verify` step stays first) |
+| V9 | Evidence shapes carry the GB floats: `ManagedListenerBudget` (`openai_images_editor.py:198-247`, inside capability evidence), the generation-evidence key list (`managed_service_server.py:607-614`), `edit_evidence_projection`, and the SAM 3 launch keys. | Shapes move to bytes; old evidence is stale (U11 list), never reinterpreted |
+| V10 | The VLM topology moves from `placement`/`server_device`/`server_gpu_devices` (`CUDAn`) to `resources.device`/`gpu_ids`, and the adapter translates to `--device CUDAn`. For a sharded process, the per-GPU budget is that process's share on each GPU (`workers_per_gpu: 1`). The sharding knobs (`server_strategy`, `split_mode`, `tensor_split`, `main_gpu`) stay VLM keys. | Plan step 4; 8 files read the old keys (`config`, `qwen_service`, `host_service_set`, `gpu_preflight`, `reviewed_placement`, `count_qualification`, `qwen_smoke`, `b3_cluster_smoke`) |
+| V11 | Windows versus Linux: process launch differs (SAM 3 uses a Windows job object), and `nvidia-smi` free memory is read the same way on both. | Unit tests patch both branches. Live runs are `not_run` |
+| V12 | Scope size: 32 committed profiles (U11 list) plus the host file, and 4 section types. | Two internal commit points for the PM: (a) SAM 3 + editors, (b) VLM. Both stay in one batch and one review |
+
+### 2. Questions (ranked by impact; each has a conservative default, logged as PM decision pending user review)
+
+1. **Heavy-model share (V1).** May FLUX.2 and Qwen-Image take `exclusive` **or** `time_shared` (whole GPU while resident; the lease serialises them, as in the audit's 1x8 GB example), with only `budgeted` refused? The literal rule (exclusive only) would make every 8 GB full profile unable to serve them. *Proposed:* yes, `{exclusive, time_shared}`; `budgeted` is refused by name for heavy models.
+2. **Budget values with no source today (V2).** *Proposed, all labelled unmeasured until the GPU round:*
+   - 8 GB, SAM 3: budget 3 GiB (3221225472), covering the 2,994 MiB board peak.
+   - 8 GB, SDXL: budget = board total - reserve = 8546942976 - 1073741824 = **7473201152**. The cap then fails only a run that would overflow the board anyway.
+   - 8 GB, VLM (`cap: none`): budget 3 GiB.
+   - All three: reserve 1 GiB; RAM is today's value, or 8 GiB where the service has none.
+   - H200 and `gpu-host.example` members: the same SAM 3 / SDXL / VLM values (they fit 141e9).
+   - Is a measured re-pin in the GPU round acceptable instead of a measurement first?
+3. **Editor mapping (V3-V5).**
+   - New `gpu_vram_budget_bytes` = (old `weellm_vram_budget_gb` - `weellm_vram_reserve_gb`) x 2^30; `gpu_reserve_bytes` = old reserve x 2^30. WeeLLM then receives exactly `budget_bytes / 2^30`, and free-memory admission is unchanged, so the result is bit-compatible.
+   - `maximum_ram_fraction`, `maximum_vram_fraction`, `minimum_device_vram_gb` and `minimum_host_ram_gb` are removed and refused by name. A budget that does not fit is refused, never clamped.
+   - SDXL `ram_budget_bytes` = today's effective host budget (`minimum_host_ram_gb` 4 GiB), enforced as admission only.
+   - *Proposed:* yes to all three.
+4. **VLM sizing check (V6).** Is this the right definition?
+   - The table allows `cap: none` only; `watcher` is refused by name until B5.
+   - Static: budget + reserve <= the device total (host total where declared).
+   - At each replica start, under the lease: `nvidia-smi` free >= budget + reserve on every replica GPU (`discover_resource_inventory`), else `resource_limited`.
+   - After readiness: the board-use delta per GPU must be <= budget + reserve, else the replica is stopped and the start fails `vlm_budget_exceeded`.
+   - `budgeted` stays refused (`none` is not an enforced cap, B2).
+   - *Proposed:* yes.
+5. **Residency (V7).** Should the SAM 3 and editor `resource_residency`/`idle_grace_seconds`/`allow_warm_pool` be replaced by `resources.lifecycle` (`warm` + `idle_timeout_seconds`) plus the existing `warm_pool` block through `check_warm_binding`, with the old keys refused by name? `execution` stays unmigrated (outside B3), and `vision.resources.lifecycle.unload` must equal `warm` exactly when `execution.allow_warm_pool`. *Proposed:* yes (one truth). WeeLLM tables admit `on_drain` only, as today.
+
+### 3. Key migration table (committed profiles; "all 8 GB" = the full profiles and service examples listed under U11)
+
+| Section | Old key(s) | New key | Value per committed profile (cited source) |
+|---|---|---|---|
+| `segmentation`, `vision`, `editor.local`, `editor.local_services.*` | `device` / `placement` | `resources.device` | unchanged: `cuda` everywhere managed (read-only raw-YAML probe of `configs/**` excluding `hosts/`, `artifacts/` and `*.local.yaml`; the probe was deleted, and the values are restated in this table) |
+| same | `gpu_ids` / `server_device` + `server_gpu_devices` (`CUDAn`) | `resources.gpu_ids` | `[0]`; `vlm.example`/`vlm-b3` `[2]`; `editor-sdxl.example`/`-b3` `[1]` (same probe) |
+| same | `gpu_count`, `max_gpu_workers`, `max_cpu_workers` (cuda: 1) | `resources.workers_per_gpu` | `1` (all profiles: one child per slot, `max_gpu_workers == len(gpu_ids)`) |
+| same | `worker_cpu_threads` | `resources.cpu_threads` | SAM 3 `1`; editors `2`; H200 SDXL `4`, H200 FLUX `8`. VLM: Q2 (no key today; propose `4`, which must reach `llama-server --threads`, or the key would be ignored; attempt 1 checks the current launch arguments) |
+| FLUX.2, Qwen-Image | `weellm_vram_budget_gb`, `weellm_vram_reserve_gb` | `resources.gpu_vram_budget_bytes {gpu: (b - r) x 2^30}`, `resources.gpu_reserve_bytes` | 8 GB 6.0/1.0 -> `5368709120` / `1073741824`; `linux-h200` FLUX 64.0/4.0 -> `64424509440` / `4294967296` (Q3) |
+| FLUX.2, Qwen-Image | `weellm_ram_budget_gb` | `resources.ram_budget_bytes` | 16.0 -> `17179869184`; `r3-gen-8gb*` FLUX 8.0 -> `8589934592` (decision 239); H200 64.0 -> `68719476736` |
+| SDXL, SAM 3, VLM | (none) | `resources.gpu_vram_budget_bytes`, `gpu_reserve_bytes`, `ram_budget_bytes` | Q2 values; SDXL RAM `4294967296` (today's `minimum_host_ram_gb` 4.0, its effective envelope budget) |
+| editors | `minimum_host_ram_gb`, `minimum_device_vram_gb`, `maximum_ram_fraction`, `maximum_vram_fraction` | removed, refused by name | today 4.0 / 1.0 / 0.85 / 0.85 (H200 FLUX 64.0 / 80.0) |
+| editors | `resource_probe_timeout_seconds` | kept (probe deadline, not a resource) | 5.0 |
+| all four | `gpu_sharing.{mode, lease_directory, lease_timeout_seconds, host_service_set}` | `resources.share` + `gpu_lease.{lease_directory, lease_timeout_seconds, host_service_set}` | `host_lease` -> `time_shared` (SAM 3/VLM 60.0, editors 120.0); `dedicated` -> `exclusive` + `gpu-host.example.yaml` (`sam3*`, `vlm*`, `editor-sdxl*` services) |
+| all four | (none) | `resources.cap` | SAM 3, SDXL `allocator_fraction`; FLUX.2, Qwen-Image `library_budget`; VLM `none` |
+| SAM 3, editors | `resource_residency`, `idle_grace_seconds`, `allow_warm_pool` | `resources.lifecycle.{unload, idle_timeout_seconds}` (Q5) | `unload_when_idle`/0/false -> `on_drain`/null everywhere |
+| all four | (none) | `resources.lifecycle.release_proof` | `process_exit` (every worker is a child process or `llama-server`) |
+| external sections | every key above | absent (`resources: null`, `gpu_lease: null`) | `external-*`, `services/correction.example` |
+
+Removed keys are refused by name with their replacement (B1 `refuse_removed_resource_keys`); there is no fallback. The ignored `*.local.yaml` profiles are listed for the PM patch at handoff (read-only probe of the main checkout).
+
+### 4. Fail-closed invariant (allowlist form)
+
+A SAM 3, VLM or editor worker touches a GPU only when all of these hold:
+- its own section's `resources` + `gpu_lease` block validates against that service's capability table:
+  - SAM 3 and SDXL: cap `allocator_fraction`; share `exclusive|time_shared|budgeted`; unload `on_drain|warm` (warm only with `warm_pool`); proof `process_exit`;
+  - FLUX.2 and Qwen-Image: cap `library_budget`; share per Q1; unload `on_drain`; proof `process_exit`;
+  - VLM: cap `none`; share `exclusive|time_shared`; unload `on_drain`, or `warm` only with the execution pool; proof `process_exit`;
+  - CPU: cap `none`, share `exclusive`;
+- no removed key is present;
+- `budget + reserve <= device total`;
+- `free >= budget + reserve`, checked after the lease and before load;
+- SAM 3 and SDXL: the child has called `set_per_process_memory_fraction(allocator_fraction(budget, reserve, total, device_total_bytes=total))` before the first `from_pretrained`;
+- WeeLLM: the call receives exactly `budget_bytes / 2**30` VRAM and `per_worker_ram_bytes / 2**30` RAM;
+- VLM: the replica passed the free-memory check, and its post-ready board delta is <= budget + reserve.
+
+Every other state refuses with a named code before any weight is placed; a budget is never clamped, substituted or defaulted.
+
+### 5. Tracked tests (attempt 1; pre-mortem classes 5, 7, 21, 22, 23, 24, 25, 26, 29)
+
+- **Bit-compatibility:** `test_weellm_arguments_equal_before_and_after_migration[<profile>/<route>]`, one row per committed FLUX/Qwen route (16 routes: dev 3, r3-gen-8gb 3, r3-gen-8gb-correction 3, flux2-klein-native-mask 2, qwen-image-2-1 2, linux-h200 1, r1-c06 1, r1-private-flux 1). It computes the old argument from the pre-B3 profile values, which are frozen in a test-only fixture with their source line, through the old formula: clamp at fraction 0.85, `effective/GIB - reserve`, RAM `per_worker/GIB`. It computes the new one from the migrated profile and asserts `==` on the float bits (`float.hex`) under the 8 GB (8546942976) and H200 (141e9) totals.
+- **Allocator order (SAM 3 / SDXL):** `test_sam3_loader_sets_the_allocator_fraction_before_from_pretrained` and `test_sdxl_loader_sets_the_allocator_fraction_before_from_pretrained`. A recording torch/loader double asserts the call order `_lazy_init`-equivalent -> `get_device_properties` -> `mem_get_info` -> `set_per_process_memory_fraction(budget/total)` -> `from_pretrained`. Each also has a refusal row: free one byte under -> `resource_unavailable` and no `from_pretrained`; a host total above the device total is refused.
+- **Child payload:** `test_sam3_worker_launch_carries_budget_and_reserve_bytes` (strict ints, unknown or missing key refused).
+- **Heavy share:** `test_heavy_models_refuse_budgeted` (+ `time_shared`, per Q1), parametrised FLUX/Qwen x share.
+- **VLM:** `test_vlm_refuses_watcher_until_b5`, `test_vlm_replica_start_needs_free_budget_plus_reserve`, `test_vlm_replica_stopped_when_board_delta_exceeds_budget`, `test_vlm_device_flag_from_gpu_ids` (replicated and sharded).
+- **Per key:** override (non-default) and refusal (missing, invalid, float, bool, `"6GB"`) for every new key in each of the 4 sections; `test_removed_b3_keys_refused_by_name` (each old key, each section).
+- **Ceilings:** `test_no_b3_source_ceiling` (AST scan of the changed models and child configs). Above-old-bound overrides: FLUX budget 120 GiB, RAM 1 TiB, 17+ VLM GPUs.
+- **Host set:** `test_host_set_admits_sam3_editor_vlm_claims` (fit at equality, one byte over refused, exclusive conflict), `test_budgeted_beside_sam3_now_admitted_by_bytes`.
+- **Residency:** `test_warm_lifecycle_needs_warm_pool` (SAM 3, SDXL), `test_weellm_refuses_warm`, `test_vision_warm_iff_execution_pool`.
+- **Hypothesis properties:** byte <-> GiB round trip for every byte value that came from a former GB float (exactness); and old-versus-new envelope agreement whenever the clamp is inactive, against an independent oracle.
+- **Migrated existing suites** (shape only): SAM 3, editor, VLM, host set, wp12, b3 cluster, config sweeps, golden digests (re-pinned with old -> new prefixes).
+
+### 6. Evidence hash scopes made stale (U11)
+
+None of this evidence is claimed after the change; each item needs requalification.
+- `config_sha256` and YAML hashes of every migrated profile: `dev`, `linux-h200`, `evaluation/r3-gen-8gb{,-correction}`, `claude-vlm`, `external-{editor,embeddings,knowledge,openai-images,qwen,sam3,sglang-qwen-image-2-1,vllm-omni-flux2-klein,vllm-omni-flux2-klein-9b}`, `flux2-klein-native-mask`, `qwen-image-2-1`, `r1-{c06,gemini,private-flux,white-mug}`, `vlm-{llamacpp,sglang,vllm}`, `services/{sam3,vlm,editor-sdxl}{,-b3,-b3-single-gpu}`. Plus every authorization, placement proposal and job `config_hash` bound to them, and the 9 golden pins.
+- `implementation_sha256` of the `flux-http`, `qwen-http`, `served`, `capacity-one`, `global-edit` and `gemini-reference` scopes: `config.py`, `editor_service.py`, `resource_envelope.py`, `flux2_editor.py`, `qwen21_editor.py`, `local_editor.py`, `openai_images_editor.py` and `managed_service_server.py` change.
+- Shapes that change:
+  - editor `edit_evidence_projection` bytes, i.e. every listener and Images Edit served evidence;
+  - the generation-evidence key list;
+  - `ManagedListenerBudget` inside FLUX/Qwen capability evidence (the files under each `capability_evidence_path` must be regenerated);
+  - the SAM 3 launch payload and provenance;
+  - VLM identity and settings digests that include topology keys;
+  - B3 cluster and host-set reports; r1 manifests (`r1_cli_manifests` closure).
+
+### 7. GPU parts that stay `not_run` on CPU
+
+- The real allocator cap in SAM 3 and SDXL: an OOM at the cap, and no OOM at the Q2 values.
+- WeeLLM streaming under the migrated bytes.
+- VLM free-memory and board-delta checks against a real `llama-server` on 8 GB and H200.
+- `nvidia-smi` on Linux/H200.
+- 8 GB and H200 requalification of every stale evidence item above.
+- Ubuntu CI and the Windows+Ubuntu dispatch (the PM runs them).
+
+### 8. Plan (after approval; two task-file lines per step)
+
+1. Env + import-origin check. R11 (Qwen3.5-2B context) from official docs or GGUF metadata.
+2. `config.py`: `resources` + `gpu_lease` in `SegmentationSettings`, `VisionSettings`, `LocalEditorSettings`. Derived read-only views (`gpu_ids`, `max_gpu_workers`, `gpu_sharing`, `device`) keep callers stable, as in B1. Per-service capability tables go in shape modules that keep the evidence scopes free of service imports. Removed keys are refused by name. B3 ceilings are removed and classified.
+3. Editor envelope in bytes, without clamps, at the WeeLLM boundary. The child-config ceilings go; `ManagedListenerBudget` moves to bytes; the evidence key list is updated.
+4. SAM 3 and SDXL children: budget/reserve fields; fraction plus `admit_free` in the loaders before `from_pretrained`.
+5. VLM: `--device` from `gpu_ids`; sizing check in the replica start; watcher refusal.
+6. `host_service_set`: sam3/editor/vlm claims carry `resources`; `admit_static` covers them.
+7. Migrate the 32 profiles and the `gpu-host.example` members; re-pin the golden digests.
+8. Tests (section 5), lint and mypy (win32 + linux), 5-10 mutants on a scratch copy, the audit, U11, the local-profile list, cleanup of `.tmp/b3`.
+
+### 9. Finish line (checkable)
+
+- Every committed profile loads with the new keys. Every removed key is refused by name (test).
+- The WeeLLM equality test is green for all 16 FLUX/Qwen routes.
+- The SAM 3 and SDXL ordering tests are green.
+- The heavy `budgeted` refusal test is green.
+- The VLM sizing and watcher tests are green.
+- Each new key has an override test and a refusal test.
+- The AST scan finds no B3 ceiling; each retained literal is classified.
+- `ruff format --check`, `ruff check`, `flake8` and `mypy --platform win32/linux` are clean.
+- 5-10 targeted mutants are killed, including an origin-control mutant.
+- The golden digests are re-pinned with old -> new prefixes.
+- The U11 list, the audit rows and the ignored-local-profile list are written.
+- No process is left running, and `.tmp/b3` is deleted.
+- Two fresh reviewers (high risk).
+
+**Configuration impact:**
+- New required keys: `resources.*` and `gpu_lease.*` in 4 section types.
+- Removed and refused by name:
+  - `gpu_sharing`, `placement`, `server_device`, `server_gpu_devices`;
+  - `gpu_count`, `max_gpu_workers`, `max_cpu_workers`, `worker_cpu_threads`;
+  - `weellm_{vram_budget,vram_reserve,ram_budget}_gb`, `minimum_{host_ram,device_vram}_gb`, `maximum_{ram,vram}_fraction`;
+  - per Q5: `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`.
+- Changed meaning (Q3): the editor budget excludes the reserve.
+- New behaviour:
+  - allocator caps in the SAM 3 and SDXL children;
+  - VLM sizing check;
+  - heavy `budgeted` refused;
+  - silent clamps removed.
+
+**PM decisions pending user review (defaults taken if unanswered):** Q1-Q5 as proposed; the two internal commit points (V12); `execution` stays legacy.
+
+### B3 PM approval (2026-10-17; each item is a PM decision pending user review)
+
+- **Q1 accepted:** heavy models (FLUX.2, Qwen-Image) take `exclusive|time_shared` and refuse `budgeted`.
+- **Q2 accepted, with a hard constraint: no configuration that runs today may be refused.**
+  - Budgets come from recorded VRAM evidence (`runs/`, `docs/note/`), cited. Only where none exists does the proposal apply, marked `unmeasured`.
+  - The SDXL proposal (7473201152 + 1 GiB = the whole board) would always fail the before-start free check. The mapping must give a check identical to today's, proven by a test with the 8 GB numbers.
+  - The 8 GB working set (FLUX.2, SAM 3, Qwen3.5-2B GGUF + mmproj, one heavy model at a time) must stay admitted.
+- **Q3 accepted:** removed clamps and floors are refused by name; SDXL RAM is checked at admission only; the missing SDXL child memory cap is a residual.
+- **Q4 accepted:** before the post-ready stop can act, the VLM budget must cover the real footprint at the committed `context_size` (cited), or be set high and marked `unmeasured`. A false stop is worse than a loose budget.
+- **Q5 accepted:** lifecycle semantics unchanged (warm-pool approval rule; on-demand load and unload). Requires a behaviour-equality test.
+- **R11:** read `context_length` from the pinned GGUF header if cheap; otherwise leave the bound and list it as open.
+- **Checks:** run once (changed tests plus the inventory set), the WeeLLM equality test for every committed profile, ruff/format/flake8/mypy (win32, linux), 3-10 mutants. The report goes in `## Batch 6: B3 report`.
+
+### B3 progress (implementer)
+
+**Design fixed before code (PM decisions pending user review; the next agent after a compaction continues from here):**
+- **Evidence for budgets** (8 GB, board use with baseline about 0-14 MiB; no allocator peak exists for SAM 3, SDXL or VLM):
+  - VLM at the committed 28,672 context: 2,350 MiB (`docs/note/R3-phase-a0-measurements.md:74`, 2026-10-15; the context change `2c2ed68c` is 2026-10-13). `runs/wp13-vlm-requalification/wp13-final/summary.json` `peak_board_gpu_used_mib` 2340.
+  - SAM 3: 2,994 MiB (`docs/sam3-transformers.md:59`).
+  - SDXL with offload: 7,254-7,256 MiB of 8,151 (`docs/editors.md:22`, `tasks/R2_FINAL_GPU_PHASE_B_TASK.md:204`).
+  - Idle board 0-14 MiB (`tasks/R1_C06_V07_QWEN_FIRST_LIVE_TASK.md:25`, phase E "0 MiB at both families' start").
+- **Values (the free check is `free >= budget + reserve`, before this worker's own CUDA context):**
+  - **SDXL 8 GB:** budget 7 GiB = 7516192768, reserve 0. The free check needs 7,168 MiB, and recorded runs reached 7,254 MiB from a <= 14 MiB baseline, so they had >= 7,240 MiB free. The allocator cap of 7 GiB is >= allocator peak whenever the CUDA context is >= 88 MiB (reasoned; allocator peak `unmeasured`).
+  - **SAM 3 8 GB:** budget 3 GiB (>= the 2,994 MiB board peak, which includes the context), reserve 1 GiB.
+  - **VLM 8 GB:** budget 3 GiB (>= 2,350 MiB), reserve 1 GiB. The post-ready stop triggers only above 4,096 MiB (1.74x the measured footprint).
+  - **H200:** same values (unmeasured); SDXL on `linux-h200` has offload off, so its budget is 16 GiB (unmeasured).
+  - **FLUX/Qwen:** budget = (old budget - old reserve) GiB, reserve = old reserve. The WeeLLM argument is `budget_bytes / 2**30`, and the parent free check `free >= budget + reserve` equals today's `free >= old budget`.
+- **Where checks run:**
+  - The editor parent keeps the nvidia-smi envelope (bytes, no clamp): host available >= `ram_budget_bytes`; per GPU, total >= budget + reserve and free >= budget + reserve.
+  - Editors require one uniform per-GPU budget (the envelope admits one budget for all slots; refusal named; capability).
+  - SDXL child: after `validate_device_dtype` and before the loader, `set_per_process_memory_fraction(allocator_fraction(budget, reserve, total, device_total_bytes=total), gpu)`. No second free check in the child: its own context already took memory.
+  - SAM 3 child (`TransformersSam3RuntimeLoader.__call__`, before `from_pretrained`): fraction, then `mem_get_info` free >= budget (after its own context, so the reserve is already spent; there is no parent probe for SAM).
+  - VLM parent (`QwenServerSupervisor` start, after the lease): nvidia-smi free >= budget + reserve per replica GPU; after readiness, board-used delta <= budget + reserve, else stop and fail `vlm_budget_exceeded`.
+  - VLM needs a probe timeout: new `vision.resource_probe_timeout_seconds` (5.0, the editors' committed value) for managed CUDA.
+  - VLM `cpu_threads` maps to `llama-server --threads` (new launch argument; value 4 unmeasured), so the key is effective.
+- **Capability tables:**
+  - SAM 3 and SDXL: cap `allocator_fraction`, share `exclusive|time_shared`. `budgeted` is refused in B3 because the SAM/editor lease paths do not pass a ledger claim (B2 `budget=`); refused by name.
+  - FLUX and Qwen-Image: `library_budget`, `exclusive|time_shared` (`budgeted` refused as heavy).
+  - VLM: `none`, `exclusive|time_shared` (`watcher` refused until B5).
+  - Unload: `on_drain|warm` for SAM 3 and SDXL (warm only with `warm_pool`), `on_drain` for WeeLLM, VLM `warm` exactly when `execution.allow_warm_pool`.
+  - Proof `process_exit` everywhere. CPU: `none`/`exclusive`.
+- **Shape:** `resources` + `gpu_lease` fields replace the old keys.
+  - Read-only properties keep the old names for callers: `device`, `gpu_ids`, `gpu_count`, `max_gpu_workers`, `max_cpu_workers`, `worker_cpu_threads`, `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`, `gpu_sharing`, VLM `placement`/`replica_device_groups`.
+  - Removed keys are refused by name.
+  - Child configs (`Flux2BackendConfig`, `Qwen21BackendConfig`, `ManagedListenerBudget`) carry bytes, with the `<= 64`/`<= 512`/`<= 16` ceilings removed. The floors (streaming >= 1 GiB, RAM >= 4 GiB) are kept, identical to today's.
+- **R11 answered (2026-10-17, header bytes only):** a 10,943,081-byte metadata read of the pinned `models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf` (GGUF v3, 46 keys) gives `qwen35.context_length` 262144 and `qwen35.block_count` 24.
+  - `context_size le=262_144` (`VisionSettings`, `QwenServerConfig`) equals the trained context of the pinned artifact, so it is classified `artifact-bound` and retained.
+  - Residual: when a second VLM artifact is pinned, derive the bound from its header.
+  - `server_gpu_layers le=1000` and `main_gpu le=255` are not B3 resource keys: unchanged, listed as open `defect` candidates for a later token or VLM task.
+- **Source edits done so far** (attempt 1, uncommitted; nothing has been run yet):
+  - `config.py`:
+    - `SegmentationSettings`, `VisionSettings` and `LocalEditorSettings` carry `resources` + `gpu_lease` (+ VLM `resource_probe_timeout_seconds`).
+    - Read-only views keep the old names: `device`, `gpu_ids`, `gpu_count`, `max_*_workers`, `worker_cpu_threads`, `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`, `gpu_sharing`, VLM `placement`, `server_device`, `server_gpu_devices`; editor `vram_budget_bytes` (uniform).
+    - Removed keys are refused by name: `SEGMENTATION_`, `VISION_` and `EDITOR_REMOVED_RESOURCE_KEYS`.
+    - Capability tables: `SAM3_CUDA_`, `SDXL_CUDA_`, `WEELLM_CUDA_`, `VLM_CUDA_` and `CPU_PROCESS_CAPABILITIES`. The heavy-model `budgeted` refusal is named; VLM `watcher` is refused (B5).
+    - VLM lifecycle `warm` iff `execution.allow_warm_pool`, with `idle_timeout_seconds == execution.idle_grace_seconds`.
+    - Removed: `MAX_QWEN_GPU_DEVICES`, the `CUDAn` regex, `server_gpu_layers le=1000`, the `weellm_*`/`minimum_*`/`maximum_*` fields, `resource_probe_timeout_seconds le=60`.
+    - WeeLLM floors kept: budget >= 1 GiB, reserve > 0, RAM >= 4 GiB.
+  - `resource_envelope.py`:
+    - `evaluate_resource_envelope(inventory, selected_device_ids, worker_ram_budget_bytes, device_vram_budget_bytes, device_vram_reserve_bytes, host_worker_count)`: no clamps, refuse-only.
+    - Removed: `ResourceAdjustment*`, `gib_to_bytes`, `_normalize_fraction` and the 60 s probe cap.
+    - The evidence shape lost `adjustments`.
+  - Child configs (`Flux2BackendConfig`, `Qwen21BackendConfig`) carry `vram_budget_bytes` (excluding the reserve; None on CPU), `vram_reserve_bytes` and `ram_budget_bytes`.
+    - Checked by `resources.validate_weellm_budget_bytes`; WeeLLM receives `resources.weellm_budget_gb(bytes)`.
+    - `weellm_ram_cache_fits(paths, ram_budget_bytes)`; `editor_safetensors._materialization_budget_bytes` works in bytes.
+  - `SdxlBackendConfig` and `Sam3AdapterConfig` gain `vram_budget_bytes`/`vram_reserve_bytes`:
+    - `LocalSdxlInpaintBackend._cap_allocator` sets the fraction before the loader;
+    - `sam3_adapter.cap_worker_allocator` sets the fraction, then `admit_free`, before `from_pretrained`.
+  - `editor_service`: the envelope comes from the bytes; the registry checks that envelope equals settings and passes bytes to the child configs.
+  - GB consumers migrated to bytes: `flux2_smoke`, `flux2_reference_smoke`, `flux2_private_http`, `flux2_service_concurrency_smoke`, `images_edit_qualification`, `qwen21_qualification` (config-hash keys renamed to `*_bytes`), `managed_service_server` digest list (`resources`, `gpu_lease`), `openai_images_editor.ManagedListenerBudget` (bytes, floors only).
+  - `owned_service_events`: reasons `resource_limited`, `vlm_budget_exceeded`.
+  - `qwen_service`: `QwenServerConfig.cpu_threads` -> `--threads`; `gpu_layers` without ceiling; `QwenReplicaSizing` (`admit` before spawn, `verify` after readiness; `QwenSizingError` -> startup reason, process stopped, lease released); `qwen_replica_sizing`; pool takes `inventory_probe`.
+  - VLM readers: `b3_cluster_smoke` reads `resources.gpu_ids` and writes `resources.share` + `gpu_lease` for all GPU services; `VisionSettings.server_gpu_devices`/`server_device` return `None` off CUDA (the removed fields' values, so `count_qualification.ROUTE_VISION_FIELDS` fingerprints keep their values); `host_service_set` sam3/editor/vlm claims carry `resources` (admit_static covers them); `gpu_preflight`/`sam3_service` read the views (unchanged).
+  - SAM 3 RAM effect: `Sam3AdapterConfig.ram_budget_bytes` (required int) and `admit_worker_ram` (available host RAM >= budget before `from_pretrained`, both devices; `out_of_memory`, probe failure `setup_required`). Value 4 GiB covers the 3,768,426,496-byte peak child RSS (`docs/note/N007...:86`, `docs/sam3-transformers.md:57`). `sam3_process` cpu_threads `<= 256` ceiling removed.
+  - Profiles: generator `.tmp/b3/migrate.py` (expected bytes under `.tmp/b3/expected/`, `verify` mode) and `.tmp/b3/check_expected.py` (all 33 expected files pass `RuntimeSettings.model_validate`). Applied and byte-verified so far: `services/{sam3,vlm,editor-sdxl}{,-b3,-b3-single-gpu}`, `services/correction`, `claude-vlm`, `external-{embeddings,knowledge,openai-images,qwen,sam3,sglang-qwen-image-2-1,vllm-omni-flux2-klein,vllm-omni-flux2-klein-9b,editor}`, `vlm-{llamacpp,sglang,vllm}`, `r1-{white-mug,gemini-planner}`.
+  - Lesson: an Edit with an empty `new_string` also removed the following newline; always keep an anchor line.
+- **Still to do (in order):**
+  - Profiles: DONE (33 byte-verified; all tracked runtime profiles load; generator fix: the decision-239 RAM comment sits on `ram_budget_bytes`). `qwen_replica_sizing` with `()` checked (RAM only).
+  - Test migration (in progress; discovery run of 97 files: 678 failed, `.tmp/b3/pytest-d1.log`, summarized by `.tmp/b3/tblines.py`). Done: `config_factories` SAM block, `test_resource_envelope` (refuse-only), `test_config` (topology via `_vision_on_gpus`, removed-key refusals, CPU via `gpu_resource_overrides`), `test_flux2_editor`/`_generation`/`_a2`, `test_qwen21_editor`, Sam3AdapterConfig constructions, `test_local_editor.backend_config` SDXL defaults, `test_r3_precision_fix1` (allocator double + fraction-before-load ordering for SDXL and SAM), new SAM RAM/allocator tests in `test_sam3_adapter`.
+  - Source fixes found by tests: `sam_count_dump.adapter_configs` took the route's CUDA budgets for a CPU/other-GPU sweep (now per device from `segmentation.resources`, refused when missing); `TransformersSam3RuntimeLoader(host_probe=...)` injectable.
+  - Also done since: editor_safetensors/r3_precision/r3_stage_fix/precision probe/owner-tree doubles (rule: bytes = (old budget - old reserve) GiB), `test_editor_service_failure_contracts` (non-default 5.5/1.5/12 GiB, exact bytes, one-byte-short refusal), `test_editor_resource_admission` (resource patches), `test_external_openai_services` (ManagedListenerBudget bytes, GB record refused), `test_flux2_smoke` (`_flux_resources`, view fields).
+  - Done after compaction: `test_flux2_service_concurrency_smoke` (RAM is per worker: two workers of 8 GiB), `test_flux2_reference_smoke`, `test_flux2_private_http`, `test_images_edit_{mock_contracts,served_evidence,qualification}`, `test_image_generation_followup` (digest field list = model fields), `test_qwen21_routes` (non-default bytes reach the child), `test_qwen21_qualification`, `test_r3_gen_8gb_profile`, `test_weellm_runtime_pin`, `test_b3_tls_qualifier`, `test_sam_count_dump`, `test_private_flux_evaluation`, `test_explicit_config_r255`, `test_h200_profile` (`_select_resource_gpus`), `test_qwen_service` CPU placement (+ `--threads`), `test_warm_pool_config` and `test_editor_warm_config` rewritten for `resources.lifecycle`.
+  - Bug class swept (vacuous `model_copy(update=...)` on a removed key, now a property): found and fixed in `test_images_edit_qualification` (`device="cpu"`), `test_images_edit_served_evidence` (`gpu_sharing=None`; the lease-free CUDA listener is unrepresentable, now a refusal test), `test_private_flux_evaluation`; `test_concept_pool_loaders` is not B3.
+  - Guard gap fixed: `test_warm_pool_config.warm_profile_problems` only recognised `resource_residency: warm_pool`; it now also guards `resources.lifecycle.unload: warm` (+ tests, incl. the unparseable form).
+  - Allowlist: the editor/segmentation `allow_warm_pool` exemptions removed (now views).
+  - New `tests/unit/test_b3_service_resources.py`: WeeLLM old-vs-new `float.hex` equality for the 16 committed listeners (table from `git show HEAD:configs/...`, completeness-checked), exact-GiB property, 8 GB working set admitted on the recorded 7,240 MiB free (one byte less refused), SDXL 7 GiB, H200 fit, capability refusals (budgeted, watcher, caps, proof), removed keys by name (all three maps), missing blocks, invalid bytes, no ceilings, SAM/VLM/SDXL overrides reaching consumers, VLM sizing admit/verify/supervisor order, count-dump per-device budgets.
+  - `test_config` segmentation refusal params were vacuous (partial payloads); now full managed payload + positive control; `cpu_threads 65` accepted (ceiling gone).
+  - Ignored local profiles (read-only probe `.tmp/b3/local_profiles.py` of the main checkout): only `configs/claude-vlm.local.yaml` `segmentation` has removed keys (device cuda, gpu_ids [0], workers 1/1, threads 1, unload_when_idle, grace 0, no warm pool, host_lease 60 s); the other 21 have no B3 section.
+  - d2 run (`.tmp/b3/pytest-d2.log`): 103 failed / 6378 passed. Fixed since: `test_qwen_warm_pool` (`vision.resources` lifecycle bound to the pool, `gpu_lease`, `_ample_inventory` double for the `cap: none` sizing, three new lifecycle-coupling refusals). Remaining files: editor smoke/concurrency smoke (SDXL budget defaults), b3_cluster_smoke, support_preview*, h200 (971, 914), editor/sam3 warm pool, wp12*, flux2_generation, runtime_pins, qwen_service (2), count_qualification:1499, singles.
+  - d3/d4/d5 (23 failing files): all green after fixes. Source fixes found: `editor_smoke._backend_config` passed no SDXL budgets (live SDXL qualification would fail on GPU); VLM device check compared ascending `resources.gpu_ids` to the host-order `execution.gpu_ids` (now set equality; Q2); `VisionSettings` `devices or ()` (mypy). Key-effect allowlist: 3 `gpu_sharing` derivations added, `replica_device_groups` removed. Inventory set + new file green (i2). Checks done: format/ruff/flake8 clean, mypy win32+linux `Success: no issues found in 367 source files`. Mutants M0-M10: all killed (M7 after the new per-GPU budget test). Docs done: configs/README, deployment, gpu-execution, N012/N027/N039/N067, scaling design, note index, implementation-notes B3 entry.
+  - Remaining: profile-sweep files not in list1 (`list8.txt`), the `## Batch 6: B3 report`, final `ruff format --check`, cleanup `.tmp/b3`.
+  - Earlier next step (done): rerun the d2 failures (list3), fix, `list2.txt` (new file + inventory set), checks, mutants, docs (B2 did docs in-attempt: `configs/README.md`, `docs/editors.md` 6, `docs/deployment.md`, notes N012/N027/N039/N052/N067, `R3-service-resources-audit`, `R3-service-scaling-design`, `implementation-notes.md`), report.
+  - Tests (migrate existing + new per Step 0 section 5); checks; report.
+- **Profiles:** a generator under `.tmp/b3/` computes the exact Edit operations (`replace_all` only where every occurrence is a target) and the expected file bytes. The edits are applied with Edit, then compared byte for byte.
+
+## Batch 6: B3 report
+
+**Result.** SAM 3, the VLM and the editors (SDXL, FLUX.2, Qwen-Image) read the shared `resources` + `gpu_lease` blocks. All 33 committed profiles with these sections are migrated, and every removed key is refused by name. Editor budgets are integer bytes, and WeeLLM receives bit-identical arguments for all 16 committed listeners. SAM 3 and SDXL cap their allocators before the model loads. The VLM has a sizing check with `cap: none`; `watcher` is refused (B5). The B3 ceilings are gone. Windows CPU only, uncommitted; the PM commits.
+
+### B3 checks (Windows 11, project `.venv`, test_slot, `-n 2`, each run once on its bytes)
+
+| Check | Result |
+|---|---|
+| Discovery runs over the 97 touched or B3-reading files (`d1`, `d2`) | `d2`: 103 failed, 6378 passed, 31 skipped. All were migration fallout or the source defects below |
+| Rerun of the 23 failing files (`d3` -> `d5`) | `d4` 3 failed, 2001 passed, 4 skipped; then the last 3 files `934 passed` |
+| New file plus inventory set (`test_b3_service_resources`, `test_auto_reference_reader_inventory`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `test_json_inventory_indirection`, `test_sqlite_driver`) | first run: 5 failed (3 key-effect rows, 2 new-test fixtures); after the fixes, the 2 affected files `113 passed`; new file after the M7 test `89 passed` |
+| Doc-reading and vision config files (`test_service_signals`, `test_editor_route_profiles`, `test_config`, `test_wp12_vlm`, `test_editor_smoke`, `test_wp12c_docker_compose`) | `451 passed` |
+| Profile sweeps not in the discovery list (31 files over `configs/**/*.yaml`, golden digests, SAM sweep) | `9 failed, 5465 passed, 37 skipped`: the 9 golden pins only; re-pinned, then `test_auto_reference_off_golden` green |
+| WeeLLM old-vs-new equality, every committed profile | `test_weellm_receives_bit_identical_budgets_after_the_byte_migration` (16 rows, `float.hex`) and `test_the_equality_table_covers_every_committed_weellm_listener`: green |
+| `ruff format --check` (83 changed or new `.py`) | first run `10 files would be reformatted, 72 files already formatted`; diffs applied by hand with Edit; final `83 files already formatted` |
+| `ruff check` | first run `Found 12 errors.` (E501 x11, RUF043 x1); final `All checks passed!` |
+| `flake8` | first run 11 x E501; final exit 0 |
+| `mypy --platform win32` / `--platform linux` (project scope) | first run 3 `arg-type` errors (`len` of an Optional in `VisionSettings`); final `Success: no issues found in 367 source files` on both |
+| Leftover processes (`Win32_Process`, command line with the worktree) | none besides the tool's own shell |
+
+**Source defects found by the tests and fixed (bug-class sweeps recorded):**
+- `editor_smoke._backend_config` built the SDXL child config without the B3 budgets, so the live SDXL qualification would have failed on a GPU. Sweep: every `SdxlBackendConfig`/`Sam3AdapterConfig`/`Flux2BackendConfig`/`Qwen21BackendConfig` construction in `src` and `scripts`. The others pass the budgets or deserialize a full payload.
+- The VLM device check compared ascending `resources.gpu_ids` with the host-order `execution.gpu_ids`, so a host list `[1, 0]` that runs today was refused (Q2). It now compares the sets. Found by the Hypothesis test in `test_h200_profile`.
+- `VisionSettings` called `len()` on the Optional device view (`devices or ()`). A CPU `sharded` VLM now gets the named refusal instead of a `TypeError`.
+- Test bug class: vacuous `model_copy(update=...)` on a removed key, which is now a property. Fixed in `test_count_qualification` (device drift now moves `resources`), on top of the earlier three. Sweep: grep of every removed-key override in `tests/`; the remaining hits are `execution`, concept-pool or ResourceManager keys (not B3).
+
+### B3 mutants (decision 110; scratch copy of src/tests/prompts/configs/contracts/scripts/tasks/docs under `.tmp/b3/mut`, `-o pythonpath=<scratch>/src`, focused tests, `-x`, 2 workers)
+
+| Id | Mutation | Focused tests | Result |
+|---|---|---|---|
+| M0 | origin control: `raise ImportError` in `resource_envelope` | `test_b3_service_resources` | killed (the scratch copy is what is imported) |
+| M1 | `weellm_budget_gb` divides by 1e9 | new file | killed |
+| M2 | `weellm_budget_gb` floor-divides | new file, `test_flux2_editor`, `test_qwen21_editor` | killed |
+| M3 | envelope device need drops the reserve | new file, `test_resource_envelope` | killed |
+| M4 | host RAM need not multiplied by the worker count | `test_resource_envelope`, `test_flux2_service_concurrency_smoke` | killed |
+| M5 | VLM admit ignores the reserve | new file | killed |
+| M6 | VLM post-ready check gets 1 GiB of slack | new file | killed |
+| M7 | count dump takes the first dump GPU's budget for every GPU | new file, `test_sam_count_dump` | survived, then **killed** by the new two-budget assertion in `test_the_count_dump_takes_each_device_budget_from_segmentation_resources` |
+| M8 | VLM idle-timeout equality check disabled | `test_qwen_warm_pool` | killed |
+| M9 | SDXL allocator cap call removed | `test_r3_precision_fix1`, `test_local_editor` | killed |
+| M10 | VLM device check back to order equality | `test_h200_profile` | killed |
+
+### B3 Configuration audit
+
+Each row lists its override (non-default) test and its refusal test. Section abbreviations: S = `segmentation`, V = `vision`, E = `editor.local` / `editor.local_services.*`.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override test / refusal test | Class |
+|---|---|---|---|---|---|
+| Device and GPU selection | S/V/E `resources.device`, `resources.gpu_ids` | B1 `ResourceSettings` (unique ascending ids; budget keys equal ids); subset of `execution.gpu_ids`; the VLM equals that set | `[0]`; `vlm*` `[2]`; `editor-sdxl*` `[1]` | `test_every_managed_section_follows_an_explicit_multi_gpu_selection`, `test_editor_service_gpus_must_be_a_subset_of_the_host_gpus` (Hypothesis), `test_a_report_of_another_vlm_device_is_refused` / `test_a_missing_resources_or_lease_block_is_refused`, the `outside execution.gpu_ids` rows | configurable |
+| Workers | `resources.workers_per_gpu` | `worker_count = max(len(gpu_ids), 1) x workers_per_gpu`; editors need one per GPU (WeeLLM) and concurrency >= workers | `1` | CPU `workers_per_gpu: 2` in `test_cpu_float32_selection_reaches_pipeline_device`; `test_two_flux_workers_each_receive_the_per_worker_host_budget` / "one worker for every selected GPU" row | configurable |
+| Per-GPU VRAM budget | `resources.gpu_vram_budget_bytes` | strict int > 0, no ceiling; WeeLLM >= 1 GiB (floor kept from pre-B3); editors uniform across GPUs | SAM 3 / VLM 3 GiB, SDXL 7 GiB (8 GB) / 16 GiB (H200 no offload), FLUX/Qwen (old b - r) GiB | `test_non_default_{sam3,vlm,sdxl}_resources_reach_*`, `test_budgets_above_the_removed_ceilings_are_accepted` (1<<50) / `test_an_invalid_byte_budget_is_refused` (0, float, wrong keys, WeeLLM floor) | configurable |
+| GPU reserve | `resources.gpu_reserve_bytes` | int >= 0; WeeLLM > 0 | 1 GiB (SDXL 0) | same override tests / `gpu_reserve_bytes 0` WeeLLM row | configurable |
+| Host RAM budget | `resources.ram_budget_bytes` | int > 0 per worker; WeeLLM >= 4 GiB; admission `available >= budget x workers` | SAM 3 4 GiB, VLM 4 GiB, SDXL 4 GiB, FLUX 16 GiB (r3-gen 8 GiB) | SAM `admit_worker_ram` tests, `test_two_flux_workers_*`, SDXL `per_worker_host_ram_bytes` / `ram_budget_bytes 0`, `1.5`, WeeLLM `(4<<30)-1` rows | configurable |
+| CPU threads | `resources.cpu_threads` | int >= 1, no ceiling (old SAM `<= 256` removed) | SAM 1, editors 2 (H200 4/8), VLM 4 | VLM CPU `--threads 3` (`test_qwen_service`), SDXL `cpu_threads 3`, `test_segmentation_worker_threads_have_no_source_ceiling` (65) / B1 `cpu_threads` refusals | configurable |
+| Share mode | `resources.share` | capability tables: SAM 3/SDXL/FLUX/Qwen/VLM `exclusive|time_shared`; CPU `exclusive`; `budgeted` refused (heavy, Q1; SAM/SDXL: no ledger claim in their lease path) | `time_shared`; `exclusive` in `services/*` | `test_full_profile_cannot_use_dedicated_gpu_sharing` (exclusive), `test_a_budgeted_member_beside_sam3_admits_the_sam3_bytes` / `test_a_resource_choice_the_service_cannot_honour_is_refused` (budgeted rows) | configurable |
+| Cap kind | `resources.cap` | SAM 3/SDXL `allocator_fraction`, WeeLLM `library_budget`, VLM `none`; `watcher` refused until B5 | as listed | ordering tests (`test_r3_precision_fix1`, `test_sam3_adapter`) / cap refusal rows incl. `watcher` | configurable (table safety-bound) |
+| Lifecycle | `resources.lifecycle.{unload, idle_timeout_seconds, release_proof}` | SAM 3/SDXL `on_drain|warm` (warm needs `warm_pool`), WeeLLM `on_drain`, VLM `warm` iff `execution.allow_warm_pool` with equal grace; proof `process_exit` | `on_drain`/null/`process_exit` | `test_warm_pool_config`, `test_editor_warm_config`, `test_sam3_warm_pool`, `test_editor_warm_pool`, `test_qwen_warm_pool` (warm 45/600/0.2 s) / pre-B3 keys refused, WeeLLM warm refused, the three VLM coupling rows, `release_proof` row | configurable |
+| GPU lease | S/V/E `gpu_lease.{lease_directory, lease_timeout_seconds, host_service_set}` | B1 `GpuLeaseSettings`; required for CUDA; below the deadline; dedicated needs a host set and a null timeout | `./.tmp/gpu-leases`, 60 s (SAM/VLM), 120 s (editors) | wp12 `12.5` s + other directory, b3-cluster wait map / missing (`requires an explicit gpu_lease block`), 3600 s, external lease rows | configurable |
+| VLM probe deadline | `vision.resource_probe_timeout_seconds` | > 0, required for managed CUDA; no ceiling (editor `le=60` removed) | 5.0 | `test_non_default_vlm_resources_reach_the_replica_sizing` / missing-key row | configurable |
+| VLM sizing | derived from `vision.resources` | admit before spawn (`free >= budget + reserve`, host RAM); post-ready delta <= budget + reserve, else stop + `vlm_budget_exceeded` | n/a | `test_the_vlm_sizing_check_admits_exactly_budget_plus_reserve` / `..._refuses_a_replica_above_its_budget`, `test_the_supervisor_sizes_before_spawn_and_after_readiness` | safety-bound |
+| Allocator fraction | derived (`allocator_fraction(budget, reserve, total)`) | set before `from_pretrained`; SAM 3 also child free and RAM checks | n/a | SDXL and SAM ordering tests / one-byte-short and non-empty-allocator rows | safety-bound |
+| WeeLLM arguments | derived `resources.weellm_budget_gb(bytes)` | exact GiB float | 16 listeners (15 bit-identical to the old run; H200 FLUX is a new admission) | equality test + `test_the_weellm_gib_float_is_exact_for_every_byte_budget` (Hypothesis) / M1, M2 | artifact-bound (WeeLLM 0.1.0 multiplies by 1024**3) |
+| Editor envelope | `resource_envelope.evaluate_resource_envelope` | refuse-only, no clamp; pre-B3 `adjustments` evidence refused | n/a | `test_the_8gb_working_set_stays_admitted_on_the_recorded_free_vram` (7,240 MiB; one byte less refused), `test_the_sdxl_8gb_free_check_is_the_measured_seven_gib`, `test_the_h200_profile_fits_its_board` / `test_pre_b3_envelope_evidence_with_adjustments_is_refused` | safety-bound |
+| Count-dump budgets | derived from `segmentation.resources` per dump GPU | GPU without a budget refused | sweep example GPU 0 | two-budget assertion (M7) / `no GPU budget for the dump GPUs [1]` | configurable |
+| Removed keys | S `device`, `gpu_ids`, `max_gpu_workers`, `max_cpu_workers`, `worker_cpu_threads`, `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`, `gpu_sharing`; V `placement`, `server_device`, `server_gpu_devices`, `gpu_sharing`; E the S keys plus `gpu_count`, `weellm_{vram_budget,vram_reserve,ram_budget}_gb`, `minimum_{host_ram,device_vram}_gb`, `maximum_{ram,vram}_fraction` | refused by name with the replacement | none | n/a / `test_every_removed_resource_key_is_refused_by_name` (every key, every section) | protocol-bound (schema) |
+
+**Retained literals in the changed path:**
+- `_WEELLM_BUDGET_UNIT_BYTES = 1 << 30`: artifact-bound (WeeLLM 0.1.0 multiplies by `1024 ** 3`, research R5).
+- `VisionSettings.context_size le=262_144` (`QwenServerConfig` too): artifact-bound (pinned GGUF `qwen35.context_length` 262144, R11).
+- WeeLLM floors (VRAM budget >= 1 GiB, reserve > 0, RAM >= 4 GiB): safety-bound, unchanged from the pre-B3 child checks. Residual: re-derive them from WeeLLM source when a second WeeLLM version is pinned.
+- `MAX_GPU_DEVICE_COUNT 64`, `MAX_CAPACITY_BYTES`: protocol-bound (inventory parser bounds, pre-existing).
+- Capability tables (`SAM3_CUDA_`, `SDXL_CUDA_`, `WEELLM_CUDA_`, `VLM_CUDA_`, `CPU_PROCESS_CAPABILITIES`) and the removed-key maps: safety-bound and protocol-bound respectively.
+- `server_main_gpu le=255`: not a B3 key; unchanged; open `defect` candidate (llama.cpp main-GPU index bound) for a later VLM task.
+- The GiB sizes, the 7,240 MiB free value and the 8546942976 board in tests: test-only, cited.
+- No `defect` remains in the B3 key list.
+
+### B3 behaviour changes (each a PM decision pending user review)
+
+- The 85% clamps are gone: a budget is admitted exactly or refused. The H200 FLUX listener (60 GiB + 4 GiB on 141e9) is now admitted at its declared value. It is a new admission, not a preserved one: the old envelope refused it (`minimum_device_vram_gb: 80.0` above the requested 64.0), so only 15 of the 16 WeeLLM listeners are bit-identical (fix round 1, F3).
+- `ram_budget_bytes` is per worker; the host needs budget x worker count.
+- SDXL's 8 GB free check is 7 GiB (reserve 0). Recorded runs had >= 7,240 MiB free.
+- SAM 3 RAM admission (4 GiB available) is new, and so is the child free-VRAM check after the cap.
+- The VLM is launched with `--threads <resources.cpu_threads>` (4 committed, unmeasured), and its sizing check is new.
+- The managed VLM devices must equal the set of `execution.gpu_ids`. The order of the host list no longer matters; replicas run in ascending GPU order.
+- A SAM count dump takes each GPU's budget from `segmentation.resources` and refuses a GPU that has none. Pre-B3, a dump could run on GPUs the route profile did not list. The committed sweep example (GPU 0 dump, GPU 0 route) is unaffected.
+- With SAM 3 on `resources`, the host-set "budgeted beside a member without a resources block" refusal can no longer be reached by a CUDA member; SAM 3 is admitted by its bytes instead. The branch stays as a defensive check.
+
+### B3 stale hash scopes (U11)
+
+None of this evidence is claimed after the change; each item needs requalification.
+- **Profiles:** `config_sha256` of all 33 migrated profiles (Step 0 section 6 list), plus every authorization, placement proposal and job `config_hash` bound to them. All 9 golden pins were re-pinned (old -> new prefixes in `test_auto_reference_off_golden.py`).
+- **Implementation digests:** the `flux-http`, `qwen-http`, `served`, `capacity-one`, `global-edit` and `gemini-reference` scopes. Changed bytes: `config.py`, `editor_service.py`, `editor_smoke.py`, `editor_safetensors.py`, `resource_envelope.py`, `resources.py`, `flux2_editor.py`, `flux2_smoke.py`, `flux2_private_http.py`, `flux2_reference_smoke.py`, `flux2_service_concurrency_smoke.py`, `qwen21_editor.py`, `qwen21_qualification.py`, `images_edit_qualification.py`, `local_editor.py`, `openai_images_editor.py`, `managed_service_server.py`, `owned_service_events.py`, `qwen_service.py`, `sam3_adapter.py`, `sam3_process.py`, `sam_count_dump.py`, `host_service_set.py`, `b3_cluster_smoke.py`. `test_evidence_hash_scopes` is green (no scope gained an unlisted import).
+- **SDXL qualification and concurrency (fix round 1, F5):** `editor_smoke._implementation_sha256` covers `editor_smoke.py`, `local_editor.py`, `resources.py` and `editor_contracts.py`, and `_config_sha256` covers `asdict(SdxlBackendConfig)`, which gained `vram_budget_bytes` and `vram_reserve_bytes`. The bound SDXL reports (`runs/r3-gpu/.../sdxl-base`, `.../sdxl-service`, `dev.yaml` report hash `531ee342…`) are stale and fail closed at startup ("SDXL capability evidence is stale for this configuration"); requalify them in the GPU round.
+- **Shapes:**
+  - `ManagedListenerBudget` (bytes; GB records refused), so every FLUX/Qwen capability-evidence file must be regenerated;
+  - the resource-envelope evidence (no `adjustments`);
+  - `qwen21_qualification` config-hash keys (`*_bytes`);
+  - the managed-service digest field list (`resources`, `gpu_lease`);
+  - the SAM 3 launch payload (budget, reserve, RAM);
+  - VLM settings digests (`resources`, `gpu_lease`, `resource_probe_timeout_seconds`);
+  - B3 cluster and host-set reports.
+
+### Ignored local profiles: exact patch keys for the PM
+
+Read-only probe of the main checkout's 22 `*.local.yaml`. Only `configs/claude-vlm.local.yaml` needs a patch, in its `segmentation` section; the other 21 have no B3 section.
+- **Remove:** `device`, `gpu_ids`, `max_gpu_workers`, `max_cpu_workers`, `worker_cpu_threads`, `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`, `gpu_sharing`.
+- **Add** (its current values; budgets as in `configs/claude-vlm.example.yaml`):
+
+```yaml
+  resources:
+    device: cuda
+    gpu_ids: [0]
+    workers_per_gpu: 1
+    gpu_vram_budget_bytes: {0: 3221225472}
+    gpu_reserve_bytes: 1073741824
+    ram_budget_bytes: 4294967296
+    cpu_threads: 1
+    share: time_shared
+    cap: allocator_fraction
+    lifecycle: {unload: on_drain, idle_timeout_seconds: null, release_proof: process_exit}
+  gpu_lease: {lease_directory: ./.tmp/gpu-leases, lease_timeout_seconds: 60.0, host_service_set: null}
+```
+
+### B3 `not_run`
+
+- Every GPU part: the real allocator caps (an OOM at the cap, none at the committed values), WeeLLM streaming under the migrated bytes, and the VLM free-memory and board-delta checks against a real `llama-server`. 8 GB and H200 (reason: no GPU in scope for this task).
+- `nvidia-smi` on Linux and H200, and the Linux `flock` paths. Ubuntu CI is canonical and the PM dispatches it.
+- The full suite (worktree rule; CI is canonical).
+- Requalification of every stale evidence item above (needs the GPU round).
+- Superseded runs, not to be repeated: `d1` to `d4`, `i1` and `s1` (their fixed files were rerun green).
+
+### B3 handoff
+
+- **Current status:** the B3 finish line is met on Windows CPU, uncommitted. It awaits two fresh reviewers (high risk: GPU and process lifecycle, editor and VLM loading), then Ubuntu CI.
+- **What was already done:**
+  - source, profiles, tests, docs (configs/README, editors, deployment, gpu-execution, N012/N027/N039/N067, scaling design, note index, implementation-notes);
+  - checks, mutants, audit, U11 and the local-profile list above;
+  - `.tmp/b3` deleted at handoff (decision 109), so the logs, generators and probes cited in the progress notes no longer exist; their results are restated here.
+- **What the next agent must do:**
+  - review `config.py` (resource views, capability tables, VLM coupling), `resource_envelope.py`, the WeeLLM mapping (`resources.py`, `flux2_editor.py`, `qwen21_editor.py`), the SAM 3/SDXL allocator caps, `QwenReplicaSizing`, and `sam_count_dump.adapter_configs`;
+  - the PM applies the `claude-vlm.local.yaml` patch and dispatches CI.
+- **What must not be repeated:** the superseded runs listed under `not_run`, and the first mutant pass (M7 is now killed).
+- **Residuals:**
+  - SDXL child memory cap (Q3);
+  - WeeLLM floor provenance;
+  - `server_main_gpu le=255`;
+  - the host-set "member without resources" branch is now defensive only;
+  - the VLM threads value 4 and every `unmeasured` budget need GPU-round measurement.
+
+## Batch 6: B3 fix round 1 report (Sonnet 5.5 implementer; decisions 112, 130, 315, 336; R-254, R-261)
+
+Input: `tasks/R3_SERVICE_RESOURCES_B3_REVIEW.md` (Gemini and Sonnet findings F1-F6). Uncommitted on head `b9f81091`; no Git write.
+
+| ID | Sev | Fixed | How |
+|---|---|---|---|
+| F1 | P2 | yes | `QwenReplicaSizing._inventory` wraps `ResourceProbeError` into `QwenSizingError("resource_limited")`; `admit()` and `verify()` both use it, so the child is still stopped and the telemetry reason is no longer `vlm_budget_exceeded` for a probe failure. No new startup reason (vocabulary unchanged). |
+| F1 sweep | P2 class | yes | Error-type sweep of every B3 admission or probe path. **VLM:** fixed (above). **SAM 3** `cap_worker_allocator`: its CUDA queries (`memory_allocated`, `get_device_properties`, `set_per_process_memory_fraction`, `mem_get_info`) ran in the loader, outside the inference error mapping, so a `RuntimeError` escaped raw; now `Sam3AdapterError("setup_required")` with no driver text (RAM probe failure was already typed). **SDXL** `_cap_allocator`: already mapped to `LocalEditorError` (`setup_required` through the loader's `except Exception`, `resource_limited` for a non-empty allocator or a budget above the device); pinned by a new test. **Count dump:** a budget-less GPU is `DumpRunError` (tested); CUDA failures reach it as `Sam3AdapterError` through the same loader, so no extra path. |
+| F2 | P2 | yes | Labelled `cuda_allocator_double` (`tests/support/precision.py`: `memory_allocated`, `get_device_properties`, `set_per_process_memory_fraction`, recorded fractions). Used in `test_local_editor.py` (four doubles) and, found by running the touched files outside the review's list, in `test_r3a1_prompt_settings.py`, `test_images_edit_transport.py` and `test_editor_step_telemetry.py` (same missing method: 6 more red tests). `test_sprint4_failure_contracts.py` built a CUDA launch payload without `vram_budget_bytes`/`vram_reserve_bytes` (1 more red test). The SDXL cap now has a passing assertion: fraction `7/8` on device 0 before the pipeline loads. |
+| F3 | P3 | yes | Truthful wording: 15 of 16 listeners bit-identical; H200 FLUX is a new admission (old envelope refused it), unmeasured. `implementation-notes.md` B3 entry, `configs/README.md` editors bullet, this file's behaviour-change list and WeeLLM audit row. |
+| F4 | P3 | yes | `docs/editors.md` (managed construction paragraph) and `configs/README.md` (managed editor paragraph) now describe refuse-only admission: RAM budget x workers, per-GPU budget + reserve, no minimums, fractions or clamp. |
+| F5 | P3 | yes | SDXL qualification and concurrency evidence added to "B3 stale hash scopes (U11)" (bound `dev.yaml` report hash `531ee342…`; `editor_smoke`, `local_editor`, `resources`, `SdxlBackendConfig` changed), and to `implementation-notes.md`. Requalify in the GPU round. |
+| F6 | P3 | yes | The 72 MiB margin (7 GiB vs the recorded 7,240 MiB free) is labelled in the five profile comments that carry the SDXL budget (`dev.yaml` and four `r1-*.example.yaml`; value unchanged), `configs/README.md` and `implementation-notes.md`. |
+
+New tests (red first, then green): `test_a_failing_resource_probe_is_a_sizing_error_and_stops_the_child[1,2]` (6 red before the code fix across this and the SAM 3 test; the SDXL pin passed before and after, as the code was already typed), `test_a_cuda_failure_while_capping_the_allocator_is_a_setup_error` (4 params), `test_sdxl_allocator_cap_failures_are_typed_editor_errors`, plus the fraction assertion.
+
+**Checks (run once on the final bytes, `test_slot`, `-n 2`, `ANTHROPIC_*` cleared):**
+- changed and touched test files (24 files, first run): 1408 passed, 2 skipped, 7 failed (all the doubles above, fixed); rerun of the failed files plus the changed ones: 373 passed; sibling editor, SAM 3, host-set and WeeLLM files (21 files): 972 passed, 27 skipped (worktree `.venv` skips); `test_sam3_adapter` and `test_b3_service_resources` once more after the whitespace-only reformat: 148 passed.
+- `ruff check`, `ruff format --check`, `flake8` on the 10 changed files: clean (after reformatting three long lines; the first pass flagged E501 and format on those three). `mypy` win32 and linux (full project, 367 files): no issues.
+- Mutants (scratch copy `.tmp/b3-fix1/mut`, focused tests): M1 `_inventory` catches the wrong type, M2 `verify` bypasses the wrapper, M3 and M4 SAM 3 CUDA wrappers catch the wrong type, M5 SDXL cap call removed, M6 SDXL non-empty allocator accepted: 6 of 6 killed.
+
+**Configuration audit:** unchanged by this round. No new key, default or literal; the three exception mappings reuse existing reasons and codes (`resource_limited`, `setup_required`). Literal classes unchanged.
+
+**`not_run`:** every GPU part (real `nvidia-smi` failure, real CUDA error, live `llama-server`), Linux and the full suite (CI is canonical), Hypothesis `explore` (no grammar changed), requalification of the stale SDXL evidence.
+
+**Handoff:** Current status: all six findings fixed, uncommitted; the PM commits. Done: code, tests, docs, checks above. Next agent: re-review only the F1 wrapper (`qwen_service.py` `_inventory`), the SAM 3 cap wrapper, the shared double and the four test files that use it, and the doc paragraphs. Do not repeat: the 24-file and 21-file runs on the same bytes. Scratch `.tmp/b3-fix1` is deleted.
+
+## Batch 9: B4 Step 0 (brief 2026-10-17, Sonnet 5.5; head `e3a8a804`; decisions 315, 371, 373, 411, 413; R-254, R-255, R-261; no source edit yet)
+
+Recall run (`recall.py build`; searches "reranker B4", "restorer validator-only", "paddle venv"): no settled answer to the questions below. Read: plan row 9, audit sections 3-5, `R3-ocr-readers.md`, follow-up rows 442-455, B1 report, `host_service_set.py`, `resource_settings.py`, `reranker.py`, `diacritics_restoration.py`, `concept_pool_loaders.py`, `concept_model_pool.py`, `ocr_settings.py`, committed reranker/restorer/pool/host/OCR profiles. Process note: one early read-only `ls` ran after a `cd` to the main checkout root; it wrote nothing, and the shell is back in the worktree.
+
+### 1. Findings that shape the plan (code inspection, `[CI]`)
+
+- **OCR is already on the block.** B2 moved it: `ocr.resources` + `ocr.gpu_lease`, `OCR_CAPABILITIES` (`ocr_settings.py:30`), host kind `ocr` loaded by `load_ocr_service_settings`, 8 GB budgets from O4 (peak 2.5 GiB; 5 GiB + 1 GiB reserve), H200 budgets stated as starting values. The worker already refuses a build without CUDA or a missing GPU index (`ocr_worker_core.py:127`). Residual OCR work is documentation and a pinning test, not new keys (Q4).
+- **The Paddle reader is torch-based.** `requirements-ocr-paddle.txt` pins `torch==2.14.0`, `transformers==5.19.0` (PaddleOCR-VL through `AutoModelForImageTextToText`); there is no `paddlepaddle` package. Audit section 3's Paddle row (`paddlepaddle-gpu`, CC >= 7.0, CUDA >= 11.8) is a planning-time reading that the O4 round superseded (torch 2.14.0+cu130, CC 12.0 measured). A directory listing shows `.venv-ocr-paddle` and `.venv-ocr-surya` in the canonical root (contents not opened). So no venv, wheel or download is needed; nothing is created or installed.
+- **Reranker and restorer claims live in four ad-hoc keys** each (`device_ids`, `max_ram_bytes`, `max_vram_bytes_per_worker`, `gpu_sharing`) plus the pool's `footprint` figures and the pool's own `gpu_sharing`. The pool charges members by footprint and checks only `host GPU total` (`concept_model_pool._check_host`); neither member is a host-set member, and `HostServiceKind` has `reranker` but no restorer. The reranker is refused by name in three places (`host_service_set.py:125,228,288`). Today a pool plus DINO/OCR on one 8 GB board is never admitted together: the restorer and reranker bytes are invisible to `admit_static`.
+- **Validator-only keys, measured by grep (the detector run in step 6 confirms each):**
+
+| Key | Readers outside validators | Evidence |
+|---|---|---|
+| `RerankerServiceSettings.unload_when_idle`, `idle_timeout_seconds` | none | `reranker.py:230-231`, validator `:293`; pool owns residency |
+| `RerankerServiceSettings.api` (`RerankerApi`, `RerankerTls`) | only the cross-check `RerankerProfile.agree` (`:377`) | no served reranker exists; `concept_pool_loaders.py` docstring |
+| `RerankerClientSettings` (all 15 keys) and `RerankerClient` | tests, and `reranker.py` itself; `scripts/retrieval_eval/rerank_pool.py` loads the profile and does not build a client | `rerank_pool.py:807-813`; grep of `src`, `scripts`, `tests` |
+| `RerankerServiceSettings.max_concurrent_requests`, `max_queue_requests` (**not in the brief**) | none found (`concept_retrieval_service.py:268,295` read another settings class) | grep |
+| Restorer half | `device_ids`, `max_*_bytes`, `gpu_sharing`, `cache_path`, `temp_path`, `attention_implementation`, `resource_probe_timeout_seconds`, `max_batch_prompts`, `max_prompt_characters`, `request_timeout_seconds` are read (`diacritics_restorer_backend.py`, `knowledge_server.py:351,429`); no `api`, no idle keys | grep; `allow_download` is validator-forced `False` (single-value pin, a different class; reported, not changed) |
+
+### 2. Unknowns and failure modes
+
+| # | Unknown / failure mode | Handling |
+|---|---|---|
+| U1 | The pool takes the lease per member (`on_demand`) or once for the pool (`warm_pool`); `admit_static` models one holder per member. A pool member modelled as an independent `time_shared` member is correct on demand; in a warm pool the members are co-resident under one lease. | Q2: members declare `time_shared` only; warm co-residency stays the pool's `warm_pool` approval (decisions 388, 399), unchanged. |
+| U2 | Derived `gpu_sharing` view must keep `lease_terms` equality (`mode`, `lease_directory`) with the pool, or `load_pool_profiles` refuses every committed pair. | Same view as B1 (`gpu_sharing_view`); a test loads the two committed pool profiles. |
+| U3 | Reserve now enters backend admission (`free >= budget + reserve`, B1 `admit_free`), one reserve more than today. | Reserve 1 GiB per member (audit example, unmeasured, labelled). Pool footprints must stay >= the member caps (`_check_members`), so `_member_caps` reads the `resources` budget. |
+| U4 | Budgets: no `runs/` evidence for reranker or restorer VRAM (`runs/` holds `concept-b6b`, `concept-d-exp`, `r3-ocr-readers`; I have not opened the first two). | Keep the committed figures (restorer 2 GiB, reranker 3 GiB VRAM; 4 and 6 GiB RAM) as `unmeasured` starting values with their source named in the profile comment; I look for a peak figure in `concept-*` once, and use it only if it names the model and device. |
+| U5 | Detector: the two skipped rows (`config_effect_allowlist.py:263-274`) hide every key. | Move both classes to `EXTRA_ROOTS` if the tracker can follow `load_pool_profiles` -> `PoolProfiles`; otherwise keep the skipped row with a corrected reason and add per-key reader tests. Remove or rewrite the rows either way. |
+| U6 | Hash scopes: three example profiles, host files and `config.py`-adjacent modules change `implementation_sha256` of the evidence manifests that include `reranker.py`/`diacritics_restoration.py`/`host_service_set.py`. | `test_evidence_hash_scopes` and `test_auto_reference_off_golden` run once; re-pin with attribution comments; list stale scopes in the report (U11). |
+| U7 | Sibling bug classes (decision 130): units (bytes), reserve per worker, `workers_per_gpu` > 1 (the backends load one model per device), old key accepted next to the new one, `gpu_ids` vs `device_id` mismatch (`cuda:N` string in the pool vs integer id), CPU block with a lease, `warm` unload accepted without the pool approval. | Fail-closed allowlist: a member's `resources.gpu_ids` must equal `{pool.gpu_index}`; capability table refuses everything else; one test per class. |
+
+### 3. Questions (ranked; the default applies and is logged "PM decision pending user review" if unanswered)
+
+1. **Host vocabulary: add `restorer`?** The restorer has no host kind, so its bytes would stay invisible to peers (same hidden claim as today). *Default:* add `restorer` to `HostServiceKind` (additive; every B2 host file and test is unchanged), lift the three reranker refusals, and load each member with its own loader (`load_reranker_profile`, `load_restorer_profile`). The two `dev-8gb` and `gpu-host` example host files gain both members only if the claims fit (checked by `admit_static` in a test); otherwise the files stay as they are and a separate test host file proves the admission.
+2. **Capabilities of the two members.** *Default:* `cap: none` (the backends size by HF `max_memory` and a free-memory check, with no allocator cap: to be confirmed in `qwen_reranker_backend.py`/`diacritics_restorer_backend.py` before code), `share: time_shared` only (`budgeted` needs an enforced cap and the in-process pool does not hold ledger entries; `exclusive` is `dedicated`, which the pool refuses), `unload: on_drain` only (`warm` stays the pool's own approved `warm_pool`), `workers_per_gpu: 1`, cuda `release_proof: allocator_zero` with the B1 embedding close check added to both backends (fail closed unless `memory_allocated == 0`), cpu `process_exit`. If you prefer no backend close change, the alternative is `release_proof` limited to what the backends prove today, and I report the gap.
+3. **Validator-only keys.** *Default:* **remove and refuse by name**: reranker `unload_when_idle`, `idle_timeout_seconds` (replaced by `resources.lifecycle`), `api`, the whole `client` block, and (after the detector confirms) `max_concurrent_requests` and `max_queue_requests`. `RerankerClient`, `RerankerApi`, `RerankerTls`, `RerankerClientSettings` and the request/auth helpers have no non-test caller, so they go with the keys (tests migrate). A served `rerank-v1` route is not in decision 411 or the plan; if you still plan one, say so and I keep the client under a "kept for a real served route" row, with a test that builds it from a profile. The `RerankerIdentity` digest and `RERANK_PROTOCOL_VERSION` stay (they bind scores).
+4. **OCR scope.** *Default:* no new OCR keys. B4 corrects audit section 3 and `R3-ocr-readers.md` (Paddle reader is torch-based, venvs exist, constraints are the venv's torch build and the worker's CUDA check), and adds a test that every committed OCR profile passes `OCR_CAPABILITIES` plus the host admission with the new members present. A `cuda_build` or `min_compute_capability` profile key would be a literal the worker cannot enforce portably, so it is not added.
+5. **Committed-profile budgets on the 8 GB host.** With DINO, two OCR readers and the two new members on GPU 0 (`time_shared`), each alone must fit the 8 546 942 976-byte total beside the others' idle residency. *Default:* restorer 2 GiB + 1 GiB reserve and reranker 3 GiB + 1 GiB reserve (both `allocator_zero`, so each keeps one reserve while idle); if `admit_static` refuses the combined host file, I keep the host file unchanged and prove the admission in a test with a labelled fixture instead of shrinking a budget.
+
+### 4. Plan and checkable finish line
+
+| Step | Work | Checkable result |
+|---|---|---|
+| 1 | Environment and import-origin assertion; read `qwen_reranker_backend.py` close/admission and `diacritics_restorer_backend.py` (cap, allocator) to confirm Q2. | `image_correction` imports from the worktree `src`. |
+| 2 | `reranker.py`, `diacritics_restoration.py`: `resources` + `gpu_lease` replace the four resource keys (B1 pattern: derived `device_ids`, `max_ram_bytes`, `gpu_sharing`, `vram_budget_bytes`), capability tables, removed keys refused by name; reranker drops `unload_when_idle`, `idle_timeout_seconds`, `api`, `client`, unread limits per Q3. | Each new key has an override and a refusal test; each removed key has a by-name refusal test; no `le=` clamp added. |
+| 3 | Backends: `admit_free(budget, reserve, free)`, per-device `max_memory` from `resources`, `allocator_zero` close check (Q2). `concept_model_pool._member_caps` reads `resources`; `concept_pool_loaders` keeps the device and lease checks with the derived views. | Boundary tests at equality and one byte under for budget + reserve; both committed pool profiles load. |
+| 4 | `host_service_set.py` / `resource_admission.py`: `restorer` kind, reranker refusals lifted, member loaders, `_check_gpus` over the new claims. | `test_a_reranker_member_is_refused_by_name_until_b4` replaced by: member admitted, overflow refused (one byte over), `budgeted` refused for both, a missing `resources` block refused, exclusive co-claim refused. |
+| 5 | Profiles: `reranker.example.yaml`, `diacritics-restorer.example.yaml` (and host files per Q5); docs: `docs/gpu-execution.md`, audit note section 3 and 5, `R3-ocr-readers.md`, `contracts/README.md` only if a contract text mentions the reranker `api`. | All committed profiles load; docs state `not_run` for GPU. |
+| 6 | Detector (U5): `EXTRA_ROOTS` or corrected rows; every flagged key classified exactly once; `_RECORD`-style rows that no longer hold removed. Re-pin golden digests and hash scopes with attribution comments. | `test_config_key_effect*` green; stale-scope list written. |
+| 7 | Checks once (test_slot, `-n 2`, `ANTHROPIC_*` cleared): changed tests + `test_auto_reference_reader_inventory`, `test_json_inventory_indirection`, `test_json_depth`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_config_key_effect*`, `test_r1_cli_manifests`; ruff, format, flake8, mypy win32 and linux; 3-8 mutants on a scratch copy (reserve dropped from admission, `restorer` kind removed, allocator-zero check inverted, by-name refusal removed, `time_shared`-only capability widened). | Quoted outputs; unrun items `not_run` with reason. |
+| 8 | `## Batch 9: B4 report` with the Configuration audit rows and the local-profile list (keys to drop and add). Scratch under `.tmp/b4/` deleted. | Report present; `.tmp/b4/` removed. |
+
+**Finish line:** both profiles load with `resources`/`gpu_lease`; a host file listing `reranker` and `restorer` members is admitted when it fits and refused one byte over; the pool still loads the two committed pool profiles; every validator-only key is removed-and-refused or has a proved reader; the detector, inventory and golden tests are green (or the failures are named and pre-existing); lint and types clean; GPU live rows `not_run`.
+
+### Configuration impact (before any edit)
+
+New required keys: `reranker.service.resources.*`, `reranker.service.gpu_lease` (cuda only), `diacritics_restorer.resources.*`, `diacritics_restorer.gpu_lease`. Removed and refused by name (no fallback): reranker/restorer `device_ids`, `max_ram_bytes`, `max_vram_bytes_per_worker`, `gpu_sharing`; reranker `unload_when_idle`, `idle_timeout_seconds`, `api`, `client` (Q3 default). New host-file member kind `restorer` (additive). Ignored local profiles: the two member profiles are committed examples only; if any ignored local profile carries a `reranker:` or `diacritics_restorer:` block it must drop the removed keys and add `resources`/`gpu_lease`; the list is in the report.
+
+**Stop for PM** (decision 336): no source, profile, test or doc has been changed except this section.
+
+### B4 progress (after GO; PM answers 1-5 accepted as defaults; implementer Sonnet 5.5)
+
+PM answers: Q1 add `restorer` kind; Q2 `cap none`/`time_shared`/`on_drain`/allocator proof, confirm backends first and record the proof case; Q3 remove `unload_when_idle`, `idle_timeout_seconds`, `api`, whole `client` (+ `max_concurrent_requests`, `max_queue_requests` if the detector confirms), grep `scripts/` and `tools/` first; Q4 no OCR keys; Q5 use measured values / `runs/` evidence, name sources, reserve unmeasured, never shrink a budget, labelled fixture if `admit_static` refuses the combined 8 GB file.
+
+Findings and decisions so far (src edits done, no test run yet):
+- **Process note:** two more read-only commands began with `cd` to the main root (a `head`/`grep` of canonical `runs/` evidence); no write. From now on every command starts in the worktree.
+- **Backends confirmed:** neither `qwen_reranker_backend.py` nor `diacritics_restorer_backend.py` sets `set_per_process_memory_fraction`; both size by HF `max_memory` plus a free-memory check, so `cap: none` is truthful. Their close calls `empty_cache` and the cublas-workspace clear and checks no allocator figure.
+- **Proof case (recorded, deviation from the literal PM wording):** a per-backend `allocator_zero` close check would be false in the warm pool (H200 `concept-models.h200.example.yaml`: restorer and reranker stay resident together and are evicted one by one, so `memory_allocated` is non-zero while the peer lives and the check would strand a lease on a healthy eviction). New proof kind `allocator_zero_on_drain` (`resource_settings.ResourceReleaseProof`): `ConceptModelPool._prove_allocator_zero` probes `memory_allocated(index) == 0` after the last model has closed and no load is reserved (a failed or non-integer answer keeps the lease; the check repeats on a retry). Production probe `concept_pool_loaders.cuda_allocated_bytes` is wired in `knowledge_server` only for the real Transformers factories (injected test factories load nothing). The CPU block uses the same kind vacuously. `claim_from_resources` treats the new kind as `idle: context`, like `allocator_zero`.
+- **Client users:** grep of `scripts/`, `tools/`, `src`, `docs`, `contracts`, `configs`, `deploy`: only `scripts/retrieval_eval/rerank_pool.py:807` imports `load_reranker_profile` (profile only). No live user of `RerankerClient`; it is deleted with `RerankerClientSettings`, `RerankerApi`, `RerankerTls`, `RerankerHostLease`, `RerankerError`, `RerankScore/Result`, the wire constants (except `RERANK_PROTOCOL_VERSION`, which stays in the identity digest so fitted thresholds keep their digest) and `parse_rerank_response`. `tests/fixtures/r3_depth_inventory.json:2458` (client answer body) must lose its row.
+- **Budget sources (Q5):** the member caps in the committed profiles (restorer 2 GiB VRAM / 4 GiB RAM, reranker 3 GiB / 6 GiB) are kept unchanged, as are the pool footprints (the pool comment says the footprints equal the caps; they are not measurements, contrary to the PM brief's reading). Measured peaks exist in canonical `runs/`: reranker Qwen3-Reranker-0.6B float16 on the 8 GB board, `runs/concept-d-exp/d27-report.json` `peak_vram_reserved_bytes` 1 839 202 304 (pair tokens max 434, pool profile dev-8gb); restorer vit5 float32, `runs/concept-b6b/rs26-fit.out` `peak_vram_reserved_bytes` 950 009 856 (592 model calls). Both are below their kept caps. Reserve 1 GiB each is unmeasured (audit example). `cpu_threads` 1 each = the pool footprint value (a pool value; not applied per member, `torch.set_num_threads` is process-wide).
+- **Shape:** new `pool_member_resources.py` (capability tables, `MEMBER_REMOVED_RESOURCE_KEYS`, device/budget helpers). `RerankerServiceSettings` / `RestorerSettings` take `resources` + `gpu_lease`, derived `device_ids`, `max_ram_bytes`, `gpu_sharing`, `vram_budget_bytes(device)`; lease wait must be shorter than `load_timeout_seconds` (the lease is awaited while the pool loads). `RerankerProfile` keeps `service` only and refuses `client` by name. Both backends admit with `admit_free(budget, reserve, free)` and cap `max_memory` per device from the block.
+- **Host:** `HostServiceKind` gains `restorer`; `host_service_set._member_claims` is the shared claim loop (service members unchanged: same errors, same host-ref check); pool members read their own profile through `_pool_member_claim` and name no host file (their example profiles are shared by the 8 GB and H200 pools). `validate_pool_host_members` (called from `concept_model_pool._check_host`): a host listing neither member declares no pool claim; listing one requires both under this pool's profiles; then `admit_static` runs over the whole set. `validate_host_service_set(..., 'reranker'|'restorer')` is refused (they are never a serving process).
+- Open (superseded by the next entry): profiles and host files, tests, allowlist/EXTRA_ROOTS, depth fixture row, docs, hash scopes, golden digests, lint/type, mutants, report.
+
+**Progress checkpoint 2 (context ~360K; pick up here after a compaction):**
+- Runner: `bash .tmp/b4/run_tests.sh <tests>` (test_slot, `-n 2`, ANTHROPIC_* cleared, basetemp under `.tmp/b4/`). Probe scripts in `.tmp/b4/` (`import_check.py`, `probe_admission.py`). Commands always `cd` into the worktree first.
+- Done (src): `resource_settings` (proof kind), `resource_admission` (kind `restorer`, idle mapping), new `pool_member_resources.py`, `reranker.py` rewritten (profile only), `diacritics_restoration.py`, both backends (`admit_free`, per-device `max_memory`), `concept_model_pool.py` (`_member_caps` via `_resource_caps`, `allocator_probe` + `_prove_allocator_zero` in the stopper, `validate_pool_host_members` call in `_check_host`), `concept_pool_loaders.py` (`cuda_allocated_bytes`), `knowledge_server.py` (probe wired for real factories only), `host_service_set.py` (`POOL_MEMBER_KINDS`, `_member_claims`, `_load_member_claim`, `_pool_member_claim`, `validate_pool_host_members`). Import check: no cycle; import origin is the worktree.
+- Done (profiles): `configs/services/reranker.example.yaml`, `configs/services/diacritics-restorer.example.yaml` (resources + gpu_lease, comments name the measured peaks; host files untouched per PM answer 1).
+- Done (tests): `tests/support/pool_member_profiles.py` (`to_cpu`, `set_vram_budget`, `set_ram_budget`); `test_diacritics_restoration`, `test_qwen_reranker_backend`, `test_concept_model_pool` (`_own_caps`) migrated; `test_reranker.py` rewritten as profile-only (client tests deleted with the client). 269 tests across those files + `test_concept_pool_loaders` + `test_concept_pool_owned_load` pass.
+- **Finding (Q5):** `probe_admission.py` shows the committed 8 GB host with DINO + two OCR readers + reranker + restorer is **refused** by `admit_static` ("dino ... holding it plus the idle members' resident bytes exceed its total": DINO 7 GiB holding + the pool members' two idle contexts + others exceed 7.96 GiB). The pool-only host (reranker + restorer) is admitted. Per PM answer 5 the committed host files stay unchanged and the pool members are not added to them; admission is proven with labelled fixtures.
+- Still to do: new test file `tests/unit/test_pool_member_resources.py` (shape per key for both members: committed values, override, missing key, invalid value, removed keys, no ceiling; host admission: pool-only host exact boundary 5 GiB / one byte under, refused combined 8 GB set, partial/other-profile/lease-dir/undeclared-GPU refusals, member via a service host, `restorer` kind, proof-kind idle residency; pool proof: probe zero/nonzero/None/bool, only after last close, retry repeats the check, lease kept on failure); replace `test_a_reranker_member_is_refused_by_name_until_b4` in `test_host_service_set_b2.py`; remove the client row from `tests/fixtures/r3_depth_inventory.json:2458`; update allowlist rows (RerankerProfile/RestorerSettings -> EXTRA_ROOTS if the tracker can follow, else corrected skip rows) and look at `test_config_key_effect*`; run inventory/hash-scope/golden/manifests tests; docs (`docs/gpu-execution.md`, audit note section 3 and B4 row, `R3-ocr-readers.md`, `configs/README.md:546`, contracts only if they mention the client); lint/format/flake8/mypy win32+linux; 3-8 mutants on a scratch copy; Configuration audit report; cleanup `.tmp/b4`.
+
+**Progress checkpoint 3 (context ~300K; pick up here after a compaction):**
+- Done since checkpoint 2: `tests/unit/test_pool_member_resources.py` (shape per key for both members, removed keys by name, CPU form, host admission incl. exact 5 GiB boundary, partial/duplicate/other-profile/lease-dir/undeclared-GPU refusals, OCR beside the pool members, pool proof with labelled doubles incl. a warm two-member overlap); `test_host_service_set_b2` reranker-refusal test replaced by two pool-member tests; `r3_depth_inventory.json` lost the two client rows; `config_effect_allowlist.py`: `RerankerProfile` and `RestorerSettings` moved from `SKIPPED_ROOTS` to `EXTRA_ROOTS`, PINS rows for both `family` keys (snapshot checks now compare the family: `qwen_reranker_artifacts.py`, `diacritics_restoration.py`), one validation-gate row (`RestorerSettings.allow_download`, new test `test_a_restorer_that_downloads_is_refused`), two DERIVATIONS (`gpu_sharing` of both members); `pool_member_resources.py` added to the four evidence manifests (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`); `test_retrieval_eval_cli.py` helpers migrated (CPU form, `gpu_lease`, two-GPU rows now refused at profile load with ValueError "one device"); docs updated (configs/README, gpu-execution, audit note incl. the superseded Paddle row, R3-ocr-readers, R3-concept-wiring, notes README, implementation-notes B4 section, follow-up task Q5 status).
+- Checks run (Windows, venv, test_slot -n 2, ANTHROPIC_* cleared): broad run 1 (38 files incl. hash scopes, golden, key-effect, depth, inventory, r1 manifests): `102 failed, 2112 passed, 1 skipped`, all 102 in `test_retrieval_eval_cli.py` (helpers on the old shape, fixed); rerun of cli + new + reranker + host-set + restorer files: `481 passed`. `ruff check` all passed; `ruff format --check`: `25 files already formatted`; `flake8` exit 0; `mypy --platform win32` and `--platform linux` on `src/image_correction`: `Success: no issues found in 371 source files`; `eol_check` clean; new files have no CR.
+- Running: mutants (`.tmp/b4/run_mutants.sh`, log `.tmp/b4/mutants.log`, scratch copy `.tmp/b4/mut`): M0 origin control, M1 reserve dropped from reranker admission, M3 proof kind not mapped to an idle context, M4 allocator check inverted, M5/M6 pool guard halves dropped, M8 removed-key refusal disabled, M9 pool host `_check_gpus` skipped, M10 allocator reading type check dropped.
+- Still to do (superseded by the report below): read mutant results (add a test for any survivor), list stale hash scopes (changed sources inside the four manifests), final targeted rerun if anything changes, write `## Batch 9: B4 report` (Configuration audit rows, `not_run`, local-profile key list, PM decisions pending), delete `.tmp/b4`, final reply (~10 lines).
+
+## Batch 9: B4 report (Sonnet 5.5 implementer; head `e3a8a804`, work uncommitted in the worktree; decisions 315, 371, 373, 411, 413; R-254, R-255, R-261)
+
+**Result.** The reranker and the diacritics restorer, in-process members of the knowledge host's `ConceptModelPool` (decision 411), are on the shared `resources` + `gpu_lease` blocks (`pool_member_resources.py`). Their old keys are refused by name. A host file can list both; `validate_pool_host_members` admits them against the board with `admit_static`, and the pool checks its own host set at start. OCR needed no new key (B2 moved it); it is pinned by a test. Every validator-only key of the two members is classified once. The committed 8 GB host files still list no pool member because the combined set does not fit (below). No GPU run.
+
+**Changed files (35 tracked + 3 new).** Source: `resource_settings` (proof kind), `resource_admission` (kind `restorer`, idle mapping), new `pool_member_resources`, `reranker` (profile only, client deleted), `diacritics_restoration`, `qwen_reranker_backend` / `diacritics_restorer_backend` (`admit_free`, per-device `max_memory`), `qwen_reranker_artifacts` (family pin), `concept_model_pool` (allocator proof, pool host check), `concept_pool_loaders` (`cuda_allocated_bytes`), `knowledge_server` (probe for real factories), `host_service_set`, and the four evidence manifests (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`). Profiles: `reranker.example.yaml`, `diacritics-restorer.example.yaml`. Tests: new `test_pool_member_resources.py`, `tests/support/pool_member_profiles.py`; changed `test_reranker` (rewritten, client tests deleted with the client), `test_diacritics_restoration`, `test_qwen_reranker_backend`, `test_concept_model_pool`, `test_host_service_set_b2`, `test_retrieval_eval_cli`, `test_knowledge_concept_composition`, `config_effect_allowlist.py`, `r3_depth_inventory.json`. Docs: `configs/README.md`, `docs/gpu-execution.md`, audit note, `R3-ocr-readers.md`, `R3-concept-wiring.md`, `docs/note/README.md`, `implementation-notes.md`, the follow-up task's Q5 status line.
+
+### B4 checks (Windows 11, project `.venv`, test_slot, `-n 2`, `ANTHROPIC_*` cleared, `PYTHONNOUSERSITE=1`)
+
+| Check | Result |
+|---|---|
+| Broad run 1 (38 files: every changed test + `test_auto_reference_reader_inventory`, `test_json_inventory_indirection`, `test_json_depth`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_config_key_effect`, `test_r1_cli_manifests` + neighbours) | `102 failed, 2112 passed, 1 skipped`; all 102 in `test_retrieval_eval_cli.py` (its helpers wrote the old shape). Fixed. Before it, the first targeted runs found: 16 evidence-scope failures (`pool_member_resources.py` missing from the manifests), 1 depth-inventory failure (two client rows), 2 detector failures (below). All fixed and rerun green. |
+| cli + new + reranker + host-set + restorer files | `481 passed` |
+| Final targeted rerun (pool, host set, pool loaders, owned load, reranker, restorer, reranker backend, key-effect, depth, inventory indirection, knowledge server, resource admission) | `952 passed, 2 warnings` |
+| Hash scopes, golden digests, reader inventory, r1 manifests, non-runtime profiles (final run 4) | `161 passed in 273.01s` |
+| New composition test (probe only for real factories) | `7 passed, 1 warning` (the whole file; the warning is a Starlette deprecation) |
+| `ruff check` (same 26 files, final run) | `All checks passed!` (first run: 11 findings, fixed: E501 x7, RUF022, SIM300, RUF043) |
+| `ruff format --check` (all 26 changed or new Python files, final run after the last edit) | `26 files already formatted` (first run: `3 files would be reformatted`; fixed) |
+| `flake8` | exit 0 |
+| `mypy` strict `src/image_correction` `--platform win32` and `--platform linux` | both `Success: no issues found in 371 source files` (first run: 1 error, `load_service_settings` got the new pool kinds; fixed with an explicit refusal branch) |
+| `eol_check.py` on every tracked changed file | `clean`; the three new files contain no CR |
+
+### B4 mutants (decision 110; scratch copy `.tmp/b4/mut` of src/tests/prompts/configs/contracts/scripts/tasks plus `pyproject.toml`; focused tests, `-x`, 2 workers)
+
+| Id | Mutation | Focused tests | Result |
+|---|---|---|---|
+| M0 | origin control: `raise ImportError` appended to `pool_member_resources` | `test_pool_member_resources` | killed (collection error, so the harness imports the scratch copy) |
+| M1 | reranker admission drops the reserve (`0` for `gpu_reserve_bytes`) | `test_qwen_reranker_backend` | survived, then **killed** by new `test_the_vram_admission_needs_the_budget_plus_the_profile_reserve_free` (equality and one byte under, committed and 3 GiB reserve); the restorer twin is killed by its own copy |
+| M3 | `allocator_zero_on_drain` no longer maps to an idle context | pool-member and resource-admission tests | killed (exact 5 GiB boundary) |
+| M4 | allocator check inverted (`!= 0` to `== 0`) | `test_pool_member_resources` | killed |
+| M5 | pool guard drops "a model is still loaded" | same | killed (probe count in the two-member warm test) |
+| M6 | pool guard drops "a load is reserved" | pool-member and pool tests | survived, then **killed** by new `test_no_proof_runs_while_a_peer_is_loading` (restorer idle-stopped while the reranker's load is gated). My first draft of that test (eviction by `max_resident_workers`) failed on the real code, because the eviction runs before the reservation; it was rewritten and then verified against both the real code (pass) and the mutant (fail) |
+| M8 | removed-key refusal disabled for the restorer | pool-member and restorer tests | killed |
+| M9 | pool host admission skips `_check_gpus` | `test_pool_member_resources` | killed |
+| M10 | allocator reading accepts a non-int | `test_pool_member_resources` | killed |
+
+### B4 Configuration audit
+
+Each row names its override (non-default) test and its refusal test. "both" is the reranker and the restorer, parametrized in `test_pool_member_resources.py` (PMR) unless another file is named.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override test / refusal test | Class |
+|---|---|---|---|---|---|
+| Device and GPU id | `resources.device`, `resources.gpu_ids` | `cuda` with exactly one id, or `cpu` with none; the id must match the pool's device | both: cuda, GPU 0; CPU form via `to_cpu` | PMR `test_another_gpu_is_a_profile_value`, `test_the_cpu_form_takes_no_gpu_values_and_keeps_its_budgets` / rows `two GPUs`, `unknown device`, `budget for another GPU`, `test_a_cpu_block_refuses_a_lease_a_gpu_share_and_an_unsupported_proof`; cli tests `one device` (reranker, restorer) | configurable |
+| Workers per GPU | `resources.workers_per_gpu` | must be 1 (the pool loads one model per device) | both: 1 | n/a (single allowed value) / rows `two workers`, `zero workers` | protocol-bound (pool design; not a deployment choice) |
+| VRAM budget per GPU | `resources.gpu_vram_budget_bytes` | positive, keys equal `gpu_ids`, no ceiling | reranker 3 GiB, restorer 2 GiB (the member caps they always carried; measured peaks 1 839 202 304 and 950 009 856 bytes in comments) | PMR `test_resource_values_are_deployment_choices_with_no_source_ceiling` (10^13), backend `..._needs_the_budget_plus_the_profile_reserve_free` (both files) / rows `zero budget`, missing key | configurable |
+| Reserve | `resources.gpu_reserve_bytes` | integer >= 0 | both: 1 GiB (unmeasured, labelled) | same tests (10^12; reserve 3 GiB in admission) / row `negative reserve`, missing key | configurable |
+| RAM budget, CPU threads | `resources.ram_budget_bytes`, `resources.cpu_threads` | positive integers; the pool refuses a footprint below them | reranker 6 GiB, restorer 4 GiB; threads 1 | PMR override (10^15 RAM, 4096 threads); `test_the_cpu_form...` / rows `zero RAM`, `zero threads`, `float RAM`; `test_concept_model_pool` member-cap tests | configurable (`cpu_threads` is only the pool's cap check; torch threads are process-wide) |
+| Share | `resources.share` | cuda `time_shared` only (`exclusive` is the `dedicated` mode the pool refuses; `budgeted` needs an enforced cap and a ledger entry the pool lacks); cpu `exclusive` | both: `time_shared` | n/a (single allowed value) / rows `exclusive share`, `budgeted share`, CPU `time_shared` | safety-bound (capability table) |
+| Cap kind | `resources.cap` | `none` only (neither backend sets an allocator cap; placement is HF `max_memory` plus a free-memory check) | both: `none` | n/a / rows for the three other caps | safety-bound (truthfulness) |
+| Unload and proof | `resources.lifecycle.*` | `on_drain`, idle `null`, release proof `allocator_zero_on_drain` only | both | n/a / rows `warm unload`, `process exit proof`, `per-service allocator proof`, missing lifecycle keys | safety-bound (the pool owns residency; warm stays the pool's approved `warm_pool`) |
+| Lease placement | `gpu_lease.lease_directory`, `.lease_timeout_seconds`, `.host_service_set` | timeout finite, > 0, shorter than `load_timeout_seconds`; none on a CPU block; required on cuda | both: `./.tmp/gpu-leases`, 60.0, `null` (the pool's own host reference is authoritative) | PMR override (other directory, 299.0 s) / `test_a_lease_timeout_at_or_over_the_load_deadline_is_refused` (300, 301, 0, nan), missing keys, `test_a_gpu_member_without_a_lease_block_is_refused`, CPU lease row | configurable |
+| Removed keys | `device_ids`, `max_ram_bytes`, `max_vram_bytes_per_worker`, `gpu_sharing` (both); `unload_when_idle`, `idle_timeout_seconds`, `api`, `client`, `max_concurrent_requests`, `max_queue_requests` (reranker) | refused by name, with where the value moved | n/a | n/a / PMR `test_a_pre_resources_key_is_refused_by_name`, `test_the_renamed_keys_say_where_they_moved`, `test_reranker.py` removed-keys rows and `test_the_client_block_is_refused_by_name` | n/a (removed) |
+| Host kinds | host `members[].kind` `reranker`, `restorer` | in-process pool members: both or neither, under the pool's profiles; never a serving process | committed host files list none | PMR `test_a_pool_only_host_admits_exactly_its_largest_phase...`, `test_a_serving_member_of_a_host_set_sees_the_pool_claims` / partial, other profile, duplicate kind, `test_a_pool_member_is_never_a_serving_process_of_a_host_set`, missing profile file | protocol-bound (vocabulary) |
+| Host admission | host `gpus[].vram_total_bytes` against the member claims | `admit_static`: budget + reserve per phase plus the peer's idle context | pool-only host: admitted at exactly 5 GiB | PMR `test_a_budget_edit_moves_the_admission_boundary` / 5 GiB - 1 refused; `test_the_committed_8gb_set_beside_both_pool_members_is_refused_for_bytes`; undeclared GPU; lease-directory mismatches | configurable (profile and host values) |
+| Backend admission | derived from `resources` | free memory >= budget + reserve (`admit_free`), `max_memory` per device | n/a | boundary tests in `test_qwen_reranker_backend` and `test_diacritics_restoration` / one byte under refused (`reranker_vram_unavailable`, `restorer_vram_unavailable`) | configurable (derived) |
+| Release proof | pool-level, derived | allocator read after the last close and no load reserved; anything but integer 0 keeps the lease; a retry repeats it; no probe, no claim | wired for real factories only | PMR proof tests (zero passes), `test_the_proof_waits_for_the_last_loaded_member`, `test_knowledge_concept_composition.py::test_only_real_member_factories_get_the_allocator_probe` / nonzero, `None`, bool, float, str, negative, probe error, no peer waiting, CPU pool | safety-bound |
+| Model family of the pinned snapshot | `identity.family` (both) | single-value Literal, compared in the snapshot check | both | existing identity tests / `test_a_profile_off_the_pinned_identity_is_refused` | artifact-bound (PINS rows, decision 315) |
+| Restorer download | `allow_download` | refused when true (one pinned, verified snapshot; no runtime download) | `false` | n/a / `test_a_restorer_that_downloads_is_refused` (validation-gate row) | safety-bound |
+| Reranker download | `allow_download` | effective: a CPU profile may download; the GPU example is `false` | `false` | `test_a_cpu_downloading_profile_is_accepted` / `{"allow_download": True}` with a manifest | configurable |
+| OCR | `ocr.resources`, `ocr.gpu_lease` (B2) | `OCR_CAPABILITIES` and host admission | 7 OCR profiles, unchanged | PMR `test_each_committed_ocr_profile_passes_its_table_and_the_set_beside_the_pool` (Surya, Paddle) / `test_ocr_settings.py` capability rows | configurable (no key added) |
+
+**Retained literals in the changed path.** `RERANK_PROTOCOL_VERSION "rerank-v1"`: protocol-bound (score marker in the identity digest, so fitted thresholds keep their digest; pinned by `test_the_score_protocol_marker_stays_in_the_identity_digest`). `_REPOSITORY`, `_REVISION`, `_SHA256`, `_CUDA_DEVICE` patterns and `_MAX_PROFILE_BYTES`: protocol-bound. `POOL_MEMBER_*_CAPABILITIES`: safety-bound (rows above). `QWEN3_RERANKER_FAMILY`, `RESTORER_FAMILY`, model, revision and manifest constants: artifact-bound. `POOL_MEMBER_KINDS`: protocol-bound. GiB sizes in tests: test-only. No `defect` remains in the changed path.
+
+**Detector (U5).** `RerankerProfile` and `RestorerSettings` moved from `SKIPPED_ROOTS` to `EXTRA_ROOTS`. The detector flagged five keys; each is classified once: the two `family` Literals (PINS, artifact-bound; the snapshot checks now compare them), `RestorerSettings.allow_download` (validation-gate row with its refusal test), and `gpu_lease` of both (two DERIVATIONS for the `gpu_sharing` views that `host_service_set` reads). `max_concurrent_requests` and `max_queue_requests` were confirmed unread and removed. No `_RECORD` row named these classes, so none needed removing. `test_config_key_effect` is green.
+
+**Stale hash scopes (U11).** All 16 changed source modules sit inside the five top evidence scopes (`gemini-reference`, `flux-http`, `qwen-http`, `served`, `capacity-one`), so each of their scope hashes changed and any evidence bound to them needs requalification (none is claimed). `qwen-base` and `qwen-service` changed only through `qwen21_qualification.py` (its manifest list). The two member profiles have a new `config_sha256`. Host files and runtime golden digests are unchanged: `test_auto_reference_off_golden` needed no re-pin.
+
+**Ignored local profiles (I opened no ignored file, `.secrets/` or local profile).** A local profile that carries a `reranker:` or `diacritics_restorer:` block must drop `device_ids`, `max_ram_bytes`, `max_vram_bytes_per_worker` and `gpu_sharing` (both), and for the reranker also `unload_when_idle`, `idle_timeout_seconds`, `api`, the top-level `reranker.client`, `max_concurrent_requests` and `max_queue_requests`. It must add `resources` (`device`, `gpu_ids`, `workers_per_gpu`, `gpu_vram_budget_bytes`, `gpu_reserve_bytes`, `ram_budget_bytes`, `cpu_threads`, `share`, `cap`, `lifecycle` with `unload`, `idle_timeout_seconds`, `release_proof`) and `gpu_lease` (`lease_directory`, `lease_timeout_seconds` shorter than `load_timeout_seconds`, `host_service_set`; `null` on a CPU block). A local host file that should admit the pool's members lists both under the pool's profiles.
+
+**Findings for the PM.**
+1. **Combined 8 GB set is refused for bytes.** DINO (6 + 1 GiB) plus the two idle CUDA contexts of the pool members is 9 GiB against the 7.96 GiB board (`probe_admission.py`, `test_the_committed_8gb_set_beside_both_pool_members_is_refused_for_bytes`). Per your answer 5 the committed host files stay unchanged and the budgets were not shrunk. The pool alone fits (5 GiB). A deployment that runs DINO and the pool on one 8 GB board must lower a budget or add the members to its host file after a decision.
+2. **The brief's literal `allocator_zero` was not implemented** (a per-backend check would strand a lease in a healthy warm-pool eviction); pool-level `allocator_zero_on_drain` instead (see the proof case above). The new kind is also a `ResourceReleaseProof` value any later service could use.
+3. **The pool footprints are not measurements.** The pool profile's comment says they equal the member caps. I kept the caps and put the measured peaks (from canonical `runs/`) in the profile comments; the reserve (1 GiB) is unmeasured.
+4. **Unreachable checks left in place.** `scripts/retrieval_eval/rerank_pool.py:815` and `restore_prompts.py:172` (`len(device_ids) != 1`) can no longer fire, because the profile refuses two GPU ids first. Out of scope, so untouched (P3).
+5. **Residual, B5 / GPU round.** The H200 warm pool's 12 GiB residency is checked against the GPU total but not summed with peers in host admission. The `allocator_zero_on_drain` probe is only exercised through labelled doubles; `torch.cuda.memory_allocated` was never called on a GPU.
+6. **Paddle.** The reader runs on Transformers 5.19.0 and torch 2.14.0+cu130; the audit note's `paddlepaddle-gpu` row was a planning-time reading and is marked superseded. No venv, wheel or download was created; the existing `.venv-ocr-paddle` was only listed.
+
+**`not_run`.** Any GPU or H200 run, the real allocator probe, a live Paddle/Surya round, Linux (Ubuntu CI), the full suite, and the 8 GB combined-set live admission.
+
+**PM decisions pending user review.** The pool-level proof kind `allocator_zero_on_drain`; `family` pinned as artifact-bound (a tautological compare beside the Literal, kept so the pin has a reader); `RestorerSettings.allow_download` kept as a validation gate (always false); the host files left unchanged; `lease_timeout_seconds < load_timeout_seconds` as a member rule; `host_service_set: null` in the member profiles.
+
+**Process disclosures.** Five read-only commands began with `cd` to the main checkout root early in the task (no write). Read-only listings of the canonical root (`.venv-ocr-paddle` package names and `pyvenv.cfg`, `models/ocr`, `.cache`) were issued from the worktree. Four tool-guard blocks (inline interpreter, run-time `cp` target, `PYTHONPATH=$(pwd)`, a `<` redirection) stopped commands before they ran. The first draft of `test_no_proof_runs_while_a_peer_is_loading` was wrong and was rewritten (see M6). Scratch under `.tmp/b4/` is deleted at the end.
+
+### B4 handoff
+
+- **Current status:** B4 finish line met on Windows, uncommitted, awaiting review; GPU and Linux rows `not_run`.
+- **What was already done:** everything above; docs updated once.
+- **What the next agent must do:** review the high-risk surface (`concept_model_pool._prove_allocator_zero` and the stop path, `host_service_set.validate_pool_host_members`, the removed `RerankerClient`); the PM runs the Ubuntu CI and decides the combined 8 GB host question.
+- **What must not be repeated:** the batch runs above (record them `not_run`, superseded) and the mutant runs unless the target changed.
+
+## Batch 9: B4 fix round 1 report (Sonnet 5.5 implementer; head `8338bc6c`, work uncommitted; decisions 112, 130, 315, 336, 411, 414; R-254, R-261; Step 0 `trivial`)
+
+Input: `tasks/R3_SERVICE_RESOURCES_B4_REVIEW.md` (Sonnet, RETURN: F1-F7) and Gemini's review (READY, P3 1-3). The full deduplicated list is fixed in this one attempt. Every P2 has a test that failed first: red baseline = `HEAD` sources in a scratch copy with the new tests on top. No GPU, network, paid call, install or Git write.
+
+### Findings
+
+| Id | Sev | Fix | Test |
+|---|---|---|---|
+| F1 | P2 | `peer_lease_labels` maps the host kinds `reranker`/`restorer` to the one label the pool publishes (`CONCEPT_POOL_LEASE_LABEL`, moved to `gpu_lease.py` beside the other protocol labels), then subtracts the caller's own label. The pool has no peer from its members; sam3, editor and the execution manager see one peer, `concept-models`, not two labels nobody publishes | `test_pool_members_listed_by_a_host_are_not_lease_peers`, `test_a_warm_pool_stays_warm_on_a_host_that_lists_its_members` (real file lease; the pool stays `running` after a use) |
+| F2 | P2 | On demand, `_starter` keeps its lease in `_held` from acquisition and no longer releases it in an `except`; the manager's cleanup `stop` after a failed, timed-out or cancelled start probes first and releases only on integer 0. `_prove_allocator_zero` ignores the stopping member's own reservation (other members' reservations still skip the probe), and an on-demand member that never took its lease is not probed. A non-zero, non-int, `False`, `True`, `None`, string, negative or raising probe keeps the lease; the retry (next use or `aclose`) repeats the probe | on demand: `test_a_failed_on_demand_load_keeps_the_lease_until_the_allocator_reads_zero` (6 answers x error/timeout), `..._that_left_nothing_releases_the_lease`, `test_a_cancelled_on_demand_load_keeps_the_lease_while_bytes_remain`, `test_a_lease_that_was_never_taken_is_not_probed_or_blamed`; warm: `test_a_failed_warm_load_keeps_the_host_lease_until_the_allocator_reads_zero` (6 answers), `..._that_left_nothing_releases_the_host_lease`, `..._beside_a_peer_that_is_loading_is_not_probed`; property `test_property_the_host_lease_goes_back_only_on_an_integer_zero_after_a_failed_load` |
+| F3 | P2 | **One source of truth: the pool's `gpu_sharing`** takes the lease for every member. A member's `gpu_lease.host_service_set` must be `null` (refused by name, saying the host file is the pool's `gpu_sharing.host_service_set`; `validate_pool_member_host_set`), and its `lease_directory`/`lease_timeout_seconds` must equal the pool's: `load_pool_profiles` and `rerank_pool.py` share one `lease_terms` (mode, directory, timeout) and refuse a difference naming both. Removal of the member keys was rejected: `restore_prompts.py` takes the restorer's own lease from `settings.gpu_sharing` (no pool there), so its timeout is effective on that path, and one member profile serves both the 8 GB and the H200 pool | `test_a_member_host_service_set_is_refused_with_where_the_value_lives` (both members), `test_a_member_lease_timeout_other_than_the_pools_is_refused_naming_both` (59.0, 61.0), the existing directory-mismatch tests |
+| F4 | P3 | Explicit, not unblocked: on demand a member whose stop failed keeps the lease (fail-closed), so its peer is refused at once by name (`_refuse_stranded_peer`) instead of waiting out the lease timeout anonymously; the stranded member is reaped, and its proof repeated, by its own next use or `aclose`. Unblocking the peer was rejected because the stranded member's bytes are unproven. A warm pool already names the blocker through admission | `test_a_member_stranded_by_an_unproven_release_blocks_its_peer_by_name` |
+| F5 | P3 | `False` added to the parametrized probe answers (the code was right; the test gap let the review's mutant M3 survive) | `test_an_allocator_that_is_not_an_integer_zero_keeps_the_lease[False]`; mutant M2 below |
+| F6 | P3 | `configs/README.md` lines 313-314 reworded: pool members carry `host_service_set: null`; the proof reads "before the lease is handed back", not "every release" | docs |
+| F7 / G2 | P3 | **Labelled residual, no fix:** the H200 warm 12 GiB residency is checked against the GPU total but not summed with peers in host admission (the H200 has the margin, the 8 GB board lists no member). Recorded in `implementation-notes.md` | n/a |
+| G1 | P3 | Removed the two unreachable `len(device_ids) != 1` checks (`rerank_pool.py`, `restore_prompts.py`): the member profile refuses two GPU ids and a CUDA block has one, so `device_ids[0]` is the only device. A one-line comment says so; no test referenced the messages | n/a |
+| G3 | P3 | **Kept, no change:** `identity.family != QWEN3_RERANKER_FAMILY` (and the restorer twin) is the artifact pin's reader beside the model, revision and manifest compares in one chain, and the config-effect detector registers it (`config_effect_allowlist.py`, row `qwen_reranker_artifacts.py|verify_qwen3_reranker_snapshot`). Already a PM decision pending review | n/a |
+
+**Residuals, labelled.** (1) H200 warm 12 GiB not summed with peers (F7). (2) A warm peer whose load is reserved but whose record is not yet `STARTING` makes the stopping member skip its probe for a few event-loop steps, so the manager can drop the lease unproven in that window; closing it needs an async state check in the stopper (not done: nothing is allocated in that window, so no concrete wrong result). (3) In a warm pool a start whose shared-lease wait itself fails settles `STOPPED` without a probe (this member loaded nothing). (4) The real `torch.cuda.memory_allocated` probe is still `not_run`.
+
+### Class sweep (decision 130)
+
+- **F1, host-file vocabulary versus lease-protocol labels.** Every reader of `host.members`/`HostMember` in `src` (grep): `peer_lease_labels` (fixed once; its callers are the pool, `editor_service`, `sam3_service` and the execution manager in `resources.py`, all fixed through it), `_member_claims`, `_load_member_claim`, `validate_pool_host_members` (all already branch on `POOL_MEMBER_KINDS`), `_member_claim` (refuses pool kinds as a serving process), `_label` (a ledger label, not a lease protocol label). No other reader assumes a serving process.
+- **F2, release without proof.** Every site that gives a GPU lease back in the pool: `_starter` except (removed), `_stopper` (proof first, release last), the manager's `_drop_gpu_lease` (only after a stop settled `STOPPED`, which in the pool means the proof passed; the exception is residual 3), `_close` (reaps `STOP_FAILED` through the stopper). `AsyncResourceLease.release` in `use`/`_load` returns the manager lease, not the GPU. Paths now tested: clean stop, failed close, failed load, timeout, cancellation, eviction (existing `_make_room` stop), reap on retry, probe error, every non-int form.
+- **F3, a key that governs nothing on the path it names.** Member lease keys: `lease_directory` (compared with the pool's and the host file's: effective), `lease_timeout_seconds` (effective alone in the standalone harness, equal to the pool's everywhere else), `host_service_set` (nothing reads it: must be `null`). The other member keys were classified in the B4 audit and are unchanged.
+
+### Checks (Windows 11, project `.venv`, `test_slot`, `ANTHROPIC_*` cleared, `PYTHONNOUSERSITE=1`, once each)
+
+| Check | Result |
+|---|---|
+| Red baseline (`HEAD` sources, new tests) | `29 failed, 155 passed, 1 warning, 1 error`; 11 tests red: `test_a_cancelled_on_demand_load_keeps_the_lease_while_bytes_remain`, `test_a_failed_on_demand_load_keeps_the_lease_until_the_allocator_reads_zero`, `test_a_failed_warm_load_keeps_the_host_lease_until_the_allocator_reads_zero`, `test_a_failed_warm_load_that_left_nothing_releases_the_host_lease`, `test_a_lease_that_was_never_taken_is_not_probed_or_blamed`, `test_a_member_host_service_set_is_refused_with_where_the_value_lives`, `test_a_member_lease_timeout_other_than_the_pools_is_refused_naming_both`, `test_a_member_stranded_by_an_unproven_release_blocks_its_peer_by_name`, `test_a_warm_pool_stays_warm_on_a_host_that_lists_its_members`, `test_pool_members_listed_by_a_host_are_not_lease_peers`, the property test. The `False` row passes on `HEAD` (test gap only) |
+| `test_pool_member_resources.py` (final) | `171 passed`; both new files together were `183 passed` before the property test was added |
+| Neighbours (pool, owned load, host set b2, reranker, restorer, retrieval eval cli, editor and SAM warm pools, shared-GPU warm resources, gpu lease, resource admission, concept wiring, knowledge composition, reranker backend) | `977 passed, 1 skipped, 2 warnings` |
+| Config effect, key effect, off golden, concept stack parity, non-runtime profiles, served evidence, h200 profile, embedding resources, ocr settings | `530 passed` |
+| Reader inventory, evidence hash scopes, r1 manifests, json inventory indirection | `337 passed` (no re-pin: scope hashes are computed, and `gpu_lease.py` and `host_service_set.py` were already inside the stale scopes) |
+| `--hypothesis-profile=explore` (pool, restorer, owned load, resource admission) | `321 passed`; the new property alone under `explore`: `1 passed` |
+| `ruff check` (11 changed Python files) | `All checks passed!` (first run: E501 x2 and I001 in `host_service_set.py`; fixed) |
+| `ruff format --check` | `11 files already formatted` (first run reformatted one test file) |
+| `flake8` | exit 0 (first run: two E501; fixed) |
+| `mypy` strict `src/image_correction`, `--platform win32` and `--platform linux` | both `Success: no issues found in 371 source files` |
+| `eol_check.py` | `clean` (my first edit script wrote CRLF into `reranker.py` and `diacritics_restoration.py`; fixed with `--fix`) |
+
+### Mutants (decision 110; scratch copy `.tmp/b4-fix1/mut`, import origin checked under the scratch `src`; the two focused test files, `-x`)
+
+| Id | Mutation | Result |
+|---|---|---|
+| M1 | own reservation counts again (`if self._reserved`) | killed (`test_a_failed_warm_load_keeps_the_host_lease...[123456]`) |
+| M2 | `type(allocated) is not int` to `not isinstance(allocated, int)` (the review's M3) | killed (`[False]`) |
+| M3 | probe even without a taken lease (guard removed) | killed (`..._never_taken_is_not_probed_or_blamed`) |
+| M4 | starter releases its lease in an `except` before the proof (the F2 defect) | killed (`..._failed_on_demand_load_keeps_the_lease...[error-123456]`) |
+| M5 | pool kinds stay raw peer labels (the F1 defect) | killed (`..._are_not_lease_peers`) |
+| M6 | stranded-peer refusal never fires | killed (`..._stranded_by_an_unproven_release...`) |
+| M7 | `lease_terms` drops the timeout | killed (`..._lease_timeout_other_than_the_pools...[59.0]`) |
+| M8 | member host-set rule inverted | killed (first by the committed-profile test, because of `-x`; the dedicated refusal test is red on `HEAD` too) |
+
+### Configuration audit: rows changed
+
+| Row | Before | After |
+|---|---|---|
+| Lease placement (`gpu_lease.*`) | timeout shorter than the load deadline; `host_service_set` `null` by convention; the pool's own `gpu_sharing` set the wait, so the member timeout was validated only | `lease_directory` and `lease_timeout_seconds` must **equal the pool's `gpu_sharing`** (`load_pool_profiles`, `rerank_pool.py`; the refusal names both values; test rows `59.0`, `61.0`, directory); `host_service_set` **must be `null`** (the refusal says where the value lives; both members). Override test: the PMR override (other directory, 299.0 s) is still a valid member profile, and the pool-side equality is the second half. Class: configurable (one value, two profiles that must agree); effective alone only in `restore_prompts.py` |
+| Release proof | after the last close, no load reserved | before every lease release: after the last close **and after a failed, timed-out or cancelled load**; own reservation excluded; a member without a taken lease is not probed. Tests as in F2. Class: safety-bound |
+| Host kinds / peer labels | `reranker`, `restorer` listed as raw peer kinds | resolved to `concept-models` for every reader (peer-label tests). Class: protocol-bound (vocabulary) |
+| New behaviour: stranded member | silent lease timeout for the peer | peer refused by name; reaped on the stranded member's next use or `aclose`. Class: safety-bound |
+| Retained literal | `CONCEPT_POOL_LEASE_LABEL "concept-models"` in `concept_model_pool.py` | moved to `gpu_lease.py` (protocol-bound, a lease marker label), re-exported by `concept_model_pool` |
+
+No `defect` literal remains in the changed path.
+
+### Changed files (this round)
+
+Source: `concept_model_pool.py`, `gpu_lease.py`, `host_service_set.py`, `pool_member_resources.py`, `reranker.py`, `diacritics_restoration.py`, `concept_pool_loaders.py`, `scripts/retrieval_eval/rerank_pool.py`, `scripts/retrieval_eval/restore_prompts.py`. Tests: `test_pool_member_resources.py`, `test_concept_pool_loaders.py`. Docs: `configs/README.md` (lines 313-314), `docs/gpu-execution.md` (pool-member bullet), `implementation-notes.md` (B4 section), this report. `tasks/R3_SERVICE_RESOURCES_B4_REVIEW.md` is the untracked reviewer file, kept unchanged.
+
+### `not_run`
+
+GPU, H200, a real `torch.cuda.memory_allocated` probe, Linux (Ubuntu CI), the full suite, any network or paid call. The earlier batch runs on unchanged bytes were not repeated (superseded by the delta runs above).
+
+**Process disclosures.** Two commands were blocked by the tool guard before they ran (an inline `python -` and a shell append to this file); I used Grep/Read and the Edit tool instead. Scratch under `.tmp/b4-fix1/` is deleted at the end. No `.secrets/`, ignored profile or canonical-root file was opened.
+
+### B4 fix round 1 handoff
+
+- **Current status:** F1-F7 and Gemini 1-3 addressed; uncommitted in the worktree; re-review the delta only.
+- **What was already done:** everything above; docs updated once.
+- **What the next agent must do:** review the delta (`concept_model_pool._starter/_stopper/_prove_allocator_zero/_refuse_stranded_peer`, `host_service_set.peer_lease_labels`, `concept_pool_loaders.lease_terms`); the PM runs the Ubuntu CI and decides the pending items (member lease timeout equal to the pool's, residual 2).
+- **What must not be repeated:** the broad runs above on unchanged bytes, and the mutant runs unless the target changed.
+
 ## Batch 5: S1 fix round 1 Step 0
 
 Sonnet 5.5 fresh implementer, worktree `r3-svcres-s1` (head `a8e61a63`); decisions 112, 130, 336, 413; R-254, R-261. Inputs read: `R3_SERVICE_RESOURCES_S1_REVIEW.md` (F1 P1, F2-F8 P3), the Gemini review (P3-1, P3-2), `## Batch 5: S1 report`, `knowledge_api.py:493-645`. No file other than this one is edited before approval.

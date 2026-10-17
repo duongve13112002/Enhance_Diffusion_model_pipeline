@@ -857,6 +857,8 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
             "device": backend.device,
             "dtype": backend.dtype,
             "gpu_id": backend.gpu_id,
+            "vram_budget_bytes": backend.vram_budget_bytes,
+            "vram_reserve_bytes": backend.vram_reserve_bytes,
             "source_min_side": backend.source_min_side,
             "source_max_side": backend.source_max_side,
             "source_max_pixels": backend.source_max_pixels,

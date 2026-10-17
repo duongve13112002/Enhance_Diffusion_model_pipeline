@@ -49,7 +49,12 @@ from image_correction.local_editor import (
     LocalEditorError,
 )
 from image_correction.paths import ProjectPaths
-from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from image_correction.resource_envelope import (
+    DeviceMemory,
+    HostMemory,
+    ResourceAdmissionError,
+    ResourceInventory,
+)
 from tests.config_factories import make_editor_service_config
 
 
@@ -476,9 +481,6 @@ def test_settings_build_every_selected_gpu_worker_without_loading_models(
         weellm_revision=None,
         weellm_prefetch=None,
         weellm_cache_to_ram=None,
-        weellm_vram_budget_gb=None,
-        weellm_vram_reserve_gb=None,
-        weellm_ram_budget_gb=None,
     )
     settings = LocalEditorSettings.model_validate(payload)
     resolved = SimpleNamespace(
@@ -561,12 +563,11 @@ def test_non_default_flux_resource_budgets_reach_the_transient_process(
     configured = resolved_profile.settings.editor.local
     assert configured is not None
     payload = configured.model_dump(mode="python")
-    payload.update(
-        weellm_prefetch=True,
-        weellm_vram_budget_gb=7.0,
-        weellm_vram_reserve_gb=1.5,
-        weellm_ram_budget_gb=12.0,
-        max_prompt_characters=4_096,
+    gib = 1 << 30
+    payload.update(weellm_prefetch=True, max_prompt_characters=4_096)
+    # Non-default B3 budgets: 5.5 GiB streamed beside a 1.5 GiB reserve, 12 GiB RAM.
+    payload["resources"].update(
+        gpu_vram_budget_bytes={0: 11 << 29}, gpu_reserve_bytes=3 << 29, ram_budget_bytes=12 * gib
     )
     settings = LocalEditorSettings.model_validate(payload)
     resolved = SimpleNamespace(
@@ -583,7 +584,6 @@ def test_non_default_flux_resource_budgets_reach_the_transient_process(
         ),
     )
 
-    gib = 1 << 30
     envelope = editor_resource_envelope_from_settings(
         resolved,
         resource_inventory_probe=lambda _timeout, include_gpus: ResourceInventory(
@@ -597,8 +597,19 @@ def test_non_default_flux_resource_budgets_reach_the_transient_process(
 
     assert isinstance(backend, Flux2BackendConfig)
     assert backend.prefetch is True
-    assert backend.vram_budget_gb == pytest.approx(6.8)
-    assert backend.vram_reserve_gb == 1.5
-    assert backend.ram_budget_gb == pytest.approx(10.2)
+    # B3: exactly the configured bytes; the former 85 % clamp (6.8 / 10.2 GiB) is gone.
+    assert backend.vram_budget_bytes == 11 << 29
+    assert backend.vram_reserve_bytes == 3 << 29
+    assert backend.ram_budget_bytes == 12 * gib
     assert backend.max_prompt_characters == 4_096
-    assert adapter.config.max_process_rss_bytes == int(12 * gib * 0.85)  # type: ignore[union-attr]
+    assert adapter.config.max_process_rss_bytes == 12 * gib  # type: ignore[union-attr]
+
+    # One byte less free GPU memory than budget plus reserve is refused, not clamped.
+    with pytest.raises(ResourceAdmissionError, match="available GPU VRAM"):
+        editor_resource_envelope_from_settings(
+            resolved,
+            resource_inventory_probe=lambda _timeout, include_gpus: ResourceInventory(
+                host=HostMemory(12 * gib, 12 * gib),
+                devices=(DeviceMemory(0, 8 * gib, 7 * gib - 1),) if include_gpus else (),
+            ),
+        )

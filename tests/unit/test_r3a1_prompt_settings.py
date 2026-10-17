@@ -38,7 +38,7 @@ from image_correction.local_editor import (
 )
 from image_correction.paths import ProjectPaths
 from tests.config_factories import make_sdxl_backend_config
-from tests.support.precision import precision_backends
+from tests.support.precision import cuda_allocator_double, precision_backends
 
 ROOT = Path(__file__).resolve().parents[2]
 QWEN_ROUTES = (
@@ -310,7 +310,7 @@ def _torch() -> Any:
         get_float32_matmul_precision=lambda: "highest",
         float16="fp16",
         Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
-        cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
+        cuda=cuda_allocator_double(),
     )
 
 

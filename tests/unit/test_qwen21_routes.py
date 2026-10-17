@@ -157,6 +157,11 @@ def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
     local["inference_steps"] = 12
     # Decision 369 (Q4): a non-default RAM cache choice reaches the worker config.
     local["weellm_cache_to_ram"] = True
+    # B3: non-default byte budgets reach the worker config unchanged (no GB conversion).
+    gpu = local["resources"]["gpu_ids"][0]
+    local["resources"].update(
+        gpu_vram_budget_bytes={gpu: 9 << 29}, gpu_reserve_bytes=1 << 29, ram_budget_bytes=12 << 30
+    )
     # R2 P4b: the dev listener's N = 2 is a profile value; N = 1 is consumed.
     local.update(
         reference_hard_limit=1,
@@ -192,8 +197,6 @@ def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
                 bundle,  # type: ignore[arg-type]
                 settings,
                 gpu_id=0,
-                effective_vram_budget_gb=5.5,
-                effective_ram_budget_gb=12.0,
             )
     finally:
         editor_service_module.Qwen21BackendConfig = original  # type: ignore[misc]
@@ -207,8 +210,9 @@ def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
     assert captured["max_total_reference_pixels"] == 1 * 1536 * 1024
     images = resolved.settings.editor.openai_images_routes["qwen-image-images-edit"]
     assert images.max_reference_images == 1
-    assert captured["vram_budget_gb"] == 5.5
-    assert captured["ram_budget_gb"] == 12.0
+    assert captured["vram_budget_bytes"] == 9 << 29
+    assert captured["vram_reserve_bytes"] == 1 << 29
+    assert captured["ram_budget_bytes"] == 12 << 30
 
 
 def test_dev_qwen_reference_bounds_fail_closed(project_root: Path) -> None:
@@ -371,8 +375,6 @@ def test_qwen_geometry_and_deadline_overrides_load_through_the_yaml_loader(
             bundle,  # type: ignore[arg-type]
             local,
             gpu_id=0,
-            effective_vram_budget_gb=6.0,
-            effective_ram_budget_gb=16.0,
         )
     assert (captured["source_max_side"], captured["source_max_pixels"]) == (1024, 1_048_576)
 

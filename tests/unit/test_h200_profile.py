@@ -67,24 +67,29 @@ def _select_embedding_gpus(payload: dict[str, Any], ids: tuple[int, ...]) -> Non
     resources.update(gpu_ids=ordered, gpu_vram_budget_bytes=dict.fromkeys(ordered, budget))
 
 
+def _select_resource_gpus(section: dict[str, Any], ids: tuple[int, ...]) -> None:
+    """Put a B3 ``resources`` block on ``ids``; each GPU reuses the section's budget."""
+
+    resources = section["resources"]
+    budget = next(iter(resources["gpu_vram_budget_bytes"].values()))
+    ordered = tuple(sorted(ids))
+    resources.update(gpu_ids=ordered, gpu_vram_budget_bytes=dict.fromkeys(ordered, budget))
+
+
 def _set_topology(payload: dict[str, Any], ids: tuple[int, ...]) -> dict[str, Any]:
     """Select ``ids`` for the dispatcher and the managed VLM server together (R-132)."""
 
-    topology = {"gpu_ids": ids, "max_gpu_workers": len(ids)}
-    payload["execution"].update(topology)
-    payload["segmentation"].update(topology)
-    payload["editor"]["local"].update(topology, gpu_count=len(ids))
+    payload["execution"].update(gpu_ids=ids, max_gpu_workers=len(ids))
+    _select_resource_gpus(payload["segmentation"], ids)
     local = payload["editor"]["local"]
+    _select_resource_gpus(local, ids)
     local["max_concurrent_requests"] = max(local["max_concurrent_requests"], len(ids))
     for service in payload["editor"]["local_services"].values():
-        service.update(topology, gpu_count=len(ids))
+        _select_resource_gpus(service, ids)
         service["max_concurrent_requests"] = max(service["max_concurrent_requests"], len(ids))
     _select_embedding_gpus(payload, ids)
-    payload["vision"].update(
-        server_strategy="replicated",
-        server_gpu_devices=tuple(f"CUDA{index}" for index in ids),
-        server_device=None,
-    )
+    payload["vision"]["server_strategy"] = "replicated"
+    _select_resource_gpus(payload["vision"], ids)
     return payload
 
 
@@ -898,14 +903,12 @@ def test_managed_section_outside_the_host_gpus_is_refused(
     """Fix 3: no managed section may name a GPU the host topology does not select."""
 
     payload = _payload(project_root)
-    section(payload).update(gpu_ids=(1,), max_gpu_workers=1)
-    if name != "segmentation":
-        section(payload)["gpu_count"] = 1
+    _select_resource_gpus(section(payload), (1,))
     local = payload["editor"]["local"]
     for mirror in payload["editor"]["local_services"].values():
         # ``editor.local`` may mirror a ``local_services`` entry on one listener URL.
         if name == "editor.local" and mirror["base_url"] == local["base_url"]:
-            mirror.update(gpu_ids=(1,), gpu_count=1, max_gpu_workers=1)
+            _select_resource_gpus(mirror, (1,))
     with pytest.raises(ValidationError, match=r"outside execution.gpu_ids"):
         _validate(payload)
 
@@ -939,10 +942,11 @@ def test_editor_service_gpus_must_be_a_subset_of_the_host_gpus(
     payload = copy.deepcopy(_PAYLOAD)
     _set_topology(payload, tuple(host))
     klein = payload["editor"]["local_services"][KLEIN_SERVICE]
-    klein.update(gpu_ids=tuple(section), gpu_count=len(section), max_gpu_workers=len(section))
+    _select_resource_gpus(klein, tuple(section))
     klein["max_concurrent_requests"] = max(klein["max_concurrent_requests"], len(section))
     if set(section) <= set(host):
-        assert _validate(payload).editor.local_services[KLEIN_SERVICE].gpu_ids == tuple(section)
+        selected = _validate(payload).editor.local_services[KLEIN_SERVICE].gpu_ids
+        assert selected == tuple(sorted(section))
     else:
         with pytest.raises(ValidationError, match=r"outside execution.gpu_ids"):
             _validate(payload)
@@ -955,9 +959,12 @@ def test_standalone_service_profile_is_exempt_from_the_host_gpu_subset(project_r
     """
 
     settings = load_runtime_settings(PROFILE, project_root).settings
-    klein = settings.editor.local_services[KLEIN_SERVICE].model_copy(
-        update={"gpu_ids": (3,), "gpu_count": 1, "max_gpu_workers": 1}
+    current = settings.editor.local_services[KLEIN_SERVICE]
+    assert current.resources is not None and current.vram_budget_bytes is not None
+    on_gpu_3 = current.resources.model_copy(
+        update={"gpu_ids": (3,), "gpu_vram_budget_bytes": {3: current.vram_budget_bytes}}
     )
+    klein = current.model_copy(update={"resources": on_gpu_3})
     editor = settings.editor.model_copy(update={"local_services": {KLEIN_SERVICE: klein}})
     validator = RuntimeSettings.__pydantic_decorators__.model_validators[
         "validate_managed_gpu_sections_fit_the_host"
