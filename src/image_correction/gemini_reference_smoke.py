@@ -285,6 +285,7 @@ IMPLEMENTATION_FILES = (
     "editor_placed_exterior.py",
     "candidate_coordinator.py",
     "cli.py",
+    "external_embedding_probe.py",
     "commit_identity.py",
     "composite_transport.py",
     "concurrency.py",

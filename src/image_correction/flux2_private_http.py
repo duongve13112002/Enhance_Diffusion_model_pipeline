@@ -163,6 +163,7 @@ IMPLEMENTATION_FILES = (
     "reference_generation.py",
     "flux2_private_http.py",
     "cli.py",
+    "external_embedding_probe.py",
     "config.py",
     "private_flux_evaluation.py",
     "process_memory.py",

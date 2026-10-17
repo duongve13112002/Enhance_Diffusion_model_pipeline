@@ -1756,6 +1756,24 @@ def test_plan_refuses_the_profile_default_strength(dev, tmp_path: Path) -> None:
         plan_images_edit_qualification(resolved, **_plan_inputs(sha256, strength=local.strength))
 
 
+def test_the_native_flux_route_keeps_demanding_a_non_default_strength(dev, tmp_path: Path) -> None:
+    """D7 regression: only the global projection drops the strength the listener serves."""
+
+    settings = _flux_with_references(dev, 2, 256, max_total_reference_pixels=512)
+    local = settings.editor.local_services["flux2-klein"]
+    assert "strength" in local.images_edit.extension_fields
+    resolved, sha256 = _tmp_project(dev, tmp_path, settings=settings)
+    pair = _write_references(
+        resolved, (_reference_png((10, 200, 30), (16, 16)), _reference_png((30, 10, 200), (16, 16)))
+    )
+    for strength in (None, local.strength):
+        inputs = _plan_inputs(sha256, route_id=FLUX_ROUTE, strength=strength, references=pair)
+        with pytest.raises(ImagesEditQualificationError, match="strength must be a float"):
+            plan_images_edit_qualification(resolved, **inputs)
+    inputs = _plan_inputs(sha256, route_id=FLUX_ROUTE, strength=0.37, references=pair)
+    assert plan_images_edit_qualification(resolved, **inputs).probe.strength == 0.37
+
+
 _BOARD = {
     "index": 0,
     "name": "test-board",

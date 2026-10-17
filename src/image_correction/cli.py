@@ -66,6 +66,7 @@ from .embedding_live_smoke import (
     run_managed_embedding_live_smoke,
 )
 from .embedding_server import serve_managed_embedding_service
+from .external_embedding_probe import EmbeddingProbeError, run_external_embedding_probe
 from .flux2_artifacts import (
     Flux2ArtifactError,
     bootstrap_flux2_artifact_bundle,
@@ -487,6 +488,16 @@ def _build_parser() -> argparse.ArgumentParser:
     embedding_smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
     embedding_smoke.add_argument("--output-dir", type=Path, required=True)
     embedding_smoke.add_argument("--confirm-live", action="store_true")
+
+    embedding_probe = subparsers.add_parser(
+        "embedding-probe",
+        help="Probe the configured external knowledge embedding service and write its evidence",
+    )
+    embedding_probe.add_argument("--project-root", type=Path, default=Path.cwd())
+    embedding_probe.add_argument("--config", type=Path, required=True)
+    embedding_probe.add_argument("--output-dir", type=Path, required=True)
+    embedding_probe.add_argument("--probe-text", required=True)
+    embedding_probe.add_argument("--confirm-live", action="store_true")
 
     correction_serve = subparsers.add_parser(
         "correction-serve",
@@ -1740,6 +1751,38 @@ def _embedding_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _embedding_probe(args: argparse.Namespace) -> int:
+    try:
+        if not args.confirm_live:
+            raise ConfigurationError("embedding probe requires explicit confirmation")
+        resolved = load_service_settings(args.config, args.project_root, "knowledge")
+        _require_project_environment(resolved)
+        result = run_external_embedding_probe(
+            resolved, output_directory=args.output_dir, probe_text=args.probe_text
+        )
+    except EmbeddingProbeError as error:
+        print(json.dumps({"status": "failed", "reason": error.code, "detail": error.detail}))
+        return 2
+    except (ConfigurationError, KnowledgeRuntimeConfigurationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "embedding_probe_setup"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed",
+                "evidence_path": result.evidence_path,
+                "sha256": result.sha256,
+                "probe_revision": result.probe_revision,
+                "backend_extension_policy": result.backend_extension_policy,
+                "dimensions": result.dimensions,
+                "observed_batch_size": result.observed_batch_size,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def _embedding_live_smoke(args: argparse.Namespace) -> int:
     try:
         if not args.confirm_live:
@@ -2372,6 +2415,8 @@ def main(
         return _embedding_serve(args)
     if args.command == "embedding-live-smoke":
         return _embedding_live_smoke(args)
+    if args.command == "embedding-probe":
+        return _embedding_probe(args)
     if args.command == "correction-serve":
         return _correction_serve(args)
     if args.command == "generation-run":

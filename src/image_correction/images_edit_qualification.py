@@ -690,7 +690,11 @@ def plan_images_edit_qualification(
         raise ImagesEditQualificationError("poll interval is outside its bound")
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
         raise ImagesEditQualificationError("seed is outside its bound")
-    accepts_strength = "strength" in local.images_edit.extension_fields
+    # Decision 299c: the global projection never takes ``strength`` even when the shared
+    # listener lists it for the native route, so the listener list alone cannot demand one.
+    accepts_strength = "strength" in local.images_edit.extension_fields and (
+        not binds_flux_global_projection(binding, local)
+    )
     if accepts_strength:
         if (
             not isinstance(strength, float)
