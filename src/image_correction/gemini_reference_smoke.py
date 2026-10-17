@@ -424,6 +424,7 @@ IMPLEMENTATION_FILES = (
     "resource_admission.py",
     "resource_settings.py",
     "service_signals.py",
+    "service_signal_front.py",
     "store_instance.py",
     "resources.py",
     "result_gate.py",

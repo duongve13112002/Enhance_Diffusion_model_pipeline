@@ -34,6 +34,7 @@ from image_correction.correction_runtime import CorrectionRuntimeError
 from image_correction.editor_contracts import MaskTransport
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_prompt_contract import QWEN_PROMPT_ALGORITHM_REVISION
+from tests.support.signal_doubles import signal_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -758,7 +759,7 @@ def test_server_and_retention_helpers_forward_validated_configuration(monkeypatc
     )
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(ROOT),
-        settings=SimpleNamespace(correction=SimpleNamespace(service=service)),
+        settings=signal_settings(correction=SimpleNamespace(service=service)),
     )
     app = object()
     monkeypatch.setattr(
@@ -774,7 +775,8 @@ def test_server_and_retention_helpers_forward_validated_configuration(monkeypatc
     assert calls[0][0] is app
     # Safety-bound: one server process, never a profile value.
     assert calls[0][1]["workers"] == 1
-    assert calls[0][1]["limit_concurrency"] == 6
+    # The in-app admission is the cap; uvicorn's connection limit would count signal polls (S1).
+    assert "limit_concurrency" not in calls[0][1]
     assert calls[0][1]["timeout_graceful_shutdown"] == 9
     assert calls[0][1]["ws"] == "none"
     # WP12-A1: uvicorn's env-driven proxy trust stays off; plaintext loopback has no TLS.

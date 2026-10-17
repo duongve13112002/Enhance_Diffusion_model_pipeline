@@ -75,6 +75,10 @@ verification:
 service_profile: null
 scaling:
   max_replicas: 1
+signals:
+  retry_after_seconds: 5
+  metrics_enabled: false
+  ready_public: false
 editor:
   gemini: null
   local: null

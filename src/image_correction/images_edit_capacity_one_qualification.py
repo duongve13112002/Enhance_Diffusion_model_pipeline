@@ -16,14 +16,12 @@ Decision 56: a Qwen-Image-2.1 listener that serves one request at a time (2048x2
 * afterwards the scheduler has admitted and completed exactly one request and released the
   model.
 
-There is no micro-batching and no concurrent round to measure. Uvicorn counts an arriving
-connection among its own ``limit_concurrency`` connections, so a limit of ``n`` serves
-``n - 1`` at once. The listener reserves two slots above its one admission
-(``managed_service_server.CAPACITY_ONE_LISTENER_RESERVED_SLOTS``): the held edit and one
-more connection are served, so the status read and then the refused request reach the
-application (its 429) rather than uvicorn's 503. The driver closes its status connection
-and waits one poll interval before it sends that request. A status read that fails while
-the edit is held ends the run as a qualification error.
+There is no micro-batching and no concurrent round to measure. The listener passes no uvicorn
+``limit_concurrency`` (``service-signals/1``, S1): uvicorn counts every open connection, signal
+polls included, and answers a plain-text 503, so the one admission is the application's alone
+and the status read and the refused request always reach the application (its 429). The driver
+still closes its status connection and waits one poll interval before it sends that request.
+A status read that fails while the edit is held ends the run as a qualification error.
 
 This module is outside the micro-batch driver's hash scope, so adding it does not stale
 micro-batch served evidence; its own report binds both drivers.

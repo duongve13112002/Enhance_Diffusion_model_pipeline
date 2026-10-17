@@ -17,6 +17,10 @@ verification:
 service_profile: embedding
 scaling:
   max_replicas: 1
+signals:
+  retry_after_seconds: 5
+  metrics_enabled: false
+  ready_public: false
 loopback_test_security: null
 paths:
   cache_root: ./.cache

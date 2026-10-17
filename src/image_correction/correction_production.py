@@ -127,6 +127,7 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from image_correction.service_signal_front import SignalContext
 from image_correction.support_assembly import (
     ReferenceImageEvidence,
     SamSupportExecutor,
@@ -1437,13 +1438,15 @@ def serve_correction_jobs(
             security,
             bearer=True,
             actor_id=service.gateway_actor_id,
-            public_paths=CORRECTION_PUBLIC_PATHS,
+            public_paths=CORRECTION_PUBLIC_PATHS
+            | SignalContext.from_runtime(resolved.settings).policy.public_paths,
         ),
         host=service.bind_host,
         port=service.port,
         workers=LISTENER_SERVER_WORKERS,
         backlog=service.server_backlog,
-        limit_concurrency=service.max_concurrent_jobs + service.max_queue_jobs + 1,
+        # No uvicorn ``limit_concurrency``: it counts every open connection, signal polls
+        # included. The dispatcher's own admission (HTTP 429) is the cap.
         timeout_keep_alive=service.keep_alive_timeout_seconds,
         timeout_graceful_shutdown=int(service.graceful_shutdown_seconds),
         access_log=service.access_log_enabled,

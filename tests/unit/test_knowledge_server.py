@@ -278,7 +278,6 @@ def test_server_runner_receives_every_operational_value(
             "port": 8092,
             "workers": 1,
             "backlog": 256,
-            "limit_concurrency": 17,
             "timeout_keep_alive": 5,
             "timeout_graceful_shutdown": 20,
             "access_log": True,
