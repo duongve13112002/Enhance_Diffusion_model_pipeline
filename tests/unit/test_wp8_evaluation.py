@@ -230,6 +230,8 @@ def single_route(
         # cleanup (the config validator requires it).
         editor["openai_images_routes"][route_id]["max_reference_images"] = 0
         correction["service"]["candidate_timeout_seconds"] = 1800.0
+        # S2: the drain covers the longer candidate stage.
+        raw["scaling"]["drain_deadline_seconds"] = 1800
         # Decision 282c: each edit round needs its own 1080 s editor budget; the WP8
         # harness evaluates one candidate, so one round keeps the 1800 s stage valid.
         raw["execution"]["max_edit_rounds"] = 1

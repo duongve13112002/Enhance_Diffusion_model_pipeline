@@ -507,6 +507,8 @@ def test_edit_rounds_are_decoupled_from_routes_and_bound_the_candidate_budget() 
         RuntimeSettings.model_validate(payload)
     payload["correction"]["service"]["candidate_timeout_seconds"] = 1_760.0
     payload["correction"]["service"]["job_timeout_seconds"] = 3_000.0
+    # S2: the drain covers the longer candidate stage.
+    payload["scaling"]["drain_deadline_seconds"] = 1_760
     assert RuntimeSettings.model_validate(payload).execution.max_edit_rounds == 3
     payload["execution"]["max_edit_rounds"] = 2
     del payload["correction"]["technical_verification"]["flux2-klein-images-edit"]

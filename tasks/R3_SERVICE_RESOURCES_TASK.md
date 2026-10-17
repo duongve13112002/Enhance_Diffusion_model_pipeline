@@ -1296,6 +1296,240 @@ Linux rows (`flock` inheritance, symlink rows); any GPU, H200, live network, pai
 - **What must not be repeated:** the inventory, sweep, golden and mutant runs above (record `not_run`, superseded, unless the bytes change); the first sed-in-argument mutant attempt (blocked by the guard; sed expressions now live in files).
 - **PM decisions pending user review:** Q1-Q5 defaults; `retry_after_seconds: 5`; correction 503 bodies carry no advice (string error codes); `ready_public` readers must use `signals.capacity`.
 
+## Batch 7: S2 Step 0
+
+Opus 5.5 implementer, worktree `r3-svcres-s2`, branch `r3-svcres-s2-20261017` on S1 `e1a9f627` (unmerged, under review); decisions 315, 371, 373 (drain trigger = SIGTERM + keyed `POST /v1/drain`), 413, 336; R-254, R-255, R-261. High risk (process lifecycle; classes 6, 7, 18). Read-only inspection so far; no edit in `src/`, `tests/`, `configs/`, `contracts/`; no probe run. Recall (`recall.py` "drain", "drain_deadline", "SIGTERM", "graceful shutdown"): only the design note, 371/373 rows and N065 (DINO detach); nothing settles the questions below.
+
+### 1. Research evidence (installed source: uvicorn 0.52.4, starlette 1.6.0, fastapi 0.141.1, anyio 4.15.1, h11 0.16.0; httptools and uvloop not installed, so `auto` = h11 + asyncio)
+
+| # | Question | Answer | Source | Label |
+|---|---|---|---|---|
+| D1 | Which signals uvicorn catches | `HANDLED_SIGNALS` = SIGINT, SIGTERM, plus SIGBREAK on win32 (`server.py:36-41`); installed with `signal.signal` in `capture_signals`, only when `serve` runs on the main thread (`:323-335`) | uvicorn source | read |
+| D2 | What the handler does | `handle_exit` appends the signal to `_captured_signals` and sets `should_exit`; a second SIGINT sets `force_exit` (`:342-347`). `main_loop` polls `on_tick` every 0.1 s and returns once `should_exit` (`:233-270`) | uvicorn source | read |
+| D3 | SIGTERM order (closes the note's section 6 caveat) | `shutdown` (`:272-302`): (1) `server.close()` stops accepting, (2) `connection.shutdown()` closes idle keep-alive connections and sets `keep_alive=False` on busy ones (`h11_impl.py:341-350`), (3) waits for connections and tasks, bounded by `timeout_graceful_shutdown` (default `None` = unbounded, `config.py:231,279`), then cancels the tasks, (4) `lifespan.shutdown()` only `if not self.force_exit`. **So with stock uvicorn, `/ready` is never observable as `draining` after SIGTERM: the listener closes before any app code runs.** The caveat is confirmed, not refuted. | uvicorn source | read |
+| D4 | Second Ctrl+C | `force_exit` skips the wait and **skips `lifespan.shutdown()`**: no unload, no release proof (class 7/18 hazard in stock uvicorn) | `server.py:301-302,344-345` | read |
+| D5 | Exit status after a signal | after `serve` returns, `capture_signals` restores the old handlers and re-raises every captured signal (`:336-340`); with the default handler the process dies by that signal (Linux 143-style; Windows CRT default "terminates the calling program with exit code 3"). A failed lifespan shutdown only logs "Application shutdown failed" (`lifespan/on.py:72-74`); `Server` ignores it. **So today a failed cleanup at stop is invisible in the exit status.** | uvicorn source; MS CRT `signal` | read / documented |
+| D6 | `uvicorn.run` customisation | `main.py:611` builds `Server(config=config)` itself; no server-class argument. A draining server needs the project runner to build `uvicorn.Config` + a `Server` subclass (every runner already injects `run_server`, default `uvicorn.run`, through `owned_service_events.run_listener`) | uvicorn source; repo | read |
+| D7 | Where Python handlers run | "always executed in the main Python thread", set a flag that runs "at the next bytecode instruction"; Windows `signal.signal` accepts only SIGABRT, SIGFPE, SIGILL, SIGINT, SIGSEGV, SIGTERM, SIGBREAK | CPython 3.12 `signal` docs | documented |
+| D8 | Windows: SIGTERM | "The SIGILL and SIGTERM signals aren't generated under Windows"; `os.kill(pid, SIGTERM)` and `Popen.terminate()` are `TerminateProcess` (R7 row of B2): no handler runs, so no drain is possible on that path | MS CRT `signal`; CPython `os.kill` | documented |
+| D9 | Windows: console events | CTRL_C (-> SIGINT) and CTRL_BREAK (-> SIGBREAK) have "no timeout"; CTRL_BREAK can target a `CREATE_NEW_PROCESS_GROUP` group sharing the console, CTRL_C cannot be limited to one group. CTRL_CLOSE: 5000 ms (`SPI_GETHUNGAPPTIMEOUT`), then the system terminates the process; LOGOFF/SHUTDOWN reach only services (5 s / 20 s). The handler runs "in a new thread". Whether the UCRT maps CTRL_CLOSE to SIGBREAK is **not documented** on the pages read (assumption, not relied on). | MS `HandlerRoutine`, `GenerateConsoleCtrlEvent`; CPython `signal` | documented / assumption |
+| D10 | Existing hard-kill release | B2: OS releases lease locks at process death; SAM 3 children sit in a Job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`sam3_process_ownership.py:235-239`); Linux ownership in `linux_process_ownership.py`. Editor, OCR and llama-server children: to be confirmed per service at implementation | repo, B2 report | code inspection |
+
+### 2. Per-service inventory (shutdown path today, all on S1 `e1a9f627`)
+
+| Service (runner) | Lifespan shutdown | Existing drain-like state | Close bound (profile) | Release proof available | Idempotent close |
+|---|---|---|---|---|---|
+| DINO (`dino_server.py:257`, `uvicorn.run` `:479`) | `await service.close()` | none | `dino.close_timeout_seconds`; `server_graceful_shutdown_seconds` | allocator `memory_allocated == 0` after unload (`dino_backend.py:472-484`), `cleanup_error_code` | yes (cached `_closing` task, `dino_service.py:330`) |
+| Embedding (`embedding_server.py:356`) | `await service.close()` | none (`_closed` in the lifecycle) | `close_timeout_seconds` (`config.py:4718`), `backend_close_timeout_seconds` | lease release after unload; `healthy()` false on a stranded lease (`gpu_lease.py:791`) | to verify (lock + `queue.join`) |
+| OCR (`ocr_server.py:241`) | `service.begin_drain()` then `close()` | `begin_drain` exists (`ocr_service.py:169`), state `draining` | `worker_close_timeout_seconds` < `server_graceful_shutdown_seconds` | `StopEvidence` (`ocr_supervisor.py:455`), `stranded_processes` | yes (cached task) |
+| SAM 3 (`sam3_service.py:1047`, managed runner) | `run_in_threadpool(service.close)` | none | `close(timeout_seconds=...)`, `graceful_shutdown_seconds` | worker residency `release_proof`, child exit (Job object) | to verify |
+| Editor (`editor_service.py:1998`, managed runner) | same as SAM 3 | none | same | same (`editor_service.py:1105`) | to verify |
+| VLM gateway (`vlm_gateway.py:259`) | `to_thread(pool.stop)` | none; `stop()` **raises** while a request lease is active (`qwen_service.py:834-837`) | `vision.service.graceful_shutdown_seconds`, `shutdown_timeout_seconds` | supervisors stopped + `gpu-lease/2` declaration retracted; error if a replica cannot stop | to verify |
+| Knowledge (`knowledge_api.py:614-640,789`) | boundary sets `_shutting_down`, **cancels** owned requests, then closes concept and production services | `_shutting_down` -> 503 `service_shutting_down` (only inside lifespan shutdown, i.e. after the listener closed) | `server_graceful_shutdown_seconds` | no GPU in a standalone profile (364(3)): owned tasks ended | yes |
+| Correction (`correction_jobs_api.py:963`, `correction_production.py:1408`) | retention task, `operations.close()`, `dispatcher.close()`: **cancels** running jobs, waits `shutdown_timeout_seconds`, releases the S4 instance lock | `_closing` (dispatcher, operations) | `graceful_shutdown_seconds` | no GPU in a standalone profile (366(5)); owned tasks ended + instance lock released | yes (cached task) |
+
+Common gaps: no service can be drained while its listener is open; nothing waits for in-flight work before cancelling (knowledge and correction cancel at once); a failed close is not visible in `/health` (listener already closed) nor in the exit status (D5); the second Ctrl+C skips close entirely (D4).
+
+### 3. Design (proposal)
+
+- **`service_drain.py`** (new, shared): `DrainController` per process with states `serving -> draining -> closing -> closed | failed`; `begin_drain(trigger)` idempotent (`sigterm`, `sigint`, `sigbreak`, `http`); `run(deadline)`: wait until the service reports no owned work (`requests_active == 0 and queue_depth == 0` from the S1 `SignalSource`, plus a service hook for background work such as correction jobs), or the deadline; then **cooperative cancel** (service hook), then **unconditional `close()`** and the service's **release-proof predicate**; `closed` only when close returned and the predicate holds, otherwise `failed` with a fixed code (`drain_close_failed`, `drain_proof_missing`, `drain_close_timeout`). The source maps `draining`/`closing` to S1 `draining`, so `/ready` is 503 `service_draining`, `/health` stays 200 until `closed`/`failed`.
+- **`DrainingServer(uvicorn.Server)`** built by one project runner (D6) for every listener: `handle_exit` (first signal) starts the drain instead of `should_exit`, and **does not record the signal for re-raise**; `on_tick` returns `True` only after the controller reached `closed`/`failed`, so the listener stays open through steps 1-4 of the note's drain order. A second signal moves the drain to its deadline path at once (cancel, close, proof); `force_exit` is never set, so close always runs (fixes D4). After `run()` the runner exits 0 for `closed` and a fixed non-zero code for `failed` (fixes D5). The lifespan `finally` still calls `close()` (idempotent) for the non-signal exit paths.
+- **`POST /v1/drain`** (keyed through each service's existing auth path): 202 `{"state": ..., "deadline_seconds": N}`, idempotent; exempt from the request cap like the S1 signal paths (exact method + path), so a saturated service can still be drained (class 20). Then the same controller path; process exit per Q1.
+- **Refusal during drain:** every request the service counts under its cap gets 503 `service_draining` + `Retry-After` (already in `TRANSIENT_503_CODES`). Correction answers errors as `{"error": "<code>"}` strings (S1 report (c)), so its drain refusal needs advice either by a dict-shaped body for this code or by letting `RetryAfterMiddleware` accept a string code from the same allowlist (I propose the latter: still allowlist-only).
+- **Windows (class 18):** supported graceful triggers are `POST /v1/drain` (primary) and CTRL_BREAK to a `CREATE_NEW_PROCESS_GROUP` child (SIGBREAK, no timeout, D9); CTRL_C reaches SIGINT the same way but cannot be targeted. `TerminateProcess`/`os.kill(pid, SIGTERM)` and CTRL_CLOSE/LOGOFF/SHUTDOWN are documented as **no drain**: release then rests on OS process exit (Job objects, OS-released lease locks, D10), never on a claimed proof. **Divergence from the pre-mortem's class 18 invariant** (`SetConsoleCtrlHandler` with synchronous cleanup): a handler thread racing the event loop for a 5 s window cannot guarantee unload of a diffusion child and would add a second, unsynchronised close path; see Q4.
+- **Uvicorn coupling:** `handle_exit`, `on_tick`, `should_exit`, `force_exit`, `servers`, `HANDLED_SIGNALS` are relied on; a contract test pins their presence and behaviour against the installed uvicorn, so an upgrade fails a test instead of silently restoring the inversion.
+
+### 4. Questions (at most 5, ranked; defaults apply if unanswered)
+
+1. **Does `POST /v1/drain` end the process?** Default: yes. After `closed` (or `failed`) the listener closes and the process exits exactly as after SIGTERM, so one path serves the Kubernetes pre-stop hook, ECS and Windows. Alternative: the process stays up as `closed` (`/health` 503) until a signal arrives, which risks a liveness restart loop.
+2. **What does the drain refuse in correction and knowledge?** Default: only work-creating requests (correction job submission and selection actions, knowledge write or import routes, every request counted under the cap) get 503 `service_draining`; `GET` job-status and read routes stay served until close, because clients poll their own jobs. At the deadline, running correction jobs are cancelled and settled by the existing `recover_interrupted` on restart (no new job semantics).
+3. **Committed `scaling.drain_deadline_seconds`.** Type `StrictInt`, `ge=0` (0 = cancel at once), no upper bound (decision 315), required in all 48 profiles. Default value: `30` everywhere. It must be smaller than the orchestrator stop timeout minus the close bounds, and the ECS and Kubernetes defaults are 30 s. H200 editor and correction requests can run 40-60 s (R-261), so `30` cancels a slow one. Alternative: `60` for editor, correction and the full single-host profiles, `30` elsewhere.
+4. **Windows console handler (class 18).** Default: no `SetConsoleCtrlHandler`. Windows drain = `POST /v1/drain` or CTRL_BREAK; CTRL_CLOSE and TerminateProcess are documented as ungraceful and rely on OS release. Alternative: the pre-mortem's native handler (more code, but it cannot finish a model unload within 5 s).
+5. **Source ceilings met on the changed path.** `graceful_shutdown_seconds` and `server_graceful_shutdown_seconds` carry `le=600` (`config.py:902,1116,4984,5108,5492,6209`), and `close_timeout_seconds` carries `le=3_600` (`:4718`). Default: classify them `defect` and remove them in S2, because S2 touches these shutdown keys. Each removal gets an over-old-ceiling override test. Alternative: report them and leave them unchanged.
+
+Other unknowns (no question; resolved in code, recorded):
+- whether the SAM 3, editor, embedding and VLM closes are idempotent. A second call must be safe, because the lifespan calls `close()` again; the fix goes in the shared controller (a single cached close task), not per service.
+- the VLM `pool.stop()` raises while a lease is active. The drain therefore waits for leases, or the cancel hook ends them first.
+- whether the full single-host profile's in-process managed services (`generation_pipeline_runtime.py:1030`) are closed by the correction close. This will be confirmed and listed.
+- whether the editor, OCR-reader and llama-server children die with their parent on Windows (D10).
+
+### 5. Fail-closed invariant (allowlist form)
+
+1. `/ready` is 200 only in `serving` (S1). Once `begin_drain` ran, the process never returns to `serving`.
+2. While the drain runs, the listener stays open. The server's `should_exit` is set only after the controller reached `closed` or `failed`.
+3. During a drain, the only requests admitted are:
+   - signal requests;
+   - `POST /v1/drain`;
+   - the read routes of Q2.
+   Every other request gets 503 `service_draining` with `Retry-After`.
+4. Work admitted before the drain may finish until `drain_deadline_seconds`. After that, cancel, close and proof run unconditionally. A later signal only moves this earlier; nothing skips it.
+5. `closed` requires both a close that returned and the service's release-proof predicate. Every other outcome is `failed` with a fixed code, gives `/health` 503 and a non-zero exit. A missing proof is never `closed`.
+6. Hard-kill paths (`TerminateProcess`, SIGKILL, CTRL_CLOSE) never report a drain. Their release is the OS's and is documented as such.
+
+### 6. Tracked tests (attempt 1; real uvicorn `DrainingServer` on loopback port 0 in the test's event loop unless stated; hangs bounded by `asyncio.wait_for`/subprocess timeouts, no `faulthandler_timeout`)
+
+| Class | Test |
+|---|---|
+| 6 | `test_drain_ready_503_while_listener_open` (`handle_exit(SIGTERM)` called as the handler would: `/ready` 503 `service_draining` over a new TCP connection while a held request is in flight); `test_drain_refuses_new_with_retry_after` (new work 503 + profile `Retry-After`; `/health` 200); `test_in_flight_request_finishes_after_drain` (held request completes 200, then the listener closes); `test_post_drain_is_keyed_idempotent_and_outside_the_cap` (no/wrong key 401, saturated cap still 202, second call 202); per-service wiring row for all eight (refusal code + `Retry-After`, correction string-code case, Q2 read routes) |
+| 7 | `test_drain_deadline_runs_cleanup_and_proof` (stuck request: cancel hook, then close, then proof, all in order, at the deadline); `test_missing_proof_marks_failed_never_closed` (proof false, close raises, close times out: `failed`, `/health` 503, non-zero runner exit); `test_second_signal_expedites_but_never_skips_close` (D4 regression); `test_close_runs_once_when_lifespan_also_closes`; Hypothesis over event orders (request end, deadline, second signal, HTTP drain) with an oracle state table: `closed` iff close succeeded and proof holds |
+| 18 | `test_sigbreak_and_sigint_start_the_drain` (handler path, both platforms); `test_windows_ctrl_break_drains_a_child_process` (Windows subprocess with `CREATE_NEW_PROCESS_GROUP`, `os.kill(pid, CTRL_BREAK_EVENT)`, asserts `/ready` 503 then exit 0; labelled skip with reason when the runner has no console, then `not_run`); `test_linux_sigterm_drains_a_child_process` (Linux subprocess, real SIGTERM; skipped on Windows, CI Ubuntu runs it); `test_terminate_process_is_documented_as_no_drain` (contract text, not behaviour) |
+| uvicorn contract | `test_installed_uvicorn_keeps_the_drain_hooks` (attributes and `HANDLED_SIGNALS` of D1-D4; fails on a behaviour change) |
+| config | `scaling.drain_deadline_seconds` override (non-default value reaches the controller) and refusal (missing, negative, float, bool, string); loader refuses omission; 48-profile sweep; Q5 ceiling rows if accepted |
+
+Mutants (3-10, changed lines): `should_exit` set at the first signal; `closed` without the proof; the deadline skips the cancel; `POST /v1/drain` counted under the cap; a second signal sets `force_exit`; the drain refusal without `Retry-After`; a drained service returns to `serving`.
+
+### 7. Profile migration and stale hash scopes (U11)
+
+- **Committed:** the same 48 files that carry `scaling:` (S1 list) gain `scaling.drain_deadline_seconds` (Q3 value). Test doubles: `tests/config_factories.py`, `ScalingSettings` in-memory default for factories only, `tests/support/signal_doubles.py`.
+- **Ignored local profiles (PM patch, not edited):** the same 8 as S1 (`claude-vlm.local.yaml`, 2 gemma2 wt, 4 OCR o4), each needs the key.
+- **Stale:**
+  - profile `config_sha256`/YAML bytes of all 48 profiles: reviewed authorizations, placement proposals, in-flight generation jobs (`config_changed`), r1 manifests, embedding live smoke, and the 9 `test_auto_reference_off_golden` pins (re-pinned with the old and new prefixes);
+  - implementation manifests `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence` (and capacity-one), `qwen21_qualification`, through every touched server and runner plus the new `service_drain.py`.
+  - The exact list will come from `test_evidence_hash_scopes.py` at the end. No old evidence is reused. DINO `identity_sha256` should not move (`DinoSettings` only; the existing test confirms).
+
+### 8. Configuration impact
+
+New required `scaling.drain_deadline_seconds` (no source default in a loaded profile, no ceiling). Unchanged existing bounds: `graceful_shutdown_seconds`, `server_graceful_shutdown_seconds`, `close_timeout_seconds`, `shutdown_timeout_seconds` (Q5 decides their ceilings). Literals to classify:
+- drain states, trigger names, failure codes, `/v1/drain` path, 202 body keys: `protocol-bound`;
+- runner exit codes: `protocol-bound`;
+- the uvicorn hook names: `artifact-bound` (installed 0.52.4, pinned by the contract test);
+- test literals: `test-only`.
+
+### 9. Finish line (checkable)
+
+1. Q1-Q5 answered or defaults accepted; the PM has read the plan.
+2. All eight listeners run through the one `DrainingServer` runner. SIGTERM, SIGINT, SIGBREAK and `POST /v1/drain` reach `begin_drain`; the section 6 tests pass (focused files, `-n 2`, `test_slot`).
+3. The note's section 6 caveat is replaced by D3 and the S2 behaviour.
+4. `contracts/README.md` (`/v1/drain`, drain states and codes, exit status), `configs/README.md`, `docs/deployment.md` (stop timeout chain, Windows triggers), implementation notes: updated once.
+5. All 48 profiles carry the key; sweep, golden re-pin and hash-scope tests are green.
+6. Quality gates:
+   - `ruff check`, `ruff format --check`, `flake8` and `mypy` (win32 and linux) are clean on the changed files;
+   - Hypothesis `explore` is run once;
+   - 3-10 mutants are killed;
+   - the AST scan finds no new ceiling.
+7. Handoff contents:
+   - Configuration audit rows and the U11 list;
+   - the Windows CTRL_BREAK test result, or `not_run` with its reason, and the Linux SIGTERM row `not_run` locally (Ubuntu CI);
+   - `.tmp/s2/` deleted, no process left running, no Git writes.
+
+**Handoff (Step 0):**
+- **Current status:** plan written; nothing in the source changed yet.
+- **Next agent:** me, after approval. Order: controller and runner, then config, then the services (OCR, DINO, embedding, SAM 3/editor, VLM, knowledge, correction), then tests, profiles and docs.
+- **Do not repeat:** the uvicorn reading of D1-D6.
+- **Waiting:** for the PM on Q1-Q5.
+
+### S2 PM decisions (2026-10-17, GO; all pending user review) and progress log
+
+- Q1 accepted: `POST /v1/drain` ends the process after the drain (same path as SIGTERM).
+- Q2 accepted: correction and knowledge refuse only work-creating requests during a drain; job-status and result reads stay served until the listener closes.
+- Q3 changed: `scaling.drain_deadline_seconds` per service profile, at least the service's own longest request or job-step timeout (value cited per profile); load-time refusal when shorter (override + refusal test); correction jobs still running at the deadline end through the interrupted-job path (`recover_interrupted`), never `passed` (tested).
+- Q4 accepted: no Windows console handler; reason documented.
+- Q5 accepted: remove `le=600` / `le=3_600` on the shutdown keys touched, test each.
+- uvicorn D4 (second Ctrl+C skips close) and D5 (failed cleanup invisible in exit status): fix in `DrainingServer` with a test each, or residual with reason.
+
+Progress (two lines per step):
+
+1. Inspection done (runners, lifespans, closes, correction dispatcher cancel path, knowledge routes, VLM chat). Design fixed (implementation detail of section 3):
+   - `service_drain.py`: `DrainController` (states serving/draining/closing/closed/failed; `request(trigger)` signal-safe, plain attributes; `ensure_running()`; `close_once()` cached close + proof; failure codes `drain_close_failed`, `drain_proof_missing`); `DrainHooks(close, release_proof=None)`; generic proof over the raw `SignalCounters` (state `closed`, no fault, not stranded, not loaded, no busy slot), custom proof for SAM 3/editor (`cleanup_verified`), knowledge and correction; idle = gate in-flight 0 and counters `requests_active`/`queue_depth`/`slots_busy` 0.
+   - `DrainGate` ASGI (inside `RetryAfterMiddleware`, outside the service boundaries): 503 `service_draining` (+ `Retry-After`) for every counted request once draining; correction and knowledge admit `GET`/`HEAD` (Q2); in-flight tasks tracked and cancelled at the deadline (503 `drain_cancelled` if no response started); correction keeps its string error shape (`RetryAfterMiddleware` now advises an allowlisted string code).
+   - `POST /v1/drain` (202) in `install_signal_routes`; `is_signal_request` also matches `POST /v1/drain`, so boundaries never count or refuse it.
+   - `SignalContext.drain` built in `from_runtime` from `scaling.drain_deadline_seconds` (refused when `None`); `SignalFront` overlays the controller state on the source state.
+   - `DrainingServer(uvicorn.Server)` + `serve_listener` (replaces `uvicorn.run` as the default runner via `draining_runner(context.drain)`): first signal starts the drain, later signals expedite, `force_exit` never set, no re-raise of the signal, exit status `DRAIN_FAILED_EXIT_STATUS` when `failed`.
+   - VLM chat sets its `cancel` event on `CancelledError`; VLM close waits for leases up to the gateway request timeout before `pool.stop`.
+2. Config done: `ScalingSettings.drain_deadline_seconds: StrictInt | None` (`ge=0`, no ceiling; `None` only in memory), loader refusal (missing or null), `RuntimeSettings.drain_floor()` + validator (refusal names the key); Q5 ceilings being removed at `config.py:902,1116,4718,4984,5108,5492,6209`.
+   Next: Q5 edits, `service_drain.py`, front changes, eight services, profiles, tests.
+3. Done: Q5 ceilings removed (7 keys); `service_drain.py` written (controller, hooks, generic `counters_busy`/`counters_released`, `DrainingServer`, `serve_listener`, `draining_runner` refusing lazily without a drain); front: `SignalContext.drain`, `SignalFront.counters()` overlay, `POST /v1/drain`, `DrainGate`, `with_signal_front(..., drain=hooks)` (required keyword), `close_service(front, close)` for lifespans, string error code advised.
+   Services wired so far: DINO (`serve` builds the context, `/health` adds `front.health_failure()`), OCR (`compose_ocr(signals=)`), embedding (`ManagedEmbeddingComposition.drain`, `run_server=None` default), knowledge app (`close_services`, proof `active.count == 0`, reads admitted). Remaining: `knowledge_server.serve_curator_service` runner (composition needs `drain`), VLM gateway (+ CancelledError sets `cancel`, close waits for leases), SAM 3 + editor (+ `managed_service_server` runner, `authorized`), correction (`correction_jobs_api` + `correction_production` runner, string error shape, reads admitted, custom proof), profiles (48, value >= `drain_floor`), signal_doubles `scaling`, tests, docs.
+4. Done: all eight listeners wired. Knowledge server (`CuratorServiceComposition.drain`); VLM (`stop_when_released` waits for returned leases up to `request_timeout_seconds`, `CancelledError` sets `cancel`); SAM 3 and editor (`key_matches` scope check as `authorized`, proof = generic + worker `cleanup_verified`; `ManagedServiceComposition.drain`, `_run_composition(run_server=None)`); correction (`close()` = retention, operations, dispatcher; proof `dispatcher.released and operations.released`; reads admitted; string shape; `app.state.correction_drain` for the production runner; `SignalPolicy` for public paths, so no second controller). `drain_cancelled` added to `TRANSIENT_503_CODES`. No `uvicorn.run` default left in `src`.
+   Next: profiles, test support, tests, docs, checks.
+5. Done: 48 profiles carry `scaling.drain_deadline_seconds` = `drain_floor()` with the floor key cited in a comment (`external-sam3`: 0, no served timeout); all 48 load. `signal_doubles.signal_settings(drain_deadline_seconds=None)`; `test_store_instance` sweep and the S1 string-advice test updated. New: `tests/unit/test_service_drain.py`, `tests/support/drain_child.py`; correction drain tests in `test_correction_signals.py`.
+   Fixes found by the tests: (a) drain-time reads were waited for (polling could hold a drain to its deadline): reads are now tracked, not waited for, cancelled before the close, refused once `closing`; (b) a repeated `POST /v1/drain` expedited the drain: HTTP is now idempotent, only a later signal expedites; (c) the deadline counted from the drain task's first step: now from the first request; (d) `_run` no longer regresses a lifespan-closed state to `closing`.
+   Finding for the report: a drain-cancelled correction job is settled in process (planning: `needs_review`; automatic candidate: `failed`/`candidate_outcome_ambiguous`), so `recover_interrupted` is only the hard-stop path (tested elsewhere). PM Q3 premise "end through recover_interrupted" is stricter in practice.
+   Next: rerun drain tests, per-service wiring tests (dino, ocr, embedding, knowledge, vlm, sam3, editor), config_effect allowlist row, inventory set, lint/type, mutants, docs, report.
+6. Done: `test_service_drain.py` (64 tests incl. live Windows CTRL_BREAK child: passed) and the correction tests pass. Per-service drain tests added and passing (439 tests in the seven service files): OCR, DINO, embedding (`compose_managed_embedding_service().drain` = profile value), knowledge (reads served, writes refused), VLM (deadline cancel sets `cancel`, close waits for lease, `_CancelSeeingPool` double unloads on stop), SAM 3 and editor (drain keyed; unkeyed work gets 401, not the drain state). Helper `tests/support/drain_checks.py`; `embedding_service_profile` gains `scaling=` (a test raising `request_timeout_seconds` to 70 is now refused without `drain_deadline_seconds: 70`, by design).
+   Next: ruff/format/flake8/mypy on the 29 changed .py files; one batch run of the ~110 test files that load a committed profile and touch served timeouts + inventory set + `test_config_key_effect`; mutants; docs; report.
+
+## Batch 7: S2 report
+
+Opus 5.5 implementer, worktree `r3-svcres-s2` on S1 `e1a9f627`, uncommitted (the PM commits); decisions 315, 336, 371, 373; R-254, R-255, R-261. Q1-Q5 and every committed deadline value are PM decisions pending user review.
+
+### S2 result
+
+- **One drain for every listener.** New `service_drain.py`: `DrainController` (serving -> draining -> closing -> closed | failed), `DrainHooks`, `DrainingServer(uvicorn.Server)`, `serve_listener`, `draining_runner`. All eight services (DINO, embedding, SAM 3, editor, VLM gateway, correction, knowledge, OCR) run through it; no `uvicorn.run` default remains in `src`. SIGTERM, SIGINT, SIGBREAK and keyed `POST /v1/drain` (202, idempotent, outside the cap, ends the process: Q1) start the same drain. The listener stays open: `/ready` 503 `service_draining`, new work 503 `service_draining` + `Retry-After` (correction in its string shape), in-flight work finishes until `scaling.drain_deadline_seconds` (from the first trigger), then is cancelled (503 `drain_cancelled`), then one cached close plus a release proof.
+- **D4 fixed:** `force_exit` is never set; a second signal only expedites (`test_a_second_ctrl_c_expedites_but_never_skips_the_close`, real `DrainingServer`). **D5 fixed:** a failed close or missing proof exits `4` (`test_a_failed_close_ends_the_listener_with_the_drain_failure_status`; `test_a_proven_drain_ends_the_listener_normally` exits normally).
+- **Q2:** correction and knowledge serve `GET`/`HEAD` during a drain; these reads are tracked, never waited for, cancelled before the close. Residual: correction `cancel`/`revoke` POSTs are refused while draining (work-changing).
+- **Q3:** `scaling.drain_deadline_seconds` is required in all 48 profiles, each with a comment citing the served key it covers (`RuntimeSettings.drain_floor`: VLM, SAM 3, local editor, embedding, DINO, OCR, knowledge request timeouts; correction request + step timeouts). A shorter value is refused at load, naming the key. **Finding:** a correction job cancelled at the deadline is settled *in process*: planning gives `needs_review`, an automatic candidate gives `failed`/`candidate_outcome_ambiguous`, a job holding a stored candidate gives `completed_unverified` (decision 384; added in S2 fix round 1) and a cancelled one is imageless `cancelled`, never `passed` (tested). `recover_interrupted` stays the hard-stop (SIGKILL) path. The PM brief's "ends through `recover_interrupted`" is therefore stricter in practice; the outcome stays fail-closed.
+- **Q4:** no console-close handler (`CTRL_CLOSE` allows about 5 s); documented in `contracts/README.md`, `docs/deployment.md`, module docstring. **Q5:** seven `le=600`/`le=3_600` ceilings removed (scan of the `src` diff: 7 removed, 0 added).
+- **Also changed:** `drain_cancelled` added to `TRANSIENT_503_CODES`; string error codes are advised (S1 report (c) closed). The VLM chat handler sets `cancel` on `CancelledError`; the VLM close waits for returned leases (bounded by `vision.service.request_timeout_seconds`) before `pool.stop`. SAM 3 and the editor pass unkeyed work through to their 401 (`authorized` hook). `service_drain.py` is added to the four evidence manifests (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`). The stale `config.RuntimeSettings.scaling` validation-gate row is removed from `config_effect_allowlist.py` (now runtime-effective).
+- **Test fixtures that raise a served timeout above the profile deadline** now raise the deadline with it (S2 by design): `test_correction_runtime`, `test_b3_cluster_smoke` (2), `test_config_r1_edges`, `test_qwen21_routes` (2), `test_wp8_evaluation` (`single_route` Qwen 1800 s), `embedding_service_profile(scaling=)`.
+- **Docs, once:** `contracts/README.md` (Drain bullet, `Retry-After` list), `configs/README.md` (explicit-settings row), `docs/deployment.md` (stopping a service; ECS Fargate `stopTimeout` maximum 120 s, documented by AWS, is below the 1400 s correction deadline), `docs/note/R3-service-scaling-design.md` (section 6 caveat closed), `implementation-notes.md`. `AGENTS.md`/`CLAUDE.md` unchanged.
+
+### S2 checks (Windows 11, project `.venv`, `PYTHONNOUSERSITE=1`, worktree `src` asserted first, `test_slot`, `-n 2`, `ANTHROPIC_*` cleared)
+
+| Check | Result |
+|---|---|
+| `ruff check`, `ruff format --check`, `flake8` on the 40 changed `.py` files (final bytes) | `All checks passed!`, `40 files already formatted`, no output |
+| `mypy --platform win32` / `--platform linux` (project scope `src/image_correction`, final bytes) | `Success: no issues found in 369 source files` (both) |
+| Targeted batch: 142 files (every test file that sets a served timeout (122), the inventory set, `test_config*`, the brief's suites, all changed tests) | `47 failed, 13553 passed, 52 skipped` (34:53). Failures: 9 golden pins (re-pinned), 18 hash-scope closure rows (`service_drain.py` missing from four manifests; fixed), 1 stale allowlist row (fixed), 19 floor refusals in fixtures raising a served timeout (fixtures fixed as above) |
+| Rerun of the 14 affected files on the fixed bytes (hash scopes, the four manifest modules' tests, `images_edit_qualification`, `qwen21_capacity_one`, golden, `config_key_effect`, the six fixture files) | `1269 passed, 5 skipped` (7:26) |
+| Earlier focused runs (superseded by the batch, same files) | drain + correction 64 passed / 1 skipped; seven service files 439 passed; live Windows `CTRL_BREAK` child test passed |
+| Hypothesis `explore` once on `test_service_drain.py` | `57 passed, 1 skipped` (the Linux SIGTERM row) |
+| Golden re-pin (old -> new 8-hex) | dev `c3dbe72f` -> `91de1688`, linux-h200 `d48d210a` -> `24148fca`, correction.example `cb81d9be` -> `c672bd2a`, klein-9b `2d7cbbb1` -> `28dd988a`, klein `d66b6aef` -> `62217522`, r1-c06 `f7ece757` -> `81daee11`, r1-gemini `c914810d` -> `1890482a`, r1-private `d785c844` -> `b241c848`, r1-white-mug `0bc129c1` -> `bf542a9c` (each by the key alone; computed with the test's own `runtime_config_sha256(load_runtime_settings(...))`) |
+
+### S2 mutants (decision 110; textual, scratch copy under `.tmp/s2/mut`, baseline `154 passed, 1 skipped` first, focused `test_service_drain.py` + `test_service_signal_front.py` (+ correction/knowledge signals for M4, M6), `-x`, 2 workers) - 10 of 10 killed
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | `should_exit` set at the first signal | killed (1 failed) |
+| M2 | second signal sets `force_exit` (D4) | killed |
+| M3 | `closed` without the proof | killed (2 failed) |
+| M4 | the deadline skips the cancel | killed (2 failed) |
+| M5 | `POST /v1/drain` repeat expedites | killed (2 failed) |
+| M6 | drain-time reads are waited for | killed |
+| M7 | a draining service reads as serving (overlay) | killed |
+| M8 | `POST /v1/drain` counted under the cap | killed |
+| M9 | drain refusal without `Retry-After` (gate outside the middleware) | killed |
+| M10 | failed close exits 0 (D5) | killed |
+
+The killing test names were not captured (`-x`, summary tail only); each mutant failed against a passing baseline.
+
+### S2 Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override test / refusal test | Class |
+|---|---|---|---|---|---|
+| Drain deadline | `scaling.drain_deadline_seconds` | `StrictInt`, `ge=0`, no ceiling; loader refuses missing or `null`; refused when below `drain_floor()` (named key) | all 48 profiles, value = the cited floor (120 / 1400 / 900 / 300 / 1800 / 600 / 605 / 65 / 180 / 420 / 720; `external-sam3` 0) | `test_a_non_default_deadline_reaches_the_listener_drain` (1400, 2000), embedding `test_non_default_server_values_reach_runner` (70), `test_every_profile_declares_a_deadline_covering_its_cited_floor` / `test_an_invalid_deadline_value_is_refused` (-1, 1.5, True, "600"), `test_the_loader_refuses_a_profile_without_a_drain_deadline` (missing, null), `test_a_deadline_shorter_than_the_served_timeout_is_refused_naming_it` (8 services), `test_the_controller_refuses_an_invalid_deadline` | configurable |
+| Shutdown bounds (Q5) | `segmentation.service`, `vision.service` `graceful_shutdown_seconds`; `embedding.api`, `dino.api`, `knowledge.api` `server_graceful_shutdown_seconds`; `correction.service.graceful_shutdown_seconds`; `knowledge.embedding.close_timeout_seconds` | lower bounds kept, ceilings removed | unchanged values | `test_a_shutdown_key_accepts_a_value_above_the_removed_ceiling` (7 rows: above the old ceiling accepted, below the lower bound refused) | configurable |
+| `Retry-After` on drain refusals | `signals.retry_after_seconds` (S1) | S1 | `5` | per-service `assert_draining_refusal` rows (all eight), string shape `test_correction_shaped_refusals_use_the_string_error` / S1 refusal rows | configurable (existing) |
+| VLM close wait for leases | `vision.service.request_timeout_seconds` (existing) | existing | existing | VLM deadline-cancel and close tests / existing | configurable (existing) |
+| Reads served while draining (correction, knowledge) | `DrainHooks.reads_admitted` per service | fixed by service API (Q2) | n/a | correction and knowledge reads-during-drain tests / M6 | protocol-bound (service semantics decided by the PM, not a deployment choice) |
+| Release proof | `counters_released` or the service proof (`cleanup_verified`, dispatcher/operations `released`) | `closed` only with a proof | n/a | `test_a_failed_close_or_missing_proof_is_failed_never_closed`, `test_an_unreadable_source_never_proves_a_release` / M3 | safety-bound |
+| Windows console close | none (Q4) | n/a | n/a | `test_windows_ctrl_break_drains_a_child_listener` (passed) | safety-bound (documented: not graceful) |
+
+**Retained literals in the changed path:** `DRAIN_PATH`, `DRAINING_CODE`, `DRAIN_CANCELLED_CODE`, `drain_close_failed`, `drain_proof_missing`, drain states, trigger names, the 202 body keys: protocol-bound. `DRAIN_FAILED_EXIT_STATUS = 4`: protocol-bound (0 = proven drain, 3 = uvicorn `STARTUP_FAILURE`). `_POLL_SECONDS = 0.05` and `_LEASE_RELEASE_POLL_SECONDS = 0.05`: protocol-bound (re-read cadence; bound no deadline, every wait is bounded by a profile value). uvicorn hook names (`handle_exit`, `on_tick`, `should_exit`, `force_exit`): artifact-bound (0.52.4, pinned by `test_installed_uvicorn_keeps_the_hooks_the_drain_relies_on`). Test deadlines, ports, hold times: test-only. No `defect`.
+
+### S2 stale hash scopes (U11)
+
+- **Profile `config_sha256`/YAML bytes of all 48 committed profiles** (`scaling.drain_deadline_seconds`): reviewed authorizations and placement proposals, in-flight generation jobs (`config_changed`), r1 manifests, embedding live-smoke evidence, the nine golden pins above.
+- **Implementation scopes:** the four manifests above (and the capacity-one scope that extends `served`) now hash `service_drain.py`, and their already-listed `config.py`, `correction_jobs_api.py`, `correction_production.py`, `editor_service.py`, `embedding_server.py`, `knowledge_api.py`, `knowledge_server.py`, `managed_service_server.py`, `sam3_service.py`, `service_signal_front.py`, `vlm_gateway.py` changed. `dino_server.py` and `ocr_server.py` are in none. No old evidence is reused; the S1 requalify list stands, now including the drain path.
+
+### S2 ignored local profiles for the PM patch (not edited)
+
+The same 8 as S1 (`configs/claude-vlm.local.yaml`; `configs/evaluation/r3-concept-eval-gemma2-gpu-wt.local.yaml`, `r3-concept-eval-gemma2-gpu-wt2.local.yaml`, `r3-ocr-o4-paddle-ocr.local.yaml`, `r3-ocr-o4-paddle-spotting.local.yaml`, `r3-ocr-o4-surya.local.yaml`, `r3-ocr-o4-vlm.local.yaml`) each need `scaling.drain_deadline_seconds` >= their longest served timeout (the load refusal names the key and the floor).
+
+### S2 not_run
+
+- `test_linux_sigterm_drains_a_child_listener`: skipped on Windows ("Windows never generates SIGTERM"); Ubuntu CI runs it.
+- Live Kubernetes/ECS stop chains; any GPU, H200, model unload with a real VRAM proof; the full suite (CI is canonical); paid calls.
+- Killing-test names per mutant (summary only).
+
+### S2 handoff
+
+- **Current status:** finish line met on Windows, uncommitted; awaiting review (high risk: process lifecycle, two reviewers). `.tmp/s2/` and the test byproducts under `.tmp/` deleted (`.tmp/pm-state` kept); `runs/editor-worker-logs/` (editor-worker test logs written by the batch, 07:16) left for the PM because `runs/` is never deleted by agents; no process left running, no Git writes.
+- **What was already done:** everything above; docs updated once.
+- **What the next agent must do:** review `service_drain.py`, `DrainGate`/`POST /v1/drain` in `service_signal_front.py`, `drain_floor` + validator in `config.py`, the eight service wirings (correction in-process settlement, VLM lease wait, SAM 3/editor `authorized`); the PM patches the 8 ignored profiles, dispatches Ubuntu CI (Linux SIGTERM row) and records the PM decisions.
+- **What must not be repeated:** the batch, mutants, lint and mypy runs on these bytes (record `not_run`, superseded); the uvicorn reading of D1-D6.
+- **PM decisions pending user review:** Q1-Q5; the 48 deadline values; correction in-process settlement instead of `recover_interrupted`; `cancel`/`revoke` refused while draining; ECS Fargate 120 s `stopTimeout` limit vs. 1400 s correction deadline.
+
 ## AUTO PROGRESS 2026-10-16T00:17:33+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources):
@@ -2311,3 +2545,66 @@ New required keys: `vision.backend` (null for `external`) with `parallelism.{ten
 Both attached examples and all 23 committed profiles load; each new key has an override and a refusal test; an attached gateway with a recorded vLLM fixture and a recorded SGLang fixture serves a chat request, returns the fixed codes for every failure in section 6, reports `starting`/`serving`/`failed` correctly in `/ready`, and never serves on an alias, kind or version mismatch; two overlapping requests run concurrently up to the declared cap; llama.cpp gateway tests and digest are unchanged; the four Hypothesis properties pass in the `ci` profile; ruff, flake8 and mypy (win32 and linux) are clean; mutants are reported; live vLLM/SGLang vision qualification, multi-GPU data parallelism and any Linux execution are `not_run` with the reason "no Linux GPU host here".
 
 **Stop for PM** (decision 336): awaiting answers to Q1-Q5 (defaults apply if unanswered) and the instruction to start.
+
+## Batch 7: S2 fix round 1 report
+
+Sonnet 5.5 implementer, fresh session; worktree `r3-svcres-s2` at `2386bcb5` plus the untracked review `tasks/R3_SERVICE_RESOURCES_S2_REVIEW.md` (kept); decisions 112, 130, 315, 384, 415; R-254, R-261; Step 0 `trivial`. Reviews: Sonnet (RETURN, F1-F6) and Gemini (RETURN, F1-F4). Uncommitted; no Git write.
+
+### Findings
+
+| # | Sev | Class | Fixed how |
+|---|---|---|---|
+| F1 | P2 | trigger ordering | `DrainController.request` (`service_drain.py`) expedites only when an operator signal (`sigterm`/`sigint`/`sigbreak`) follows an earlier operator signal (new `_signalled` flag, `_OPERATOR_TRIGGERS`); the HTTP hook never counts as the earlier one and `trigger` keeps naming the first request. `server` then a signal keeps the deadline (not an operator signal; the second signal expedites). Tests: 10 ordered scenarios, a real-service `http` -> `sigterm` wait test, and the Hypothesis scenario now draws `first` from `sigterm`/`http` with an oracle that tracks the earlier signal. |
+| F2 | P2 | admission by method | `DrainHooks.admitted_while_draining: Callable[[Scope], bool] \| None`; `DrainGate` admits it only while `draining` (never `closing`), only on `is True`, a raising predicate admits nothing, and a stop request is tracked as work (waited for), unlike a read. Correction names `_stops_work` (`POST /v1/correction/jobs/<id>/cancel` and `.../automatic-references/revoke`, full match). Pin at `test_correction_signals.py` replaced: cancel and revoke answer their normal result while draining; submit, `plan-review`, `candidate-review`, `support-preview` and `reviewed-authorizations` stay `503 service_draining` with `Retry-After`; knowledge `/retrieval` and `/imports/validate` refusal asserted in `test_knowledge_signals.py`. |
+| F3 | P2 | deadline floor | `drain_floor()` uses `end_to_end_deadline_seconds` (cold worker start plus inference) for `segmentation` and every `editor.local*` route, keys named `segmentation.end_to_end_deadline_seconds` / `<editor key>.end_to_end_deadline_seconds`. The VLM gateway's `request_timeout_seconds` already must cover replica startup plus inference (`_validate_gateway`), embedding, DINO, OCR, knowledge and correction have no worker-start term. 17 profiles raised (comment names the covered key): `sam3`, `claude-vlm`, `external-editor/-embeddings/-knowledge/-openai-images/-qwen`, `vlm-llamacpp/-sglang/-vllm` 120 -> 300; `sam3-b3`, `sam3-b3-single-gpu` 420 -> 600; `editor-sdxl`, `editor-sdxl-b3`, `editor-sdxl-b3-single-gpu`, `flux2-klein-native-mask` 300 -> 480; `qwen-image-2-1` 600 -> 780. Refusal parametrisation names the new keys (sam3 299, sam3-b3 599, editor-sdxl 479 refused: all above the old inference-only floor). |
+| F4 | P3 | test gap | `test_a_cancel_after_the_response_started_is_not_answered_twice` (real drain, ASGI app that sent its start): `CancelledError` propagates, one `http.response.start` only. Mutant killed. |
+| F5 | P3 | test gap | `test_a_cancelled_caller_is_still_cancelled_once_its_work_has_stopped`, parametrised over every boundary builder (knowledge, embedding, DINO...): the caller task ends cancelled and the slot is released. Mutant killed. |
+| F6 | P3 | hygiene | `test_editor_process.py` autouse fixture redirects only `runs/editor-worker-logs` into the per-test `project_tmp` directory (the fixture needs the real root's `.venv`, so a temp `project_root` is not possible: the adapter requires `project_root/.venv`). `released` docstring in `correction_jobs_api.py` corrected (decision 384 settlements). `contracts/README.md` and the S2 report list `completed_unverified` (stored candidate) and imageless `cancelled`; `configs/README.md` floor wording updated. Gemini F4: `request()` sets `_state = "draining"`, `_run` moves `serving`/`draining` to `closing`; no behaviour change (full suite of the drain files green). |
+
+### PM decision on F2 (conservative, pending user review)
+
+Admit only what stops or withdraws work: correction `cancel` and `automatic-references/revoke`. Knowledge `/retrieval` and `/imports/validate` and correction `candidate-review`/`plan-review` stay refused (they run models or can resume work). **Verified, not a finding:** the correction knowledge client (`auto_reference_client.py:342`, `_RETRYABLE_STATUSES = {429, 502, 503, 504}`) retries every `503`, including `service_draining`, inside `max_attempts` and `total_deadline_seconds`; it sleeps its own `retry_backoff_seconds` and does not read `Retry-After`. The retry test now uses the real draining body and header (`test_auto_reference_client.py`). The allowlist was not widened.
+
+### Checks (each once, same bytes)
+
+- 6 files (`test_service_drain`, `test_correction_signals`, `test_knowledge_signals`, `test_auto_reference_client`, `test_service_admission_accounting`, `test_service_signal_front`): 288 passed, 1 failed (my own new "waited for" test; the drain closed before the stop request arrived; test fixed), 1 skipped. Then 19 files (the above changed ones plus `test_editor_process`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_config`, `test_config_r1_edges`, `test_signals_config`, `test_sam3_service`, `test_editor_service`, `test_wp12_vlm`, `test_dino_service`, `test_ocr_server`, `test_store_instance`, `test_embedding_server`, `test_correction_jobs_api`, `test_config_effect_gates`, `test_concept_wiring_config`, `test_loopback_composition_security`, `test_flux_global_listener_admission`): **1612 passed, 23 skipped, 0 failed** (292 s, `-n 2`, `test_slot`, basetemp under `.tmp/s2-fix1/`, `ANTHROPIC_*` cleared). Skips: Linux SIGTERM child, 17 `test_editor_process` tests that need the root `.venv` (absent in a worktree), two Windows open-file store tests, three symlink/short-name host limits.
+- `ruff check`: All checks passed. `ruff format --check`: `10 files already formatted`. `flake8` on the same 10 files: no output. `mypy` (project config, `src/image_correction`) `--platform win32` and `--platform linux`: `Success: no issues found in 372 source files` each.
+- **Goldens:** none re-pinned. The nine `EXPECTED_PROFILE_DIGESTS` profiles (dev, linux-h200, correction.example, external-vllm-omni-flux2-klein and its 9b sibling, r1-c06-three-route-evaluation, r1-gemini-planner-e2e, r1-private-flux-evaluation, r1-white-mug-e2e) already met the new floor, and none of the 17 raised profiles is a pinned one; `test_auto_reference_off_golden.py` and `test_evidence_hash_scopes.py` pass on the new bytes.
+
+### Mutants (scratch copy `.tmp/s2-fix1/mut`, origin verified under the scratch tree; focused tests, baseline 12 passed)
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | any later signal expedites (F1) | killed |
+| M2 | the HTTP hook counts as the earlier operator signal (F1) | killed |
+| M3 | stop requests admitted in `closing` (F2) | killed |
+| M4 | allowlist truthiness instead of `is True` (F2) | killed |
+| M5 | correction allowlist also admits `plan-review` (F2) | killed |
+| M6 | SAM 3 floor back to `request_deadline_seconds` (F3) | killed |
+| M7 | `DrainGate` answers after the response started (F4) | killed |
+| M8 | knowledge cancel `raise` -> `return` (F5) | killed |
+| M9 | a stop request tracked as a read (never waited for) | killed |
+
+### Configuration audit
+
+| Row | Value | Config / profile | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| `scaling.drain_deadline_seconds` floor | now the end-to-end deadline for SAM 3 and editors | 17 committed profiles raised, comment names the key | `test_a_non_default_deadline_reaches_the_listener_drain`, `test_every_profile_declares_a_deadline_covering_its_cited_floor` | `test_a_deadline_shorter_than_the_served_timeout_is_refused_naming_it` (sam3, sam3-b3, editor-sdxl added) | configurable |
+| drain admission allowlist (cancel, revoke) | route set | not a deployment choice | `test_a_work_stopping_request_is_admitted_only_while_draining`, `test_correction_signals` | siblings and `closing` refused (same tests), `test_an_allowlist_that_does_not_say_true_admits_nothing` | `_STOP_WORK_ROUTE` is protocol-bound (the wire paths of the job API) |
+| `_signalled`, `_OPERATOR_TRIGGERS` | trigger names | none | the ordered scenarios | n/a | protocol-bound |
+
+### not_run
+
+Full suite and Ubuntu CI (decision 111); the Linux SIGTERM child test and the 17 root-`.venv` editor process tests (no `.venv` in a worktree: the F6 redirect only ran under the non-skipped tests of that file, which spawn nothing; the spawning tests need the canonical checkout or CI); Linux-only `test_linux_process_ownership.py` (still writes `runs/editor-worker-logs/worker-a3-test-owned-log-collision.log` at line 1600 and unlinks it in `finally`; its other `FixtureProcess` users were not changed because their log path is asserted and I cannot run them here); GPU, network, paid calls.
+
+### For the PM
+
+- `runs/editor-worker-logs/` in this worktree holds 24 `worker-*.log` files written 07:16-08:57 on 2026-10-17 by earlier reviewer sessions (ignored by Git, untouched; the count stayed 24 across my runs). Delete at your discretion.
+- `server` then a signal keeps the deadline (a second signal expedites); say so if an operator signal after a uvicorn-initiated stop should expedite at once.
+
+### Handoff
+
+- **Current status:** all briefed items done and verified on Windows, uncommitted; `.tmp/s2-fix1/` deleted, no process left running, no Git writes.
+- **What was already done:** the findings table above; docs once (`contracts/README.md`, `configs/README.md`, this file's S2 report line).
+- **What the next agent must do:** delta review of `DrainController.request`, `DrainGate._admitted_while_draining`, `drain_floor()`, `_stops_work`, and the 17 profile values.
+- **What must not be repeated:** the 1612-test run and the nine mutants, unless the bytes change.

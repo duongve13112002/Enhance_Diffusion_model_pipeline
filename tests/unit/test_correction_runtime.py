@@ -1029,6 +1029,8 @@ def test_configuration_factories_consume_non_default_operational_values(
     payload["correction"]["service"]["support_timeout_seconds"] = 320.0
     # The candidate stage must still cover support + the slowest editor route + cleanup.
     payload["correction"]["service"]["candidate_timeout_seconds"] = 1440.0
+    # ...and the drain must cover the longer stage (S2).
+    payload["scaling"]["drain_deadline_seconds"] = 1440
     # ...and the job must cover planning plus one candidate stage per ordered route.
     payload["correction"]["service"]["job_timeout_seconds"] = 4600.0
     payload["correction"]["service"]["request_timeout_seconds"] = 111.0

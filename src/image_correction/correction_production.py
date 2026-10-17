@@ -11,7 +11,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
-import uvicorn
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict
 
@@ -127,7 +126,8 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
-from image_correction.service_signal_front import SignalContext
+from image_correction.service_drain import draining_runner
+from image_correction.service_signal_front import SignalPolicy
 from image_correction.support_assembly import (
     ReferenceImageEvidence,
     SamSupportExecutor,
@@ -1405,9 +1405,12 @@ def serve_correction_jobs(
     resolved: ResolvedRuntimeSettings,
     *,
     trusted_gateway_authorizer: RequestAuthorizer | None = None,
-    run_server: Callable[..., None] = uvicorn.run,
+    run_server: Callable[..., None] | None = None,
 ) -> None:
-    """Run the configured durable correction API with the exact server boundary."""
+    """Run the configured durable correction API with the exact server boundary.
+
+    ``run_server`` is a test seam; the default is the draining listener (S2).
+    """
 
     correction = resolved.settings.correction
     if correction is None:
@@ -1432,14 +1435,18 @@ def serve_correction_jobs(
         trusted_gateway_authorizer=trusted_gateway_authorizer,
     )
     run_listener(
-        run_server,
+        (
+            draining_runner(composition.app.state.correction_drain)
+            if run_server is None
+            else run_server
+        ),
         wrap_inbound_app(
             composition.app,
             security,
             bearer=True,
             actor_id=service.gateway_actor_id,
             public_paths=CORRECTION_PUBLIC_PATHS
-            | SignalContext.from_runtime(resolved.settings).policy.public_paths,
+            | SignalPolicy.from_settings(resolved.settings.signals).public_paths,
         ),
         host=service.bind_host,
         port=service.port,

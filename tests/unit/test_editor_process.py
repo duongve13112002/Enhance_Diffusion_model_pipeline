@@ -158,6 +158,29 @@ class FixtureProcess(EditorProcessAdapter):
         return process
 
 
+@pytest.fixture(autouse=True)
+def worker_logs_under_the_test_directory(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Keep the fixture workers' logs out of the tracked project's ``runs/`` tree.
+
+    The adapter writes ``runs/editor-worker-logs/worker-<id>.log`` below its project root, which
+    the fixture needs to be the real root (its ``.venv`` interpreter). Only that one directory is
+    redirected, into the per-test directory the ``project_tmp`` fixture removes at teardown.
+    """
+
+    logs = project_tmp / "editor-worker-logs"
+    resolve = process_module.resolve_project_path
+
+    def redirected(root: str | Path, candidate: str | Path, **kwargs: bool) -> Path:
+        if candidate == "runs/editor-worker-logs":
+            candidate = logs
+        return resolve(root, candidate, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(process_module, "resolve_project_path", redirected)
+    return logs
+
+
 @pytest.fixture
 def requires_project_venv(project_root: Path) -> None:
     """Skip a test that launches the real project interpreter when it is absent.
