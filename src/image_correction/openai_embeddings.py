@@ -539,7 +539,7 @@ def _embedding_pool(config: OpenAIEmbeddingConfig, clock: Callable[[], float]) -
         config.dispatch,
         embedding_identity_of,
         clock,
-        service="embedding",
+        service="managed-embedding",
     )
 
 

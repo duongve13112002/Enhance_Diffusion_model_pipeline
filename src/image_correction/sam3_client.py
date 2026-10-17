@@ -298,7 +298,7 @@ class Sam3ExternalClient:
                 cooldown_seconds=1.0,
                 max_endpoint_attempts=1,
                 clock=clock,
-                service="sam3",
+                service="sam3-segmentation",
             )
         else:
             self._pool = EndpointPool(
@@ -313,7 +313,7 @@ class Sam3ExternalClient:
                 max_endpoint_attempts=dispatch.max_endpoint_attempts,
                 identity_of=sam3_identity_of,
                 clock=clock,
-                service="sam3",
+                service="sam3-segmentation",
             )
 
     def segment(self, work_item: SamWorkItem) -> SamResponse:

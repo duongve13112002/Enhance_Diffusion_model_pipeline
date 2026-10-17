@@ -96,6 +96,9 @@ Reason = Literal[
     "stopped_resident",
     "child_not_reaped",
     "gpu_not_returned",
+    "gpu_unreadable",
+    "unexpected_error",
+    "interrupted",
 ]
 
 
@@ -287,6 +290,21 @@ class Child(Protocol):
     def wait(self, timeout: float | None = None) -> int: ...
     def kill(self) -> None: ...
     def tree_reaped(self) -> bool: ...
+    def close(self) -> None: ...
+
+
+def is_request_timeout(error: BaseException) -> bool:
+    """Whether ``error`` is a transport timeout of any HTTP family this project runs.
+
+    ``httpx`` (0.28.1, ``requirements.txt``; what :class:`SystemRuntime` uses) and ``httpx2``
+    (2.12.0, installed with ``openai==3.13.0``) share no classes, and neither
+    ``TimeoutException`` derives from the builtin ``TimeoutError``, so a handler for the builtin
+    alone lets a live request timeout through as a generic failure.
+    """
+    import httpx
+    import httpx2
+
+    return isinstance(error, (TimeoutError, httpx.TimeoutException, httpx2.TimeoutException))
 
 
 class Runtime(Protocol):
@@ -408,16 +426,59 @@ def run_cycle(
 ) -> dict[str, Any]:
     """One start-request-drain cycle; returns a measured record or raises :class:`HarnessError`.
 
-    The caller turns a raised reason into a ``failed`` record; the child is always ended here.
+    The caller turns a raised reason into a ``failed`` record; the child is always ended here and
+    its ownership handles are closed on every exit path, so a multi-cycle run holds none.
     """
-    headers = {} if key is None else {"Authorization": authorization(kind, key, "/ready")}
-    origin = listener.origin
     gpu_before = runtime.gpu_used_mib()
     began = runtime.monotonic()
     try:
         child = runtime.spawn(argv)
     except Exception:
         raise HarnessError("child_start_failed") from None
+    try:
+        return _measure(
+            runtime,
+            child,
+            kind=kind,
+            listener=listener,
+            key=key,
+            probe=probe,
+            expected_profile_sha256=expected_profile_sha256,
+            settings=settings,
+            cycle=cycle,
+            gpu_before=gpu_before,
+            began=began,
+        )
+    finally:
+        _release(child)
+
+
+def _release(child: Child) -> None:
+    """Close the ownership handles of a child that has ended (or was killed) this cycle."""
+    try:
+        child.close()
+    except Exception:
+        # The cycle already has its verdict; a handle that cannot close yet is released by the
+        # owner's kill-on-close or guardian when this process ends, and the run stops here.
+        return
+
+
+def _measure(
+    runtime: Runtime,
+    child: Child,
+    *,
+    kind: str,
+    listener: Listener,
+    key: str | None,
+    probe: Probe,
+    expected_profile_sha256: str,
+    settings: RunSettings,
+    cycle: int,
+    gpu_before: dict[int, int] | None,
+    began: float,
+) -> dict[str, Any]:
+    headers = {} if key is None else {"Authorization": authorization(kind, key, "/ready")}
+    origin = listener.origin
     clean = False
     try:
         _, listening = _reach(runtime, child, origin + "/health", {}, settings, began)
@@ -439,9 +500,9 @@ def run_cycle(
                 probe.content_type,
                 settings.request_timeout_seconds,
             )
-        except TimeoutError:
-            raise HarnessError("request_timeout") from None
-        except Exception:
+        except Exception as error:
+            if is_request_timeout(error):
+                raise HarnessError("request_timeout") from None
             raise HarnessError("first_request_failed") from None
         answered = runtime.monotonic()
         if type(status) is not int or not 200 <= status < 300:
@@ -451,10 +512,14 @@ def run_cycle(
             raise HarnessError("replica_changed")
         if after["profile_sha256"] != expected_profile_sha256:
             raise HarnessError("profile_mismatch")
-        if after["cold_starts_total"] != 1 or after["seconds_last"] is None:
+        # Zero counted cold starts is what a service with no load of its own publishes (an
+        # attached gateway passes ``load=None``). The cycle still ends through the drain, never a
+        # kill, so the exit status can say why nothing was measured; more than one is anomalous.
+        unmeasured = after["cold_starts_total"] == 0
+        if after["cold_starts_total"] > 1:
             raise HarnessError("measurement_missing")
         client_seconds = answered - requested
-        if after["seconds_last"] > client_seconds + _CLOCK_SLACK_SECONDS:
+        if not unmeasured and after["seconds_last"] > client_seconds + _CLOCK_SLACK_SECONDS:
             raise HarnessError("measurement_inconsistent")
         exit_code = _drain(runtime, child, origin, headers, settings)
         clean = True
@@ -470,6 +535,8 @@ def run_cycle(
         raise HarnessError("exit_status_nonzero")
     if not child.tree_reaped():
         raise HarnessError("child_not_reaped")
+    if unmeasured:
+        raise HarnessError("measurement_missing")
     gpu_after = runtime.gpu_used_mib()
     returned: bool | None = None
     if gpu_before is not None and gpu_after is not None:
@@ -527,7 +594,9 @@ def _drain(
         status = runtime.post(
             origin + DRAIN_PATH, headers, b"", "application/json", settings.request_timeout_seconds
         )
-    except Exception:
+    except Exception as error:
+        if is_request_timeout(error):
+            raise HarnessError("drain_timeout") from None
         raise HarnessError("drain_refused") from None
     if status != 202:
         raise HarnessError("drain_refused")
@@ -543,14 +612,16 @@ def _drain(
 
 def _end(runtime: Runtime, child: Child, kill_wait_seconds: float) -> None:
     """Stop a child this harness started after a failed cycle (recorded handle only)."""
-    if child.poll() is None:
-        child.kill()
-        try:
+    try:
+        if child.poll() is None:
+            child.kill()
             child.wait(kill_wait_seconds)
-        except Exception:
-            # The cycle already failed; a child that outlives the kill wait shows in the process
-            # tree check of the next start, and the run ends at the first failure.
-            runtime.sleep(0.0)
+    except Exception:
+        # The cycle already has its reason and this runs in a ``finally``: an owner that refuses
+        # the stop (a latched Linux owner) or a child that outlives the kill wait must not replace
+        # it. The run ends at the first failure, and the owner's kill-on-close or guardian ends
+        # the tree when the handles close or this process exits.
+        runtime.sleep(0.0)
 
 
 def run_harness(
@@ -564,27 +635,44 @@ def run_harness(
     expected_profile_sha256: str,
     settings: RunSettings,
 ) -> dict[str, Any]:
-    """All cycles, one record each; the first failure ends the run (a child may remain)."""
+    """All cycles, one record each; the first failure ends the run (a child may remain).
+
+    The cycles finished so far always reach the report: an unexpected exception ends the running
+    cycle as ``unexpected_error`` and an interrupt as ``interrupted`` (the report is then marked
+    ``interrupted`` and the caller still writes it).
+    """
     cycles: list[dict[str, Any]] = []
-    for number in range(1, settings.cycles + 1):
-        try:
-            record = run_cycle(
-                runtime,
-                kind=kind,
-                argv=argv,
-                listener=listener,
-                key=key,
-                probe=probe,
-                expected_profile_sha256=expected_profile_sha256,
-                settings=settings,
-                cycle=number,
-            )
-        except HarnessError as error:
-            cycles.append(_failed(number, error.reason))
-            break
-        cycles.append(record)
-        if number < settings.cycles:
-            runtime.sleep(settings.pause_seconds)
+    interrupted = False
+    running = 0
+    try:
+        for number in range(1, settings.cycles + 1):
+            running = number
+            try:
+                record = run_cycle(
+                    runtime,
+                    kind=kind,
+                    argv=argv,
+                    listener=listener,
+                    key=key,
+                    probe=probe,
+                    expected_profile_sha256=expected_profile_sha256,
+                    settings=settings,
+                    cycle=number,
+                )
+            except HarnessError as error:
+                cycles.append(_failed(number, error.reason))
+                break
+            except Exception:
+                cycles.append(_failed(number, "unexpected_error"))
+                break
+            running = 0
+            cycles.append(record)
+            if number < settings.cycles:
+                runtime.sleep(settings.pause_seconds)
+    except KeyboardInterrupt:
+        interrupted = True
+        if running:
+            cycles.append(_failed(running, "interrupted"))
     return {
         "schema": REPORT_SCHEMA,
         "service": kind,
@@ -600,6 +688,7 @@ def run_harness(
         "pause_seconds": settings.pause_seconds,
         "complete": len(cycles) == settings.cycles
         and all(c["status"] == "measured" for c in cycles),
+        "interrupted": interrupted,
         "hardware": runtime.hardware(),
         "cycles": cycles,
     }
@@ -684,13 +773,20 @@ class SystemRuntime:
         )
 
     def get(self, url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, Any]:
-        with self._client(timeout) as client:
-            response = client.get(url, headers=dict(headers))
-            if len(response.content) > _MAX_INFO_BYTES:
-                return response.status_code, None
+        # Streamed, so the byte bound is real: the read stops at the first chunk that passes it
+        # instead of buffering whatever the peer sends.
+        with (
+            self._client(timeout) as client,
+            client.stream("GET", url, headers=dict(headers)) as response,
+        ):
+            received = bytearray()
+            for chunk in response.iter_bytes():
+                received += chunk
+                if len(received) > _MAX_INFO_BYTES:
+                    return response.status_code, None
             try:
                 document = loads_bounded(
-                    response.content.decode("utf-8"), max_depth=MAX_REQUEST_JSON_DEPTH
+                    bytes(received).decode("utf-8"), max_depth=MAX_REQUEST_JSON_DEPTH
                 )
             except (ValueError, RecursionError):
                 return response.status_code, None
@@ -699,6 +795,8 @@ class SystemRuntime:
     def post(
         self, url: str, headers: Mapping[str, str], body: bytes, content_type: str, timeout: float
     ) -> int:
+        # A transport timeout propagates as ``httpx.TimeoutException``; ``is_request_timeout``
+        # classifies it in the cycle, so no translation is needed (or lossy) here.
         with self._client(timeout) as client:
             response = client.post(
                 url, headers={**headers, "Content-Type": content_type}, content=body
@@ -717,7 +815,14 @@ class SystemRuntime:
             return None
         used: dict[int, int] = {}
         for line in completed.stdout.decode("ascii", "replace").splitlines():
-            index, value = (int(item.strip()) for item in line.split(","))
+            if not line.strip():
+                continue
+            try:
+                index, value = (int(item.strip()) for item in line.split(","))
+            except ValueError:
+                # Output that is not ``index, MiB`` (a driver warning, ``[N/A]``) cannot prove
+                # the GPU returned: refuse the cycle with a fixed reason, never guess a figure.
+                raise HarnessError("gpu_unreadable") from None
             used[index] = value
         return used
 
@@ -770,6 +875,14 @@ class _JobChild:
     def tree_reaped(self) -> bool:
         return not self._job.process_ids()
 
+    def close(self) -> None:
+        # The process handle first (it ends a tree that is still running), then the job handle;
+        # both are attempted even if the first raises.
+        try:
+            self._process.close()
+        finally:
+            self._job.close()
+
 
 class _LinuxChild:
     def __init__(self, owned: Any) -> None:
@@ -786,6 +899,10 @@ class _LinuxChild:
 
     def tree_reaped(self) -> bool:
         return bool(getattr(self._owned, "cleanup_verified", False))
+
+    def close(self) -> None:
+        # Closes the pipes and the control socket; the owner refuses before verified reaping.
+        self._owned.close()
 
 
 def report_path(project_root: Path, output: Path) -> Path:
@@ -887,6 +1004,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigurationError, SecretLoadError, OSError, ValueError):
         print("refused: setup_refused", file=sys.stderr)
         return 2
+    if report["interrupted"]:
+        # The partial report is written; 130 is the conventional status of an interrupted process.
+        return 130
     return 0 if report["complete"] else 1
 
 
@@ -900,6 +1020,7 @@ __all__ = [
     "RunSettings",
     "SystemRuntime",
     "authorization",
+    "is_request_timeout",
     "listener_of",
     "load_profile",
     "main",

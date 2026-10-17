@@ -643,7 +643,7 @@ def _qwen_pool(config: QwenClientConfig, clock: Callable[[], float]) -> Endpoint
         config.dispatch,
         vlm_identity_of,
         clock,
-        service="vlm",
+        service="qwen-vlm-gateway",
     )
 
 

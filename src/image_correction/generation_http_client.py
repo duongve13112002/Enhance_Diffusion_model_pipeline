@@ -529,7 +529,7 @@ class HttpGenerationService:
             settings.dispatch,
             retry_class="job_submission",
             clock=monotonic,
-            service="generation",
+            service="local-editor",
         )
 
     @classmethod

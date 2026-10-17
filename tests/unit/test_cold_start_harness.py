@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
-from collections.abc import Mapping, Sequence
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+import httpx
+import httpx2
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -21,6 +25,7 @@ from image_correction.cold_start_harness import (
     RunSettings,
     SystemRuntime,
     authorization,
+    is_request_timeout,
     listener_of,
     load_profile,
     owned_bounds,
@@ -31,6 +36,7 @@ from image_correction.cold_start_harness import (
     write_report,
 )
 from image_correction.cold_start_probe import Probe
+from image_correction.images_edit_endpoint import IMAGES_EDIT_PATH
 from image_correction.service_cold_start import COLD_START_BASIS, profile_identity_sha256
 from image_correction.service_drain import DRAIN_STOPPED_RESIDENT_EXIT_STATUS
 
@@ -68,6 +74,12 @@ class FakeChild:
     drained: bool = False
     code: int | None = None
     reaped: bool = True
+    closed: int = 0
+
+    def close(self) -> None:
+        self.closed += 1
+        if self.runtime.close_error:
+            raise RuntimeError("owner refuses to close")
 
     def poll(self) -> int | None:
         if self.killed:
@@ -103,7 +115,13 @@ class FakeRuntime:
     total_after: int = 1
     last_before: float | None = None
     probe_status: int = 200
-    probe_error: type[Exception] | None = None
+    probe_error: type[BaseException] | None = None
+    # The probe error applies from this spawn onwards (1 = every cycle).
+    probe_error_from_spawn: int = 1
+    drain_error: type[BaseException] | None = None
+    close_error: bool = False
+    gpu_error: type[BaseException] | None = None
+    gpu_error_after_reads: int = 0
     drain_status: int = 202
     exit_code: int = 0
     drain_never_exits: bool = False
@@ -180,16 +198,20 @@ class FakeRuntime:
         self.posts.append(url)
         self.headers_seen.append(dict(headers))
         if url.endswith("/v1/drain"):
+            if self.drain_error is not None:
+                raise self.drain_error("drain")
             for child in self.children:
                 child.drained = True
             return self.drain_status
-        if self.probe_error is not None:
+        if self.probe_error is not None and self.spawned >= self.probe_error_from_spawn:
             raise self.probe_error("probe")
         self.now += self.request_seconds
         self._posted = True
         return self.probe_status
 
     def gpu_used_mib(self) -> dict[int, int] | None:
+        if self.gpu_error is not None and self._gpu_reads >= self.gpu_error_after_reads:
+            raise self.gpu_error("gpu")
         value = self.gpu[min(self._gpu_reads, 1)]
         self._gpu_reads += 1
         return value
@@ -249,7 +271,7 @@ def test_the_receiver_key_form_follows_the_service_and_the_route() -> None:
     assert authorization("vlm", KEY, "/v1/chat/completions") == f"Bearer {KEY}"
     assert authorization("sam3", KEY, "/v1/segment") == KEY
     assert authorization("editor", KEY, "/v1/edit") == KEY
-    assert authorization("editor", KEY, harness.IMAGES_EDIT_PATH) == f"Bearer {KEY}"
+    assert authorization("editor", KEY, IMAGES_EDIT_PATH) == f"Bearer {KEY}"
 
 
 def test_every_keyed_request_carries_the_key_and_the_public_health_none() -> None:
@@ -390,18 +412,59 @@ def test_the_first_failed_cycle_stops_the_run_and_marks_it_incomplete() -> None:
     assert runtime.spawned == 1
 
 
+# What an attached gateway really publishes: it passes ``load=None``, so its recorder never opens
+# a cold period and the keyed service-info reads zero counted cold starts and a null figure.
+ATTACHED = {"total_after": 0, "service_seconds": None}
+
+
 def test_an_attached_gateways_stopped_resident_exit_is_no_release_and_no_sample() -> None:
     """S5/S6: exit 5 is the gateway fronting a resident backend; only exit 0 is a release."""
-    runtime = FakeRuntime(exit_code=DRAIN_STOPPED_RESIDENT_EXIT_STATUS)
+    runtime = FakeRuntime(exit_code=DRAIN_STOPPED_RESIDENT_EXIT_STATUS, **ATTACHED)
     with pytest.raises(HarnessError) as caught:
         cycle(runtime)
     assert caught.value.reason == "stopped_resident"
-    # The gateway drained and exited on its own: nothing was killed, and no GPU claim is made.
+    # The gateway was drained through the keyed route and exited on its own: nothing was killed,
+    # and no GPU claim is made.
     assert [child.killed for child in runtime.children] == [False]
+    assert runtime.posts[-1].endswith("/v1/drain")
+
+
+def test_a_service_that_counted_no_cold_start_is_drained_and_never_killed() -> None:
+    """Zero counted cold starts ends through the drain, so the exit status can say why."""
+    runtime = FakeRuntime(**ATTACHED)
+    with pytest.raises(HarnessError) as caught:
+        cycle(runtime)
+    assert caught.value.reason == "measurement_missing"
+    assert [child.killed for child in runtime.children] == [False]
+    assert runtime.posts[-1].endswith("/v1/drain")
+    assert runtime.children[0].poll() == 0
+
+
+def test_a_service_that_counted_no_cold_start_and_failed_its_drain_reports_the_exit() -> None:
+    runtime = FakeRuntime(exit_code=4, **ATTACHED)
+    with pytest.raises(HarnessError) as caught:
+        cycle(runtime)
+    assert caught.value.reason == "exit_status_nonzero"
+
+
+def test_a_service_that_counted_no_cold_start_and_left_a_tree_reports_the_tree() -> None:
+    runtime = FakeRuntime(reaped=False, **ATTACHED)
+    with pytest.raises(HarnessError) as caught:
+        cycle(runtime)
+    assert caught.value.reason == "child_not_reaped"
+
+
+def test_more_than_one_counted_cold_start_is_still_refused_before_the_drain() -> None:
+    runtime = FakeRuntime(total_after=2)
+    with pytest.raises(HarnessError) as caught:
+        cycle(runtime)
+    assert caught.value.reason == "measurement_missing"
+    assert [child.killed for child in runtime.children] == [True]
+    assert not any(url.endswith("/v1/drain") for url in runtime.posts)
 
 
 def test_the_report_names_stopped_resident_and_never_a_measured_cold_start() -> None:
-    runtime = FakeRuntime(exit_code=DRAIN_STOPPED_RESIDENT_EXIT_STATUS)
+    runtime = FakeRuntime(exit_code=DRAIN_STOPPED_RESIDENT_EXIT_STATUS, **ATTACHED)
     report = run_harness(
         runtime,
         kind="vlm",
@@ -760,3 +823,356 @@ def test_property_a_record_is_accepted_only_when_every_bound_field_matches(
     knobs = {"request_seconds": request_seconds, "service_seconds": 0.25, **MUTATIONS[index][1]}
     with pytest.raises(HarnessError):
         cycle(FakeRuntime(**knobs))
+
+
+# --- S6 fix round 1 ----------------------------------------------------------------------------
+# Bug classes: transport timeouts are not ``TimeoutError`` (any HTTP family), a cycle that does not
+# finish discards the finished ones, ownership handles outlive their cycle, tool output parsed
+# outside its guard, a size bound that only applies after buffering.
+
+TRANSPORT_TIMEOUTS: list[type[BaseException]] = [
+    TimeoutError,
+    httpx.ReadTimeout,
+    httpx.ConnectTimeout,
+    httpx.WriteTimeout,
+    httpx.PoolTimeout,
+    httpx2.ReadTimeout,
+    httpx2.ConnectTimeout,
+    httpx2.WriteTimeout,
+    httpx2.PoolTimeout,
+]
+
+
+@pytest.mark.parametrize("error", TRANSPORT_TIMEOUTS, ids=lambda e: f"{e.__module__}.{e.__name__}")
+def test_a_transport_timeout_of_any_http_family_is_a_request_timeout(
+    error: type[BaseException],
+) -> None:
+    assert is_request_timeout(error("slow"))
+    with pytest.raises(HarnessError) as caught:
+        cycle(FakeRuntime(probe_error=error))
+    assert caught.value.reason == "request_timeout"
+    with pytest.raises(HarnessError) as drain:
+        cycle(FakeRuntime(drain_error=error))
+    assert drain.value.reason == "drain_timeout"
+
+
+@pytest.mark.parametrize(
+    "error", [ConnectionError, httpx.ConnectError, httpx.ReadError, httpx2.ConnectError, ValueError]
+)
+def test_a_transport_failure_that_is_no_timeout_stays_a_plain_failure(
+    error: type[BaseException],
+) -> None:
+    assert not is_request_timeout(error("down"))
+    with pytest.raises(HarnessError) as caught:
+        cycle(FakeRuntime(probe_error=error))
+    assert caught.value.reason == "first_request_failed"
+    with pytest.raises(HarnessError) as drain:
+        cycle(FakeRuntime(drain_error=error))
+    assert drain.value.reason == "drain_refused"
+
+
+def test_the_live_post_lets_the_real_transport_timeout_reach_the_classification(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    runtime = live_runtime(monkeypatch, tmp_path, handler)
+    with pytest.raises(httpx.TimeoutException) as caught:
+        runtime.post("http://127.0.0.1:9/x", {}, b"{}", "application/json", 1.0)
+    assert is_request_timeout(caught.value)
+
+
+def test_no_except_clause_in_the_harness_names_only_the_builtin_timeout() -> None:
+    """A handler for the builtin alone would pass an ``httpx`` timeout on as a generic failure."""
+    source = Path(harness.__file__).read_text(encoding="utf-8")
+    assert "except TimeoutError" not in source
+
+
+def test_an_unexpected_exception_ends_the_run_with_the_finished_cycles_kept() -> None:
+    runtime = FakeRuntime(gpu_error=RuntimeError, gpu_error_after_reads=2)
+    report = run_harness(
+        runtime,
+        kind="embedding",
+        argv=["x"],
+        listener=LISTENER,
+        key=KEY,
+        probe=PROBE,
+        expected_profile_sha256=SHA,
+        settings=make_settings(cycles=3),
+    )
+    assert [item["status"] for item in report["cycles"]] == ["measured", "failed"]
+    assert report["cycles"][1] == {"cycle": 2, "status": "failed", "reason": "unexpected_error"}
+    assert report["complete"] is False and report["interrupted"] is False
+    assert runtime.spawned == 1
+
+
+def test_an_interrupt_keeps_the_finished_cycles_kills_the_running_child_and_marks_the_report() -> (
+    None
+):
+    runtime = FakeRuntime(probe_error=KeyboardInterrupt, probe_error_from_spawn=2)
+    report = run_harness(
+        runtime,
+        kind="embedding",
+        argv=["x"],
+        listener=LISTENER,
+        key=KEY,
+        probe=PROBE,
+        expected_profile_sha256=SHA,
+        settings=make_settings(cycles=3),
+    )
+    assert [item["status"] for item in report["cycles"]] == ["measured", "failed"]
+    assert report["cycles"][1]["reason"] == "interrupted"
+    assert report["interrupted"] is True and report["complete"] is False
+    assert [child.killed for child in runtime.children] == [False, True]
+    assert all(child.closed == 1 for child in runtime.children)
+
+
+def test_an_interrupt_during_the_pause_between_cycles_marks_the_report_without_a_failed_cycle() -> (
+    None
+):
+    class Interrupted(FakeRuntime):
+        def sleep(self, seconds: float) -> None:
+            if seconds == 7.0:
+                raise KeyboardInterrupt
+            super().sleep(seconds)
+
+    report = run_harness(
+        Interrupted(),
+        kind="embedding",
+        argv=["x"],
+        listener=LISTENER,
+        key=KEY,
+        probe=PROBE,
+        expected_profile_sha256=SHA,
+        settings=make_settings(cycles=3),
+    )
+    assert [item["status"] for item in report["cycles"]] == ["measured"]
+    assert report["interrupted"] is True and report["complete"] is False
+
+
+def test_a_clean_run_is_not_marked_interrupted() -> None:
+    report = run_harness(
+        FakeRuntime(),
+        kind="embedding",
+        argv=["x"],
+        listener=LISTENER,
+        key=KEY,
+        probe=PROBE,
+        expected_profile_sha256=SHA,
+        settings=make_settings(cycles=1),
+    )
+    assert report["interrupted"] is False and report["complete"] is True
+
+
+def test_a_refusing_owner_cannot_replace_the_reason_of_a_failed_cycle() -> None:
+    class Latched(FakeChild):
+        def kill(self) -> None:
+            raise RuntimeError("owner latched")
+
+    class Runtime(FakeRuntime):
+        def spawn(self, argv: Sequence[str]) -> FakeChild:
+            self.spawned += 1
+            child = Latched(self)
+            self.children.append(child)
+            self._started = self.now
+            return child
+
+    with pytest.raises(HarnessError) as caught:
+        cycle(Runtime(probe_status=500))
+    assert caught.value.reason == "first_request_failed"
+
+
+@pytest.mark.parametrize(
+    "knobs",
+    [
+        {},
+        {"probe_status": 500},
+        {"exit_code": 4},
+        {"exit_code": DRAIN_STOPPED_RESIDENT_EXIT_STATUS, **ATTACHED},
+        {"reaped": False},
+        {"dies_at": 101.0},
+        {"ready_after": 10_000.0},
+        {"drain_never_exits": True},
+    ],
+    ids=["measured", "probe_500", "exit_4", "exit_5", "not_reaped", "dies", "never_ready", "hangs"],
+)
+def test_every_cycle_exit_path_closes_the_ownership_handles_of_its_child(
+    knobs: dict[str, Any],
+) -> None:
+    runtime = FakeRuntime(**knobs)
+    with contextlib.suppress(HarnessError):
+        cycle(runtime)
+    assert [child.closed for child in runtime.children] == [1]
+
+
+def test_a_multi_cycle_run_closes_each_childs_handles_once_and_holds_none_afterwards() -> None:
+    runtime = FakeRuntime()
+    run_harness(
+        runtime,
+        kind="embedding",
+        argv=["x"],
+        listener=LISTENER,
+        key=KEY,
+        probe=PROBE,
+        expected_profile_sha256=SHA,
+        settings=make_settings(cycles=3),
+    )
+    assert [child.closed for child in runtime.children] == [1, 1, 1]
+
+
+def test_a_handle_that_refuses_to_close_does_not_change_a_measured_cycle() -> None:
+    runtime = FakeRuntime(close_error=True)
+    assert cycle(runtime)["status"] == "measured"
+    assert runtime.children[0].closed == 1
+
+
+def test_the_job_child_closes_the_process_and_the_job_even_when_the_first_fails() -> None:
+    closed: list[str] = []
+
+    class Process:
+        pid = 7
+
+        def close(self) -> None:
+            closed.append("process")
+            raise RuntimeError("process cleanup")
+
+    class Job:
+        def close(self) -> None:
+            closed.append("job")
+
+    child = harness._JobChild(Job(), Process())
+    with pytest.raises(RuntimeError):
+        child.close()
+    assert closed == ["process", "job"]
+
+
+def test_the_linux_child_closes_its_owner() -> None:
+    closed: list[str] = []
+
+    class Owned:
+        pid = 8
+
+        def close(self) -> None:
+            closed.append("owner")
+
+    harness._LinuxChild(Owned()).close()
+    assert closed == ["owner"]
+
+
+def completed(stdout: bytes) -> Any:
+    return subprocess.CompletedProcess(args=["nvidia-smi"], returncode=0, stdout=stdout, stderr=b"")
+
+
+def smi_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: Any) -> SystemRuntime:
+    def run(*args: Any, **kwargs: Any) -> Any:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(harness.subprocess, "run", run)
+    return SystemRuntime(tmp_path, True, OwnedBounds(1.0, 1.0, 1.0), 4.0)
+
+
+def test_the_gpu_query_reads_each_device_and_skips_blank_lines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runtime = smi_runtime(monkeypatch, tmp_path, completed(b"0, 512\n\n1, 7\n  \n"))
+    assert runtime.gpu_used_mib() == {0: 512, 1: 7}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"0, [N/A]\n",
+        b"WARNING: infoROM is corrupted\n",
+        b"0\n",
+        b"a, b\n",
+        b"0, 1, 2\n",
+        b"\xff\xfe\n",
+    ],
+)
+def test_unparseable_gpu_output_is_a_typed_refusal_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: bytes
+) -> None:
+    runtime = smi_runtime(monkeypatch, tmp_path, completed(text))
+    with pytest.raises(HarnessError) as caught:
+        runtime.gpu_used_mib()
+    assert caught.value.reason == "gpu_unreadable"
+
+
+@pytest.mark.parametrize(
+    "failure", [FileNotFoundError("nvidia-smi"), subprocess.TimeoutExpired("nvidia-smi", 4.0)]
+)
+def test_a_missing_or_stuck_nvidia_smi_is_an_unobservable_gpu_not_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: BaseException
+) -> None:
+    assert smi_runtime(monkeypatch, tmp_path, failure).gpu_used_mib() is None
+
+
+def test_an_unreadable_gpu_ends_the_run_with_the_fixed_reason_and_keeps_finished_cycles() -> None:
+    class Unreadable(FakeRuntime):
+        def gpu_used_mib(self) -> dict[int, int] | None:
+            if self.spawned >= 1 and self._gpu_reads >= 2:
+                raise HarnessError("gpu_unreadable")
+            return super().gpu_used_mib()
+
+    report = run_harness(
+        Unreadable(),
+        kind="embedding",
+        argv=["x"],
+        listener=LISTENER,
+        key=KEY,
+        probe=PROBE,
+        expected_profile_sha256=SHA,
+        settings=make_settings(cycles=3),
+    )
+    assert [item["status"] for item in report["cycles"]] == ["measured", "failed"]
+    assert report["cycles"][1]["reason"] == "gpu_unreadable"
+
+
+def live_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    handler: Callable[[httpx.Request], httpx.Response],
+) -> SystemRuntime:
+    runtime = SystemRuntime(tmp_path, True, OwnedBounds(1.0, 1.0, 1.0), 4.0)
+    monkeypatch.setattr(
+        runtime, "_client", lambda timeout: httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    return runtime
+
+
+def test_the_service_info_read_stops_at_the_byte_bound_without_buffering_the_rest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pulled: list[int] = []
+    chunk = b"x" * 65_536
+
+    def body() -> Any:
+        for index in range(1_000):
+            pulled.append(index)
+            yield chunk
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body())
+
+    runtime = live_runtime(monkeypatch, tmp_path, handler)
+    status, document = runtime.get("http://127.0.0.1:9/v1/service-info", {}, 1.0)
+    assert (status, document) == (200, None)
+    # 262,144 bytes is four chunks; the fifth crosses the bound and the read stops there.
+    assert len(pulled) <= 6
+
+
+def test_the_service_info_read_returns_a_bounded_document_and_refuses_a_malformed_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    good = live_runtime(
+        monkeypatch, tmp_path, lambda request: httpx.Response(200, json={"signals": {}})
+    )
+    assert good.get("http://127.0.0.1:9/v1/service-info", {}, 1.0) == (200, {"signals": {}})
+    for content in (b"not json", b"\xff\xfe", b"[" * 10_000):
+        bad = live_runtime(
+            monkeypatch, tmp_path, lambda request, c=content: httpx.Response(200, content=c)
+        )
+        assert bad.get("http://127.0.0.1:9/v1/service-info", {}, 1.0) == (200, None)

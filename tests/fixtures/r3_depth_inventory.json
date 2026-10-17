@@ -466,10 +466,10 @@
     "function": "get",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(response.content.decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "call": "loads_bounded(bytes(received).decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "R3-SERVICE-RESOURCES S6: the service-info answer is read only up to _MAX_INFO_BYTES (262144) and decoded at depth MAX_REQUEST_JSON_DEPTH; a larger or unreadable answer is no document and the cycle fails closed."
+    "reason": "R3-SERVICE-RESOURCES S6: the service-info answer is streamed and the read stops at the first chunk that passes _MAX_INFO_BYTES (262144), then decoded at depth MAX_REQUEST_JSON_DEPTH; a larger or unreadable answer is no document and the cycle fails closed."
   },
   {
     "file": "cold_start_probe.py",

@@ -8,6 +8,8 @@ five service names, never negative, and exported only by a process that asked fo
 from __future__ import annotations
 
 import asyncio
+import pathlib
+import re
 from typing import Any
 
 import pytest
@@ -17,7 +19,12 @@ from hypothesis import strategies as st
 from starlette.testclient import TestClient
 
 from image_correction.client_dispatch import DispatchError, DispatchRun, EndpointPool
-from image_correction.endpoint_identity import vlm_identity_of
+from image_correction.endpoint_identity import (
+    EMBEDDING_SERVICE,
+    SAM3_SERVICE,
+    VLM_SERVICE,
+    vlm_identity_of,
+)
 from image_correction.endpoint_settings import DispatchSettings
 from image_correction.sdk_dispatch import AsyncSdkDispatcher, SyncSdkDispatcher, build_sdk_pool
 from image_correction.service_demand import (
@@ -32,6 +39,13 @@ from tests.config_factories import endpoint_dispatch_payload
 
 URL = "https://a.example:8443/v1"
 
+# The label values are the ``service`` labels the target services publish themselves.
+SAM3 = "sam3-segmentation"
+VLM = "qwen-vlm-gateway"
+EMBEDDING = "managed-embedding"
+DINO = "dino"
+EDITOR = "local-editor"
+
 
 class Clock:
     def __init__(self) -> None:
@@ -42,7 +56,7 @@ class Clock:
 
 
 def make_pool(
-    clock: Clock, gauge: DemandGauge | None, service: str | None = "sam3", attempts: int = 3
+    clock: Clock, gauge: DemandGauge | None, service: str | None = SAM3, attempts: int = 3
 ) -> EndpointPool:
     return EndpointPool(
         (URL,),
@@ -80,39 +94,59 @@ def test_the_service_set_is_closed_and_a_typo_is_refused() -> None:
     with pytest.raises(ValueError, match="unknown demand service"):
         gauge.declare("sam-3")
     with pytest.raises(ValueError, match="unknown demand service"):
-        gauge.begin(object(), "vlm ", deadline=1.0, clock=lambda: 0.0)
+        gauge.begin(object(), VLM + " ", deadline=1.0, clock=lambda: 0.0)
     with pytest.raises(ValueError, match="unknown demand service"):
         make_pool(Clock(), DemandGauge(), service="sam-3")
+    # The short pre-fix names are no longer labels: one string joins the two series.
+    for old in ("sam3", "vlm", "embedding", "generation"):
+        with pytest.raises(ValueError, match="unknown demand service"):
+            gauge.declare(old)
+
+
+def test_each_demand_label_is_the_label_its_target_service_publishes() -> None:
+    """The gauge counts demand on a target; a scraper joins it to the target's own series."""
+    assert DEMAND_SERVICES == (SAM3_SERVICE, VLM_SERVICE, EMBEDDING_SERVICE, DINO, EDITOR)
+    root = pathlib.Path(__file__).resolve().parents[2] / "src" / "image_correction"
+    publishers = {
+        SAM3_SERVICE: "sam3_service.py",
+        VLM_SERVICE: "vlm_gateway.py",
+        EMBEDDING_SERVICE: "embedding_server.py",
+        DINO: "dino_server.py",
+        EDITOR: "editor_service.py",
+    }
+    for label, module in publishers.items():
+        text = (root / module).read_text(encoding="utf-8")
+        assert re.search(rf'signals\.front\(\s*"{re.escape(label)}"', text), (label, module)
 
 
 def test_a_snapshot_lists_only_the_declared_services_with_zero_when_idle() -> None:
     gauge = DemandGauge()
     assert gauge.snapshot() == {}
-    gauge.declare("vlm")
-    assert gauge.snapshot() == {"vlm": 0}
+    gauge.declare(VLM)
+    assert gauge.snapshot() == {VLM: 0}
 
 
 def test_a_waiting_call_counts_until_it_ends_and_ending_twice_is_harmless() -> None:
     gauge = DemandGauge()
     run, other = object(), object()
     clock = Clock()
-    gauge.begin(run, "sam3", deadline=clock.t + 10, clock=clock)
-    gauge.begin(other, "sam3", deadline=clock.t + 10, clock=clock)
-    gauge.begin(run, "sam3", deadline=clock.t + 10, clock=clock)
-    assert gauge.snapshot() == {"sam3": 2}
+    gauge.begin(run, SAM3, deadline=clock.t + 10, clock=clock)
+    gauge.begin(other, SAM3, deadline=clock.t + 10, clock=clock)
+    gauge.begin(run, SAM3, deadline=clock.t + 10, clock=clock)
+    assert gauge.snapshot() == {SAM3: 2}
     gauge.end(run)
     gauge.end(run)
     gauge.end(object())
-    assert gauge.snapshot() == {"sam3": 1}
+    assert gauge.snapshot() == {SAM3: 1}
 
 
 def test_a_call_whose_caller_vanished_is_dropped_at_its_deadline() -> None:
     gauge = DemandGauge()
     clock = Clock()
-    gauge.begin(object(), "dino", deadline=clock.t + 5, clock=clock)
-    assert gauge.snapshot() == {"dino": 1}
+    gauge.begin(object(), DINO, deadline=clock.t + 5, clock=clock)
+    assert gauge.snapshot() == {DINO: 1}
     clock.t += 5
-    assert gauge.snapshot() == {"dino": 0}
+    assert gauge.snapshot() == {DINO: 0}
 
 
 # --- the dispatch run feeds it ---------------------------------------------------------------
@@ -121,14 +155,14 @@ def test_a_call_whose_caller_vanished_is_dropped_at_its_deadline() -> None:
 def test_a_run_counts_while_it_waits_and_stops_counting_when_it_sends() -> None:
     clock, gauge = Clock(), DemandGauge()
     pool = make_pool(clock, gauge)
-    assert gauge.snapshot() == {"sam3": 0}
+    assert gauge.snapshot() == {SAM3: 0}
     run = cooling_run(pool, clock.t + 100)
     assert run.step().kind == "wait"
-    assert gauge.snapshot() == {"sam3": 1}
+    assert gauge.snapshot() == {SAM3: 1}
     clock.t += 31
     step = run.step()
     assert step.kind == "send" and step.url is not None
-    assert gauge.snapshot() == {"sam3": 0}
+    assert gauge.snapshot() == {SAM3: 0}
     run.finish(step.url, "completed")
 
 
@@ -146,15 +180,15 @@ def test_a_call_still_probing_for_an_endpoint_counts_as_waiting() -> None:
         max_endpoint_attempts=3,
         identity_of=vlm_identity_of,
         clock=clock,
-        service="vlm",
+        service=VLM,
         demand=gauge,
     )
     run = pool.run(clock.t + 100)
     step = run.step()
     assert step.kind == "probe" and step.url is not None
-    assert gauge.snapshot() == {"vlm": 1}
+    assert gauge.snapshot() == {VLM: 1}
     run.abandon_probe(step.url)
-    assert gauge.snapshot() == {"vlm": 0}
+    assert gauge.snapshot() == {VLM: 0}
 
 
 def test_a_run_that_stops_at_its_deadline_stops_counting() -> None:
@@ -162,10 +196,10 @@ def test_a_run_that_stops_at_its_deadline_stops_counting() -> None:
     pool = make_pool(clock, gauge)
     run = cooling_run(pool, clock.t + 10)
     assert run.step().kind == "wait"
-    assert gauge.snapshot() == {"sam3": 1}
+    assert gauge.snapshot() == {SAM3: 1}
     clock.t += 10
     assert run.step().kind == "stop"
-    assert gauge.snapshot() == {"sam3": 0}
+    assert gauge.snapshot() == {SAM3: 0}
 
 
 def test_a_closed_run_stops_counting_and_closing_twice_is_harmless() -> None:
@@ -173,10 +207,10 @@ def test_a_closed_run_stops_counting_and_closing_twice_is_harmless() -> None:
     pool = make_pool(clock, gauge)
     run = cooling_run(pool, clock.t + 100)
     run.step()
-    assert gauge.snapshot() == {"sam3": 1}
+    assert gauge.snapshot() == {SAM3: 1}
     run.close()
     run.close()
-    assert gauge.snapshot() == {"sam3": 0}
+    assert gauge.snapshot() == {SAM3: 0}
 
 
 def test_a_step_that_raises_leaves_no_registration() -> None:
@@ -184,13 +218,13 @@ def test_a_step_that_raises_leaves_no_registration() -> None:
     pool = make_pool(clock, gauge)
     run = cooling_run(pool, clock.t + 100)
     run.step()
-    assert gauge.snapshot() == {"sam3": 1}
+    assert gauge.snapshot() == {SAM3: 1}
     # A call that was completed elsewhere must not be stepped again: the misuse is refused and
     # the registration goes with it.
     run._outcomes.append("completed")
     with pytest.raises(DispatchError, match="completed call"):
         run.step()
-    assert gauge.snapshot() == {"sam3": 0}
+    assert gauge.snapshot() == {SAM3: 0}
 
 
 def test_an_abandoned_probe_stops_counting_and_an_abandoned_attempt_never_counted() -> None:
@@ -198,15 +232,15 @@ def test_an_abandoned_probe_stops_counting_and_an_abandoned_attempt_never_counte
     pool = make_pool(clock, gauge)
     waiting = cooling_run(pool, clock.t + 100)
     waiting.step()
-    assert gauge.snapshot() == {"sam3": 1}
+    assert gauge.snapshot() == {SAM3: 1}
     waiting.abandon_probe(URL)
-    assert gauge.snapshot() == {"sam3": 0}
+    assert gauge.snapshot() == {SAM3: 0}
     clock.t += 31
     waiting2 = pool.run(clock.t + 100)
     step = waiting2.step()
     assert step.url is not None
     waiting2.abandon(step.url)
-    assert gauge.snapshot() == {"sam3": 0}
+    assert gauge.snapshot() == {SAM3: 0}
 
 
 def test_two_waiting_calls_count_twice_and_a_pool_without_a_service_counts_nothing() -> None:
@@ -215,19 +249,19 @@ def test_two_waiting_calls_count_twice_and_a_pool_without_a_service_counts_nothi
     first, second = cooling_run(pool, clock.t + 100), pool.run(clock.t + 100)
     first.step()
     second.step()
-    assert gauge.snapshot() == {"sam3": 2}
+    assert gauge.snapshot() == {SAM3: 2}
     anonymous = make_pool(clock, gauge, service=None)
     cooling_run(anonymous, clock.t + 100).step()
-    assert gauge.snapshot() == {"sam3": 2}
+    assert gauge.snapshot() == {SAM3: 2}
 
 
 def test_a_pool_without_a_gauge_argument_reports_to_the_process_gauge() -> None:
     clock = Clock()
-    pool = make_pool(clock, None, service="embedding")
+    pool = make_pool(clock, None, service=EMBEDDING)
     run = cooling_run(pool, clock.t + 100)
     try:
         run.step()
-        assert PROCESS_DEMAND.snapshot()["embedding"] >= 1
+        assert PROCESS_DEMAND.snapshot()[EMBEDDING] >= 1
     finally:
         run.close()
 
@@ -239,9 +273,9 @@ def sdk_pool(clock: Clock, gauge: DemandGauge) -> EndpointPool:
     settings = DispatchSettings.model_validate(
         endpoint_dispatch_payload(readings="none", policy="ordered", max_endpoint_attempts=3)
     )
-    pool = build_sdk_pool((URL,), settings, vlm_identity_of, clock, service="vlm")
+    pool = build_sdk_pool((URL,), settings, vlm_identity_of, clock, service=VLM)
     pool._demand = gauge  # a private gauge keeps the process gauge out of the assertion
-    gauge.declare("vlm")
+    gauge.declare(VLM)
     return pool
 
 
@@ -258,7 +292,7 @@ def test_the_sync_dispatcher_ends_the_count_when_its_pause_is_interrupted() -> N
     first.finish(sent.url, "refused_before_start", "30")
 
     def interrupted(seconds: float) -> None:
-        assert gauge.snapshot() == {"vlm": 1}
+        assert gauge.snapshot() == {VLM: 1}
         raise Cancelled
 
     dispatcher = SyncSdkDispatcher(
@@ -266,7 +300,7 @@ def test_the_sync_dispatcher_ends_the_count_when_its_pause_is_interrupted() -> N
     )
     with pytest.raises(Cancelled):
         dispatcher.call(lambda url, timeout: "unreachable", 100.0)
-    assert gauge.snapshot() == {"vlm": 0}
+    assert gauge.snapshot() == {VLM: 0}
 
 
 def test_the_async_dispatcher_ends_the_count_when_its_pause_is_cancelled() -> None:
@@ -278,7 +312,7 @@ def test_the_async_dispatcher_ends_the_count_when_its_pause_is_cancelled() -> No
     first.finish(sent.url, "refused_before_start", "30")
 
     async def interrupted(seconds: float) -> None:
-        assert gauge.snapshot() == {"vlm": 1}
+        assert gauge.snapshot() == {VLM: 1}
         raise Cancelled
 
     async def never(url: str, timeout: float) -> str:
@@ -289,7 +323,7 @@ def test_the_async_dispatcher_ends_the_count_when_its_pause_is_cancelled() -> No
     )
     with pytest.raises(Cancelled):
         asyncio.run(dispatcher.call(never, 100.0))
-    assert gauge.snapshot() == {"vlm": 0}
+    assert gauge.snapshot() == {VLM: 0}
 
 
 # --- the signal front exports it ---------------------------------------------------------------
@@ -327,14 +361,14 @@ def metrics_of(demand: DemandGauge | None) -> str:
 
 def test_metrics_and_service_info_export_the_waiting_demand_by_target_service() -> None:
     clock, gauge = Clock(), DemandGauge()
-    pool = make_pool(clock, gauge, service="sam3")
-    make_pool(clock, gauge, service="vlm")
+    pool = make_pool(clock, gauge, service=SAM3)
+    make_pool(clock, gauge, service=VLM)
     cooling_run(pool, clock.t + 100).step()
     text = metrics_of(gauge)
     assert f"# TYPE {METRIC_NAME} gauge" in text
-    assert f'{METRIC_NAME}{{service="sam3"}} 1' in text
-    assert f'{METRIC_NAME}{{service="vlm"}} 0' in text
-    assert front(gauge).info_block()["demand_waiting"] == {"sam3": 1, "vlm": 0}
+    assert f'{METRIC_NAME}{{service="{SAM3}"}} 1' in text
+    assert f'{METRIC_NAME}{{service="{VLM}"}} 0' in text
+    assert front(gauge).info_block()["demand_waiting"] == {SAM3: 1, VLM: 0}
 
 
 def test_a_front_without_a_gauge_exports_no_demand() -> None:
@@ -349,8 +383,6 @@ def test_a_gauge_with_no_declared_service_exports_no_line() -> None:
 
 
 def test_only_the_correction_process_passes_the_process_gauge() -> None:
-    import pathlib
-
     root = pathlib.Path(__file__).resolve().parents[2] / "src" / "image_correction"
     users = sorted(
         path.name

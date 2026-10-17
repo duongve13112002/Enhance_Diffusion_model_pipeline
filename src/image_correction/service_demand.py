@@ -18,7 +18,14 @@ import threading
 from collections.abc import Callable
 from typing import Literal, get_args
 
-DemandService = Literal["sam3", "vlm", "embedding", "dino", "generation"]
+# The label value of the gauge is the ``service`` label the target service publishes itself
+# (``service_ready{service=...}``, ``service-info``): the gauge counts demand on that target, and a
+# scraper joins the two series on one string. Pinned to the fronts' own names by
+# ``test_each_demand_label_is_the_label_its_target_service_publishes``. The Images Generations
+# client calls an image service, whose front is ``local-editor``.
+DemandService = Literal[
+    "sam3-segmentation", "qwen-vlm-gateway", "managed-embedding", "dino", "local-editor"
+]
 # Protocol-bound: these are the ``service`` label values of the exported gauge.
 DEMAND_SERVICES: tuple[str, ...] = get_args(DemandService)
 
