@@ -186,7 +186,7 @@ def claim_from_resources(member: str, resources: ResourceSettings) -> GpuBudgetC
         return None
     lifecycle = resources.lifecycle
     idle: IdleResidency
-    if lifecycle.unload == "warm":
+    if lifecycle.unload in ("warm", "resident"):
         idle = "model"
     elif lifecycle.release_proof in ("allocator_zero", "allocator_zero_on_drain"):
         idle = "context"

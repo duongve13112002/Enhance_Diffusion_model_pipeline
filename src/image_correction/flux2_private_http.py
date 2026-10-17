@@ -462,6 +462,7 @@ IMPLEMENTATION_FILES = (
     "sam3_worker.py",
     "sam3_worker_protocol.py",
     "service_contracts.py",
+    "vlm_backend.py",
     "vlm_gateway.py",
     "json_depth.py",
     # R3 Claude: retain the complete project import closure.

@@ -2870,6 +2870,18 @@
     "byte_cap": "_read_run_json refuses a link or more than 16 MiB before reading"
   },
   {
+    "file": "vlm_backend.py",
+    "function": "_json_object",
+    "parser": "json_depth.loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(body, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": false,
+    "class": "BOUNDED",
+    "reason": "R3-SERVICE-RESOURCES S5: the relative .json_depth import is the project-owned bounded decoder at depth MAX_STORED_JSON_DEPTH; it reads an attached vLLM/SGLang /v1/models, /version or /server_info probe answer and a 200 chat answer; any decode failure is a BackendProtocolError (probe: operator-visible fault; chat: fixed 502 invalid_upstream_response). The static resolver records the relative spelling without claiming bounded=True.",
+    "upstream": "Attached loopback vLLM or SGLang server (decision 416(5)); wire data, never trusted.",
+    "byte_cap": "probe bodies are refused above PROBE_BODY_BYTES by get_from_backend before decoding; chat answers are capped by the gateway's max_response_bytes while streaming"
+  },
+  {
     "file": "vlm_diagnostic.py",
     "function": "__post_init__",
     "parser": "loads_bounded",

@@ -363,3 +363,22 @@ def runtime_adapter(runtime: str) -> VlmRuntimeAdapter:
     if runtime not in VLM_RUNTIMES:
         raise ValueError("VLM runtime is not supported")
     return RUNTIME_ADAPTERS[runtime]
+
+
+# Protocol-bound: probes issued one after another by one attached-backend poll (health, models,
+# version, metrics); it scales the profile's probe timeout into the reading's freshness window.
+ATTACHED_PROBES_PER_CYCLE = 4
+
+
+def attached_freshness_seconds(poll_interval_seconds: float, probe_timeout_seconds: float) -> float:
+    """How long an attached-backend reading is trusted, counted from the start of its poll cycle.
+
+    The next reading is stamped one cycle plus one poll gap later and is stored only after its own
+    cycle ends, so a healthy backend needs the poll gap plus two full cycles (each probe is
+    bounded by the probe timeout in total) to keep a fresh reading without a gap. Both inputs are
+    profile values with no source ceiling (decision 315), so the profile validator refuses a pair
+    whose window is not finite (an infinite window would trust a dead backend's last reading
+    forever); the poller reads the same function.
+    """
+
+    return poll_interval_seconds + 2 * ATTACHED_PROBES_PER_CYCLE * probe_timeout_seconds

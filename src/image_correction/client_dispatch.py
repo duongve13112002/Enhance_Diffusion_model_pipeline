@@ -249,8 +249,16 @@ class DispatchRun:
         self._pin = pin
         self._outcomes: list[AttemptOutcome] = []
         self._ambiguous_urls: set[str] = set()
+        # Endpoints this call must not use again (an attached backend that serves another
+        # model); the pool's own ``excluded`` flag is the identity check across calls.
+        self._excluded_urls: set[str] = set()
         self._last_url: str | None = None
         self._open_sends = 0
+
+    @property
+    def excluded_for_call(self) -> tuple[str, ...]:
+        """The endpoints this call stopped using after :meth:`finish` named them excluded."""
+        return tuple(url for url in self._pool._order if url in self._excluded_urls)
 
     @property
     def outcomes(self) -> tuple[AttemptOutcome, ...]:
@@ -304,7 +312,11 @@ class DispatchRun:
 
     def _allowed(self) -> list[_Slot]:
         pool = self._pool
-        slots = [pool._slots[url] for url in pool._order if not pool._slots[url].excluded]
+        slots = [
+            pool._slots[url]
+            for url in pool._order
+            if not pool._slots[url].excluded and url not in self._excluded_urls
+        ]
         if self._pin is not None:
             return [slot for slot in slots if slot.url == self._pin]
         if not self._outcomes:
@@ -424,8 +436,21 @@ class DispatchRun:
             return DispatchStep("stop", reason="deadline_exceeded")
         return DispatchStep("wait", until=until)
 
-    def finish(self, url: str, outcome: AttemptOutcome, retry_after: str | None = None) -> None:
-        """Record the end of the attempt a ``send`` step opened."""
+    def finish(
+        self,
+        url: str,
+        outcome: AttemptOutcome,
+        retry_after: str | None = None,
+        *,
+        exclude_for_call: bool = False,
+    ) -> None:
+        """Record the end of the attempt a ``send`` step opened.
+
+        ``exclude_for_call`` is set when the answer proved the endpoint is misconfigured, not
+        busy (the ``backend_identity_mismatch`` gateway code): no later attempt of this call goes
+        to it, whatever ``next_attempt`` allows, and a call whose every endpoint is excluded
+        stops. The attempt's outcome and the endpoint's cooldown are recorded as for any answer.
+        """
         pool = self._pool
         if self._open_sends != 1:
             raise DispatchError("no attempt is open")
@@ -436,6 +461,8 @@ class DispatchRun:
             self._open_sends = 0
             self._outcomes.append(outcome)
             self._last_url = url
+            if exclude_for_call:
+                self._excluded_urls.add(url)
             if outcome == "ambiguous":
                 self._ambiguous_urls.add(url)
             if outcome in ("refused_before_start", "not_sent", "ambiguous"):

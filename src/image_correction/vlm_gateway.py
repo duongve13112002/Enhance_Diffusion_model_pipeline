@@ -58,6 +58,15 @@ from .service_signal_front import (
     close_service,
     with_signal_front,
 )
+from .vlm_backend import (
+    AttachedAdapter,
+    AttachedBackendPool,
+    BackendAdapter,
+    BackendNotReadyError,
+    BackendResponseRefusedError,
+    LlamaCppAdapter,
+    attached_pool,
+)
 from .vlm_runtime import (
     MAX_SEED,
     MAX_TOP_K,
@@ -78,8 +87,11 @@ _MESSAGE_ROLES = frozenset({"system", "user", "assistant"})
 # Parser-bound limits on the request shape (not deployment choices).
 _MAX_MESSAGES = 64
 _MAX_CONTENT_PARTS = 256
-# Protocol-bound: the only accepted image URL form (WP10 inline images); the group
-# captures the declared subtype that the decoded magic bytes must match.
+# Protocol-bound and safety-bound: the only accepted image URL form (WP10 inline images). It is
+# also the SSRF rule for every backend kind: vLLM fetches http(s) and ``file`` media and SGLang
+# fetches http(s), ``file://``, paths and bare base64, so a remote or local reference is never
+# forwarded (S5; no profile key). The group captures the declared subtype that the decoded
+# magic bytes must match.
 _DATA_IMAGE_URL = re.compile(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]*={0,2})")
 # Protocol-bound WP10 sampler ranges (``VlmRequestParameters`` in ``vlm_runtime.py`` and
 # ``VisionStageOverrides`` in ``config.py``): (minimum, maximum, minimum inclusive). They
@@ -216,13 +228,15 @@ def _error(status: int, code: str) -> JSONResponse:
 class _GatewaySignals:
     """The gateway's counters for ``service-signals/1`` (no queue; a slot is one replica)."""
 
-    def __init__(self, pool: QwenSupervisorPool, settings: Any, active: Callable[[], int]) -> None:
+    def __init__(self, pool: GatewayPool, settings: Any, active: Callable[[], int]) -> None:
         self._pool = pool
         self._settings = settings
         self._active = active
 
     def counters(self) -> SignalCounters:
         pool = self._pool
+        if isinstance(pool, AttachedBackendPool):
+            return pool.signal_counters(self._settings.max_concurrent_requests, self._active())
         replicas = pool.supervisors
         stranded = any(replica.stranded for replica in replicas)
         state: Literal["serving", "closed", "failed"] = "serving"
@@ -245,23 +259,30 @@ class _GatewaySignals:
         )
 
 
+GatewayPool = QwenSupervisorPool | AttachedBackendPool
+
+
 def create_vlm_gateway_app(
-    pool: QwenSupervisorPool,
+    pool: GatewayPool,
     settings: Any,
     *,
     policy: GatewayRequestPolicy,
     upstream_post: UpstreamPost = post_to_replica,
     clock: Callable[[], float] = time.monotonic,
     signals: SignalContext | None = None,
+    adapter: BackendAdapter | None = None,
 ) -> FastAPI:
     """Create the bounded gateway; replicas start only for an admitted request.
 
     ``signals`` is the ``service-signals/1`` seam: ``serve_vlm_gateway`` always passes it from
-    the profile; only unit tests of the chat wire alone omit it.
+    the profile; only unit tests of the chat wire alone omit it. ``adapter`` is the backend
+    kind's answer filter (the supervised llama.cpp path when omitted: every answer unchanged);
+    an attached pool starts its poller with the app and stops it with the drain.
     """
 
     active = 0
     model_alias = policy.model_alias
+    backend = LlamaCppAdapter() if adapter is None else adapter
 
     def stop_when_released() -> None:
         # A request the drain cancelled has set its cancel event, but its worker thread keeps the
@@ -279,6 +300,8 @@ def create_vlm_gateway_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> Any:
         try:
+            if isinstance(pool, AttachedBackendPool):
+                pool.start()
             yield
         finally:
             await close_service(front, close)
@@ -300,7 +323,9 @@ def create_vlm_gateway_app(
         else signals.front("qwen-vlm-gateway", _GatewaySignals(pool, settings, lambda: active))
     )
     if front is not None:
-        with_signal_front(app, front, drain=DrainHooks(close=close))
+        # An attached backend is the operator's resident model: a clean stop proves no release.
+        resident = isinstance(pool, AttachedBackendPool)
+        with_signal_front(app, front, drain=DrainHooks(close=close, resident=resident))
 
     @app.get("/health", response_model=None)
     async def health() -> dict[str, str] | JSONResponse:
@@ -340,6 +365,7 @@ def create_vlm_gateway_app(
                 "replicas": len(pool.supervisors),
             },
             "gpu_lease": [supervisor.gpu_lease_snapshot() for supervisor in pool.supervisors],
+            **({"backend": pool.backend_info()} if isinstance(pool, AttachedBackendPool) else {}),
         }
 
     @app.post(_CHAT_ROUTE)
@@ -392,6 +418,8 @@ def create_vlm_gateway_app(
             raise
         except ServiceBusyError:
             return _error(429, "overloaded")
+        except BackendNotReadyError as not_ready:
+            return _error(503, not_ready.code)
         except GpuLeaseConflictError:
             return _error(GPU_LEASE_CONFLICT_STATUS, GPU_LEASE_CONFLICT_CODE)
         except _ResponseTooLargeError:
@@ -403,6 +431,10 @@ def create_vlm_gateway_app(
         finally:
             if release_now:
                 active -= 1
+        try:
+            status, payload = backend.finish(status, payload)
+        except BackendResponseRefusedError as refused:
+            return _error(refused.status, refused.code)
         if status == 200:
             try:
                 if not _is_json_object(payload):
@@ -415,7 +447,7 @@ def create_vlm_gateway_app(
 
 
 def _forward(
-    pool: QwenSupervisorPool,
+    pool: GatewayPool,
     upstream_post: UpstreamPost,
     body: bytes,
     deadline: float,
@@ -684,17 +716,19 @@ def serve_vlm_gateway(
     *,
     run_server: Callable[..., None] | None = None,
     pool_factory: Callable[[Any], QwenSupervisorPool] = managed_qwen_supervisor_pool,
+    attached_factory: Callable[[Any], tuple[AttachedBackendPool, AttachedAdapter]] = attached_pool,
 ) -> None:
     """Serve the configured gateway and always stop every owned replica.
 
-    ``run_server`` is a test seam; the default is the draining listener (S2).
+    ``run_server`` is a test seam; the default is the draining listener (S2). An ``attached``
+    profile fronts a vLLM or SGLang server the operator started: the pool owns only a poller.
     """
 
     from .host_service_set import HostServiceSetError, validate_host_service_set
     from .managed_service_server import ManagedServiceServerError, managed_runtime_environment
 
     vision = resolved.settings.vision
-    if vision is None or vision.deployment_mode != "managed_local" or vision.service is None:
+    if vision is None or vision.deployment_mode == "external" or vision.service is None:
         raise VlmGatewayError("VLM gateway requires a managed vision profile with a gateway")
     service = vision.service
     try:
@@ -717,11 +751,20 @@ def serve_vlm_gateway(
             scope.enter_context(managed_runtime_environment(resolved, service.service_id))
         except ManagedServiceServerError as error:
             raise VlmGatewayError(str(error)) from error
-        pool = pool_factory(resolved)
+        pool: GatewayPool
+        adapter: BackendAdapter
+        if vision.deployment_mode == "attached":
+            pool, adapter = attached_factory(vision)
+        else:
+            pool, adapter = pool_factory(resolved), LlamaCppAdapter()
         try:
             signals = SignalContext.from_runtime(resolved.settings)
             app = create_vlm_gateway_app(
-                pool, service, policy=gateway_request_policy(vision), signals=signals
+                pool,
+                service,
+                policy=gateway_request_policy(vision),
+                signals=signals,
+                adapter=adapter,
             )
             run_listener(
                 draining_runner(signals.drain) if run_server is None else run_server,

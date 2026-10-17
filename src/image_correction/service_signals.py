@@ -35,6 +35,11 @@ from pydantic import (
 
 SERVICE_SIGNALS_PROTOCOL = "service-signals/1"
 SERVICE_STARTING_CODE = "service_starting"
+# Protocol-bound: the code of an attached VLM backend that serves another model or release than
+# the profile declares (S5 fix round 1). It is the ``/ready`` reason and the gateway's chat error
+# code (503 before any work, 502 on an answer), both without ``Retry-After``: a configuration
+# fault no wait clears, which the client side (S3 dispatch) excludes the endpoint for.
+BACKEND_MISMATCH_CODE = "backend_identity_mismatch"
 
 # Liveness is the only public signal (class 11); everything carrying capacity is keyed.
 PUBLIC_SIGNAL_PATHS = frozenset({"/health"})

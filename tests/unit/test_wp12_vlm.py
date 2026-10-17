@@ -943,9 +943,9 @@ def test_replica_post_reads_a_bounded_response_without_environment_proxies(
 
 
 def test_supervisor_pool_type_is_the_gateway_dependency() -> None:
-    assert (
-        QwenSupervisorPool.__name__ in gateway_module.create_vlm_gateway_app.__annotations__["pool"]
-    )
+    # S5: the gateway depends on the pool union (supervised llama.cpp or an attached backend).
+    assert gateway_module.create_vlm_gateway_app.__annotations__["pool"] == "GatewayPool"
+    assert QwenSupervisorPool.__name__ in str(gateway_module.GatewayPool)
 
 
 def encoded_image(image_format: str, size: tuple[int, int] = (1, 1)) -> str:

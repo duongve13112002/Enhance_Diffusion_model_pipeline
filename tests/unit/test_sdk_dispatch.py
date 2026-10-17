@@ -40,6 +40,7 @@ from image_correction.sdk_dispatch import (
     SyncSdkDispatcher,
     build_sdk_pool,
     classify_sdk_failure,
+    is_backend_mismatch,
 )
 from image_correction.service_signals import ready_body
 from tests.config_factories import endpoint_dispatch_payload
@@ -296,6 +297,74 @@ def test_a_failure_that_is_not_a_transport_or_status_error_is_classified_as_befo
     other = sdk_failure(raising(OSError("reset by peer")))
     assert isinstance(other, openai.APIConnectionError)
     assert classify_sdk_failure(other) == ("ambiguous", None)
+
+
+# S5 integration: the attached VLM gateway answers ``backend_identity_mismatch`` with 503 (before
+# any work) or 502 (on a backend answer) in its own ``{"error": {"code": ...}}`` shape.
+def gateway_error(
+    status: int, code: object, *, headers: dict[str, str] | None = None
+) -> BaseException:
+    def handler(request: Any) -> Any:
+        return httpx2.Response(status, headers=headers or {}, json={"error": {"code": code}})
+
+    return sdk_failure(handler)
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "expected"),
+    [
+        (503, "backend_identity_mismatch", True),
+        (502, "backend_identity_mismatch", True),
+        (503, "service_starting", False),
+        (503, "upstream_unavailable", False),
+        (502, "upstream_rejected", False),
+        (502, "invalid_upstream_response", False),
+        (503, "Backend_Identity_Mismatch", False),
+        (503, "backend_identity_mismatch ", False),
+        (429, "backend_identity_mismatch", False),
+        (504, "backend_identity_mismatch", False),
+        (400, "backend_identity_mismatch", False),
+        (500, "backend_identity_mismatch", False),
+        (503, ["backend_identity_mismatch"], False),
+        (503, None, False),
+    ],
+)
+def test_only_the_gateways_mismatch_code_on_a_502_or_503_excludes_the_endpoint(
+    status: int, code: object, expected: bool
+) -> None:
+    assert is_backend_mismatch(gateway_error(status, code)) is expected
+
+
+# The SDK reads ``body["error"]`` when the document has that key and the document itself otherwise
+# (verified with openai 3.13.0), so a top-level ``{"code": ...}`` reaches ``error.body`` in the same
+# shape as the gateway's ``{"error": {"code": ...}}`` and is not distinguishable here.
+@pytest.mark.parametrize(
+    "document", [{"error": "backend_identity_mismatch"}, {"error": ["x"]}, [1], "x"]
+)
+def test_a_body_that_is_not_the_gateway_error_shape_excludes_nothing(document: object) -> None:
+    def handler(request: Any) -> Any:
+        return httpx2.Response(503, json=document)
+
+    assert is_backend_mismatch(sdk_failure(handler)) is False
+    not_json = sdk_failure(lambda request: httpx2.Response(503, content=b"no"))
+    assert is_backend_mismatch(not_json) is False
+
+
+def test_the_gateways_codes_classify_like_any_503_and_502() -> None:
+    # ``service_starting`` carries ``Retry-After`` (a refusal whose advice the pool honours); the
+    # mismatch has none: before any work a refusal, on a backend answer ambiguous.
+    starting = gateway_error(503, "service_starting", headers={"retry-after": "7"})
+    assert classify_sdk_failure(starting) == ("refused_before_start", "7")
+    assert classify_sdk_failure(gateway_error(503, "backend_identity_mismatch")) == (
+        "refused_before_start",
+        None,
+    )
+    assert classify_sdk_failure(gateway_error(502, "backend_identity_mismatch")) == (
+        "ambiguous",
+        None,
+    )
+    assert is_backend_mismatch(TimeoutError()) is False
+    assert is_backend_mismatch(connect_failure()) is False
 
 
 # --- the synchronous dispatcher -----------------------------------------------------------------

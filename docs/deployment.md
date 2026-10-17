@@ -109,17 +109,47 @@ service kind (`sam3 | editor | vlm | knowledge | embedding | correction`) and
 validates only the sections that service owns; a section owned by another
 service must be `null` or disabled.
 
-Six tracked examples exist in [`configs/services/`](../configs/services/) and
-one host-set example in [`configs/hosts/`](../configs/hosts/):
+Eight tracked examples exist in [`configs/services/`](../configs/services/) and
+the host-set examples in [`configs/hosts/`](../configs/hosts/):
 
 | Example | Service | Serve command | GPU sharing |
 |---|---|---|---|
 | `sam3.example.yaml` | SAM 3 | `sam3-serve` | `dedicated`, GPU 0 |
 | `editor-sdxl.example.yaml` | SDXL editor route `sdxl-editor` | `editor-serve --service-id sdxl-editor` | `dedicated`, GPU 1 |
 | `vlm.example.yaml` | Qwen VLM gateway in front of loopback `llama-server` | `vlm-serve` | `dedicated`, GPU 2 |
+| `vlm-attached-vllm.example.yaml`, `vlm-attached-sglang.example.yaml` | Qwen VLM gateway in front of an operator-started vLLM or SGLang on loopback (S5, `not_run` live) | `vlm-serve` | `dedicated` host admission, no lease taken, GPU 0 (`resident` member) |
 | `embedding.example.yaml` | managed Qwen3 embedding | `embedding-serve` | `exclusive` (`dedicated` lease), GPU 3 |
 | `knowledge.example.yaml` | knowledge curator API | `knowledge-serve` | none (reaches embedding over HTTPS) |
 | `correction.example.yaml` | correction jobs API | `correction-serve` | none (every downstream is an HTTPS endpoint) |
+
+**Attached VLM backend (S5).** With `vision.deployment_mode: attached` the operator
+starts vLLM v0.30.0 or SGLang v0.5.20 (launch flags in the example's header) on
+the same host's loopback, and `vlm-serve` only polls it: `/health`, `/v1/models`
+(exactly the configured alias), the version route and an optional `/metrics`
+scrape, then forwards inline-image chats. The gateway takes no GPU lease and
+releases nothing; a drain stops the poller and never touches the server, and it
+ends `stopped_resident` (exit status 5, never `closed`, never `failed`) because no
+release is proven: the operator's model keeps its VRAM and the counters report
+`loaded: true` and `release_proof_none`; only exit status 0 is a proven release,
+and a failed close still exits 4. The
+server's declared GPU bytes are admitted by the host file as a `resident`
+member. While the server is unreachable, unhealthy or not yet polled, `/ready` is
+503 `service_starting` with `Retry-After` (never `failed`: restarting the
+gateway would not help); swapped to another alias or version, or answering a
+200 the protocol refuses (a model list or version that is not readable), the keyed
+`/ready` reason is `backend_identity_mismatch` without `Retry-After`, the keyed
+`/metrics` carries `service_ready_fault` and the log names the reason once per
+episode. A route that merely does not answer (a 404 or 5xx from the version
+route included) is an outage, not a mismatch: `service_starting` with
+`Retry-After`, no fault code and no log line. Chats get 503
+`service_starting`, `upstream_unavailable` or `backend_identity_mismatch`; a
+client of the S3 dispatch waits out the advice of the first two (never past its
+deadline) and excludes the endpoint for the rest of the call on the third.
+The two readiness timeouts have no ceiling, but their derived freshness window
+(`readiness_poll_interval_seconds` + 2 x 4 x `readiness_probe_timeout_seconds`)
+must be finite or the profile is refused.
+See [configs/README.md](../configs/README.md#standalone-service-profiles-r2-wp12-a1)
+and the [protocol note](note/R3-s5-backend-protocols.md).
 
 Every serve command loads its profile with `load_service_settings` (`cli.py`),
 which refuses a profile of another kind. A full profile still starts any

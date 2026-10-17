@@ -1,0 +1,13 @@
+# Host service set of an attached SGLang VLM backend (R3-SERVICE-RESOURCES S5): same shape as
+# gpu-host-attached-vlm.example.yaml (see its comments) with the SGLang gateway profile as the
+# single resident, exclusive member of GPU 0. vram_total_bytes is the 45 GB cap of decision 218
+# (unmeasured on a Linux host here; replace it with the measured nvidia-smi memory.total).
+schema_version: host-resources/1
+lease_directory: ./.tmp/gpu-leases
+gpus:
+- id: 0
+  vram_total_bytes: 45000000000
+members:
+- profile: ./configs/services/vlm-attached-sglang.example.yaml
+  kind: vlm
+  service_id: null
