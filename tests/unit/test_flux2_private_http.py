@@ -1356,6 +1356,36 @@ def test_input_gpu_and_process_identity_probes_fail_closed(
     assert len(capacity_digest) == len(transport_digest) == 64
 
 
+def test_the_flux_capacity_digest_is_of_the_served_capacity_wire(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R3-QUAL-SIGNALS: the digest binds ``editor_capacity_wire``, which omits ``warm``."""
+
+    from test_images_edit_signals_projection import served_service_configs
+
+    import image_correction.flux2_private_http as module
+    from image_correction.editor_service import editor_capacity_wire
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None
+    binding = SimpleNamespace(
+        route_id="flux2-klein", base_url=local.base_url, capabilities=capabilities()
+    )
+    plain, warm = served_service_configs()
+    assert warm.warm is not None
+    digests = []
+    for config in (plain, warm):
+        monkeypatch.setattr(
+            module, "editor_service_config_from_settings", lambda *_a, _c=config, **_k: _c
+        )
+        digests.append(module._wire_config_digests(resolved, binding)[0])
+    served = module._json_sha256(editor_capacity_wire(plain))
+    assert digests == [served, served]
+
+
 def test_same_open_input_swap_and_oversize_fail_before_unbounded_read(
     project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

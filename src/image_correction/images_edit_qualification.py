@@ -215,6 +215,9 @@ from .runtime_pins import (
 )
 from .safe_artifact_io import read_bounded_project_file
 from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess
+from .service_cold_start import _SCOPE, _SHA256, COLD_START_BASIS
+from .service_demand import DEMAND_SERVICES
+from .service_signals import _REPLICA_ID, SERVICE_SIGNALS_PROTOCOL, CapacitySnapshot, StoreInterface
 
 EVIDENCE_NAME = "images-edit-capability.json"
 FAILURE_NAME = "images-edit-failure.json"
@@ -1279,6 +1282,27 @@ _INFO_OPTIONAL_KEYS = frozenset(
         # Present only when the listener declares the block / the FLUX global policy.
         "reference_generation",
         "global_edit",
+        # Present when the listener has a signal front (S1/S6); typed, then dropped.
+        "signals",
+    }
+)
+# Protocol-bound: the ``signals`` block of ``SignalFront.info_block`` and its two sub-blocks.
+# The capacity block is ``CapacitySnapshot`` plus the service's own extra keys; the editor
+# declares none, so any other key is refused. The key sets are derived from the producers.
+_INFO_SIGNALS_REQUIRED_KEYS = frozenset(
+    {"protocol", "replicable", "local_stores", "capacity", "cold_start"}
+)
+_INFO_SIGNALS_CAPACITY_KEYS = frozenset(CapacitySnapshot.model_fields)
+_INFO_SIGNALS_STORES = frozenset(get_args(StoreInterface))
+_INFO_COLD_START_KEYS = frozenset(
+    {
+        "basis",
+        "profile_sha256",
+        "replica_id",
+        "cold_starts_total",
+        "seconds_last",
+        "load_seconds_last",
+        "load_scope",
     }
 )
 # Protocol-bound: the typed ``reference_generation`` advertisement
@@ -1370,8 +1394,16 @@ class ServiceInfoRefusedError(ImagesEditQualificationError, ValueError):
     """A served ``service-info`` reading was refused; the message names only the field."""
 
 
+class ServiceInfoShapeError(ServiceInfoRefusedError):
+    """A complete 200 document did not fit the typed projection; no retry can change that.
+
+    A non-200 status or a truncated body stays a plain ``ServiceInfoRefusedError``: a
+    listener that is still starting may answer that way, so the readiness loop retries it.
+    """
+
+
 def _refuse(field_name: str) -> NoReturn:
-    raise ServiceInfoRefusedError(f"service-info {field_name} is invalid")
+    raise ServiceInfoShapeError(f"service-info {field_name} is invalid")
 
 
 def _base64_forms(raw: bytes) -> set[str]:
@@ -2136,6 +2168,78 @@ def _project_images_edit(value: Any, capabilities: EditorCapabilities) -> dict[s
     return rebuilt
 
 
+def _project_signals_capacity(value: Any) -> None:
+    """Type the ``signals.capacity`` block: exactly ``CapacitySnapshot``'s fields, strict."""
+
+    field_name = "signals.capacity"
+    if not isinstance(value, Mapping) or set(value) != _INFO_SIGNALS_CAPACITY_KEYS:
+        _refuse(field_name)
+    try:
+        CapacitySnapshot.model_validate(dict(value))
+    except ValueError:
+        _refuse(field_name)
+    for key, item in value.items():
+        if type(item) is int:
+            _info_value(item, _INFO_INT, f"{field_name}.{key}")
+        elif type(item) is float:
+            _info_value(item, _INFO_NUMBER, f"{field_name}.{key}")
+
+
+def _project_signals_cold_start(value: Any) -> None:
+    """Type the ``signals.cold_start`` reading (``ColdStartReading.wire``): exact keys."""
+
+    field_name = "signals.cold_start"
+    if not isinstance(value, Mapping) or set(value) != _INFO_COLD_START_KEYS:
+        _refuse(field_name)
+    digest, replica, scope = value["profile_sha256"], value["replica_id"], value["load_scope"]
+    if (
+        value["basis"] != COLD_START_BASIS
+        or not (digest is None or (isinstance(digest, str) and _SHA256.fullmatch(digest)))
+        or not (isinstance(replica, str) and _REPLICA_ID.fullmatch(replica))
+        or not (scope is None or (isinstance(scope, str) and _SCOPE.fullmatch(scope)))
+    ):
+        _refuse(field_name)
+    _info_value(value["cold_starts_total"], _INFO_INT, f"{field_name}.cold_starts_total")
+    for key in ("seconds_last", "load_seconds_last"):
+        _info_value(value[key], _INFO_OPTIONAL_NUMBER, f"{field_name}.{key}")
+
+
+def _project_signals(value: Any) -> None:
+    """Validate the ``signals`` block against its closed schema; nothing of it is kept.
+
+    The block is typed and then dropped (the reports bind capacity, lifecycle and batches
+    through their own blocks). An unknown key, kind or shape at any level is refused, so a
+    producer's next wire change fails here by field name instead of passing through.
+    """
+
+    if not isinstance(value, Mapping):
+        _refuse("signals")
+    keys = set(value)
+    if not (
+        _INFO_SIGNALS_REQUIRED_KEYS <= keys <= _INFO_SIGNALS_REQUIRED_KEYS | {"demand_waiting"}
+    ):
+        _refuse("signals")
+    stores = value["local_stores"]
+    if (
+        value["protocol"] != SERVICE_SIGNALS_PROTOCOL
+        or type(value["replicable"]) is not bool
+        or not isinstance(stores, list)
+        or not all(isinstance(item, str) and item in _INFO_SIGNALS_STORES for item in stores)
+        or len(set(stores)) != len(stores)
+        or value["replicable"] == bool(stores)
+    ):
+        _refuse("signals")
+    if value["capacity"] is not None:
+        _project_signals_capacity(value["capacity"])
+    _project_signals_cold_start(value["cold_start"])
+    if "demand_waiting" in value:
+        demand = value["demand_waiting"]
+        if not isinstance(demand, Mapping) or not set(demand) <= set(DEMAND_SERVICES):
+            _refuse("signals.demand_waiting")
+        for key, count in demand.items():
+            _info_value(count, _INFO_INT, f"signals.demand_waiting.{key}")
+
+
 def project_service_info(info: Mapping[str, Any], *, secrets: Sequence[str] = ()) -> dict[str, Any]:
     """Project an untrusted ``service-info`` document onto the typed fields the qualifier uses.
 
@@ -2144,7 +2248,8 @@ def project_service_info(info: Mapping[str, Any], *, secrets: Sequence[str] = ()
     is copied through. Unknown keys and invalid kinds are refused with a fixed message that
     names only the field. A reflected credential, in any spelling ``_credential_forms``
     knows, makes the whole document refused. The result keeps the keys the qualifier, its
-    report and its evidence consumers read.
+    report and its evidence consumers read. The ``signals`` block, when present, is validated
+    against its closed schema and not kept.
     """
 
     if not isinstance(info, Mapping):
@@ -2198,7 +2303,12 @@ def project_service_info(info: Mapping[str, Any], *, secrets: Sequence[str] = ()
         )
     if "global_edit" in info:
         projected["global_edit"] = _project_global_edit(info["global_edit"])
-    if _carries_credential(json.dumps(projected, sort_keys=True), _credential_forms(secrets)):
+    reflected = json.dumps(projected, sort_keys=True)
+    if "signals" in info:
+        _project_signals(info["signals"])
+        # The dropped block is still scanned: a reflected credential refuses the document.
+        reflected += json.dumps(info["signals"], sort_keys=True)
+    if _carries_credential(reflected, _credential_forms(secrets)):
         _refuse("document")
     return projected
 
@@ -3800,6 +3910,9 @@ def run_images_edit_qualification(
             try:
                 fetch()
                 break
+            except ServiceInfoShapeError:
+                # A complete document of the wrong shape is permanent; waiting hides the field.
+                raise
             except (httpx.HTTPError, ValueError) as error:
                 if time.monotonic() >= deadline:
                     raise ImagesEditQualificationError("editor-serve readiness expired") from error
