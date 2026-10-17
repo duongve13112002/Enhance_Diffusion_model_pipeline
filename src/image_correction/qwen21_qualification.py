@@ -291,6 +291,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "editor_package_identity.py",
     "qwen21_artifacts.py",
     "cli.py",
+    "external_embedding_probe.py",
     "config.py",
     "managed_service_server.py",
     "editor_service.py",

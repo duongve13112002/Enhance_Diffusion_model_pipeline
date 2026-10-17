@@ -149,7 +149,7 @@ def haiku(**updates: Any) -> VlmArm:
         "arm": ARM_HAIKU_PRIMARY,
         "authorizing_decision": "412",
         "arm_id": "haiku-test-arm",
-        "window_ceiling": 40,
+        "window_ceiling": 60,
         "roles": (("merged_vlm", "claude-api", "claude-haiku-5-5"),),
     }
     values.update(updates)
@@ -181,7 +181,7 @@ def test_the_haiku_record_carries_the_banner_the_decision_and_the_role_provider_
         == ARM_HAIKU_BANNER
         == ("Haiku 5.5 primary VLM arm (decision 412), not Qwen 2B evidence")
     )
-    assert (record["authorizing_decision"], record["window_ceiling"]) == ("412", 40)
+    assert (record["authorizing_decision"], record["window_ceiling"]) == ("412", 60)
     assert record["roles"] == [
         {"role": "merged_vlm", "provider": "claude-api", "model": "claude-haiku-5-5"}
     ]
@@ -347,7 +347,7 @@ def test_the_arm_registry_is_read_only_and_names_one_pinned_ledger() -> None:
     with pytest.raises(TypeError):
         AUTHORIZED_ARM_CEILINGS["412"] = 400  # type: ignore[index]
     assert dict(AUTHORIZED_ARM_WINDOWS) == {
-        "412": ArmAuthorization(40, "runs/claude-provider/call-ledger.sqlite3")
+        "412": ArmAuthorization(60, "runs/claude-provider/call-ledger.sqlite3")
     }
     assert {key: grant.ceiling for key, grant in AUTHORIZED_ARM_WINDOWS.items()} == dict(
         AUTHORIZED_ARM_CEILINGS
