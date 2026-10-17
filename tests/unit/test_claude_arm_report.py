@@ -61,7 +61,7 @@ HAIKU = VlmArm(
     ARM_HAIKU_PRIMARY,
     "412",
     "haiku-test-arm",
-    40,
+    60,
     (("merged_vlm", "claude-api", "claude-haiku-5-5"),),
 )
 DEFAULT = VlmArm(ARM_DEFAULT_ROUTE, None, None, None, (("planner", "profile_vlm", None),))
@@ -1000,7 +1000,7 @@ def pinned(data: bytes) -> ClaudePrimaryVlmArm:
         {
             "authorizing_decision": "412",
             "arm_id": "haiku-test-arm",
-            "max_window_calls": 40,
+            "max_window_calls": 60,
             "repair_attempts": 1,
             "job_manifest_path": "./configs/evaluation/jobs.json",
             "job_manifest_sha256": hashlib.sha256(data).hexdigest(),
@@ -1019,7 +1019,7 @@ def test_registration_writes_a_manifest_the_loader_accepts_and_the_step_recognis
     )
 
     data = (project_tmp / "configs/evaluation/jobs.json").read_bytes()
-    assert result["jobs"] == 2 and result["granted_calls"] == 40
+    assert result["jobs"] == 2 and result["granted_calls"] == 60
     assert result["job_manifest_sha256"] == hashlib.sha256(data).hexdigest()
     manifest = parse_arm_job_manifest(data, pinned(data))
     # The digest the step computes is the one registered, for non-ASCII text too.
@@ -1051,7 +1051,7 @@ def test_registration_is_create_only_and_refuses_repeats_and_unknown_decisions(
 
 def test_registration_refuses_more_jobs_than_the_decision_granted(project_tmp: Path) -> None:
     register = registration_module().register
-    plan = write_plan(project_tmp, "big.json", [f"prompt {index}" for index in range(41)])
+    plan = write_plan(project_tmp, "big.json", [f"prompt {index}" for index in range(61)])
 
     with pytest.raises(ValueError, match="between one job"):
         register(ProjectPaths(project_tmp), [plan], "412", Path("configs/evaluation/big-jobs.json"))

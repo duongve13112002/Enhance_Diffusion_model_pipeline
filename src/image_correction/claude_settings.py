@@ -125,8 +125,10 @@ class ArmAuthorization:
 # counts it. A profile may lower its window below the ceiling, never raise it, must name exactly
 # this ledger, and a decision absent here grants nothing; a new window needs a new user decision,
 # recorded in tasks/DECISIONS_INDEX.md and added here. Read-only at runtime (a mapping proxy).
+# Decision 412 granted 40 calls; decision 423 widened that window to 60 before it was opened (the
+# ledger keeps the key 412 and refuses a ceiling that differs from the one stored at opening).
 AUTHORIZED_ARM_WINDOWS: Final[Mapping[str, ArmAuthorization]] = MappingProxyType(
-    {"412": ArmAuthorization(ceiling=40, ledger_path="runs/claude-provider/call-ledger.sqlite3")}
+    {"412": ArmAuthorization(ceiling=60, ledger_path="runs/claude-provider/call-ledger.sqlite3")}
 )
 AUTHORIZED_ARM_CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
     {decision: grant.ceiling for decision, grant in AUTHORIZED_ARM_WINDOWS.items()}
