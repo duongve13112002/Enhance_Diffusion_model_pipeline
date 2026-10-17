@@ -34,6 +34,7 @@ from pydantic import (
 )
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .config import (
     SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
@@ -165,7 +166,7 @@ class QualificationCaseEvidence(_SmokeModel):
     output_file: str = Field(pattern=r"^candidate-[a-z_]+\.png$")
     width: StrictInt = Field(ge=1, le=32_768)
     height: StrictInt = Field(ge=1, le=32_768)
-    elapsed_seconds: StrictFloat = Field(ge=0, le=3_600)
+    elapsed_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
     mean_absolute_error: StrictFloat = Field(ge=0, le=255)
     inside_mask_mae: StrictFloat | None = Field(default=None, ge=0, le=255)
     outside_mask_mae: StrictFloat | None = Field(default=None, ge=0, le=255)
@@ -275,7 +276,7 @@ class SdxlQualificationReport(_SmokeModel):
     empty_full_partial_tested: Literal[True]
     source_canvas_tested: Literal[True]
     compatible_two_item_list_batch_observed: Literal[True]
-    compatible_batch_shared_call_seconds: StrictFloat = Field(gt=0, le=3_600)
+    compatible_batch_shared_call_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     resources: ResourceEvidence
     child_core_unloaded: Literal[True]
     process_teardown_complete: Literal[True]
@@ -431,7 +432,7 @@ class SubprocessQualificationRunner:
                     rss_samples.append(rss)
                 samples.append(_gpu_board_samples(self.process_config.backend))
                 time.sleep(0.2)
-            exit_code = self._process.wait(timeout=self.process_config.kill_seconds)
+            exit_code = self._process.wait(timeout=bounded_wait(self.process_config.kill_seconds))
             if exit_code != 0:
                 raise EditorLiveSmokeError("SDXL qualification child failed")
             fragment = _read_json_new_contract(
@@ -496,16 +497,16 @@ class SubprocessQualificationRunner:
                 else:
                     process.terminate()
                 try:
-                    process.wait(timeout=self.process_config.shutdown_seconds)
+                    process.wait(timeout=bounded_wait(self.process_config.shutdown_seconds))
                 except subprocess.TimeoutExpired:
                     if sys.platform == "linux":
                         with suppress(ProcessLookupError):
                             os.killpg(process.pid, signal.SIGKILL)
                     else:
                         process.kill()
-                    process.wait(timeout=self.process_config.kill_seconds)
+                    process.wait(timeout=bounded_wait(self.process_config.kill_seconds))
             if process is not None:
-                process.wait(timeout=self.process_config.kill_seconds)
+                process.wait(timeout=bounded_wait(self.process_config.kill_seconds))
         except BaseException as error:
             record(error, "process cleanup")
         if self._job is not None:

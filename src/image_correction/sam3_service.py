@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .concurrency import (
     ConcurrencySnapshot,
@@ -234,16 +235,16 @@ class Sam3ServiceConfig:
             raise ValueError("SAM 3 worker count exceeds concurrent admission")
         if not 0 <= self.batch_window_seconds <= 1:
             raise ValueError("SAM 3 batch window must be in [0, 1]")
-        if not 0 < self.request_deadline_seconds <= 3_600:
-            raise ValueError("SAM 3 request deadline must be in (0, 3600]")
+        if not math.isfinite(self.request_deadline_seconds) or self.request_deadline_seconds <= 0:
+            raise ValueError("SAM 3 request deadline must be finite and positive")
         if (
             isinstance(self.worker_startup_timeout_seconds, bool)
             or not isinstance(self.worker_startup_timeout_seconds, (int, float))
             or not math.isfinite(self.worker_startup_timeout_seconds)
-            or not 0 < self.worker_startup_timeout_seconds <= 3_600
+            or not self.worker_startup_timeout_seconds > 0
         ):
-            raise ValueError("SAM 3 worker startup timeout must be in (0, 3600]")
-        if not 0 < self.shutdown_timeout_seconds <= 120:
+            raise ValueError("SAM 3 worker startup timeout must be finite and positive")
+        if not math.isfinite(self.shutdown_timeout_seconds) or self.shutdown_timeout_seconds <= 0:
             raise ValueError("SAM 3 shutdown timeout is invalid")
         if self.warm is not None:
             if not isinstance(self.warm, Sam3WarmPolicy):
@@ -718,7 +719,7 @@ class Sam3ManagedService:
         monitor = self._monitor
         if monitor is None or monitor is threading.current_thread():
             return []
-        monitor.join(timeout=max(0.0, deadline - time.monotonic()))
+        monitor.join(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
         if monitor.is_alive():
             return [RuntimeError("SAM 3 warm-pool monitor did not stop")]
         return []
@@ -758,7 +759,7 @@ class Sam3ManagedService:
                 timeout = None if not entries else max(0.0, min(wake_at, default=now) - now)
                 if due and not deferred:
                     timeout = 0.0
-                self._monitor_wake.wait(timeout)
+                self._monitor_wake.wait(bounded_wait(timeout))
                 self._monitor_wake.clear()
         except BaseException:
             self._monitor_failed()
@@ -832,7 +833,7 @@ class Sam3ManagedService:
                 bucket.append(error)
         for bucket, key, attempt in attempts:
             try:
-                attempt.done.wait(timeout=max(0.0, deadline - time.monotonic()))
+                attempt.done.wait(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
             except BaseException as error:
                 bucket.append(error)
             # Even an interrupted wait cannot hide a failure already produced by
@@ -843,7 +844,7 @@ class Sam3ManagedService:
             if attempt.error is not None:
                 bucket.append(attempt.error)
             try:
-                attempt.thread.join(timeout=max(0.0, deadline - time.monotonic()))
+                attempt.thread.join(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
             except BaseException as error:
                 bucket.append(error)
             finally:

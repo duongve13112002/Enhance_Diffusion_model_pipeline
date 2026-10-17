@@ -33,6 +33,7 @@ from pydantic import (
 )
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .config import EDITOR_SOURCE_MAX_SIDE_LIMIT
 from .editor_model_packages import EditorModelPackageError
@@ -136,7 +137,7 @@ class Flux2CaseEvidence(_Model):
     output_file: str = Field(pattern=r"^candidate-[a-z_]+\.png$")
     width: StrictInt = Field(ge=1, le=_MAX_REPORT_SIDE)
     height: StrictInt = Field(ge=1, le=_MAX_REPORT_SIDE)
-    elapsed_seconds: StrictFloat = Field(ge=0, le=3_600)
+    elapsed_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
     mean_absolute_error: StrictFloat = Field(ge=0, le=255)
     inside_mask_mae: StrictFloat | None = Field(default=None, ge=0, le=255)
     outside_mask_mae: StrictFloat | None = Field(default=None, ge=0, le=255)
@@ -494,7 +495,7 @@ class SubprocessFlux2QualificationRunner:
                         raise Flux2QualificationError("FLUX qualification exceeded its RAM budget")
                 samples.append(_gpu_sample(self.plan.backend))
                 time.sleep(0.2)
-            if self._child.wait(timeout=self.process.kill_seconds) != 0:
+            if self._child.wait(timeout=bounded_wait(self.process.kill_seconds)) != 0:
                 raise Flux2QualificationError(f"FLUX qualification child failed at {suffix}")
             generation = _read_json(
                 self.plan.output_directory / _generation_report_name(case_names),
@@ -541,16 +542,16 @@ class SubprocessFlux2QualificationRunner:
                 else:
                     child.terminate()
                 try:
-                    child.wait(timeout=self.process.shutdown_seconds)
+                    child.wait(timeout=bounded_wait(self.process.shutdown_seconds))
                 except subprocess.TimeoutExpired:
                     if sys.platform == "linux":
                         with suppress(ProcessLookupError):
                             os.killpg(child.pid, signal.SIGKILL)
                     else:
                         child.kill()
-                    child.wait(timeout=self.process.kill_seconds)
+                    child.wait(timeout=bounded_wait(self.process.kill_seconds))
             if child is not None:
-                child.wait(timeout=self.process.kill_seconds)
+                child.wait(timeout=bounded_wait(self.process.kill_seconds))
         except BaseException as error:
             failure = error
         finally:

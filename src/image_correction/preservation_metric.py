@@ -102,7 +102,7 @@ class PreservationMetricParameters(BaseModel):
     metric_id: StrictStr
     tile_px: StrictInt = Field(ge=8, le=512)
     exterior_margin_px: StrictInt = Field(ge=0, le=256)
-    max_registration_shift_px: FiniteFloat = Field(ge=0.0, le=64.0)
+    max_registration_shift_px: FiniteFloat = Field(ge=0.0, allow_inf_nan=False)
     registration_min_overlap_fraction: FiniteFloat = Field(gt=0.0, le=1.0)
     registration_trim_fraction: FiniteFloat = Field(ge=0.0, lt=0.5)
     local_shift_radius_px: StrictInt = Field(ge=0, le=16)
@@ -117,8 +117,8 @@ class PreservationMetricParameters(BaseModel):
     # Share of the pixels outside the support mask that must be scored; margin, halo and
     # unscored tiles all count as unmeasured, so unmeasured damage cannot read as a pass.
     min_measured_exterior_fraction: FiniteFloat = Field(gt=0.0, le=1.0)
-    tile_delta_e_threshold: FiniteFloat = Field(gt=0.0, le=100.0)
-    tile_structure_threshold: FiniteFloat = Field(gt=0.0, le=100.0)
+    tile_delta_e_threshold: FiniteFloat = Field(gt=0.0, allow_inf_nan=False)
+    tile_structure_threshold: FiniteFloat = Field(gt=0.0, allow_inf_nan=False)
     pass_max_flagged_tile_ratio: UnitRatio
     reject_above_flagged_tile_ratio: UnitRatio
 

@@ -135,6 +135,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.user_mask import USER_MASK_EDITOR_UNSUPPORTED, order_routes_for_user_mask
 from image_correction.vlm_prompts import ImageManifestEntry
+from image_correction.wait_limits import bounded_wait
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
@@ -1455,7 +1456,7 @@ def serve_correction_jobs(
         # No uvicorn ``limit_concurrency``: it counts every open connection, signal polls
         # included. The dispatcher's own admission (HTTP 429) is the cap.
         timeout_keep_alive=service.keep_alive_timeout_seconds,
-        timeout_graceful_shutdown=int(service.graceful_shutdown_seconds),
+        timeout_graceful_shutdown=int(bounded_wait(service.graceful_shutdown_seconds)),
         access_log=service.access_log_enabled,
         server_header=service.server_header_enabled,
         reload=False,

@@ -28,6 +28,7 @@ from typing import Protocol, Self
 from uuid import uuid4
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .paths import ProjectPaths
 from .secrets import LoadedSecret, SecretLoader
@@ -1126,7 +1127,7 @@ class InterProcessArtifactLock:
                     raise ArtifactLockTimeoutError(
                         "Timed out waiting for the artifact bootstrap lock."
                     ) from None
-                time.sleep(min(self._poll, max(0.0, deadline - time.monotonic())))
+                time.sleep(bounded_wait(min(self._poll, max(0.0, deadline - time.monotonic()))))
                 continue
             try:
                 payload = json.dumps({"pid": os.getpid(), "token": self._token}).encode("utf-8")
@@ -1253,7 +1254,7 @@ class InterProcessArtifactLock:
         return True
 
     def _heartbeat_loop(self) -> None:
-        while not self._stop.wait(self._interval):
+        while not self._stop.wait(bounded_wait(self._interval)):
             try:
                 held = self._heartbeat_tick()
             except ArtifactLockLostError:

@@ -30,6 +30,7 @@ from image_correction.sqlite_driver import (
     SqliteIdentity,
     SqlitePolicy,
 )
+from image_correction.wait_limits import bounded_wait
 
 # Storage-bound: a role limit is bound as an SQLite parameter, so it must fit the signed 64-bit
 # integer. Every role's ceiling is the user's configured value (image edit ``max_calls_per_run``,
@@ -376,7 +377,7 @@ class GeminiCallLedger:
             connection = self._sqlite.connect(
                 current.as_uri() + "?mode=rw" if self._require_existing else current,
                 uri=self._require_existing,
-                timeout=self._busy_timeout_ms / 1_000,
+                timeout=bounded_wait(self._busy_timeout_ms / 1_000),
                 isolation_level=None,
             )
         except (OSError, self._sqlite.Error) as error:

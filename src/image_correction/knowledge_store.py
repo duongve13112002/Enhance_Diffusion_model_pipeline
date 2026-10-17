@@ -56,6 +56,7 @@ from image_correction.sqlite_driver import (
     SqliteIdentity,
     SqlitePolicy,
 )
+from image_correction.wait_limits import bounded_wait
 
 _SAFE_OPERATION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _BLOB_SHARD_HEX_CHARS = 2
@@ -635,7 +636,7 @@ class KnowledgeStore:
         semaphore: threading.BoundedSemaphore,
         label: str,
     ) -> Iterator[None]:
-        acquired = semaphore.acquire(timeout=self._limits.busy_timeout_ms / 1000.0)
+        acquired = semaphore.acquire(timeout=bounded_wait(self._limits.busy_timeout_ms / 1000.0))
         if not acquired:
             raise KnowledgeStoreLimitError(f"knowledge {label} concurrency is saturated")
         try:
@@ -662,7 +663,7 @@ class KnowledgeStore:
         try:
             connection = self._sqlite.connect(
                 uri,
-                timeout=self._limits.busy_timeout_ms / 1000.0,
+                timeout=bounded_wait(self._limits.busy_timeout_ms / 1000.0),
                 isolation_level=None,
                 uri=True,
             )

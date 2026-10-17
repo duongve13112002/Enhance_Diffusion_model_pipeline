@@ -57,6 +57,7 @@ from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import ObservationReconciliation
 from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.sprint4_evaluation import _route_is_safe, score_expectation_ledger
+from image_correction.wait_limits import bounded_wait
 from image_correction.wp8_contracts import (
     CANDIDATE_STABLE_STATES,
     PLANNING_STABLE_STATES,
@@ -507,7 +508,7 @@ def _telemetry(ctx: LiveContext, run: FrozenRun, origin: str) -> TelemetrySnapsh
 def _cooldown(ctx: LiveContext, run: FrozenRun) -> None:
     seconds = run.settings.resources.cooldown_seconds
     if seconds > 0:
-        ctx.clock.sleep(seconds)
+        ctx.clock.sleep(bounded_wait(seconds))
 
 
 def _single(
@@ -622,7 +623,7 @@ def _settle_unit(
                 with contextlib.suppress(LoopbackTransportError, JobsApiError, WP8LiveError):
                     jobs.cancel(unit.job_id, expected_etag=receipt.etag)
             raise InfrastructureStopError(PLANNING_UNRESOLVED, "planning exceeded its deadline")
-        clock.sleep(poll)
+        clock.sleep(bounded_wait(poll))
         current = _status(jobs, unit.job_id)
         if current is None:
             raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the planning job vanished")
@@ -1311,7 +1312,7 @@ def _cancel_until_terminal(
                 jobs.cancel(job_id, expected_etag=receipt.etag)
         if clock.monotonic() + resources.release_poll_interval_seconds > deadline:
             return False, None
-        clock.sleep(resources.release_poll_interval_seconds)
+        clock.sleep(bounded_wait(resources.release_poll_interval_seconds))
 
 
 def _dispatch_and_watch(
@@ -1471,7 +1472,7 @@ def _dispatch_and_watch(
             state.escalated = not state.acknowledged
             state.settled_seconds = clock.monotonic() - started
             return
-        clock.sleep(poll)
+        clock.sleep(bounded_wait(poll))
 
 
 def _editor_input_refusal(job: DurableCorrectionJob) -> str | None:
@@ -2284,7 +2285,7 @@ def _settle_candidate_review(
                 raise InfrastructureStopError(
                     JOB_STATUS_UNAVAILABLE, "the reviewed job did not settle"
                 )
-            ctx.clock.sleep(resources.progress_poll_interval_seconds)
+            ctx.clock.sleep(bounded_wait(resources.progress_poll_interval_seconds))
             current = _status(jobs, job_id)
             if current is None:
                 raise InfrastructureStopError(JOB_STATUS_UNAVAILABLE, "the job vanished")

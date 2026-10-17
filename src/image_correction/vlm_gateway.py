@@ -35,6 +35,7 @@ from image_correction.json_depth import (
     JsonDepthError,
     loads_bounded,
 )
+from image_correction.wait_limits import bounded_wait
 
 from .concurrency import ServiceBusyError
 from .gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS, GpuLeaseConflictError
@@ -206,7 +207,9 @@ def post_to_replica(
 
     # trust_env=False: a loopback hop never goes through an environment proxy.
     with (
-        httpx.Client(trust_env=False, timeout=httpx.Timeout(timeout_seconds)) as client,
+        httpx.Client(
+            trust_env=False, timeout=httpx.Timeout(bounded_wait(timeout_seconds))
+        ) as client,
         client.stream(
             "POST", url, content=body, headers={"content-type": "application/json"}
         ) as response,

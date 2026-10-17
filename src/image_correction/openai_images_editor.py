@@ -123,6 +123,7 @@ from image_correction.reference_prompt_compiler import (
     compile_flux_reference_edit_instruction,
     compile_qwen_indexed_instruction,
 )
+from image_correction.wait_limits import bounded_wait
 
 OPENAI_IMAGES_EDIT_PROTOCOL: Literal["openai_images_edit"] = "openai_images_edit"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
@@ -537,10 +538,8 @@ class OpenAIImagesEditConfig(BaseModel):
                 raise ValueError(f"{name} is outside its finite supported range")
         if self.max_total_input_bytes < self.max_input_image_bytes:
             raise ValueError("total input budget cannot be smaller than the per-image budget")
-        if not math.isfinite(self.request_timeout_seconds) or not (
-            0.0 < self.request_timeout_seconds <= 3_600.0
-        ):
-            raise ValueError("request_timeout_seconds must be finite and in (0, 3600]")
+        if not math.isfinite(self.request_timeout_seconds) or self.request_timeout_seconds <= 0.0:
+            raise ValueError("request_timeout_seconds must be finite and positive")
         # The profile's ``transport_retries``: the SDK's ``max_retries`` (decision 369).
         if type(self.transport_retries) is not int or self.transport_retries < 0:
             raise ValueError("transport_retries must be a non-negative integer")
@@ -814,7 +813,7 @@ class _OfficialImagesEditTransport:
             project="",
             webhook_secret="",
             base_url=config.base_url,
-            timeout=config.request_timeout_seconds,
+            timeout=bounded_wait(config.request_timeout_seconds),
             max_retries=config.transport_retries,
             default_headers={},
             default_query={},
@@ -881,7 +880,7 @@ class _OfficialAsyncImagesEditTransport:
             project="",
             webhook_secret="",
             base_url=config.base_url,
-            timeout=config.request_timeout_seconds,
+            timeout=bounded_wait(config.request_timeout_seconds),
             max_retries=config.transport_retries,
             default_headers={},
             default_query={},
@@ -1064,7 +1063,7 @@ class AsyncOpenAIImagesEditorAdapter:
             try:
                 # The transport phase runs under its own child admission; the owner's
                 # cancellation or the lapsed timeout revokes it synchronously.
-                done = await transport_task.wait(self._config.request_timeout_seconds)
+                done = await transport_task.wait(bounded_wait(self._config.request_timeout_seconds))
             except asyncio.CancelledError:
                 if not transport_task.done():
                     release_here = False

@@ -304,7 +304,7 @@ class SdxlBackendConfig:
                 or not math.isfinite(numeric_value)
             ):
                 raise ValueError("SDXL numeric settings must be finite")
-        if not 0 < self.strength < 1 or not 0 <= self.guidance_scale <= 30:
+        if not 0 < self.strength < 1 or not self.guidance_scale >= 0:
             raise ValueError("SDXL guidance or strength is outside the supported bound")
         if type(self.max_output_bytes) is not int or not 1 <= self.max_output_bytes <= 64 << 20:
             raise ValueError("SDXL output byte bound is invalid")

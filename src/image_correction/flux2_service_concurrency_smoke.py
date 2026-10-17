@@ -20,6 +20,7 @@ from typing import Any, Literal, Protocol, Self, cast
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .concurrency import (
     ConcurrencySnapshot,
@@ -489,7 +490,7 @@ def _run_callers(
 
     def call(request: EditRequest) -> None:
         try:
-            barrier.wait(timeout=join_timeout_seconds)
+            barrier.wait(timeout=bounded_wait(join_timeout_seconds))
             started = time.monotonic()
             result = service.edit(request)
             ended = time.monotonic()
@@ -516,7 +517,7 @@ def _run_callers(
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(timeout=join_timeout_seconds)
+        thread.join(timeout=bounded_wait(join_timeout_seconds))
     if failures:
         raise Flux2ServiceConcurrencyError("FLUX caller failed") from failures[0]
     if any(thread.is_alive() for thread in threads) or len(evidence) != len(requests):

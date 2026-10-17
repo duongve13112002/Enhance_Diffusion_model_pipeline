@@ -235,7 +235,7 @@ class GeneratorBatchSettings(GenerationModel):
     measurement_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
     measured_binding_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
     parallel_calls: StrictInt = Field(ge=1, le=MAX_PARALLEL_CALLS)
-    seconds_per_call: StrictFloat | None = Field(gt=0, le=86_400, allow_inf_nan=False)
+    seconds_per_call: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -497,7 +497,7 @@ class GeminiGeneratorSettings(GenerationModel):
     # Explicit safe retries of a rate-limited call (HTTP 429 only); 1 means no retry.
     max_transport_attempts: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
     max_concurrent_requests: StrictInt = Field(ge=1, le=6)
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
     max_output_pixels: StrictInt = Field(ge=1, le=268_435_456)
     cloud_references: Literal["forbidden", "rights_checked"]

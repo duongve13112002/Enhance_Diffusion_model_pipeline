@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .client_dispatch import (
     PROBE_BODY_MAX_BYTES,
@@ -154,7 +155,7 @@ class Sam3ExternalClientConfig:
             isinstance(self.timeout_seconds, bool)
             or not isinstance(self.timeout_seconds, (int, float))
             or not math.isfinite(self.timeout_seconds)
-            or not 0 < self.timeout_seconds <= 3_600
+            or not self.timeout_seconds > 0
         ):
             raise ValueError("external SAM 3 timeout is invalid")
         for value in (
@@ -212,7 +213,7 @@ class _HttpxMultipartTransport:
                 url,
                 headers=dict(headers),
                 files=list(files),
-                timeout=timeout_seconds,
+                timeout=bounded_wait(timeout_seconds),
             ) as response:
                 body = bytearray()
                 for chunk in response.iter_bytes():
@@ -244,7 +245,7 @@ class _HttpxMultipartTransport:
     ) -> MultipartResponse:
         try:
             with self._client.stream(
-                "GET", url, headers=dict(headers), timeout=timeout_seconds
+                "GET", url, headers=dict(headers), timeout=bounded_wait(timeout_seconds)
             ) as response:
                 body = bytearray()
                 for chunk in response.iter_bytes():

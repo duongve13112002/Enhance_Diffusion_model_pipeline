@@ -252,7 +252,7 @@ def test_every_admission_setting_must_be_declared(field: str) -> None:
         ({"generator_busy_retries": -1}, "generator_busy_retries"),
         ({"generator_busy_retries": 11}, "generator_busy_retries"),
         ({"generator_busy_backoff_seconds": 0.0}, "generator_busy_backoff_seconds"),
-        ({"generator_busy_backoff_seconds": 61.0}, "generator_busy_backoff_seconds"),
+        ({"generator_busy_backoff_seconds": float("inf")}, "generator_busy_backoff_seconds"),
         ({"generator_busy_backoff_seconds": float("nan")}, "generator_busy_backoff_seconds"),
         ({"max_prompt_characters": 0}, "max_prompt_characters"),
         ({"max_prompt_characters": 65_537}, "max_prompt_characters"),
@@ -263,6 +263,13 @@ def test_every_admission_setting_must_be_declared(field: str) -> None:
 def test_admission_refuses_invalid_values(updates: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         admission(**updates)
+
+
+@pytest.mark.parametrize("seconds", [61.0, 1e9, 1e18])
+def test_admission_backoff_has_no_source_ceiling(seconds: float) -> None:
+    assert (
+        admission(generator_busy_backoff_seconds=seconds).generator_busy_backoff_seconds == seconds
+    )
 
 
 # --- identity-judge caps (acceptance) -------------------------------------------------------------

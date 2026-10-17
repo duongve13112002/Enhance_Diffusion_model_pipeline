@@ -48,6 +48,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, va
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError, publish_no_clobber
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver, SqlitePolicy
+from image_correction.wait_limits import bounded_offset, bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.generation_references import GenerationReferenceBundle
@@ -479,7 +480,7 @@ class GenerationJobStore:
         if path != self._database_path:
             raise GenerationJobStoreError("store_path_changed")
         connection = self._sqlite.connect(
-            path, timeout=self._limits.busy_timeout_ms / 1000.0, isolation_level=None
+            path, timeout=bounded_wait(self._limits.busy_timeout_ms / 1000.0), isolation_level=None
         )
         try:
             connection.execute(f"PRAGMA busy_timeout = {self._limits.busy_timeout_ms}")
@@ -566,7 +567,7 @@ class GenerationJobStore:
             ).fetchone()
             if prior is not None:
                 age = now - _parse(str(prior[2]))
-                if age < timedelta(seconds=self._limits.idempotency_ttl_seconds):
+                if age < timedelta(seconds=bounded_offset(self._limits.idempotency_ttl_seconds)):
                     if str(prior[0]) != request:
                         raise GenerationJobConflictError("idempotency_key_reused")
                     return self._load(connection, str(prior[1])), False
@@ -609,7 +610,7 @@ class GenerationJobStore:
             if prior is None:
                 return None
             if now - _parse(str(prior[2])) >= timedelta(
-                seconds=self._limits.idempotency_ttl_seconds
+                seconds=bounded_offset(self._limits.idempotency_ttl_seconds)
             ):
                 return None
             if str(prior[0]) != request:
@@ -926,7 +927,7 @@ class GenerationJobStore:
         """Set the purge time of a terminal job's image bytes and prompt text to
         ``now + retention``."""
 
-        stamp = _stamp(now + timedelta(seconds=self._limits.retention_seconds))
+        stamp = _stamp(now + timedelta(seconds=bounded_offset(self._limits.retention_seconds)))
         kinds = ", ".join(f"'{kind}'" for kind in sorted(PURGED_KINDS))
         connection.execute(
             "UPDATE generation_artifacts SET purge_at = ? WHERE job_id = ? AND "

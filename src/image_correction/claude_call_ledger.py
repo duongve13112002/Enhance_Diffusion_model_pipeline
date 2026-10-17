@@ -48,6 +48,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver
+from image_correction.wait_limits import bounded_wait
 
 ClaudeCallState = Literal[
     "reserved",
@@ -394,7 +395,9 @@ class ClaudeCallLedger:
                 raise ClaudeLedgerError()
             with closing(
                 self._sqlite.connect(
-                    self._path, timeout=self._settings.busy_timeout_ms / 1000, isolation_level=None
+                    self._path,
+                    timeout=bounded_wait(self._settings.busy_timeout_ms / 1000),
+                    isolation_level=None,
                 )
             ) as connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -1270,7 +1273,9 @@ def read_ledger_state_counts(
     driver = SqliteDriver(settings.sqlite_policy())
     with closing(
         driver.connect(
-            f"{path.as_uri()}?mode=ro", uri=True, timeout=settings.busy_timeout_ms / 1000
+            f"{path.as_uri()}?mode=ro",
+            uri=True,
+            timeout=bounded_wait(settings.busy_timeout_ms / 1000),
         )
     ) as connection:
         rows = connection.execute(

@@ -111,6 +111,7 @@ from image_correction.sqlite_driver import (
     SqliteDriver,
     SqliteSetupError,
 )
+from image_correction.wait_limits import bounded_wait
 
 # Artifact-bound synthetic fixture and metric revision, not deployment defaults.
 FIXTURE_REVISION: Literal["gemini-reference-slot-interventions-v4"] = (
@@ -1356,7 +1357,7 @@ def _ledger_rows(
             driver.connect(
                 path.as_uri() + "?mode=ro",
                 uri=True,
-                timeout=planner.gemini_ledger_busy_timeout_ms / 1_000,
+                timeout=bounded_wait(planner.gemini_ledger_busy_timeout_ms / 1_000),
             )
         ) as connection:
             meta = connection.execute(
@@ -1417,7 +1418,7 @@ def _experiment_grant(resolved: ResolvedRuntimeSettings, binding: dict[str, obje
             driver.connect(
                 path.as_uri() + ("?mode=rw" if binding is not None else "?mode=ro"),
                 uri=True,
-                timeout=planner.gemini_ledger_busy_timeout_ms / 1_000,
+                timeout=bounded_wait(planner.gemini_ledger_busy_timeout_ms / 1_000),
             )
         ) as connection:
             if binding is not None:

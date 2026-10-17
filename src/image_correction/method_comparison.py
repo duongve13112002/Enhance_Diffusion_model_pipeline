@@ -329,7 +329,7 @@ class ComparisonSpec(_Strict):
     """The comparison request; the latency target comes from here, never from source."""
 
     schema_id: Literal["method-comparison-spec/1"] = Field(alias="schema")
-    latency_target_seconds: float = Field(gt=0, le=86_400, allow_inf_nan=False)
+    latency_target_seconds: float = Field(gt=0, allow_inf_nan=False)
     target_percentile: Literal[50, 95]
     small_n_threshold: int = Field(ge=1, le=10_000)
     # A JSON array becomes the tuple (strict mode refuses a list); each run stays strict.

@@ -296,7 +296,8 @@ def test_paid_call_cap_is_required_and_has_no_source_ceiling() -> None:
         ("max_total_image_bytes", 20 * 1024 * 1024 + 1),
         ("max_response_bytes", 0),
         ("request_timeout_seconds", 0.0),
-        ("request_timeout_seconds", 600.5),
+        ("request_timeout_seconds", float("nan")),
+        ("request_timeout_seconds", float("inf")),
         ("request_timeout_seconds", "45"),
         ("max_output_tokens", 0),
         ("max_output_tokens", 65_537),
@@ -309,6 +310,12 @@ def test_paid_call_cap_is_required_and_has_no_source_ceiling() -> None:
 def test_identity_and_bounds_are_strict(field: str, value: object) -> None:
     with pytest.raises(ValidationError):
         VlmDiagnosticSettings.model_validate(diagnostic_block(**{field: value}))
+
+
+@pytest.mark.parametrize("seconds", [600.5, 1e9, 1e18])
+def test_request_timeout_has_no_source_ceiling(seconds: float) -> None:
+    block = diagnostic_block(request_timeout_seconds=seconds)
+    assert VlmDiagnosticSettings.model_validate(block).request_timeout_seconds == seconds
 
 
 @pytest.mark.parametrize("field", ["model", "thinking_level", "sampling_temperature", "enabled"])

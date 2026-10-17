@@ -51,6 +51,8 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.wait_limits import bounded_wait
+
 from .config import (
     STANDALONE_COMMON_SECTIONS,
     ResolvedRuntimeSettings,
@@ -302,7 +304,7 @@ class ProbeSettings(StrictModel):
     request_count: StrictInt = Field(ge=1, le=32)
     width: StrictInt = Field(ge=64, le=1536, multiple_of=8)
     height: StrictInt = Field(ge=64, le=1536, multiple_of=8)
-    deadline_seconds: StrictFloat = Field(gt=0, le=600)
+    deadline_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     prompt: str = Field(min_length=1, max_length=512, repr=False)
 
 
@@ -318,24 +320,24 @@ class LauncherSettings(StrictModel):
     ports: dict[str, StrictInt]
     vlm_private_port_base: StrictInt = Field(ge=1024, le=65535)
     profile_paths: dict[str, str]
-    startup_seconds: StrictFloat = Field(gt=0, le=3600)
-    readiness_seconds: StrictFloat = Field(gt=0, le=3600)
-    request_seconds: StrictFloat = Field(gt=0, le=3600)
-    health_poll_seconds: StrictFloat = Field(gt=0, le=60)
-    graceful_seconds: StrictFloat = Field(gt=0, le=600)
-    kill_seconds: StrictFloat = Field(gt=0, le=600)
-    port_release_seconds: StrictFloat = Field(gt=0, le=600)
-    jobs_seconds: StrictFloat = Field(gt=0, le=14400)
-    gpu_return_seconds: StrictFloat = Field(gt=0, le=600)
-    gpu_probe_seconds: StrictFloat = Field(gt=0, le=60)
+    startup_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    readiness_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    request_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    health_poll_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    graceful_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    kill_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    port_release_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    jobs_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    gpu_return_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    gpu_probe_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     gpu_memory_tolerance_mib: StrictInt = Field(ge=0, le=1024)
-    lease_timeout_seconds: StrictFloat = Field(gt=0, le=3600)
+    lease_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Compatibility default; the opt-in policy never advertises guaranteed coverage.
     lease_budget_policy: Literal["guaranteed", "best_effort"] = "guaranteed"
     # None preserves the explicitly configured uniform wait for existing launchers.
     service_lease_timeout_seconds: dict[str, StrictFloat] | None = None
-    observation_window_seconds: StrictFloat = Field(gt=0, le=14400)
-    observation_interval_seconds: StrictFloat = Field(gt=0, le=60)
+    observation_window_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    observation_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     concurrency: StrictInt = Field(ge=2, le=32)
     job_count: StrictInt = Field(ge=2, le=64)
     jobs: tuple[JobInput, ...]
@@ -1518,7 +1520,10 @@ class SystemRuntime:
         )
         try:
             with httpx.Client(
-                transport=transport, trust_env=False, follow_redirects=False, timeout=timeout
+                transport=transport,
+                trust_env=False,
+                follow_redirects=False,
+                timeout=bounded_wait(timeout),
             ) as client:
                 response = client.request(
                     method,
@@ -1548,9 +1553,10 @@ class SystemRuntime:
         # No credential is ever sent over plaintext, including the negative probe.
         try:
             with socket.create_connection(
-                (self.settings.bind_host, self.settings.ports[service]), timeout=timeout
+                (self.settings.bind_host, self.settings.ports[service]),
+                timeout=bounded_wait(timeout),
             ) as peer:
-                peer.settimeout(timeout)
+                peer.settimeout(bounded_wait(timeout))
                 peer.sendall(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n")
                 return not peer.recv(16).startswith(b"HTTP/")
         except (OSError, TimeoutError):
@@ -1574,7 +1580,7 @@ class SystemRuntime:
         completed = subprocess.run(
             ["nvidia-smi", "--query-gpu=index,memory.used", "--format=csv,noheader,nounits"],
             capture_output=True,
-            timeout=timeout,
+            timeout=bounded_wait(timeout),
             check=True,
         )
         values: dict[int, int] = {}
@@ -1801,9 +1807,11 @@ def qualify_embedding(
             if future.done():
                 break
             time.sleep(
-                min(settings.observation_interval_seconds, max(0, deadline - time.monotonic()))
+                bounded_wait(
+                    min(settings.observation_interval_seconds, max(0, deadline - time.monotonic()))
+                )
             )
-        evidence = future.result(timeout=max(0.0, jobs_deadline - time.monotonic()))
+        evidence = future.result(timeout=bounded_wait(max(0.0, jobs_deadline - time.monotonic())))
     except BaseException:
         abort_flag.set()
         raise
@@ -1855,7 +1863,9 @@ def wait_ready(
                         break
         except LauncherError:
             pass
-        time.sleep(min(settings.health_poll_seconds, max(0, deadline - time.monotonic())))
+        time.sleep(
+            bounded_wait(min(settings.health_poll_seconds, max(0, deadline - time.monotonic())))
+        )
     else:
         raise LauncherError("startup_timeout")
     if time.monotonic() >= deadline:
@@ -1951,7 +1961,7 @@ def run_job(
 ) -> JobCheck:
     if abort.is_set():
         raise concurrent.futures.CancelledError
-    barrier.wait(timeout=settings.request_seconds)
+    barrier.wait(timeout=bounded_wait(settings.request_seconds))
     if abort.is_set():
         raise concurrent.futures.CancelledError
     if deadline <= time.monotonic():
@@ -1986,7 +1996,9 @@ def run_job(
         state = CorrectionJobState(current.state)
         if state.is_terminal or state.is_review_pause:
             return JobCheck(job_id=job_id, state=state.value, durable_readback=True)
-        abort.wait(min(settings.health_poll_seconds, max(0, deadline - time.monotonic())))
+        abort.wait(
+            bounded_wait(min(settings.health_poll_seconds, max(0, deadline - time.monotonic())))
+        )
     raise LauncherError("jobs_timeout")
 
 
@@ -2414,7 +2426,9 @@ def exercise(
             if all(future.done() for future in [*futures, *probe_futures]):
                 break
             time.sleep(
-                min(settings.observation_interval_seconds, max(0, deadline - time.monotonic()))
+                bounded_wait(
+                    min(settings.observation_interval_seconds, max(0, deadline - time.monotonic()))
+                )
             )
         # Monitor every outstanding worker together. A worker failure sets the shared abort
         # flag, which wakes this wait at once, so the retained first error is raised (and owned
@@ -2438,7 +2452,7 @@ def exercise(
                 if now >= jobs_deadline:
                     raise LauncherError("jobs_timeout")
                 horizons.append(jobs_deadline - now)
-            abort.wait(min(settings.health_poll_seconds, *horizons))
+            abort.wait(bounded_wait(min(settings.health_poll_seconds, *horizons)))
         results = [future.result() for future in futures]
         if len({item.job_id for item in results}) != settings.job_count:
             raise LauncherError("jobs_refused")
@@ -2471,7 +2485,7 @@ def stop_child(child: Child, owned: OwnedScratch, settings: LauncherSettings) ->
         if child.process.poll() is None:
             owned.write(child.stop_file, b"stop")
             with suppress(subprocess.TimeoutExpired):
-                child.process.wait(timeout=settings.graceful_seconds)
+                child.process.wait(timeout=bounded_wait(settings.graceful_seconds))
     except BaseException as error:
         retain(error)
     try:
@@ -2486,12 +2500,18 @@ def stop_child(child: Child, owned: OwnedScratch, settings: LauncherSettings) ->
                 retain(error)
             try:
                 child.process.wait(
-                    timeout=min(settings.kill_seconds, max(0.0, deadline - time.monotonic()))
+                    timeout=bounded_wait(
+                        min(settings.kill_seconds, max(0.0, deadline - time.monotonic()))
+                    )
                 )
             except BaseException as error:
                 retain(error)
             while not child.tree_reaped() and time.monotonic() < deadline:
-                time.sleep(min(settings.health_poll_seconds, max(0.0, deadline - time.monotonic())))
+                time.sleep(
+                    bounded_wait(
+                        min(settings.health_poll_seconds, max(0.0, deadline - time.monotonic()))
+                    )
+                )
         reaped = child.process.poll() is not None
         tree_reaped = child.tree_reaped()
         if not reaped or not tree_reaped:
@@ -2524,7 +2544,7 @@ def wait_ports(runtime: Runtime, ports: set[tuple[str, int]], settings: Launcher
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
-        time.sleep(min(settings.health_poll_seconds, remaining))
+        time.sleep(bounded_wait(min(settings.health_poll_seconds, remaining)))
 
 
 def gpu_return(runtime: Runtime, baseline: dict[int, int], settings: LauncherSettings) -> bool:
@@ -2541,7 +2561,9 @@ def gpu_return(runtime: Runtime, baseline: dict[int, int], settings: LauncherSet
             for gpu, used in baseline.items()
         ):
             return True
-        time.sleep(min(settings.health_poll_seconds, max(0, deadline - time.monotonic())))
+        time.sleep(
+            bounded_wait(min(settings.health_poll_seconds, max(0, deadline - time.monotonic())))
+        )
 
 
 def write_report(
@@ -2847,7 +2869,7 @@ def serve_child(service: str, root: Path, config: Path, stop: Path, interval: fl
     ended = threading.Event()
 
     def watch() -> None:
-        while not ended.wait(interval):
+        while not ended.wait(bounded_wait(interval)):
             if stop.exists():
                 _thread.interrupt_main(signal.SIGINT)
                 return

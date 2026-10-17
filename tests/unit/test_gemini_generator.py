@@ -159,7 +159,7 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "call_ledger_path": ("./runs/gen-gemini.sqlite3", ("", 5, "x" * 513)),
     "max_transport_attempts": (7, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, True)),
     "max_concurrent_requests": (3, (0, 7, True)),
-    "request_timeout_seconds": (90.0, (0.0, 600.5, "90", True)),
+    "request_timeout_seconds": (90.0, (0.0, float("nan"), float("inf"), "90", True)),
     "max_candidate_bytes": (1024, (0, 67_108_865, True)),
     "max_output_pixels": (1000, (0, 268_435_457, True)),
     "cloud_references": ("rights_checked", ("allowed", "Forbidden", True, None)),
@@ -206,6 +206,14 @@ def test_invalid_value_is_refused(field: str, bad: Any) -> None:
     gemini_block(raw)[field] = bad
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("seconds", [600.5, 1e9, 1e18])
+def test_request_timeout_has_no_source_ceiling(seconds: float) -> None:
+    raw = overlaid()
+    gemini_block(raw)["request_timeout_seconds"] = seconds
+    settings = RuntimeSettings.model_validate(raw).enabled_gemini_generators()["gemini"]
+    assert settings.request_timeout_seconds == seconds
 
 
 @pytest.mark.parametrize("field", sorted(set(GeminiGeneratorSettings.model_fields)))

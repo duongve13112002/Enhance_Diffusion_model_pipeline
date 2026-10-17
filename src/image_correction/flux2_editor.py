@@ -265,7 +265,7 @@ class Flux2BackendConfig:
                 or not math.isfinite(numeric_value)
             ):
                 raise ValueError("FLUX numeric setting must be finite")
-        if not 0 < self.strength < 1 or not 0 <= self.guidance_scale <= 30:
+        if not 0 < self.strength < 1 or not self.guidance_scale >= 0:
             raise ValueError("FLUX strength or guidance is invalid")
         validate_weellm_budget_bytes(
             self.device, self.vram_budget_bytes, self.vram_reserve_bytes, self.ram_budget_bytes

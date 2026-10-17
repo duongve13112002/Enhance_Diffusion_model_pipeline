@@ -210,6 +210,7 @@ from image_correction.prompts import PromptRole
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
+from image_correction.wait_limits import bounded_offset
 
 logger = logging.getLogger(__name__)
 
@@ -2056,7 +2057,9 @@ class GenerationPipelineService:
                 open_jobs = await asyncio.to_thread(self._store.count_open)
                 if open_jobs - len(self._stranded) >= capacity:
                     raise GenerationPipelineError("generation_queue_full", 429)
-                deadline_at = now + timedelta(seconds=self._settings.deadlines.job_seconds)
+                deadline_at = now + timedelta(
+                    seconds=bounded_offset(self._settings.deadlines.job_seconds)
+                )
                 job, created = await asyncio.to_thread(
                     self._store.create_job,
                     actor_id=actor_id,
@@ -3459,7 +3462,7 @@ class GenerationPipelineService:
         base = run.context()
         context = replace(base, cancelled=lambda: base.cancelled() or stop.is_set())
         now = self._clock()
-        horizon = now + timedelta(seconds=self._remaining(run))
+        horizon = now + timedelta(seconds=bounded_offset(self._remaining(run)))
         try:
             outcome = await self._stage(
                 run,

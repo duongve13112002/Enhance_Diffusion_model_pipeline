@@ -44,6 +44,7 @@ from image_correction.resources import (
     ResourceWaitError,
     residency_from_execution,
 )
+from image_correction.wait_limits import bounded_wait
 
 from .owned_service_events import StartupReason, emit_failure
 from .service_cold_start import LoadReading, combine_loads
@@ -329,9 +330,9 @@ def _default_readiness_probe(base_url: str, model_alias: str, timeout: float) ->
     opener = build_opener(ProxyHandler({}))
     try:
         health_request = Request(base_url.removesuffix("/v1") + "/health")
-        with opener.open(health_request, timeout=timeout) as response:
+        with opener.open(health_request, timeout=bounded_wait(timeout)) as response:
             health = loads_bounded(response.read(4_096), max_depth=MAX_STORED_JSON_DEPTH)
-        with opener.open(Request(base_url + "/models"), timeout=timeout) as response:
+        with opener.open(Request(base_url + "/models"), timeout=bounded_wait(timeout)) as response:
             models = loads_bounded(response.read(65_536), max_depth=MAX_STORED_JSON_DEPTH)
     except JsonDepthError:
         raise QwenServiceError("readiness response nesting is invalid") from None
@@ -766,7 +767,7 @@ class QwenServerSupervisor:
             try:
                 if graceful_timeout <= 0:
                     raise subprocess.TimeoutExpired("redacted", 0)
-                process.wait(timeout=graceful_timeout)
+                process.wait(timeout=bounded_wait(graceful_timeout))
             except subprocess.TimeoutExpired:
                 process.kill()
                 kill_timeout = self._remaining_stop_timeout(deadline)
@@ -776,7 +777,7 @@ class QwenServerSupervisor:
                             "Qwen service could not be reaped before its shutdown deadline"
                         ) from None
                 else:
-                    process.wait(timeout=kill_timeout)
+                    process.wait(timeout=bounded_wait(kill_timeout))
         except (OSError, subprocess.SubprocessError) as error:
             if process.poll() is not None:
                 self._process = None
@@ -848,7 +849,7 @@ class QwenSupervisorPool:
             not isinstance(failure_cooldown_seconds, (int, float))
             or isinstance(failure_cooldown_seconds, bool)
             or not math.isfinite(failure_cooldown_seconds)
-            or not 0 < failure_cooldown_seconds <= 60
+            or not failure_cooldown_seconds > 0
         ):
             raise ValueError("Qwen replica failure cooldown is invalid")
         self._supervisors = supervisors

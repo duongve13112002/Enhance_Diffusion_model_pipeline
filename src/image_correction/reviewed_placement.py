@@ -79,6 +79,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
 )
 from image_correction.sam3_contracts import SamProvenance
+from image_correction.wait_limits import bounded_offset
 
 if TYPE_CHECKING:
     from image_correction.correction_jobs import (
@@ -946,7 +947,8 @@ def publish_pending_placement(
         created_at=job.updated_at,
         deadline_at=min(
             job.deadline_at,
-            job.updated_at + timedelta(seconds=correction.service.job_timeout_seconds),
+            job.updated_at
+            + timedelta(seconds=bounded_offset(correction.service.job_timeout_seconds)),
         ),
     )
     artifact, _ = runtime.store.add_artifact(

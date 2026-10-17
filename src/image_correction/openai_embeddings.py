@@ -36,6 +36,7 @@ from image_correction.openai_transport_safety import (
 from image_correction.outbound_tls import client_verify, require_https_for_bundle
 from image_correction.qwen_client import CredentialProvider, validate_base_url
 from image_correction.sdk_dispatch import AsyncSdkDispatcher, SyncSdkDispatcher, build_sdk_pool
+from image_correction.wait_limits import bounded_wait
 
 OPENAI_EMBEDDINGS_PROTOCOL: Literal["openai_embeddings"] = "openai_embeddings"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
@@ -145,10 +146,8 @@ class OpenAIEmbeddingConfig(BaseModel):
         for name, (value, lower, upper) in integer_bounds.items():
             if not lower <= value <= upper:
                 raise ValueError(f"{name} is outside its finite supported range")
-        if not math.isfinite(self.request_timeout_seconds) or not (
-            0.0 < self.request_timeout_seconds <= 3_600.0
-        ):
-            raise ValueError("request_timeout_seconds must be finite and in (0, 3600]")
+        if not math.isfinite(self.request_timeout_seconds) or self.request_timeout_seconds <= 0.0:
+            raise ValueError("request_timeout_seconds must be finite and positive")
         if self.transport_retries < 0:
             raise ValueError("transport_retries cannot be negative")
         return self
@@ -401,7 +400,7 @@ class _OfficialEmbeddingTransport:
             project="",
             webhook_secret="",
             base_url=config.base_url,
-            timeout=config.request_timeout_seconds,
+            timeout=bounded_wait(config.request_timeout_seconds),
             max_retries=config.transport_retries,
             default_headers={},
             default_query={},
@@ -468,7 +467,7 @@ class _OfficialAsyncEmbeddingTransport:
             project="",
             webhook_secret="",
             base_url=config.base_url,
-            timeout=config.request_timeout_seconds,
+            timeout=bounded_wait(config.request_timeout_seconds),
             max_retries=config.transport_retries,
             default_headers={},
             default_query={},
@@ -483,7 +482,7 @@ class _OfficialAsyncEmbeddingTransport:
             "GET",
             config.base_url.rstrip("/") + "/service-info",
             headers={"Authorization": "Bearer " + self._client.api_key},
-            timeout=config.request_timeout_seconds,
+            timeout=bounded_wait(config.request_timeout_seconds),
         ) as response:
             response.raise_for_status()
             content = bytearray()

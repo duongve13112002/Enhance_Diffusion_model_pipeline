@@ -106,7 +106,7 @@ class SamRequest(SamContractModel):
     image_width: StrictInt = Field(ge=1, le=32_768)
     image_height: StrictInt = Field(ge=1, le=32_768)
     queries: tuple[SamQuery, ...] = Field(min_length=1, max_length=64)
-    timeout_seconds: StrictFloat = Field(default=120.0, gt=0, le=600)
+    timeout_seconds: StrictFloat = Field(default=120.0, gt=0, allow_inf_nan=False)
 
     @field_validator("request_id", "image_id")
     @classmethod

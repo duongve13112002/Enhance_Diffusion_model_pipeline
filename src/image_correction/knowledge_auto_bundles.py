@@ -103,6 +103,7 @@ from image_correction.rights_classes import (
     license_class_permits,
     parse_rights_class_uses,
 )
+from image_correction.wait_limits import bounded_offset
 
 # Protocol-bound identifiers. A change to any of them is a contract change, and the
 # text-form, normalization, facet and multiplicity ids are part of the threshold digest
@@ -748,7 +749,7 @@ def resolve_keyword(
     pool = tuple(item for item in ranked if item.raw_cosine >= policy.min_dense_cosine)
     window = pool[: policy.candidate_window]
     stated = dict(keyword.facets)
-    horizon = evaluated_at + timedelta(seconds=policy.min_rights_validity_seconds)
+    horizon = evaluated_at + timedelta(seconds=bounded_offset(policy.min_rights_validity_seconds))
     drops: list[tuple[int, AutoBundleDrop]] = []
     top: tuple[_Accepted, AutoBundleBlob] | None = None
     extras: list[_Accepted] = []
@@ -1093,7 +1094,7 @@ def build_auto_reference_bundle(
         threshold_set_digest=threshold_set_digest(threshold_set),
         status="ready",
         frozen_at=frozen_at,
-        expires_at=min([frozen_at + timedelta(seconds=max_age_seconds), *expiries]),
+        expires_at=min([frozen_at + timedelta(seconds=bounded_offset(max_age_seconds)), *expiries]),
         keywords=tuple(keywords),
         editor_projection=editor,
         verifier_projection=verifier,

@@ -947,7 +947,8 @@ def test_client_nondefault_transport_overrides() -> None:
     [
         ("max_side", 8193),
         ("max_steps", 101),
-        ("max_cfg", 31.0),
+        ("max_cfg", float("nan")),
+        ("max_cfg", float("inf")),
         ("max_prompt_characters", 65537),
         ("size", "64x33"),
         ("num_inference_steps", True),
@@ -962,6 +963,11 @@ def test_client_nondefault_transport_overrides() -> None:
 def test_more_configuration_refusals(field: str, value: Any) -> None:
     with pytest.raises(ValueError):
         settings(**{field: value})
+
+
+@pytest.mark.parametrize("cfg", [31.0, 1e9, 1e18])
+def test_cfg_scale_range_has_no_source_ceiling(cfg: float) -> None:
+    assert settings(max_cfg=cfg).max_cfg == cfg
 
 
 @pytest.mark.parametrize(

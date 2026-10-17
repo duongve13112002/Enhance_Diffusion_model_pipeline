@@ -77,6 +77,7 @@ from image_correction.image_headers import read_encoded_image_header
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
+from image_correction.wait_limits import bounded_wait
 
 GEMINI_FLASH_LITE_IMAGE_MODEL: Literal["gemini-3.1-flash-lite-image"] = (
     "gemini-3.1-flash-lite-image"
@@ -109,7 +110,7 @@ class GeminiEditorSettings(BaseModel):
     thinking_level: Literal["minimal", "high"]
     # Model-bound: must be an output size the reviewed model documents.
     output_resolution: StrictInt
-    timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concurrency: StrictInt = Field(ge=2, le=32)
     max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
     max_input_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
@@ -234,7 +235,7 @@ class GeminiEditorPreflight:
                 background=False,
                 store=False,
                 stream=False,
-                timeout=self._settings.timeout_seconds,
+                timeout=bounded_wait(self._settings.timeout_seconds),
             )
             return result
 

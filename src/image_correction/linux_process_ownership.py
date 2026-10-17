@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 
 from image_correction.json_depth import loads_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .process_origin import (
     PARENT_PACKAGE_ROOT,
@@ -503,7 +504,7 @@ class LinuxOwnedProcess:
         self._require_unlatched()
         while b"\n" not in self._buffer:
             if deadline is not None:
-                self._control.settimeout(self._remaining(deadline))
+                self._control.settimeout(bounded_wait(self._remaining(deadline)))
             try:
                 data = self._control.recv(MAX_CONTROL_BYTES + 1 - len(self._buffer))
             except ConnectionResetError as error:
@@ -616,7 +617,7 @@ class LinuxOwnedProcess:
                 self._accept_done(payload)
             # Other frames are protocol-valid precursors (a late ready, a stale reply
             # or the single never-launched refusal); _receive latched everything else.
-        if self._process.wait(timeout=self._remaining(deadline)) != 0:
+        if self._process.wait(timeout=bounded_wait(self._remaining(deadline))) != 0:
             raise self._latch("Linux guardian exited without successful reaping proof")
         self.cleanup_verified = True
 
@@ -627,7 +628,7 @@ class LinuxOwnedProcess:
         if deadline is None:
             bound = self._shutdown_seconds + self._kill_seconds
             deadline = time.monotonic() + (bound if timeout is None else min(bound, timeout))
-        if not self._lock.acquire(timeout=self._remaining(deadline)):
+        if not self._lock.acquire(timeout=bounded_wait(self._remaining(deadline))):
             raise ProcessOwnershipError("Linux ownership lock exceeded configured total deadline")
         try:
             self._require_unlatched()
@@ -639,7 +640,7 @@ class LinuxOwnedProcess:
                 # proof; reading again would mistake the emptied socket for an absent proof.
                 self._finish(deadline)
                 return {"kind": "done", "reaped": True, "code": self.returncode}
-            self._control.settimeout(self._remaining(deadline))
+            self._control.settimeout(bounded_wait(self._remaining(deadline)))
             # A terminal proof may already be queued after normal worker exit.
             reply = "ids" if kind == "ids" else "stopping"
             own_reply: int | None = None  # Position of this request's reply in the stream.
@@ -675,7 +676,7 @@ class LinuxOwnedProcess:
     def poll(self) -> int | None:
         # One configured kill bound covers the lock and any terminal proof read.
         deadline = time.monotonic() + self._kill_seconds
-        if not self._lock.acquire(timeout=self._remaining(deadline)):
+        if not self._lock.acquire(timeout=bounded_wait(self._remaining(deadline))):
             raise ProcessOwnershipError("Linux ownership lock exceeded configured total deadline")
         try:
             self._require_unlatched()
@@ -704,11 +705,11 @@ class LinuxOwnedProcess:
         """Wait for guardian exit and terminal proof against one absolute deadline."""
 
         self._require_unlatched()
-        if not self._lock.acquire(timeout=self._remaining(deadline)):
+        if not self._lock.acquire(timeout=bounded_wait(self._remaining(deadline))):
             raise LinuxDeadlineError("Linux ownership lock exceeded configured total deadline")
         try:
             self._require_unlatched()
-            self._process.wait(timeout=self._remaining(deadline))
+            self._process.wait(timeout=bounded_wait(self._remaining(deadline)))
             self._finish(deadline)
             if self.returncode is None:
                 raise self._latch("Linux owned worker exit status is absent")
@@ -902,7 +903,7 @@ def _pause(seconds: float, custody: _LeaseCustody | None) -> None:
     """
 
     if custody is None or not custody.sockets():
-        time.sleep(seconds)
+        time.sleep(bounded_wait(seconds))
         return
     deadline = time.monotonic() + seconds
     try:
@@ -910,7 +911,7 @@ def _pause(seconds: float, custody: _LeaseCustody | None) -> None:
     except Exception:
         remaining = deadline - time.monotonic()
         if remaining > 0:
-            time.sleep(remaining)
+            time.sleep(bounded_wait(remaining))
 
 
 def _report_error(control: socket.socket, error: BaseException) -> bool:
@@ -1101,7 +1102,7 @@ class _LeaseCustody:
                 _send_fds_until(self.upward, frame, (remote.fileno(), *self.leases), deadline)
             finally:
                 remote.close()
-            local.settimeout(_time_left(deadline))
+            local.settimeout(bounded_wait(_time_left(deadline)))
             reply = local.recv(MAX_CONTROL_BYTES + 1)
         except (OSError, ProcessOwnershipError) as error:
             if local is not None:
@@ -1124,9 +1125,9 @@ class _LeaseCustody:
             return True
         deadline = time.monotonic() + seconds  # One bound for the send and the reply.
         try:
-            session.settimeout(_time_left(deadline))
+            session.settimeout(bounded_wait(_time_left(deadline)))
             session.sendall(WITHDRAW_FRAME)
-            session.settimeout(_time_left(deadline))
+            session.settimeout(bounded_wait(_time_left(deadline)))
             return session.recv(MAX_CONTROL_BYTES + 1) == RELEASED_FRAME
         except OSError:
             return False
@@ -1171,13 +1172,13 @@ class _LeaseCustody:
 
         deadline = time.monotonic() + seconds
         try:
-            readable = select.select(self.sockets(), [], [], seconds)[0]
+            readable = select.select(self.sockets(), [], [], bounded_wait(seconds))[0]
         except (OSError, ValueError):
             readable = []
         self.service(readable)
         remaining = deadline - time.monotonic()
         if remaining > 0:
-            time.sleep(remaining)
+            time.sleep(bounded_wait(remaining))
 
     def service(self, readable: Sequence[object]) -> bool:
         """Answer each readable custody socket once; report whether any was custody traffic.
@@ -1379,7 +1380,10 @@ def _supervise(
                     # Only custody traffic: it never shortens the tick (A5-N4) and is
                     # never read as a command. Wait out the tick for the caller alone.
                     remaining = tick - time.monotonic()
-                    if remaining <= 0 or not select.select([control], [], [], remaining)[0]:
+                    if (
+                        remaining <= 0
+                        or not select.select([control], [], [], bounded_wait(remaining))[0]
+                    ):
                         continue
             # Commands are fixed single words in a bounded JSON frame. No payloads.
             raw = control.recv(MAX_CONTROL_BYTES + 1)
@@ -1434,7 +1438,7 @@ def main() -> int:
     os.environ.pop(LEASE_DEPOSIT_ENV, None)
     control = socket.socket(fileno=args.control_fd)
     control.set_inheritable(False)
-    control.settimeout(args.kill_seconds)
+    control.settimeout(bounded_wait(args.kill_seconds))
     custody: _LeaseCustody | None = None
     try:
         # The guardian runs its parent's code (one source tree per process tree). Its only

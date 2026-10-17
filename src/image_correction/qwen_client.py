@@ -76,6 +76,7 @@ from image_correction.vlm_selection import (
     role_settings,
     validate_role_call_identity,
 )
+from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
@@ -288,9 +289,8 @@ class QwenClientConfig:
             or not isinstance(self.timeout_seconds, (int, float))
             or not math.isfinite(self.timeout_seconds)
             or self.timeout_seconds <= 0
-            or self.timeout_seconds > 3_600
         ):
-            raise ValueError("timeout_seconds must be finite and in (0, 3600]")
+            raise ValueError("timeout_seconds must be finite and positive")
         if not isinstance(self.request, VlmRequestParameters):
             raise ValueError("request must be validated VLM request parameters")
         if self.stage_role not in VLM_STAGE_ROLES:
@@ -523,7 +523,7 @@ class _OfficialOpenAITransport:
         self._client: Any = OpenAI(
             api_key=credential_provider or (lambda: "local-service-no-credential"),
             base_url=config.base_url,
-            timeout=config.timeout_seconds,
+            timeout=bounded_wait(config.timeout_seconds),
             max_retries=config.transport_retries,
             http_client=DefaultHttpxClient(
                 follow_redirects=False,
@@ -546,7 +546,7 @@ class _OfficialOpenAITransport:
         return self._client.chat.completions.create(
             messages=messages,
             model=model,
-            timeout=timeout_seconds,
+            timeout=bounded_wait(timeout_seconds),
             n=1,
             stream=False,
             response_format=response_format,
@@ -582,7 +582,7 @@ class _OfficialAsyncOpenAITransport:
         self._client: Any = AsyncOpenAI(
             api_key=api_key,
             base_url=config.base_url,
-            timeout=config.timeout_seconds,
+            timeout=bounded_wait(config.timeout_seconds),
             max_retries=config.transport_retries,
             http_client=DefaultAsyncHttpxClient(
                 follow_redirects=False,
@@ -608,7 +608,7 @@ class _OfficialAsyncOpenAITransport:
             return await self._client.chat.completions.create(
                 messages=messages,
                 model=model,
-                timeout=timeout_seconds,
+                timeout=bounded_wait(timeout_seconds),
                 n=1,
                 stream=False,
                 response_format=response_format,

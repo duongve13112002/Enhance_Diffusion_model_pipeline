@@ -970,7 +970,7 @@ def create_correction_jobs_app(
     if auto_reference_retention_interval_seconds is not None and (
         type(auto_reference_retention_interval_seconds) is not float
         or not math.isfinite(auto_reference_retention_interval_seconds)
-        or not 0 < auto_reference_retention_interval_seconds <= 60
+        or not auto_reference_retention_interval_seconds > 0
     ):
         raise ValueError("automatic reference retention interval is invalid")
     for dependency in (

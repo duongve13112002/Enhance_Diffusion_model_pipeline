@@ -1512,8 +1512,6 @@ def register_human_reviewed_plan(
         chain=job_chain,
     )
     support_timeout = correction.service.support_timeout_seconds
-    if support_timeout > 600:
-        raise OperatorReviewError("support timeout exceeds the support contract limit")
     support = SupportAssemblyRequest(
         job_id=decision.job_id,
         source_image_id=request.source_image_id,

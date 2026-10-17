@@ -164,9 +164,6 @@ MAX_CONFIG_BYTES = 262_144
 # Safety-bound: cap YAML container nesting, including paths through aliases,
 # before recursive composition/construction; JSON guards do not protect YAML.
 MAX_CONFIG_DEPTH = 64
-# Safety-bound maximum for configured correction execution deadlines. Keep the
-# existing profile ceiling and share it with the API; defaults remain profile-owned.
-MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
 # Safety-bound: the only (Git-ignored) profile location that may enable the paid
 # VLM diagnostic arm (R2 WP9).
 _VLM_DIAGNOSTIC_PROFILE_DIRECTORY = "configs/evaluation"
@@ -399,12 +396,6 @@ def validate_weellm_runtime_label(value: str, *, label: str) -> None:
 # no 1 MP artifact ceiling applies to the adapter's call path (N032).
 EDITOR_SOURCE_MAX_SIDE_LIMIT = 8_192
 EDITOR_SOURCE_MAX_PIXELS_LIMIT = 67_108_864
-# Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 seconds, so a
-# SAM worker startup budget plus its inference deadline must fit that wire bound.
-SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS = 600.0
-# Bound for one editor startup plus inference budget; the external editor client and
-# the process adapters accept at most 3600 seconds (protocol-bound).
-EDITOR_END_TO_END_LIMIT_SECONDS = 3_600.0
 
 
 class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
@@ -986,10 +977,10 @@ class ModelSetupSettings(FrozenConfigModel):
     # Age after which an artifact-bootstrap lock whose owner stopped heartbeating may be
     # taken over (crash recovery). A live owner refreshes the lock and fails closed
     # before this age, so the value trades crash-recovery latency only (R2 WP12-A1).
-    bootstrap_stale_lock_seconds: StrictFloat = Field(ge=1.0, le=86_400.0)
+    bootstrap_stale_lock_seconds: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     # QA P3-9: how long one acquisition waits for another holder of the same artifact
     # lock before failing closed. Explicit in every profile that declares model_setup.
-    bootstrap_lock_timeout_seconds: StrictFloat = Field(gt=0.0, le=86_400.0)
+    bootstrap_lock_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def download_requires_network_permission(self) -> ModelSetupSettings:
@@ -1041,7 +1032,9 @@ class VisionStageOverrides(FrozenConfigModel):
     sampling_min_p: StrictFloat | None = Field(default=None, ge=0.0, le=1.0)
     sampling_presence_penalty: StrictFloat | None = Field(default=None, ge=-2.0, le=2.0)
     sampling_frequency_penalty: StrictFloat | None = Field(default=None, ge=-2.0, le=2.0)
-    sampling_repetition_penalty: StrictFloat | None = Field(default=None, gt=0.0, le=2.0)
+    sampling_repetition_penalty: StrictFloat | None = Field(
+        default=None, gt=0.0, allow_inf_nan=False
+    )
     sampling_seed: StrictInt | None = Field(default=None, ge=0, le=MAX_SEED)
     sampling_stop: tuple[str, ...] | None = None
 
@@ -1136,7 +1129,7 @@ class VisionServiceSettings(FrozenConfigModel):
     max_open_connections: StrictInt = Field(ge=2, le=65_535)
     max_request_bytes: StrictInt = Field(ge=1_024, le=1_073_741_824)
     max_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # QA round 2: request-shape caps enforced before any replica sees a byte. The
     # visual verifier sends at most 66 images; the upper bounds are parser limits.
     max_images_per_request: StrictInt = Field(ge=1, le=1_024)
@@ -1312,7 +1305,7 @@ class VisionSettings(FrozenConfigModel):
     sampling_min_p: StrictFloat | None = Field(ge=0.0, le=1.0)
     sampling_presence_penalty: StrictFloat = Field(ge=-2.0, le=2.0)
     sampling_frequency_penalty: StrictFloat = Field(ge=-2.0, le=2.0)
-    sampling_repetition_penalty: StrictFloat | None = Field(gt=0.0, le=2.0)
+    sampling_repetition_penalty: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
     sampling_seed: StrictInt | None = Field(ge=0, le=MAX_SEED)
     sampling_stop: tuple[str, ...]
     stage_overrides: VisionStageOverrideSet
@@ -1345,7 +1338,7 @@ class VisionSettings(FrozenConfigModel):
     server_split_mode: Literal["none", "layer", "row", "tensor"] | None = None
     server_tensor_split: tuple[StrictFloat, ...] | None = None
     server_main_gpu: StrictInt | None = Field(default=None, ge=0, le=255)
-    server_failure_cooldown_seconds: StrictFloat | None = Field(gt=0, le=60)
+    server_failure_cooldown_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
     mmproj_offload: StrictBool | None = True
     # B3 (decisions 364, 366): device, GPU ids (one llama-server replica per id, or one
     # sharded process over all of them, ``--device CUDA<id>``), ``--threads``, the
@@ -1972,12 +1965,12 @@ class SegmentationSettings(FrozenConfigModel):
     max_batch_size: StrictInt = Field(ge=2, le=32)
     max_concurrent_requests: StrictInt = Field(ge=2, le=128)
     batch_window_milliseconds: StrictInt = Field(ge=0, le=1_000)
-    request_deadline_seconds: StrictFloat = Field(gt=0, le=3_600)
+    request_deadline_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Spawn-to-ready budget of one transient SAM worker: a managed profile declares it,
     # an external profile declares null.
-    worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, le=600)
-    worker_shutdown_seconds: StrictFloat | None = Field(gt=0, le=60)
-    worker_kill_seconds: StrictFloat | None = Field(gt=0, le=60)
+    worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_shutdown_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_kill_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
     worker_max_frame_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
     worker_max_response_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
     # B3: device, GPU ids, workers, CPU threads, per-worker VRAM budget and reserve, RAM,
@@ -2099,11 +2092,6 @@ class SegmentationSettings(FrozenConfigModel):
 
         for url in endpoint_urls(self.endpoints):
             validate_base_url(url, allow_remote_endpoint=self.allow_remote_endpoint)
-        if self.end_to_end_deadline_seconds > SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS:
-            raise ValueError(
-                "segmentation worker startup plus request deadline exceeds the 600 s "
-                "SAM request contract"
-            )
         if self.max_request_body_bytes < self.max_image_bytes:
             raise ValueError("segmentation request body budget cannot be smaller than image budget")
         if self.max_batch_size > self.max_concurrent_requests:
@@ -2317,7 +2305,7 @@ class GeminiEditorSettings(FrozenConfigModel):
     max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=268_435_456)
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_output_pixels: StrictInt = Field(default=4_194_304, ge=1, le=16_777_216)
-    request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
+    request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, allow_inf_nan=False)
     # Counted retries after a durably recorded RATE_LIMITED response (decision 319(7)); the
     # profile states 0. Each retry is one more paid dispatch charged to ``max_calls_per_run``;
     # SDK-internal retries stay off (they are not countable before dispatch).
@@ -2683,7 +2671,7 @@ class LocalEditorSettings(FrozenConfigModel):
     source_size_multiple: StrictInt | None = Field(default=16, ge=1, le=128)
     reference_max_aspect_error: StrictFloat = Field(gt=0, lt=1)
     inference_steps: StrictInt | None = Field(default=4, ge=1, le=100)
-    guidance_scale: StrictFloat | None = Field(default=8.0, ge=0, le=30)
+    guidance_scale: StrictFloat | None = Field(default=8.0, ge=0, allow_inf_nan=False)
     strength: StrictFloat | None = Field(default=0.99, gt=0, lt=1)
     enable_model_cpu_offload: StrictBool | None = False
     enable_vae_tiling: StrictBool | None = True
@@ -2734,12 +2722,14 @@ class LocalEditorSettings(FrozenConfigModel):
     max_batch_size: StrictInt | None = Field(default=2, ge=1, le=8)
     max_concurrent_requests: StrictInt = Field(default=2, ge=1, le=32)
     batch_window_milliseconds: StrictInt | None = Field(default=10, ge=0, le=1_000)
-    request_deadline_seconds: StrictFloat = Field(default=300.0, gt=0, le=3_600)
+    request_deadline_seconds: StrictFloat = Field(default=300.0, gt=0, allow_inf_nan=False)
     # Spawn-to-ready budget of one transient editor worker for this route. Every
     # profile declares it (``require_explicit_profile``); external routes use null.
-    worker_startup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=1_800)
-    worker_shutdown_seconds: StrictFloat | None = Field(default=5.0, gt=0, le=60)
-    worker_kill_seconds: StrictFloat | None = Field(default=5.0, gt=0, le=60)
+    worker_startup_timeout_seconds: StrictFloat | None = Field(
+        default=None, gt=0, allow_inf_nan=False
+    )
+    worker_shutdown_seconds: StrictFloat | None = Field(default=5.0, gt=0, allow_inf_nan=False)
+    worker_kill_seconds: StrictFloat | None = Field(default=5.0, gt=0, allow_inf_nan=False)
     worker_max_frame_bytes: StrictInt | None = Field(default=134_217_728, ge=1, le=536_870_912)
     # R3 POLICY (320): ``resources.lifecycle.unload: warm`` keeps a managed SDXL compute child
     # resident for ``idle_timeout_seconds`` under this approved block. Required key (315);
@@ -3286,8 +3276,6 @@ class LocalEditorSettings(FrozenConfigModel):
         ):
             raise ValueError("negative_prompt applies only to a managed SDXL listener")
         validate_base_url(self.base_url, allow_remote_endpoint=self.allow_remote_endpoint)
-        if self.end_to_end_deadline_seconds > EDITOR_END_TO_END_LIMIT_SECONDS:
-            raise ValueError("editor worker startup plus request deadline exceeds 3600 s")
         if self.max_request_body_bytes < self.max_image_bytes:
             raise ValueError("editor request budget cannot be smaller than one image")
         if self.reference_soft_limit > self.reference_hard_limit:
@@ -3810,7 +3798,7 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     prompt_tokenizer_path: str | None
     # 1 only for a capacity-one endpoint (decision 56), whose evidence must say so.
     max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     max_input_image_bytes: StrictInt = Field(ge=1, le=67_108_864)
     max_total_input_bytes: StrictInt = Field(ge=1, le=536_870_912)
     max_input_pixels: StrictInt = Field(ge=1, le=268_435_456)
@@ -4131,9 +4119,9 @@ class HttpQualificationSettings(FrozenConfigModel):
     """Finite, project-local HTTP qualification lifecycle settings for a managed FLUX route."""
 
     output_directory: str = Field(min_length=1)
-    startup_timeout_seconds: StrictFloat = Field(gt=0, le=300)
+    startup_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     readiness_poll_milliseconds: StrictInt = Field(ge=10, le=1_000)
-    teardown_timeout_seconds: StrictFloat = Field(gt=0, le=120)
+    teardown_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
     @field_validator("startup_timeout_seconds", "teardown_timeout_seconds")
     @classmethod
@@ -4833,8 +4821,8 @@ class RequirementPlannerSettings(SqliteSettings):
     provider: str = Field(min_length=1, max_length=256)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=64)
     max_queue_depth: StrictInt = Field(default=16, ge=0, le=1_024)
-    request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
-    cleanup_timeout_seconds: StrictFloat = Field(default=25.0, gt=0, le=120)
+    request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, allow_inf_nan=False)
+    cleanup_timeout_seconds: StrictFloat = Field(default=25.0, gt=0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=1_048_576)
     # Whether requirement extraction also sends SOURCE; extraction reads the prompt only.
     include_source_image: StrictBool
@@ -4975,7 +4963,7 @@ class VlmDiagnosticSettings(SqliteSettings):
     max_attempts_per_call: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     call_ledger_path: str = Field(min_length=1, max_length=512)
     ledger_busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(ge=1, le=1_048_576)
     max_output_tokens: StrictInt = Field(ge=1, le=65_536)
     max_total_image_bytes: StrictInt = Field(ge=1, le=GEMINI_INLINE_REQUEST_BYTE_LIMIT)
@@ -5039,7 +5027,7 @@ class KnowledgeImportSettings(FrozenConfigModel):
     max_archive_uncompressed_bytes: StrictInt = Field(gt=0, le=4_294_967_296)
     max_asset_bytes: StrictInt = Field(gt=0, le=268_435_456)
     max_total_asset_bytes: StrictInt = Field(gt=0, le=4_294_967_296)
-    max_compression_ratio: StrictFloat = Field(ge=1.0, le=10_000.0)
+    max_compression_ratio: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     max_image_pixels: StrictInt = Field(gt=0, le=67_108_864)
     allowed_media_types: tuple[str, ...] = Field(min_length=1, max_length=32)
 
@@ -5109,7 +5097,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     max_queue_requests: StrictInt = Field(ge=2, le=4_096)
     max_input_characters: StrictInt = Field(ge=1, le=16_777_216)
     max_total_characters: StrictInt = Field(ge=1, le=67_108_864)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     close_timeout_seconds: StrictFloat = Field(gt=0.0)
     revision: str | None
     snapshot_path: str | None
@@ -5120,8 +5108,10 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     allow_tf32: StrictBool = False
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
     max_length_tokens: StrictInt | None = Field(default=None, ge=1, le=32_768)
-    backend_close_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=600.0)
-    batch_window_seconds: StrictFloat | None = Field(default=None, ge=0.0, le=1.0)
+    backend_close_timeout_seconds: StrictFloat | None = Field(
+        default=None, gt=0.0, allow_inf_nan=False
+    )
+    batch_window_seconds: StrictFloat | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     idle_ram_tolerance_bytes: StrictInt | None = Field(default=None, ge=0)
     resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0)
     cache_path: str | None
@@ -5326,7 +5316,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 
 class KnowledgeIndexSettings(FrozenConfigModel):
     snapshot_path: str
-    build_timeout_seconds: StrictFloat = Field(gt=0.0, le=86_400.0)
+    build_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     lexical_backend: Literal["sqlite_fts5"]
     # Required, no default: the indexed text form changes retrieval quality and is bound
     # into the snapshot, the persisted manifest and the threshold-set digest (N076).
@@ -5344,7 +5334,7 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     candidate_limit: StrictInt = Field(ge=20, le=10_000)
     per_requirement_limit: StrictInt = Field(ge=1, le=1_000)
     max_query_characters: StrictInt = Field(ge=1, le=1_048_576)
-    sqlite_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+    sqlite_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @field_validator("rights_class_uses", mode="before")
     @classmethod
@@ -5391,8 +5381,8 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
     max_request_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
     max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
     max_concurrent_requests: StrictInt | None = Field(default=None, ge=2, le=1_024)
-    request_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=3_600.0)
-    cleanup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=600.0)
+    request_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    cleanup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, allow_inf_nan=False)
     server_backlog: StrictInt | None = Field(default=None, ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt | None = Field(default=None, ge=1, le=300)
     server_graceful_shutdown_seconds: StrictInt | None = Field(default=None, ge=1)
@@ -5510,7 +5500,7 @@ class DinoApiSettings(FrozenConfigModel):
     max_request_bytes: StrictInt = Field(ge=1, le=268_435_456)
     max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
     max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
-    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
@@ -5586,7 +5576,7 @@ class DinoSettings(FrozenConfigModel):
     allow_tf32: StrictBool
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2", "flex_attention"]
     pooling_mode: Literal["cls", "mean"]
-    norm_epsilon: StrictFloat = Field(gt=0.0, le=0.01)
+    norm_epsilon: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     output_format: Literal["pooled", "patch_tokens"]
     preprocessing_mode: Literal["processor", "native"]
     rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
@@ -5894,8 +5884,8 @@ class KnowledgeApiSettings(FrozenConfigModel):
     max_request_bytes: StrictInt = Field(gt=0, le=1_073_741_824)
     max_response_bytes: StrictInt = Field(gt=0, le=1_073_741_824)
     max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
@@ -6527,11 +6517,7 @@ class CorrectionServiceSettings(FrozenConfigModel):
     # None preserves existing profile bytes; retained data then requires the
     # references cadence or startup refuses to run without ongoing cleanup.
     auto_reference_retention_interval_seconds: StrictFloat | None = Field(
-        default=None,
-        gt=0.0,
-        le=60.0,
-        allow_inf_nan=False,
-        exclude_if=lambda value: value is None,
+        default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
     enabled: StrictBool
     service_id: str = Field(min_length=1, max_length=128)
@@ -6557,15 +6543,15 @@ class CorrectionServiceSettings(FrozenConfigModel):
     max_response_bytes: StrictInt = Field(ge=1, le=1_073_741_824)
     max_image_pixels: StrictInt = Field(ge=1, le=268_435_456)
     max_parts: StrictInt = Field(ge=1, le=1_024)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concurrent_jobs: StrictInt = Field(ge=2, le=1_024)
     max_queue_jobs: StrictInt = Field(ge=0, le=65_535)
-    job_timeout_seconds: StrictFloat = Field(gt=0.0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS)
-    planning_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    reference_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    support_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    candidate_timeout_seconds: StrictFloat = Field(gt=0.0, le=7_200.0)
-    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    job_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    planning_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    reference_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    support_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    candidate_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @field_validator("service_id")
     @classmethod
@@ -6642,7 +6628,7 @@ class CorrectionStoreSettings(SqliteSettings):
     artifact_root: str
     busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
     handoff_max_attempts: StrictInt = Field(ge=1, le=100)
-    handoff_retry_backoff_seconds: StrictFloat = Field(gt=0.0, le=60.0, allow_inf_nan=False)
+    handoff_retry_backoff_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_transaction_records: StrictInt = Field(gt=0, le=100_000)
     max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
     retention_seconds: StrictInt = Field(ge=0, le=31_536_000)
@@ -6679,7 +6665,7 @@ class EditorPlacedSettings(FrozenConfigModel):
     # R-255: declared by the profile (digest-bound), never a source default.
     pass_policy: Literal["unverified", "visual"]
     # Also capped by ``correction.service.candidate_timeout_seconds`` at profile load.
-    timeout_seconds: StrictFloat = Field(gt=0.0, le=7_200.0, allow_inf_nan=False)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
 
 class AutomaticAddSettings(FrozenConfigModel):
@@ -6702,7 +6688,7 @@ class AutomaticAddSettings(FrozenConfigModel):
     max_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
     # Width over height of one selected box in source pixels.
     min_aspect: StrictFloat = Field(gt=0.0, le=1.0)
-    max_aspect: StrictFloat = Field(ge=1.0, le=1_000.0)
+    max_aspect: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     # R-195: read "a second mug" (2nd..999th) as a final total n and add exactly one object
     # when n - 1 are visible; false keeps it terminal.
     ordinal_requests: StrictBool
@@ -6817,7 +6803,7 @@ class AutomaticCountRemovalSettings(FrozenConfigModel):
 
     enabled: StrictBool
     # One selection call; also capped by the remaining job deadline.
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0, allow_inf_nan=False)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # The client spends at most one structural repair (``request_validated``).
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
 
@@ -6871,8 +6857,6 @@ CountEnforcement = Literal["qualified_route", "verifier_status"]
 # Protocol-bound: ``SamQuery.max_candidates`` accepts at most 128 and a count query asks for
 # ``max_count + 1`` candidates (cap+1 sentinel), so ``max_count`` is at most 127.
 SAM_COUNT_MAX: Final = 127
-# Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 s.
-SAM_COUNT_TIMEOUT_MAX: Final = 600.0
 # Protocol-bound: the routes whose candidate reading production jobs can make (every route
 # but ``none``, which never attests).
 COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset({"vlm", "claude", "sam", "agreement"})
@@ -6936,16 +6920,12 @@ class SamCountRouteSettings(FrozenConfigModel):
     """
 
     max_count: StrictInt = Field(ge=1, le=SAM_COUNT_MAX)
-    timeout_seconds: StrictFloat = Field(gt=0.0, le=SAM_COUNT_TIMEOUT_MAX, allow_inf_nan=False)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # The VLM English-concept call of one ENTITY text (``SAM_CONCEPT_EN_V01``). Required when
     # SAM reads the candidate count (route ``sam`` or an agreement member); a SAM block used
     # only as method B's SOURCE counter makes no concept call and leaves it out.
     concept_timeout_seconds: StrictFloat | None = Field(
-        default=None,
-        gt=0.0,
-        le=SAM_COUNT_TIMEOUT_MAX,
-        allow_inf_nan=False,
-        exclude_if=lambda value: value is None,
+        default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
     # The concept copy guard (rule ``entity_copy_v2``): a converted phrase within this edit
     # distance (casefolded, accents and stroke or ligature letters folded) of a word of a claim
@@ -7472,12 +7452,12 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
     allow_remote_endpoint: StrictBool
     api_key_file: str = Field(min_length=1, max_length=4_096)
     tls_ca_bundle_file: str | None
-    connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
-    read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    total_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    read_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    total_deadline_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_attempts: StrictInt = Field(ge=1, le=5)
-    retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
-    cancel_poll_interval_seconds: StrictFloat = Field(gt=0, le=1, allow_inf_nan=False)
+    retry_backoff_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
+    cancel_poll_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     max_bundle_bytes: StrictInt = Field(ge=1_024, le=67_108_864)
     max_blob_bytes: StrictInt = Field(ge=1, le=268_435_456)
     max_total_blob_bytes: StrictInt = Field(ge=1, le=1_073_741_824)
@@ -7540,7 +7520,7 @@ class CorrectionReferenceMultipassSettings(FrozenConfigModel):
     # Protocol-bound inventory bound, matching the maximum reference inventory.
     max_passes: StrictInt = Field(ge=1, le=64)
     object_overflow_policy: Literal["refuse", "subset_non_mandatory"]
-    pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
+    pass_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
 
 class CorrectionNegationJudgementSettings(FrozenConfigModel):
@@ -7622,11 +7602,9 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     synthesize_mismatch_edits: StrictBool
     mismatch_edit_operation: Literal["replace", "attribute"]
     synthesize_absent_add: StrictBool
-    retention_sweep_interval_seconds: StrictFloat = Field(gt=0, le=60, allow_inf_nan=False)
+    retention_sweep_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     expiry_safety_margin_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
-    use_lease_ttl_seconds: StrictFloat = Field(
-        gt=0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS, allow_inf_nan=False
-    )
+    use_lease_ttl_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     knowledge: CorrectionReferenceKnowledgeSettings | None
     multipass: CorrectionReferenceMultipassSettings
     negation_judgement: CorrectionNegationJudgementSettings = Field(
@@ -7718,7 +7696,7 @@ class CorrectionEditBatchingSettings(FrozenConfigModel):
     max_edits_per_request_by_route: dict[
         str, Annotated[StrictInt, Field(ge=1, le=MAX_EDITS_PER_EDITOR_REQUEST)]
     ] = Field(min_length=1, max_length=64)
-    pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
+    pass_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -7904,10 +7882,10 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     api_key_file: str = Field(min_length=1, max_length=4_096)
     tls_ca_bundle_file: str | None
     model: str = Field(min_length=1, max_length=256)
-    connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
-    read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    total_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    read_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    total_deadline_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    retry_backoff_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
 
     _label: ClassVar[str] = "generation DINO client"
@@ -8396,11 +8374,11 @@ class PlacementPlanningSettings(FrozenConfigModel):
     # Largest gap, as a fraction of the image side, that still counts as "next to".
     max_adjacency_gap_fraction: StrictFloat = Field(ge=0.0, le=1.0)
     # Largest area ratio between a new instance and the mean visible instance.
-    max_instance_scale_ratio: StrictFloat = Field(ge=1.0, le=100.0)
+    max_instance_scale_ratio: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     # Schema repairs per placement call; the request policy may lower it further.
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
     # Cap for each placement call and its repair, never above the vision timeout.
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -8589,7 +8567,7 @@ class VerificationSettings(FrozenConfigModel):
     model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")
     protocol: Literal["observation_first_v1", "full_payload_v06"]
     # Outer wall-clock bound of one verifier call; same bound as ``VisualVerifierSettings``.
-    timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0, allow_inf_nan=False)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     independence_scope: Literal["trust_all", "model", "provider"]
 
 
@@ -8749,7 +8727,7 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     max_queue_jobs: StrictInt = Field(ge=0, le=4_096)
     max_concurrent_heavy_stages: StrictInt = Field(ge=1, le=64)
     generator_busy_retries: StrictInt = Field(ge=0, le=10)
-    generator_busy_backoff_seconds: StrictFloat = Field(gt=0.0, le=60.0, allow_inf_nan=False)
+    generator_busy_backoff_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # Characters allowed in the prompt and, separately, in the enhanced prompt of one
     # request; a longer text is refused with a 413 before a job exists. The 65_536 upper
     # bound is the prompt envelope's own limit (protocol-bound).

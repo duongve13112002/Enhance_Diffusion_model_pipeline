@@ -28,6 +28,7 @@ from image_correction.rights_classes import (
     RightsClassUses,
     license_class_permits,
 )
+from image_correction.wait_limits import bounded_offset
 
 _EDITOR_ROLES = EDITOR_INPUT_ROLES
 
@@ -300,7 +301,7 @@ def build_frozen_reference_bundle(
         if settings.cloud_projection_enabled
         else ()
     )
-    bundle_expires_at = evaluated_at + timedelta(seconds=settings.max_age_seconds)
+    bundle_expires_at = evaluated_at + timedelta(seconds=bounded_offset(settings.max_age_seconds))
     policy_expiries = [
         item.rights_policy.expires_at
         for item in selected

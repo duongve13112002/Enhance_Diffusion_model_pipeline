@@ -63,6 +63,7 @@ from image_correction.sqlite_driver import (
     SqliteIdentity,
     SqlitePolicy,
 )
+from image_correction.wait_limits import bounded_wait
 
 _TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 _SQLITE_PROGRESS_OPCODES = 1_000
@@ -129,7 +130,7 @@ class HybridRetrievalSettings(BaseModel):
     candidate_limit: StrictInt = Field(ge=1, le=10_000)
     per_requirement_limit: StrictInt = Field(ge=1, le=1_000)
     max_query_characters: StrictInt = Field(ge=1, le=1_048_576)
-    sqlite_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+    sqlite_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @field_validator("embedding_model")
     @classmethod
@@ -307,7 +308,9 @@ def build_retrieval_snapshot(
     temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
     connection: SqliteConnection | None = None
     try:
-        connection = driver.connect(temporary, timeout=settings.sqlite_timeout_seconds)
+        connection = driver.connect(
+            temporary, timeout=bounded_wait(settings.sqlite_timeout_seconds)
+        )
         connection.execute("PRAGMA journal_mode=DELETE")
         connection.execute("PRAGMA synchronous=FULL")
         connection.execute(
@@ -737,7 +740,7 @@ class HybridReferenceRetriever:
             connection = self._sqlite.connect(
                 f"{database_uri}?mode=ro&immutable=1",
                 uri=True,
-                timeout=self._settings.sqlite_timeout_seconds,
+                timeout=bounded_wait(self._settings.sqlite_timeout_seconds),
             )
             connection.set_progress_handler(
                 lambda: int(cancellation.is_set() or time.monotonic() >= deadline_monotonic),

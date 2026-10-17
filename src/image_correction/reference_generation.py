@@ -39,6 +39,7 @@ from PIL import Image
 from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, model_validator
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .contracts import ImageSize
 from .editor_contracts import (
@@ -926,7 +927,7 @@ def _openai_client(
         webhook_secret="",
         base_url=settings.base_url,
         max_retries=0,
-        timeout=settings.request_timeout_seconds,
+        timeout=bounded_wait(settings.request_timeout_seconds),
         default_headers={"Accept-Encoding": "identity"},
         default_query={},
         http_client=openai.DefaultAsyncHttpxClient(

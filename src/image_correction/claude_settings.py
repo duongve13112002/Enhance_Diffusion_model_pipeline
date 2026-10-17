@@ -562,7 +562,7 @@ class ClaudeSettings(ClaudeConfigModel):
     approved_model_ids: Annotated[tuple[str, ...], Field(min_length=1)]
     api_key_file: str = Field(min_length=1, max_length=512, repr=False)
     base_url: str | None
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Anthropic SDK retries per logical call (decision 321(2): configurable, default 0). The
     # ledger reserves 1 + this many calls and worst cases for every call before it is sent.
     sdk_max_retries: StrictInt = Field(ge=0)

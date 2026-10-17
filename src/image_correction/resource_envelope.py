@@ -16,6 +16,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from image_correction.wait_limits import bounded_wait
+
 GIB_BYTES = 1 << 30
 MIB_BYTES = 1 << 20
 MAX_MEMINFO_BYTES = 64 * 1024
@@ -478,7 +480,7 @@ def _run_bounded_probe_process(
         reader_started = True
         timed_out = False
         try:
-            process.wait(timeout=timeout_seconds)
+            process.wait(timeout=bounded_wait(timeout_seconds))
         except subprocess.TimeoutExpired:
             timed_out = True
             _kill_and_reap_probe(process)

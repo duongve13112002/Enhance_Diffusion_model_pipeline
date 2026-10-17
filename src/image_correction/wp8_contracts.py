@@ -467,22 +467,22 @@ class ResourceSettings(_Strict):
     # Safety-bound for this authorized profile: one heavy model resident at a time.
     max_resident_heavy_models: Literal[1]
     minimum_free_host_ram_bytes: StrictInt = Field(ge=1, le=1 << 50)
-    cooldown_seconds: StrictFloat = Field(ge=0, le=3_600)
-    resource_wait_timeout_seconds: StrictFloat = Field(gt=0, le=86_400)
-    resource_poll_interval_seconds: StrictFloat = Field(gt=0, le=600)
+    cooldown_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    resource_wait_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    resource_poll_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # discover_resource_inventory accepts at most 60 s (resource_envelope.py).
-    resource_probe_timeout_seconds: StrictFloat = Field(gt=0, le=60)
-    progress_poll_interval_seconds: StrictFloat = Field(gt=0, le=60)
-    cancel_release_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
-    release_poll_interval_seconds: StrictFloat = Field(gt=0, le=60)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    progress_poll_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    cancel_release_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    release_poll_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     gpu_return_tolerance_mib: StrictInt = Field(ge=0, le=1 << 20)
     host_ram_return_tolerance_bytes: StrictInt = Field(ge=0, le=1 << 50)
-    service_readiness_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
-    service_stop_timeout_seconds: StrictFloat = Field(gt=0, le=600)
-    operator_command_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
+    service_readiness_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    service_stop_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    operator_command_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Per-request bound of the harness's loopback reads that have no profile deadline of
     # their own: readiness probes and the editor step-telemetry route.
-    local_http_timeout_seconds: StrictFloat = Field(gt=0, le=60)
+    local_http_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def poll_within_wait(self) -> Self:
@@ -589,7 +589,7 @@ class ThinkingSettings(_Strict):
 class CancelProbeSettings(_Strict):
     native_case_id: RegistryId
     reference_case_id: RegistryId | None
-    cancel_after_running_seconds: StrictFloat = Field(ge=0, le=900)
+    cancel_after_running_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
 
 
 class ScorerIdentity(_Strict):

@@ -450,9 +450,9 @@ class RequirementPlannerService:
             isinstance(timeout_seconds, bool)
             or not isinstance(timeout_seconds, (int, float))
             or not math.isfinite(timeout_seconds)
-            or not 0 < timeout_seconds <= 3_600
+            or not timeout_seconds > 0
         ):
-            raise ValueError("planner timeout must be finite and in (0, 3600]")
+            raise ValueError("planner timeout must be finite and positive")
         if (
             isinstance(cleanup_timeout_seconds, bool)
             or not isinstance(cleanup_timeout_seconds, (int, float))

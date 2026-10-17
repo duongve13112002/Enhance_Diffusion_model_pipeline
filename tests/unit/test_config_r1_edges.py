@@ -46,8 +46,8 @@ def test_knowledge_index_accepts_non_default_build_budget_and_rejects_zero_weigh
         RuntimeSettings.model_validate(payload)
 
 
-@pytest.mark.parametrize("timeout", [0.0, float("nan"), float("inf"), 86_400.5])
-def test_knowledge_index_rejects_nonfinite_or_out_of_range_build_deadlines(
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), float("inf")])
+def test_knowledge_index_rejects_nonfinite_or_non_positive_build_deadlines(
     timeout: float,
 ) -> None:
     payload = _profile_payload("configs/dev.yaml")
@@ -55,6 +55,17 @@ def test_knowledge_index_rejects_nonfinite_or_out_of_range_build_deadlines(
 
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("timeout", [86_400.5, 1e9, 1e18])
+def test_knowledge_index_build_deadline_has_no_source_ceiling(timeout: float) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["knowledge"]["index"]["build_timeout_seconds"] = timeout
+
+    settings = RuntimeSettings.model_validate(payload)
+
+    assert settings.knowledge is not None
+    assert settings.knowledge.index.build_timeout_seconds == timeout
 
 
 def test_managed_embedding_api_enforces_cross_component_admission_and_deadlines() -> None:

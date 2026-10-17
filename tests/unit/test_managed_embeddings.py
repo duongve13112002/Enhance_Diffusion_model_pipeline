@@ -205,7 +205,7 @@ def test_settings_expose_non_default_operational_controls(project_tmp: Path) -> 
         ({"snapshot_path": Path("C:/outside/model")}, "snapshot_path"),
         ({"max_concurrent_requests": 1}, "greater than or equal to 2"),
         ({"max_total_characters": 12}, "smaller"),
-        ({"request_timeout_seconds": float("nan")}, "less than or equal"),
+        ({"request_timeout_seconds": float("nan")}, "finite"),
         ({"idle_ram_tolerance_bytes": -1}, "greater than or equal to 0"),
         ({"resource_probe_timeout_seconds": 0.0}, "greater than 0"),
     ],
@@ -217,6 +217,13 @@ def test_settings_fail_closed_for_invalid_identity_paths_and_capacity(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         settings(project_tmp, **override)
+
+
+@pytest.mark.parametrize("seconds", [3_600.5, 1e9, 1e18])
+def test_settings_have_no_source_ceiling_on_the_request_timeout(
+    project_tmp: Path, seconds: float
+) -> None:
+    assert settings(project_tmp, request_timeout_seconds=seconds).request_timeout_seconds == seconds
 
 
 def test_settings_reject_missing_project_root(project_tmp: Path) -> None:

@@ -81,6 +81,7 @@ from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import RightsAction, RightsDecision, RightsPolicy
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.secrets import SecretLoader, SecretLoadError
+from image_correction.wait_limits import bounded_offset
 
 # Artifact-bound identity of the hosted model in delivery lineage (the editor's identity).
 GEMINI_GENERATOR_PROVIDER_ID: Literal["gemini"] = "gemini"
@@ -306,7 +307,9 @@ class GeminiGenerator:
 
         sent: list[GeminiReference] = []
         withheld: list[dict[str, str]] = []
-        horizon = self._clock() + timedelta(seconds=self._settings.request_timeout_seconds)
+        horizon = self._clock() + timedelta(
+            seconds=bounded_offset(self._settings.request_timeout_seconds)
+        )
         for reference in references:
             reason = self._withhold_reason(reference, horizon)
             if reason is None:
@@ -517,7 +520,9 @@ class GeminiGenerator:
     def _rights_live(self, sent: Sequence[GeminiReference]) -> bool:
         """Judge the frozen rights again at the moment of a send (clock-based expiry)."""
 
-        horizon = self._clock() + timedelta(seconds=self._settings.request_timeout_seconds)
+        horizon = self._clock() + timedelta(
+            seconds=bounded_offset(self._settings.request_timeout_seconds)
+        )
         return all(self._withhold_reason(item, horizon) is None for item in sent)
 
     async def _one_call(

@@ -95,6 +95,7 @@ from image_correction.user_mask import (
     USER_MASK_MEDIA_TYPE,
     validate_user_mask,
 )
+from image_correction.wait_limits import bounded_offset
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -521,7 +522,9 @@ class DurableCorrectionRuntime:
             evaluated_at=evaluated_at,
         )
         request_sha256 = _request_digest(request_bytes, source_bytes, bundle_bytes, mask_bytes)
-        deadline_at = datetime.now(UTC) + timedelta(seconds=self._settings.job_timeout_seconds)
+        deadline_at = datetime.now(UTC) + timedelta(
+            seconds=bounded_offset(self._settings.job_timeout_seconds)
+        )
         job, created = self._store.create_job(
             request.request_id,
             actor_id=actor_id,

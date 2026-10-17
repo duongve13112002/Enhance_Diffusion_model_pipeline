@@ -212,7 +212,7 @@ class GeminiLiveQualificationReport(_EvidenceModel):
     )
     overlap_case_ids: tuple[str, str]
     ab_case_ids: tuple[str, str] | None
-    provider_overlap_seconds: StrictFloat = Field(ge=0, le=600)
+    provider_overlap_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
     clients_created: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     clients_closed: StrictBool
     retries: Literal[0]

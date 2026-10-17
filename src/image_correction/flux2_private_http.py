@@ -47,6 +47,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.language_tables import language_data_binding_bytes
+from image_correction.wait_limits import bounded_wait
 
 from .auto_reference_access import explicit_bytes
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
@@ -1174,7 +1175,9 @@ def run_flux_http_qualification(
             except (httpx.HTTPError, ValueError) as error:
                 if time.monotonic() >= start_deadline:
                     raise FluxHttpError("FLUX HTTP server readiness expired") from error
-                time.sleep(route.http_qualification.readiness_poll_milliseconds / 1_000)
+                time.sleep(
+                    bounded_wait(route.http_qualification.readiness_poll_milliseconds / 1_000)
+                )
         _require_service_info(before, binding)
         if _json_sha256(before.get("capacity")) != capacity_sha256:
             raise FluxHttpError("FLUX HTTP service capacity differs")
@@ -1281,7 +1284,7 @@ def run_flux_http_qualification(
     samples.append(after_gpu)
     return_deadline = time.monotonic() + route.http_qualification.teardown_timeout_seconds
     while not _resources_returned(baseline, after_gpu) and time.monotonic() < return_deadline:
-        time.sleep(route.http_qualification.readiness_poll_milliseconds / 1_000)
+        time.sleep(bounded_wait(route.http_qualification.readiness_poll_milliseconds / 1_000))
         after_gpu = _gpu_sample(gpu_id)
         samples.append(after_gpu)
     if (
@@ -1526,7 +1529,9 @@ def _sample_owned(
 
 def _service_info(base_url: str, timeout: float) -> dict[str, Any]:
     with (
-        httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as client,
+        httpx.Client(
+            follow_redirects=False, trust_env=False, timeout=bounded_wait(timeout)
+        ) as client,
         client.stream(
             "GET", f"{base_url}/service-info", headers={"Accept-Encoding": "identity"}
         ) as response,
@@ -1590,7 +1595,7 @@ def _settled_service_info(
         info = _service_info(base_url, request_timeout)
         if _service_settled(info, expected_requests) or time.monotonic() >= deadline:
             return info
-        time.sleep(poll_seconds)
+        time.sleep(bounded_wait(poll_seconds))
 
 
 def _require_service_info(info: dict[str, Any], binding: FluxRouteBinding) -> None:
@@ -1655,7 +1660,7 @@ def _exercise_http_callers(
 
         def call(request_id: str) -> None:
             try:
-                barrier.wait(timeout=local.end_to_end_deadline_seconds)
+                barrier.wait(timeout=bounded_wait(local.end_to_end_deadline_seconds))
                 started = time.monotonic()
                 reply = client.edit(requests[request_id])
                 ended = time.monotonic()
@@ -1683,7 +1688,7 @@ def _exercise_http_callers(
                     raise FluxHttpError("FLUX HTTP callers exceeded bounded deadline")
                 _sample_owned(process, job, local, samples, rss_samples)
                 for thread in threads:
-                    thread.join(timeout=poll_seconds)
+                    thread.join(timeout=bounded_wait(poll_seconds))
         finally:
             if any(thread.is_alive() for thread in threads):
                 assert local.worker_shutdown_seconds is not None
@@ -1694,7 +1699,7 @@ def _exercise_http_callers(
                     float(local.worker_shutdown_seconds + local.worker_kill_seconds),
                 )
                 for thread in threads:
-                    thread.join(timeout=local.end_to_end_deadline_seconds)
+                    thread.join(timeout=bounded_wait(local.end_to_end_deadline_seconds))
                 if any(thread.is_alive() for thread in threads):
                     raise FluxHttpError("FLUX HTTP caller cleanup is unverified")
         if errors or len(result) != 2:
@@ -1959,7 +1964,7 @@ def _exercise_reference_request(
             if time.monotonic() >= deadline or process.poll() is not None:
                 raise FluxHttpError("FLUX HTTP reference request exceeded its deadline")
             _sample_owned(process, job, local, samples, rss_samples)
-            thread.join(timeout=poll_seconds)
+            thread.join(timeout=bounded_wait(poll_seconds))
     finally:
         if thread.is_alive():
             assert local.worker_shutdown_seconds is not None
@@ -1967,7 +1972,7 @@ def _exercise_reference_request(
             _stop_owned(
                 process, job, float(local.worker_shutdown_seconds + local.worker_kill_seconds)
             )
-            thread.join(timeout=local.end_to_end_deadline_seconds)
+            thread.join(timeout=bounded_wait(local.end_to_end_deadline_seconds))
             if thread.is_alive():
                 raise FluxHttpError("FLUX HTTP reference caller cleanup is unverified")
     if errors or len(outcome) != 1:
@@ -2222,7 +2227,9 @@ def _require_reference_cap_refusal(
     )
     probe = _with_transport_prompt(probe)
     assert probe.native_mask is not None
-    with httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as client:
+    with httpx.Client(
+        follow_redirects=False, trust_env=False, timeout=bounded_wait(timeout)
+    ) as client:
         response = client.post(
             f"{base_url}/edit",
             headers={"X-Editor-Contract-Version": probe.schema_version},
@@ -2266,7 +2273,9 @@ def _require_wrong_capability_rejection(
     """Prove the actual ASGI parser rejects a foreign capability before admission."""
 
     assert request.native_mask is not None
-    with httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as client:
+    with httpx.Client(
+        follow_redirects=False, trust_env=False, timeout=bounded_wait(timeout)
+    ) as client:
         response = client.post(
             f"{base_url}/edit",
             headers={"X-Editor-Contract-Version": request.schema_version},
@@ -2303,10 +2312,10 @@ def _stop_owned(
         try:
             job.terminate()
             try:
-                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                process.wait(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
             except subprocess.TimeoutExpired:
                 job.terminate()
-                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                process.wait(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
         except BaseException as error:
             failure = error
         finally:

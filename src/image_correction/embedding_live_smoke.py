@@ -21,6 +21,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
+from image_correction.wait_limits import bounded_wait
+
 from .config import ResolvedRuntimeSettings
 from .knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
@@ -465,7 +467,7 @@ def _nvidia_driver_version(device_ids: tuple[int, ...], timeout_seconds: float) 
         encoding="utf-8",
         errors="strict",
         shell=False,
-        timeout=timeout_seconds,
+        timeout=bounded_wait(timeout_seconds),
     )
     if completed.returncode != 0 or completed.stderr.strip():
         raise EmbeddingLiveSmokeError("NVIDIA driver evidence is unavailable")

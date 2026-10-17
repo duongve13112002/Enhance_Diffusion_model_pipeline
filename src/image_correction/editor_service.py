@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .auto_reference_access import explicit_bytes
 from .concurrency import (
@@ -363,12 +364,10 @@ class EditorServiceConfig:
                 isinstance(deadline_value, bool)
                 or not isinstance(deadline_value, (int, float))
                 or not math.isfinite(deadline_value)
-                or not 0 < deadline_value <= 3_600
+                or not deadline_value > 0
             ):
                 raise ValueError("editor request or worker startup deadline is invalid")
-        if self.end_to_end_deadline_seconds > 3_600:
-            raise ValueError("editor startup plus inference deadline exceeds 3600 seconds")
-        if not 0 < self.shutdown_timeout_seconds <= 120:
+        if not math.isfinite(self.shutdown_timeout_seconds) or self.shutdown_timeout_seconds <= 0:
             raise ValueError("editor shutdown timeout is invalid")
         if (
             type(self.reference_evaluation_enabled) is not bool
@@ -1171,7 +1170,7 @@ class EditorManagedService:
         monitor = self._monitor
         if monitor is None or monitor is threading.current_thread():
             return []
-        monitor.join(timeout=max(0.0, deadline - time.monotonic()))
+        monitor.join(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
         if monitor.is_alive():
             return [RuntimeError("editor warm-pool monitor did not stop")]
         return []
@@ -1211,7 +1210,7 @@ class EditorManagedService:
                 timeout = None if not entries else max(0.0, min(wake_at, default=now) - now)
                 if due and not deferred:
                     timeout = 0.0
-                self._monitor_wake.wait(timeout)
+                self._monitor_wake.wait(bounded_wait(timeout))
                 self._monitor_wake.clear()
         except BaseException:
             self._monitor_failed()

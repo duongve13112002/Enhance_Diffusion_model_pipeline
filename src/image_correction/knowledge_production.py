@@ -160,6 +160,7 @@ from image_correction.safe_artifact_io import (
     require_safe_project_artifact_path,
 )
 from image_correction.secrets import LoadedSecret
+from image_correction.wait_limits import bounded_offset
 
 _STATE_VERSION: Literal["knowledge-production-state-v1"] = "knowledge-production-state-v1"
 # v2 adds the bound text projection (N076); v3 adds the bound lexical form and rights-class use
@@ -1465,7 +1466,7 @@ class ConcreteKnowledgeProductionService:
                     await self._require_current_selection(
                         selections,
                         rights_horizon=evaluated_at
-                        + timedelta(seconds=settings.min_rights_validity_seconds),
+                        + timedelta(seconds=bounded_offset(settings.min_rights_validity_seconds)),
                     )
         except TimeoutError:
             raise KnowledgeApiError(

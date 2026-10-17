@@ -82,8 +82,6 @@ COUNT_REMOVAL_SHARED_INSTANCE: Final = "count_removal_shared_instance"
 # Protocol-bound: the client spends at most one structural repair per call
 # (``QwenClient.request_validated``), as for the placement calls.
 MAX_SCHEMA_REPAIRS: Final = 1
-# Safety-bound ceiling of one selection call; the profile value and the job deadline lower it.
-MAX_REQUEST_TIMEOUT_SECONDS: Final = 600.0
 # Requirement kinds whose text names an instance that must stay (pre-mortem 2.1, review
 # F1): the selection call is told to keep the instances they describe. ``removal_task``
 # drops the counted item and the ENTITY items that only name the removal target.
@@ -132,7 +130,7 @@ class CountRemovalLimits:
             isinstance(timeout, bool)
             or not isinstance(timeout, (int, float))
             or not math.isfinite(timeout)
-            or not 0 < timeout <= MAX_REQUEST_TIMEOUT_SECONDS
+            or not timeout > 0
         ):
             raise ValueError("count removal request timeout is invalid")
         repairs = self.max_schema_repairs
@@ -793,7 +791,6 @@ __all__ = [
     "COUNT_REMOVAL_SELECT_REVISION",
     "COUNT_REMOVAL_SHARED_INSTANCE",
     "KEEP_REQUIREMENT_KINDS",
-    "MAX_REQUEST_TIMEOUT_SECONDS",
     "MAX_SCHEMA_REPAIRS",
     "CountBinding",
     "CountRemovalError",

@@ -229,8 +229,8 @@ class GenerationSettings(GenerationModel):
     max_pixels: StrictInt = Field(ge=1, le=67_108_864)
     min_steps: StrictInt = Field(ge=1, le=100)
     max_steps: StrictInt = Field(ge=1, le=100)
-    min_cfg: StrictFloat = Field(ge=1.0, le=30.0)
-    max_cfg: StrictFloat = Field(ge=1.0, le=30.0)
+    min_cfg: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
+    max_cfg: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     max_seed: StrictInt = Field(ge=0, le=SEED_LIMIT)
     # Protocol-bound per-call image count: it mirrors the worker batch limit
     # (``editor_worker_protocol.MAX_BATCH_ITEMS``, enforced again against the listener's
