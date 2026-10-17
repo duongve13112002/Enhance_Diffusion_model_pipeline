@@ -135,18 +135,42 @@ def test_pure_compute_moves_endpoints_and_needs_idempotence_after_ambiguity() ->
     )
 
 
-def test_idempotent_pure_compute_resends_a_possibly_run_call_at_most_once() -> None:
-    # Review S4 F6 (scaling note section 5): one re-send, on another endpoint; attempts that
-    # did no work (not_sent, refused_before_start) do not use it up.
-    def decide(outcomes: list[AttemptOutcome]) -> str:
-        return next_attempt("pure_compute", outcomes, idempotent=True, max_endpoint_attempts=9)
+def test_idempotent_pure_compute_resends_a_possibly_run_call_up_to_the_profile_total() -> None:
+    # R3 S3 polish (decision 315): no source cap on ambiguous re-sends; the profile's
+    # max_endpoint_attempts is the only bound of an idempotent call.
+    def decide(outcomes: list[AttemptOutcome], maximum: int = 9) -> str:
+        return next_attempt(
+            "pure_compute", outcomes, idempotent=True, max_endpoint_attempts=maximum
+        )
 
     assert decide(["not_sent", "ambiguous"]) == "resend_other_endpoint"
     assert decide(["ambiguous", "refused_before_start"]) == "resend_other_endpoint"
     assert decide(["ambiguous", "not_sent", "not_sent"]) == "resend_other_endpoint"
-    assert decide(["ambiguous", "ambiguous"]) == "stop_unknown_outcome"
-    assert decide(["ambiguous", "not_sent", "ambiguous"]) == "stop_unknown_outcome"
+    assert decide(["ambiguous", "ambiguous"]) == "resend_other_endpoint"
+    assert decide(["ambiguous", "not_sent", "ambiguous"]) == "resend_other_endpoint"
+    assert decide(["ambiguous"] * 8) == "resend_other_endpoint"
     assert decide(["ambiguous", "ambiguous", "completed"]) == "done"
+    # The total, not a constant, ends it; an unknown outcome is reported as such.
+    assert decide(["ambiguous"] * 4, maximum=4) == "stop_unknown_outcome"
+    assert decide(["ambiguous"] * 3, maximum=4) == "resend_other_endpoint"
+    assert decide(["ambiguous", "ambiguous"], maximum=2) == "stop_unknown_outcome"
+
+
+def test_a_call_that_is_not_idempotent_stops_at_its_first_ambiguous_attempt() -> None:
+    # Safety-bound rule that survives the cap's removal: paid and non-idempotent calls are
+    # never repeated after an attempt that may have run, however large the profile total.
+    histories: list[list[AttemptOutcome]] = [
+        ["ambiguous"],
+        ["not_sent", "ambiguous"],
+        ["ambiguous", "refused_before_start"],
+    ]
+    classes: tuple[RetryClass, ...] = ("paid", "pure_compute")
+    for history in histories:
+        for retry_class in classes:
+            assert (
+                next_attempt(retry_class, history, idempotent=False, max_endpoint_attempts=50)
+                == "stop_unknown_outcome"
+            )
 
 
 def test_service_starting_is_a_wait_not_a_failure() -> None:
@@ -243,13 +267,20 @@ def test_next_attempt_invariants(
         assert decision not in _RESENDS
     if ambiguous:
         assert decision != "stop_exhausted"
-    # S4 F6: a pure compute call that may have run is re-sent once, never to the same endpoint.
-    if retry_class == "pure_compute" and possibly_run > 1:
-        assert decision not in _RESENDS
+    # Decision 315: an idempotent pure_compute call that may have run is re-sent as long as the
+    # profile total has room, however many of its attempts were ambiguous.
+    if (
+        retry_class == "pure_compute"
+        and idempotent
+        and ambiguous
+        and not completed
+        and len(outcomes) < maximum
+    ):
+        assert decision == "resend_other_endpoint"
     if retry_class == "pure_compute" and ambiguous:
         assert decision != "resend_any_endpoint"
     if decision == "resend_other_endpoint":
-        assert retry_class == "pure_compute" and idempotent and possibly_run == 1
+        assert retry_class == "pure_compute" and idempotent and possibly_run >= 1
     if not completed and not ambiguous and len(outcomes) < maximum:
         assert decision in _RESENDS
 

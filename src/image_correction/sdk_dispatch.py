@@ -10,6 +10,7 @@ credential. Both sets of clients stay unaware of each other.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -22,6 +23,7 @@ from image_correction.client_dispatch import (
     DispatchStep,
     EndpointPool,
     IdentityOf,
+    connect_failed,
     probe_body,
     ready_url,
     service_info_url,
@@ -40,13 +42,13 @@ _AMBIGUOUS_STATUSES = frozenset({502, 504})
 def classify_sdk_failure(error: BaseException) -> tuple[AttemptOutcome | None, str | None]:
     """``(outcome, Retry-After)`` of a failure dispatch may act on, ``(None, None)`` otherwise.
 
-    A 429 or 503 is the service refusing before it started; a 502 or 504, a timeout or a
+    A 429 or 503 is the service refusing before it started; a 502 or 504, a read timeout or a
     connection that broke after connecting may follow work and is ambiguous; only a failed
-    connect proves nothing was sent. Every other failure is a definite answer and is
-    surfaced unchanged by the caller.
+    connect or connect timeout (:func:`connect_failed`, checked first because the SDK reports
+    both a connect timeout and a read timeout as ``APITimeoutError``) proves nothing was
+    sent. Every other failure is a definite answer and is surfaced unchanged by the caller.
     """
 
-    import httpx
     from openai import APIConnectionError, APIStatusError, APITimeoutError
 
     if isinstance(error, APIStatusError):
@@ -54,11 +56,9 @@ def classify_sdk_failure(error: BaseException) -> tuple[AttemptOutcome | None, s
         if status in _REFUSAL_STATUSES:
             return "refused_before_start", error.response.headers.get("retry-after")
         return ("ambiguous", None) if status in _AMBIGUOUS_STATUSES else (None, None)
-    if isinstance(error, (APITimeoutError, TimeoutError)):
-        return "ambiguous", None
-    if isinstance(error, APIConnectionError):
-        if isinstance(error.__cause__, (httpx.ConnectError, httpx.ConnectTimeout)):
-            return "not_sent", None
+    if isinstance(error, (APITimeoutError, APIConnectionError)) and connect_failed(error):
+        return "not_sent", None
+    if isinstance(error, (APITimeoutError, APIConnectionError, TimeoutError)):
         return "ambiguous", None
     return None, None
 
@@ -117,6 +117,7 @@ class SyncSdkDispatcher:
         self._clock = clock
         self._sleep = sleep
         self._probe_client: Any = None
+        self._probe_lock = threading.Lock()
 
     def call(self, invoke: Callable[[str, float], _T], timeout_seconds: float) -> _T:
         deadline = self._clock() + timeout_seconds
@@ -158,10 +159,12 @@ class SyncSdkDispatcher:
         import httpx
 
         assert step.url is not None and step.probe is not None and step.timeout is not None
-        if self._probe_client is None:
-            self._probe_client = httpx.Client(
-                follow_redirects=False, trust_env=False, verify=client_verify(self._ca_bundle)
-            )
+        with self._probe_lock:
+            # One client for all threads: two probes must not each build one and leak a pool.
+            if self._probe_client is None:
+                self._probe_client = httpx.Client(
+                    follow_redirects=False, trust_env=False, verify=client_verify(self._ca_bundle)
+                )
         try:
             with self._probe_client.stream(
                 "GET", _probe_target(step), headers=self._auth_headers(), timeout=step.timeout
@@ -180,6 +183,9 @@ class SyncSdkDispatcher:
                 )
         except httpx.HTTPError:
             run.probe_failed(step.url)
+        except BaseException:
+            run.abandon_probe(step.url)
+            raise
 
     def close(self) -> None:
         if self._probe_client is not None:
@@ -269,6 +275,10 @@ class AsyncSdkDispatcher:
                 )
         except httpx.HTTPError:
             run.probe_failed(step.url)
+        except BaseException:
+            # A cancelled caller proves nothing about the endpoint; free the probe slot.
+            run.abandon_probe(step.url)
+            raise
 
     async def close(self) -> None:
         if self._probe_client is not None:

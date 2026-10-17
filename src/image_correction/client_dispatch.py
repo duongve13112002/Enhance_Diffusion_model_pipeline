@@ -70,6 +70,23 @@ def probe_body(raw: bytes) -> object | None:
     return document
 
 
+def connect_failed(error: BaseException) -> bool:
+    """Whether the transport failed while connecting, before any request byte was written.
+
+    ``error`` is an httpx error or a wrapper that carries one as ``__cause__`` (the OpenAI
+    SDK's ``APIConnectionError`` and ``APITimeoutError``, the SAM 3 transport error). httpcore
+    (1.0.9) raises ``ConnectError`` and ``ConnectTimeout`` only while it opens the connection
+    (TCP connect, unix socket, TLS handshake, ``_async/connection.py`` ``_connect``), before
+    the HTTP connection object that writes the request exists; a body write that times out is
+    ``WriteTimeout``, a lost reply ``ReadTimeout``/``ReadError``. A connect timeout therefore
+    never means the request was sent, so every client classifies it ``not_sent`` through here.
+    """
+    import httpx
+
+    cause = error if isinstance(error, httpx.HTTPError) else error.__cause__
+    return isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout))
+
+
 class DispatchError(RuntimeError):
     """A pool or run was built or used against its contract."""
 
@@ -253,8 +270,10 @@ class DispatchRun:
             if not allowed:
                 reason: StopReason = "unknown_outcome" if self.had_ambiguous else "no_endpoint"
                 return DispatchStep("stop", reason=reason)
-            if not pool.polling or (len(allowed) == 1 and self._pin is not None):
+            if not pool.polling:
                 return self._direct(now, allowed)
+            if self._pin is not None:
+                return self._pinned(now, allowed)
             return self._multi(now, allowed)
 
     def _stop_reason(self, now: float) -> StopReason | None:
@@ -292,11 +311,11 @@ class DispatchRun:
         if decision == "resend_same_endpoint":
             return [slot for slot in slots if slot.url == self._last_url]
         if decision == "resend_other_endpoint":
+            # Only an idempotent, unpaid call reaches this decision. It prefers a replica that
+            # was not ambiguous for this call; once every replica was (or the only one was),
+            # a repeated read costs nothing and the profile's attempt total is the bound.
             others = [slot for slot in slots if slot.url not in self._ambiguous_urls]
-            # An idempotent, unpaid call with a single configured endpoint has no other
-            # replica to move to; the lost reply cost nothing, so the lone endpoint is tried
-            # again (next_attempt still allows only one re-send after an ambiguous attempt).
-            return others if others or len(pool._order) > 1 else slots
+            return others or slots
         return slots
 
     def _direct(self, now: float, allowed: list[_Slot]) -> DispatchStep:
@@ -304,6 +323,17 @@ class DispatchRun:
         if ready:
             return self._reserve(ready[0], now)
         return self._wait_until(now, min(slot.cooldown_until for slot in allowed))
+
+    def _pinned(self, now: float, allowed: list[_Slot]) -> DispatchStep:
+        """A pinned run goes to its endpoint whatever its reading says (a poll or a cancel
+        must reach the service that holds the job), but only after the endpoint's identity
+        agreed with the pool's baseline (class 16)."""
+        if allowed[0].verified:
+            return self._direct(now, allowed)
+        probe = self._due_probe(now, allowed)
+        if probe is not None:
+            return probe
+        return self._wait_until(now, self._next_probe_time(now, allowed))
 
     def _multi(self, now: float, allowed: list[_Slot]) -> DispatchStep:
         pool = self._pool
@@ -417,6 +447,31 @@ class DispatchRun:
                     # An endpoint that lost or never got a request must agree again.
                     slot.verified = False
                     slot.identity = None
+
+    def abandon(self, url: str) -> None:
+        """Release the attempt a ``send`` step opened when nothing was sent (a cancelled pause).
+
+        No outcome is recorded: the call's attempts, the endpoint's reading and its identity
+        stay as they were, because the caller never reached the transport.
+        """
+        pool = self._pool
+        if self._open_sends != 1:
+            raise DispatchError("no attempt is open")
+        with pool._lock:
+            slot = pool._slots[url]
+            slot.in_flight = max(slot.in_flight - 1, 0)
+            slot.sent_since_reading = max(slot.sent_since_reading - 1, 0)
+            self._open_sends = 0
+
+    def abandon_probe(self, url: str) -> None:
+        """Release the probe a ``probe`` step opened when the caller was cancelled mid-read.
+
+        A cancelled caller proves nothing about the endpoint, so only the in-flight mark is
+        cleared (the next probe is due again at once instead of after one ttl).
+        """
+        pool = self._pool
+        with pool._lock:
+            pool._slots[url].probing = False
 
     def probe_done(
         self,

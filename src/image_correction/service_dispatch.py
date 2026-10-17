@@ -5,9 +5,11 @@ it may only mark a ``pure_compute`` call ``idempotent``.
 
 * ``pure_compute`` (embedding, DINO, OCR, SAM, VLM chat, local editor): may move to any
   endpoint after ``not_sent`` or ``refused_before_start``; after an ``ambiguous`` attempt only
-  when the call is ``idempotent``, and then at most once, on an endpoint other than the
-  ambiguous one (scaling note section 5). An attempt that is ``not_sent`` or
-  ``refused_before_start`` did no work and does not use up that one re-send.
+  when the call is ``idempotent``, and then as often as the profile's
+  ``max_endpoint_attempts`` allows (decision 315: the total is a profile value, never a
+  source cap). The caller prefers an endpoint that was not ambiguous for this call and goes
+  back to one that was only when every endpoint has been tried; a repeated unpaid read costs
+  nothing. A call not marked ``idempotent`` stops at its first ambiguous attempt.
 * ``job_submission`` (``Idempotency-Key`` routes): re-sent only to the same endpoint, because
   the idempotency store is local to it (class 9).
 * ``paid`` (paid or irreversible: Gemini, Claude, third-party Images Edit): never re-sent after
@@ -41,7 +43,8 @@ AttemptOutcome = Literal["not_sent", "refused_before_start", "ambiguous", "compl
 RetryDecision = Literal[
     "done",
     "resend_any_endpoint",
-    # Any endpoint except the one whose attempt was ambiguous; none left = unknown outcome.
+    # Idempotent pure_compute after an ambiguous attempt: prefer an endpoint that was not
+    # ambiguous for this call, else any endpoint (the caller decides which).
     "resend_other_endpoint",
     "resend_same_endpoint",
     "stop_unknown_outcome",
@@ -80,10 +83,11 @@ def next_attempt(
     if outcomes[-1] == "completed":
         return "done"
     ambiguous = outcomes.count("ambiguous")
+    # Safety-bound (class 2): work that may have run is never repeated unless the profile
+    # marks an unpaid pure_compute call idempotent. How often an idempotent call repeats is
+    # the profile's max_endpoint_attempts alone.
     if ambiguous and (retry_class == "paid" or (retry_class == "pure_compute" and not idempotent)):
         return "stop_unknown_outcome"
-    if retry_class == "pure_compute" and ambiguous > 1:
-        return "stop_unknown_outcome"  # the one idempotent re-send may have run too
     if len(outcomes) >= max_endpoint_attempts:
         return "stop_unknown_outcome" if ambiguous else "stop_exhausted"
     if retry_class == "pure_compute":

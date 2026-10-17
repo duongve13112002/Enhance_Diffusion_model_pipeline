@@ -655,6 +655,31 @@ async def test_a_transient_status_is_retried_within_the_bound_then_succeeds(stat
 
 
 @pytest.mark.asyncio
+async def test_a_cancelled_backoff_pause_releases_the_endpoint_slot() -> None:
+    # F4: the send step reserves the slot before the backoff sleep; a cancelled sleep must
+    # give it back (no outcome: nothing was sent), or the pool would see a permanently busy
+    # endpoint. The first attempt (503) is a real exchange, the pause after it is cancelled.
+    seen: list[httpx.Request] = []
+    http = adapter(
+        scripted([json_reply(503, {"error": "busy"}), json_reply(200, receipt_body())], seen),
+        retry_backoff_seconds=0.5,
+    )
+    http._client = httpx.AsyncClient(base_url="http://127.0.0.1:8070", transport=http._transport)
+
+    async def cancelled(seconds: float) -> None:
+        raise asyncio.CancelledError
+
+    http._sleep = cancelled  # type: ignore[assignment]
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await http.get("x", JOB)
+        slot = next(iter(http._pool._slots.values()))
+        assert len(seen) == 1 and slot.in_flight == 0 and slot.sent_since_reading == 0
+    finally:
+        await http.aclose()
+
+
+@pytest.mark.asyncio
 async def test_a_persistent_server_error_fails_after_the_configured_attempts() -> None:
     seen: list[httpx.Request] = []
     http = await started(scripted([json_reply(503, {"error": "busy"})], seen), max_attempts=4)

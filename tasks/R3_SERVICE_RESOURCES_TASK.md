@@ -2766,3 +2766,162 @@ Recomputed from the merged settings with the test's own procedure (`runtime_conf
 | Mutants / `explore` | not re-run; one changed line (`_allowed`) is covered by the new tests (reasoned: reverting it fails `test_a_lone_endpoint_takes_the_one_idempotent_re_send_itself`), not mutation-run |
 
 not_run: full suite (CI is canonical), Linux test rows, GPU, network, paid calls. `.tmp/s3m` and the test base temp are removed; no process is left running. Git: the merge is uncommitted; `git add` was refused, so nothing is staged by me.
+
+### S3 polish round 1 Step 0 (brief 2026-10-17, Sonnet 5.5; head `96226b0c`; fix round 1 of 3; decisions 112, 130, 315, 336, 416(4); R-254, R-255; no source edit yet)
+
+Inspected so far (read only): both reviews, `service_dispatch.next_attempt`, grep of the sleep/classification sites. Nothing run.
+
+#### 1. Unknowns and failure modes
+
+- **F9 reach.** Line 85 (`pure_compute and ambiguous > 1`) is reachable only for `pure_compute` + `idempotent: true` (paid and non-idempotent already stop at line 83-84), so removing it cannot touch paid, job or non-idempotent calls; `next_attempt`'s own tests and the Hypothesis oracle (`len(later) <= 1`, F7) encode the cap and must change together. Unknown: with 2+ endpoints, `DispatchRun._allowed` still excludes every endpoint whose attempt was ambiguous (`client_dispatch.py:295`), so an idempotent call stops once every replica answered ambiguously, whatever `max_endpoint_attempts` says (Q1).
+- **F4 class.** Four dispatch loops await between `run.step()` (which reserves `in_flight`) and the `try/finally` that calls `finish`: backoff `_sleep(pause)` in `dino_identity_client.py:234` and `generation_http_client.py:779`; SAM 3 and the SDK sync/async dispatchers need the same check (probe awaits, `wait` sleeps, the send itself). Failure mode: `CancelledError` (or any exception) at an await after the reservation leaves `in_flight` incremented for the pool's life. I will enumerate every await between a reserving `step()` and `finish` in the five clients before choosing the shape (one helper or per-loop `try`).
+- **F8 reasoning to verify, not assume.** My expectation: `httpx.ConnectTimeout` is raised only by httpcore before any request byte is written (TCP connect, proxy CONNECT, TLS handshake), so it is `not_sent`; the SDK's `APITimeoutError` carries the httpx error as `__cause__`. I will read the installed `httpcore`/`httpx`/`openai` (and `anthropic` if the VLM path uses it) source for the exact mapping, incl. the TLS-handshake case, and record it in Research evidence before editing. If any path can raise `ConnectTimeout` after a write, the classification stays `ambiguous` there.
+- **Hash and byte readers.** Editing comments in `configs/dev.yaml` and `linux-h200.yaml` changes YAML bytes; the goldens pin the parsed-settings hash (comments should not move it) but any other raw-byte reader would. I will check for a raw-byte reader before touching them, and re-pin only if a pin moves.
+- **Hash scopes (F3).** Changed modules this round (`service_dispatch`, `client_dispatch`, `sdk_dispatch`, `sam3_client`, `dino_identity_client`, `generation_http_client`) are already in the five S3 top scopes; the completeness list must come from grepping every implementation-file list and import closure (`test_evidence_hash_scopes`), not from the review's two names.
+- **F7.** The 40 000-example `explore` run is slow (minutes); one run, bounded timeout, no `faulthandler` timers.
+- **Rule conflicts.** `tasks/R3_SERVICE_RESOURCES_TASK.md` named limitation 5 and `implementation-notes.md` (DINO bullet) say "one re-send"; they become false with F9. I correct the live statements (`implementation-notes.md`, contract, design note) and add a correction line here instead of rewriting the old S3 report.
+
+#### 2. Questions (ranked; the default applies and is logged "PM decision pending user review" if unanswered)
+
+1. **F9 with 2+ endpoints.** After removing the cap, a single endpoint retries up to `max_endpoint_attempts`; with 2+ endpoints an idempotent call still never returns to an endpoint whose attempt was ambiguous, so it stops when every replica was ambiguous once. *Default:* keep that (narrow change, matches the brief's "that class only"; no committed profile has 2+ endpoints with `idempotent: true`), and state it in the contract as the stated bound. The alternative (prefer fresh endpoints, then go back to any, so the profile total rules everywhere) is a one-line change in `_allowed`; say so if wanted.
+2. **F8 outcome if verified.** `ConnectTimeout` becomes `not_sent` in the SDK dispatcher (it is already `not_sent` in SAM 3 and DINO); a black-holed replica then moves the call to the next endpoint. *Default:* yes, only after the source reading above holds.
+3. **F5 pinned run.** *Default:* route a pinned run through the same identity verification (cheap if `_direct` can take the baseline check); if it needs a redesign, record it as residual. The pin has no production caller.
+4. **F10 baseline versus `endpoints[0]`.** *Default:* residual, documented (anchoring the baseline to `endpoints[0]` means waiting on a down replica, a behaviour change outside this round), unless a one-line evidence note is enough.
+5. **Gemini 4.** *Default:* an explicit `raise`-style check, not `assert` (asserts vanish under `-O`), unless the surrounding loop already uses `assert`; I will match the loop's style.
+
+#### 3. Plan (after approval; two task-file lines per step) and finish line
+
+| Step | Work | Finish check |
+|---|---|---|
+| 1 | Research evidence: httpcore/httpx/openai ConnectTimeout mapping; `Configuration impact` (no new key; `dispatch.max_endpoint_attempts` now also bounds idempotent ambiguous re-sends) | table rows with installed versions |
+| 2 | F9: drop `ambiguous > 1`; classify remaining class rules `safety-bound` in comments; tests: DINO-style lone endpoint retries to `max_endpoint_attempts` on 502/504 and lost replies, non-default total, paid and job calls unchanged, direct `_allowed` guard example (F6, two endpoints, other excluded for identity, ambiguous idempotent: stop), `next_attempt` table | focused files green; mutants on the guard killed by the example, not only the property |
+| 3 | F7: property reads the profile `max_examples`; oracle counts only sends that may have reached the service | `ci` and one 40 000-example `explore` run pass |
+| 4 | F4: every await between a reserving `step()` and `finish` releases on cancel, in all five dispatch loops; one test per loop kind (cancel in backoff sleep, wait sleep, probe) | `in_flight == 0` after cancel in each |
+| 5 | F8: one shared classification of `ConnectTimeout` across SDK dispatcher, SAM 3, DINO; test per client | tests green |
+| 6 | F2: client-level SAM 3 dispatch tests (read timeout, 2 endpoints, non-idempotent, idempotent, connect error, 503 + `Retry-After`, 502, lone endpoint; probe 401 and identity mismatch) | mutant M-B (connect check always true) killed |
+| 7 | F1/F11-doc/F3: `contracts/README.md`, DINO comments in the two profiles, design-note S3 acceptance row, `implementation-notes.md`, any sibling found by grepping `base_url`, `max_attempts`, "one-entry", "lone endpoint is not retried"; complete stale-scope list (grep of every implementation-file list and `config.py`/changed-module hashing) | grep shows no contradicting line; list in the report |
+| 8 | Cheap items: F5, F11 probe-client lock, Gemini 4 (F10 as per Q4) | each fixed or listed as residual with reason |
+| 9 | Checks once on final bytes: touched test files via `test_slot` (worktree `src` on the path, `ANTHROPIC_*` cleared), ruff check/format, flake8, mypy win32 and linux, 4-8 mutants on a scratch copy with the import origin verified; re-pin goldens only if a pin moves; report `### S3 polish round 1` | all green; `not_run` listed |
+
+**Configuration impact (before any edit):** no new key and no new default. `dispatch.max_endpoint_attempts` (existing, `ge=1`, no ceiling) now alone bounds ambiguous re-sends of an idempotent `pure_compute` call on one endpoint; the source cap is removed. Remaining class rules in `next_attempt` stay source-side as `safety-bound` (paid and non-idempotent never re-sent after an ambiguous attempt; a job submission re-sends to the same endpoint with the same key); outcome names, status sets and probe limits stay `protocol-bound` or `safety-bound` as classified in the S3 report. Audit rows touched: `dispatch.max_endpoint_attempts` (non-default override: a DINO-style call with 4 attempts makes 4 sends on 502/504; refusal rows unchanged) and `dispatch.idempotent`.
+
+**Limits kept:** no Git writes, no network, GPU or paid call, `.secrets/` untouched; probes under `.tmp/s3-fix1/`, deleted at the end.
+
+### S3 polish round 1 (Sonnet 5.5; PM "go" 2026-10-17 with Q1 changed; head `96226b0c`, work uncommitted; decisions 112, 130, 315, 336; R-254, R-255)
+
+PM answers applied (each pending user review): **Q1** the profile total `dispatch.max_endpoint_attempts` bounds an idempotent `pure_compute` call's ambiguous re-sends with one or many endpoints, each re-send preferring an endpoint not yet ambiguous for the call and going back to one only when every endpoint was; Q2-Q5 defaults. No Git write, no network, GPU or paid call, `.secrets/` untouched. **Correction to the S3 report above:** its named limitation 5 ("DINO takes one re-send ... `next_attempt` caps ambiguous re-sends at one") and the "Residual difference" paragraph of the merge section are superseded by this round; the live statements are fixed in `contracts/README.md`, the design note, `implementation-notes.md` and the DINO docstring.
+
+#### Steps
+
+1. Research: httpcore/httpx/openai source read for `ConnectTimeout` (table below). `Configuration impact`: no new key; `dispatch.max_endpoint_attempts` now alone bounds idempotent ambiguous re-sends.
+2. F9: removed `ambiguous > 1` in `service_dispatch.next_attempt`; `_allowed` is now `others or slots`; the two remaining class rules are commented `safety-bound`. Tests rewritten and added at `next_attempt`, pool, DINO, SAM 3 and SDK level.
+3. F7: the property reads the profile size; the oracle checks the preference for untried endpoints at every send instead of `len(later) <= 1`.
+4. F4: new `DispatchRun.abandon` (release a reservation, no outcome) and `abandon_probe`; DINO and generation call them when the backoff sleep or a probe is cancelled.
+5. F8: one `client_dispatch.connect_failed` used by the SDK classifier, SAM 3 and DINO.
+6. F2: new `tests/unit/test_sam3_client_dispatch.py` (12 tests, scripted transport, fake clock).
+7. F1/F3/F11-doc: contract, two profile comments, design note (section 5 row and S3 acceptance row), `implementation-notes.md`, DINO docstring and comment; stale-scope list completed (below).
+8. F5, F11 lock, Gemini 4 done; F10 residual (Q4).
+9. Checks, 12 mutants, cleanup.
+
+#### Findings fixed
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| F9 / Gemini 1 (PM) | cap removed; one rule for one or many endpoints; paid and non-idempotent stop at the first ambiguous attempt; job submission unchanged | `test_idempotent_pure_compute_resends_a_possibly_run_call_up_to_the_profile_total`, `test_a_call_that_is_not_idempotent_stops_at_its_first_ambiguous_attempt`, `test_an_idempotent_call_prefers_an_untried_endpoint_then_the_profile_total_rules`, `test_a_lone_endpoint_retries_an_idempotent_call_up_to_the_profile_total`, `test_a_large_profile_total_never_re_sends_a_paid_call_and_pins_a_job`; DINO 502/504 and lost replies (`ReadTimeout`, `ReadError`, `WriteTimeout`) retry to 4 and end at 4 |
+| F6 | direct guard examples (excluded replica never sent to, lone usable endpoint retried to the total, large total with paid/job) | `test_an_idempotent_call_with_a_lone_usable_endpoint_retries_it_up_to_the_total`; M2, M3 killed by examples first, not by the property |
+| F1 / Gemini 2-3 | contract sentence, DINO comments in `dev.yaml` and `linux-h200.yaml`, design note rows, notes bullet, DINO docstring | grep sweep below |
+| F2 | client-level SAM 3 dispatch tests | M4 (connect check always true) killed by `test_a_lost_reply_is_never_re_sent_when_the_call_is_not_idempotent` |
+| F3 | stale-scope list completed | below |
+| F4 | class: every await between a reserving `step()` and `finish`, and every probe await | below |
+| F8 | `connect_failed` | below |
+| F7 | decorator no longer sets `max_examples`; oracle fixed | `explore` ran 2000 examples (Hypothesis statistics); 40 000 random examples passed on the dispatch property (61 s) and `test_next_attempt_invariants` (22 s) |
+| F5 | `_pinned`: a pinned run on a polling pool probes identity first, then sends whatever the reading says (a poll or cancel must still reach the job's service) | `test_a_pinned_run_verifies_the_identity_of_its_endpoint_before_any_send`; M9 killed |
+| F11 (lock) | `SyncSdkDispatcher._probe_client` creation under a lock (async needs none: no await between check and creation) | reasoned; the SAM 3 client owns its transport |
+| Gemini 4 | `assert step.kind == "send" and step.url is not None` in the generation exchange (the loop already uses `assert`) | style-matched |
+| F11 (docs) | design-note S3 acceptance row now says what was built (no pooled Gemini/Claude/third-party loop to extend; editor routes refuse the list) | text |
+
+#### Class sweep (decision 130)
+
+- **F9, re-send bounds:** every `next_attempt` consumer (`DispatchRun._stop_reason`, `_allowed`, the pool constructor's validation call) read; clients route through one pool; no other source constant caps a retry count on this path (`grep ambiguous`, `grep max_attempts` over the five clients and the pool). Sibling forms: paid (stop), job (same endpoint, same key), non-idempotent (stop), refusals (429/503 unchanged), failed connect (unchanged).
+- **F4, cancel and exception between reservation and finish:** `step()` reserves only on `send`; sites with an await or a raising call between a `send` step and the `try/finally` that calls `finish`: DINO and generation backoff sleep (fixed with `abandon`); the `remaining <= 0` path already calls `finish(..., "not_sent")`; SDK sync/async and SAM 3 have nothing between `step()` and the `try` (read: `sdk_dispatch.py` call loops, `sam3_client._post_with_dispatch`). Probe steps set `probing` in `step()`; an awaited probe cancelled before `probe_done` left it for one ttl, now `abandon_probe` frees it in the SDK sync/async dispatchers, DINO and SAM 3 (BaseException handlers, re-raise). A cancel during the send itself stays `ambiguous` by design (the body may be written), asserted by `test_async_invoke_cancelled_mid_send_records_an_ambiguous_attempt`.
+- **F8, connect-class classification:** DINO catches httpx errors directly, SAM 3 reads `__cause__`, the SDK wraps. One helper now handles all three shapes. The generation job client still treats every httpx error as ambiguous (job_submission re-sends to the same endpoint with the same key either way; only a later definite 4xx is not treated as a proof): residual, safe direction.
+
+#### Research evidence (F8)
+
+| Question | Source | Finding | Class |
+|---|---|---|---|
+| Can `httpx.ConnectTimeout` follow a written request byte? | httpcore 1.0.9 `_async/connection.py:78` (`_connect(request)` runs before `AsyncHTTP11Connection` exists, `:94`), `:105-156` (`_connect`: `connect_tcp` `:124`, `start_tls` `:156`); `_backends/anyio.py:62` (`start_tls`), `:109` (`connect_tcp`), `:134` (`connect_unix_socket`) map `TimeoutError` to `ConnectTimeout`; `_backends/sync.py:151,203,232` the same for `socket.timeout`; body-write timeouts are `WriteTimeout` (`anyio.py:44`, `sync.py:88,134`) | `ConnectTimeout` is raised only while the connection opens (TCP, unix socket, TLS handshake), before the HTTP layer writes the request; TLS can send a ClientHello but never request headers or body. `trust_env=False` in our clients (no proxy CONNECT) | source-verified |
+| httpx mapping | httpx 0.28.1 `_transports/default.py:79` (`httpcore.ConnectTimeout: ConnectTimeout`), `:81` `WriteTimeout` | one-to-one | source-verified |
+| SDK wrapping | openai 3.13.0 `_base_client.py:1094`, `:1717` (`raise APITimeoutError(request=request) from err`), `:1111`, `:1734` (`APIConnectionError ... from err`) | the httpx error is `__cause__`; `APITimeoutError` covers connect and read timeouts, so the cause must be read first | source-verified |
+
+#### Checks (Windows 11, project `.venv`, `PYTHONNOUSERSITE=1`, worktree `src` first on the path and `image_correction.__file__` asserted, `test_slot`, `-n 2`, `ANTHROPIC_*` cleared; once on the final bytes)
+
+| Check | Result |
+|---|---|
+| 18 changed and touched test files (dispatch, service dispatch, SDK dispatch, new SAM 3 dispatch, SAM 3, DINO, generation HTTP client, golden, config-effect gates/scan/key effect, embedding live smoke, endpoint identity/settings, evidence hash scopes, Gemini smoke, OpenAI embeddings, Qwen client) | `922 passed in 208.99s` |
+| `ruff format --check` on the 12 changed `.py` | `12 files already formatted` (a first `ruff format` reformatted 4; one E501 in `test_sdk_dispatch.py` fixed by hand) |
+| `ruff check` / `flake8` | `All checks passed!` / exit 0, no output |
+| `mypy --platform win32` and `--platform linux` (project config, all `src`) | `Success: no issues found in 377 source files` (both) |
+| `eol_check.py` on the 17 changed tracked files | `clean` |
+| Hypothesis | `explore` 2000 examples honoured; 40 000-example random-seed run of both properties passed (`.tmp/s3-fix1/hunt.py`, deleted) |
+| Golden pins | `test_auto_reference_off_golden` passes: the two profile edits are comments, the pins hash the parsed settings, nothing re-pinned |
+
+#### Mutants (decision 110; scratch copy `.tmp/s3-fix1/mut` of src/tests/prompts/configs/contracts/scripts, `image_correction.__file__` asserted under it; six dispatch test files, `-x`, 2 workers) - 12 of 12 killed
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | cap on ambiguous re-sends restored | `test_idempotent_pure_compute_resends_..._up_to_the_profile_total`, pool test |
+| M2 | no fall-back to a tried endpoint | pool and SAM 3 lone-endpoint tests |
+| M3 | fall-back only for a lone endpoint (the old merge rule) | pool and SDK many-attempt tests |
+| M4 | `connect_failed` always true (Sonnet M-B) | SDK classifier case, SAM 3 lost-reply test |
+| M5 | connect timeout not a failed connect | SDK classifier case, SAM 3 connect-failure test |
+| M6 | SDK classifier tests the timeout before the cause | classifier case `APITimeoutError <- ConnectTimeout` |
+| M7 | DINO cancelled pause keeps the reservation | `test_a_cancelled_backoff_pause_releases_the_endpoint_slot` (DINO) |
+| M8 | generation cancelled pause keeps the reservation | same test name in the generation file |
+| M9 | pinned run skips the identity probe | `test_a_pinned_run_verifies_the_identity_of_its_endpoint_before_any_send` |
+| M10 | `abandon` leaves `in_flight` | `test_an_abandoned_attempt_releases_its_slot_and_records_no_outcome` |
+| M11 | paid class may be re-sent | `test_a_call_that_is_not_idempotent_stops_...`, paid pool test |
+| M12 | async probe cancel keeps `probing` | `test_an_async_cancelled_probe_frees_the_probe_slot` |
+
+#### Configuration audit: rows changed
+
+| Value | Config path / validation | Profile value | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| ambiguous re-sends of an idempotent call | `dispatch.max_endpoint_attempts` (`StrictInt`, `ge=1`, no ceiling; unchanged) | DINO and job client keep today's totals; no profile needed a value change | DINO 502/504 and lost replies retry to 4 and end at 4 (`max_attempts=4`); SDK/SAM 3/pool tests with totals 3, 4, 5; `next_attempt` totals 2, 4, 9 | `test_endpoint_settings` zero, bool, float, removed `max_attempts` (unchanged, passes) | configurable |
+| class rules in `next_attempt` | none (code) | n/a | n/a | `next_attempt` refuses `idempotent` for paid/job (existing parametrised refusals) | `safety-bound`: paid and non-idempotent calls never repeat work that may have run; job submission goes back only to its endpoint with its key |
+| `connect_failed` cases | none (code) | n/a | n/a | n/a | `protocol-bound`: httpx/httpcore exception classes (source cited above) |
+| `Sam3ExternalClientConfig` with no `dispatch` builds a pool with literal 1.0/1/`ordered` | tool or direct-construction path only; profile-driven callers always pass the block | n/a | n/a | n/a | `test-only` (never consulted: one endpoint, one attempt, no readings); residual from review F11 |
+
+No retained literal in the changed path is a `defect`.
+
+#### Stale hash scopes (U11), completed (F3)
+
+Computed by `.tmp/s3-fix1/scopes.py` (imports every implementation-file tuple and reads the literal names of the function-body lists; deleted) against the S3 changed modules plus this round's (`client_dispatch`, `service_dispatch`, `sdk_dispatch`, `sam3_client`, `dino_identity_client`, `generation_http_client`):
+
+- **The five top scopes of the S3 report** (hence `GLOBAL_EDIT`): `flux2_private_http`, `gemini_reference_smoke`, `served` (`MICRO_BATCH`, `CAPACITY_ONE`, `GLOBAL_EDIT`), `qwen21.HTTP`. Their lists contain `config.py`, `qwen_client`, `sam3_client`, `openai_embeddings`, `knowledge_runtime`, `vlm_selection`, `requirement_runtime`, `correction_production`, `image_generation_client` and the six dispatch modules, so this round's edits to `client_dispatch`, `service_dispatch`, `sdk_dispatch` and `sam3_client` change their hashes again.
+- **Missed in the S3 report, now listed:** `gemini_smoke._implementation_sha256` (`config.py`); `embedding_live_smoke._IMPLEMENTATION_FILES` (`config.py`, `knowledge_runtime.py`); `editor_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES`, `flux2_service_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES`, `qwen21_qualification.BASE_IMPLEMENTATION_FILES` and `SERVICE_IMPLEMENTATION_FILES` (each lists `image_generation_client.py`, changed by S3 for the by-name refusal).
+- **No hit:** `editor_smoke`, `flux2_smoke`, `reviewed_placement` (checked), `flux2_reference_smoke` (own file only).
+- Requalify list = every recorded report bound to a scope above (Images Edit capacity-one and micro-batch, Qwen HTTP and Qwen base/service, FLUX HTTP and FLUX service concurrency, Gemini reference smoke, Gemini editor smoke, editor concurrency smoke, `embedding-live-smoke-v3`) plus every artifact that binds the YAML bytes or `config_sha256` of the 36 profiles. Runtime hash checks refuse stale reports (fail-closed); no old evidence is reused.
+
+#### Residual (not fixed, with reason)
+
+- **F10** (baseline = first identified endpoint, evidence names `endpoints[0]`): Q4 default, residual. Per-response checks (embedding identity header, VLM `expected_model`) stay fail-closed, so no wrong result; fix would be to anchor the baseline to `endpoints[0]` (waits on a down replica) or record the baseline endpoint in the evidence.
+- **Found by the F9 sweep, not changed (outside this round, not a retry count):** `GenerationHttpClientSettings` (`generation_http_client.py:200-205`) still carries source ceilings `le=` on `connect_timeout_seconds` (120), `read_timeout_seconds` (600), `request_deadline_seconds` (3600), `retry_backoff_seconds` (60), `max_receipt_bytes` and `max_image_bytes` (268 435 456). They predate S3 (job-client settings are not new in S3) and are unclassified in the S3 audit; decision 315 reads "timeout ... never capped by `le=`", so the PM should classify each as `protocol-bound` (with a reason) or schedule their removal. The sweep over the other five clients and `endpoint_settings.py` found no `le=` and no remaining `max_attempts` use except the by-name refusal.
+- Generation job client treats a connect error as `ambiguous` (above); safe direction.
+- Identity is read at first contact and after a failure, not on every `/ready` refresh (design-note Q5 sketch); unchanged from the S3 report.
+- Ignored local profiles (`configs/claude-vlm.local.yaml`, the two `r3-concept-eval-gemma2-gpu-wt*.local.yaml`) still need the PM patch listed in the S3 report; not touched.
+
+#### not_run
+
+Full suite (Ubuntu CI canonical); Linux test rows; any live multi-replica, GPU, H200, network or paid run; a second `explore` run at a different seed; the 390-file regression of the S3 round (no change outside the dispatch, client and doc files named above).
+
+#### Changed files
+
+`src/image_correction/{service_dispatch,client_dispatch,sdk_dispatch,sam3_client,dino_identity_client,generation_http_client}.py`; tests `test_service_dispatch`, `test_client_dispatch`, `test_sdk_dispatch`, `test_dino_identity_client`, `test_generation_http_client` and new `test_sam3_client_dispatch.py`; `contracts/README.md`, `configs/dev.yaml` and `configs/linux-h200.yaml` (comments only), `docs/note/R3-service-scaling-design.md`, `implementation-notes.md`, this file.
+
+#### Handoff
+
+- **Current status:** S3 polish round 1 built and verified on Windows, uncommitted; scratch `.tmp/s3-fix1` removed, no process left running, no Git writes.
+- **What was already done:** everything above; docs updated once.
+- **What the next agent must do:** review the delta (the `_allowed` rule, `abandon`/`abandon_probe`, `_pinned`, `connect_failed` and the two cancel sites); the PM commits, migrates the three ignored profiles, dispatches Ubuntu CI and decides the requalify list.
+- **What must not be repeated:** the 922-test run, the 12 mutants and the 40 000-example hunt, unless the bytes of the files listed under "Changed files" change.

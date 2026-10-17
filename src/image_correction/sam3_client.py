@@ -22,6 +22,7 @@ from .client_dispatch import (
     DispatchRun,
     DispatchStep,
     EndpointPool,
+    connect_failed,
     probe_body,
     ready_url,
     service_info_url,
@@ -37,13 +38,6 @@ from .service_dispatch import AttemptOutcome
 
 # Protocol-bound: the statuses a SAM 3 service answers before it started any work.
 _REFUSAL_STATUSES = frozenset({429, 503})
-
-
-def _is_connect_failure(error: BaseException) -> bool:
-    """Whether the transport failed before any request byte could reach the service."""
-    import httpx
-
-    return isinstance(error.__cause__, (httpx.ConnectError, httpx.ConnectTimeout))
 
 
 class Sam3ClientError(RuntimeError):
@@ -422,7 +416,7 @@ class Sam3ExternalClient:
                 if error.code != "transport_failed":
                     outcome = "completed"
                     raise
-                if _is_connect_failure(error):
+                if connect_failed(error):
                     outcome = "not_sent"
                 last_error = error
                 continue
@@ -453,6 +447,9 @@ class Sam3ExternalClient:
         except Sam3ClientError:
             run.probe_failed(step.url)
             return
+        except BaseException:
+            run.abandon_probe(step.url)
+            raise
         run.probe_done(
             step.url,
             step.probe,

@@ -10,8 +10,9 @@ explicit remote approval) are enforced by ``GenerationDinoClientSettings``.
 
 Every received byte is bounded while streaming. Attempts are bounded by
 ``dispatch.max_endpoint_attempts`` and follow the pool's rules (``client_dispatch``): a
-429/503 or a failed connect may be retried; a 502/504 or a lost reply is ambiguous, so an
-idempotent call is re-sent once, to another endpoint or, with a single endpoint, to it. The
+429/503 or a failed connect (including a connect timeout) may be retried; a 502/504 or a lost
+reply is ambiguous, so an idempotent call is re-sent, to an endpoint not yet ambiguous for the
+call or, with none left (a single endpoint), to one of them, until the total is used. The
 whole call (connect, send, every retry and the body read) is bounded by one wall-clock
 deadline: the earlier of ``total_deadline_seconds`` and the caller's job deadline, enforced
 around each attempt because the httpx ``read`` timeout limits one chunk, not the body. Any
@@ -38,6 +39,7 @@ from image_correction.client_dispatch import (
     PROBE_BODY_MAX_BYTES,
     DispatchRun,
     DispatchStep,
+    connect_failed,
     probe_body,
     ready_url,
     service_info_url,
@@ -141,7 +143,7 @@ class DinoIdentityClient:
         self._monotonic = monotonic
         self._sleep = sleep
         # Deterministic embedding: a pure-compute call; the profile says whether a lost reply
-        # may be re-sent (``dispatch.idempotent``, once, to another endpoint).
+        # may be re-sent (``dispatch.idempotent``, up to ``dispatch.max_endpoint_attempts``).
         self._pool = build_pool(
             settings.endpoints,
             settings.dispatch,
@@ -231,7 +233,12 @@ class DinoIdentityClient:
                     deadline - self._monotonic(),
                 )
                 if pause > 0:
-                    await self._sleep(pause)
+                    try:
+                        await self._sleep(pause)
+                    except BaseException:
+                        # Cancelled before anything was sent: release the reservation.
+                        run.abandon(step.url)
+                        raise
             remaining = deadline - self._monotonic()
             if remaining <= 0:
                 run.finish(step.url, "not_sent")
@@ -274,11 +281,9 @@ class DinoIdentityClient:
                     raise DinoIdentityClientError("deadline_exceeded") from None
                 last_code = "dino_unavailable"
                 failed_at = self._monotonic()
-            except (httpx.ConnectError, httpx.ConnectTimeout):
-                outcome = "not_sent"
-                last_code = "dino_unavailable"
-                failed_at = self._monotonic()
-            except (httpx.TimeoutException, httpx.TransportError):
+            except (httpx.TimeoutException, httpx.TransportError) as error:
+                if connect_failed(error):
+                    outcome = "not_sent"
                 last_code = "dino_unavailable"
                 failed_at = self._monotonic()
             finally:
@@ -312,6 +317,10 @@ class DinoIdentityClient:
             run.probe_failed(step.url)
         except DinoIdentityClientError:
             run.probe_done(step.url, step.probe, 0, None)
+        except BaseException:
+            # A cancelled caller proves nothing about the endpoint; free the probe slot.
+            run.abandon_probe(step.url)
+            raise
 
 
 def dino_identity_client_from_settings(

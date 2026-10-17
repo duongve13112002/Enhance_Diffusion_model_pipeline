@@ -767,7 +767,7 @@ class HttpGenerationService:
                 if self._monotonic() >= deadline:
                     raise GenerationPipelineError("generation_deadline_exceeded", 504)
                 raise GenerationPipelineError(last_code, 503)
-            assert step.url is not None
+            assert step.kind == "send" and step.url is not None
             if failed_at is not None:
                 # The profile's backoff counts from the failed attempt; a longer cooldown or
                 # ``Retry-After`` wait already elapsed inside the run.
@@ -776,7 +776,12 @@ class HttpGenerationService:
                     deadline - self._monotonic(),
                 )
                 if pause > 0:
-                    await self._sleep(pause)
+                    try:
+                        await self._sleep(pause)
+                    except BaseException:
+                        # Cancelled before anything was sent: release the reservation.
+                        run.abandon(step.url)
+                        raise
             remaining = deadline - self._monotonic()
             if remaining <= 0:
                 run.finish(step.url, "not_sent")

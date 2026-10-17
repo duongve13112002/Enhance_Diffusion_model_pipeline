@@ -81,6 +81,18 @@ def connect_failure() -> openai.APIConnectionError:
     return error
 
 
+def caused_by(error: BaseException, cause: BaseException) -> BaseException:
+    error.__cause__ = cause
+    return error
+
+
+def connect_timeout() -> openai.APITimeoutError:
+    """What the SDK raises for a connect timeout: ``APITimeoutError`` from the httpx error."""
+    error = openai.APITimeoutError(request=REQUEST)
+    error.__cause__ = httpx.ConnectTimeout("black hole")
+    return error
+
+
 def dispatch(**overrides: Any) -> DispatchSettings:
     return DispatchSettings.model_validate(
         endpoint_dispatch_payload(readings="service_signals", **overrides)
@@ -171,6 +183,25 @@ def pool_and_auth(clock: Clock, settings: DispatchSettings | None = None) -> Any
         (TimeoutError(), ("ambiguous", None)),
         (connect_failure(), ("not_sent", None)),
         (openai.APIConnectionError(request=REQUEST), ("ambiguous", None)),
+        # F8: a connect timeout is raised before any byte is written (httpcore 1.0.9
+        # ``_connect``), a read timeout or a reset after the upload; the SDK wraps both.
+        (connect_timeout(), ("not_sent", None)),
+        (
+            caused_by(openai.APITimeoutError(request=REQUEST), httpx.ReadTimeout("slow")),
+            ("ambiguous", None),
+        ),
+        (
+            caused_by(openai.APIConnectionError(request=REQUEST), httpx.ConnectTimeout("x")),
+            ("not_sent", None),
+        ),
+        (
+            caused_by(openai.APIConnectionError(request=REQUEST), httpx.ReadError("reset")),
+            ("ambiguous", None),
+        ),
+        (
+            caused_by(openai.APITimeoutError(request=REQUEST), httpx.WriteTimeout("body")),
+            ("ambiguous", None),
+        ),
         (status_error(400), (None, None)),
         (status_error(500), (None, None)),
         (ValueError("bad"), (None, None)),
@@ -241,6 +272,51 @@ def test_a_lost_reply_is_not_re_sent_unless_the_call_is_idempotent(replicas: Rep
         settings=dispatch(policy="ordered", idempotent=True, max_endpoint_attempts=3),
     )
     assert result == f"ok@{B}" and seen == [A, B]
+
+
+def test_a_connect_timeout_moves_on_even_when_the_call_is_not_idempotent(
+    replicas: Replicas,
+) -> None:
+    # F8: nothing was sent, so the black-holed replica costs the call one attempt, not the call.
+    result, seen, _ = run_sync(replicas, {A: [connect_timeout()], B: []})
+    assert result == f"ok@{B}" and seen == [A, B]
+
+
+def test_an_idempotent_call_returns_to_a_tried_endpoint_up_to_the_profile_total(
+    replicas: Replicas,
+) -> None:
+    lost = openai.APITimeoutError(request=REQUEST)
+    many = dispatch(policy="ordered", idempotent=True, max_endpoint_attempts=5)
+    result, seen, _ = run_sync(replicas, {A: [lost, lost], B: [lost, lost]}, settings=many)
+    assert result.startswith("ok@") and len(seen) == 5 and seen[:2] == [A, B]
+    # The total is a profile value: with 3 the same script ends the call unanswered.
+    three = dispatch(policy="ordered", idempotent=True, max_endpoint_attempts=3)
+    with pytest.raises(openai.APITimeoutError):
+        run_sync(replicas, {A: [lost, lost], B: [lost, lost]}, settings=three)
+
+
+def test_a_cancelled_probe_frees_the_probe_slot_without_judging_the_endpoint() -> None:
+    class Cancelled(BaseException):
+        pass
+
+    class Stub:
+        def stream(self, *args: Any, **kwargs: Any) -> Any:
+            raise Cancelled
+
+    clock = Clock()
+    pool, auth = pool_and_auth(clock)
+    dispatcher = SyncSdkDispatcher(
+        pool, ca_bundle=None, auth_headers=auth, clock=clock, sleep=clock.sleep
+    )
+    dispatcher._probe_client = Stub()
+    run = pool.run(clock.t + 30.0)
+    step = run.step()
+    assert step.kind == "probe" and step.url is not None
+    assert pool._slots[step.url].probing
+    with pytest.raises(Cancelled):
+        dispatcher._probe(run, step)
+    slot = pool._slots[step.url]
+    assert not slot.probing and slot.cooldown_until == 0.0
 
 
 def test_a_definite_answer_is_surfaced_once_and_never_retried(replicas: Replicas) -> None:
@@ -329,6 +405,55 @@ async def test_async_refusal_moves_on_and_a_lost_reply_does_not(replicas: Replic
     assert result == f"ok@{B}" and seen == [A, B]
     with pytest.raises(openai.APITimeoutError):
         await run_async(replicas, {A: [openai.APITimeoutError(request=REQUEST)], B: []})
+
+
+@pytest.mark.asyncio
+async def test_an_async_cancelled_probe_frees_the_probe_slot(replicas: Replicas) -> None:
+    class Stub:
+        def stream(self, *args: Any, **kwargs: Any) -> Any:
+            raise asyncio.CancelledError
+
+    clock = Clock()
+    pool, auth = pool_and_auth(clock)
+    dispatcher = AsyncSdkDispatcher(
+        pool, ca_bundle=None, auth_headers=auth, clock=clock, sleep=clock.asleep
+    )
+    dispatcher._probe_client = Stub()
+    run = pool.run(clock.t + 30.0)
+    step = run.step()
+    assert step.kind == "probe" and step.url is not None
+    assert pool._slots[step.url].probing
+    with pytest.raises(asyncio.CancelledError):
+        await dispatcher._probe(run, step)
+    slot = pool._slots[step.url]
+    assert not slot.probing and slot.cooldown_until == 0.0
+
+
+@pytest.mark.asyncio
+async def test_async_invoke_cancelled_mid_send_records_an_ambiguous_attempt(
+    replicas: Replicas,
+) -> None:
+    # The request may have been written: the attempt is closed as ambiguous (not abandoned),
+    # so the slot is free and the pool does not treat the cancelled send as proof of nothing.
+    clock = Clock()
+    pool, auth = pool_and_auth(clock)
+    started = asyncio.Event()
+    dispatcher = AsyncSdkDispatcher(
+        pool, ca_bundle=None, auth_headers=auth, clock=clock, sleep=clock.asleep
+    )
+
+    async def hang(url: str, remaining: float) -> str:
+        started.set()
+        await asyncio.sleep(3600)
+        return url
+
+    task = asyncio.create_task(dispatcher.call(hang, 30.0))
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert all(slot.in_flight == 0 for slot in pool._slots.values())
+    await dispatcher.close()
 
 
 @pytest.mark.asyncio

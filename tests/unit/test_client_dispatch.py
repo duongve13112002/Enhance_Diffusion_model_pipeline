@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction.client_dispatch import (
@@ -503,6 +503,28 @@ def test_a_pinned_run_never_leaves_its_endpoint_even_when_it_is_the_worse_one() 
     assert nodes[B].received == 0
 
 
+def test_a_pinned_run_verifies_the_identity_of_its_endpoint_before_any_send() -> None:
+    # F5: the pinned path used to go straight to the endpoint. Here B already set the baseline
+    # and A serves another model: a pinned run to A must probe it and send nothing.
+    clock = Clock()
+    nodes = {B: Node(), A: Node(info=info_doc("other-model"))}
+    pool = make_pool((B, A), clock=clock, retry_class="job_submission")
+    first = pool.run(clock.t + 60.0)
+    assert first.step().kind == "probe"
+    first.probe_done(B, "info", 200, info_doc("m"), None)
+    log = drive(pool, nodes, clock, pin=A, deadline_in=60.0)
+    assert ("probe", A, "info") in log.events and nodes[A].received == 0
+    assert log.stop() == "no_endpoint"
+    # An agreeing endpoint is probed once for identity and then sent to whatever its reading
+    # says: a saturated pinned endpoint still takes the poll or cancel.
+    agreeing = {B: Node(), A: Node()}
+    agreeing[A].free(limit=4, active=4)
+    pool = make_pool((B, A), clock=clock, retry_class="job_submission")
+    log = drive(pool, agreeing, clock, pin=A, deadline_in=60.0)
+    assert log.events[0] == ("probe", A, "info") and log.sends() == [(A, "completed")]
+    assert agreeing[B].probes == [] and agreeing[B].received == 0
+
+
 def test_a_non_idempotent_pure_compute_call_is_not_re_sent_after_an_ambiguous_attempt() -> None:
     clock = Clock()
     nodes = {A: Node(sends=[("ambiguous", None)]), B: Node()}
@@ -510,29 +532,107 @@ def test_a_non_idempotent_pure_compute_call_is_not_re_sent_after_an_ambiguous_at
     assert log.sends() == [(A, "ambiguous")] and log.stop() == "unknown_outcome"
 
 
-def test_an_idempotent_pure_compute_call_moves_to_another_endpoint_once() -> None:
+def test_an_idempotent_call_prefers_an_untried_endpoint_then_the_profile_total_rules() -> None:
+    # Several endpoints: the first re-send leaves the ambiguous endpoint; once every endpoint
+    # was ambiguous the call goes back to one, and only max_endpoint_attempts ends it.
+    amb = ("ambiguous", None)
     clock = Clock()
-    nodes = {A: Node(sends=[("ambiguous", None)]), B: Node(sends=[("ambiguous", None)])}
+    nodes = {A: Node(sends=[amb] * 4), B: Node(sends=[amb] * 4)}
     pool = make_pool(clock=clock, idempotent=True, policy="ordered", attempts=4)
-    log = drive(pool, nodes, clock, deadline_in=120.0)
-    assert log.sends() == [(A, "ambiguous"), (B, "ambiguous")]
+    log = drive(pool, nodes, clock, deadline_in=300.0)
+    sent = log.sends()
+    assert [url for url, _ in sent[:2]] == [A, B]
+    assert len(sent) == 4 and all(outcome == "ambiguous" for _, outcome in sent)
     assert log.stop() == "unknown_outcome"
+    # A non-default total is honoured: one more attempt recovers.
+    nodes = {A: Node(sends=[amb] * 2), B: Node(sends=[amb] * 2)}
+    pool = make_pool(clock=clock, idempotent=True, policy="ordered", attempts=5)
+    log = drive(pool, nodes, clock, deadline_in=300.0)
+    assert len(log.sends()) == 5 and log.sends()[-1][1] == "completed"
 
 
-def test_a_lone_endpoint_takes_the_one_idempotent_re_send_itself() -> None:
-    # An idempotent, unpaid call with nowhere else to go goes back to its endpoint once (the
-    # single-endpoint DINO retry of a lost reply or a 502/504 that existed before S3); a second
-    # ambiguous attempt ends the call (next_attempt), as does a non-idempotent call.
+def test_an_idempotent_call_with_a_lone_usable_endpoint_retries_it_up_to_the_total() -> None:
+    # The excluded replica (another identity) is never sent to, so the remaining endpoint is
+    # re-sent to for every ambiguous attempt the profile total allows (F6: the guard itself).
+    amb = ("ambiguous", None)
     clock = Clock()
-    again = {A: Node(sends=[("ambiguous", None)])}
-    pool = make_pool((A,), clock=clock, idempotent=True, readings="none", attempts=3)
-    assert drive(pool, again, clock).sends() == [(A, "ambiguous"), (A, "completed")]
-    twice = {A: Node(sends=[("ambiguous", None), ("ambiguous", None)])}
-    log = drive(make_pool((A,), clock=clock, idempotent=True, readings="none"), twice, clock)
-    assert log.sends() == [(A, "ambiguous"), (A, "ambiguous")] and log.stop() == "unknown_outcome"
-    once = {A: Node(sends=[("ambiguous", None)])}
-    log = drive(make_pool((A,), clock=clock, readings="none"), once, clock)
+    nodes = {A: Node(sends=[amb, amb]), B: Node(info=info_doc("other-model"))}
+    pool = make_pool(clock=clock, idempotent=True, policy="ordered", attempts=4)
+    log = drive(pool, nodes, clock, deadline_in=300.0)
+    assert log.sends() == [(A, "ambiguous"), (A, "ambiguous"), (A, "completed")]
+    assert nodes[B].received == 0
+    nodes = {A: Node(sends=[amb] * 9), B: Node(info=info_doc("other-model"))}
+    pool = make_pool(clock=clock, idempotent=True, policy="ordered", attempts=4)
+    log = drive(pool, nodes, clock, deadline_in=300.0)
+    assert [url for url, _ in log.sends()] == [A] * 4 and log.stop() == "unknown_outcome"
+    assert nodes[B].received == 0
+
+
+def test_a_lone_endpoint_retries_an_idempotent_call_up_to_the_profile_total() -> None:
+    # The single-endpoint DINO retry of a lost reply or a 502/504 that existed before S3: the
+    # profile's max_endpoint_attempts alone bounds it. A non-idempotent call is not re-sent.
+    amb = ("ambiguous", None)
+    clock = Clock()
+    pool = make_pool((A,), clock=clock, idempotent=True, readings="none", attempts=4)
+    three = {A: Node(sends=[amb, amb, amb])}
+    log = drive(pool, three, clock)
+    assert [outcome for _, outcome in log.sends()] == ["ambiguous"] * 3 + ["completed"]
+    four = {A: Node(sends=[amb] * 4)}
+    log = drive(
+        make_pool((A,), clock=clock, idempotent=True, readings="none", attempts=4), four, clock
+    )
+    assert len(log.sends()) == 4 and log.stop() == "unknown_outcome"
+    default = {A: Node(sends=[amb])}
+    log = drive(
+        make_pool((A,), clock=clock, idempotent=True, readings="none", attempts=1), default, clock
+    )
     assert log.sends() == [(A, "ambiguous")] and log.stop() == "unknown_outcome"
+    once = {A: Node(sends=[amb])}
+    log = drive(make_pool((A,), clock=clock, readings="none", attempts=4), once, clock)
+    assert log.sends() == [(A, "ambiguous")] and log.stop() == "unknown_outcome"
+
+
+@pytest.mark.parametrize("retry_class", ["paid", "job_submission"])
+def test_a_large_profile_total_never_re_sends_a_paid_call_and_pins_a_job(retry_class: Any) -> None:
+    # The source cap on ambiguous re-sends is gone; paid and job calls stay safe by class.
+    amb = ("ambiguous", None)
+    clock = Clock()
+    nodes = {A: Node(sends=[amb] * 8), B: Node()}
+    pool = make_pool(clock=clock, retry_class=retry_class, policy="ordered", attempts=9)
+    log = drive(pool, nodes, clock, deadline_in=300.0)
+    assert nodes[B].received == 0
+    if retry_class == "paid":
+        assert log.sends() == [(A, "ambiguous")] and log.stop() == "unknown_outcome"
+    else:
+        assert all(url == A for url, _ in log.sends())
+
+
+def test_an_abandoned_attempt_releases_its_slot_and_records_no_outcome() -> None:
+    # F4: a caller cancelled between the send step and the transport gives the slot back.
+    clock = Clock()
+    pool = make_pool((A,), clock=clock, readings="none")
+    run = pool.run(clock.t + 30.0)
+    step = run.step()
+    assert step.kind == "send" and step.url == A
+    assert pool._slots[A].in_flight == 1
+    run.abandon(A)
+    assert pool._slots[A].in_flight == 0 and pool._slots[A].sent_since_reading == 0
+    assert run.outcomes == ()
+    with pytest.raises(DispatchError, match="no attempt"):
+        run.abandon(A)
+    again = run.step()
+    assert again.kind == "send" and again.url == A
+
+
+def test_an_abandoned_probe_frees_the_probe_slot_at_once() -> None:
+    clock = Clock()
+    pool = make_pool(clock=clock)
+    run = pool.run(clock.t + 30.0)
+    step = run.step()
+    assert step.kind == "probe" and step.url is not None
+    assert pool._slots[step.url].probing
+    run.abandon_probe(step.url)
+    assert not pool._slots[step.url].probing
 
 
 # --- public ready (service-info carries the capacity) -----------------------------------
@@ -590,7 +690,8 @@ def scenarios(draw: st.DrawFn) -> Scenario:
     )
 
 
-@settings(deadline=None, max_examples=250)
+# The example count comes from the active Hypothesis profile (``ci`` derandomized, ``explore``
+# larger), never from this decorator.
 @given(scenarios())
 def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None:
     clock = Clock()
@@ -643,6 +744,13 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
                 if url in read_at and clock.t - read_at[url] < TTL:
                     free = scenario.frees[scenario.urls.index(url)] - sent_since.get(url, 0)
                     assert free > 0, "sent to an endpoint whose fresh reading refuses it"
+            if scenario.idempotent and url in {u for u, o, _ in sends if o == "ambiguous"}:
+                # An idempotent call goes back to an endpoint that was ambiguous for it only
+                # when every endpoint that may still be used has been (one rule for one or
+                # many endpoints; the profile total is the only other bound).
+                tried = {u for u, o, _ in sends if o == "ambiguous"}
+                usable = [u for u in scenario.urls if u not in run.excluded()]
+                assert all(u in tried for u in usable), "re-sent to a tried endpoint early"
             sent_since[url] = sent_since.get(url, 0) + 1
             outcome, advice = script.pop(0) if script else ("completed", None)
             sends.append((url, outcome, clock.t))
@@ -676,9 +784,8 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
         elif scenario.retry_class == "job_submission":
             assert all(url == sends[ambiguous_at[0]][0] for url, _, _ in later)
         else:
-            assert len(later) <= 1
-            # A lone endpoint has no other replica, so its one re-send goes back to it.
-            assert len(scenario.urls) == 1 or all(
-                url != sends[ambiguous_at[0]][0] for url, _, _ in later
-            )
+            # Idempotent pure_compute: how many sends follow an ambiguous one is the profile
+            # total's business alone (checked above: ``len(sends) <= attempts``); the
+            # preference for untried endpoints was checked at every send.
+            assert len(sends) <= scenario.attempts
     assert clock.t <= deadline + 1e-9
