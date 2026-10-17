@@ -14,7 +14,6 @@ from image_correction.config import (
     KnowledgeEmbeddingSettings,
     KnowledgeImportSettings,
     OpenAIImagesEditorSettings,
-    RetrievalSettings,
     RuntimeSettings,
     VisionSettings,
     load_runtime_settings,
@@ -120,27 +119,56 @@ def test_knowledge_api_public_limits_cannot_exceed_transport_or_index_contract()
         RuntimeSettings.model_validate(payload)
 
 
-def test_external_embeddings_accept_overrides_but_reject_local_claims_and_insecure_url() -> None:
-    resolved = load_runtime_settings(
-        "configs/external-embeddings.example.yaml",
-        Path(__file__).resolve().parents[2],
-    )
-    payload = resolved.settings.model_dump(mode="python")
-    payload["retrieval"].update(max_batch_size=96, request_timeout_seconds=45.0)
+def test_external_knowledge_embedding_retries_are_a_profile_value_that_fits_the_deadline() -> None:
+    payload = _profile_payload("configs/external-knowledge.example.yaml")
+    knowledge = payload["knowledge"]
+    assert knowledge["embedding"]["transport_retries"] == 0
+    assert knowledge["embedding"]["request_timeout_seconds"] == 60.0
+    assert knowledge["api"]["request_timeout_seconds"] == 120.0
 
+    # 2 x 60 s fits the 120 s API deadline exactly; 3 x 60 s does not.
+    knowledge["embedding"]["transport_retries"] = 1
     settings = RuntimeSettings.model_validate(payload)
-
-    assert settings.retrieval.max_batch_size == 96
-    assert settings.retrieval.request_timeout_seconds == 45.0
-
-    payload["retrieval"]["embedding_model_path"] = "./models/should-not-be-used"
-    with pytest.raises(ValueError, match="cannot claim a local device or model path"):
+    assert settings.knowledge is not None
+    assert settings.knowledge.embedding.transport_retries == 1
+    knowledge["embedding"]["transport_retries"] = 2
+    with pytest.raises(ValueError, match="exceeds the enclosing knowledge deadline"):
         RuntimeSettings.model_validate(payload)
+    knowledge["embedding"]["request_timeout_seconds"] = 40.0
+    RuntimeSettings.model_validate(payload)
 
-    payload["retrieval"]["embedding_model_path"] = None
-    payload["retrieval"]["base_url"] = "http://embeddings.internal.example:8443/v1"
+
+@pytest.mark.parametrize("value", [-1, 1.0, True, "1", None])
+def test_external_knowledge_embedding_retries_refuse_a_missing_or_invalid_value(
+    value: object,
+) -> None:
+    embedding = _profile_payload("configs/external-knowledge.example.yaml")["knowledge"][
+        "embedding"
+    ]
+    embedding["transport_retries"] = value
+    with pytest.raises(ValueError, match=r"transport_retries|requires every protocol setting"):
+        KnowledgeEmbeddingSettings.model_validate(embedding)
+    del embedding["transport_retries"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        KnowledgeEmbeddingSettings.model_validate(embedding)
+
+
+@pytest.mark.parametrize("model", ["bad\nmodel", "bad\tmodel", "bad\x7fmodel", "bad model"])
+def test_external_knowledge_embedding_refuses_an_unbounded_model_identifier(model: str) -> None:
+    embedding = _profile_payload("configs/external-knowledge.example.yaml")["knowledge"][
+        "embedding"
+    ]
+    embedding["model"] = model
     with pytest.raises(ValueError):
-        RuntimeSettings.model_validate(payload)
+        KnowledgeEmbeddingSettings.model_validate(embedding)
+
+
+def test_a_managed_knowledge_embedding_claims_no_transport_retries() -> None:
+    embedding = _profile_payload("configs/dev.yaml")["knowledge"]["embedding"]
+    assert embedding["provider"] == "managed_local" and embedding["transport_retries"] is None
+    embedding["transport_retries"] = 0
+    with pytest.raises(ValueError, match="cannot claim an external endpoint"):
+        KnowledgeEmbeddingSettings.model_validate(embedding)
 
 
 @pytest.mark.parametrize(
@@ -327,7 +355,7 @@ def test_correction_service_rejects_occupied_port_and_undercut_planner_deadline(
         ("model", "another-embedding-model", "approved artifact"),
         ("snapshot_path", None, "requires every local setting"),
         ("base_url", "https://embeddings.example/v1", "cannot claim an external endpoint"),
-        ("allow_download", True, "must be offline"),
+        ("allow_download", False, "Extra inputs"),
         ("device_ids", ["CUDA0", "CUDA0"], r"no longer accepts device_ids .*resources\.gpu_ids"),
         ("worker_count", 2, r"no longer accepts worker_count .*resources\.workers_per_gpu"),
         ("unload_when_idle", True, r"no longer accepts unload_when_idle"),
@@ -512,24 +540,6 @@ def test_knowledge_import_rejects_duplicate_media_validators() -> None:
     limits["allowed_media_types"] = [first_media_type, first_media_type]
     with pytest.raises(ValueError, match="media types must be unique"):
         KnowledgeImportSettings.model_validate(limits)
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "error"),
-    [
-        ("device", None, "requires an explicit device"),
-        ("base_url", "https://embeddings.example/v1", "cannot claim an external endpoint"),
-    ],
-)
-def test_local_retrieval_rejects_missing_device_or_external_endpoint_claim(
-    field: str,
-    value: object,
-    error: str,
-) -> None:
-    retrieval = _profile_payload("configs/dev.yaml")["retrieval"]
-    retrieval[field] = value
-    with pytest.raises(ValueError, match=error):
-        RetrievalSettings.model_validate(retrieval)
 
 
 @pytest.mark.parametrize(

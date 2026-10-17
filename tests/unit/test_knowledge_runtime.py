@@ -70,6 +70,20 @@ def test_external_profile_is_disjoint_and_preserves_capability_identity(
     assert Path(runtime.external_embedding.credential_configured_path).parts[0] == ".secrets"
 
 
+def test_external_embedding_transport_retries_reach_the_runtime_config(
+    project_root: Path,
+) -> None:
+    payload = _payload(project_root, "configs/external-knowledge.example.yaml")
+    assert payload["knowledge"]["embedding"]["transport_retries"] == 0
+    payload["knowledge"]["embedding"]["transport_retries"] = 1
+    settings = RuntimeSettings.model_validate(payload)
+
+    runtime = assemble_knowledge_runtime_settings(resolve_runtime_settings(settings, project_root))
+
+    assert runtime.external_embedding is not None
+    assert runtime.external_embedding.config.transport_retries == 1
+
+
 def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> None:
     payload = _payload(project_root)
     knowledge = payload["knowledge"]
@@ -323,6 +337,26 @@ def test_external_capability_evidence_is_hash_and_identity_bound(
     oversized = replace(runtime, capability_evidence_path=oversized_path)
     with pytest.raises(KnowledgeRuntimeConfigurationError, match="size limit"):
         load_external_embedding_capability_evidence(oversized)
+
+
+def test_capability_evidence_does_not_depend_on_the_transport_retries(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    # R3 Batch 6 (PM Q4): unpinning ``transport_retries`` leaves the evidence digest check as
+    # it was; the recorded probe names the endpoint, model and policy, never the retry count.
+    runtime, encoded = _external_evidence_runtime(project_root, project_tmp)
+    retried = replace(runtime, config=runtime.config.model_copy(update={"transport_retries": 2}))
+
+    assert retried.config.transport_retries == 2 != runtime.config.transport_retries
+    assert load_external_embedding_capability_evidence(
+        retried
+    ) == load_external_embedding_capability_evidence(runtime)
+    assert (
+        retried.capability_evidence_sha256
+        == runtime.capability_evidence_sha256
+        == hashlib.sha256(encoded).hexdigest()
+    )
 
 
 def test_external_capability_evidence_rejects_replacement_before_open(

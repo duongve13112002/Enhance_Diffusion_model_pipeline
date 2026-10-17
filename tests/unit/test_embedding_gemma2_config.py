@@ -350,8 +350,8 @@ def test_gpu_lease_override_selects_the_lease_wrapper(
         ({"modalities": ("text",)}, "require the image modality"),
         ({"prompt_owner": "server"}, "cannot claim an external endpoint"),
         ({"backend_extension_policy": "input_kind_header_v1"}, "cannot claim an external"),
-        # Safety-bound single value shared with Qwen: offline load.
-        ({"allow_download": True}, "must be offline"),
+        # Safety-bound offline load (R3 Batch 6): the key is gone, so it is refused by name.
+        ({"allow_download": False}, "allow_download"),
         # The shared resources block: refused by the embedding service's own table.
         ({"resources": {"workers_per_gpu": 2}}, "exactly one worker per device slot"),
         ({"resources": {"cap": "allocator_fraction"}}, "does not support cap=allocator_fraction"),

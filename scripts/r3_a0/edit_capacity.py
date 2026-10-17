@@ -286,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
 
     import image_correction
     from image_correction.config import load_runtime_settings
+    from image_correction.vlm_arm import vlm_arm_from_settings
 
     resolved = load_runtime_settings(require_inside(root, args.profile), root)
     cases = {case.case_id: case for case in load_prompt_set(data_root)}
@@ -300,6 +301,8 @@ def main(argv: list[str] | None = None) -> int:
         "image_correction": str(Path(image_correction.__file__).resolve()),
         "profile": str(args.profile),
         "profile_sha256": sha256_file(require_inside(root, args.profile)),
+        # Decision 412: the VLM arm and role-to-provider table of the profile that ran.
+        "vlm_arm": vlm_arm_from_settings(resolved.settings).as_record(),
         "case_id": case.case_id,
         "prompt": case.text,
         "reference_long_side": args.reference_long_side,

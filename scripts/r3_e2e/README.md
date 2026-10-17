@@ -66,7 +66,15 @@ Example row (repeat for all registered prompts):
 Reference cases require nonempty `reference_images`: objects with `path`, `license`
 (`CC0 1.0` / `CC0-1.0`, `CC-BY-4.0` or `CC-BY-SA-4.0`) and nonblank `attribution`. Both `needs_reference: true`
 and the configured registry's `needs_reference` flag enforce this.
-Hidden identity is optional metadata and never decides no-op status or enters HTML.
+Hidden identity is optional metadata and never decides no-op status or enters HTML. The VLM
+arm of a case (decision 412) is never written by hand: `hidden_arm_identity.run_directory`
+(project-relative) names the evaluation run that produced the case, and the generator reads
+`vlm-arm.json` and `run-summary.json` of that run and writes `vlm_arm`, `vlm_roles` and the
+run directory into the key. A hand-written `vlm_arm` or `vlm_roles` must equal the run value,
+one with no run record behind it (other than `unlabelled_legacy`) is refused, and a case whose
+images sit inside a run that recorded an arm must name that run. The unblinder re-reads the
+run files and refuses a key that omits, contradicts or invents the label, so a labelled run
+is never reported as the single legacy result.
 
 The private key records seed, page version, case order, blind IDs, exact A/B roles,
 hidden identity and `no_op[case_id]`. Each no-op entry records `is_noop`,

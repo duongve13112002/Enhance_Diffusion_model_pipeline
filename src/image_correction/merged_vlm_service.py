@@ -102,6 +102,9 @@ CLAUDE_DEADLINE_EXCEEDED: Final = "claude_deadline_exceeded"
 CLAUDE_PROVIDER_FAILURE: Final = "claude_provider_failure"
 CLAUDE_SETUP_REFUSED: Final = "claude_setup_refused"
 CLAUDE_LEDGER_REFUSED: Final = "claude_ledger_refused"
+# Decision 412: the arm window has no call left, or the job is not in the arm's manifest.
+CLAUDE_ARM_WINDOW_EXHAUSTED: Final = "claude_arm_window_exhausted"
+CLAUDE_JOB_NOT_REGISTERED: Final = "claude_job_not_registered"
 _OWNER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _FAMILY = re.compile(r"[a-z0-9][a-z0-9_]{0,31}")
 # Outcomes after which a second local attempt cannot help (the deadline is spent, or a refusal or
@@ -217,6 +220,11 @@ class MergedEscalationRoute(Protocol):
     descriptor: PlannerProviderDescriptor
 
     @property
+    def primary(self) -> bool:
+        """True for the Haiku arm of decision 412: Claude first, no local call, no fallback."""
+        ...
+
+    @property
     def per_request(self) -> bool: ...
 
     @property
@@ -242,6 +250,12 @@ class MergedEscalationRoute(Protocol):
     ) -> MergedTransportReply: ...
 
 
+class MergedPrimaryRoute(MergedEscalationRoute, Protocol):
+    """The primary arm's route: it also names the jobs its manifest registered (decision 412)."""
+
+    def admits(self, *, mode: str, original_sha256: str) -> bool: ...
+
+
 class MergedTextTransport(MergedVlmTransport, Protocol):
     """A transport that can also complete a text-only request (the M3c rewrite check).
 
@@ -263,16 +277,21 @@ class MergedTextTransport(MergedVlmTransport, Protocol):
 
 
 class QwenMergedTransport:
-    """The planner-stage Qwen client lease, used for the merged request."""
+    """The planner-stage Qwen client lease, used for the merged request.
+
+    ``request_timeout_seconds`` is ``None`` only under the primary Haiku arm (decision 412), which
+    configures no local request: such a transport still names the local identity of a call that
+    has no reply, but every request through it fails closed before it reaches a client.
+    """
 
     def __init__(
         self,
         *,
         descriptor: PlannerProviderDescriptor,
         client_context: AsyncQwenClientContext,
-        request_timeout_seconds: float,
+        request_timeout_seconds: float | None,
     ) -> None:
-        if (
+        if request_timeout_seconds is not None and (
             isinstance(request_timeout_seconds, bool)
             or not isinstance(request_timeout_seconds, (int, float))
             or not math.isfinite(request_timeout_seconds)
@@ -281,7 +300,9 @@ class QwenMergedTransport:
             raise ValueError("merged transport request timeout is invalid")
         self.descriptor = descriptor
         self._client_context = client_context
-        self._request_timeout_seconds = float(request_timeout_seconds)
+        self._request_timeout_seconds = (
+            None if request_timeout_seconds is None else float(request_timeout_seconds)
+        )
 
     async def complete(
         self,
@@ -338,6 +359,8 @@ class QwenMergedTransport:
         deadline: float,
         work_deadline: float,
     ) -> MergedTransportReply:
+        if self._request_timeout_seconds is None:
+            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
         if not math.isfinite(deadline) or not math.isfinite(work_deadline):
             raise ValueError("merged transport deadlines must be finite")
         if work_deadline > deadline:
@@ -558,6 +581,10 @@ class MergedVlmService:
             raise ValueError(
                 "the merged escalation route must be a Claude route with 0 or 1 repair"
             )
+        # Decision 412: a primary route makes no local call, so the local attempt keys are null
+        # exactly then (the profile validator says the same; this keeps the service honest alone).
+        if (escalation is not None and escalation.primary) != (settings.local_attempts is None):
+            raise ValueError("the local attempt settings are null exactly for the primary route")
         self._transport = transport
         self._settings = settings
         self._escalation = escalation
@@ -730,7 +757,11 @@ class MergedVlmService:
         # Decision 236: escalation only under the request's own cloud permission. A service with
         # a route refuses a cloud-permitted step without the job id that every role shares (a
         # per-call id would split one job's caps and window).
-        route = self._escalation if step.allow_cloud else None
+        # A primary route is never skipped: without the cloud permission it refuses the call, it
+        # does not turn into a local one.
+        route = self._escalation
+        if route is not None and not route.primary and not step.allow_cloud:
+            route = None
         if route is not None and step.escalation_job_id is None:
             raise ValueError("Claude escalation needs the job id that every role shares")
         with self._state_lock:
@@ -792,6 +823,12 @@ class MergedVlmService:
             await self._local(step, rendered, structured, plan_required, state, local_end)
             return
         job_id = cast("str", step.escalation_job_id)
+        if route.primary:
+            # Decision 412: Claude first and only; no local call, no window routing, no fallback.
+            await self._primary(
+                step, rendered, structured, plan_required, state, route, stage_end - cleanup
+            )
+            return
         if await route.window_route(job_id):
             # Trigger (b): the job goes straight to Claude and is not a local outcome.
             await self._escalate(
@@ -830,6 +867,49 @@ class MergedVlmService:
                 stage_end - cleanup,
             )
 
+    async def _primary(
+        self,
+        step: MergedStep,
+        rendered: RenderedMergedRequest,
+        structured: RequirementLedger,
+        plan_required: bool,
+        state: _CallState,
+        route: MergedEscalationRoute,
+        work_end: float,
+    ) -> None:
+        """The primary arm's one Claude call (and its repair), after the arm's own admission.
+
+        A step without the request's cloud permission, or whose job the manifest did not register,
+        is refused before the ledger is touched. Both end as a Haiku-arm failure with a closed
+        code; neither is ever run locally.
+        """
+
+        refusal = None
+        if not step.allow_cloud:
+            refusal = CLAUDE_SETUP_REFUSED
+        elif not cast("MergedPrimaryRoute", route).admits(
+            mode=step.mode, original_sha256=step.original.sha256
+        ):
+            refusal = CLAUDE_JOB_NOT_REGISTERED
+        if refusal is not None:
+            descriptor = route.descriptor
+            state.trigger = "primary_vlm_route"
+            state.attempts.append(
+                PlannerAttemptEvidence(
+                    provider_id=descriptor.provider_id,
+                    model_id=descriptor.model_id,
+                    runtime_revision=descriptor.runtime_revision,
+                    attempt=PlannerAttemptKind.NORMAL,
+                    outcome=PlannerAttemptOutcome.PROVIDER_FAILURE,
+                    escalation_trigger="primary_vlm_route",
+                )
+            )
+            state.claude_failure = state.failure = refusal
+            return
+        await self._escalate(
+            step, rendered, structured, plan_required, state, route, "primary_vlm_route", work_end
+        )
+
     async def _local(
         self,
         step: MergedStep,
@@ -852,7 +932,12 @@ class MergedVlmService:
                 self._max_active = max(self._max_active, self._active)
             try:
                 settings = self._settings
-                for index in range(settings.local_attempts):
+                attempts, timeout = settings.local_attempts, settings.local_timeout_seconds
+                if attempts is None or timeout is None:
+                    # Unreachable for a primary route (``_run_stage`` never gets here); a profile
+                    # without local attempts has no local call to make.
+                    raise ValueError("the local VLM attempts are not configured")
+                for index in range(attempts):
                     remaining = stage_end - loop.time()
                     if remaining <= 0:
                         state.failure = state.failure_if_open(STAGE_DEADLINE)
@@ -860,7 +945,7 @@ class MergedVlmService:
                     kind = (
                         PlannerAttemptKind.NORMAL if index == 0 else PlannerAttemptKind.REEVALUATION
                     )
-                    work_deadline = loop.time() + min(settings.local_timeout_seconds, remaining)
+                    work_deadline = loop.time() + min(timeout, remaining)
                     state.calls += 1
                     # A failed attempt keeps nothing of an earlier one: the standing result is
                     # rebuilt from the attempt that succeeds, or not at all.
@@ -974,7 +1059,7 @@ class MergedVlmService:
                 # per-request trigger and only when the profile allows it.
                 if (
                     previous is None
-                    or trigger != "per_request"
+                    or trigger not in {"per_request", "primary_vlm_route"}
                     or route.repair_attempts < 1
                     or state.claude_failure in UNREPAIRABLE_CODES
                 ):
@@ -1002,7 +1087,13 @@ class MergedVlmService:
                 if not repair:
                     state.claude_failure = state.failure = CLAUDE_DEADLINE_EXCEEDED
                 return
-            kind = PlannerAttemptKind.REPAIR if repair else PlannerAttemptKind.FALLBACK
+            # The arm's call is its first attempt, not a fallback after a local one (decision 412).
+            first_kind = (
+                PlannerAttemptKind.NORMAL
+                if trigger == "primary_vlm_route"
+                else PlannerAttemptKind.FALLBACK
+            )
+            kind = PlannerAttemptKind.REPAIR if repair else first_kind
             # Counted before the await: a cancelled call was still reserved by the ledger.
             state.calls += 1
             state.claude_calls += 1
@@ -1262,7 +1353,9 @@ class MergedVlmService:
                 if ledger.status is LedgerStatus.COMPLETE
                 else PlannerServiceDecision.NEEDS_REVIEW
             ),
-            fallback_used=accepted and state.route == "claude",
+            fallback_used=(
+                accepted and state.route == "claude" and state.trigger != "primary_vlm_route"
+            ),
         )
         trusted = (
             ledger.status is LedgerStatus.COMPLETE
@@ -1333,8 +1426,10 @@ class _CallState:
 
 
 __all__ = [
+    "CLAUDE_ARM_WINDOW_EXHAUSTED",
     "CLAUDE_BUDGET_EXHAUSTED",
     "CLAUDE_DEADLINE_EXCEEDED",
+    "CLAUDE_JOB_NOT_REGISTERED",
     "CLAUDE_LEDGER_REFUSED",
     "CLAUDE_PROVIDER_FAILURE",
     "CLAUDE_SETUP_REFUSED",
@@ -1349,6 +1444,7 @@ __all__ = [
     "MergedEscalationError",
     "MergedEscalationRoute",
     "MergedPlanningLimits",
+    "MergedPrimaryRoute",
     "MergedStep",
     "MergedStepOutcome",
     "MergedTarget",

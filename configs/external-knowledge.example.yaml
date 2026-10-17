@@ -94,7 +94,6 @@ knowledge:
     max_read_records: 10000
     max_read_connections: 8
     max_write_connections: 2
-    failed_import_blob_policy: retain_content_addressed
   import_limits:
     max_jsonl_bytes: 67108864
     max_line_bytes: 1048576
@@ -136,7 +135,6 @@ knowledge:
     close_timeout_seconds: 20.0
     revision: null
     snapshot_path: null
-    allow_download: null
     dtype: null
     allow_tf32: false
     attention_implementation: null
@@ -174,7 +172,6 @@ knowledge:
     max_concurrent_requests: null
     request_timeout_seconds: null
     cleanup_timeout_seconds: null
-    server_workers: null
     server_backlog: null
     keep_alive_timeout_seconds: null
     server_graceful_shutdown_seconds: null
@@ -223,7 +220,6 @@ knowledge:
     max_concurrent_requests: 16
     request_timeout_seconds: 120.0
     cleanup_timeout_seconds: 10.0
-    server_workers: 1
     server_backlog: 256
     keep_alive_timeout_seconds: 5
     server_graceful_shutdown_seconds: 20
@@ -296,29 +292,6 @@ vlm_diagnostic: null
 # C2: added-object placement is not configured here; null routes every object a
 # requirement adds to review (placement_not_configured).
 placement_planning: null
-
-retrieval:
-  backend: local_semantic_index
-  device: cpu
-  knowledge_path: ./data/knowledge.jsonl
-  embedding_model_path: null
-  external_protocol: null
-  protocol_revision: null
-  endpoint_route: null
-  base_url: null
-  allow_remote_endpoint: false
-  service_api_key_file: null
-  tls_ca_bundle_file: null
-  embedding_model: null
-  embedding_dimensions: null
-  encoding_format: null
-  max_batch_size: null
-  max_concurrent_requests: null
-  request_timeout_seconds: null
-  max_input_characters: null
-  max_response_bytes: null
-  transport_retries: null
-  backend_extension_policy: null
 
 # Explicit correction policy: semantic does not grant global permission.
 policy:

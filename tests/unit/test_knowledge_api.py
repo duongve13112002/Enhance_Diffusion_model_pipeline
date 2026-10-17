@@ -87,7 +87,6 @@ def _api_settings(**overrides: object) -> KnowledgeApiSettings:
         "max_concurrent_requests": 3,
         "request_timeout_seconds": 7.0,
         "cleanup_timeout_seconds": 1.0,
-        "server_workers": 1,
         "server_backlog": 64,
         "keep_alive_timeout_seconds": 3,
         "server_graceful_shutdown_seconds": 2,
@@ -182,7 +181,6 @@ def _store(project_root: Path, project_tmp: Path) -> KnowledgeStore:
             max_read_records=17,
             max_read_connections=3,
             max_write_connections=2,
-            failed_import_blob_policy="retain_content_addressed",
             sqlite_policy=TEST_SQLITE_POLICY,
         ),
     )

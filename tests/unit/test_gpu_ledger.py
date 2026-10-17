@@ -335,6 +335,62 @@ def test_ledger_view_of_a_busy_mutex_does_not_wait(project_tmp: Path) -> None:
     assert "error" not in budgeted(project_tmp, GIB).ledger_view()
 
 
+def test_ledger_view_of_an_unreadable_lease_directory_is_a_fixed_code(project_tmp: Path) -> None:
+    """S1 fix round 1 (F8): a failing existence check is the fixed code, not an exception."""
+    budgeted(project_tmp, GIB).acquire((0,)).release()
+    real = Path.is_file
+
+    def refused(self: Path) -> bool:
+        if self.name == LEDGER_NAME:
+            raise PermissionError("denied")
+        return real(self)
+
+    with patch.object(Path, "is_file", refused):
+        view = budgeted(project_tmp, GIB).ledger_view()
+    assert view == {"mode": "budgeted", "error": "unavailable"}
+
+
+@pytest.mark.parametrize("remove", ["directory", "ledger"])
+def test_ledger_view_does_not_recreate_what_is_removed_after_the_existence_check(
+    project_tmp: Path, remove: str
+) -> None:
+    """S1 fix round 1 (F8): the check-then-read window creates and writes nothing."""
+    import shutil
+
+    directory = project_tmp / "raced"
+    budgeted(directory, GIB).acquire((0,)).release()
+    real = Path.is_file
+
+    def racing(self: Path) -> bool:
+        found = real(self)
+        if self.name == LEDGER_NAME:
+            if remove == "directory":
+                shutil.rmtree(directory)
+            else:
+                self.unlink()
+        return found
+
+    with patch.object(Path, "is_file", racing):
+        view = budgeted(directory, GIB).ledger_view()
+    if remove == "directory":
+        assert view == {"mode": "budgeted", "error": "unavailable"}
+        assert not directory.exists()
+    else:
+        assert view == {"mode": "budgeted", "gpus": {}}
+        assert not (directory / LEDGER_NAME).exists()
+
+
+def test_ledger_view_writes_nothing_when_it_drops_a_dead_holder(project_tmp: Path) -> None:
+    held = budgeted(project_tmp, 3 * GIB).acquire((0,))
+    held.release()
+    before = (project_tmp / LEDGER_NAME).read_bytes()
+    files = sorted(path.name for path in project_tmp.iterdir())
+    assert budgeted(project_tmp, GIB).ledger_view() == {"mode": "budgeted", "gpus": {}}
+    # The dead entry and its holder file stay for the next admission to prune.
+    assert (project_tmp / LEDGER_NAME).read_bytes() == before
+    assert sorted(path.name for path in project_tmp.iterdir()) == files
+
+
 def test_ledger_view_of_an_unreadable_ledger_leaks_no_detail(project_tmp: Path) -> None:
     project_tmp.mkdir(parents=True, exist_ok=True)
     (project_tmp / LEDGER_NAME).write_bytes(b"not json")

@@ -15,8 +15,11 @@ Fail-closed invariants:
   ``closed``, a stranded reader); load, saturation and an unloaded model never fail it.
 * Signal requests are the ``GET``/``HEAD`` requests on the exact paths of ``SIGNAL_PATHS``
   (:func:`is_signal_request`) and are never counted against a request cap.
-* ``Retry-After`` is added only to a 429 and to a 503 whose error code is in
-  ``TRANSIENT_503_CODES`` (:class:`RetryAfterMiddleware`); its value is the profile integer.
+* ``Retry-After`` is added only to a 429, to a 503 whose error code is in
+  ``TRANSIENT_503_CODES`` (:class:`RetryAfterMiddleware`) and to a ``/ready`` 503 whose state
+  is transient (``ADVISED_READY_REASONS``, set by the ready handler itself, so the public
+  body-less answer carries it too); its value is the profile integer. A state that needs a
+  restart (``failed``, ``closed``, a stranded resource) carries none.
 * With ``signals.ready_public`` the ``/ready`` body is exactly ``{"ready": bool}``; the
   capacity block stays behind the service key in ``/v1/service-info``.
 
@@ -79,11 +82,14 @@ _STATE_REASON: Mapping[str, str] = {
     "closed": "service_closed",
     "failed": "service_failed",
 }
+# Protocol-bound: the not-ready reasons that clear without a restart; the others
+# (``service_closed``, ``service_failed``, ``cleanup_failed``) need one and carry no advice.
+ADVISED_READY_REASONS = frozenset({SERVICE_STARTING_CODE, "service_draining"})
 # Protocol-bound: a 503 error code that advises waiting. A permanent refusal (disabled route,
 # unsupported runtime) or a fault that needs a restart (stranded lease) never carries advice.
 TRANSIENT_503_CODES = frozenset(
     {
-        *READY_REASONS,
+        *ADVISED_READY_REASONS,
         # A request the drain cancelled at its deadline: another replica can take it.
         DRAIN_CANCELLED_CODE,
         "service_busy",
@@ -291,15 +297,21 @@ class SignalFront:
 
     def ready_response(self) -> tuple[int, dict[str, Any]]:
         """Status and body of ``GET /ready``."""
+        status, body, _reason = self.ready_reading()
+        return status, body
+
+    def ready_reading(self) -> tuple[int, dict[str, Any], str | None]:
+        """Status, body and the not-ready reason (kept even when a public body omits it)."""
         try:
             snapshot, counters = self.capacity()
         except Exception:
-            return self._ready_wire(False, "service_failed", None)
+            return (*self._ready_wire(False, "service_failed", None), "service_failed")
+        reason: str | None = None
         if counters.state != "serving":
-            return self._ready_wire(False, _STATE_REASON[counters.state], (snapshot, counters))
-        if counters.stranded:
-            return self._ready_wire(False, "cleanup_failed", (snapshot, counters))
-        return self._ready_wire(True, None, (snapshot, counters))
+            reason = _STATE_REASON[counters.state]
+        elif counters.stranded:
+            reason = "cleanup_failed"
+        return (*self._ready_wire(reason is None, reason, (snapshot, counters)), reason)
 
     def _ready_wire(
         self,
@@ -376,8 +388,14 @@ def install_signal_routes(
     async def ready(request: Request) -> JSONResponse:
         if not front.policy.ready_public:
             check(request)
-        status, body = front.ready_response()
-        return JSONResponse(body, status_code=status)
+        status, body, reason = front.ready_reading()
+        # The handler knows the state, so a public body-less 503 is advised as well.
+        advice = (
+            {"Retry-After": str(front.policy.retry_after_seconds)}
+            if reason in ADVISED_READY_REASONS
+            else None
+        )
+        return JSONResponse(body, status_code=status, headers=advice)
 
     if front.policy.metrics_enabled:
 
@@ -520,12 +538,9 @@ class RetryAfterMiddleware:
         if status == 429:
             # A 429 advises waiting unless its code names a refusal no wait can change.
             return not (isinstance(error, dict) and error.get("code") in PERMANENT_429_CODES)
-        if document is None:
-            return False
-        # Correction answers ``{"error": "<code>"}``; the same allowlist decides.
+        # Correction answers ``{"error": "<code>"}``; the same allowlist decides. A ``/ready``
+        # 503 is advised by its handler (``ADVISED_READY_REASONS``), never from its body here.
         code = error.get("code") if isinstance(error, dict) else error
-        if code is None and "ready" in document:
-            code = document.get("reason")
         return isinstance(code, str) and code in TRANSIENT_503_CODES
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -594,6 +609,7 @@ async def close_service(front: SignalFront | None, close: Callable[[], Awaitable
 
 
 __all__ = [
+    "ADVISED_READY_REASONS",
     "PERMANENT_429_CODES",
     "READY_REASONS",
     "RETRY_AFTER_PEEK_BYTES",

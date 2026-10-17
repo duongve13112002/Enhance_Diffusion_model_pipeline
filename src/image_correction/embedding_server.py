@@ -93,7 +93,7 @@ from image_correction.service_signal_front import (
     with_signal_front,
 )
 
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
 _EMBEDDINGS_ROUTE: Literal["/v1/embeddings"] = "/v1/embeddings"
 _INPUT_KIND_HEADER = "X-Image-Correction-Input-Kind"
@@ -264,20 +264,35 @@ class _EmbeddingBoundaryMiddleware:
                 asyncio.shield(task), timeout=_required(self._settings.request_timeout_seconds)
             )
         except TimeoutError:
-            task.cancel()
-            with suppress(asyncio.CancelledError, TimeoutError):
-                await asyncio.wait_for(
-                    task, timeout=_required(self._settings.cleanup_timeout_seconds)
-                )
+            await self._stop_owned(task)
             await _send_error(send, 504, "request_timeout", request_id)
         except _RequestTooLargeError:
             await _send_error(send, 413, "request_too_large", request_id)
         except _ResponseTooLargeError:
             await _send_error(send, 502, "response_too_large", request_id)
+        except asyncio.CancelledError:
+            # The shield keeps the work task alive when only the caller is cancelled, so the
+            # slot is held until the task has really stopped.
+            await self._stop_owned(task)
+            raise
         finally:
             if counted:
-                async with self._lock:
-                    self._load.count -= 1
+                # Synchronous: a lock wait here could be cancelled away, leaking the slot.
+                self._load.count -= 1
+
+    async def _stop_owned(self, task: asyncio.Task[None]) -> None:
+        """Cancel the work and return only once it has stopped, whatever else is cancelled."""
+        task.cancel()
+        with suppress(asyncio.CancelledError, TimeoutError):
+            await asyncio.wait_for(
+                asyncio.shield(task), timeout=_required(self._settings.cleanup_timeout_seconds)
+            )
+        # Past the cleanup deadline the work is still not abandoned: the slot stays taken.
+        while not task.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.shield(task)
+        with suppress(asyncio.CancelledError, Exception):
+            task.result()
 
     async def _serve(
         self,
@@ -729,7 +744,7 @@ def serve_managed_embedding_service(
             composition.app,
             host=_required(api.bind_host),
             port=_required(api.port),
-            workers=_required(api.server_workers),
+            workers=LISTENER_SERVER_WORKERS,
             backlog=_required(api.server_backlog),
             # No ``limit_concurrency``: uvicorn counts idle keep-alive connections against it
             # and answers plain-text 503 on the signal routes of a saturated service (N037);

@@ -5,7 +5,9 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import PurePosixPath
+from types import MappingProxyType
 from typing import Annotated, Final, Literal, Self
 from urllib.parse import urlsplit
 
@@ -16,6 +18,7 @@ from pydantic import (
     StrictBool,
     StrictFloat,
     StrictInt,
+    StrictStr,
     field_validator,
     model_validator,
 )
@@ -48,6 +51,7 @@ ClaudeEscalationRole = Literal[
     "count",
     "concept_card",
     "merged_vlm",
+    "merged_vlm_primary",
     "audit",
 ]
 CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
@@ -57,6 +61,7 @@ CLAUDE_ESCALATION_ROLES: tuple[ClaudeEscalationRole, ...] = (
     "count",
     "concept_card",
     "merged_vlm",
+    "merged_vlm_primary",
     "audit",
 )
 # Roles the ledger may record for an escalation call; audit is refused (R-093, 202j).
@@ -70,6 +75,7 @@ ClaudeCallRole = Literal[
     "count",
     "concept_card",
     "merged_vlm",
+    "merged_vlm_primary",
 ]
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
@@ -78,28 +84,72 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "count",
     "concept_card",
     "merged_vlm",
+    "merged_vlm_primary",
 )
-ClaudeEscalationTrigger = Literal["per_request", "failure_rate_window", "primary_count_route"]
+ClaudeEscalationTrigger = Literal[
+    "per_request", "failure_rate_window", "primary_count_route", "primary_vlm_route"
+]
 # The decision-236 fallback triggers: every escalation label except the count route's.
 ClaudeFallbackTrigger = Literal["per_request", "failure_rate_window"]
 CLAUDE_ESCALATION_TRIGGERS: tuple[ClaudeEscalationTrigger, ...] = (
     "per_request",
     "failure_rate_window",
     "primary_count_route",
+    "primary_vlm_route",
 )
 # Safety-bound pairing (decision 316(3), CR6): the count role is admitted only under the
 # primary-count-route label, and that label only for the count role, so a count reading can
-# never be spent as, or mistaken for, a fallback escalation.
+# never be spent as, or mistaken for, a fallback escalation. Decision 412 adds the same pairing
+# for the primary Haiku VLM arm: the role ``merged_vlm_primary`` only under ``primary_vlm_route``
+# and that label only for it, so an arm call is never spent as, or mistaken for, a fallback.
 CLAUDE_COUNT_ROLE: Final = "count"
 CLAUDE_COUNT_TRIGGER: Final = "primary_count_route"
+CLAUDE_PRIMARY_VLM_ROLE: Final = "merged_vlm_primary"
+CLAUDE_PRIMARY_VLM_TRIGGER: Final = "primary_vlm_route"
+
+
+@dataclass(frozen=True, slots=True)
+class ArmAuthorization:
+    """What the user granted for one authorizing decision of the primary Haiku VLM arm.
+
+    The window lives in one ledger file, so the grant names that file: another path would be
+    another window and another ``ceiling`` of calls.
+    """
+
+    ceiling: int
+    ledger_path: str
+
+
+# Safety-bound spend authorization (decision 412), not a deployment choice: the call ceiling the
+# user granted for each authorizing decision of the primary Haiku VLM arm and the one ledger that
+# counts it. A profile may lower its window below the ceiling, never raise it, must name exactly
+# this ledger, and a decision absent here grants nothing; a new window needs a new user decision,
+# recorded in tasks/DECISIONS_INDEX.md and added here. Read-only at runtime (a mapping proxy).
+AUTHORIZED_ARM_WINDOWS: Final[Mapping[str, ArmAuthorization]] = MappingProxyType(
+    {"412": ArmAuthorization(ceiling=40, ledger_path="runs/claude-provider/call-ledger.sqlite3")}
+)
+AUTHORIZED_ARM_CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
+    {decision: grant.ceiling for decision, grant in AUTHORIZED_ARM_WINDOWS.items()}
+)
+# Protocol-bound shapes: a window label and the manifest digest it is bound to.
+CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
+CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
 
 
 def escalation_label_admitted(role: str, trigger: str) -> bool:
-    """Whether ``trigger`` may label an escalation call of ``role`` (the CR6 pairing)."""
+    """Whether ``trigger`` may label an escalation call of ``role`` (the CR6 pairings).
+
+    A closed table: the two primary roles each take their own label and no other; every other
+    role takes only the two decision-236 fallback labels.
+    """
 
     if role not in CLAUDE_ESCALATION_CALL_ROLES or trigger not in CLAUDE_ESCALATION_TRIGGERS:
         return False
-    return (role == CLAUDE_COUNT_ROLE) == (trigger == CLAUDE_COUNT_TRIGGER)
+    if role == CLAUDE_COUNT_ROLE:
+        return trigger == CLAUDE_COUNT_TRIGGER
+    if role == CLAUDE_PRIMARY_VLM_ROLE:
+        return trigger == CLAUDE_PRIMARY_VLM_TRIGGER
+    return trigger in {"per_request", "failure_rate_window"}
 
 
 # Protocol-bound shapes: a calendar month key and a Claude model id.
@@ -206,6 +256,9 @@ class ClaudeEscalationRoles(ClaudeConfigModel):
     concept_card: ClaudeRoleSwitch
     # R3-MERGED-VLM M4: the merged VLM step's escalation (needs merged_vlm.mode on).
     merged_vlm: ClaudeRoleSwitch
+    # Decision 412: the primary Haiku VLM arm of the merged step (no local call first); on exactly
+    # when ``claude.escalation.primary_vlm_arm`` is declared, and never beside the fallback role.
+    merged_vlm_primary: ClaudeRoleSwitch
     audit: ClaudeRoleSwitch
 
     @model_validator(mode="after")
@@ -350,9 +403,68 @@ class ClaudeEscalationBudget(ClaudeConfigModel):
         return self
 
 
+class ClaudePrimaryVlmArm(ClaudeConfigModel):
+    """The window of the primary Haiku VLM arm (decision 412), all null while the arm is off.
+
+    ``authorizing_decision`` names the user decision that granted the calls; the ledger keys the
+    window on it, so a new ``arm_id`` never grants calls. ``max_window_calls`` is the profile's
+    ceiling for the whole window (SDK retries are not counted, a strict repair is) and may not
+    exceed ``AUTHORIZED_ARM_CEILINGS`` of its decision. ``job_manifest_path`` and its digest bind
+    the pre-registered jobs: a job outside the manifest is refused before any call.
+    """
+
+    authorizing_decision: StrictStr | None
+    arm_id: StrictStr | None
+    max_window_calls: StrictInt | None
+    repair_attempts: StrictInt | None
+    job_manifest_path: StrictStr | None
+    job_manifest_sha256: StrictStr | None
+
+    @property
+    def declared(self) -> bool:
+        return self.authorizing_decision is not None
+
+    @model_validator(mode="after")
+    def all_or_none(self) -> Self:
+        values = (
+            self.authorizing_decision,
+            self.arm_id,
+            self.max_window_calls,
+            self.repair_attempts,
+            self.job_manifest_path,
+            self.job_manifest_sha256,
+        )
+        if all(value is None for value in values):
+            return self
+        if any(value is None for value in values):
+            raise ValueError("claude.escalation.primary_vlm_arm declares every field or none")
+        assert self.authorizing_decision is not None and self.arm_id is not None
+        assert self.max_window_calls is not None and self.repair_attempts is not None
+        assert self.job_manifest_path is not None and self.job_manifest_sha256 is not None
+        ceiling = AUTHORIZED_ARM_CEILINGS.get(self.authorizing_decision)
+        if not CLAUDE_ARM_DECISION.fullmatch(self.authorizing_decision) or ceiling is None:
+            raise ValueError(
+                "claude.escalation.primary_vlm_arm.authorizing_decision grants no arm calls"
+            )
+        if not CLAUDE_ARM_ID.fullmatch(self.arm_id):
+            raise ValueError("claude.escalation.primary_vlm_arm.arm_id is not a valid window id")
+        if not 1 <= self.max_window_calls <= ceiling:
+            raise ValueError(
+                "claude.escalation.primary_vlm_arm.max_window_calls must be at least 1 and "
+                "within the ceiling the authorizing decision granted"
+            )
+        if self.repair_attempts not in {0, 1}:
+            raise ValueError("claude.escalation.primary_vlm_arm.repair_attempts is 0 or 1")
+        _under(self.job_manifest_path, "configs")
+        if not re.fullmatch(r"[0-9a-f]{64}", self.job_manifest_sha256):
+            raise ValueError("claude.escalation.primary_vlm_arm.job_manifest_sha256 is invalid")
+        return self
+
+
 class ClaudeEscalationSettings(ClaudeConfigModel):
-    """Explicit, labelled Claude calls: escalation when the local VLM fails (decision 236) and
-    the primary count route (R-256), under one ledger budget."""
+    """Explicit, labelled Claude calls: escalation when the local VLM fails (decision 236), the
+    primary count route (R-256) and the primary Haiku VLM arm (decision 412), under one ledger
+    budget."""
 
     enabled: StrictBool
     # One of ``claude.approved_model_ids`` with a price row (checked by ClaudeSettings).
@@ -360,12 +472,34 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
     roles: ClaudeEscalationRoles
     triggers: ClaudeEscalationTriggers
     budget: ClaudeEscalationBudget
+    # Decision 412: the arm window; declared exactly when ``roles.merged_vlm_primary`` is on.
+    primary_vlm_arm: ClaudePrimaryVlmArm
     # Decision 242: one review record per local/Claude verification disagreement.
     disagreement_directory: str = Field(min_length=1, max_length=512)
 
     @model_validator(mode="after")
     def explicit_route(self) -> Self:
         _under(self.disagreement_directory, "runs")
+        primary = self.roles.merged_vlm_primary.enabled
+        if primary != self.primary_vlm_arm.declared:
+            raise ValueError(
+                "claude.escalation.roles.merged_vlm_primary is on exactly when "
+                "claude.escalation.primary_vlm_arm is declared"
+            )
+        if primary:
+            if not self.enabled:
+                raise ValueError(
+                    "the primary VLM arm requires claude.escalation.enabled (it would "
+                    "otherwise be silently ignored)"
+                )
+            if any(
+                getattr(self.roles, role).enabled
+                for role in ("merged_vlm", "planner", "prompt_enhancement")
+            ):
+                raise ValueError(
+                    "the primary VLM arm has no local fallback: the merged_vlm, planner and "
+                    "prompt_enhancement escalation roles must be off"
+                )
         if self.enabled:
             if not any(
                 getattr(self.roles, role).enabled
@@ -378,7 +512,7 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
             fallback_roles = any(
                 getattr(self.roles, role).enabled
                 for role in CLAUDE_ESCALATION_ROLES
-                if role not in {"audit", CLAUDE_COUNT_ROLE}
+                if role not in {"audit", CLAUDE_COUNT_ROLE, CLAUDE_PRIMARY_VLM_ROLE}
             )
             if fallback_roles and not (
                 self.triggers.per_request.enabled or self.triggers.failure_rate_window.enabled
@@ -392,6 +526,20 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
         if role not in CLAUDE_ESCALATION_CALL_ROLES:
             return False
         return self.enabled and bool(getattr(self.roles, role).enabled)
+
+
+def arm_ledger_path_pinned(authorizing_decision: str, path: str) -> bool:
+    """Whether ``path`` names, exactly, the ledger the decision's window was granted in.
+
+    Compared as a normalized project path with the case kept, so a spelling that only a
+    case-insensitive or alias-tolerant file system folds onto the same file (``Runs/...``,
+    ``runs/./...``, a trailing dot) is not accepted as the pinned one either.
+    """
+
+    grant = AUTHORIZED_ARM_WINDOWS.get(authorizing_decision)
+    if grant is None or not isinstance(path, str):
+        return False
+    return PurePosixPath(path.replace("\\", "/")).as_posix() == grant.ledger_path
 
 
 def _under(value: str, directory: str) -> None:
@@ -527,6 +675,26 @@ class ClaudeSettings(ClaudeConfigModel):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold the merged_vlm call and "
                 "its repair with sdk_max_retries"
+            )
+        arm = escalation.primary_vlm_arm
+        if arm.authorizing_decision is not None and not arm_ledger_path_pinned(
+            arm.authorizing_decision, self.ledger.path
+        ):
+            # The window is counted in one ledger file; another path would open a fresh window.
+            raise ValueError(
+                "claude.ledger.path must be the ledger the authorizing decision of the primary "
+                "VLM arm granted its window in"
+            )
+        if (
+            escalation.allows(CLAUDE_PRIMARY_VLM_ROLE)
+            and arm.repair_attempts is not None
+            and escalation.budget.max_calls_per_job
+            < (1 + arm.repair_attempts) * self.attempts_per_call
+        ):
+            # The arm call and its repair are two ledger calls of one job (decision 412).
+            raise ValueError(
+                "claude.escalation.budget.max_calls_per_job cannot hold the primary VLM arm "
+                "call and its repair with sdk_max_retries"
             )
         # Every Claude call is priced into the monthly credit (decision 301b), so the enabled
         # model needs a price row whatever the call's purpose.

@@ -313,9 +313,12 @@ plain-text 503. `GET /health`, keyed `GET /ready` and `GET /v1/service-info` are
 never counted against a cap and are answered while it is full; a full cap is
 `/ready` 200 with `"saturated": true`. Refusals carry
 `Retry-After: <signals.retry_after_seconds>` (every 429 except
-`resource_limited`; a 503 only for a transient code). **The VLM gateway keeps its
-`max_open_connections` guard, so pollers count against it; size it for the
-expected number of pollers.** Wire and reasons: [contracts/README.md](../contracts/README.md)
+`resource_limited`; a 503 only for a transient code or a `/ready` that is
+`service_starting` or `service_draining`, never for a state that needs a restart).
+**The VLM gateway keeps its `max_open_connections` guard, so pollers count against
+it; at that count `/ready` and `/health` get uvicorn's plain-text 503 (no JSON, no
+`Retry-After`), which is "unknown", not "saturated". Size it for the expected
+number of pollers.** Wire and reasons: [contracts/README.md](../contracts/README.md)
 (`service-signals/1`).
 
 **Stopping a service (R3-SERVICE-RESOURCES S2).** Send SIGTERM (Linux), Ctrl+C or

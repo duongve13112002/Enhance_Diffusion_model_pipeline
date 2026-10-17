@@ -560,6 +560,12 @@ class _KnowledgeBoundaryMiddleware:
             )
         except TimeoutError:
             discard_response.set()
+            # The drain owns the slot (if one was taken) before the first await, so a failed
+            # send cannot free it while the request still runs.
+            release_capacity = False
+            drain = asyncio.create_task(self._drain_timed_out_request(task, release=counted))
+            self._draining.add(drain)
+            drain.add_done_callback(self._draining.discard)
             await _send_error(
                 send,
                 504,
@@ -567,10 +573,6 @@ class _KnowledgeBoundaryMiddleware:
                 "Knowledge service request exceeded its deadline.",
                 request_id,
             )
-            release_capacity = False
-            drain = asyncio.create_task(self._drain_timed_out_request(task))
-            self._draining.add(drain)
-            drain.add_done_callback(self._draining.discard)
         except _RequestTooLargeError:
             await _send_error(
                 send, 413, "request_too_large", "Request payload is too large.", request_id
@@ -583,11 +585,17 @@ class _KnowledgeBoundaryMiddleware:
                 "Knowledge service response exceeded its configured limit.",
                 request_id,
             )
+        except asyncio.CancelledError:
+            # The shield keeps the work task alive when only the caller is cancelled, so the
+            # slot is held until the task has really stopped (never abandoned, as in a drain).
+            task.cancel()
+            await _drain_task_nonabandoning(task)
+            raise
         finally:
             if release_capacity:
-                await self._release_capacity()
+                self._release_capacity()
 
-    async def _drain_timed_out_request(self, task: asyncio.Task[None]) -> None:
+    async def _drain_timed_out_request(self, task: asyncio.Task[None], *, release: bool) -> None:
         caller_cancelled = False
         try:
             try:
@@ -609,7 +617,8 @@ class _KnowledgeBoundaryMiddleware:
         except Exception:
             pass
         finally:
-            await self._release_capacity()
+            if release:
+                self._release_capacity()
         if caller_cancelled:
             raise asyncio.CancelledError
 
@@ -641,9 +650,11 @@ class _KnowledgeBoundaryMiddleware:
             caller_cancelled = await _drain_task_nonabandoning(task) or caller_cancelled
         return caller_cancelled
 
-    async def _release_capacity(self) -> None:
-        async with self._active_lock:
-            self._load.count -= 1
+    def _release_capacity(self) -> None:
+        # Synchronous on purpose: the loop is single-threaded and no await separates the check
+        # from the increment, so no lock is needed, and a lock wait in a ``finally`` could be
+        # cancelled away, leaking the slot.
+        self._load.count -= 1
 
     async def _serve(
         self,

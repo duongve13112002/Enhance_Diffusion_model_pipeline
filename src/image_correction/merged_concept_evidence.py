@@ -38,8 +38,9 @@ RowDropCode = Literal[
 ]
 MergedStatus = Literal["applied", "unavailable"]
 MergedRoute = Literal["local", "claude"]
-# The decision-236 labels of an escalated merged call (the count route's label is not one).
-EscalationTrigger = Literal["per_request", "failure_rate_window"]
+# The labels of a merged call that went to Claude: the two decision-236 fallbacks and the primary
+# Haiku VLM arm of decision 412 (the count route's label is none of them).
+EscalationTrigger = Literal["per_request", "failure_rate_window", "primary_vlm_route"]
 # What a repair was held to: the first reply's verdicts, or nothing (the first reply never parsed).
 RepairBaseline = Literal["first_verdicts", "none"]
 _CODE_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
@@ -113,7 +114,8 @@ class MergedEscalation(_Model):
     """The decision-236 label of a merged call that went to Claude (R3-MERGED-VLM M4).
 
     ``trigger`` says why (``per_request`` after the bounded local attempts failed with
-    ``local_failure``; ``failure_rate_window`` routed the job, so no local failure belongs to it).
+    ``local_failure``; ``failure_rate_window`` routed the job, so no local failure belongs to it;
+    ``primary_vlm_route`` is the Haiku arm of decision 412, which makes no local call at all).
     ``claude_calls`` counts the calls actually sent (the first and at most one repair; a call the
     ledger refused is not a call) and ``claude_failure`` is the closed code of the Claude side
     when it did not produce the accepted reply. ``repair_baseline`` names what a repair was held
@@ -160,7 +162,7 @@ def check_escalation_label(
     * a local reply: a label only after a window-routed Claude failure (trigger
       ``failure_rate_window`` with the Claude failure set), because that route asks Claude first
       and then runs the local attempts; a per-request escalation starts after every local attempt
-      failed, so a local reply never follows it.
+      failed, so a local reply never follows it, and the primary arm has no local reply.
 
     The label never counts more calls than the call made.
     """

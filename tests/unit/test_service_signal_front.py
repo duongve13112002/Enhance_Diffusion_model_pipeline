@@ -19,6 +19,7 @@ from starlette.testclient import TestClient
 
 from image_correction.service_boundary import InboundKeyMiddleware
 from image_correction.service_signal_front import (
+    ADVISED_READY_REASONS,
     PERMANENT_429_CODES,
     READY_REASONS,
     RETRY_AFTER_PEEK_BYTES,
@@ -118,8 +119,47 @@ def test_a_replica_that_is_not_serving_answers_503_with_a_named_reason(state: st
     assert body["ready"] is False and body["reason"] in READY_REASONS
     reading = parse_ready_reading(response.status_code, body)
     assert reading is not None and not reading.ready and not reading.capacity.accepting
-    # A 503 with a reason that advises waiting carries the profile's Retry-After.
-    assert response.headers["retry-after"] == "7"
+    # Only a state that clears without a restart carries the profile's Retry-After.
+    if body["reason"] in ADVISED_READY_REASONS:
+        assert response.headers["retry-after"] == "7"
+    else:
+        assert "retry-after" not in response.headers
+
+
+@pytest.mark.parametrize(
+    ("state", "advised"),
+    [("starting", True), ("draining", True), ("closed", False), ("failed", False)],
+)
+@pytest.mark.parametrize("ready_public", [False, True])
+def test_only_a_transient_not_ready_state_advises_waiting_even_on_the_public_route(
+    state: str, advised: bool, ready_public: bool
+) -> None:
+    app, chosen = app_for(Source(state=state), ready_public=ready_public)
+    response = keyed(app, chosen).get("/ready", headers=HEADERS)
+    assert response.status_code == 503
+    assert ("retry-after" in response.headers) is advised
+    if advised:
+        assert response.headers["retry-after"] == "7"
+    if ready_public:
+        assert response.json() == {"ready": False}
+
+
+def test_a_stranded_resource_and_an_unreadable_source_need_a_restart_and_advise_nothing() -> None:
+    app, chosen = app_for(Source(stranded=True), ready_public=True)
+    assert "retry-after" not in keyed(app, chosen).get("/ready").headers
+    source = Source()
+    source.fail = True
+    app, chosen = app_for(source)
+    assert "retry-after" not in keyed(app, chosen).get("/ready", headers=HEADERS).headers
+
+
+def test_a_ready_answer_of_every_state_is_far_below_the_body_peek_limit() -> None:
+    """Every 503 the service builds itself is small, so the peek bound never hides advice."""
+    for state in STATES:
+        extra = {"image_limits": {"max_pixels": 10_000_000}, "line_features": {"boxes": "none"}}
+        app, chosen = app_for(Source(state=state, extra=extra))
+        response = keyed(app, chosen).get("/ready", headers=HEADERS)
+        assert len(response.content) < RETRY_AFTER_PEEK_BYTES // 2
 
 
 def test_the_starting_reason_is_the_shared_code() -> None:
@@ -299,11 +339,11 @@ def test_a_503_with_a_transient_string_code_is_advised(code: str) -> None:
     assert retry_app(503, {"error": code}).get("/probe").headers["retry-after"] == "9"
 
 
-def test_a_503_not_ready_body_is_advised_by_its_reason() -> None:
-    advised = retry_app(503, {"ready": False, "reason": "service_draining"}).get("/probe")
-    assert advised.headers["retry-after"] == "9"
-    refused = retry_app(503, {"ready": False, "reason": "gpu_lease_stranded"}).get("/probe")
-    assert "retry-after" not in refused.headers
+def test_the_middleware_leaves_a_not_ready_body_to_the_ready_handler() -> None:
+    # The ready handler sets its own advice (the public body has no reason to read).
+    for reason in ("service_draining", "service_failed", "gpu_lease_stranded"):
+        refused = retry_app(503, {"ready": False, "reason": reason}).get("/probe")
+        assert "retry-after" not in refused.headers
 
 
 def test_a_429_with_a_permanent_code_gets_no_advice() -> None:
@@ -375,9 +415,14 @@ def test_a_zero_value_is_a_valid_header() -> None:
     )
 
 
-def test_every_ready_reason_advises_waiting() -> None:
-    assert READY_REASONS <= TRANSIENT_503_CODES
-    assert "cleanup_failed" in READY_REASONS
+def test_only_the_transient_ready_reasons_advise_waiting() -> None:
+    assert {SERVICE_STARTING_CODE, "service_draining"} == ADVISED_READY_REASONS
+    assert ADVISED_READY_REASONS <= READY_REASONS
+    assert ADVISED_READY_REASONS <= TRANSIENT_503_CODES
+    # A state that needs a restart is never advised, on any route.
+    needs_restart = READY_REASONS - ADVISED_READY_REASONS
+    assert needs_restart == {"service_closed", "service_failed", "cleanup_failed"}
+    assert not needs_restart & TRANSIENT_503_CODES
 
 
 # --- boundary helpers ----------------------------------------------------------------------

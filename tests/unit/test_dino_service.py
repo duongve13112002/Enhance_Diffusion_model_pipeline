@@ -940,6 +940,60 @@ def test_composition_preserves_credential_context(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ready_public", [False, True])
+async def test_the_composed_dino_app_opens_ready_only_when_its_profile_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ready_public: bool
+) -> None:
+    """S1 fix round 1 (F2): the key middleware's public set comes from the composed policy."""
+
+    from image_correction import dino_server
+    from image_correction.secrets import LoadedSecret
+    from image_correction.service_boundary import InboundSecurity
+    from tests.support.signal_doubles import signals_block
+
+    key = "TEST_ONLY_" * 8
+    monkeypatch.setattr(
+        dino_server,
+        "load_inbound_security",
+        lambda paths, **kwargs: InboundSecurity(tls_mode="none", api_key=LoadedSecret(key)),
+    )
+    monkeypatch.setattr(dino_server, "budgeted_lease_claim", lambda resolved, kind: None)
+    context = SimpleNamespace(
+        settings=SimpleNamespace(
+            signals=signals_block(ready_public=ready_public),
+            replication=lambda: Replication(True, ()),
+            # S2: the composed front builds its drain controller from this deadline.
+            scaling=SimpleNamespace(drain_deadline_seconds=30),
+        )
+    )
+    backends: list[LabelledBackend] = []
+
+    async def factory(settings: DinoSettings, root: Path, device: str) -> LabelledBackend:
+        backends.append(LabelledBackend(settings))
+        return backends[-1]
+
+    app, service, _ = dino_server.compose_dino(
+        profile(), tmp_path, factory, credential_context=cast(Any, context)
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get("/health")).status_code == 200
+        anonymous = await client.get("/ready")
+        assert anonymous.status_code == (200 if ready_public else 401)
+        if ready_public:
+            assert anonymous.json() == {"ready": True}
+        assert (await client.get("/v1/service-info")).status_code == 401
+        keyed = await client.get("/ready", headers={"Authorization": "Bearer " + key})
+        assert keyed.status_code == 200
+        # The keyed body is the capacity block, unless the profile made readiness public.
+        assert ("requests_limit" in keyed.json()) is not ready_public
+        wrong = await client.get("/ready", headers={"Authorization": "Bearer nope"})
+        assert wrong.status_code == (200 if ready_public else 401)
+    await service.close()
+
+
+@pytest.mark.asyncio
 async def test_deadline_detaches_and_later_request_survives(tmp_path: Path) -> None:
     raw = profile().model_dump()
     raw.update(request_timeout_seconds=0.1)
@@ -1108,7 +1162,8 @@ async def test_a_closed_dino_service_is_not_ready_and_not_live(tmp_path: Path) -
         ready = await client.get("/ready")
         health = await client.get("/health")
     assert ready.status_code == 503 and ready.json()["reason"] == "service_closed"
-    assert ready.headers["retry-after"] == "11"
+    # A closed service needs a restart: no advice to wait.
+    assert "retry-after" not in ready.headers
     assert health.status_code == 503
 
 

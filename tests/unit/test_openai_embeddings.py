@@ -144,8 +144,9 @@ def test_configuration_is_explicit_strict_and_rejects_unsafe_policy() -> None:
         OpenAIEmbeddingConfig.model_validate({})
     with pytest.raises(ValidationError):
         config(base_url="http://remote.example:8080/v1")
-    with pytest.raises(ValidationError):
-        config(transport_retries=1)
+    for invalid_retries in (-1, 1.0, True, "1", None):
+        with pytest.raises(ValidationError):
+            config(transport_retries=invalid_retries)
     with pytest.raises(ValidationError):
         config(backend_extension_policy="allow")
     with pytest.raises(ValidationError):
@@ -162,6 +163,7 @@ def test_configuration_is_explicit_strict_and_rejects_unsafe_policy() -> None:
         max_response_bytes=8_192,
     )
     assert overridden.dimensions is None
+    assert config(transport_retries=3).transport_retries == 3
     assert overridden.max_batch_size == overridden.max_concurrent_requests == 3
     assert overridden.request_timeout_seconds == 1.25
 
@@ -966,7 +968,30 @@ def test_sync_credential_callback_fails_closed(credential: object) -> None:
         embedding_module._validated_credential(credential)
 
 
-def test_official_synchronous_transport_disables_retries_redirects_and_extensions(
+def test_official_transports_pass_the_configured_retries_to_the_sdk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # R3 Batch 6 (decision 315): ``transport_retries`` is the SDK ``max_retries`` of both
+    # transports; every attempt keeps the same timeout, redirect and proxy settings.
+    instances: list[Any] = []
+
+    class FakeClient:
+        def __init__(self, **kwargs: Any) -> None:
+            self.arguments = kwargs
+            instances.append(self)
+
+    monkeypatch.setattr(openai, "OpenAI", FakeClient)
+    monkeypatch.setattr(openai, "AsyncOpenAI", FakeClient)
+    monkeypatch.setattr(openai, "DefaultHttpxClient", lambda **kwargs: SimpleNamespace())
+    monkeypatch.setattr(openai, "DefaultAsyncHttpxClient", lambda **kwargs: SimpleNamespace())
+    embedding_module._OfficialEmbeddingTransport(config(transport_retries=2), lambda: SECRET)
+    embedding_module._OfficialAsyncEmbeddingTransport(config(transport_retries=3), lambda: SECRET)
+
+    assert [item.arguments["max_retries"] for item in instances] == [2, 3]
+    assert {item.arguments["timeout"] for item in instances} == {0.5}
+
+
+def test_official_synchronous_transport_disables_redirects_and_extensions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[dict[str, Any]] = []

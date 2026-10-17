@@ -735,7 +735,17 @@ def _settings(
         correction = SimpleNamespace(
             service=SimpleNamespace(enabled=True), review=SimpleNamespace(mode=mode)
         )
-    return SimpleNamespace(correction=correction, generation_pipeline=pipeline, claude=None)
+    return SimpleNamespace(
+        correction=correction,
+        generation_pipeline=pipeline,
+        claude=None,
+        # The fields the run's VLM arm label reads (decision 412); no arm is configured.
+        verification=SimpleNamespace(provider_id="local_vlm", model_id=None),
+        count_verification=None,
+        merged_vlm=None,
+        vlm_diagnostic=None,
+        placement_planning=None,
+    )
 
 
 def _wire(

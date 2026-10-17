@@ -347,9 +347,19 @@ def create_vlm_gateway_app(
         nonlocal active
         if active >= settings.max_concurrent_requests:
             return _error(429, "overloaded")
-        active += 1
         deadline = clock() + settings.request_timeout_seconds
         cancel = threading.Event()
+        # Taken last, directly before the ``try``: nothing between the count and its release
+        # can raise.
+        active += 1
+        release_now = True
+
+        def return_slot(worker: asyncio.Future[tuple[int, bytes]]) -> None:
+            nonlocal active
+            active -= 1
+            if not worker.cancelled():
+                worker.exception()
+
         try:
             async with asyncio.timeout(settings.request_timeout_seconds):
                 body = await _bounded_body(request, settings.max_request_bytes)
@@ -359,9 +369,20 @@ def create_vlm_gateway_app(
                     forwarded = validate_gateway_request(body, policy)
                 except _RejectedRequestError as rejected:
                     return _error(400, rejected.code)
-                status, payload = await asyncio.to_thread(
-                    _forward, pool, upstream_post, forwarded, deadline, cancel, clock, settings
+                forwarding = asyncio.ensure_future(
+                    asyncio.to_thread(
+                        _forward, pool, upstream_post, forwarded, deadline, cancel, clock, settings
+                    )
                 )
+                try:
+                    status, payload = await asyncio.shield(forwarding)
+                except asyncio.CancelledError:
+                    # A running thread cannot be interrupted, so it keeps the slot until it
+                    # ends; the handler does not wait for it.
+                    cancel.set()
+                    release_now = False
+                    forwarding.add_done_callback(return_slot)
+                    raise
         except TimeoutError:
             cancel.set()
             return _error(504, "deadline_exceeded")
@@ -380,7 +401,8 @@ def create_vlm_gateway_app(
         except (QwenServiceError, httpx.HTTPError):
             return _error(503, "upstream_unavailable")
         finally:
-            active -= 1
+            if release_now:
+                active -= 1
         if status == 200:
             try:
                 if not _is_json_object(payload):

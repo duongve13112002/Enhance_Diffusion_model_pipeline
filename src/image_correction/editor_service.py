@@ -206,6 +206,7 @@ class _EndpointAdmission:
     """Non-blocking admission held across upload, validation, and compute."""
 
     def __init__(self, capacity: int) -> None:
+        self.capacity = capacity
         self._semaphore = threading.BoundedSemaphore(capacity)
         self._lock = threading.Lock()
         self._active = 0
@@ -1841,9 +1842,16 @@ def _registry_factory_from_settings(
 class _EditorSignals:
     """The editor service's counters for ``service-signals/1`` (every unit is one request)."""
 
-    def __init__(self, service: EditorManagedService, admission: _EndpointAdmission) -> None:
+    def __init__(
+        self,
+        service: EditorManagedService,
+        admission: _EndpointAdmission,
+        global_admission: _EndpointAdmission | None = None,
+    ) -> None:
         self._service = service
         self._admission = admission
+        # The capacity-one mask-free projection: a global edit needs both slots (decision 300).
+        self._global_admission = global_admission
 
     def counters(self) -> SignalCounters:
         service = self._service
@@ -1855,10 +1863,20 @@ class _EditorSignals:
             # A scheduler or worker that could not start refuses work until a restart.
             state = "failed"
         snapshot = service.snapshot()
+        # ``requests_free`` is what the next request is sure to find. While the global
+        # projection's own slot is taken, a mask-free edit is refused although the endpoint still
+        # has room, so no room is promised: the endpoint count alone would overstate it.
+        limit = config.max_concurrent_requests
+        free = limit - self._admission.active
+        if (
+            self._global_admission is not None
+            and self._global_admission.active >= self._global_admission.capacity
+        ):
+            free = 0
         return SignalCounters(
             state=state,
-            requests_limit=config.max_concurrent_requests,
-            requests_active=self._admission.active,
+            requests_limit=limit,
+            requests_active=limit - max(free, 0),
             queue_limit=config.max_queue_size,
             queue_depth=snapshot.queue_depth,
             slots_total=config.worker_count,
@@ -2025,7 +2043,7 @@ def create_editor_app(
         else _EndpointAdmission(service.global_capabilities.max_concurrent_requests)
     )
 
-    source = _EditorSignals(service, endpoint_admission)
+    source = _EditorSignals(service, endpoint_admission, global_admission)
     front = None if signals is None else signals.front("local-editor", source)
 
     def released() -> bool:

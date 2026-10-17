@@ -603,6 +603,108 @@ def test_a_drained_gateway_refuses_new_chats_with_retry_after() -> None:
     assert_draining_refusal(refused, RETRY_AFTER_SECONDS)
 
 
+def test_gateway_admission_is_returned_by_every_ending_of_a_chat_request() -> None:
+    """S1 fix round 1 (class 13): a refusal, a success, an upstream fault and a deadline."""
+
+    modes = ["ok", "fault", "slow"]
+    release = threading.Event()
+
+    def upstream(*_args: Any, **_kwargs: Any) -> tuple[int, bytes]:
+        mode = modes.pop(0)
+        if mode == "fault":
+            raise QwenServiceError("replica failed")
+        if mode == "slow":
+            release.wait(timeout=5)
+        return 200, reply()
+
+    app = signalled_gateway(_FakePool(), upstream, request_timeout_seconds=0.3)
+    try:
+        with TestClient(app) as client:
+
+            def active() -> int:
+                return int(client.get("/ready", headers=AUTH).json()["requests_active"])
+
+            def post(**kwargs: Any) -> int:
+                return client.post("/v1/chat/completions", headers=AUTH, **kwargs).status_code
+
+            assert post(content=b"{") == 400 and active() == 0
+            assert post(json=chat()) == 200 and active() == 0
+            assert post(json=chat()) == 503 and active() == 0
+            # The upstream thread cannot be interrupted: it keeps the slot until it ends.
+            assert post(json=chat()) == 504 and active() == 1
+            release.set()
+            for _ in range(100):
+                if active() == 0:
+                    break
+                time.sleep(0.02)
+            assert active() == 0
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_does_not_free_the_slot_of_a_running_upstream_call() -> None:
+    """S1 fix round 2 (class 13): the cap counts running work, not waiting handlers."""
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def held(*_args: Any, **_kwargs: Any) -> tuple[int, bytes]:
+        entered.set()
+        release.wait(timeout=5)
+        return 200, reply()
+
+    app = signalled_gateway(_FakePool(), held, request_timeout_seconds=10.0)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gateway"
+        ) as client:
+            post = asyncio.create_task(
+                client.post("/v1/chat/completions", json=chat(), headers=AUTH)
+            )
+            for _ in range(250):
+                if entered.is_set():
+                    break
+                await asyncio.sleep(0.02)
+            assert entered.is_set()
+            post.cancel()
+            await asyncio.gather(post, return_exceptions=True)
+            held_ready = (await client.get("/ready", headers=AUTH)).json()
+            assert held_ready["requests_active"] == 1
+            release.set()
+            for _ in range(250):
+                ready = (await client.get("/ready", headers=AUTH)).json()
+                if ready["requests_active"] == 0:
+                    break
+                await asyncio.sleep(0.02)
+            assert ready["requests_active"] == 0
+    finally:
+        release.set()
+
+
+def test_gateway_admission_is_not_taken_before_the_deadline_is_computed() -> None:
+    """A clock that fails must not leave the count raised: the slot is taken last."""
+
+    def broken_clock() -> float:
+        raise RuntimeError("clock failed")
+
+    context = SignalContext(SignalPolicy(RETRY_AFTER_SECONDS, False, False), Replication(True, ()))
+    app = create_vlm_gateway_app(
+        _FakePool(),
+        gateway_settings(),
+        policy=request_policy(),
+        upstream_post=lambda *_a, **_k: (200, reply()),
+        clock=broken_clock,
+        signals=context,
+    )
+    security = InboundSecurity(tls_mode="none", api_key=LoadedSecret(DUMMY_KEY))
+    keyed = wrap_inbound_app(app, security, bearer=True, public_paths=context.policy.public_paths)
+    with TestClient(keyed, raise_server_exceptions=False) as client:
+        failed = client.post("/v1/chat/completions", json=chat(), headers=AUTH)
+        assert failed.status_code == 500
+        assert client.get("/ready", headers=AUTH).json()["requests_active"] == 0
+
+
 def test_gateway_ready_is_keyed_and_health_stays_public() -> None:
     with TestClient(signalled_gateway(_FakePool(), lambda *_a, **_k: (200, reply()))) as client:
         assert client.get("/health").status_code == 200

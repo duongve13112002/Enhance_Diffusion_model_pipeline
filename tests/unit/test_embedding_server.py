@@ -427,7 +427,7 @@ def test_external_profile_cannot_compose_managed_service(
         ({"max_concurrent_requests": 5}, "scheduler concurrency"),
         ({"request_timeout_seconds": 59.0}, "inference deadline"),
         ({"cleanup_timeout_seconds": 65.0}, "cleanup deadline"),
-        ({"server_workers": 2}, "per-process readiness cannot describe N workers"),
+        ({"server_workers": 1}, "Extra inputs"),
         ({"proxy_headers_enabled": True}, "exactly in proxy TLS mode"),
         ({"server_graceful_shutdown_seconds": 4}, "cover"),
     ],
@@ -458,7 +458,6 @@ def test_disabled_embedding_service_rejects_claimed_resources() -> None:
             max_concurrent_requests=None,
             request_timeout_seconds=None,
             cleanup_timeout_seconds=None,
-            server_workers=None,
             server_backlog=None,
             keep_alive_timeout_seconds=None,
             server_graceful_shutdown_seconds=None,
@@ -778,6 +777,43 @@ def test_a_non_default_retry_after_and_public_ready_reach_the_embedding_service(
     assert metrics.status_code == 200 and "service_ready" in metrics.text
 
 
+@pytest.mark.parametrize("ready_public", [False, True])
+def test_the_composed_embedding_app_opens_ready_only_when_its_profile_says_so(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch, ready_public: bool
+) -> None:
+    """S1 fix round 1 (F2): the key middleware's public set comes from the composed policy."""
+
+    from image_correction import embedding_server
+    from image_correction.secrets import LoadedSecret
+    from image_correction.service_boundary import InboundSecurity
+
+    key = "TEST_ONLY_" * 8
+    monkeypatch.setattr(
+        embedding_server,
+        "load_inbound_security",
+        lambda paths, **kwargs: InboundSecurity(tls_mode="none", api_key=LoadedSecret(key)),
+    )
+    payload = embedding_service_payload(project_root)
+    payload["signals"] = {
+        "retry_after_seconds": 5,
+        "metrics_enabled": False,
+        "ready_public": ready_public,
+    }
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
+    composition = compose_managed_embedding_service(resolved, backend_factory=RecordingFactory())
+    with TestClient(composition.app) as client:
+        assert client.get("/health").status_code == 200
+        anonymous = client.get("/ready")
+        assert anonymous.status_code == (200 if ready_public else 401)
+        if ready_public:
+            assert anonymous.json() == {"ready": True}
+        assert client.get("/v1/service-info").status_code == 401
+        keyed = client.get("/ready", headers={"Authorization": "Bearer " + key})
+        assert keyed.status_code == 200
+        # The keyed body is the capacity block, unless the profile made readiness public.
+        assert ("requests_limit" in keyed.json()) is not ready_public
+
+
 def test_a_backend_cleanup_failure_makes_the_embedding_service_not_ready(
     project_root: Path, project_tmp: Path
 ) -> None:
@@ -804,7 +840,8 @@ def test_a_backend_cleanup_failure_makes_the_embedding_service_not_ready(
         ready = client.get("/ready")
         assert ready.status_code == 503
         assert ready.json()["reason"] == "service_failed" and ready.json()["state"] == "failed"
-        assert ready.headers["retry-after"] == "5"
+        # A failed cleanup needs a restart: no advice to wait.
+        assert "retry-after" not in ready.headers
         assert client.get("/health").status_code == 503
 
 

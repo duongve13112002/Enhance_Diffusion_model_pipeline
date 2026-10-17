@@ -212,8 +212,8 @@ class DinoBoundary(_EmbeddingBoundaryMiddleware):
             raise
         finally:
             if counted:
-                async with self._lock:
-                    self._load.count -= 1
+                # Synchronous: a lock wait here could be cancelled away, leaking the slot.
+                self._load.count -= 1
 
 
 class _DinoSignals:
