@@ -129,6 +129,51 @@ async def test_admission_cap_reports_saturation_and_refusals_advise_retry(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_job_returns_its_admission_and_the_next_one_is_admitted(
+    project_tmp: Path,
+) -> None:
+    """S1 fix round 1 (class 13): the load is the owned-task registry, so it cannot drift."""
+
+    runtime = composed_runtime(project_tmp)
+    source = png_bytes()
+    release = asyncio.Event()
+
+    async def block(_invocation: object) -> object:
+        await release.wait()
+        raise RuntimeError("test failure")
+
+    runtime._requirements.coordinator.run = block  # type: ignore[method-assign]
+    app, _context_unused = _app(project_tmp, runtime, concurrent=2, queued=0)
+    async with (
+        app.router.lifespan_context(app),
+        _client(app) as client,
+    ):
+        try:
+            first = [
+                await client.post("/v1/correction/jobs", files=multipart(source, name), headers=KEY)
+                for name in ("ret-0", "ret-1")
+            ]
+            assert [item.status_code for item in first] == [202, 202]
+            assert (await client.get("/ready")).json()["requests_active"] == 2
+            refused = await client.post(
+                "/v1/correction/jobs", files=multipart(source, "ret-2"), headers=KEY
+            )
+            assert refused.status_code == 429
+            release.set()
+            for _ in range(400):
+                if (await client.get("/ready")).json()["requests_active"] == 0:
+                    break
+                await asyncio.sleep(0.01)
+            assert (await client.get("/ready")).json()["requests_active"] == 0
+            again = await client.post(
+                "/v1/correction/jobs", files=multipart(source, "ret-3"), headers=KEY
+            )
+            assert again.status_code == 202
+        finally:
+            release.set()
+
+
+@pytest.mark.asyncio
 async def test_closed_dispatcher_is_draining_and_still_answers_signals(
     project_tmp: Path,
 ) -> None:
@@ -141,6 +186,8 @@ async def test_closed_dispatcher_is_draining_and_still_answers_signals(
         ready = await client.get("/ready")
         assert ready.status_code == 503
         assert ready.json()["ready"] is False and ready.json()["reason"] == "service_draining"
+        # Draining is transient: it advises waiting, unlike a state that needs a restart.
+        assert ready.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
         assert (await client.get("/health")).status_code == 200
 
 

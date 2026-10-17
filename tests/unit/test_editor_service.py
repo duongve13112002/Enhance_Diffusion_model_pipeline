@@ -824,6 +824,40 @@ async def test_editor_signals_are_keyed_outside_the_cap_and_the_cap_refuses_with
 
 
 @pytest.mark.asyncio
+async def test_editor_admission_is_returned_by_a_refusal_a_failure_and_a_success() -> None:
+    """S1 fix round 1 (class 13): the one capacity-one slot is free after every ending."""
+
+    from image_correction.service_signal_front import SignalContext, SignalPolicy
+    from image_correction.service_signals import Replication
+
+    managed = service(1, tracker())
+    signals = SignalContext(SignalPolicy(19, False, False), Replication(True, ()))
+    app = create_editor_app(managed, authorization_value="Bearer service-test", signals=signals)
+    auth = {"Authorization": "Bearer service-test"}
+    request = make_request("request-complete", active_capabilities=managed.capabilities)
+
+    async def active(client: httpx.AsyncClient) -> int:
+        return int((await client.get("/ready", headers=auth)).json()["requests_active"])
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            invalid = await client.post(
+                "/v1/edit",
+                headers=auth,
+                files={"metadata": ("request.json", b"{}", "application/json")},
+            )
+            assert 400 <= invalid.status_code < 500 and await active(client) == 0
+            unauthorized = await client.post("/v1/edit", files=_edit_files(request))
+            assert unauthorized.status_code == 401 and await active(client) == 0
+            served = await client.post("/v1/edit", headers=auth, files=_edit_files(request))
+            assert served.status_code == 200 and await active(client) == 0
+    finally:
+        managed.close()
+
+
+@pytest.mark.asyncio
 async def test_a_closed_editor_service_is_not_ready_and_not_live() -> None:
     from image_correction.service_signal_front import SignalContext, SignalPolicy
     from image_correction.service_signals import Replication
@@ -838,5 +872,6 @@ async def test_a_closed_editor_service_is_not_ready_and_not_live() -> None:
         ready = await client.get("/ready", headers={"Authorization": "Bearer service-test"})
         health = await client.get("/health")
     assert ready.status_code == 503 and ready.json()["reason"] == "service_closed"
-    assert ready.headers["retry-after"] == "19"
+    # A closed service needs a restart: no advice to wait.
+    assert "retry-after" not in ready.headers
     assert health.status_code == 503 and health.json()["status"] == "unhealthy"

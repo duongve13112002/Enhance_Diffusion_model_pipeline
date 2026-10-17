@@ -326,9 +326,11 @@ def create_vlm_gateway_app(
         nonlocal active
         if active >= settings.max_concurrent_requests:
             return _error(429, "overloaded")
-        active += 1
         deadline = clock() + settings.request_timeout_seconds
         cancel = threading.Event()
+        # Taken last, directly before the ``try``: nothing between the count and its release
+        # can raise.
+        active += 1
         try:
             async with asyncio.timeout(settings.request_timeout_seconds):
                 body = await _bounded_body(request, settings.max_request_bytes)

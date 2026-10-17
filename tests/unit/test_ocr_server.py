@@ -400,6 +400,40 @@ async def test_every_route_but_health_needs_the_inbound_key() -> None:
 # --- composition and launcher -----------------------------------------------------------
 
 
+@pytest.mark.parametrize("ready_public", [False, True])
+async def test_the_composed_ocr_app_opens_ready_only_when_its_profile_says_so(
+    monkeypatch: pytest.MonkeyPatch, ready_public: bool
+) -> None:
+    """S1 fix round 1 (F2): the key middleware's public set comes from the composed policy."""
+
+    from image_correction.config import SignalsSettings
+
+    monkeypatch.setattr(
+        ocr_server,
+        "load_inbound_security",
+        lambda paths, **kwargs: InboundSecurity(tls_mode="none", api_key=LoadedSecret(KEY)),
+    )
+    base = resolved_for(VLM)
+    signals = SignalsSettings(
+        retry_after_seconds=5, metrics_enabled=False, ready_public=ready_public
+    )
+    resolved = replace(base, settings=base.settings.model_copy(update={"signals": signals}))
+    settings = require_ocr_service_settings(resolved)
+    app, service, _ = ocr_server.compose_ocr(resolved, FakeBackend(settings, vlm_answer))
+    async with client(app) as http:
+        assert (await http.get("/health")).status_code == 200
+        anonymous = await http.get("/ready")
+        assert anonymous.status_code == (200 if ready_public else 401)
+        if ready_public:
+            assert anonymous.json() == {"ready": True}
+        assert (await http.get("/v1/service-info")).status_code == 401
+        keyed = await http.get("/ready", headers={"Authorization": f"Bearer {KEY}"})
+        assert keyed.status_code == 200
+        # The keyed body is the capacity block, unless the profile made readiness public.
+        assert ("requests_limit" in keyed.json()) is not ready_public
+    await service.close()
+
+
 def resolved_for(name: str, **changes: Any) -> Any:
     resolved = load_ocr_service_settings(ROOT / f"configs/services/{name}.example.yaml", ROOT)
     if not changes:
@@ -559,7 +593,8 @@ async def test_a_closed_ocr_service_is_not_ready() -> None:
     async with client(app) as http:
         ready = await http.get("/ready")
     assert ready.status_code == 503 and ready.json()["reason"] == "service_closed"
-    assert ready.headers["retry-after"] == "5"
+    # A closed service needs a restart: no advice to wait.
+    assert "retry-after" not in ready.headers
 
 
 def test_the_launcher_loads_the_profile_and_serves_it(monkeypatch: pytest.MonkeyPatch) -> None:

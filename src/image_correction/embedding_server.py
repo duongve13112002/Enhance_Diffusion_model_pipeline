@@ -273,8 +273,8 @@ class _EmbeddingBoundaryMiddleware:
             await _send_error(send, 502, "response_too_large", request_id)
         finally:
             if counted:
-                async with self._lock:
-                    self._load.count -= 1
+                # Synchronous: a lock wait here could be cancelled away, leaking the slot.
+                self._load.count -= 1
 
     async def _serve(
         self,

@@ -402,9 +402,11 @@ def test_service_factory_rejects_missing_verified_snapshot_before_process_creati
 SIGNAL_KEY = "TEST_ONLY_sam3_key"
 
 
-def _segment_files(item: SamWorkItem) -> dict[str, tuple[str, bytes, str]]:
+def _segment_files(
+    item: SamWorkItem, timeout_seconds: float = 20.0
+) -> dict[str, tuple[str, bytes, str]]:
     # A long per-request deadline: the held requests must outlive the checks made meanwhile.
-    request = item.request.model_copy(update={"timeout_seconds": 20.0})
+    request = item.request.model_copy(update={"timeout_seconds": timeout_seconds})
     return {
         "metadata": ("metadata.json", request.model_dump_json().encode(), "application/json"),
         "image": ("source.png", item.image_bytes, "image/png"),
@@ -472,6 +474,65 @@ async def test_sam3_signals_are_keyed_outside_the_cap_and_refusals_advise_retry(
 
 
 @pytest.mark.asyncio
+async def test_sam3_admission_is_returned_by_every_ending_of_a_segment_request() -> None:
+    """S1 fix round 1 (class 13): a refusal, a failure and a deadline each free the one slot."""
+
+    gate = threading.Event()
+    calls = 0
+
+    class ScriptedAdapter(FakeAdapter):
+        def process_batch(self, items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("synthetic failure")
+            if calls == 2:
+                assert gate.wait(timeout=10)
+            return super().process_batch(items)
+
+    capped = replace(
+        config(), max_concurrent_requests=1, max_batch_size=1, request_deadline_seconds=20.0
+    )
+    service = Sam3ManagedService(capped, lambda _: ScriptedAdapter())
+    signals = SignalContext(SignalPolicy(13, False, False), Replication(True, ()))
+    app = service_module.create_sam3_app(
+        service,
+        provenance=response(work_item(1)).provenance,
+        authorization_value=SIGNAL_KEY,
+        signals=signals,
+    )
+    auth = {"Authorization": SIGNAL_KEY}
+
+    async def active(client: httpx.AsyncClient) -> int:
+        return int((await client.get("/ready", headers=auth)).json()["requests_active"])
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            invalid = await client.post(
+                "/v1/segment",
+                files={"metadata": ("metadata.json", b"{}", "application/json")},
+                headers=auth,
+            )
+            assert 400 <= invalid.status_code < 500 and await active(client) == 0
+            failed = await client.post(
+                "/v1/segment", files=_segment_files(work_item(1)), headers=auth
+            )
+            assert failed.status_code == 500 and await active(client) == 0
+            late = await client.post(
+                "/v1/segment", files=_segment_files(work_item(2), 0.3), headers=auth
+            )
+            assert late.status_code == 504 and await active(client) == 0
+            gate.set()
+            ok = await client.post("/v1/segment", files=_segment_files(work_item(3)), headers=auth)
+            assert ok.status_code == 200 and await active(client) == 0
+    finally:
+        gate.set()
+        service.close()
+
+
+@pytest.mark.asyncio
 async def test_a_closed_sam3_service_is_not_ready_and_not_live() -> None:
     service = Sam3ManagedService(config(), lambda _: FakeAdapter())
     signals = SignalContext(SignalPolicy(13, False, False), Replication(True, ()))
@@ -485,7 +546,8 @@ async def test_a_closed_sam3_service_is_not_ready_and_not_live() -> None:
         ready = await client.get("/ready")
         health = await client.get("/health")
     assert ready.status_code == 503 and ready.json()["reason"] == "service_closed"
-    assert ready.headers["retry-after"] == "13"
+    # A closed service needs a restart: no advice to wait.
+    assert "retry-after" not in ready.headers
     assert health.status_code == 503 and health.json()["status"] == "unhealthy"
 
 
