@@ -82,12 +82,11 @@ def test_unencodable_path_fails_closed_before_any_child_starts(
         acl.encode_powershell_path(lone)
     started: list[object] = []
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: started.append(a))
-    monkeypatch.setattr(secrets_module, "trusted_powershell", lambda: Path("native-test-double"))
     monkeypatch.setattr(driver, "trusted_powershell", lambda: Path("native-test-double"))
-    monkeypatch.setattr(secrets_module, "trusted_powershell_environment", lambda: {})
     monkeypatch.setattr(driver, "trusted_powershell_environment", lambda: {})
-    monkeypatch.setattr(secrets_module, "trusted_powershell_working_directory", lambda: tmp_path)
     monkeypatch.setattr(driver, "trusted_powershell_working_directory", lambda: tmp_path)
+    # The loader no longer starts a child: its native read refuses (or the OS reports no such
+    # file) and never reaches a process.
     with pytest.raises(ValueError):
         SecretLoader._read_windows_security(Path(lone))
     with pytest.raises(ValueError):
@@ -121,11 +120,9 @@ def test_every_powershell_call_site_sends_ascii_line_with_explicit_codec(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     path = tmp_path / name
-    probe = _capture(monkeypatch, tmp_path, secrets_module)
-    SecretLoader._read_windows_security(path)
     apply = _capture(monkeypatch, tmp_path, driver)
     driver._restrict_windows_file_permissions(path)
-    for command, kwargs in (*probe, *apply):
+    for command, kwargs in apply:
         # No path on the command line, an ASCII-only script, and an ASCII stdin line.
         assert all(str(path) not in argument for argument in command)
         assert command[-1].isascii() and acl.POWERSHELL_READ_PATH in command[-1]
@@ -135,7 +132,7 @@ def test_every_powershell_call_site_sends_ascii_line_with_explicit_codec(
         assert kwargs["errors"] == acl.POWERSHELL_PIPE_ERRORS
         assert "text" not in kwargs and "universal_newlines" not in kwargs
         assert _child_view(kwargs["input"], "cp437") == str(path)
-    assert len(probe) == 1 and len(apply) == 1
+    assert len(apply) == 1
 
 
 def _subprocess_calls() -> list[tuple[str, ast.Call]]:
@@ -156,8 +153,8 @@ def _subprocess_calls() -> list[tuple[str, ast.Call]]:
 
 def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None:
     # Sibling sweep guard (Class A). Text input to a child exists only at the reviewed
-    # PowerShell DACL sites (the secret loader, the B3 smoke and the curator PIN file), all
-    # through the shared ASCII encoder and explicit codec. Any other
+    # PowerShell DACL write sites (the B3 smoke and the curator PIN file; the secret loader reads
+    # natively and starts no child), all through the shared ASCII encoder and codec. Any other
     # text-mode call may only read ASCII output and must not feed a path to the child;
     # worker pipes are binary. A new site fails here until it is reviewed.
     calls = _subprocess_calls()
@@ -172,9 +169,7 @@ def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None
             assert not {"text", "universal_newlines", "encoding"} & set(keywords)
             continue
         if "input" in keywords:
-            assert module in {"secrets.py", "b3_cluster_smoke.py", "knowledge_curator_pin.py"}, (
-                module
-            )
+            assert module in {"b3_cluster_smoke.py", "knowledge_curator_pin.py"}, module
             assert ast.unparse(keywords["input"]) == "encode_powershell_path(path)"
             assert ast.unparse(keywords["encoding"]) == "POWERSHELL_PIPE_ENCODING"
             assert "text" not in keywords and "universal_newlines" not in keywords

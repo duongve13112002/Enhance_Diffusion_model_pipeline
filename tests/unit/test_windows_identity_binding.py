@@ -1,17 +1,14 @@
 """One SID, two spellings: the SDDL alias and the canonical string must bind to one user.
 
-``Get-Acl().Sddl`` renders some account SIDs as aliases (built-in Administrator as ``LA``,
-Guest ``LG``, LocalService ``LS``, NetworkService ``NS``, SYSTEM ``SY``). The probe derives
-the current SID in that same spelling and the validator trusts only that derived token.
+The OS renders some account SIDs as aliases (built-in Administrator as ``LA``,
+Guest ``LG``, LocalService ``LS``, NetworkService ``NS``, SYSTEM ``SY``). The native reader
+derives the current SID in that same spelling and the validator trusts only that token.
 """
 
 from __future__ import annotations
 
+import ctypes
 import os
-import subprocess
-from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -94,69 +91,6 @@ def test_current_identity_that_does_not_bind_refuses_everything(sid: str, token:
     assert not _restricted("O:SYG:SYD:P(A;;FA;;;SY)", sid, token)
 
 
-_GOOD_SDDL = "O:BAG:BAD:P(A;;FA;;;LA)"
-
-
-def _probe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stdout: str, code: int = 0) -> None:
-    monkeypatch.setattr(
-        subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=code, stdout=stdout)
-    )
-    monkeypatch.setattr(secrets_module, "trusted_powershell", lambda: Path("native-test-double"))
-    monkeypatch.setattr(secrets_module, "trusted_powershell_environment", lambda: {})
-    monkeypatch.setattr(secrets_module, "trusted_powershell_working_directory", lambda: tmp_path)
-
-
-def test_probe_accepts_a_well_formed_three_line_reply(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _probe(monkeypatch, tmp_path, f"{_GOOD_SDDL}\n{_RID500}\nLA\n")
-    assert SecretLoader._read_windows_security(tmp_path / "dummy") == (_GOOD_SDDL, _RID500, "LA")
-
-
-@pytest.mark.parametrize(
-    "stdout,code",
-    [
-        (f"{_GOOD_SDDL}\n{_RID500}\n", 0),
-        (f"{_GOOD_SDDL}\n", 0),
-        ("", 0),
-        (f"{_GOOD_SDDL}\n{_RID500}\nLA\nextra\n", 0),
-        (f"{_GOOD_SDDL}\n{_RID500}\ngarbage\n", 0),
-        (f"{_GOOD_SDDL}\n{_RID500}\nWD\n", 0),
-        (f"{_GOOD_SDDL}\n{_USER}\nLA\n", 0),
-        (f"{_GOOD_SDDL}\n{_RID500}\nS-1-5-21-1-2-3-500\n", 0),
-        (f"{_GOOD_SDDL}\nnot-a-sid\nnot-a-sid\n", 0),
-        ("no-dacl\n" + f"{_RID500}\nLA\n", 0),
-        (f"{_GOOD_SDDL}\n{_RID500}\nLA\n", 1),
-    ],
-)
-def test_probe_output_contract_fails_closed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stdout: str, code: int
-) -> None:
-    _probe(monkeypatch, tmp_path, stdout, code)
-    with pytest.raises(ValueError, match="could not be verified"):
-        SecretLoader._read_windows_security(tmp_path / "dummy")
-
-
-def test_probe_script_stops_on_error_and_derives_the_sddl_spelling(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    commands: list[list[str]] = []
-
-    def run(command: list[str], **kwargs: Any) -> Any:
-        commands.append(command)
-        return SimpleNamespace(returncode=0, stdout=f"{_GOOD_SDDL}\n{_RID500}\nLA\n")
-
-    _probe(monkeypatch, tmp_path, "")
-    monkeypatch.setattr(subprocess, "run", run)
-    SecretLoader._read_windows_security(tmp_path / "dummy")
-    script = commands[0][-1]
-    # A malformed stdin line must stop the script instead of printing only the SID.
-    assert script.startswith("& { $ErrorActionPreference='Stop'; ")
-    assert script.isascii() and acl.POWERSHELL_READ_PATH in script
-    assert "RawSecurityDescriptor]::new('O:'+$identity.User.Value+'D:')" in script
-    assert ".GetSddlForm('Owner').Substring(2)" in script
-
-
 def test_alias_table_matches_only_the_shape_each_alias_stands_for() -> None:
     for alias, sid in [*_ALIASED, ("SY", "S-1-5-18")]:
         assert secrets_module._CURRENT_IDENTITY_ALIASES[alias].fullmatch(sid)
@@ -169,33 +103,31 @@ def test_alias_table_matches_only_the_shape_each_alias_stands_for() -> None:
 
 @pytest.mark.skipif(os.name != "nt", reason="real Windows SID-to-SDDL conversion")
 def test_real_converter_spells_accounts_as_the_alias_table_expects() -> None:
-    """Runs the shipped derivation expression through real Windows PowerShell."""
+    """Runs the shipped native SID-to-SDDL derivation on well-known and machine-sibling SIDs."""
 
-    script = (
-        "& { $ErrorActionPreference='Stop'; "
-        "function Token($s) { ([Security.AccessControl.RawSecurityDescriptor]::new("
-        "'O:'+$s+'D:')).GetSddlForm('Owner').Substring(2) }; "
-        "foreach ($s in 'S-1-5-18','S-1-5-19','S-1-5-20') { \"$s=\" + (Token $s) }; "
-        "try { foreach ($u in Get-LocalUser) { if ($u.SID.Value -match '-(500|501)$') { "
-        '"$($u.SID.Value)=" + (Token $u.SID.Value) } } } catch { } }'
+    advapi = ctypes.WinDLL(  # type: ignore[attr-defined]
+        "advapi32.dll", use_last_error=True, winmode=0x800
     )
-    completed = subprocess.run(
-        [str(acl.trusted_powershell()), "-NoProfile", "-NonInteractive", "-Command", script],
-        capture_output=True,
-        encoding=acl.POWERSHELL_PIPE_ENCODING,
-        errors=acl.POWERSHELL_PIPE_ERRORS,
-        check=True,
-        timeout=60,
-        env=acl.trusted_powershell_environment(),
-        cwd=acl.trusted_powershell_working_directory(),
-    )
-    pairs = dict(line.split("=", 1) for line in completed.stdout.split() if "=" in line)
-    assert pairs["S-1-5-18"] == "SY"
-    assert pairs["S-1-5-19"] == "LS"
-    assert pairs["S-1-5-20"] == "NS"
-    for sid, token in pairs.items():
+    pointer = ctypes.POINTER(ctypes.c_void_p)
+    advapi.ConvertStringSidToSidW.argtypes = [ctypes.c_wchar_p, pointer]
+    advapi.ConvertStringSidToSidW.restype = ctypes.c_int
+    functions = acl._functions()
+    current_sid, _token = acl.read_current_identity()
+    machine = current_sid.rsplit("-", 1)[0]
+    spelled: dict[str, str] = {}
+    for sid in ("S-1-5-18", "S-1-5-19", "S-1-5-20", f"{machine}-500", f"{machine}-501"):
+        sid_pointer = ctypes.c_void_p()
+        assert advapi.ConvertStringSidToSidW(sid, ctypes.byref(sid_pointer))
+        try:
+            spelled[sid] = acl._owner_spelling(functions, sid_pointer.value)
+        finally:
+            functions["LocalFree"](sid_pointer.value)
+    assert spelled["S-1-5-18"] == "SY"
+    assert spelled["S-1-5-19"] == "LS"
+    assert spelled["S-1-5-20"] == "NS"
+    for sid, token in spelled.items():
         assert SecretLoader._current_identity_tokens(sid, token) is not None, (sid, token)
-        if sid.endswith("-500"):
-            assert token == "LA"
-        if sid.endswith("-501"):
-            assert token == "LG"
+    # On a machine account the RID 500/501 SIDs are abbreviated; on a domain-joined host the
+    # same SID may stay canonical. Either spelling binds, and an alias never binds elsewhere.
+    assert spelled[f"{machine}-500"] in {"LA", f"{machine}-500"}
+    assert spelled[f"{machine}-501"] in {"LG", f"{machine}-501"}
