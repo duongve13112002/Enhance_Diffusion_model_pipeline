@@ -1663,17 +1663,17 @@ def test_a3_ca_location_is_refused_for_every_reachable_outbound_kind(
 
 
 @pytest.mark.parametrize("kind", PROFILES)
-def test_a3_retrieval_binding_is_unreachable_in_every_test_profile(
+def test_a3_removed_retrieval_block_is_refused_in_every_test_profile(
     tmp_path: Path, kind: str
 ) -> None:
-    """The retrieval embedding binding cannot hold a CA in test mode: no profile admits it."""
+    """The legacy retrieval embedding binding no longer exists, so no test profile admits it."""
 
     _root(tmp_path, "b3-one")
     raw = _profile(kind)
-    raw["retrieval"] = cfg.RetrievalSettings(knowledge_path="./data/other.jsonl").model_dump(
-        mode="python"
-    )
-    with pytest.raises(ValueError, match="unrelated sections"):
+    raw["retrieval"] = {"backend": "local_semantic_index", "knowledge_path": "./data/other.jsonl"}
+    # A full profile refuses the unknown key as an extra input; a service profile refuses the
+    # section as unrelated before field validation.
+    with pytest.raises(ValueError, match=r"Extra inputs|unrelated sections"):
         RuntimeSettings.model_validate(raw)
 
 

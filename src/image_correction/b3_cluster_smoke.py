@@ -1339,7 +1339,6 @@ def build_overlays(
             embedding.update(
                 cache_path=f".cache/{identifier}/embedding",
                 temp_path=f"{run_relative}/embedding",
-                allow_download=False,
             )
             listener(embedding_section["api"], service)
         if service == "knowledge":

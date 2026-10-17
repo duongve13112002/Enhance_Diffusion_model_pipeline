@@ -19,6 +19,8 @@ from typing import Any, Protocol, cast
 from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
 
 from image_correction.claude_call_ledger import (
+    ClaudeArmAdmission,
+    ClaudeArmWindowExhaustedError,
     ClaudeBudgetExhaustedError,
     ClaudeCallLedger,
     ClaudeCallState,
@@ -35,6 +37,7 @@ from image_correction.claude_capabilities import (
 from image_correction.claude_schema import project_claude_response_schema
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_TRIGGERS,
+    CLAUDE_PRIMARY_VLM_TRIGGER,
     CLAUDE_PROVIDER_ID,
     CLAUDE_ROLES,
     CLAUDE_RUNTIME_REVISION,
@@ -355,6 +358,8 @@ class ClaudeEscalationTicket:
     job_id: str
     trigger: ClaudeEscalationTrigger
     role_cap: int | None = None
+    # Decision 412: the arm window of a primary-arm call; present exactly for that role's label.
+    arm: ClaudeArmAdmission | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -362,6 +367,8 @@ class ClaudeEscalationTicket:
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", self.job_id)
             or self.trigger not in CLAUDE_ESCALATION_TRIGGERS
             or not (self.role_cap is None or (type(self.role_cap) is int and self.role_cap >= 1))
+            or (self.trigger == CLAUDE_PRIMARY_VLM_TRIGGER) != (self.arm is not None)
+            or not (self.arm is None or isinstance(self.arm, ClaudeArmAdmission))
         ):
             raise ClaudeSetupError("Claude escalation ticket is invalid")
 
@@ -748,6 +755,7 @@ class ClaudeStageClient:
                 self.settings.escalation.budget,
                 usd_call,
                 escalation.role_cap,
+                escalation.arm,
             )
             if escalation is not None
             else asyncio.to_thread(
@@ -831,6 +839,11 @@ class ClaudeStageClient:
             raise PlannerProviderError(
                 PlannerAttemptOutcome.RATE_LIMITED,
                 escalation_failure_code=PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+            ) from None
+        except ClaudeArmWindowExhaustedError:
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.RATE_LIMITED,
+                escalation_failure_code=PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED,
             ) from None
         except ClaudeBudgetExhaustedError:
             raise PlannerProviderError(

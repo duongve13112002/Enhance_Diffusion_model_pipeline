@@ -31,6 +31,8 @@ from image_correction.config import (
     DinoApiSettings,
     GenerationDinoClientSettings,
     KnowledgeApiSettings,
+    KnowledgeEmbeddingSettings,
+    KnowledgeStoreSettings,
     LocalEditorSettings,
     ManagedEmbeddingApiSettings,
     ManagedServiceApiSettings,
@@ -393,6 +395,8 @@ REMOVED_PIN_VALUES: dict[str, Any] = {
     "retry_ambiguous_outcomes": False,
     "local_files_only": True,
     "offline_only_startup": True,
+    "failed_import_blob_policy": "retain_content_addressed",
+    "allow_download": False,
 }
 
 
@@ -403,6 +407,12 @@ REMOVED_PIN_VALUES: dict[str, Any] = {
         (VisionServiceSettings, VLM, "vision.service", "server_workers"),
         (DinoApiSettings, DINO, "dino.api", "server_workers"),
         (CorrectionServiceSettings, CORRECTION, "correction.service", "server_workers"),
+        (KnowledgeApiSettings, KNOWLEDGE, "knowledge.api", "server_workers"),
+        (ManagedEmbeddingApiSettings, EMBEDDING, "embedding.api", "server_workers"),
+        (ManagedEmbeddingApiSettings, KNOWLEDGE, "knowledge.embedding_service", "server_workers"),
+        (KnowledgeStoreSettings, KNOWLEDGE, "knowledge.store", "failed_import_blob_policy"),
+        (KnowledgeEmbeddingSettings, EMBEDDING, "embedding.engine", "allow_download"),
+        (KnowledgeEmbeddingSettings, KNOWLEDGE, "knowledge.embedding", "allow_download"),
         (CorrectionStoreSettings, CORRECTION, "correction.store", "recovery_policy"),
         (
             CorrectionCloudBudgetSettings,

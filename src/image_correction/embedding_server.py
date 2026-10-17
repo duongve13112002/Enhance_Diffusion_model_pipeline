@@ -92,7 +92,7 @@ from image_correction.service_signal_front import (
     with_signal_front,
 )
 
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
 _EMBEDDINGS_ROUTE: Literal["/v1/embeddings"] = "/v1/embeddings"
 _INPUT_KIND_HEADER = "X-Image-Correction-Input-Kind"
@@ -735,7 +735,7 @@ def serve_managed_embedding_service(
             composition.app,
             host=_required(api.bind_host),
             port=_required(api.port),
-            workers=_required(api.server_workers),
+            workers=LISTENER_SERVER_WORKERS,
             backlog=_required(api.server_backlog),
             # No ``limit_concurrency``: uvicorn counts idle keep-alive connections against it
             # and answers plain-text 503 on the signal routes of a saturated service (N037);

@@ -150,6 +150,7 @@ async def run(args: argparse.Namespace) -> int:
     import image_correction
     from image_correction.config import load_runtime_settings
     from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+    from image_correction.vlm_arm import vlm_arm_from_settings
 
     resolved = load_runtime_settings(require_inside(root, args.profile), root)
     settings = resolved.settings
@@ -181,6 +182,8 @@ async def run(args: argparse.Namespace) -> int:
         "route": args.route,
         "image_correction": str(Path(image_correction.__file__).resolve()),
         "profile": str(args.profile),
+        # Decision 412: the VLM arm and role-to-provider table of the profile that ran.
+        "vlm_arm": vlm_arm_from_settings(settings).as_record(),
         "allow_cloud": allow_cloud,
         "concurrency": args.concurrency,
         "include_source_image": planner_settings.include_source_image,

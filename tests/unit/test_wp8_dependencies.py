@@ -229,7 +229,7 @@ def test_sam_origin_invariant(
             validate_loopback_dependencies(changed_settings, changed_route)
 
 
-@pytest.mark.parametrize("dependency", ["vision", "retrieval", "knowledge"])
+@pytest.mark.parametrize("dependency", ["vision", "knowledge"])
 @pytest.mark.parametrize(
     "host",
     [
@@ -254,10 +254,6 @@ def test_external_sibling_loopback_refuses_and_remote_https_is_allowed(
     if dependency == "vision":
         assert runtime.vision is not None
         changed = runtime.vision.model_copy(update={"deployment_mode": "external", "base_url": url})
-    elif dependency == "retrieval":
-        changed = runtime.retrieval.model_copy(
-            update={"backend": "openai_embeddings", "base_url": url}
-        )
     else:
         assert runtime.knowledge is not None
         changed = runtime.knowledge.model_copy(

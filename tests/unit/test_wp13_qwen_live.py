@@ -266,6 +266,11 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
         require_vision=lambda: vision,
         requirement_planner=planner,
         vlm_diagnostic=None,
+        claude=None,
+        verification=SimpleNamespace(provider_id="local", model_id="qwen35-2b"),
+        count_verification=None,
+        merged_vlm=None,
+        placement_planning=None,
     )
     monkeypatch.setattr(
         runner, "load_runtime_settings", lambda *_args: SimpleNamespace(settings=settings)
@@ -352,6 +357,8 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
     manifest = json.loads((project_tmp / "runs/cpu/run-manifest.json").read_text(encoding="utf-8"))
     assert manifest["gpu_before"] == before and manifest["gpu_after"] == after
     assert manifest["gpu_memory_tolerance_mib"] == tolerance
+    # Decision 412: the manifest stamps the arm it ran (here a profile without the arm).
+    assert manifest["vlm_arm"]["arm"] == "default_route"
     assert manifest["status"] == ("failed" if expected_error else "passed")
     with pytest.raises(runner.RunnerError, match="already exists"):
         runner.command_run(args)

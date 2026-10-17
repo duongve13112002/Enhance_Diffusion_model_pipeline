@@ -34,11 +34,6 @@ from image_correction.images_edit_served_evidence import (
     validate_served_report,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
-from image_correction.openai_embeddings import (
-    AsyncOpenAIEmbeddingClient,
-    OpenAIEmbeddingClient,
-    OpenAIEmbeddingConfig,
-)
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
     OpenAIImagesEditCapabilityEvidence,
@@ -69,65 +64,6 @@ class ExternalServiceConfigurationError(ValueError):
     """Raised when an external-service profile cannot be bound safely."""
 
 
-def embedding_config_from_settings(
-    resolved: ResolvedRuntimeSettings,
-) -> OpenAIEmbeddingConfig:
-    """Map the selected external embedding profile without opening its credential."""
-
-    if getattr(resolved.settings, "loopback_test_security", None) is not None:
-        project_service_secret_loader(resolved)
-    settings = resolved.settings.retrieval
-    if settings.backend != "openai_embeddings":
-        raise ExternalServiceConfigurationError("external embeddings are not configured")
-    required = {
-        "external_protocol": settings.external_protocol,
-        "protocol_revision": settings.protocol_revision,
-        "endpoint_route": settings.endpoint_route,
-        "base_url": settings.base_url,
-        "embedding_model": settings.embedding_model,
-        "encoding_format": settings.encoding_format,
-        "max_batch_size": settings.max_batch_size,
-        "max_concurrent_requests": settings.max_concurrent_requests,
-        "request_timeout_seconds": settings.request_timeout_seconds,
-        "max_input_characters": settings.max_input_characters,
-        "max_response_bytes": settings.max_response_bytes,
-        "transport_retries": settings.transport_retries,
-        "backend_extension_policy": settings.backend_extension_policy,
-    }
-    if any(value is None for value in required.values()):
-        raise ExternalServiceConfigurationError("external embedding profile is incomplete")
-    assert settings.external_protocol is not None
-    assert settings.protocol_revision is not None
-    assert settings.endpoint_route is not None
-    assert settings.base_url is not None
-    assert settings.embedding_model is not None
-    assert settings.encoding_format is not None
-    assert settings.max_batch_size is not None
-    assert settings.max_concurrent_requests is not None
-    assert settings.request_timeout_seconds is not None
-    assert settings.max_input_characters is not None
-    assert settings.max_response_bytes is not None
-    assert settings.transport_retries is not None
-    assert settings.backend_extension_policy is not None
-    return OpenAIEmbeddingConfig(
-        protocol=settings.external_protocol,
-        protocol_revision=settings.protocol_revision,
-        endpoint_route=settings.endpoint_route,
-        base_url=settings.base_url,
-        model=settings.embedding_model,
-        dimensions=settings.embedding_dimensions,
-        encoding_format=settings.encoding_format,
-        max_batch_size=settings.max_batch_size,
-        max_concurrent_requests=settings.max_concurrent_requests,
-        request_timeout_seconds=settings.request_timeout_seconds,
-        max_input_characters=settings.max_input_characters,
-        max_response_bytes=settings.max_response_bytes,
-        transport_retries=settings.transport_retries,
-        backend_extension_policy=settings.backend_extension_policy,
-        tls_ca_bundle=_ca_bundle(resolved, settings.tls_ca_bundle_file),
-    )
-
-
 def _ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | None) -> Path | None:
     """Resolve one binding's CA bundle with a redacted configuration error."""
 
@@ -141,38 +77,6 @@ def _ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | None) -> Pat
         )
     except OutboundTlsError as error:
         raise ExternalServiceConfigurationError(str(error)) from None
-
-
-def embedding_client_from_settings(
-    resolved: ResolvedRuntimeSettings,
-) -> OpenAIEmbeddingClient:
-    """Create a synchronous external embedding client with lazy secret loading."""
-
-    settings = resolved.settings.retrieval
-    if settings.service_api_key_file is None:
-        raise ExternalServiceConfigurationError("embedding credential path is missing")
-    credential = ProjectSecretCredentialProvider(
-        project_service_secret_loader(resolved),
-        settings.service_api_key_file,
-        resolved,
-    )
-    return OpenAIEmbeddingClient(embedding_config_from_settings(resolved), credential)
-
-
-def async_embedding_client_from_settings(
-    resolved: ResolvedRuntimeSettings,
-) -> AsyncOpenAIEmbeddingClient:
-    """Create an asynchronous external embedding client with lazy secret loading."""
-
-    settings = resolved.settings.retrieval
-    if settings.service_api_key_file is None:
-        raise ExternalServiceConfigurationError("embedding credential path is missing")
-    credential = ProjectSecretCredentialProvider(
-        project_service_secret_loader(resolved),
-        settings.service_api_key_file,
-        resolved,
-    )
-    return AsyncOpenAIEmbeddingClient(embedding_config_from_settings(resolved), credential)
 
 
 def _openai_images_binding(

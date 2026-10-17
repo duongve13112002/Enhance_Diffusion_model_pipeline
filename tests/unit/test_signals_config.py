@@ -2,8 +2,8 @@
 
 Every committed profile declares ``retry_after_seconds``, ``metrics_enabled`` and
 ``ready_public``; each has an override test (the value reaches the wire) and a refusal test
-(a missing or invalid value is refused). ``server_workers`` stays one because a per-process
-readiness cannot describe several worker processes.
+(a missing or invalid value is refused). The listener stays one process because a per-process
+readiness cannot describe several; the removed ``server_workers`` key is refused by name.
 """
 
 from __future__ import annotations
@@ -178,7 +178,8 @@ def test_the_loader_refuses_a_non_mapping_signals_block(project_tmp: Path, signa
         load_runtime_settings("configs/bad-signals.yaml", project_tmp)
 
 
-# --- server_workers: a per-process readiness cannot describe N workers ---------------------
+# CONFIG Batch 6 removed ``server_workers``: the listener stays one process (a per-process
+# readiness cannot describe several), so the old key is refused by name for every value.
 
 
 @pytest.mark.parametrize(
@@ -188,29 +189,15 @@ def test_the_loader_refuses_a_non_mapping_signals_block(project_tmp: Path, signa
         ("configs/services/knowledge.example.yaml", "knowledge"),
     ],
 )
-@pytest.mark.parametrize("workers", [0, 2, 8, -1])
-def test_more_than_one_server_worker_is_refused_with_the_named_reason(
+@pytest.mark.parametrize("workers", [0, 1, 2, -1])
+def test_the_removed_server_workers_key_is_refused_for_every_value(
     relative: str, section: str, workers: int
 ) -> None:
     payload = load_runtime_settings(relative, ROOT).settings.model_dump(mode="python")
+    assert "server_workers" not in payload[section]["api"]
     payload[section]["api"]["server_workers"] = workers
-    with pytest.raises(ValidationError) as refused:
+    with pytest.raises(ValidationError, match="Extra inputs"):
         RuntimeSettings.model_validate(payload)
-    assert "per-process readiness cannot describe N workers" in str(refused.value)
-    assert f"server_workers {workers}" in str(refused.value)
-
-
-@pytest.mark.parametrize(
-    ("relative", "section"),
-    [
-        ("configs/services/embedding.example.yaml", "embedding"),
-        ("configs/services/knowledge.example.yaml", "knowledge"),
-    ],
-)
-def test_one_server_worker_is_accepted(relative: str, section: str) -> None:
-    payload = load_runtime_settings(relative, ROOT).settings.model_dump(mode="python")
-    assert payload[section]["api"]["server_workers"] in (1, None)
-    RuntimeSettings.model_validate(payload)
 
 
 def test_a_replication_double_matches_the_real_answer_shape() -> None:

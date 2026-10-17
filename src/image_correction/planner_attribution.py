@@ -108,6 +108,7 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "escalation_output_truncated": _SYSTEM,
     "escalation_budget_exhausted": _SYSTEM,
     "escalation_usd_budget_exhausted": _SYSTEM,
+    "escalation_arm_window_exhausted": _SYSTEM,
     "escalation_deadline_exceeded": _SYSTEM,
     "escalation_rate_limited": _SYSTEM,
     "escalation_safety_blocked": _SYSTEM,
