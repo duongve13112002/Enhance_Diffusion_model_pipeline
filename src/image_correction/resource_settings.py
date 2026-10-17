@@ -31,11 +31,15 @@ from pydantic import (
 ResourceDevice = Literal["cpu", "cuda"]
 ResourceShare = Literal["exclusive", "time_shared", "budgeted"]
 ResourceCap = Literal["allocator_fraction", "library_budget", "watcher", "none"]
-ResourceUnload = Literal["on_drain", "warm"]
+# ``resident``: this service never loads or unloads the model; an operator-owned backend
+# process (an attached vLLM or SGLang server) holds it for as long as it runs.
+ResourceUnload = Literal["on_drain", "warm", "resident"]
 # ``allocator_zero_on_drain``: models of several members live in one process, so no member can
 # prove zero for itself; the in-process owner proves ``memory_allocated == 0`` on the device
 # after the last model has closed (``ConceptModelPool``). A CPU block has no device to probe.
-ResourceReleaseProof = Literal["allocator_zero", "allocator_zero_on_drain", "process_exit"]
+# ``none``: the service owns no process or allocation, so it can prove no release (only with
+# ``resident``).
+ResourceReleaseProof = Literal["allocator_zero", "allocator_zero_on_drain", "process_exit", "none"]
 
 
 class _ResourceModel(BaseModel):
@@ -54,6 +58,8 @@ class ResourceLifecycle(_ResourceModel):
         warm = self.unload == "warm"
         if warm != (self.idle_timeout_seconds is not None):
             raise ValueError("idle_timeout_seconds is required exactly when unload is warm")
+        if (self.unload == "resident") != (self.release_proof == "none"):
+            raise ValueError("release_proof none is valid exactly when unload is resident")
         if self.idle_timeout_seconds is not None and not (
             math.isfinite(self.idle_timeout_seconds) and self.idle_timeout_seconds > 0.0
         ):

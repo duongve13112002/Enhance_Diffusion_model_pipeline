@@ -195,7 +195,18 @@ IMPLEMENTATION_FILES = (
     "resource_settings.py",
     "service_signals.py",
     "service_signal_front.py",
+    # R3-SERVICE-RESOURCES S3: the client endpoint pool and the config models and SDK
+    # dispatcher that import it.
+    "client_dispatch.py",
+    "endpoint_identity.py",
+    "endpoint_settings.py",
+    "sdk_dispatch.py",
+    "service_dispatch.py",
     "service_drain.py",
+    # R3-SERVICE-RESOURCES S6: the cold-start recorder and the waiting-demand gauge that the
+    # signal front and the client pools import.
+    "service_cold_start.py",
+    "service_demand.py",
     "store_instance.py",
     "sam3_process_ownership.py",
     "paths.py",
@@ -455,6 +466,7 @@ IMPLEMENTATION_FILES = (
     "sam3_worker.py",
     "sam3_worker_protocol.py",
     "service_contracts.py",
+    "vlm_backend.py",
     "vlm_gateway.py",
     "json_depth.py",
     # R3 Claude: retain the complete project import closure.

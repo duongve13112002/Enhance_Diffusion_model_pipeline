@@ -6,7 +6,7 @@ The tested Windows runtime is official llama.cpp release `b10883`, commit `91f6a
 
 ## Transport
 
-Use the pinned official `openai==3.13.0` client with an explicit self-hosted `base_url`, model alias, timeout and JSON-schema response format. The SDK is transport, not a cloud requirement. Managed-local mode is numeric loopback. External mode accepts an explicit HTTPS service on another backend and loads only its configured project-local credential; a missing endpoint cannot fall back to the public OpenAI service. [S09][S10][S11]
+Use the pinned official `openai==3.13.0` client with an explicit self-hosted `base_url`, model alias, timeout and JSON-schema response format. The SDK is transport, not a cloud requirement. Managed-local mode is numeric loopback. Attached mode (S5) is a loopback vLLM or SGLang server the operator started behind the project gateway: the gateway polls it, forwards only inline `data:image` chats and refuses a backend that lists another alias, reports another version or answers outside the pinned protocol; its identity stays declared, not verified (`mock_contract`, live `not_run`). External mode accepts an explicit HTTPS service on another backend and loads only its configured project-local credential; a missing endpoint cannot fall back to the public OpenAI service. [S09][S10][S11]
 
 The server must actually receive image data through the correct projector/template. Smoke-test the same question on images with different visual content. Valid JSON alone does not demonstrate working vision.
 
@@ -22,7 +22,7 @@ Reasoning output is read only from the selected runtime's own field (`reasoning_
 
 vLLM and SGLang are `mock_contract` only. Before a profile using either runtime may claim live evidence, qualify the exact endpoint and record each item:
 
-1. Version pin: read the server's version or info endpoint, using the route the pinned release's source documents (N030 does not yet record it), and confirm it matches `runtime_release`/`runtime_revision`; a mismatch blocks qualification rather than being relabelled.
+1. Version pin: the attached-backend adapter (S5) now checks it on every poll, from the routes the pinned sources document ([S5 protocol note](note/R3-s5-backend-protocols.md)): vLLM `GET /version` and SGLang `GET /server_info` must report `runtime_release` (a `+<build label>` suffix is accepted); a mismatch makes the gateway not ready rather than being relabelled. The revision hash is not reported by either route and stays a declared pin; record the server's own build output during qualification.
 2. Model identity: confirm the server loaded the pinned `Qwen/Qwen3.5-2B` safetensors revision below (not the GGUF, which neither runtime can serve as a VLM) and the declared weight quantization, from whatever the server reports about its model and launch arguments.
 3. vLLM thinking budget: whether `thinking_token_budget` is enforced depends on the server's reasoning configuration (WP10 QA finding; the exact server-side condition is not yet recorded from source). Prove enforcement with a thinking call whose budget is well below its output cap and check the reported reasoning tokens.
 4. Reasoning field and counts: confirm reasoning arrives only in the runtime's own field (`reasoning` on vLLM, `reasoning_content` on SGLang) and that reasoning-token counts are reported, or recorded as `not_reported_by_runtime`/`runtime_usage_inconsistent`.

@@ -17,6 +17,12 @@ scaling:
   max_replicas: 1
   # S2: >= correction.service.candidate_timeout_seconds (1400), the longest served step timeout.
   drain_deadline_seconds: 1400
+  # S6 (decision 418): a user choice. latency_gated needs min_replicas >= 1; batch may use 0 with an idle period >= 1.
+  # min_replicas counts running service processes, never resident model weights (weights still load on demand and unload when idle).
+  workload_class: latency_gated
+  min_replicas: 1
+  # Unmeasured; no effect while min_replicas == max_replicas.
+  idle_period_seconds: 300
 signals:
   retry_after_seconds: 5
   metrics_enabled: false
@@ -41,7 +47,16 @@ vision:
   protocol: openai_chat_completions
   runtime: llama_cpp
   deployment_mode: external
-  base_url: https://qwen.internal.example:8443/v1
+  endpoints:
+  - url: https://qwen.internal.example:8443/v1
+  dispatch:
+    policy: least_loaded
+    readings: none
+    idempotent: false
+    capacity_poll_seconds: 5.0
+    capacity_ttl_seconds: 15.0
+    cooldown_seconds: 10.0
+    max_endpoint_attempts: 1
   tls_ca_bundle_file: ./tls/internal-ca.pem
   allow_remote_endpoint: true
   service_api_key_file: ./.secrets/qwen-service.api-key
@@ -117,6 +132,9 @@ vision:
   resources: null
   gpu_lease: null
   resource_probe_timeout_seconds: null
+  # S5: declared sizing of an attached vLLM or SGLang server; null for managed llama.cpp
+  # (sized by server_parallel_slots, context_size and resources) and for external endpoints.
+  backend: null
   service: null
 requirement_planner:
   sqlite_driver: pysqlite3
@@ -205,7 +223,16 @@ placement_semantic_guard:
 segmentation:
   backend: transformers_sam3
   deployment_mode: external
-  base_url: https://sam3.internal.example:8443/v1
+  endpoints:
+  - url: https://sam3.internal.example:8443/v1
+  dispatch:
+    policy: least_loaded
+    readings: none
+    idempotent: false
+    capacity_poll_seconds: 5.0
+    capacity_ttl_seconds: 15.0
+    cooldown_seconds: 10.0
+    max_endpoint_attempts: 1
   tls_ca_bundle_file: ./tls/internal-ca.pem
   allow_remote_endpoint: true
   service_api_key_file: ./.secrets/sam3-service.api-key

@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.service_drain import DRAIN_PATH
 
@@ -211,8 +212,8 @@ def read_probe(project_root: Path, probe_path: Path) -> Probe:
         if path.stat().st_size > MAX_PROBE_DOCUMENT_BYTES:
             raise ProbeError("probe file is too large")
         raw = path.read_bytes()
-        document = json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError, ProjectPathError) as error:
+        document = loads_bounded(raw.decode("utf-8"), max_depth=MAX_REQUEST_JSON_DEPTH)
+    except (OSError, ValueError, RecursionError, ProjectPathError) as error:
         raise ProbeError("probe file is unreadable") from error
     if not isinstance(document, dict):
         raise ProbeError("probe is invalid")

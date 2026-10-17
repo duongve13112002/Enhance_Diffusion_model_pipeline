@@ -319,10 +319,6 @@ _PREFLIGHT = (
 )
 _WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served path imports it"
 _RETRIEVAL = "R3-CONCEPT-RETRIEVAL evaluation, driven by scripts/retrieval_eval; no served path"
-_SERVICE_RESOURCES = (
-    "R3-SERVICE-RESOURCES B0/S0 shared types and pure checks; services adopt them in later "
-    "batches (remove the row when a served path imports the module)"
-)
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("concept_cards", _RETRIEVAL),
@@ -347,7 +343,6 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("sam_count_sweep_profile", _SWEEP),
     ("sam_mask_rle", _SWEEP),
     ("sam_phrase_variants", _SWEEP),
-    ("service_dispatch", _SERVICE_RESOURCES),
     (
         "store_interfaces",
         "R3-SERVICE-RESOURCES S4 structural Protocols, checked by mypy only; a shared store "
@@ -522,6 +517,21 @@ def _mapping(
 
 
 CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
+    *_mapping(
+        "vlm_backend.py",
+        "attached_pool",
+        (
+            "the attached pool is built from the validated vision profile: the sequence capacity "
+            "is server_parallel_slots x backend.parallelism.data and the queue limit is "
+            "backend.max_queue_requests (S5)"
+        ),
+        (
+            "config.VisionSettings.backend",
+            "config.VisionBackendSettings.parallelism",
+            "config.VisionBackendSettings.max_queue_requests",
+            "config.VisionParallelism.data",
+        ),
+    ),
     *_mapping(
         "config.py",
         "VisionSettings.request_parameters",
@@ -1220,6 +1230,39 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             # resources.lifecycle.unload now, not profile keys, so they need no exemption.
         )
     ),
+    # S5: the attached backend's declared sizing the gateway can only check, never apply (the
+    # operator started the server); the validators refuse a profile that contradicts it.
+    *(
+        Exemption(
+            key,
+            VALIDATION_GATE,
+            reason,
+            f"config.py|{validator}|{_TESTS}test_vlm_backend_config.py::{test}",
+        )
+        for key, reason, validator, test in (
+            (
+                "config.VisionParallelism.tensor",
+                "tensor x pipeline x data must equal the declared gpu_ids; the server's own "
+                "launch flag is operator-owned, so the gateway only refuses a contradiction",
+                "VisionParallelism.gpu_count",
+                "test_parallelism_that_does_not_match_gpu_ids_is_refused_by_vision_parallelism",
+            ),
+            (
+                "config.VisionParallelism.pipeline",
+                "tensor x pipeline x data must equal the declared gpu_ids; the server's own "
+                "launch flag is operator-owned, so the gateway only refuses a contradiction",
+                "VisionParallelism.gpu_count",
+                "test_parallelism_that_does_not_match_gpu_ids_is_refused_by_vision_parallelism",
+            ),
+            (
+                "config.VisionBackendSettings.image_limit_per_prompt",
+                "the server's per-prompt image cap is operator-owned; the gateway refuses a "
+                "profile that admits more images per request than the backend accepts",
+                "VisionSettings._validate_attached_gateway",
+                "test_image_limit_below_the_gateway_image_count_is_refused_by_the_gateway_check",
+            ),
+        )
+    ),
     *(
         Exemption(
             f"config.PreservationMetricCalibrationSettings.{name}",
@@ -1513,6 +1556,18 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "config.py|RuntimeSettings.validate_replicas_against_local_stores",
         _TESTS + "test_store_instance.py::test_more_replicas_are_refused_naming_the_local_stores",
     ),
+    # S6 (decisions 371, 418): the scale-to-zero choice is the user's; no launcher reads it yet
+    # (replicas are deployed outside this project), so its effect is refusing an inconsistent
+    # choice at load. ``idle_period_seconds`` is unmeasured and has no effect while
+    # ``min_replicas == max_replicas``.
+    *_gates(
+        "config.ScalingSettings",
+        "workload_class min_replicas idle_period_seconds",
+        "config.py|ScalingSettings.validate_scale_to_zero_choice",
+        _TESTS
+        + "test_scaling_scale_to_zero_choice.py::"
+        + "test_a_latency_gated_profile_with_zero_replicas_is_refused_naming_the_keys",
+    ),
     *_exempt(
         "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
         _TOOL_ONLY,
@@ -1587,10 +1642,10 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "",
         (
             "generation_http_client.GenerationHttpClientSettings.api_key_file",
-            "generation_http_client.GenerationHttpClientSettings.base_url",
             "generation_http_client.GenerationHttpClientSettings.connect_timeout_seconds",
+            "generation_http_client.GenerationHttpClientSettings.dispatch",
+            "generation_http_client.GenerationHttpClientSettings.endpoints",
             "generation_http_client.GenerationHttpClientSettings.expected_service_id",
-            "generation_http_client.GenerationHttpClientSettings.max_attempts",
             "generation_http_client.GenerationHttpClientSettings.max_image_bytes",
             "generation_http_client.GenerationHttpClientSettings.max_receipt_bytes",
             "generation_http_client.GenerationHttpClientSettings.read_timeout_seconds",

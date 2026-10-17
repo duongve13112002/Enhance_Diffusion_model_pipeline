@@ -106,7 +106,7 @@ class VlmProviderDescriptor(SelectionModel):
     artifact_hashes: dict[StrictStr, StrictStr]
     runtime: IdentityText = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
     runtime_revision: IdentityText = Field(pattern=r"^[0-9a-f]{40}$")
-    endpoint_mode: Literal["managed_local", "external"]
+    endpoint_mode: Literal["managed_local", "external", "attached"]
     connection: IdentityText = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
     @model_validator(mode="after")
@@ -367,7 +367,10 @@ def role_settings(resolved: Any, stage: str) -> Any:
     if vision.deployment_mode == "external":
         from urllib.parse import urlsplit
 
-        if urlsplit(vision.base_url).scheme != "https" or vision.service_api_key_file is None:
+        if (
+            any(urlsplit(entry.url).scheme != "https" for entry in vision.endpoints)
+            or vision.service_api_key_file is None
+        ):
             raise UnsupportedVlmSetupError("external_role_requires_https_and_project_credential")
     if stage == "prompt_enhancer":
         from dataclasses import replace as replace_parameters
@@ -418,7 +421,7 @@ def role_call_identity(resolved: Any, stage: str) -> dict[str, Any]:
     return {
         "identity_source": (
             "configured_external_expectation"
-            if descriptor.endpoint_mode == "external"
+            if descriptor.endpoint_mode != "managed_local"
             else "configured_managed_artifact"
         ),
         "descriptor": descriptor.model_dump(mode="json"),

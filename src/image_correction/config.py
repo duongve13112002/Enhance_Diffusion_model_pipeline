@@ -46,6 +46,16 @@ from .embedding_families import approved_identity as approved_embedding_identity
 from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .embedding_resources import embedding_device_ids, validate_embedding_resources
+from .endpoint_settings import (
+    DispatchSettings,
+    EndpointEntry,
+    check_dispatch_block,
+    endpoint_alias_input,
+    endpoint_urls,
+    refuse_endpoint_list,
+    refuse_removed_max_attempts,
+    single_endpoint_url,
+)
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
 from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
@@ -139,6 +149,7 @@ from .vlm_runtime import (
     VlmRequestParameters,
     VlmRuntime,
     VlmStageRole,
+    attached_freshness_seconds,
     runtime_adapter,
     validate_stop_sequences,
 )
@@ -1187,14 +1198,66 @@ VLM_CUDA_CAPABILITIES: Final = ResourceCapabilities(
     release_proofs=frozenset({"process_exit"}),
 )
 
+# S5 attached backend (decisions 371, 408): a vLLM or SGLang server the operator started. The
+# gateway owns no process and takes no lease, so it can cap nothing (``none``), prove no release
+# (``none``) and never unloads (``resident``). The server takes most of its board by engine
+# default (vLLM ``gpu_memory_utilization`` 0.92 in v0.30.0; SGLang v0.5.20 derives
+# ``mem_fraction_static`` from the board), so only ``exclusive`` is honest: the host file proves
+# the GPU is not shared. A co-resident share would need a lease and a cap the gateway lacks.
+ATTACHED_VLM_CAPABILITIES: Final = ResourceCapabilities(
+    caps=frozenset({"none"}),
+    shares=frozenset({"exclusive"}),
+    unloads=frozenset({"resident"}),
+    release_proofs=frozenset({"none"}),
+)
+
+
+class VisionParallelism(FrozenConfigModel):
+    """How many GPUs an attached server spreads one model over (engine launch arguments).
+
+    ``tensor`` and ``pipeline`` shard one engine; ``data`` is the number of engines one URL
+    fronts (vLLM ``--data-parallel-size``, SGLang ``--dp``). The product is the GPU count the
+    operator declares in ``resources.gpu_ids``; no ceiling, because a deployment decides it.
+    """
+
+    tensor: StrictInt = Field(ge=1)
+    pipeline: StrictInt = Field(ge=1)
+    data: StrictInt = Field(ge=1)
+
+    @property
+    def gpu_count(self) -> int:
+        return self.tensor * self.pipeline * self.data
+
+
+class VisionBackendSettings(FrozenConfigModel):
+    """Declared sizing of an attached vLLM or SGLang server (the gateway cannot read or set it).
+
+    The kind is ``vision.runtime``, the version pin ``runtime_release``/``runtime_revision``, the
+    concurrent sequences per engine ``server_parallel_slots``, the context ``context_size`` and the
+    weight quantization ``weight_quantization``; this block holds only what has no other home.
+    ``max_queue_requests`` is the server's own queue limit (vLLM ``--max-num-queued-reqs``, SGLang
+    ``--max-queued-requests``), null when it queues without limit; ``image_limit_per_prompt`` is
+    its per-prompt image cap (vLLM ``--limit-mm-per-prompt``). Remote media fetching is never
+    enabled: the gateway forwards inline ``data:`` images only (a safety rule in source).
+    """
+
+    parallelism: VisionParallelism
+    max_queue_requests: StrictInt | None = Field(ge=1)
+    image_limit_per_prompt: StrictInt = Field(ge=1)
+
 
 class VisionSettings(FrozenConfigModel):
     provider: Literal["openai_compatible"] = "openai_compatible"
     protocol: Literal["openai_chat_completions"] = "openai_chat_completions"
     # Chat runtime identity; its request fields come only from the N030 adapter table.
     runtime: VlmRuntime
-    deployment_mode: Literal["managed_local", "external"] = "managed_local"
-    base_url: str = "http://127.0.0.1:8080/v1"
+    # ``attached`` (S5): the gateway fronts a vLLM or SGLang server an operator started on
+    # loopback; it owns no process and no artifact (``vlm_backend.py``).
+    deployment_mode: Literal["managed_local", "external", "attached"] = "managed_local"
+    # R3-SERVICE-RESOURCES S3: the replicas of the VLM service (``base_url`` is an input alias
+    # for one URL). A managed-local deployment is one process, so exactly one endpoint.
+    endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
+    dispatch: DispatchSettings
     allow_remote_endpoint: StrictBool = False
     service_api_key_file: str | None = None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
@@ -1259,16 +1322,23 @@ class VisionSettings(FrozenConfigModel):
     max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=536_870_912)
     image_min_tokens: StrictInt | None = Field(default=1_024, ge=1, le=16_384)
     image_max_tokens: StrictInt | None = Field(default=1_024, ge=1, le=16_384)
-    request_timeout_seconds: StrictFloat = Field(default=120.0, gt=0, le=3_600)
-    startup_timeout_seconds: StrictFloat | None = Field(default=180.0, gt=0, le=600)
-    shutdown_timeout_seconds: StrictFloat | None = Field(default=10.0, gt=0, le=600)
-    readiness_poll_interval_seconds: StrictFloat | None = Field(default=0.1, gt=0, le=10)
-    readiness_probe_timeout_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
+    # User timeouts: a finite positive floor, no source ceiling (decision 315).
+    request_timeout_seconds: StrictFloat = Field(default=120.0, gt=0, allow_inf_nan=False)
+    startup_timeout_seconds: StrictFloat | None = Field(default=180.0, gt=0, allow_inf_nan=False)
+    shutdown_timeout_seconds: StrictFloat | None = Field(default=10.0, gt=0, allow_inf_nan=False)
+    readiness_poll_interval_seconds: StrictFloat | None = Field(
+        default=0.1, gt=0, allow_inf_nan=False
+    )
+    readiness_probe_timeout_seconds: StrictFloat | None = Field(
+        default=2.0, gt=0, allow_inf_nan=False
+    )
     # Decision 369 (Q3): the OpenAI SDK's ``max_retries`` for every VLM request (openai 3.13.0
     # retries timeouts, connection errors, 408/409/429/5xx and ``x-should-retry``; each attempt
     # gets the full request timeout). Required; committed profiles state 0 (no retry).
     transport_retries: StrictInt = Field(ge=0)
-    server_parallel_slots: StrictInt | None = Field(default=2, ge=2, le=16)
+    # Concurrent sequences per engine. A managed llama-server needs 2..16 slots (checked in
+    # ``validate_deployment_and_artifacts``); an attached server declares its own count.
+    server_parallel_slots: StrictInt | None = Field(default=2, ge=1)
     # llama.cpp offloads at most the model's layers, so a larger value means "all" (no ceiling).
     server_gpu_layers: StrictInt | None = Field(default=99, ge=0)
     server_strategy: Literal["replicated", "sharded"] | None = None
@@ -1288,6 +1358,8 @@ class VisionSettings(FrozenConfigModel):
     gpu_lease: GpuLeaseSettings | None
     # Deadline of the bounded host-memory and nvidia-smi probe behind that sizing check.
     resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0)
+    # S5: the declared sizing of an attached server; null for managed llama.cpp and external.
+    backend: VisionBackendSettings | None
     # R2 WP12-A1: the optional authenticated gateway used by ``vlm-serve``.
     service: VisionServiceSettings | None
     # Footprint of one managed replica for the execution warm pool (decision 320(2)); the
@@ -1340,10 +1412,13 @@ class VisionSettings(FrozenConfigModel):
     def replica_device_groups(self) -> tuple[tuple[int, ...], ...]:
         """Return the CUDA indices each managed server process occupies."""
 
-        if self.deployment_mode != "managed_local" or self.placement != "cuda":
+        if self.deployment_mode == "external" or self.placement != "cuda":
             return ()
         assert self.resources is not None
         indices = tuple(self.resources.gpu_ids)
+        if self.deployment_mode == "attached":
+            # One server (possibly sharded or data-parallel inside) holds every declared GPU.
+            return (indices,)
         if (self.server_strategy or "replicated") == "sharded":
             return (indices,)
         return tuple((index,) for index in indices)
@@ -1437,19 +1512,44 @@ class VisionSettings(FrozenConfigModel):
             stop=pick("sampling_stop", self.sampling_stop),
         )
 
+    @model_validator(mode="before")
+    @classmethod
+    def accept_base_url_alias(cls, value: object) -> object:
+        return endpoint_alias_input(value, label="vision")
+
+    @property
+    def base_url(self) -> str:
+        """The one URL of a single-endpoint section; several are read from ``endpoints``."""
+        url = single_endpoint_url(self.endpoints, label="vision")
+        assert url is not None
+        return url
+
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> VisionSettings:
-        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label="vision")
+        for url in endpoint_urls(self.endpoints):
+            validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=url, label="vision")
+        return self
+
+    @model_validator(mode="after")
+    def validate_endpoint_block(self) -> VisionSettings:
+        check_dispatch_block(
+            self.endpoints,
+            self.dispatch,
+            label="vision",
+            retry_class="pure_compute",
+            # A managed-local gateway and an attached gateway are one process: one endpoint.
+            max_endpoints=None if self.deployment_mode == "external" else 1,
+            transport_retries=self.transport_retries,
+            canonical=canonical_service_endpoint,
+        )
         return self
 
     @model_validator(mode="after")
     def validate_deployment_and_artifacts(self) -> VisionSettings:
         from image_correction.qwen_client import validate_base_url
 
-        validate_base_url(
-            self.base_url,
-            allow_remote_endpoint=self.allow_remote_endpoint,
-        )
+        for url in endpoint_urls(self.endpoints):
+            validate_base_url(url, allow_remote_endpoint=self.allow_remote_endpoint)
         adapter = runtime_adapter(self.runtime)
         if self.runtime_release is None or self.runtime_revision is None:
             raise ValueError("vision runtime requires a pinned release and revision")
@@ -1470,6 +1570,14 @@ class VisionSettings(FrozenConfigModel):
                     f"managed Qwen {stage} settings require explicit top-k and min-p values"
                 )
             stage_max_output_tokens.append(parameters.max_output_tokens)
+        if self.deployment_mode == "attached":
+            if self.runtime == "llama_cpp":
+                raise ValueError(
+                    "attached vision deployment serves only vllm or sglang; llama.cpp is "
+                    "supervised (managed_local)"
+                )
+        elif self.backend is not None:
+            raise ValueError("vision.backend is declared only by an attached vision deployment")
         if self.deployment_mode == "managed_local":
             if self.runtime != "llama_cpp":
                 raise ValueError("managed-local vision deployment supports only llama.cpp")
@@ -1481,14 +1589,20 @@ class VisionSettings(FrozenConfigModel):
             elif self.server_reasoning_budget_tokens != 0:
                 raise ValueError("non-thinking Qwen requires a zero reasoning budget")
         elif self.server_reasoning is not None or self.server_reasoning_budget_tokens is not None:
-            raise ValueError("external vision deployment cannot set server launch defaults")
+            raise ValueError(
+                "external or attached vision deployment cannot set server launch defaults"
+            )
+        if self.deployment_mode == "attached" and self.backend is None:
+            raise ValueError("attached vision deployment requires the vision.backend block")
         if self.deployment_mode == "external":
             if not self.allow_remote_endpoint:
                 raise ValueError("external vision deployment requires remote endpoint approval")
             if self.service_api_key_file is None:
                 raise ValueError("external vision deployment requires a service credential file")
         elif self.allow_remote_endpoint or self.service_api_key_file is not None:
-            raise ValueError("managed-local vision deployment cannot use remote credentials")
+            raise ValueError(
+                "managed-local and attached vision deployments cannot use remote credentials"
+            )
         artifact_values = (
             self.artifact_repository,
             self.artifact_revision,
@@ -1515,8 +1629,8 @@ class VisionSettings(FrozenConfigModel):
         claimed = (
             artifact_values[2:] if self.required_weight_format == "safetensors" else artifact_values
         )
-        if self.deployment_mode == "external" and any(value is not None for value in claimed):
-            raise ValueError("external vision deployment cannot claim local artifacts")
+        if self.deployment_mode != "managed_local" and any(value is not None for value in claimed):
+            raise ValueError("external or attached vision deployment cannot claim local artifacts")
         if (
             self.deployment_mode == "managed_local"
             and self.context_size is not None
@@ -1526,6 +1640,14 @@ class VisionSettings(FrozenConfigModel):
             >= self.context_size // self.server_parallel_slots
         ):
             raise ValueError("Qwen output and image budgets must fit below per-slot context")
+        if (
+            self.deployment_mode == "managed_local"
+            and self.server_parallel_slots is not None
+            and not 2 <= self.server_parallel_slots <= 16
+        ):
+            raise ValueError("a managed llama-server runs 2 to 16 parallel slots")
+        if self.deployment_mode == "attached":
+            self._validate_attached(max(stage_max_output_tokens))
         local_server_values = (
             self.resources,
             self.resource_probe_timeout_seconds,
@@ -1549,6 +1671,9 @@ class VisionSettings(FrozenConfigModel):
             any(value is not None for value in local_server_values) or self.gpu_lease is not None
         ):
             raise ValueError("external vision deployment cannot configure server placement")
+        if self.deployment_mode == "attached" and self.resource_probe_timeout_seconds is not None:
+            # No replica starts here, so there is no sizing probe for the setting to bound.
+            raise ValueError("attached vision deployment starts no replica and probes no sizing")
         if (
             self.deployment_mode == "managed_local"
             and self.placement == "cpu"
@@ -1563,7 +1688,7 @@ class VisionSettings(FrozenConfigModel):
             raise ValueError("CUDA vision placement requires an explicit GPU device")
         strategy = self.server_strategy or "replicated"
         devices = self.server_gpu_devices or ()
-        if self.deployment_mode == "external" and any(
+        if self.deployment_mode != "managed_local" and any(
             value is not None
             for value in (
                 self.server_strategy,
@@ -1573,7 +1698,7 @@ class VisionSettings(FrozenConfigModel):
                 self.server_failure_cooldown_seconds,
             )
         ):
-            raise ValueError("external vision deployment cannot claim local GPU topology")
+            raise ValueError("external or attached vision deployment cannot claim local topology")
         if self.deployment_mode == "managed_local":
             assert self.resources is not None
             self._validate_resources(self.resources)
@@ -1675,9 +1800,67 @@ class VisionSettings(FrozenConfigModel):
         ):
             raise ValueError("vision resource probe timeout must be finite")
 
+    def _validate_attached(self, max_output_tokens: int) -> None:
+        """An attached vLLM or SGLang server: declared sizing, loopback, nothing it would own."""
+
+        backend, resources = self.backend, self.resources
+        if backend is None or resources is None or self.gpu_lease is None or self.service is None:
+            raise ValueError(
+                "attached vision deployment requires backend, resources, gpu_lease and service"
+            )
+        if (
+            self.context_size is None
+            or self.server_parallel_slots is None
+            or self.readiness_poll_interval_seconds is None
+            or self.readiness_probe_timeout_seconds is None
+        ):
+            raise ValueError("attached vision deployment requires server settings")
+        # No source ceiling on the two timeouts (decision 315), so the invariant the derived
+        # window needs is checked here: an infinite window trusts a dead backend's last reading.
+        if not math.isfinite(
+            attached_freshness_seconds(
+                self.readiness_poll_interval_seconds, self.readiness_probe_timeout_seconds
+            )
+        ):
+            raise ValueError(
+                "attached vision readiness window (poll interval plus two cycles of "
+                "probe timeouts) must be finite"
+            )
+        if any(
+            value is not None
+            for value in (
+                self.image_min_tokens,
+                self.image_max_tokens,
+                self.startup_timeout_seconds,
+                self.shutdown_timeout_seconds,
+                self.server_gpu_layers,
+                self.mmproj_offload,
+                self.warm_footprint,
+            )
+        ):
+            raise ValueError("attached vision deployment cannot claim llama-server launch settings")
+        if max_output_tokens >= self.context_size:
+            raise ValueError("attached vision output budget must fit below the declared context")
+        if resources.device != "cuda":
+            raise ValueError("an attached vision backend declares the GPUs it occupies (cuda)")
+        check_capabilities(resources, ATTACHED_VLM_CAPABILITIES)
+        if resources.workers_per_gpu != 1:
+            raise ValueError("an attached vision backend is one server process per GPU group")
+        if backend.parallelism.gpu_count != len(resources.gpu_ids):
+            raise ValueError("vision.backend.parallelism must multiply to the number of gpu_ids")
+        validate_resource_lease(
+            resources,
+            self.gpu_lease,
+            deadline_seconds=self.request_timeout_seconds,
+            label="attached vision",
+        )
+
     def _validate_gateway(self) -> None:
         service = self.service
         if service is None:
+            return
+        if self.deployment_mode == "attached":
+            self._validate_attached_gateway(service)
             return
         if self.deployment_mode != "managed_local":
             raise ValueError("only managed-local vision can run the project VLM gateway")
@@ -1701,6 +1884,26 @@ class VisionSettings(FrozenConfigModel):
             raise ValueError("vision gateway deadline must cover replica startup plus inference")
         if service.graceful_shutdown_seconds < self.shutdown_timeout_seconds * 2:
             raise ValueError("vision gateway shutdown must cover both replica stop phases")
+
+    def _validate_attached_gateway(self, service: VisionServiceSettings) -> None:
+        backend = self.backend
+        assert backend is not None and self.server_parallel_slots is not None
+        parsed = urlsplit(self.base_url)
+        assert parsed.port is not None
+        if service.port == parsed.port:
+            raise ValueError("vision gateway port collides with the attached backend port")
+        if service.max_concurrent_requests > backend.parallelism.data * self.server_parallel_slots:
+            raise ValueError("vision gateway admission exceeds the attached sequences")
+        if service.max_images_per_request > backend.image_limit_per_prompt:
+            raise ValueError(
+                "vision gateway image count exceeds the backend per-prompt image limit"
+            )
+        if service.max_request_bytes < 4 * ((self.max_total_image_bytes + 2) // 3):
+            raise ValueError("vision gateway request limit cannot carry the image budget")
+        if service.max_response_bytes < self.max_response_bytes:
+            raise ValueError("vision gateway response limit undercuts the vision response limit")
+        if service.request_timeout_seconds < self.request_timeout_seconds:
+            raise ValueError("vision gateway deadline must cover one inference")
 
 
 SEGMENTATION_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
@@ -1742,7 +1945,10 @@ class SegmentationSettings(FrozenConfigModel):
     # adapter hard-wires local_files_only=True; OFFLINE_ARTIFACT_LOADING records it for digests.
     backend: Literal["transformers_sam3"]
     deployment_mode: Literal["managed_local", "external"]
-    base_url: str
+    # R3-SERVICE-RESOURCES S3: the replicas of the SAM 3 service (``base_url`` is an input alias
+    # for one URL). A managed-local deployment is one process, so exactly one endpoint.
+    endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
+    dispatch: DispatchSettings
     allow_remote_endpoint: StrictBool
     service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
@@ -1787,6 +1993,7 @@ class SegmentationSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        value = endpoint_alias_input(value, label="segmentation")
         if not isinstance(value, Mapping):
             return value
         refuse_removed_resource_keys(value, SEGMENTATION_REMOVED_RESOURCE_KEYS, "segmentation")
@@ -1794,6 +2001,13 @@ class SegmentationSettings(FrozenConfigModel):
         if missing:
             raise _undeclared_settings("segmentation profile", missing)
         return value
+
+    @property
+    def base_url(self) -> str:
+        """The one URL of a single-endpoint section; several are read from ``endpoints``."""
+        url = single_endpoint_url(self.endpoints, label="segmentation")
+        assert url is not None
+        return url
 
     @field_validator(
         "worker_shutdown_seconds",
@@ -1862,8 +2076,20 @@ class SegmentationSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> SegmentationSettings:
-        validate_ca_bundle_setting(
-            self.tls_ca_bundle_file, base_url=self.base_url, label="segmentation"
+        for url in endpoint_urls(self.endpoints):
+            validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=url, label="segmentation")
+        return self
+
+    @model_validator(mode="after")
+    def validate_endpoint_block(self) -> SegmentationSettings:
+        check_dispatch_block(
+            self.endpoints,
+            self.dispatch,
+            label="segmentation",
+            retry_class="pure_compute",
+            max_endpoints=1 if self.deployment_mode == "managed_local" else None,
+            transport_retries=None,
+            canonical=canonical_service_endpoint,
         )
         return self
 
@@ -1871,10 +2097,8 @@ class SegmentationSettings(FrozenConfigModel):
     def validate_deployment_and_limits(self) -> SegmentationSettings:
         from image_correction.qwen_client import validate_base_url
 
-        validate_base_url(
-            self.base_url,
-            allow_remote_endpoint=self.allow_remote_endpoint,
-        )
+        for url in endpoint_urls(self.endpoints):
+            validate_base_url(url, allow_remote_endpoint=self.allow_remote_endpoint)
         if self.end_to_end_deadline_seconds > SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS:
             raise ValueError(
                 "segmentation worker startup plus request deadline exceeds the 600 s "
@@ -2547,6 +2771,7 @@ class LocalEditorSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object, info: ValidationInfo) -> object:
+        value = refuse_endpoint_list(value, label="local editor")
         if not isinstance(value, Mapping):
             return value
         # Also refuses a pre-B3 recorded projection: that evidence is stale, never reinterpreted.
@@ -3604,6 +3829,7 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        value = refuse_endpoint_list(value, label="OpenAI Images Edit")
         if not isinstance(value, Mapping):
             return value
         if value.get("model_variant") == "qwen-image-2.1" and not {
@@ -3963,6 +4189,11 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     gemini_concurrency_evidence_sha256: str | None = None
     gemini_reference_evidence_path: str | None = None
     gemini_reference_evidence_sha256: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_endpoint_list_input(cls, value: object) -> object:
+        return refuse_endpoint_list(value, label="editor route")
 
     @field_validator(
         "model_id",
@@ -4898,7 +5129,10 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     protocol_revision: Literal["openai-3.13.0"] | None
     backend_revision: str | None
     endpoint_route: Literal["/embeddings"] | None
-    base_url: str | None
+    # R3-SERVICE-RESOURCES S3: the replicas of an external embedding service (``base_url`` is an
+    # input alias for one URL; ``base_url: null`` or an empty list means a managed service).
+    endpoints: tuple[EndpointEntry, ...]
+    dispatch: DispatchSettings | None
     allow_remote_endpoint: StrictBool
     service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
@@ -4922,6 +5156,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        value = endpoint_alias_input(value, label="knowledge embedding")
         if not isinstance(value, Mapping):
             return value
         refuse_removed_resource_keys(value, EMBEDDING_REMOVED_RESOURCE_KEYS, "knowledge embedding")
@@ -4929,6 +5164,11 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         if missing:
             raise ValueError("knowledge embedding profile must declare every setting explicitly")
         return value
+
+    @property
+    def base_url(self) -> str | None:
+        """The one URL of a single-endpoint section; several are read from ``endpoints``."""
+        return single_endpoint_url(self.endpoints, label="knowledge embedding")
 
     @property
     def device_ids(self) -> tuple[str, ...] | None:
@@ -4956,8 +5196,23 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> KnowledgeEmbeddingSettings:
-        validate_ca_bundle_setting(
-            self.tls_ca_bundle_file, base_url=self.base_url, label="knowledge embedding"
+        urls = endpoint_urls(self.endpoints) or (None,)
+        for url in urls:
+            validate_ca_bundle_setting(
+                self.tls_ca_bundle_file, base_url=url, label="knowledge embedding"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_endpoint_block(self) -> KnowledgeEmbeddingSettings:
+        check_dispatch_block(
+            self.endpoints,
+            self.dispatch,
+            label="knowledge embedding",
+            retry_class="pure_compute",
+            max_endpoints=None,
+            transport_retries=self.transport_retries,
+            canonical=canonical_service_endpoint,
         )
         return self
 
@@ -4983,7 +5238,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             self.protocol_revision,
             self.backend_revision,
             self.endpoint_route,
-            self.base_url,
+            self.endpoints or None,
+            self.dispatch,
             self.service_api_key_file,
             self.capability_evidence_path,
             self.capability_evidence_sha256,
@@ -5033,8 +5289,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             raise ValueError("external embedding requires every protocol setting")
         if not self.allow_remote_endpoint:
             raise ValueError("external embedding requires remote endpoint approval")
-        assert self.base_url is not None
-        validate_base_url(self.base_url, allow_remote_endpoint=True)
+        for url in endpoint_urls(self.endpoints):
+            validate_base_url(url, allow_remote_endpoint=True)
         validate_openai_model_identifier(self.model)
         assert self.backend_revision is not None
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.backend_revision):
@@ -7637,11 +7893,13 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     The metric calls only the versioned ``POST /v1/embeddings`` route with the receiver's
     service key, a direct ``.secrets`` child. A loopback IP literal may use plain HTTP;
     every other host needs HTTPS and the explicit remote approval. ``model`` is the served
-    model name the service checks. ``max_attempts`` counts transport attempts of one
-    idempotent call and ``total_deadline_seconds`` bounds all of them.
+    model name the service checks. ``endpoints`` are the replicas of the service (``base_url``
+    is an input alias for one URL); ``dispatch.max_endpoint_attempts`` counts all attempts of
+    one idempotent call across them and ``total_deadline_seconds`` bounds all of them.
     """
 
-    base_url: str = Field(min_length=1, max_length=2_048)
+    endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
+    dispatch: DispatchSettings
     allow_remote_endpoint: StrictBool
     api_key_file: str = Field(min_length=1, max_length=4_096)
     tls_ca_bundle_file: str | None
@@ -7649,7 +7907,6 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
     read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
     total_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    max_attempts: StrictInt = Field(ge=1, le=5)
     retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
     max_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
 
@@ -7658,11 +7915,20 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        value = refuse_removed_max_attempts(value, label=cls._label)
+        value = endpoint_alias_input(value, label=cls._label)
         if not isinstance(value, Mapping):
             return value
         if set(cls.model_fields) - set(value):
             raise ValueError(f"{cls._label} must declare every setting explicitly")
         return value
+
+    @property
+    def base_url(self) -> str:
+        """The one URL of a single-endpoint client; several are read from ``endpoints``."""
+        url = single_endpoint_url(self.endpoints, label=self._label)
+        assert url is not None
+        return url
 
     @field_validator("api_key_file")
     @classmethod
@@ -7673,12 +7939,22 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_client(self) -> Self:
         label = self._label
-        normalized = validate_knowledge_client_url(
-            self.base_url, allow_remote_endpoint=self.allow_remote_endpoint, label=label
+        for url in endpoint_urls(self.endpoints):
+            normalized = validate_knowledge_client_url(
+                url, allow_remote_endpoint=self.allow_remote_endpoint, label=label
+            )
+            if normalized != url:
+                raise ValueError(f"{label} endpoint URL must be in canonical form")
+            validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=url, label=label)
+        check_dispatch_block(
+            self.endpoints,
+            self.dispatch,
+            label=label,
+            retry_class="pure_compute",
+            max_endpoints=None,
+            transport_retries=None,
+            canonical=canonical_service_endpoint,
         )
-        if normalized != self.base_url:
-            raise ValueError(f"{label} base_url must be in canonical form")
-        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label=label)
         values = (
             self.connect_timeout_seconds,
             self.read_timeout_seconds,
@@ -7687,7 +7963,9 @@ class GenerationDinoClientSettings(FrozenConfigModel):
         )
         if any(not math.isfinite(value) for value in values):
             raise ValueError(f"{label} timeouts must be finite")
-        if self.total_deadline_seconds <= self.retry_backoff_seconds * (self.max_attempts - 1):
+        if self.total_deadline_seconds <= self.retry_backoff_seconds * (
+            self.dispatch.max_endpoint_attempts - 1
+        ):
             raise ValueError(f"{label} deadline cannot cover its retries")
         return self
 
@@ -8737,10 +9015,46 @@ class ScalingSettings(FrozenConfigModel):
     longest request or job-step timeout the profile serves (:meth:`RuntimeSettings.drain_floor`)
     and has no upper bound (decision 315); it must stay below the orchestrator's stop timeout,
     which no profile can see.
+
+    ``workload_class``, ``min_replicas`` and ``idle_period_seconds`` (S6, decisions 371, 418) are
+    the scale-to-zero choice, and every one is the user's: ``latency_gated`` keeps at least one
+    process running because a request must not wait for a process start; ``batch`` may set
+    ``min_replicas: 0``, which needs a positive ``idle_period_seconds`` (a zero period would stop
+    the process between two requests). ``min_replicas`` counts running service processes (the
+    listener fronts), never resident model weights: weights still load on demand and unload when
+    the owned queue drains, so a model-level cold start can follow every idle period, and a warm
+    model needs its own user-approved warm-pool profile. For an attached VLM the backend server is
+    resident and external; ``min_replicas`` counts the gateway process only.
+    ``idle_period_seconds`` is unmeasured and has no effect while ``min_replicas == max_replicas``.
+    ``load_runtime_settings`` requires all three in every YAML profile; ``None`` exists only in
+    memory (test factories), all three together. No value has a ceiling (decision 315).
     """
 
     max_replicas: StrictInt = Field(ge=1)
     drain_deadline_seconds: StrictInt | None = Field(default=None, ge=0)
+    workload_class: Literal["latency_gated", "batch"] | None = None
+    min_replicas: StrictInt | None = Field(default=None, ge=0)
+    idle_period_seconds: StrictInt | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_scale_to_zero_choice(self) -> Self:
+        declared = (self.workload_class, self.min_replicas, self.idle_period_seconds)
+        if all(value is None for value in declared):
+            return self
+        keys = "scaling.workload_class, scaling.min_replicas and scaling.idle_period_seconds"
+        if any(value is None for value in declared):
+            raise ValueError(f"{keys} must be declared together")
+        assert self.min_replicas is not None and self.idle_period_seconds is not None
+        if self.workload_class == "latency_gated" and self.min_replicas < 1:
+            raise ValueError(
+                f"a latency_gated profile needs scaling.min_replicas >= 1 ({keys}); "
+                "scale-to-zero is a batch choice"
+            )
+        if self.min_replicas > self.max_replicas:
+            raise ValueError("scaling.min_replicas cannot exceed scaling.max_replicas")
+        if self.min_replicas == 0 and self.idle_period_seconds < 1:
+            raise ValueError("scaling.min_replicas 0 needs scaling.idle_period_seconds >= 1")
+        return self
 
 
 class SignalsSettings(FrozenConfigModel):
@@ -9053,7 +9367,7 @@ class RuntimeSettings(FrozenConfigModel):
 
         candidates: list[tuple[str, float]] = []
         vision = self.vision
-        if vision is not None and vision.deployment_mode == "managed_local" and vision.service:
+        if vision is not None and vision.deployment_mode != "external" and vision.service:
             candidates.append(
                 ("vision.service.request_timeout_seconds", vision.service.request_timeout_seconds)
             )
@@ -9576,16 +9890,22 @@ class RuntimeSettings(FrozenConfigModel):
             ".secrets",
         )
         for destination in _loopback_outbound_destinations(self):
-            base_url = getattr(destination, "base_url", None)
-            if base_url is None:
-                continue
-            ca_file = getattr(destination, "tls_ca_bundle_file", None)
-            _require_loopback_test_endpoint(
-                base_url,
-                key_file=getattr(destination, "service_api_key_file", None),
-                ca_file=ca_file,
+            # A destination with an ``endpoints`` list is checked entry by entry.
+            urls = (
+                endpoint_urls(destination.endpoints)
+                if hasattr(destination, "endpoints")
+                else tuple(
+                    url for url in (getattr(destination, "base_url", None),) if url is not None
+                )
             )
-            if ca_file is not None:
+            ca_file = getattr(destination, "tls_ca_bundle_file", None)
+            for base_url in urls:
+                _require_loopback_test_endpoint(
+                    base_url,
+                    key_file=getattr(destination, "service_api_key_file", None),
+                    ca_file=ca_file,
+                )
+            if urls and ca_file is not None:
                 ca_parts = tuple(
                     part.casefold() for part in PurePosixPath(ca_file.replace("\\", "/")).parts
                 )
@@ -10029,6 +10349,10 @@ class RuntimeSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_standalone_roles(self) -> RuntimeSettings:
         kind = self.service_profile
+        if kind != "vlm" and self.vision is not None and self.vision.deployment_mode == "attached":
+            # Protocol-bound: an attached backend is reached only through the VLM gateway; no
+            # in-process client exists for it, so a pipeline never owns one.
+            raise ValueError("an attached vision backend belongs to a VLM service profile")
         if kind == "dino":
             if self.dino is None:
                 raise ValueError("DINO service requires its explicit settings")
@@ -10046,8 +10370,8 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("an editor service profile must own a managed local editor")
         elif kind == "vlm":
             vision = self.require_vision()
-            if vision.deployment_mode != "managed_local" or vision.service is None:
-                raise ValueError("a VLM service profile must own a managed gateway")
+            if vision.deployment_mode == "external" or vision.service is None:
+                raise ValueError("a VLM service profile must own a managed or attached gateway")
         elif kind == "embedding":
             if self.embedding is None:
                 raise ValueError("an embedding service profile requires its embedding section")
@@ -10406,13 +10730,11 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("automatic review cannot use non-production editor routes")
         occupied_ports: set[int] = set()
         for base_url in (
-            self.vision.base_url if self.vision is not None else None,
-            segmentation.base_url,
-            self.editor.local.base_url if self.editor.local is not None else None,
+            *(endpoint_urls(self.vision.endpoints) if self.vision is not None else ()),
+            *endpoint_urls(segmentation.endpoints),
+            *((self.editor.local.base_url,) if self.editor.local is not None else ()),
             *(local.base_url for local in self.editor.local_services.values()),
         ):
-            if base_url is None:
-                continue
             parsed = urlsplit(base_url)
             if parsed.hostname in {"127.0.0.1", "::1"} and parsed.port is not None:
                 occupied_ports.add(parsed.port)
@@ -10446,7 +10768,10 @@ class RuntimeSettings(FrozenConfigModel):
 
         bindings: list[tuple[str | None, str | None]] = []
         if self.vision is not None:
-            bindings.append((self.vision.base_url, self.vision.service_api_key_file))
+            bindings.extend(
+                (url, self.vision.service_api_key_file)
+                for url in endpoint_urls(self.vision.endpoints)
+            )
         connections = (
             {
                 name: VisionSettings.model_validate(item)
@@ -10456,11 +10781,15 @@ class RuntimeSettings(FrozenConfigModel):
             else {}
         )
         bindings.extend(
-            (connection.base_url, connection.service_api_key_file)
+            (url, connection.service_api_key_file)
             for connection in connections.values()
+            for url in endpoint_urls(connection.endpoints)
         )
         if self.segmentation is not None:
-            bindings.append((self.segmentation.base_url, self.segmentation.service_api_key_file))
+            bindings.extend(
+                (url, self.segmentation.service_api_key_file)
+                for url in endpoint_urls(self.segmentation.endpoints)
+            )
         locals_ = [self.editor.local, *self.editor.local_services.values()]
         bindings.extend(
             (local.base_url, local.service_api_key_file) for local in locals_ if local is not None
@@ -10474,7 +10803,9 @@ class RuntimeSettings(FrozenConfigModel):
         )
         if self.knowledge is not None:
             embedding = self.knowledge.embedding
-            bindings.append((embedding.base_url, embedding.service_api_key_file))
+            bindings.extend(
+                (url, embedding.service_api_key_file) for url in endpoint_urls(embedding.endpoints)
+            )
         owned: list[tuple[str | None, tuple[object, ...]]] = [
             (key_file, ("outbound", *_outbound_listener(base_url)))
             for base_url, key_file in bindings
@@ -10544,8 +10875,9 @@ class RuntimeSettings(FrozenConfigModel):
         dino_client = None if pipeline is None else pipeline.acceptance.dino
         if dino_client is not None:
             # GEN-SELECT-ACCEPT: the DINO identity client sends the DINO receiver's key.
-            owned.append(
-                (dino_client.api_key_file, ("outbound", *_outbound_listener(dino_client.base_url)))
+            owned.extend(
+                (dino_client.api_key_file, ("outbound", *_outbound_listener(url)))
+                for url in endpoint_urls(dino_client.endpoints)
             )
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
@@ -11041,8 +11373,9 @@ class RuntimeSettings(FrozenConfigModel):
         occupied_ports: set[int] = set()
         service_locations: list[tuple[str, str]] = []
         if self.segmentation is not None:
-            service_locations.append(
-                (self.segmentation.deployment_mode, self.segmentation.base_url)
+            service_locations.extend(
+                (self.segmentation.deployment_mode, url)
+                for url in endpoint_urls(self.segmentation.endpoints)
             )
         if self.editor.local is not None:
             service_locations.append(
@@ -11925,6 +12258,14 @@ def load_runtime_settings(
     if scaling_profile.get("drain_deadline_seconds") is None:
         raise ConfigurationError(
             "configuration must declare scaling.drain_deadline_seconds explicitly"
+        )
+    # S6 (decisions 371, 418): scale-to-zero is a user choice, never selected by omission or by a
+    # service name; a null is refused like an omission.
+    scale_keys = ("workload_class", "min_replicas", "idle_period_seconds")
+    if any(scaling_profile.get(key) is None for key in scale_keys):
+        raise ConfigurationError(
+            "configuration must declare scaling.workload_class, scaling.min_replicas and "
+            "scaling.idle_period_seconds explicitly"
         )
     # S1 (decisions 371, 373): the signal behaviour is a deployment choice, never selected by
     # omission.

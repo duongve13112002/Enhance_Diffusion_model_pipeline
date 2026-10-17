@@ -19,7 +19,11 @@ Fail-closed invariants:
   ``TRANSIENT_503_CODES`` (:class:`RetryAfterMiddleware`) and to a ``/ready`` 503 whose state
   is transient (``ADVISED_READY_REASONS``, set by the ready handler itself, so the public
   body-less answer carries it too); its value is the profile integer. A state that needs a
-  restart (``failed``, ``closed``, a stranded resource) carries none.
+  restart (``failed``, ``closed``, a stranded resource) carries none; neither does a
+  ``starting`` source whose ``fault_code`` is in ``STARTING_FAULT_REASONS`` (an attached
+  backend that serves another model or release: the operator must change it). That code
+  replaces ``service_starting`` as the ``/ready`` reason and shows as ``service_ready_fault``
+  on ``/metrics``.
 * With ``signals.ready_public`` the ``/ready`` body is exactly ``{"ready": bool}``; the
   capacity block stays behind the service key in ``/v1/service-info``.
 
@@ -58,6 +62,8 @@ from image_correction.service_cold_start import (
     LoadReading,
     profile_identity_sha256,
 )
+from image_correction.service_demand import METRIC_NAME as DEMAND_METRIC_NAME
+from image_correction.service_demand import DemandGauge
 from image_correction.service_drain import (
     DRAIN_CANCELLED_CODE,
     DRAIN_PATH,
@@ -67,6 +73,7 @@ from image_correction.service_drain import (
     DrainHooks,
 )
 from image_correction.service_signals import (
+    BACKEND_MISMATCH_CODE,
     SERVICE_SIGNALS_PROTOCOL,
     SERVICE_STARTING_CODE,
     SIGNAL_PATHS,
@@ -76,6 +83,9 @@ from image_correction.service_signals import (
     ServiceState,
 )
 
+# Protocol-bound: the fault codes of a ``starting`` source that replace ``service_starting`` as
+# the ``/ready`` reason (not advised: the operator must change the backend or the profile).
+STARTING_FAULT_REASONS = frozenset({BACKEND_MISMATCH_CODE})
 # Protocol-bound: the not-ready reasons of a 503 ``/ready`` body.
 READY_REASONS = frozenset(
     {
@@ -84,6 +94,7 @@ READY_REASONS = frozenset(
         "service_closed",
         "service_failed",
         "cleanup_failed",
+        *STARTING_FAULT_REASONS,
     }
 )
 _STATE_REASON: Mapping[str, str] = {
@@ -169,6 +180,9 @@ class SignalCounters:
     # The service's own load count and timing; ``None`` when it cannot count its loads, which
     # keeps its cold start unmeasured (S6).
     load: LoadReading | None = None
+    # The service declares release proof ``none``: it fronts a resident model it never unloads
+    # (the attached VLM backend), so its counters can never prove a release (S5 fix round 1).
+    release_proof_none: bool = False
     # Service-specific block keys (OCR image limits); ignored by the shared parser.
     extra: Mapping[str, Any] = field(default_factory=dict)
 
@@ -205,7 +219,9 @@ class SignalContext:
             profile_identity_sha256(settings) if isinstance(settings, RuntimeSettings) else None,
         )
 
-    def front(self, service: str, source: SignalSource) -> SignalFront:
+    def front(
+        self, service: str, source: SignalSource, *, demand: DemandGauge | None = None
+    ) -> SignalFront:
         return SignalFront(
             service=service,
             source=source,
@@ -213,6 +229,7 @@ class SignalContext:
             replication=self.replication,
             drain=self.drain,
             profile_sha256=self.profile_sha256,
+            demand=demand,
         )
 
 
@@ -262,8 +279,11 @@ class SignalFront:
         drain: DrainController | None = None,
         profile_sha256: str | None = None,
         cold_start_clock: Callable[[], float] = time.monotonic,
+        demand: DemandGauge | None = None,
     ) -> None:
         self.service = service
+        # The calls this process has waiting for another service (S6); ``None`` exports none.
+        self.demand = demand
         self.source = source
         self.policy = policy
         self.replication = replication
@@ -333,6 +353,8 @@ class SignalFront:
         reason: str | None = None
         if counters.state != "serving":
             reason = _STATE_REASON[counters.state]
+            if counters.state == "starting" and counters.fault_code in STARTING_FAULT_REASONS:
+                reason = counters.fault_code
         elif counters.stranded:
             reason = "cleanup_failed"
         return (*self._ready_wire(reason is None, reason, (snapshot, counters)), reason)
@@ -359,13 +381,16 @@ class SignalFront:
             capacity: dict[str, Any] | None = self._wire(*self.capacity())
         except Exception:
             capacity = None
-        return {
+        block: dict[str, Any] = {
             "protocol": SERVICE_SIGNALS_PROTOCOL,
             "replicable": self.replication.replicable,
             "local_stores": list(self.replication.local_stores),
             "capacity": capacity,
             "cold_start": self.cold_start.reading().wire(),
         }
+        if self.demand is not None:
+            block["demand_waiting"] = self.demand.snapshot()
+        return block
 
     def metrics_text(self) -> str | None:
         """Prometheus gauges from the same counters, or ``None`` when they cannot be read."""
@@ -389,6 +414,21 @@ class SignalFront:
         for name, value in gauges:
             lines.append(f"# TYPE {name} gauge")
             lines.append(f'{name}{{service="{self.service}"}} {value:g}')
+        if counters.state == "starting" and counters.fault_code in STARTING_FAULT_REASONS:
+            # A fixed code from ``STARTING_FAULT_REASONS``, never a service-chosen string.
+            lines.append("# TYPE service_ready_fault gauge")
+            lines.append(
+                f'service_ready_fault{{service="{self.service}",reason="{counters.fault_code}"}} 1'
+            )
+        if self.demand is not None:
+            # The label names the service the calls wait for (a closed set), not this process.
+            waiting = self.demand.snapshot()
+            if waiting:
+                lines.append(f"# TYPE {DEMAND_METRIC_NAME} gauge")
+                lines.extend(
+                    f'{DEMAND_METRIC_NAME}{{service="{target}"}} {count}'
+                    for target, count in waiting.items()
+                )
         return "\n".join(lines) + "\n"
 
 

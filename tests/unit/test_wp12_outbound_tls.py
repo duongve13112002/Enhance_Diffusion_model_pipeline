@@ -534,7 +534,7 @@ def test_profiles_validate_and_override_every_binding(project_root: Path) -> Non
         with pytest.raises(ValidationError, match=r"every setting explicitly|tls_ca_bundle_file"):
             RuntimeSettings.model_validate(missing)
     loopback = copy.deepcopy(payload)
-    loopback["segmentation"]["base_url"] = "https://127.0.0.1:8443/v1"
+    loopback["segmentation"]["endpoints"] = [{"url": "https://127.0.0.1:8443/v1"}]
     loopback["segmentation"]["tls_ca_bundle_file"] = None
     with pytest.raises(ValidationError, match="loopback HTTPS endpoint requires"):
         RuntimeSettings.model_validate(loopback)

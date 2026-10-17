@@ -144,6 +144,53 @@ def test_only_a_transient_not_ready_state_advises_waiting_even_on_the_public_rou
         assert response.json() == {"ready": False}
 
 
+@pytest.mark.parametrize("ready_public", [False, True])
+def test_a_starting_source_with_a_fixed_fault_code_names_it_and_advises_no_retry(
+    ready_public: bool,
+) -> None:
+    source = Source(state="starting", fault_code="backend_identity_mismatch", loaded=True)
+    app, chosen = app_for(source, ready_public=ready_public, metrics_enabled=True)
+    client = keyed(app, chosen)
+    response = client.get("/ready", headers=HEADERS)
+    assert response.status_code == 503 and "retry-after" not in response.headers
+    if ready_public:
+        assert response.json() == {"ready": False}
+    else:
+        body = response.json()
+        assert body["reason"] == "backend_identity_mismatch" and body["state"] == "starting"
+        assert body["reason"] in READY_REASONS
+    gauge = 'service_ready_fault{service="test-service",reason="backend_identity_mismatch"} 1'
+    assert gauge in client.get("/metrics", headers=HEADERS).text
+
+
+@pytest.mark.parametrize(
+    ("state", "fault", "expected_reason"),
+    [
+        ("starting", "some_service_chosen_code", "service_starting"),
+        ("starting", None, "service_starting"),
+        ("failed", "backend_identity_mismatch", "service_failed"),
+        ("closed", "backend_identity_mismatch", "service_closed"),
+        ("draining", "backend_identity_mismatch", "service_draining"),
+    ],
+)
+def test_only_a_starting_source_with_a_listed_fault_changes_the_ready_reason(
+    state: str, fault: str | None, expected_reason: str
+) -> None:
+    app, chosen = app_for(Source(state=state, fault_code=fault), metrics_enabled=True)
+    client = keyed(app, chosen)
+    response = client.get("/ready", headers=HEADERS)
+    assert response.json()["reason"] == expected_reason
+    assert "service_ready_fault" not in client.get("/metrics", headers=HEADERS).text
+    assert ("retry-after" in response.headers) is (expected_reason in ADVISED_READY_REASONS)
+
+
+def test_a_serving_source_ignores_a_listed_fault_code() -> None:
+    app, chosen = app_for(Source(fault_code="backend_identity_mismatch"), metrics_enabled=True)
+    client = keyed(app, chosen)
+    assert client.get("/ready", headers=HEADERS).status_code == 200
+    assert "service_ready_fault" not in client.get("/metrics", headers=HEADERS).text
+
+
 def test_a_stranded_resource_and_an_unreadable_source_need_a_restart_and_advise_nothing() -> None:
     app, chosen = app_for(Source(stranded=True), ready_public=True)
     assert "retry-after" not in keyed(app, chosen).get("/ready").headers
@@ -421,7 +468,14 @@ def test_only_the_transient_ready_reasons_advise_waiting() -> None:
     assert ADVISED_READY_REASONS <= TRANSIENT_503_CODES
     # A state that needs a restart is never advised, on any route.
     needs_restart = READY_REASONS - ADVISED_READY_REASONS
-    assert needs_restart == {"service_closed", "service_failed", "cleanup_failed"}
+    # ``backend_identity_mismatch`` (S5 fix round 1): a ``starting`` source whose fault no wait
+    # clears; it needs an operator change, not a retry.
+    assert needs_restart == {
+        "service_closed",
+        "service_failed",
+        "cleanup_failed",
+        "backend_identity_mismatch",
+    }
     assert not needs_restart & TRANSIENT_503_CODES
 
 

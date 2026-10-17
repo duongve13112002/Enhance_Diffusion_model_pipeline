@@ -31,6 +31,7 @@ from fastapi import FastAPI
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
+from uvicorn.config import STARTUP_FAILURE
 
 from image_correction import service_drain
 from image_correction.config import ConfigurationError, RuntimeSettings, load_runtime_settings
@@ -40,11 +41,14 @@ from image_correction.service_drain import (
     DRAIN_CLOSE_FAILED,
     DRAIN_FAILED_EXIT_STATUS,
     DRAIN_PROOF_MISSING,
+    DRAIN_STOPPED_RESIDENT_EXIT_STATUS,
     DRAINING_CODE,
     DrainController,
     DrainError,
     DrainHooks,
     DrainingServer,
+    counters_released,
+    counters_stopped_resident,
     drain_trigger_for_signal,
     draining_runner,
     serve_listener,
@@ -76,6 +80,11 @@ class Source:
         self.active = 0
         self.closed = False
         self.fail = False
+        # A resident member: the model stays loaded and release proof ``none`` is declared.
+        self.resident_model = False
+        self.fault: str | None = None
+        self.stranded = False
+        self.busy_slots = 0
 
     def counters(self) -> SignalCounters:
         if self.fail:
@@ -87,8 +96,11 @@ class Source:
             queue_limit=0,
             queue_depth=0,
             slots_total=1,
-            slots_busy=0,
-            loaded=not self.closed,
+            slots_busy=self.busy_slots,
+            loaded=self.resident_model or not self.closed,
+            release_proof_none=self.resident_model,
+            fault_code=self.fault,
+            stranded=self.stranded,
             unit="requests",
         )
 
@@ -106,8 +118,13 @@ class Service:
         shape: Any = "object",
         authorized: Callable[[Any], bool] | None = None,
         admitted: Callable[[Any], bool] | None = None,
+        resident: bool = False,
+        counters_resident: bool | None = None,
     ) -> None:
         self.source = Source()
+        # ``resident`` is the hook, ``counters_resident`` the counters' release proof ``none``
+        # (they differ only in the tests that prove neither alone reaches ``stopped_resident``).
+        self.source.resident_model = resident if counters_resident is None else counters_resident
         self.drain = drain
         self.gate = asyncio.Event()
         self.entered = asyncio.Event()
@@ -122,6 +139,7 @@ class Service:
         self.hooks = DrainHooks(
             close=self.close,
             release_proof=proof,
+            resident=resident,
             reads_admitted=reads,
             admitted_while_draining=admitted,
             error_shape=shape,
@@ -327,6 +345,119 @@ async def test_an_unreadable_source_never_proves_a_release() -> None:
     drain.ensure_running()
     await _until(lambda: drain.finished)
     assert drain.state == "failed" and drain.failure_code == DRAIN_PROOF_MISSING
+
+
+# --- the third outcome: a clean stop that proves no release (S5 fix round 1) ---------------
+
+
+async def _drain_to_the_end(drain: DrainController) -> None:
+    drain.request("sigterm")
+    drain.ensure_running()
+    await _until(lambda: drain.finished)
+
+
+@pytest.mark.asyncio
+async def test_a_clean_resident_stop_is_stopped_resident_not_closed_and_not_failed() -> None:
+    drain = DrainController(deadline_seconds=0)
+    service = Service(drain, resident=True)
+    await _drain_to_the_end(drain)
+    assert drain.state == "stopped_resident" and drain.failure_code is None
+    assert service.events == ["close"] and drain.refusing and drain.finished
+    # Every reader sees "stopped, not released": liveness and readiness fail like a closed
+    # service, the proof never holds, and the outcome is not a release for any consumer.
+    assert service.front.health_failure() == "closed"
+    status, body = service.front.ready_response()
+    assert status == 503 and body["reason"] == "service_closed"
+    counters = service.front.counters()
+    assert counters.state == "closed" and counters.loaded and counters.release_proof_none
+    assert counters_released(counters) is False
+    assert drain.state not in {"closed", "failed"}
+
+
+@pytest.mark.parametrize(
+    ("resident", "counters_resident", "change", "state", "code"),
+    [
+        # A managed service whose counters claim ``none`` cannot reach it: it is refused.
+        (False, True, {}, "failed", DRAIN_PROOF_MISSING),
+        # The hook alone grants nothing: counters that prove a release are still ``closed``,
+        # counters that do not (still loaded) fail.
+        (True, False, {}, "closed", None),
+        (True, False, {"resident_model": False, "busy_slots": 1}, "failed", DRAIN_PROOF_MISSING),
+        # A resident stop with a fault, a stranded resource, a busy slot or an unreadable source.
+        (True, True, {"fault": "gpu_lease_stranded"}, "failed", DRAIN_PROOF_MISSING),
+        (True, True, {"stranded": True}, "failed", DRAIN_PROOF_MISSING),
+        (True, True, {"busy_slots": 1}, "failed", DRAIN_PROOF_MISSING),
+        (True, True, {"fail": True}, "failed", DRAIN_PROOF_MISSING),
+    ],
+)
+@pytest.mark.asyncio
+async def test_only_a_resident_hook_with_none_counters_and_no_work_left_stops_resident(
+    resident: bool, counters_resident: bool, change: dict[str, Any], state: str, code: str | None
+) -> None:
+    drain = DrainController(deadline_seconds=0)
+    service = Service(drain, resident=resident, counters_resident=counters_resident)
+    for key, value in change.items():
+        setattr(service.source, key, value)
+    await _drain_to_the_end(drain)
+    assert drain.state == state and drain.failure_code == code
+
+
+@pytest.mark.asyncio
+async def test_a_failed_close_of_a_resident_service_is_failed_never_stopped_resident() -> None:
+    drain = DrainController(deadline_seconds=0)
+    Service(drain, resident=True, close_error=RuntimeError("labelled close failure"))
+    await _drain_to_the_end(drain)
+    assert drain.state == "failed" and drain.failure_code == DRAIN_CLOSE_FAILED
+
+
+def test_a_resident_service_supplies_no_release_proof() -> None:
+    drain = DrainController(deadline_seconds=1)
+    source = Source()
+
+    async def close() -> None:
+        return None
+
+    with pytest.raises(DrainError, match="no release proof"):
+        drain.bind(DrainHooks(close=close, release_proof=lambda: True, resident=True), source)
+
+
+def _counters(**changes: Any) -> SignalCounters:
+    values: dict[str, Any] = {
+        "state": "closed",
+        "requests_limit": 4,
+        "requests_active": 0,
+        "queue_limit": 0,
+        "queue_depth": 0,
+        "slots_total": 1,
+        "slots_busy": 0,
+        "loaded": True,
+        "release_proof_none": True,
+        "unit": "requests",
+    }
+    values.update(changes)
+    return SignalCounters(**values)
+
+
+def test_release_proof_none_can_never_be_a_release_and_only_a_clean_stop_is_resident() -> None:
+    clean = _counters()
+    assert counters_stopped_resident(clean) and not counters_released(clean)
+    # Even a service that unloaded everything but declares ``none`` proves no release.
+    assert not counters_released(_counters(loaded=False))
+    assert counters_released(_counters(loaded=False, release_proof_none=False))
+    for change in (
+        {"release_proof_none": False},
+        {"state": "serving"},
+        {"state": "failed"},
+        {"fault_code": "x"},
+        {"stranded": True},
+        {"slots_busy": 1},
+    ):
+        assert not counters_stopped_resident(_counters(**change)), change
+
+
+def test_the_exit_statuses_are_distinct_and_the_resident_stop_is_not_a_release() -> None:
+    statuses = {0, STARTUP_FAILURE, DRAIN_FAILED_EXIT_STATUS, DRAIN_STOPPED_RESIDENT_EXIT_STATUS}
+    assert len(statuses) == 4 and DRAIN_STOPPED_RESIDENT_EXIT_STATUS == 5
 
 
 @pytest.mark.asyncio
@@ -871,6 +1002,34 @@ def test_a_failed_close_ends_the_listener_with_the_drain_failure_status() -> Non
     (outcome,) = _serve_in_thread(service, drain)
     assert isinstance(outcome, SystemExit) and outcome.code == DRAIN_FAILED_EXIT_STATUS
     assert drain.state == "failed" and drain.failure_code == DRAIN_CLOSE_FAILED
+
+
+def test_a_clean_resident_stop_ends_the_listener_with_its_own_status() -> None:
+    drain = DrainController(deadline_seconds=0)
+    drain.request("sigterm")
+    service = Service(drain, resident=True)
+    (outcome,) = _serve_in_thread(service, drain)
+    assert isinstance(outcome, SystemExit) and outcome.code == DRAIN_STOPPED_RESIDENT_EXIT_STATUS
+    assert outcome.code not in {0, DRAIN_FAILED_EXIT_STATUS}
+    assert drain.state == "stopped_resident" and service.events == ["close", "lifespan_shutdown"]
+
+
+def test_a_resident_service_with_a_failed_close_still_exits_with_the_failure_status() -> None:
+    drain = DrainController(deadline_seconds=0)
+    drain.request("sigterm")
+    service = Service(drain, resident=True, close_error=RuntimeError("labelled close failure"))
+    (outcome,) = _serve_in_thread(service, drain)
+    assert isinstance(outcome, SystemExit) and outcome.code == DRAIN_FAILED_EXIT_STATUS
+    assert drain.state == "failed" and drain.failure_code == DRAIN_CLOSE_FAILED
+
+
+def test_a_managed_service_that_claims_none_exits_with_the_failure_status() -> None:
+    drain = DrainController(deadline_seconds=0)
+    drain.request("sigterm")
+    service = Service(drain, counters_resident=True)
+    (outcome,) = _serve_in_thread(service, drain)
+    assert isinstance(outcome, SystemExit) and outcome.code == DRAIN_FAILED_EXIT_STATUS
+    assert drain.failure_code == DRAIN_PROOF_MISSING
 
 
 def test_a_proven_drain_ends_the_listener_normally() -> None:

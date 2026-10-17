@@ -269,7 +269,12 @@ def assemble_knowledge_runtime_settings(
                     embedding.endpoint_route,
                     "external embedding endpoint route",
                 ),
-                base_url=_required(embedding.base_url, "external embedding base URL"),
+                base_url=_required(
+                    embedding.endpoints[0].url if embedding.endpoints else None,
+                    "external embedding base URL",
+                ),
+                endpoints=tuple(entry.url for entry in embedding.endpoints),
+                dispatch=embedding.dispatch,
                 model=embedding.model,
                 dimensions=embedding.dimensions,
                 encoding_format=_required(

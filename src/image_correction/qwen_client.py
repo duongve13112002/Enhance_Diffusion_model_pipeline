@@ -10,7 +10,8 @@ import json
 import logging
 import math
 import re
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -35,6 +36,9 @@ from image_correction.auto_reference_access import (
     release_to_transport,
     release_to_transport_async,
 )
+from image_correction.client_dispatch import EndpointPool
+from image_correction.endpoint_identity import vlm_identity_of
+from image_correction.endpoint_settings import DispatchSettings
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import (
@@ -44,6 +48,7 @@ from image_correction.outbound_tls import (
 )
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.resources import run_non_abandonable_thread
+from image_correction.sdk_dispatch import AsyncSdkDispatcher, SyncSdkDispatcher, build_sdk_pool
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_evidence import (
     CompletionUsageRecord,
@@ -238,6 +243,10 @@ class QwenClientConfig:
     # default trust store.
     tls_ca_bundle: Path | None = None
     call_identity_json: str | None = None
+    # The profile's ``vision.endpoints`` and ``vision.dispatch``; empty/None is the single
+    # endpoint ``base_url`` with the SDK's own retries and no dispatch.
+    endpoints: tuple[str, ...] = ()
+    dispatch: DispatchSettings | None = None
 
     def __post_init__(self) -> None:
         normalized = validate_base_url(
@@ -246,6 +255,18 @@ class QwenClientConfig:
         )
         require_https_for_bundle(self.tls_ca_bundle, normalized, "Qwen")
         object.__setattr__(self, "base_url", normalized)
+        if (self.dispatch is None) != (not self.endpoints):
+            raise ValueError("endpoints and dispatch must be set together")
+        if self.endpoints:
+            urls = tuple(
+                validate_base_url(url, allow_remote_endpoint=self.allow_remote_endpoint)
+                for url in self.endpoints
+            )
+            for url in urls:
+                require_https_for_bundle(self.tls_ca_bundle, url, "Qwen")
+            if urls[0] != normalized:
+                raise ValueError("base_url must be the first configured endpoint")
+            object.__setattr__(self, "endpoints", urls)
         if self.call_identity_json is not None:
             validate_role_call_identity(
                 loads_bounded(self.call_identity_json, max_depth=MAX_STORED_JSON_DEPTH),
@@ -601,6 +622,136 @@ class _OfficialAsyncOpenAITransport:
         await self._client.close()
 
 
+def _endpoint_config(config: QwenClientConfig, url: str) -> QwenClientConfig:
+    return replace(config, base_url=url, endpoints=(), dispatch=None)
+
+
+def _probe_headers(credential_provider: CredentialProvider | None) -> Callable[[], dict[str, str]]:
+    def headers() -> dict[str, str]:
+        result = {"Accept": "application/json", "Accept-Encoding": "identity"}
+        if credential_provider is not None:
+            result["Authorization"] = f"Bearer {credential_provider()}"
+        return result
+
+    return headers
+
+
+def _qwen_pool(config: QwenClientConfig, clock: Callable[[], float]) -> EndpointPool:
+    assert config.dispatch is not None
+    return build_sdk_pool(
+        config.endpoints or (config.base_url,),
+        config.dispatch,
+        vlm_identity_of,
+        clock,
+        service="vlm",
+    )
+
+
+class _DispatchingTransport:
+    """Chooses an endpoint per completion; the SDK clients below it never see each other.
+
+    The VLM chat call is pure compute (sampled, so not ``idempotent`` unless the profile says
+    so): it moves to another endpoint after a refusal before start, and after a lost reply
+    only when the profile marks it idempotent.
+    """
+
+    def __init__(
+        self,
+        config: QwenClientConfig,
+        credential_provider: CredentialProvider | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        pool = _qwen_pool(config, clock)
+        self._inner = {
+            url: _OfficialOpenAITransport(_endpoint_config(config, url), credential_provider)
+            for url in pool.urls
+        }
+        self._dispatcher = SyncSdkDispatcher(
+            pool,
+            ca_bundle=config.tls_ca_bundle,
+            auth_headers=_probe_headers(credential_provider),
+            clock=clock,
+            sleep=sleep,
+        )
+
+    def create_completion(
+        self,
+        *,
+        messages: Sequence[Mapping[str, Any]],
+        model: str,
+        timeout_seconds: float,
+        max_output_tokens: int,
+        response_schema: Mapping[str, Any] | None,
+    ) -> Any:
+        return self._dispatcher.call(
+            lambda url, remaining: self._inner[url].create_completion(
+                messages=messages,
+                model=model,
+                timeout_seconds=remaining,
+                max_output_tokens=max_output_tokens,
+                response_schema=response_schema,
+            ),
+            timeout_seconds,
+        )
+
+    def close(self) -> None:
+        for transport in self._inner.values():
+            transport.close()
+        self._dispatcher.close()
+
+
+class _AsyncDispatchingTransport:
+    """The cancellable counterpart of :class:`_DispatchingTransport`."""
+
+    def __init__(
+        self,
+        config: QwenClientConfig,
+        credential_provider: CredentialProvider | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        pool = _qwen_pool(config, clock)
+        self._inner = {
+            url: _OfficialAsyncOpenAITransport(_endpoint_config(config, url), credential_provider)
+            for url in pool.urls
+        }
+        self._dispatcher = AsyncSdkDispatcher(
+            pool,
+            ca_bundle=config.tls_ca_bundle,
+            auth_headers=_probe_headers(credential_provider),
+            clock=clock,
+            sleep=sleep,
+        )
+
+    async def create_completion(
+        self,
+        *,
+        messages: Sequence[Mapping[str, Any]],
+        model: str,
+        timeout_seconds: float,
+        max_output_tokens: int,
+        response_schema: Mapping[str, Any] | None,
+    ) -> Any:
+        return await self._dispatcher.call(
+            lambda url, remaining: self._inner[url].create_completion(
+                messages=messages,
+                model=model,
+                timeout_seconds=remaining,
+                max_output_tokens=max_output_tokens,
+                response_schema=response_schema,
+            ),
+            timeout_seconds,
+        )
+
+    async def close(self) -> None:
+        for transport in self._inner.values():
+            await transport.close()
+        await self._dispatcher.close()
+
+
 class QwenClient:
     """Send deterministic multimodal prompts to one explicitly bound Qwen model."""
 
@@ -616,7 +767,11 @@ class QwenClient:
         self._root = resolve_project_root(project_root)
         self._config = config
         self._evidence_sink = evidence_sink
-        self._transport = transport or _OfficialOpenAITransport(config, credential_provider)
+        self._transport: CompletionTransport = transport or (
+            _DispatchingTransport(config, credential_provider)
+            if config.dispatch is not None
+            else _OfficialOpenAITransport(config, credential_provider)
+        )
         self._operations = OperationGroup()
 
     def close(self) -> None:
@@ -966,8 +1121,10 @@ class AsyncQwenClient:
         self._root = resolve_project_root(project_root)
         self._config = config
         self._evidence_sink = evidence_sink
-        self._async_transport = transport or _OfficialAsyncOpenAITransport(
-            config, credential_provider
+        self._async_transport: AsyncCompletionTransport = transport or (
+            _AsyncDispatchingTransport(config, credential_provider)
+            if config.dispatch is not None
+            else _OfficialAsyncOpenAITransport(config, credential_provider)
         )
         self._operations = OperationGroup()
 
@@ -1347,7 +1504,10 @@ def qwen_client_config_from_settings(
             else json.dumps(role_call_identity(resolved, stage), sort_keys=True)
         ),
         tls_ca_bundle=ca_bundle,
-        base_url=vision.base_url if base_url is None else base_url,
+        base_url=vision.endpoints[0].url if base_url is None else base_url,
+        # A managed replica URL override is one loopback endpoint outside the pool.
+        endpoints=(tuple(entry.url for entry in vision.endpoints) if base_url is None else ()),
+        dispatch=vision.dispatch if base_url is None else None,
         # Wire name the endpoint serves (transport detail); stage identity is not derived
         # from it. The verifier's identity is ``verification.model_id``.
         expected_model=vision.model_alias,

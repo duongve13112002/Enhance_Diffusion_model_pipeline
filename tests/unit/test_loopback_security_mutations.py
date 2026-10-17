@@ -13,6 +13,8 @@ import pytest
 from test_loopback_test_security import KEY, OTHER_KEY, _profile, _root, _write_key
 from wp12_tls_material import self_signed_pair
 
+from image_correction.endpoint_settings import set_section_url
+
 SOURCE = Path(__file__).resolve().parents[2] / "src" / "image_correction"
 MODE_PROBE = """
 import json, sys
@@ -140,7 +142,7 @@ def test_copied_source_mutation_is_killed(
         raw["vision"]["service"]["allow_remote_bind"] = True
     if kind == "remote_url":
         raw = _profile("correction")
-        raw["vision"]["base_url"] = "https://remote.example:8443/v1"
+        set_section_url(raw["vision"], "https://remote.example:8443/v1")
     copy_src = _copy_source(tmp_path)
     assert _probe(copy_src, probe, raw, tmp_path) == 0, name
     path = copy_src / "image_correction" / source_file

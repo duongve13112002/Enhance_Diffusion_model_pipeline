@@ -31,6 +31,7 @@ from image_correction.config import (
     SegmentationSettings,
     load_runtime_settings,
 )
+from image_correction.endpoint_settings import EndpointEntry, set_section_url
 from image_correction.wp8_contracts import OwnedServiceSettings, RouteSettings, ServeCommand
 from image_correction.wp8_evaluation import (
     WP8DependencyError,
@@ -107,7 +108,7 @@ def test_nondefault_sam_host_port_are_consumed_from_validated_profiles(wp8_root:
     write_settings(wp8_root, move)
     path = wp8_root / ROUTE_PROFILES[SDXL]
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    raw["segmentation"]["base_url"] = "http://[::1]:8190/v1"
+    set_section_url(raw["segmentation"], "http://[::1]:8190/v1")
     raw["segmentation"]["service"].update(bind_host="::1", port=8190)
     path.write_bytes(_dump(raw))
     settings_ = load_frozen_settings(wp8_root)
@@ -157,7 +158,9 @@ def test_matching_sam_url_does_not_prove_a_launchable_owner(wp8_root: Path, faul
     changed = sam.model_copy(
         update={
             "service": None if fault == "missing-listener" else service,
-            "base_url": "http://127.0.0.1:8190/v1" if fault == "client-port" else sam.base_url,
+            "endpoints": [EndpointEntry(url="http://127.0.0.1:8190/v1")]
+            if fault == "client-port"
+            else sam.endpoints,
             "deployment_mode": "external" if fault == "external" else "managed_local",
         }
     )
@@ -209,7 +212,7 @@ def test_sam_origin_invariant(
     owner_origin = f"http://{'[::1]' if owner_host == '::1' else owner_host}:{owner_port}"
     changed = sam.model_copy(
         update={
-            "base_url": f"http://{endpoint_host}:{port}/v1/",
+            "endpoints": [EndpointEntry(url=f"http://{endpoint_host}:{port}/v1/")],
             "service": sam.service.model_copy(update={"bind_host": host, "port": port}),
         }
     )
@@ -253,14 +256,16 @@ def test_external_sibling_loopback_refuses_and_remote_https_is_allowed(
     # endpoint settings to exercise the harness's composition boundary independently.
     if dependency == "vision":
         assert runtime.vision is not None
-        changed = runtime.vision.model_copy(update={"deployment_mode": "external", "base_url": url})
+        changed = runtime.vision.model_copy(
+            update={"deployment_mode": "external", "endpoints": [EndpointEntry(url=url)]}
+        )
     else:
         assert runtime.knowledge is not None
         changed = runtime.knowledge.model_copy(
             update={
                 "enabled": True,
                 "embedding": runtime.knowledge.embedding.model_copy(
-                    update={"provider": "openai_embeddings", "base_url": url}
+                    update={"provider": "openai_embeddings", "endpoints": [EndpointEntry(url=url)]}
                 ),
             }
         )
@@ -390,7 +395,10 @@ def test_disabled_knowledge_does_not_activate_an_external_dependency(wp8_root: P
         update={
             "enabled": False,
             "embedding": knowledge.embedding.model_copy(
-                update={"provider": "openai_embeddings", "base_url": "https://localhost:8443/v1"}
+                update={
+                    "provider": "openai_embeddings",
+                    "endpoints": [EndpointEntry(url="https://localhost:8443/v1")],
+                }
             ),
         }
     )

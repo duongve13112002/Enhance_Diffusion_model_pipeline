@@ -61,6 +61,16 @@ from image_correction.deliverable_label import (
     DeliverableLabel,
     header_unmet_ids,
 )
+from image_correction.endpoint_settings import (
+    DispatchSettings,
+    EndpointEntry,
+    build_pool,
+    check_dispatch_block,
+    endpoint_alias_input,
+    endpoint_urls,
+    refuse_removed_max_attempts,
+    single_endpoint_url,
+)
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
     REQUEST_IMAGE_MEDIA_TYPES,
@@ -75,6 +85,7 @@ from image_correction.outbound_tls import (
 )
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.secrets import LoadedSecret, SecretLoadError
+from image_correction.service_dispatch import AttemptOutcome
 
 # Protocol-bound: the contract version a client of this build speaks; the service-info reply
 # must name it (``generation_entry.GENERATION_CONTRACT``).
@@ -179,14 +190,16 @@ class GenerationHttpClientSettings(FrozenConfigModel):
 
     contract: Literal["generation-jobs/2"]
     expected_service_id: str = Field(min_length=1, max_length=128)
-    base_url: str = Field(min_length=1, max_length=2_048)
+    # The service accepting a job keeps it in its own store, so this client takes exactly one
+    # endpoint until an evidence re-binding task (PM answer Q1); ``base_url`` is an input alias.
+    endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
+    dispatch: DispatchSettings
     allow_remote_endpoint: StrictBool
     api_key_file: str | None = Field(min_length=1, max_length=4_096)
     tls_ca_bundle_file: str | None
     connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
     read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
     request_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    max_attempts: StrictInt = Field(ge=1, le=5)
     retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
     max_receipt_bytes: StrictInt = Field(ge=4_096, le=268_435_456)
     max_image_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
@@ -194,25 +207,42 @@ class GenerationHttpClientSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        value = refuse_removed_max_attempts(value, label=cls._label)
+        value = endpoint_alias_input(value, label=cls._label)
         if not isinstance(value, Mapping):
             return value
         if set(cls.model_fields) - set(value):
             raise ValueError(f"{cls._label} must declare every setting explicitly")
         return value
 
+    @property
+    def base_url(self) -> str:
+        url = single_endpoint_url(self.endpoints, label=self._label)
+        assert url is not None
+        return url
+
     @model_validator(mode="after")
     def validate_client(self) -> Self:
         label = self._label
-        normalized = validate_knowledge_client_url(
-            self.base_url, allow_remote_endpoint=self.allow_remote_endpoint, label=label
-        )
-        if normalized != self.base_url:
-            raise ValueError(f"{label} base_url must be in canonical form")
-        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label=label)
-        if self.api_key_file is None:
-            if not loopback_endpoint(self.base_url):
+        for url in endpoint_urls(self.endpoints):
+            normalized = validate_knowledge_client_url(
+                url, allow_remote_endpoint=self.allow_remote_endpoint, label=label
+            )
+            if normalized != url:
+                raise ValueError(f"{label} endpoint URL must be in canonical form")
+            validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=url, label=label)
+            if self.api_key_file is None and not loopback_endpoint(url):
                 raise ValueError(f"a non-loopback {label} endpoint requires an API key")
-        else:
+        check_dispatch_block(
+            self.endpoints,
+            self.dispatch,
+            label=label,
+            retry_class="job_submission",
+            max_endpoints=1,
+            transport_retries=None,
+            canonical=lambda url: url,
+        )
+        if self.api_key_file is not None:
             _require_direct_secret_child(self.api_key_file, f"{label} API key file")
         values = (
             self.connect_timeout_seconds,
@@ -222,7 +252,9 @@ class GenerationHttpClientSettings(FrozenConfigModel):
         )
         if any(not math.isfinite(value) for value in values):
             raise ValueError(f"{label} timeouts must be finite")
-        if self.request_deadline_seconds <= self.retry_backoff_seconds * (self.max_attempts - 1):
+        if self.request_deadline_seconds <= self.retry_backoff_seconds * (
+            self.dispatch.max_endpoint_attempts - 1
+        ):
             raise ValueError(f"{label} deadline cannot cover its retries")
         return self
 
@@ -490,6 +522,15 @@ class HttpGenerationService:
         self._monotonic = monotonic
         self._client: httpx.AsyncClient | None = None
         self._identity: ServiceIdentity | None = None
+        # One endpoint (settings refuse more): the pool applies the job-submission retry class,
+        # ``Retry-After`` and the attempt cap; a re-send always goes back to the same endpoint.
+        self._pool = build_pool(
+            settings.endpoints,
+            settings.dispatch,
+            retry_class="job_submission",
+            clock=monotonic,
+            service="generation",
+        )
 
     @classmethod
     def from_resolved(
@@ -717,36 +758,76 @@ class HttpGenerationService:
         if self._authorization is not None:
             sent["Authorization"] = self._authorization
         deadline = self._monotonic() + settings.request_deadline_seconds
+        run = self._pool.run(deadline)
         last_code = "generation_unavailable"
-        # True once an attempt ended without a status that proves the service did not act.
-        unknown = False
-        for attempt in range(settings.max_attempts):
-            if attempt:
-                pause = min(settings.retry_backoff_seconds, deadline - self._monotonic())
+        failed_at: float | None = None
+        while True:
+            step = run.step()
+            if step.kind == "wait":
+                assert step.until is not None
+                try:
+                    await self._sleep(max(step.until - self._monotonic(), 0.0))
+                except BaseException:
+                    run.close()
+                    raise
+                continue
+            if step.kind == "stop":
+                if self._monotonic() >= deadline:
+                    raise GenerationPipelineError("generation_deadline_exceeded", 504)
+                raise GenerationPipelineError(last_code, 503)
+            assert step.kind == "send" and step.url is not None
+            if failed_at is not None:
+                # The profile's backoff counts from the failed attempt; a longer cooldown or
+                # ``Retry-After`` wait already elapsed inside the run.
+                pause = min(
+                    settings.retry_backoff_seconds - (self._monotonic() - failed_at),
+                    deadline - self._monotonic(),
+                )
                 if pause > 0:
-                    await self._sleep(pause)
+                    try:
+                        await self._sleep(pause)
+                    except BaseException:
+                        # Cancelled before anything was sent: release the reservation.
+                        run.abandon(step.url)
+                        raise
             remaining = deadline - self._monotonic()
             if remaining <= 0:
+                run.finish(step.url, "not_sent")
                 raise GenerationPipelineError("generation_deadline_exceeded", 504)
             timeout = httpx.Timeout(
                 min(settings.read_timeout_seconds, remaining),
                 connect=min(settings.connect_timeout_seconds, remaining),
             )
+            # Anything that is not a definite answer leaves the outcome unknown (a lost reply).
+            outcome: AttemptOutcome = "ambiguous"
+            retry_after: str | None = None
             try:
                 async with client.stream(
                     method, path, content=content, headers=sent, timeout=timeout
                 ) as response:
                     status = response.status_code
                     if status in expected:
-                        return await self._accept(response, limit, media_types, deadline)
+                        reply = await self._accept(response, limit, media_types, deadline)
+                        outcome = "completed"
+                        return reply
                     if status in _RETRYABLE_STATUSES:
                         last_code = f"generation_http_{status}"
-                        unknown = unknown or status != 429
+                        # Only a 429 proves the service did nothing (rate limit before dispatch).
+                        if status == 429:
+                            outcome = "refused_before_start"
+                        retry_after = response.headers.get("retry-after")
+                        failed_at = self._monotonic()
                         continue
+                    outcome = "completed"
                     if 300 <= status < 400:
                         raise GenerationPipelineError("generation_redirect_refused", 502)
                     served = await _error_code(response, deadline, self._monotonic)
-                    if served is not None and 400 <= status < 500 and status != 408 and not unknown:
+                    if (
+                        served is not None
+                        and 400 <= status < 500
+                        and status != 408
+                        and not run.had_ambiguous
+                    ):
                         raise GenerationRefusedError(served, status)
                     raise GenerationPipelineError(
                         served or f"generation_http_{status}",
@@ -756,11 +837,12 @@ class HttpGenerationService:
                 raise
             except httpx.TimeoutException:
                 last_code = "generation_timeout"
-                unknown = True
+                failed_at = self._monotonic()
             except httpx.HTTPError:
                 last_code = "generation_transport_failed"
-                unknown = True
-        raise GenerationPipelineError(last_code, 503)
+                failed_at = self._monotonic()
+            finally:
+                run.finish(step.url, outcome, retry_after)
 
 
 def _label_from_headers(headers: Mapping[str, str]) -> tuple[DeliverableLabel, int | None]:

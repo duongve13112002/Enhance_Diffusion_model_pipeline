@@ -32,6 +32,7 @@ from image_correction.cold_start_harness import (
 )
 from image_correction.cold_start_probe import Probe
 from image_correction.service_cold_start import COLD_START_BASIS, profile_identity_sha256
+from image_correction.service_drain import DRAIN_STOPPED_RESIDENT_EXIT_STATUS
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = "a" * 64
@@ -387,6 +388,44 @@ def test_the_first_failed_cycle_stops_the_run_and_marks_it_incomplete() -> None:
         {"cycle": 1, "status": "failed", "reason": "measurement_inconsistent"}
     ]
     assert runtime.spawned == 1
+
+
+def test_an_attached_gateways_stopped_resident_exit_is_no_release_and_no_sample() -> None:
+    """S5/S6: exit 5 is the gateway fronting a resident backend; only exit 0 is a release."""
+    runtime = FakeRuntime(exit_code=DRAIN_STOPPED_RESIDENT_EXIT_STATUS)
+    with pytest.raises(HarnessError) as caught:
+        cycle(runtime)
+    assert caught.value.reason == "stopped_resident"
+    # The gateway drained and exited on its own: nothing was killed, and no GPU claim is made.
+    assert [child.killed for child in runtime.children] == [False]
+
+
+def test_the_report_names_stopped_resident_and_never_a_measured_cold_start() -> None:
+    runtime = FakeRuntime(exit_code=DRAIN_STOPPED_RESIDENT_EXIT_STATUS)
+    report = run_harness(
+        runtime,
+        kind="vlm",
+        argv=["x"],
+        listener=LISTENER,
+        key=KEY,
+        probe=PROBE,
+        expected_profile_sha256=SHA,
+        settings=make_settings(cycles=3),
+    )
+    assert report["cycles"] == [
+        {"cycle": 1, "status": "stopped_resident", "reason": "stopped_resident"}
+    ]
+    assert report["complete"] is False
+    assert runtime.spawned == 1
+    assert not any("seconds" in key for key in report["cycles"][0])
+
+
+@pytest.mark.parametrize("code", [1, 2, 3, 4, 6, 255])
+def test_every_other_nonzero_exit_stays_a_plain_failure(code: int) -> None:
+    runtime = FakeRuntime(exit_code=code)
+    with pytest.raises(HarnessError) as caught:
+        cycle(runtime)
+    assert caught.value.reason == "exit_status_nonzero"
 
 
 @pytest.mark.parametrize(

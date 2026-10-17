@@ -788,7 +788,9 @@ def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescri
         runtime_revision=descriptor.runtime_revision,
         deployment_mode=PlannerDeploymentMode.EXTERNAL,
         production_eligible=True,
-        endpoint=vision.base_url,
+        # Planner evidence names the first endpoint; further replicas are identity-checked by
+        # the client's dispatch (R3 S3) and agree with it on the served model.
+        endpoint=vision.endpoints[0].url,
         credential_ref="qwen-service-key",
     )
 

@@ -4,16 +4,28 @@
 # bind_host 127.0.0.1, port 8070, service_id correction. That listener runs in development-actor
 # mode (inbound_api_key_file null), so api_key_file is null here too; a non-loopback endpoint needs
 # https, a key file (a direct child of .secrets) and allow_remote_endpoint true (decision 265).
+# endpoints holds exactly one entry: a generation job is pinned to the service that accepted it and
+# its evidence binds that service, so a second entry is refused until an evidence re-binding task
+# exists. dispatch.max_endpoint_attempts is the total number of sends of one request; a job
+# submission is re-sent only to the same endpoint (job_submission class, idempotent false).
 contract: generation-jobs/2
 expected_service_id: correction
-base_url: http://127.0.0.1:8070
+endpoints:
+- url: http://127.0.0.1:8070
+dispatch:
+  policy: least_loaded
+  readings: none
+  idempotent: false
+  capacity_poll_seconds: 5.0
+  capacity_ttl_seconds: 15.0
+  cooldown_seconds: 10.0
+  max_endpoint_attempts: 3
 allow_remote_endpoint: false
 api_key_file: null
 tls_ca_bundle_file: null
 connect_timeout_seconds: 5.0
 read_timeout_seconds: 60.0
 request_deadline_seconds: 120.0
-max_attempts: 3
 retry_backoff_seconds: 2.0
 max_receipt_bytes: 8388608
 max_image_bytes: 33554432

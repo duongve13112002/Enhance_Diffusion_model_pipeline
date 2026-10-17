@@ -8,7 +8,8 @@ import json
 import math
 import re
 import threading
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import islice
@@ -18,12 +19,15 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt, field_validator, model_validator
 
 from image_correction.admitted_threads import OwnedOperation, submit_ephemeral_cpu_work
+from image_correction.client_dispatch import EndpointPool
 from image_correction.embedding_families import (
     EMBEDDING_IDENTITY_REQUEST_HEADER,
     EMBEDDING_IDENTITY_RESPONSE_HEADER,
     EMBEDDING_IDENTITY_SCHEMA,
     EmbeddingRunIdentity,
 )
+from image_correction.endpoint_identity import embedding_identity_of
+from image_correction.endpoint_settings import DispatchSettings
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.openai_transport_safety import (
     reject_ambient_openai_configuration,
@@ -31,6 +35,7 @@ from image_correction.openai_transport_safety import (
 )
 from image_correction.outbound_tls import client_verify, require_https_for_bundle
 from image_correction.qwen_client import CredentialProvider, validate_base_url
+from image_correction.sdk_dispatch import AsyncSdkDispatcher, SyncSdkDispatcher, build_sdk_pool
 
 OPENAI_EMBEDDINGS_PROTOCOL: Literal["openai_embeddings"] = "openai_embeddings"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
@@ -91,11 +96,22 @@ class OpenAIEmbeddingConfig(BaseModel):
     # Resolved, preflighted CA bundle of the binding (``tls_ca_bundle_file``); None
     # keeps the default trust store.
     tls_ca_bundle: Path | None = None
+    # The binding's ``endpoints`` and ``dispatch``; empty/None is the one ``base_url`` with
+    # the SDK's own retries. ``base_url`` is the first endpoint: the probe and service-info
+    # evidence are bound to it, and the other endpoints are used only after their
+    # service-info identity matched the first one's.
+    endpoints: tuple[str, ...] = ()
+    dispatch: DispatchSettings | None = None
 
     @field_validator("base_url")
     @classmethod
     def normalize_base_url(cls, value: str) -> str:
         return validate_base_url(value, allow_remote_endpoint=True)
+
+    @field_validator("endpoints")
+    @classmethod
+    def normalize_endpoints(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(validate_base_url(url, allow_remote_endpoint=True) for url in value)
 
     @field_validator("model")
     @classmethod
@@ -104,7 +120,16 @@ class OpenAIEmbeddingConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> OpenAIEmbeddingConfig:
-        require_https_for_bundle(self.tls_ca_bundle, self.base_url, "OpenAI embeddings")
+        for url in self.endpoints or (self.base_url,):
+            require_https_for_bundle(self.tls_ca_bundle, url, "OpenAI embeddings")
+        return self
+
+    @model_validator(mode="after")
+    def validate_endpoint_dispatch(self) -> OpenAIEmbeddingConfig:
+        if (self.dispatch is None) != (not self.endpoints):
+            raise ValueError("endpoints and dispatch must be set together")
+        if self.endpoints and self.endpoints[0] != self.base_url:
+            raise ValueError("base_url must be the first configured endpoint")
         return self
 
     @model_validator(mode="after")
@@ -503,6 +528,149 @@ class _OfficialAsyncEmbeddingTransport:
         await self._client.close()
 
 
+def _embedding_endpoint_config(config: OpenAIEmbeddingConfig, url: str) -> OpenAIEmbeddingConfig:
+    return config.model_copy(update={"base_url": url, "endpoints": (), "dispatch": None})
+
+
+def _embedding_pool(config: OpenAIEmbeddingConfig, clock: Callable[[], float]) -> EndpointPool:
+    assert config.dispatch is not None
+    return build_sdk_pool(
+        config.endpoints or (config.base_url,),
+        config.dispatch,
+        embedding_identity_of,
+        clock,
+        service="embedding",
+    )
+
+
+def _embedding_probe_headers(
+    credential_provider: CredentialProvider,
+) -> Callable[[], dict[str, str]]:
+    def headers() -> dict[str, str]:
+        return {
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+            "Authorization": "Bearer " + _load_validated_credential(credential_provider),
+        }
+
+    return headers
+
+
+class _DispatchingEmbeddingTransport:
+    """Chooses an endpoint per embedding batch; an embedding request is idempotent pure compute.
+
+    ``service-info`` evidence is read from the first endpoint, the one the binding names.
+    """
+
+    def __init__(
+        self,
+        config: OpenAIEmbeddingConfig,
+        credential_provider: CredentialProvider,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        pool = _embedding_pool(config, clock)
+        self._inner = {
+            url: _OfficialEmbeddingTransport(
+                _embedding_endpoint_config(config, url), credential_provider
+            )
+            for url in pool.urls
+        }
+        self._dispatcher = SyncSdkDispatcher(
+            pool,
+            ca_bundle=config.tls_ca_bundle,
+            auth_headers=_embedding_probe_headers(credential_provider),
+            clock=clock,
+            sleep=sleep,
+        )
+
+    def create_embeddings(
+        self,
+        *,
+        input_texts: Sequence[str],
+        model: str,
+        dimensions: int | None,
+        encoding_format: Literal["float"],
+        timeout_seconds: float,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        return self._dispatcher.call(
+            lambda url, remaining: self._inner[url].create_embeddings(
+                input_texts=input_texts,
+                model=model,
+                dimensions=dimensions,
+                encoding_format=encoding_format,
+                timeout_seconds=remaining,
+                extra_headers=extra_headers,
+            ),
+            timeout_seconds,
+        )
+
+    def close(self) -> None:
+        for transport in self._inner.values():
+            transport.close()
+        self._dispatcher.close()
+
+
+class _AsyncDispatchingEmbeddingTransport:
+    """The cancellable counterpart of :class:`_DispatchingEmbeddingTransport`."""
+
+    def __init__(
+        self,
+        config: OpenAIEmbeddingConfig,
+        credential_provider: CredentialProvider,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        pool = _embedding_pool(config, clock)
+        self._inner = {
+            url: _OfficialAsyncEmbeddingTransport(
+                _embedding_endpoint_config(config, url), credential_provider
+            )
+            for url in pool.urls
+        }
+        self._first = pool.urls[0]
+        self._dispatcher = AsyncSdkDispatcher(
+            pool,
+            ca_bundle=config.tls_ca_bundle,
+            auth_headers=_embedding_probe_headers(credential_provider),
+            clock=clock,
+            sleep=sleep,
+        )
+
+    async def get_service_info(self) -> object:
+        return await self._inner[self._first].get_service_info()
+
+    async def create_embeddings(
+        self,
+        *,
+        input_texts: Sequence[str],
+        model: str,
+        dimensions: int | None,
+        encoding_format: Literal["float"],
+        timeout_seconds: float,
+        extra_headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        return await self._dispatcher.call(
+            lambda url, remaining: self._inner[url].create_embeddings(
+                input_texts=input_texts,
+                model=model,
+                dimensions=dimensions,
+                encoding_format=encoding_format,
+                timeout_seconds=remaining,
+                extra_headers=extra_headers,
+            ),
+            timeout_seconds,
+        )
+
+    async def close(self) -> None:
+        for transport in self._inner.values():
+            await transport.close()
+        await self._dispatcher.close()
+
+
 class AsyncOpenAIEmbeddingClient:
     """Run bounded concurrent embedding batches with strict ordered validation."""
 
@@ -518,9 +686,10 @@ class AsyncOpenAIEmbeddingClient:
         if not callable(credential_provider):
             raise TypeError("credential_provider must be callable")
         self._config = config
-        self._transport = transport or _OfficialAsyncEmbeddingTransport(
-            config,
-            credential_provider,
+        self._transport = transport or (
+            _AsyncDispatchingEmbeddingTransport(config, credential_provider)
+            if config.dispatch is not None
+            else _OfficialAsyncEmbeddingTransport(config, credential_provider)
         )
         self._closed = False
         self._transport_closed = False
@@ -816,7 +985,11 @@ class OpenAIEmbeddingClient:
         if not callable(credential_provider):
             raise TypeError("credential_provider must be callable")
         self._config = config
-        self._transport = transport or _OfficialEmbeddingTransport(config, credential_provider)
+        self._transport = transport or (
+            _DispatchingEmbeddingTransport(config, credential_provider)
+            if config.dispatch is not None
+            else _OfficialEmbeddingTransport(config, credential_provider)
+        )
         self._condition = threading.Condition()
         self._close_lock = threading.Lock()
         self._closed = False

@@ -53,11 +53,12 @@ from image_correction.config import (
     load_service_settings,
 )
 from image_correction.images_edit_endpoint import IMAGES_EDIT_PATH
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import client_verify
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader, SecretLoadError
 from image_correction.service_cold_start import COLD_START_BASIS, profile_identity_sha256
-from image_correction.service_drain import DRAIN_PATH
+from image_correction.service_drain import DRAIN_PATH, DRAIN_STOPPED_RESIDENT_EXIT_STATUS
 
 REPORT_SCHEMA = "service-cold-start-report/1"
 # Protocol-bound: the managed services that carry the keyed signal routes and the drain.
@@ -92,6 +93,7 @@ Reason = Literal[
     "drain_refused",
     "drain_timeout",
     "exit_status_nonzero",
+    "stopped_resident",
     "child_not_reaped",
     "gpu_not_returned",
 ]
@@ -459,6 +461,11 @@ def run_cycle(
     finally:
         if not clean:
             _end(runtime, child, settings.kill_timeout_seconds)
+    # Only exit 0 proves a drain and a release. An attached gateway fronts a resident backend it
+    # never unloads and exits ``stopped_resident``: that is no release and no cold start of the
+    # backend, so it is reported as its own status (S5, S6).
+    if exit_code == DRAIN_STOPPED_RESIDENT_EXIT_STATUS:
+        raise HarnessError("stopped_resident")
     if exit_code != 0:
         raise HarnessError("exit_status_nonzero")
     if not child.tree_reaped():
@@ -599,7 +606,8 @@ def run_harness(
 
 
 def _failed(cycle: int, reason: Reason) -> dict[str, Any]:
-    return {"cycle": cycle, "status": "failed", "reason": reason}
+    status = "stopped_resident" if reason == "stopped_resident" else "failed"
+    return {"cycle": cycle, "status": status, "reason": reason}
 
 
 class SystemRuntime:
@@ -681,9 +689,12 @@ class SystemRuntime:
             if len(response.content) > _MAX_INFO_BYTES:
                 return response.status_code, None
             try:
-                return response.status_code, response.json()
-            except ValueError:
+                document = loads_bounded(
+                    response.content.decode("utf-8"), max_depth=MAX_REQUEST_JSON_DEPTH
+                )
+            except (ValueError, RecursionError):
                 return response.status_code, None
+            return response.status_code, document
 
     def post(
         self, url: str, headers: Mapping[str, str], body: bytes, content_type: str, timeout: float

@@ -17,6 +17,12 @@ scaling:
   max_replicas: 1
   # S2: >= knowledge.api.request_timeout_seconds (120), the longest served request timeout.
   drain_deadline_seconds: 120
+  # S6 (decision 418): a user choice. latency_gated needs min_replicas >= 1; batch may use 0 with an idle period >= 1.
+  # min_replicas counts running service processes, never resident model weights (weights still load on demand and unload when idle).
+  workload_class: latency_gated
+  min_replicas: 1
+  # Unmeasured; no effect while min_replicas == max_replicas.
+  idle_period_seconds: 300
 signals:
   retry_after_seconds: 5
   metrics_enabled: false
@@ -93,7 +99,16 @@ knowledge:
     protocol_revision: openai-3.13.0
     backend_revision: qwen3-embedding-service-2026-09-19
     endpoint_route: /embeddings
-    base_url: https://embeddings.internal.example:8443/v1
+    endpoints:
+    - url: https://embeddings.internal.example:8443/v1
+    dispatch:
+      policy: least_loaded
+      readings: none
+      idempotent: true
+      capacity_poll_seconds: 5.0
+      capacity_ttl_seconds: 15.0
+      cooldown_seconds: 10.0
+      max_endpoint_attempts: 1
     tls_ca_bundle_file: ./tls/internal-ca.pem
     allow_remote_endpoint: true
     service_api_key_file: ./.secrets/embedding-service.api-key

@@ -59,6 +59,7 @@ from image_correction.correction_runtime import (
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, require_json_depth
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+from image_correction.service_demand import PROCESS_DEMAND
 from image_correction.service_drain import DrainHooks
 from image_correction.service_signal_front import (
     SignalContext,
@@ -1073,7 +1074,9 @@ def create_correction_jobs_app(
 
     if signals is not None:
         # The dispatcher is the one source of the load; the service is not replicable.
-        front = signals.front("correction", dispatcher)
+        # The correction process owns the clients of the other services, so it exports their
+        # waiting demand (S6, ``service_demand_waiting``).
+        front = signals.front("correction", dispatcher, demand=PROCESS_DEMAND)
         served = front
         with_signal_front(
             app,

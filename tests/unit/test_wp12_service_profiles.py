@@ -170,7 +170,7 @@ def test_vlm_standalone_profile_with_external_vision_must_own_a_managed_gateway(
     donor = _payload(project_root, "configs/external-qwen.example.yaml")
     payload["vision"] = donor["vision"]
     payload["vlm"] = donor["vlm"]
-    with pytest.raises(ValueError, match="managed gateway"):
+    with pytest.raises(ValueError, match="managed or attached gateway"):
         RuntimeSettings.model_validate(payload)
 
 
@@ -557,6 +557,9 @@ def _outbound_key_bindings(node: object, found: list[tuple[str, str]]) -> None:
 
     if isinstance(node, dict):
         base_url, key_file = node.get("base_url"), node.get("service_api_key_file")
+        endpoints = node.get("endpoints")
+        if base_url is None and isinstance(endpoints, list) and len(endpoints) == 1:
+            base_url = endpoints[0].get("url")
         if isinstance(base_url, str) and isinstance(key_file, str):
             found.append((str(urlsplit(base_url).hostname), key_file))
         for value in node.values():
@@ -608,7 +611,7 @@ def test_outbound_key_files_are_never_shared_between_listeners(project_root: Pat
     editor_url = moved["editor"]["openai_images_routes"]["editor-images-edit"]["base_url"]
     moved_url = editor_url.replace(":8443", ":9443")
     assert moved_url != editor_url
-    moved["segmentation"]["base_url"] = moved_url
+    moved["segmentation"]["endpoints"] = [{"url": moved_url}]
     moved["segmentation"]["service_api_key_file"] = editor_binding["service_api_key_file"]
     with pytest.raises(ValueError, match=message):
         RuntimeSettings.model_validate(moved)

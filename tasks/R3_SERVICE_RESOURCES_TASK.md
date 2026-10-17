@@ -2440,6 +2440,475 @@ Full suite (CI is canonical), Linux rows, GPU/H200/network/paid calls, a real so
 - **What the next agent must do:** delta review of the changed lines only (`embedding_server.py` `_stop_owned` and cancel branch, `knowledge_api.py` cancel branch, `vlm_gateway.py` hand-off); the PM answers the editor `requests_active` question (wire change or the documented derived value) and dispatches Ubuntu CI.
 - **What must not be repeated:** the 1141-test run and the five mutants, unless the bytes change.
 
+## Batch 11: S5 Step 0
+
+Brief 2026-10-17, Sonnet 5.5, worktree `r3-svcres-s5`, branch `r3-svcres-s5-20261017`, base `1daf3097` (S2 and S3 not merged here; this batch touches neither the drain code nor client dispatch). Decisions 315, 371, 373, 407-410, 413; R-254, R-255, R-261. High risk (protocol, identity, lifecycle). **No source, profile, test or doc has been changed except this section.** Recall: `build` plus two searches ("attach mode vLLM SGLang gateway backend", "Qwen3.8-27B-FP8 identity registry"); only the design note rows (sections 8, 10, 11 Q4) matched, nothing newer is settled. Read: design note sections 1-2, 8, 10-12; N038, N079; decisions 407, 408 (409 only as an omitted line); `vlm_gateway.py`, `vlm_runtime.py`, `qwen_service.py` (class map), `vlm_selection.py` (descriptor), `config.py` `VisionSettings` / `VisionServiceSettings`; the 23 committed `vision:` blocks (read-only probe `.tmp/s5/vision_profiles.py`, to be deleted). Process note: one read-only `cd` to the main checkout root happened while locating the pinned research clones (`.cache/research/vllm-src`, `git show` only); nothing was written there and the shell is back in the worktree. The `.venv` is the canonical one in the main checkout (the worktree has none, per PLATFORM_GPU_RULES).
+
+### 1. Findings that shape the plan (code inspection, `[CI]`)
+
+- **Most of the planned `backend.*` keys already exist under other names.** `vision.runtime` (`llama_cpp|vllm|sglang`) is the kind and selects the N030 request-field adapter (`vlm_runtime.py:326-357`); `runtime_release` + `runtime_revision` are the version pin, validated against `SUPPORTED_RUNTIME_PINS` (vLLM `v0.30.0`/`ced6857a...`, SGLang `v0.5.20`/`94602c9c...`, `vlm_runtime.py:42-46`, `config.py:1453-1456`); `server_parallel_slots` is the concurrent sequences, `context_size` the context tokens, `weight_quantization` / `quantization_variant` the quantization. Genuinely new: `parallelism`, `max_queue_requests`, `image_limit_per_prompt`, `media_fetch`, and the whole attach mode. Q1.
+- **The gateway is llama.cpp-only by construction.** `_validate_gateway` refuses anything but `managed_local` (`config.py:1682`), `managed_local` refuses any runtime but llama.cpp (`:1474`), `create_vlm_gateway_app` takes a `QwenSupervisorPool`, `_forward` uses `pool.lease`, `_GatewaySignals` reads `pool.supervisors`/`replica.stranded`/`.loaded` (`vlm_gateway.py:208-237,392-410`). Today `vllm`/`sglang` profiles exist only as `external` clients that call a server directly (`configs/vlm-vllm.example.yaml`, `vlm-sglang.example.yaml`) with the Qwen3.5-2B safetensors identity (`validate_weight_identity`, `config.py:1359-1385`).
+- **Inline-only images are already enforced for every backend** by the gateway request validator (`_inline_image_bytes`: `data:image/(png|jpeg|webp);base64` full match, magic bytes, pixel bound; `vlm_gateway.py:75,520-553`). S5 makes the policy a profile value, adds an attach-time check and per-backend tests.
+- **The gateway forwards a non-200 upstream body verbatim** (`Response(content=payload, status_code=status)`, `vlm_gateway.py:387`). For llama.cpp on loopback that stays (unchanged behaviour); for an attached vLLM/SGLang, an error body can echo prompt text, so it must be replaced by a fixed code (bug class "error-body echo", section 6).
+- **`SignalCounters` already has `starting` and `failed` with `fault_code`** (S1, `service_signal_front.py:26-68,129`), so readiness mapping needs no contract change; `queue_limit/queue_depth` are 0 for the gateway today (`vlm_gateway.py:230`).
+- **`vlm_selection` qualifies only `(gguf, llama_cpp)`** (`VlmProviderDescriptor.require_supported`, `vlm_selection.py:128-143`); kind and runtime revision are already in `VlmProviderDescriptor.digest`. So the llama.cpp digest does not move, and an attached backend stays `unqualified_model_runtime_format_quantization` for planner binding until a live qualification exists (`not_run` here). The gateway can still serve it; nothing may claim it as qualified.
+- **The Vast plan's model has no registry entry.** Decision 408 serves `Qwen/Qwen3.8-27B-FP8` on SGLang/vLLM, but `validate_weight_identity` pins the safetensors identity to the Qwen3.5-2B repository (`config.py:1380-1384`) and `APPROVED_VLM_GGUF_IDENTITIES` holds only GGUF entries. Q3.
+
+### 2. Research evidence (primary sources, fetched 2026-10-17 with the summarising page fetcher unless "source")
+
+| # | Question | Source (URL) | Version / date | Finding used | Label |
+|---|---|---|---|---|---|
+| R1 | Current releases against our pins | `https://api.github.com/repos/vllm-project/vllm/releases/latest`, `.../sgl-project/sglang/releases/latest` | vLLM `v0.31.0` (2026-10-05); SGLang `v0.5.21` (2026-10-02) | Our researched pins are one release behind (`v0.30.0`, `v0.5.20`). N079 already serves SGLang `0.5.21` for diffusion only. Pins stay unless the PM orders a bump (Q4). | D |
+| R2 | vLLM routes | `https://docs.vllm.ai/en/latest/serving/online_serving/` | page date 2026-10-14, no version | `/health` "Health check", `/version` "Version information", `/ping`, `/metrics`, `/v1/models`, `/v1/chat/completions`. The page states no status codes, key coverage or image forms. | D |
+| R3 | vLLM `/health` semantics | `https://raw.githubusercontent.com/vllm-project/vllm/v0.30.0/vllm/entrypoints/serve/instrumentator/health.py`; route location also confirmed in the pinned clone `.cache/research/vllm-src` (`ced6857a`) | v0.30.0 | 200 with an empty body when the engine check passes (and when there is no engine client); 503 only on `EngineDeadError`; any other exception is not handled there. So 200 does not prove the model is the declared one. | D (source) |
+| R4 | vLLM `/v1/models` | pinned clone `vllm/entrypoints/openai/models/api_router.py` | v0.30.0 | Returns `OpenAIServingModels.show_available_models().model_dump()` with status 200. The card fields (`id`, `root`, `max_model_len`) are **not read yet**. | D (source), fields A |
+| R5 | vLLM image forms | `https://docs.vllm.ai/en/latest/features/multimodal_inputs/`; `https://raw.githubusercontent.com/vllm-project/vllm/v0.30.0/vllm/multimodal/media/connector.py` | page 2026-10; source v0.30.0 | `image_url` parts, several per message; `--limit-mm-per-prompt.image N`; remote fetch timeout `VLLM_IMAGE_FETCH_TIMEOUT` 5 s; `--allowed-media-domains` (http(s) only), `VLLM_MEDIA_URL_ALLOW_REDIRECTS=0`. Source: `load_from_url` takes `data:` (base64 only; other encodings `NotImplementedError`), http(s), and `file` (needs `--allowed-local-media-path`, contained after `resolve()`), anything else `ValueError`. `image_url.detail` unsupported is carried from the design note (fetched 2026-10-15, not re-read). | D / source |
+| R6 | vLLM server args | `https://docs.vllm.ai/en/latest/cli/serve/` (first 100000 of 128328 characters) | no version | `--served-model-name` (default: the model), `--max-num-queued-reqs` / `--max-num-queued-tokens` -> HTTP 503 "so the client can retry on another instance", `--max-num-seqs`, `--limit-mm-per-prompt` (the page lists `{}` and also says "Defaults to 999 for each modality": unreconciled), `--max-model-len`, `--quantization`, `--api-key` covers only `/v1`, `/v2`, `/inference`, `--allowed-local-media-path` default empty, `--enable-sleep-mode` default False. | D |
+| R7 | vLLM metrics | `https://docs.vllm.ai/en/latest/design/metrics/` | no version | `/metrics`, prefix `vllm:`; `vllm:num_requests_running` (Gauge), `vllm:kv_cache_usage_perc` (Gauge, 0-1), `vllm:admission_rejections_total` (Counter, "by reason"). The waiting gauge appears only as "(also, `_swapped` and `_waiting`)": the exact name `vllm:num_requests_waiting` is the design note's reading (2026-10-15), not confirmed today. | D, waiting name A |
+| R8 | SGLang `/health`, `/v1/models`, `/server_info` | `https://raw.githubusercontent.com/sgl-project/sglang/v0.5.21/python/sglang/srt/entrypoints/http_server.py` (first 100000 of 110230 characters) | v0.5.21 (not our pin) | `/health` and `/health_generate` share one handler: 503 while gracefully exiting; 503 while `ServerStatus.Starting`; 200 without generating for `/health` when the generation switch is off; otherwise it sends a **one-token generation** with a 20 s default timeout and answers 503 (marking `UnHealthy`) on timeout. `/v1/models`: 200, `id` and `root` = served model name, `max_model_len` = context length. `/model_info`: `model_path`, `served_model_name`, `weight_version`, `architectures`, `has_image_understanding`. `/server_info`: resolved server args, `launch_command`, `"version": __version__`. `/metrics` is attached by a middleware when enabled (route not in the portion read). | D (source) |
+| R9 | SGLang native API doc | `https://docs.sglang.io/basic_usage/native_api.html` | no version | `/health`, `/health_generate`, `/get_model_info`, `/server_info` exist; no status codes or `/v1/models` on the page (R8 covers them from source). | D |
+| R10 | SGLang image forms | `https://docs.sglang.io/basic_usage/openai_api_vision.html`; `.../sglang/v0.5.21/python/sglang/srt/utils/common.py` (first 100000 of 169817) | v0.5.21 | Doc: `image_url` with an https URL, several images allowed; base64 and local paths not on the page. Source `load_image`: http(s), `file://`, a local path ending in an image extension, `data:` base64, and **any other string decoded as bare base64**; remote downloads go through `download_remote_media` (domain allowlist, redirect limit, 64 MiB cap). So SGLang would read a path or a bare string if the gateway ever forwarded one; the gateway forwards only `data:image/...;base64,` bodies. | D / source |
+| R11 | SGLang metrics | `https://docs.sglang.io/references/production_metrics.html` | no version | `--enable-metrics` (default False), `http://<host>:30000/metrics`; gauges `sglang:num_running_reqs`, `sglang:num_queue_reqs`, `sglang:token_usage`. | D |
+| R12 | SGLang server args | `https://docs.sglang.io/advanced_features/server_arguments.html` (first 100000 of 306139) | no version | `--served-model-name` (default None: the model path is the name), `--max-running-requests` (None), `--max-queued-requests` (None), `--context-length`, `--quantization`, `--api-key`, `--tp-size` 1, `--mem-fraction-static`, `--enable-metrics` False. `--limit-mm-data-per-request` and `--allowed-local-media-path` were not found in the portion read. | D, gap |
+| R13 | Prometheus text format | `https://prometheus.io/docs/instrumenting/exposition_formats/` | text format 0.0.4 | `name{label="v",...} value [timestamp]`; `# HELP`/`# TYPE` comment lines; value any Go `ParseFloat` including `NaN`, `+Inf`; label values escape `\\`, `\"`, `\n`. The parser must reject non-finite and negative counts rather than pass them on. | D |
+| R14 | llama.cpp `llama-server` | carried from the design note section 8 and N038 (not re-fetched) | b10883 (`91f6a6cf`) | `/health` 503 "Loading model" then 200; the existing supervised probe (`_default_readiness_probe`) stays as is. `/slots` is not read by the repo and S5 does not add it (unchanged behaviour). | D (carried), CI |
+| R15 | Not read; labelled assumption until attempt 1 reads it from the pinned clones (`.cache/research/vllm-src`, `sglang-src`, `git show` only) | - | - | vLLM `/version` body shape (`{"version": ...}` assumed); vLLM model-card fields; whether SGLang `/v1/models` and `/server_info` sit behind `--api-key`; whether vLLM/SGLang accept `response_format` `json_schema` (the gateway forwards it today for llama.cpp); behaviour at v0.5.20 against the v0.5.21 source read above. Anything still unread fails closed (refusal), never a guessed accept. | assumption |
+
+### 3. Unknowns and failure modes
+
+| # | Unknown / failure mode | Handling |
+|---|---|---|
+| U1 | Key namespace overlap (section 1). | **Q1** |
+| U2 | An attached backend is not `managed_local` (no artifacts, no supervisor) and not `external` (it needs the gateway and server sizing). The mode matrix in `validate_deployment_and_artifacts` assumes two values. | **Q2** |
+| U3 | Model identity for decision 408 (`Qwen3.8-27B-FP8`). | **Q3** |
+| U4 | Version pins one release behind (R1). | **Q4** |
+| U5 | `/health` is not an identity proof: vLLM 200 means "engine alive" (R3); SGLang `/health` may cost a generation (R8). | Readiness = health 200 **and** `/v1/models` lists exactly the alias **and** the reported version equals the declared release when the backend reports one. A poll never runs faster than a profile `readiness_poll_interval_seconds`, each probe is bounded by `readiness_probe_timeout_seconds` (both exist); a backend that cannot report a version is `identity: declared` in service-info and the version check is `not_applicable`, never "matched". |
+| U6 | Backend swap between polls (a different model or version behind the same URL): a TOCTOU window equal to the poll interval. | Every poll re-verifies identity; every 200 chat response must echo `model` equal to the alias (else fixed 502 `backend_identity_mismatch`, body dropped); a poll mismatch flips `/ready` to 503 `failed` with fault code `backend_identity_mismatch` until a later poll matches again (no silent serve while mismatched). The window is documented, not claimed closed. |
+| U7 | Capacity probe (`/metrics`): off by default on SGLang, unauthenticated on vLLM, text parsing hazards (R13). | Metrics only enrich the `service-signals/1` capacity block (`queue_depth`, `slots_busy`); readiness never depends on them; an unreachable, unparsable or stale (older than `dispatch`-style TTL, a profile value) scrape degrades to the gateway's own counts and is reported as `capacity_source: local`, never as "ready" or "not saturated". |
+| U8 | Backend error and refusal bodies (vLLM 503 queue limit, 4xx validation echo). | For attached kinds: non-200 -> fixed code (429/503 -> 503 `upstream_unavailable` with `Retry-After`; vLLM cannot be told apart from an engine fault, so no `overloaded` guess), body discarded; llama.cpp passthrough unchanged. |
+| U9 | `response_format` / structured output support per backend is unread (R15). | The adapter keeps an explicit capability set per kind; an undocumented capability is refused with `unsupported_field` before forwarding. If attempt 1 finds `json_schema` documented for neither, the attached profile declares `structured_output: json_object` or refuses at load. |
+| U10 | Lifecycle: an attached pool owns no process. `lifespan` calls `pool.stop`; the readiness poller is a new background task. | The attached pool has no stop-the-backend path (no process object exists to stop; asserted by test); the poller is created in the lifespan and cancelled and awaited at shutdown; two app lifecycles in one process leave no task or thread. Drain stays S2. |
+| U11 | `validate_host_service_set(resolved, "vlm")` and the B3 `resources`/`gpu_lease` admission assume a managed VLM. An attached backend holds a GPU the lease cannot see. | Attached profile: `resources: null`, `gpu_lease: null` (like `external`); the operator owns placement and the service-info says `gpu_lease: operator_owned`. How `host_service_set` treats a null block is read in attempt 1; if it refuses, the attached profile is excluded from host sets by an explicit named rule, never by a silent skip. |
+| U12 | Platform: vLLM/SGLang are Linux/container servers (R2, design note). The adapter is HTTP only. | Contracts and parsers are platform-neutral; tests run on Windows with recorded fixtures (labelled doubles). No live evidence. |
+| U13 | Gateway cap: `max_concurrent_requests <= replicas x sequences` (`config.py:1692`) with `replicas` = data-parallel engines behind one URL. | `backend.parallelism.data` is the declared `replicas` for attached kinds; the llama.cpp value must equal `len(replica_device_groups())` (cross-check). |
+| U14 | Request fields: vLLM wire fields differ (`max_completion_tokens`, `thinking_token_budget`), SGLang has no thinking budget and rejects `top_k` 0. | Already enforced by `VlmRuntimeAdapter`; S5 adds a per-kind golden of the gateway-allowed field set and a test that a field of another kind is `unsupported_field`. |
+
+### 4. Questions (ranked; each default applies and is logged "PM decision pending user review" if unanswered)
+
+1. **Namespace (U1).** Do you want one `vision.backend` block with all nine brief keys, moving `server_parallel_slots`, `context_size`, `runtime_release`/`runtime_revision` and `weight_quantization` into it (old names refused by name, about 23 profiles plus `count_qualification`, `qwen_smoke`, `vast_host`, `vlm_selection`, `cli` and their tests migrated), or the smaller change? *Default (B):* the existing keys stay the home of kind (`runtime`), version pin (`runtime_release`+`runtime_revision`), sequences (`server_parallel_slots`), context (`context_size`) and quantization (`weight_quantization`/`quantization_variant`); a new required block `vision.backend` holds only `parallelism {tensor,pipeline,data}`, `max_queue_requests`, `image_limit_per_prompt` and `media_fetch` (null block for `external`). One truth per fact, no alias, smaller blast radius while S2 and S3 merge; the brief's `backend.kind` etc. are documented as pointers in `configs/README.md`. Option A is a pure rename and can follow later.
+2. **Attach mode shape (U2, U11).** *Default:* new `deployment_mode: attached` (kinds `vllm` and `sglang` only; `managed_local` stays llama.cpp only), the gateway fronts a backend the operator started, no artifacts, no supervisor, `resources: null`, `gpu_lease: null`, backend URL **loopback only** (a non-loopback or HTTPS backend with its own key is not in S5), `identity: declared` in service-info. The existing `external` client profiles keep calling a server directly, unchanged.
+3. **Model identity for the Vast round (U3).** *Default:* S5 adds no registry entry. The committed attached examples declare the existing Qwen3.5-2B safetensors identity (as the external examples do). The Vast brief adds the `Qwen3.8-27B-FP8` identity (repository, revision, hashes from the Hub API, `artifact-bound`) and relaxes `validate_weight_identity` for it; the adapter itself is identity-agnostic and checks only alias, kind and version.
+4. **Version pins (U4).** *Default:* keep `v0.30.0` and `v0.5.20` (N030 researched their request fields); a backend that reports another version is refused. Moving to `v0.31.0`/`v0.5.21` needs the N030-style field research and an addition to `SUPPORTED_RUNTIME_PINS` (artifact-bound), as its own task.
+5. **`media_fetch` (decision 315 against a safety invariant).** *Default:* required profile key; the only accepted value is `inline_only`, classified `safety-bound` (vLLM names local media access a security risk, R6; SGLang reads paths and bare strings, R10); any other value is refused by name. Remote fetch stays unimplemented, not hidden as a choice.
+
+### 5. Fail-closed invariant (allowlist form)
+
+An attached backend receives a request only when **all** hold: the profile validated (kind in `{vllm, sglang}` and equal to `runtime`; `(release, revision)` in `SUPPORTED_RUNTIME_PINS`; `media_fetch` is `inline_only`; backend URL is loopback; `data` x `tensor` x `pipeline` sized so the gateway cap fits; every `backend` key stated); the latest readiness reading is fresh and says health 200, `/v1/models` lists exactly the alias (exact string equality, no normalisation), and the reported version, when the backend reports one, equals the declared release; the request passed `validate_gateway_request` with the kind's own field allowlist and only inline `data:image` parts; and the response is accepted only for status 200, a JSON object whose `model` equals the alias. Every other state ends in a named refusal with a fixed code and no echoed backend body. There is no fallback to another backend kind, replica, model or URL, and a failed capacity probe never produces "ready".
+
+### 6. Bug-class catalogue and tracked tests (pre-mortem classes; attempt 1 writes the tests first)
+
+| Class | Cases | Tracked tests (`tests/unit/test_vlm_backend_*.py`) |
+|---|---|---|
+| Protocol / platform | health 200/503/302/non-JSON; `/v1/models` empty, many ids, duplicate ids, alias lookalike (Unicode, case, trailing space), oversized body; Prometheus text with labels, escapes, duplicate series, missing gauge, `NaN`, `+Inf`, negative or fractional count, comment injection, very long line; vLLM vs SGLang gauge names; redirects never followed; response and metrics bodies bounded; `file://`, `http(s)://`, bare base64, `DATA:`, `data:...;charset`, SVG, GIF, `image_url.detail`, extra keys never reach the backend; fields of another kind refused; error body of a 4xx/5xx never echoed (attached) | recorded-fixture adapter tests per kind (fixtures labelled doubles, with source URL and version in the file header), `test_media_forms_refused_for_every_kind`, `test_other_kind_fields_unsupported`, `test_backend_error_body_is_not_echoed`, `test_llama_cpp_passthrough_is_unchanged` |
+| Identity / binding | kind != runtime; pin outside `SUPPORTED_RUNTIME_PINS`; alias missing or second model listed; reported version differs; backend swapped between polls; response `model` echo differs; two kinds with the same alias and different digests; llama.cpp descriptor digest unchanged (golden) | `test_attach_refuses_alias_or_version_mismatch`, `test_swap_between_polls_flips_ready`, `test_response_model_echo_checked`, `test_descriptor_digest_binds_kind_and_pin`, `test_llama_cpp_digest_unchanged` |
+| Concurrency / lifecycle | admission above `data x sequences`; cancellation releases the slot; two overlapping requests on one attached pool both run (no serialisation) up to the cap and the next gets 429; poller started and cancelled with the app, two lifecycles leave no task or thread; `pool.stop` never touches the backend; poll in flight at shutdown; stale capacity reading expires; `starting` before the first good poll (`/ready` 503 `service_starting` + `Retry-After`) | `test_attached_pool_overlaps_requests`, `test_poller_lifecycle_leaves_no_task`, `test_stop_does_not_reach_the_backend`, `test_capacity_reading_expires_to_local`, `test_ready_is_503_until_first_good_poll` |
+| Failures | connection refused, timeout, slow health beyond the probe timeout, truncated JSON, partial read, response too large, metrics unreachable while health is fine (ready, `capacity_source: local`), backend 429/503 mapped to the fixed code, gateway deadline during a backend call | `test_backend_down_is_503_not_ready`, `test_metrics_failure_never_changes_readiness`, `test_truncated_and_oversized_responses_are_502` |
+| Configuration (decision 315) | each new key: non-default override and refusal (missing, bool, float, string, zero, negative); no `le=` clamp; mode matrix (`attached` with artifacts, with `resources`, with a remote URL, kind llama.cpp, `managed_local` with kind vllm) | `test_backend_key_override[...]`, `test_backend_key_refused[...]`, `test_attached_mode_matrix`, `test_every_committed_profile_declares_backend` |
+| Property tests (decision 130, `hypothesis`, `ci` profile derandomised; reviewers use `--hypothesis-profile=explore`) | (1) `parse_prometheus_gauges(text, names)` returns only finite, non-negative values for the requested names or raises `BackendProtocolError`, never another exception, and round-trips generated valid exposition text; (2) `parse_models(bytes, alias)` over arbitrary bytes and JSON is `True` only for a list holding exactly one entry whose `id == alias`; (3) `accept_response(status, bytes, alias)` is success only for 200 + JSON object + `model == alias`; (4) any image URL not matching the inline form is refused for every kind | `test_prometheus_parser_property`, `test_models_parser_property`, `test_response_acceptance_property`, `test_non_inline_image_property` |
+
+### 7. Plan and design sketch
+
+New module `vlm_backend.py`: `BackendAdapter` Protocol (kind, `forward_url`, field/capability allowlist, `readiness(transport)`, `capacity(transport)`, `accept_response`); `LlamaCppAdapter` wraps the existing `QwenSupervisorPool` with no behaviour change; `VllmAdapter` and `SglangAdapter`; an injectable `BackendTransport` (bounded httpx GET with `trust_env=False`, no redirects) so fixtures replace the network; `AttachedBackendPool` with the pool surface the gateway already uses (`lease`, `stop`, `supervisors`, `busy_replicas`, `closed`) so `create_vlm_gateway_app` keeps one code path; the gateway gains the response-acceptance seam and the `starting`/`failed` mapping. `config.py`: `VisionBackendSettings`, `deployment_mode: attached`, validators per Q1-Q5. `vlm_selection.py`: unchanged qualification (attached stays unqualified). Not touched: `qwen_client.py` dispatch (S3), drain code (S2), `qwen_service.py` supervised start.
+
+| Step | Work | Checkable result |
+|---|---|---|
+| 1 | Environment and import-origin assertion; read R15 items from the pinned clones; write the fixture files with source headers. | Fixture headers cite URL, version, fetch date. |
+| 2 | Tests first for the catalogue (they fail for the right reason). | Named tests exist and fail before code. |
+| 3 | `vlm_backend.py` (parsers, adapters, transport, pool). | Property tests and fixture tests green. |
+| 4 | `config.py` block, mode matrix, migration of all committed profiles (list below), new attached examples. | All profiles load; override and refusal tests green. |
+| 5 | Gateway wiring (pool type, response acceptance, signals mapping, service-info `backend` block with `identity: declared`), `cli`/`serve_vlm_gateway` pool factory. | Gateway tests for both pool kinds green; llama.cpp tests untouched and green. |
+| 6 | Hash scopes and golden re-pins; checks once (ruff, format, flake8, mypy win32 and linux, changed tests through the test slot with `-n 2`); 3-8 mutants on a scratch copy (drop the alias check, drop the version check, echo the error body, widen `media_fetch`, serve before first poll, poller not cancelled, accept NaN gauge). | Quoted outputs; unrun items `not_run` with reason. |
+| 7 | Docs once (section 9 list), audit rows, `## Batch 11: S5 report`, delete `.tmp/s5/`. | Report present; scratch removed. |
+
+**Per-profile migration list** (23 `vision:` profiles, probe above): `backend: null` for the five `external` profiles (`external-qwen`, `services/correction`, `vlm-llamacpp`, `vlm-vllm`, `vlm-sglang`); a llama.cpp `backend` block (`parallelism` equal to the replica groups, `max_queue_requests: null`, `image_limit_per_prompt` equal to the gateway cap, `media_fetch: inline_only`) for the 18 `managed_local` profiles (`dev`, `linux-h200`, `external-editor`, `external-sam3`, `external-sglang-qwen-image-2-1`, `external-vllm-omni-flux2-klein`, `-9b`, `flux2-klein-native-mask`, `qwen-image-2-1`, `r1-c06`, `r1-gemini-planner-e2e`, `r1-private-flux`, `r1-white-mug-e2e`, `evaluation/r3-gen-8gb`, `r3-gen-8gb-correction`, `services/vlm`, `vlm-b3`, `vlm-b3-single-gpu`); two new attached examples (`configs/services/vlm-attached-vllm.example.yaml`, `...-sglang.example.yaml`). Also the derived Vast profile generator (`vast_host.py profile`) and `configs/hosts/*.example.yaml` only if the host-set rule of U11 needs it; ignored `*.local.yaml` profiles are listed for the PM patch at handoff.
+
+**Stale hash scopes (U11, expected):** `config_sha256` and YAML bytes of all 23 profiles; the nine pins in `test_auto_reference_off_golden.py` that load a `vision:` block (dev and H200 at least; the test recomputes, old and new 8-hex prefixes recorded); implementation hashes through `config.py`, `vlm_gateway.py` and the new `vlm_backend.py` in every manifest whose closure imports them (the exact list is computed by `test_evidence_hash_scopes.py` at the end, not claimed now); no evidence is reused. `VlmProviderDescriptor.digest` for llama.cpp: unchanged (golden test).
+
+**Docs at acceptance only:** `configs/README.md` (key table and the brief-key pointers), `docs/deployment.md`, `docs/qwen-vlm.md`, `contracts/README.md` (service-info `backend` block, fault code `backend_identity_mismatch`, `capacity_source`), `implementation-notes.md`, a new research note under `docs/note/` with its index entry (R1-R15), `tasks/EDITOR_VLM_RULES.md` only if the VLM rule text changes.
+
+### 8. Configuration impact (before any edit)
+
+New required keys: `vision.backend` (null for `external`) with `parallelism.{tensor,pipeline,data}`, `max_queue_requests`, `image_limit_per_prompt`, `media_fetch`; new `deployment_mode: attached`. No source clamp (`le=`) on any of them; no hidden default. Removed keys: none under Q1 default B (Option A would remove four). Literals to classify at handoff: signal and route paths `protocol-bound`; Prometheus metric names and the `/v1/models`, `/health`, `/metrics` paths `protocol-bound`; `inline_only` as the sole `media_fetch` value `safety-bound` (Q5); parser size bounds for backend bodies `protocol-bound`; `SUPPORTED_RUNTIME_PINS` entries `artifact-bound`; poll interval, probe timeout, capacity TTL `configurable` (existing keys, plus one TTL key to add if none fits, `configurable`); test literals `test-only`. Any retained deployment constant in the changed path is a `defect`.
+
+### 9. Finish line (checkable)
+
+Both attached examples and all 23 committed profiles load; each new key has an override and a refusal test; an attached gateway with a recorded vLLM fixture and a recorded SGLang fixture serves a chat request, returns the fixed codes for every failure in section 6, reports `starting`/`serving`/`failed` correctly in `/ready`, and never serves on an alias, kind or version mismatch; two overlapping requests run concurrently up to the declared cap; llama.cpp gateway tests and digest are unchanged; the four Hypothesis properties pass in the `ci` profile; ruff, flake8 and mypy (win32 and linux) are clean; mutants are reported; live vLLM/SGLang vision qualification, multi-GPU data parallelism and any Linux execution are `not_run` with the reason "no Linux GPU host here".
+
+**Stop for PM** (decision 336): awaiting answers to Q1-Q5 (defaults apply if unanswered) and the instruction to start.
+
+## Batch 11: S5 report
+
+Sonnet 5.5 implementer, worktree `r3-svcres-s5`, branch `r3-svcres-s5-20261017`, head `3958c49c` (S2 drain merged) plus the uncommitted changes below; decisions 315, 371, 373, 407-410, 413; R-254, R-255, R-261. High risk (protocol, identity, lifecycle). Step 0 approved; PM answers Q1-Q5 applied (pending user review, logged by the PM in STATUS). No Git write was made. Client dispatch (S3) and drain code (S2) are untouched.
+
+### Result
+
+`vision.deployment_mode: attached` fronts an operator-started vLLM v0.30.0 or SGLang v0.5.20 on loopback with the existing gateway. The gateway starts, stops and sizes nothing; it polls `/health`, `/v1/models` (exactly the alias), the version route (`/version` or `/server_info`) and an optional `/metrics`, and serves only on a fresh, ready reading. Readiness and capacity map into `service-signals/1`; an unready or swapped backend is state `starting` (never `failed`). Images stay inline-only. Identity is `declared`, never verified at the weight level. **Live vLLM and SGLang qualification is `not_run`** (no Linux GPU host here); every backend body in the tests is a double reconstructed from the pinned sources, not recorded traffic. llama.cpp keeps its supervised path unchanged.
+
+### What changed
+
+| Area | Change |
+|---|---|
+| `vlm_backend.py` (new) | Parsers (`require_listed_alias`, `parse_reported_version`, `release_matches`, `parse_prometheus_gauges`), bounded no-proxy no-redirect transport, `AttachedBackend` poller (thread, `poll_once` never raises), `AttachedBackendPool` (gateway pool surface, capacity, signals mapping, `backend` block), `LlamaCppAdapter` (passthrough) and `AttachedAdapter` (fixed codes, alias echo), `attached_spec` / `attached_pool` factories |
+| `vlm_gateway.py` | `GatewayPool` union, `adapter` seam (`finish`), `BackendNotReadyError` -> 503, poller start in the lifespan, `backend` block in service-info, `serve_vlm_gateway` accepts `attached` (factory seam), inline-only rule comment classified |
+| `config.py` | `deployment_mode: attached`, `VisionBackendSettings` / `VisionParallelism`, `ATTACHED_VLM_CAPABILITIES`, `_validate_attached` / `_validate_attached_gateway`, `server_parallel_slots` `le=16` clamp removed (managed keeps 2..16 in its validator), only a `service_profile: vlm` profile may own an attached backend, messages say "external or attached" |
+| `resource_settings.py`, `resource_admission.py` | `unload: resident` and `release_proof: none` (valid exactly together); a resident member claims idle residency `model` |
+| `vlm_selection.py` | `endpoint_mode` accepts `attached` (reads as `configured_external_expectation`); qualification unchanged, so an attached backend is still `unqualified_model_runtime_format_quantization` for planner binding |
+| Profiles | all 23 committed `vision:` profiles state `backend: null`; new `configs/services/vlm-attached-vllm.example.yaml`, `vlm-attached-sglang.example.yaml` and host files `configs/hosts/gpu-host-attached-vlm.example.yaml`, `gpu-host-attached-vlm-sglang.example.yaml` (declared values, unmeasured) |
+| Evidence manifests | `vlm_backend.py` added to the four implementation-hash manifests (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`) |
+| Tests | `test_vlm_backend_config.py` (112), `test_vlm_backend_protocol.py` (228), `test_vlm_backend_gateway.py` (206), `tests/support/vlm_backend_doubles.py`; effect-scan rows in `config_effect_allowlist.py`; nine golden pins re-pinned; three existing assertions updated |
+| Docs (once) | `docs/note/R3-s5-backend-protocols.md` + index, `configs/README.md`, `docs/deployment.md`, `docs/qwen-vlm.md`, `contracts/README.md`, `implementation-notes.md` |
+
+### Findings (self-review, fixed in this attempt)
+
+| # | Sev | Class | Finding | Fix |
+|---|---|---|---|---|
+| F1 | P2 | binding | A full profile (`service_profile: null`) with an attached vision validated, but no in-process client exists for it; the pipeline branches on `deployment_mode == "external"` and would have fallen through to the managed path. | `RuntimeSettings.validate_standalone_roles` refuses an attached backend outside a `vlm` service profile (`protocol-bound`); test `test_a_full_profile_cannot_own_an_attached_vision_backend`. This also closes the central-client-guard item: no pipeline path can reach an attached vision. |
+| F2 | P3 | wrong message | Attached profiles hit "external vision deployment cannot claim local artifacts / set launch defaults / claim local topology". | Messages say "external or attached"; matrix tests assert the exact text. |
+| F3 | P3 | registry | Four evidence manifests did not list `vlm_backend.py`, so their closure test failed. | Added to all four; `test_evidence_hash_scopes.py` green. |
+| F4 | P3 | lint | `BackendResponseRefused` broke N818; E501, format and a non-breaking hyphen in a test literal. | Renamed `BackendResponseRefusedError`; `ruff format`; escape in the literal. |
+| F5 | P3 | hygiene | New files written by the editor tool had CRLF. | Converted to LF; `eol_check.py` clean. |
+
+Residual (not fixed, named): (a) `service_starting` on a chat carries `Retry-After` (it is in `ADVISED_READY_REASONS`), `backend_identity_mismatch`, `upstream_rejected` and `invalid_upstream_response` do not; S3's endpoint-list dispatch must classify the two new codes (`service_starting` retry later, `backend_identity_mismatch` try another endpoint). (b) The declared bytes of the resident member are unmeasured and never compared with the real board. (c) `identity: declared`: a backend that serves other weights under the right alias and version is not detected. (d) vLLM `/health` stays 200 while the engine is alive, not proof of the model; SGLang `/health` may cost a generation (20 s default), hence the long probe timeout. (e) The poll thread is a daemon with a bounded join; a poller still alive after `freshness_seconds` at stop raises `AttachedPoolError` from `stop()` (tested with a gated probe); how the S2 close reports that error was not exercised end to end. (f) `/ready` with `ready_public: true` stays `{"ready":bool}`; the `backend` block (kind, versions, reason) is behind the service key.
+
+### Configuration audit
+
+Configuration impact (Step 0): new required block `vision.backend` and mode `attached`, no clamp, no hidden default. Removed key: none (the `le=16` clamp on `server_parallel_slots` is gone, the managed 2..16 rule moved into its validator).
+
+| Row | Value | Config key / source | Override test | Refusal test | Example / profile | Result |
+|---|---|---|---|---|---|---|
+| model family / variant / format | Qwen3.5-2B safetensors identity (no new identity, Q3) | `vision.artifact_*`, `required_weight_format`, `vlm.providers.*` | existing identity tests | `test_the_attached_mode_matrix_refuses_what_the_gateway_cannot_own` (artifacts) | both attached examples | pass |
+| backend kind | `vllm` / `sglang` | `vision.runtime` | `test_the_attached_examples_load_with_the_declared_identity[vllm,sglang]` | matrix row `runtime=llama_cpp` | examples | pass |
+| version pin | `v0.30.0` / `v0.5.20` | `runtime_release`, `runtime_revision` | poller tests with `+build` label | matrix rows other release / revision; poller mismatch | examples | pass |
+| endpoint | loopback `http://127.0.0.1:8000/v1` | `vision.base_url` | root-url test | matrix rows remote host, https | examples | pass |
+| parallelism | tensor 1, pipeline 1, data 1 | `vision.backend.parallelism.*` | `test_parallelism_override_multiplies_to_the_declared_gpus`, `test_parallelism_data_raises_the_admitted_sequences` | mismatch product, each degree 0 / -1 / float / str / bool / null, missing | examples | pass |
+| sequences | 8 | `server_parallel_slots` | pool-capacity tests | gateway cap above data x slots | examples | pass |
+| context | 28672 | `context_size` | existing | matrix `context_size=None`, output budget above context | examples | pass |
+| quantization | `fp8` (declared) | `weight_quantization` | existing | existing identity refusals | examples | pass |
+| queue limit | 16 / null | `vision.backend.max_queue_requests` | `test_queue_limit_override_is_accepted` (null, 1, 4, 1024) | 0, -1, float, str, bool, missing | examples (16) | pass |
+| image limit | 66 | `vision.backend.image_limit_per_prompt` | `test_image_limit_override_must_cover_the_gateway_image_count` | below gateway count, 0, -1, float, str, null, bool | examples | pass |
+| backend block by mode | `null` or block | `vision.backend` | `test_every_committed_profile_states_the_backend_key` | attached without block, managed / external with a block, missing key | all 23 profiles + examples | pass |
+| devices / VRAM / RAM | cuda, GPU 0, 41e9 + 2e9 reserve, 16 GiB, 4 threads (declared, unmeasured) | `vision.resources.*` | `test_a_host_too_small_for_the_resident_claim_refuses_the_member` (45e9 fits, 40e9 refused) | cpu, `time_shared`, `budgeted`, cap, workers 2 | examples + host files | pass (values unmeasured) |
+| lifecycle | `resident` / `none` | `resources.lifecycle` | host-set admission of both examples | pairing table (8 rows), other capability tables refuse `resident` | examples | pass |
+| lease / host set | no lease taken; host admits | `vision.gpu_lease` | `test_the_attached_examples_are_admitted_as_resident_members_of_their_host` | timeout set | examples | pass |
+| readiness | poll 2 s / 10 s, probe 5 s / 25 s | `readiness_poll_interval_seconds`, `readiness_probe_timeout_seconds` | freshness-window test | matrix rows null | examples | pass |
+| gateway limits | cap 8, images 66, deadline 300 s | `vision.service.*` | gateway tests | port collision, cap, deadline | examples | pass |
+| media | inline `data:image` only | none (`safety-bound`) | `test_an_inline_image_is_accepted_for_every_backend_kind` | 24 non-inline forms x 3 kinds + property | - | pass |
+| request fields | per-kind allowlist | `vlm_runtime.py` adapter table | - | other-kind fields and 20 undocumented fields refused for every kind | - | pass |
+| retries / cache / temp / output paths / workers | none added; the gateway scope dirs are the existing `managed_runtime_environment` | existing | - | - | - | n/a (reason: no new retry, path or worker) |
+
+### Literal classification (changed path)
+
+| Literal | Class | Reason |
+|---|---|---|
+| `/health`, `/version`, `/server_info`, `/v1/models`, `/metrics`, gauge names (`vllm:num_requests_*`, `sglang:num_*_reqs`) | `protocol-bound` | pinned server routes |
+| `PROBE_BODY_BYTES` 4 MiB, `_MAX_VERSION_CHARACTERS` 64, `_MAX_GAUGE_COUNT` 2**53 | `protocol-bound` | parser bounds on a foreign body; 2**53 is where floats stop being exact |
+| `PROBES_PER_CYCLE` 4 | `protocol-bound` | probes issued by one cycle; scales the configurable timeout into the freshness window |
+| reason / code strings (`backend_*`, `service_starting`, `upstream_*`, `invalid_upstream_response`) | `protocol-bound` | wire codes |
+| `data:image/(png|jpeg|webp);base64` | `safety-bound` | SSRF: vLLM fetches http(s) and `file` media, SGLang http(s), `file://`, paths and bare base64; no profile key (PM answer 5) |
+| attached capability table (`exclusive`, `none`, `resident`, `none`) | `safety-bound` | the gateway owns no process, memory or lease, so no other sharing or release claim is honest |
+| attached forbidden launch keys (`image_*_tokens`, timeouts, `server_gpu_layers`, ...) | `protocol-bound` | llama-server launch settings with no meaning for an operator-started server |
+| attached only in a `vlm` service profile | `protocol-bound` | no in-process client exists |
+| `SUPPORTED_RUNTIME_PINS` entries | `artifact-bound` | unchanged |
+| managed `server_parallel_slots` 2..16 | `protocol-bound` | the supervised `llama-server` wire limit, moved from a schema clamp into the managed validator |
+| thread name `vlm-backend-poller`, `identity: "declared"`, `gpu: "operator_owned"` | `protocol-bound` | service-info vocabulary |
+| poll interval, probe timeout, queue limit, image limit, parallelism, capacity | `configurable` | profile values |
+| test literals (ports, aliases, bodies) | `test-only` | doubles |
+| defects | none | - |
+
+### Checks (each once on the final bytes unless stated)
+
+| Check | Result |
+|---|---|
+| Targeted tests through the limiter, `-n 2`, 34 files (config, VLM, identity, planner binding, token limit, vast host, effect gates / scan / key-effect, selection, resources, admission, B3, host set, runtime, drain, signals, golden pins, hash scopes, the three new files, count qualification, qwen smoke, cli, gpu preflight, requirement runtime, warm resources) | `1 failed, 3210 passed, 4 skipped in 304.42s`. The one failure, `test_config.py::test_qwen_inference_profile_overrides_and_fail_closed_boundaries`, was my own wording change ("server launch defaults" dropped "server"); fixed, then `test_config.py`, `test_vlm_backend_config.py`, `test_wp12_service_profiles.py`, `test_config_effect_scan.py`, `test_config_key_effect.py`: `416 passed in 54.62s`. The 4 skips are Windows symlink / SIGTERM limits |
+| Earlier on intermediate bytes (superseded, not repeated) | existing-test fallout run (two assertions updated), hash-scope run after adding `vlm_backend.py` to four manifests (93 passed), golden re-pin (11 passed), effect scan rows (123 passed) |
+| `ruff check` (18 changed files) | `All checks passed!` |
+| `ruff format --check` (same files) | `18 files already formatted` (the last full run); after the final one-message edit, `config.py` and `test_vlm_backend_config.py`: `2 files already formatted` |
+| `flake8` (same files) | no output, exit 0 |
+| `mypy --platform win32` and `--platform linux` (374 source files) | `Success: no issues found in 374 source files` (both) |
+| `eol_check.py` | `eol_check: clean`; the nine new untracked files were converted to LF by hand |
+| Hypothesis | `ci` profile (derandomised) only; properties: alias listing, release match, Prometheus gauges (two), answer acceptance, inline-only media gate |
+| Not run | full suite, Ubuntu CI, Hypothesis `explore`, any live server |
+
+An abandoned wider run (157 test files, about 3,300+ tests) was stopped at 4% because it would not finish in a useful time; its processes were stopped by PID and nothing from it is claimed.
+
+### Mutants (scratch copy `.tmp/s5/mut`, focused tests, `-n 2`; all 12 killed)
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | drop the alias check in `_probe` | killed (2 failed) |
+| M2 | drop the version check | killed (2 failed) |
+| M3 | return the backend error body instead of the fixed 502 | killed (1 failed) |
+| M4 | serve (state `serving`) without a reading | killed (2 failed) |
+| M5 | `AttachedBackendPool.stop` no longer stops the poller | killed (1 failed) |
+| M6 | accept a negative gauge | killed (1 failed) |
+| M7 | drop the `resident`/`none` pairing | killed (1 failed) |
+| M8 | widen the attached capability table to `time_shared` | killed (1 failed) |
+| M9 | ignore `parallelism.data` in the pool capacity | killed (1 failed) |
+| M10 | trust a stale reading | killed (1 failed) |
+| M11 | closed pool reports the backend's load | killed (1 failed) |
+| M12 | accept any version with the declared prefix | killed (1 failed) |
+
+Baseline in the scratch copy: 546 passed (the three new files). Mutants never replace tracked tests; the harness is deleted with `.tmp/s5/`.
+
+### Stale hash scopes and re-pins (expected)
+
+`config_sha256` of all 23 profiles (the key `vision.backend` is added; stripping it from the identity payload reproduces the old nine golden digests, checked for dev, linux-h200 and r1-white-mug); the nine golden pins in `test_auto_reference_off_golden.py` re-pinned (old -> new 8-hex: dev 7668ff21 -> 4f3b7760, linux-h200 64848bfa -> fc09a893, correction 8581539f -> 25216c9e, klein-9b 4421a474 -> eacf5e02, klein add737a0 -> 668b44bf, r1-c06 a367600f -> 5ba48a0a, r1-gemini 6d88df18 -> 269c1c2c, r1-private 2dc21d20 -> f7ee772e, r1-white-mug 45c05f56 -> 95826669); the implementation hashes through `config.py`, `vlm_gateway.py`, `vlm_backend.py`, `vlm_selection.py`, `resource_settings.py`, `resource_admission.py` (manifests list `vlm_backend.py` now); the llama.cpp `connection_sha256` of a role call identity moves with the new key, the `VlmProviderDescriptor.digest` of the llama.cpp descriptor does not (only the `endpoint_mode` annotation was widened; the dump is identical). No earlier evidence is reused. Ignored `*.local.yaml` profiles need `backend: null` added by the PM patch (not visible to this worktree).
+
+### `not_run`
+
+| Item | Reason |
+|---|---|
+| live vLLM v0.30.0 / SGLang v0.5.20 start, `/version`, `/server_info`, `/metrics`, image chat, `json_schema` enforcement | no Linux GPU host; bodies are reconstructed doubles |
+| multi-GPU tensor / pipeline / data parallelism, `--max-num-queued-reqs`, `--limit-mm-per-prompt.image` | same |
+| the 8 GB / H200 sizing of the declared budgets | unmeasured |
+| full suite, Ubuntu CI, Windows+Ubuntu dispatch | worktrees never run the full suite (workflow rule 111) |
+| non-loopback attached backend (HTTPS plus backend key) | later task (PM answer 2) |
+| FP8 27B identity | Vast brief (PM answer 3) |
+| Hypothesis `explore` profile | reviewers' hunt; the `ci` profile ran |
+
+### Handoff
+
+- **Current status:** S5 implemented, self-reviewed, uncommitted in the worktree; checks above; scratch `.tmp/s5/` deleted.
+- **What was already done:** Step 0 (approved), research closed from the pinned clones, all code, 23 profiles + 2 examples + 2 host files, tests, docs, mutants.
+- **What the next agent must do:** review the delta; S3 should classify the new chat codes; the Vast brief adds the FP8 identity and measures the real budgets; a Linux GPU round qualifies both servers (checklist in `docs/qwen-vlm.md`).
+- **What must not be repeated:** the pinned-source reads (recorded in `docs/note/R3-s5-backend-protocols.md`), the mutant set, the profile migration.
+
+## Batch 10: S3 Step 0
+
+Sonnet 5.5 implementer, worktree `r3-svcres-s3`, base `243939cd`; decisions 315, 371, 373, 413, 336; R-254, R-255, R-261. Read-only inspection only: nothing in `src/`, `tests/`, `configs/`, `contracts/` or `docs/` is changed; scratch `.tmp/s3/` (two tiny AST/YAML listers) is deleted at handoff. Not found in the repo: the text of pre-mortem class 27 (classes 13-17 are in the Tier 3-4 paragraph above, class 16 is named in the brief). I treat 27 as "an endpoint list that outgrows its evidence binding" (see Q1) and ask the PM to correct me.
+
+### 1. Unknowns and ranked questions (the default applies if the PM does not answer)
+
+| # | Question | Evidence | Default |
+|---|---|---|---|
+| Q1 | **Evidence-bound URLs.** Editor `local`, `local_services`, `services`, `openai_images_routes` and the generation `client` bind one URL into capability and qualification evidence and into listener planning (`images_edit_qualification.py:582-589,791-851`, `config.py:4030-4165,9217,10141-10214`, `external_openai_services.py:251-260`). A second endpoint there needs per-endpoint requalification (decision 13). May `endpoints[]` hold more than one entry in those sections now? | code inspection | **No.** Shape, `dispatch`, retry class, deadline wait and `Retry-After` apply to every in-scope section, but the loader refuses a second entry in the evidence-bound sections (editor, generation, third-party Images Edit) with a named reason. Multi-entry is allowed for VLM, SAM 3, DINO and embedding (stateless, no URL-bound evidence). The pool and the job pinning are still tested with 2 labelled-double endpoints at pool level. Lifting the refusal = a later batch with the requalification list. |
+| Q2 | **Which attempts counter wins.** DINO and generation have `max_attempts` (same-endpoint retries, `le=5` on generation, `generation_http_client.py:189`); the plan adds `dispatch.max_endpoint_attempts`. Two counters would multiply. | `dino_identity_client.py:187`, `config.py` `GenerationDinoClientSettings`, 20 profile lines `max_attempts: 4` | `dispatch.max_endpoint_attempts` is the single total (all endpoints, same endpoint included); `max_attempts` is removed in the same change from DINO and generation (no fallback, 48 profiles migrated, the `le=5` ceiling goes with it, decision 315). `transport_retries` (VLM, embedding SDK retries) is `0` in every committed profile already (grep: 39+24+23 lines `0`, 15 `null`); with 2+ endpoints a non-zero value is refused (the SDK would retry a 429 on the same endpoint before dispatch could move). |
+| Q3 | **Endpoints without `service-signals/1`.** `external-qwen/vllm/sglang` examples point at plain OpenAI-compatible servers with no `/ready`. `choose_endpoint` caps an unread endpoint at one in flight, which would throttle them to 1. | `service_dispatch.py:214-216` | New required key `dispatch.readings: service_signals \| none`. `none` = exactly one endpoint, no polling (today's behaviour, the retry class and `Retry-After` still apply). `service_signals` = the endpoint serves `/ready`; 2+ endpoints need it. A `/ready` that answers 401/403/404 or an unparsable body is `unknown`, never "ready". |
+| Q4 | **Credentials and TLS per entry.** The design example puts `service_key_file` and `ca_file` on each entry; today they are section keys (`service_api_key_file`, `tls_ca_bundle_file`, `allow_remote_endpoint`), checked pairwise with the URL (`config.py:10182-10214`). | design note section 5, `config.py` | Entries are `{url}` only; key, CA bundle and remote approval stay section-level and apply to every entry (replicas of one service share its principal key). Per-entry credentials = later, on request. Smaller diff and no key/URL cross-binding to rework. |
+| Q5 | **Identity agreement (class 16) source.** Each service names itself differently: VLM `/v1/models`, embedding and editor `service-info`, DINO `identity_sha256` in the embeddings reply, generation `ServiceIdentity.config_sha256` (`generation_http_client.py:272`). | code inspection | Per service, a small pure `identity_of(service_info) -> str` in code (artifact-bound fields only: model, family, contract, digest, never `replica_id` or load numbers). The first contact with each endpoint reads service-info (keyed) once; entries whose identity differs from the first entry's are refused before any request (`endpoint_identity_mismatch`), and a later change on a refreshed reading marks the endpoint failed with a cooldown (never used again until it agrees). A `ready_public` endpoint is read through `signals.capacity` of service-info. |
+
+Other unknowns (assumption stated, no question):
+- **No background poller.** Readings are refreshed lazily by the caller that needs a decision, at most once per `capacity_poll_seconds` per endpoint, one refresh in flight shared by concurrent callers (class 13). No thread or task is started by the pool, so there is nothing to stop at handoff and no lifecycle to leak. Assumption: the sync clients (SAM 3, editor) tolerate one extra short `/ready` GET inside their deadline.
+- **One endpoint.** With a one-entry list and `readings: none` the pool never reads `/ready`. With `readings: service_signals` and one entry it reads it (Retry-After wait and `starting` wait inside the deadline); it never refuses for lack of a fresh reading.
+- **Paid and third-party.** Gemini and Claude have no `base_url` list (SDK vendor URLs, no dispatch); they get `retry_class = paid` only through the shared decision function and the existing ledger rules. Third-party Images Edit keeps `transport_retries: 0` forced and a one-entry list.
+- **Idempotent marker.** Per Q2 of batch 1 (settled): the class is fixed in code per route; `dispatch.idempotent` (required bool) can only be `true` on a pure-compute section (`next_attempt` already refuses otherwise). Proposed committed values: DINO `true` (deterministic embedding, its retry-after-lost-reply is today's behaviour), embedding `true`, SAM 3 `false`, VLM chat `false`, editor `false`. PM decision pending user review, because `false` makes a lost reply `unknown_outcome` where DINO retried before; I keep DINO's behaviour with `true`.
+- **Time source.** Pool takes an injected monotonic clock (as `DinoIdentityClient` does), no wall clock.
+
+### 2. Research evidence (code inspection; nothing run)
+
+| Client (constructor, callers) | Transport and retry today | Class (code-fixed) | Paid / non-idempotent |
+|---|---|---|---|
+| VLM `QwenClientConfig` (`qwen_client.py:222`, built by `qwen_client_config_from_settings` `:1313`; sync `QwenClient`, async `AsyncQwenClient`; callers: correction composition, `requirement_runtime.py:791`, `ocr_vlm_reader.py`, `sprint4_evaluation.py`) | OpenAI SDK, one client per URL, `max_retries=transport_retries` (0 committed), per-call timeout; repair call is a second request | pure_compute, `idempotent: false` (sampled output) | not paid; the Claude escalation and count routes are separate paid clients |
+| SAM 3 `Sam3ExternalClientConfig` (`sam3_client.py:64`, `correction_production.py` 1 caller) | `httpx.Client`, multipart `POST /segment`, no retries, redirects off | pure_compute | no |
+| Editor `EditorExternalClientConfig` (`editor_client.py:106`, `flux2_private_http.py`, `editor_client_config_from_settings :466`) | multipart `POST /edit`, "no retries or fallback" | pure_compute (local editor); third-party Images Edit is `paid` | third-party yes |
+| DINO `DinoIdentityClient` (`dino_identity_client.py:105`, `generation_pipeline_runtime.py` 2 callers) | own loop `max_attempts`, backoff, retries `{429,502,503,504}` and transport errors including lost replies, deadline min(total, caller) | pure_compute, `idempotent: true` (proposed) | no |
+| Embedding `OpenAIEmbeddingConfig` (`openai_embeddings.py:65`, `knowledge_runtime.py` 1 caller; sync + async clients) | SDK `max_retries=transport_retries`; `service-info` probe at `/service-info` (`:459`) | pure_compute | no |
+| Generation `HttpGenerationService` (`generation_http_client.py:460`, settings `:167`) | own loop: submit with `Idempotency-Key` (`:594`), polls, downloads; retries 429/502/503/504 and transport errors; `unknown` flag after a lost attempt, later 4xx not trusted (`:722-762`) | job_submission (submit); poll and download are reads pinned to the accepting endpoint | submit is non-idempotent without the key |
+| Image generation / reference generation clients (`image_generation_client.py:41`, `reference_generation.py:508,927`) | not yet read in detail | to read at attempt 1 | to read |
+| Knowledge, concept retrieval, auto-reference, OCR-VLM, reranker clients | `base_url` section keys; knowledge is not in the brief | out of S3 scope; reported, not changed | n/a |
+
+Config models owning `base_url` (all `FrozenConfigModel`, `ast` list): `VisionSettings :1169`, `SegmentationSettings :1663`, `LocalEditorSettings :2254`, `OpenAIImagesEditorSettings :3359`, `EditorServiceSelectionSettings :3770`, `KnowledgeEmbeddingSettings :4693` (optional URL), `OcrVlmSettings :5317`, `CorrectionReferenceKnowledgeSettings :7040`, `GenerationDinoClientSettings :7473`, `MergedConceptClientSettings :8591`, plus `GenerationHttpClientSettings` (`generation_http_client.py:167`) and `GenerationClientSettings` (`image_generation_client.py:41`). 43 committed YAML files carry `base_url` (dev 26 locations, linux-h200 17). About 100 reads of `.base_url` in `config.py` (TLS pairing, listener claims, key bindings, loopback checks, port conflicts) and about 150 outside it must move to the entry list.
+
+### 3. Per-client inventory
+
+| Client section | Today | New keys | Migration |
+|---|---|---|---|
+| `vision` | `base_url`, `transport_retries`, `service_api_key_file`, `tls_ca_bundle_file` | `endpoints: [{url}]`, `dispatch: {policy, readings, idempotent, capacity_poll_seconds, capacity_ttl_seconds, cooldown_seconds, max_endpoint_attempts}` | `base_url` -> one entry (all committed profiles); `base_url` kept only as the documented alias and refused when `endpoints` is also set; absent both = refused |
+| `segmentation` (SAM 3) | `base_url` | same | same |
+| `knowledge.embedding` | `base_url` (optional, `managed_local` has none) | same, present only with `provider: openai_embeddings` | refusal when `managed_local` carries `endpoints` |
+| `generation_pipeline...dino` client | `base_url`, `max_attempts`, `retry_backoff_seconds` | same; `max_attempts` removed (Q2); `retry_backoff_seconds` stays (wait between attempts, bounded by the deadline) | as above |
+| editor `local`, `local_services.*`, `services.*`, `openai_images_routes.*` | `base_url` | same, one entry only (Q1) | as above; server-side listener planning reads the single entry |
+| generation `client` (`generation_pipeline.generators.*.client`) | `base_url`, `max_attempts`, `request_deadline_seconds` | same, one entry (Q1) | as above |
+
+`dispatch` is one shared pydantic model (`extra="forbid"`, strict types, no `le=`, positive finite floats, `max_endpoint_attempts >= 1`). Today's committed values go in every profile; the proposed first values are the illustrative ones of the design note (`least_loaded`, 2, 6, 10, 2) except DINO and generation `max_endpoint_attempts: 4` (= today's `max_attempts`, no behaviour change). `capacity_poll_seconds` is required wherever `dispatch` is, with an override and a refusal test (missing, zero, negative, NaN, bool, string, greater than `capacity_ttl_seconds`). Profile counts: the 43 `base_url` files plus ignored local profiles (listed for the PM at handoff, not edited).
+
+### 4. Design
+
+- New `client_dispatch.py`: `EndpointPool` (thread-safe; injected clock) over the existing pure `choose_endpoint`, `next_attempt`, `parse_retry_after`, `cooldown_end`, `parse_ready_reading`. API split so sync and async clients share one core: `pool.choose(deadline) -> DispatchChoice`, `pool.refresh_due(now) -> names`, `pool.record_reading(name, status, body, now)`, `pool.begin(name)` / `pool.finish(name, outcome, retry_after)`, `pool.pin(job_id, name)` / `pool.pinned(job_id)`. The clients own I/O and sleeping (`time.sleep` or `asyncio.sleep`, always `min(retry_at, deadline)`), so the pool starts nothing.
+- Endpoint identity check (Q5) and the `ready_public` read through service-info `signals.capacity` live in a small `endpoint_identity.py` (pure parsers, fixture-tested).
+- Clients keep their own error taxonomy; only the attempt loop changes. Outcome mapping per client (single table in the pool docs): connect failure or refused before the request line = `not_sent`; 429 and 503 with a parsed body before the response started = `refused_before_start`; timeout or reset after the request was written = `ambiguous`; 2xx = `completed`; 4xx other than 429 = not a dispatch event (surfaced).
+
+### 5. Fail-closed invariant (allowlist form)
+
+1. A request goes to an endpoint only when `choose` returned that name for this attempt; the pool never exposes a "next URL" by index.
+2. A second attempt exists only when `next_attempt` returned `resend_*` for the recorded outcome list; every other value ends the call (`stop_unknown_outcome` -> `unknown_outcome`, `stop_exhausted`, deadline).
+3. `paid`: after `ambiguous`, no further attempt on any endpoint; a paid call is never given `idempotent: true`.
+4. A job id is polled, downloaded and cancelled only at the endpoint recorded by `pool.pin` at acceptance; no `choose` for a pinned job; a lost submit reply is re-sent only to the same endpoint with the same `Idempotency-Key`.
+5. The loop never waits past the caller's deadline: every sleep is `min(retry_at, deadline) - now > 0`, and `deadline_exceeded` ends it.
+6. An endpoint with a mismatching identity, an unparsable or unauthorised `/ready`, or a 4xx other than 429 on a probe is never "ready"; unknown readings are used only as the one-in-flight probe.
+7. With `readings: none` or one entry, no cross-endpoint decision exists.
+
+### 6. Tracked tests (labelled doubles; no network)
+
+| Class | Tests |
+|---|---|
+| 2 paid re-send | `test_paid_dispatch_does_not_try_second_endpoint` per paid client (Gemini, Claude escalation and count, third-party Images Edit: existing tests extended), Hypothesis `test_paid_never_resends_after_ambiguous_over_endpoint_counts` (outcome sequences x endpoint counts x idempotent flag; oracle = a hand-written table, not `next_attempt`) |
+| 9 / job pinning | `test_job_submission_resend_pinned_to_endpoint` (property over endpoints and outcomes), `test_poll_and_download_use_the_accepting_endpoint_only`, `Idempotency-Key` unchanged on the re-send |
+| 13 local in-flight | `test_concurrent_callers_share_one_refresh`, `test_sent_since_reading_subtracts_before_next_choice` |
+| 14 all saturated | `test_all_saturated_waits_for_smallest_retry_after_within_deadline`, `test_all_saturated_past_deadline_is_deadline_exceeded` (injected clock; the sleep recorder sees only `min(retry_at, deadline)`) |
+| 15 cooldown slow start | `test_endpoint_after_cooldown_is_probed_with_one_in_flight` |
+| 16 identity | `test_mismatched_identity_endpoint_is_refused_before_any_request` (VLM, embedding, SAM 3, DINO), `test_identity_ignores_replica_id_and_load` |
+| 17 Retry-After | `test_retry_after_clamped_to_remaining_deadline`, malformed / negative / HTTP-date -> `cooldown_seconds` |
+| 27 (as read) | `test_second_entry_refused_in_evidence_bound_sections` (Q1) |
+| least-loaded, stale | `test_least_loaded_prefers_largest_free_share`, `test_stale_reading_is_used_only_as_a_probe`, `test_ready_public_endpoint_is_read_through_service_info_signals`, `test_knowledge_ready_uses_the_service_key` |
+| Hypothesis (dispatch choice) | `test_choice_never_names_a_cooling_non_admitting_or_stale_endpoint_when_a_fresh_admitting_one_exists`, `test_least_loaded_choice_matches_a_brute_force_maximum`, `test_every_wait_is_bounded_by_the_deadline`; `ci` profile derandomised, one `explore` run |
+| config | per client: `endpoints` override and refusal (empty, duplicate canonical URL, unknown key, both `base_url` and `endpoints`, neither), `dispatch` override and refusal per key, `capacity_poll_seconds` row, `readings: none` with 2 entries refused, `transport_retries > 0` with 2 entries refused, `idempotent: true` refused on job and paid sections; tracked-profile sweep (all committed profiles carry the keys, no `base_url`), `config_effect_allowlist` rows |
+| regression | existing client tests (`test_qwen_client`, `test_sam3_client`, `test_editor_client`, `test_dino_identity_client`, `test_openai_embeddings`, `test_generation_http_client`) pass with a one-entry list unchanged apart from fixture shape |
+
+### 7. Stale hash scopes (U11) and golden re-pins
+
+Expected, to be computed from `test_evidence_hash_scopes.py` at the end: `config_sha256` and YAML bytes of all committed profiles with a client section (about 43), hence the nine `test_auto_reference_off_golden` pins, r1 manifests, generation job `config_sha256`; implementation hashes of the manifests that list `config.py`, `qwen_client.py`, `flux2_private_http.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`, `gemini_reference_smoke.py`, plus the new modules in every entry-root closure that imports them; `tests/fixtures/r3_depth_inventory.json` for any new JSON read; `config_effect_allowlist.py`. No old evidence is reused; the requalify list is reported at handoff.
+
+### 8. Configuration impact (template)
+
+New required keys per client section: `endpoints[].url`, `dispatch.policy`, `dispatch.readings`, `dispatch.idempotent`, `dispatch.capacity_poll_seconds`, `dispatch.capacity_ttl_seconds`, `dispatch.cooldown_seconds`, `dispatch.max_endpoint_attempts`. Removed: `base_url` (alias refused when both set), `max_attempts` on DINO and generation, the `le=5` ceiling. Literals to classify at handoff: retry class per route `safety-bound`; the six outcome names, `service-signals/1` paths, `Retry-After` header name `protocol-bound`; `Retry-After` text bound 128 `protocol-bound`; committed values `configurable`; test values `test-only`.
+
+### 9. Finish line (checkable)
+
+1. Q1-Q5 answered or defaults accepted; this plan read by the PM.
+2. `client_dispatch.py` and `endpoint_identity.py` with the tests of section 6 green (focused files, `-n 2`, through `test_slot`); the six client suites unchanged apart from fixtures.
+3. Every committed profile (about 43) carries `endpoints` and `dispatch`; no `base_url` is left in a client section; sweep, loader refusal and golden re-pin green with old and new 8-hex prefixes recorded.
+4. Acceptance: labelled-double endpoints show least-loaded choice, stale handling, a paid request never re-sent, a submitted job pinned, all-saturated wait bounded by the deadline; `ready_public` read through service-info; knowledge `/ready` with the service key.
+5. `ruff check`, `ruff format --check`, `flake8`, `mypy` (win32 and linux) clean on changed files; Hypothesis `explore` once; 3-10 mutants killed; AST scan: no `le=` or numeric ceiling on `dispatch` / `endpoints`; U11 list from the test.
+6. Docs once: `contracts/README.md` (client-side rules), `configs/README.md`, `docs/note/R3-service-scaling-design.md` section 5 status, `implementation-notes.md`.
+7. `not_run` stated: Linux rows, any real network, paid or GPU call, live multi-replica run.
+
+**Handoff (Step 0):** Current status: plan written, nothing edited. Next (after approval): `dispatch` and `endpoints` models plus loader rules, then `client_dispatch.py`, then the clients one at a time (SAM 3, editor, DINO, embedding, VLM, generation), then the 43 profiles, goldens, docs. Do not repeat: the inventory above. Waiting for the PM on Q1-Q5.
+
+### S3 PM GO and progress log (PM decisions pending user review)
+
+PM approved Q1-Q5 as proposed (class 27 = "endpoint list outgrowing its evidence binding"; lazy readings, no poller). Build in one attempt.
+
+Decisions taken while building (conservative, reversible; to be repeated in the report):
+- **D1 scope narrowing (flag to PM).** The editor family (`LocalEditorSettings`, `OpenAIImagesEditorSettings`, `EditorServiceSelectionSettings`) and the Images Generations `GenerationClientSettings` bind their `base_url` into hashed evidence (`edit_evidence_projection`, `deployment()`, listener planning). Reshaping them would change recorded evidence and need 112+ profile edits. They keep `base_url`, take no `dispatch`, and a profile that writes `endpoints` or `dispatch` there is refused by name (`refuse_endpoint_list`); their clients keep one attempt to one endpoint. Multi-endpoint editor/generation needs the named evidence re-binding task. In-scope sections that get `endpoints`+`dispatch`: `vision`, `segmentation`, `knowledge.embedding`, `GenerationDinoClientSettings`, `GenerationHttpClientSettings` (the job client: exactly one endpoint).
+- **D2** single-endpoint pools never poll (polling only with 2+ endpoints and `readings: service_signals`).
+- **D3** identity baseline = the first identified endpoint in list order (sticky); a later endpoint that differs is excluded for the pool's life.
+- **D4** `base_url` is an input alias mapped to `endpoints` by a `before` validator and a read-only property for single-endpoint code; the property raises on 2+ endpoints so a missed reader fails loud.
+- **D5** profile edits are done with the Edit tool (no shell writes outside `.tmp`).
+
+Done so far: `client_dispatch.py` (EndpointPool, DispatchRun), `endpoint_settings.py` (EndpointEntry, DispatchSettings, alias, refusals, `build_pool`), `config.py` sections Vision/Segmentation/KnowledgeEmbedding/DINO + readers (ports, key bindings, loopback), `generation_http_client.py` settings. Next: generation `_exchange` loop, DINO loop, SAM 3, embedding, VLM clients; `endpoint_identity.py`; profile migration (vision 23, segmentation 27, knowledge.embedding 13, client config 1); tests; goldens; docs; checks; mutants; report.
+
+Progress update 4 (checkpoint): docs written once (contracts/README client-side bullet, configs/README row, design-note s5 status, implementation-notes S3 section); golden nine pins re-pinned (old/new prefixes in the test); `test_endpoint_identity.py` (10) green; fixed fixtures/tests (config_factories `managed_segmentation_settings` dispatch, test_config_effect_gates `_client_gate`, test_warm_pool_config, test_config_r1_edges). Narrow config suites green (228 + 571). NEXT: background regression over `.tmp/s3/files3.txt` (union of dependent test files) with `--tb=line`, triage failures; hash-scope/depth-inventory/config_effect_allowlist tests; ruff/format/flake8/mypy; Hypothesis explore; mutants; report; cleanup `.tmp/s3` (digests.py, sweep.py, probe_sections.py, imports.py are scratch).
+
+Progress update 3 (context checkpoint): ALL client code wired (generation job client, DINO, SAM 3, VLM via `sdk_dispatch.py` Sync/AsyncSdkDispatcher + `_DispatchingTransport`, embedding likewise, knowledge_runtime, `.base_url` readers in vlm_selection/requirement_runtime/wp8_evaluation/wp8_live). All committed profiles migrated by Edit (vision 23, segmentation 27, knowledge.embedding managed `endpoints: []`/`dispatch: null`, external 2, job-client example). `client_dispatch.finish`: default cooldown applies only when the pool polls (2+ endpoints with readings) or a server Retry-After exists (single-endpoint callers keep their own backoff). Behaviour change to report: DINO single-endpoint 502/504 is ambiguous and no longer retried (idempotent pure_compute re-sends only to ANOTHER endpoint, `next_attempt`). New tests green: tests/unit/test_client_dispatch.py (34, incl. Hypothesis), test_endpoint_settings.py (131), test_sdk_dispatch.py (30); fixtures updated: tests/config_factories.py (`endpoint_dispatch_payload`, DINO shorthand), test_generation_http_client.py, test_dino_identity_client.py. Existing client suites (qwen, sam3, dino, embeddings, generation_http, editor_client) pass. IN PROGRESS: wide regression run `.tmp/s3/run2.txt` (273 files, -v, background). TODO: fix failures from run2, goldens re-pin (`test_auto_reference_off_golden`), hash scopes/depth inventory/config_effect_allowlist, endpoint_identity unit tests, docs once (contracts/README, configs/README, docs/note/R3-service-scaling-design.md s5, implementation-notes.md), ruff/format/flake8/mypy win32+linux, Hypothesis explore once, 5-10 mutants on scratch copy, report `## Batch 10: S3 report`, cleanup `.tmp/s3`.
+
+Progress update 2: done also `generation_http_client.py` `_exchange` loop (job_submission, 1 endpoint), `dino_identity_client.py` loop, `sam3_client.py` (get/probe/dispatch), `endpoint_identity.py`, `correction_production._sam_client`. In progress: VLM (`qwen_client.py` `_DispatchingTransport` / `_AsyncDispatchingTransport` added; config field and constructor wiring pending), then embedding. Nothing has been run yet (imports, tests, lint unverified). Still to do: profile migration, tests, goldens, docs, checks, mutants, report.
+
+## Batch 10: S3 report
+
+Sonnet 5.5 implementer, worktree `r3-svcres-s3` (base `243939cd`), uncommitted, one attempt; decisions 315, 371, 373, 413, 336; R-254, R-255, R-261. PM answers Q1-Q5 and lazy readings applied as approved (PM decisions pending user review). No Git writes, no network, GPU or paid call, `.secrets/` untouched.
+
+### Result
+
+Five client sections now take `endpoints: [{url}]` plus a required `dispatch` block and choose an endpoint per call through one shared pool; every retry follows `next_attempt`.
+
+| Section | Shape | Retry class | Several endpoints |
+|---|---|---|---|
+| `vision` (VLM chat, sync and async SDK) | `endpoints`, `dispatch` | pure_compute | yes |
+| `segmentation` (SAM 3) | same | pure_compute | yes |
+| `knowledge.embedding` (`openai_embeddings`; `managed_local` carries `endpoints: []`, `dispatch: null`) | same | pure_compute | yes |
+| generation DINO client | same, `max_attempts` removed | pure_compute, `idempotent: true` committed | yes |
+| generation job client (`GenerationHttpClientSettings`) | same | job_submission | **exactly one** (a job is pinned to the service that accepted it) |
+| editor `local`, `local_services`, `services`, `openai_images_routes`, Images Generations `client` | unchanged `base_url` | n/a | refused by name (`endpoints` or `dispatch` written there) |
+
+New modules: `client_dispatch.py` (pool and run state machine; `send|probe|wait|stop`, no thread, no poller), `endpoint_settings.py`, `endpoint_identity.py`, `sdk_dispatch.py`. PM answers as built:
+- **Q1** evidence-bound sections refuse the list by name. **Named limitation:** multi-endpoint editor or generation needs an evidence re-binding task first (their URL is inside hashed capability and listener evidence).
+- **Q2** `dispatch.max_endpoint_attempts` is the single total; `max_attempts` and its `le=5` are gone and refused by name. Non-zero `transport_retries` with 2+ endpoints is refused at load. A paid or non-idempotent request is never re-sent to another endpoint (`stop_unknown_outcome`).
+- **Q3** required `dispatch.readings: service_signals | none`; `none` means one endpoint and no polling.
+- **Q4** entries are `{url}`; key, CA bundle and remote approval stay section-level.
+- **Q5** per-service pure identity (`dino|embedding|sam3|vlm_identity_of`: sha256 of artifact fields, never `replica_id` or load); a mismatching endpoint is excluded before any request. The first identified endpoint is the sticky baseline.
+- **Lazy readings:** refreshed by the caller that needs a choice, at most once per `dispatch.capacity_poll_seconds`; staleness is a profile value.
+- **Class 27** is not in the repo; I used "an endpoint list outgrowing its evidence binding" (Q1 refusals and their tests). Please correct if it meant something else.
+- **Dict-level helper** `set_section_url` (endpoint_settings) so profile-deriving tools (`b3_cluster_smoke`, `vast_remote`/`vast_host` text templates) write the shape a section already uses.
+
+Behaviour changes to know about: DINO re-sends once after a 502/504 or a lost reply (restored in the merge round: to another endpoint, or to the lone endpoint), and a second consecutive ambiguous answer ends the call (see "Merge with the batch"). A server `Retry-After` is honoured on a lone endpoint; the profile default cooldown applies only when the pool polls. Dispatch attempts and SDK retries multiply on one endpoint if `transport_retries > 0` (allowed with one endpoint, committed value is 0).
+
+### Checks (Windows 11, project `.venv`, via `test_slot`, `-n 2`, worktree `src` first on `PYTHONPATH` for subprocess tests; each on the final bytes unless stated)
+
+| Check | Result |
+|---|---|
+| New suites: `test_client_dispatch` (36, incl. Hypothesis property `ci` and `explore` x2), `test_endpoint_settings` (132), `test_sdk_dispatch` (30), `test_endpoint_identity` (10) | green |
+| Final batch (all changed test files plus evidence hash scopes, config key effect, JSON depth, B3 cluster/best-effort/TLS/setup, Vast, golden, qwen/sam3/embedding/editor clients) | `2950 passed, 11 skipped, 2 errors`; the 2 errors (`test_b3_correction_setup` fixture `KeyError: 'base_url'`) were fixed and that file re-run: `493 passed` with four neighbouring files |
+| Wide regression before triage (390 dependent files, no `PYTHONPATH`) | `480 failed, 26688 passed, 111 skipped, 4 errors`; every failure triaged below, fixed, and its file re-run green |
+| `ruff check`, `ruff format --check`, `flake8` on the 50 changed `.py` | `All checks passed!` / `50 files already formatted` / no output |
+| `mypy --platform win32` and `--platform linux` (project config, all `src`) | `Success: no issues found in 375 source files` (both) |
+| `eol_check.py` | `clean` |
+| AST scan, `dispatch` and `endpoints` | only lower bounds (`gt=0.0`, `ge=1`); no `le=`, no numeric ceiling, no single-value `Literal` on a deployment choice |
+
+Triage of the 480 (root cause, not instance): (a) tests and tools that set `base_url` on a dumped vision/segmentation/embedding payload (alias refused beside `endpoints`): `_profile` helpers, loopback, B3, Vast, WP8, VLM-selection, support-preview, WP12 tests, `b3_cluster_smoke.client()`, `vast_remote` (`- url` template line), `vast_host` port pattern; (b) tests reaching into the SDK client of the old transport (`_transport._client`) now via `_inner`; (c) `model_copy(update={"base_url": ...})` on typed settings, which the read-only property silently ignored (`DID NOT RAISE`) now `endpoints=[EndpointEntry(...)]`; (d) removed `max_attempts` ceiling cases and one no-op `replace`; (e) tracked inventories: `config_effect_allowlist` (two stale rows removed, `endpoints` and `dispatch` rows added, `service_dispatch` no longer unreachable), `r3_depth_inventory.json` (one `loads_bounded` row for `probe_body`), four implementation-file manifests (five modules each); (f) three subprocess tests that only pass with the worktree `src` on the path (environment, not a defect).
+
+Hypothesis `explore` found one failure on its first run: the property's own model kept a reading the pool had just dropped after a non-`completed` outcome. The pool was right; the test model now drops it too. Two further `explore` runs and one `ci` run pass.
+
+### Mutants (decision 110; scratch copy `.tmp/s3/mut`, focused tests, 1 worker)
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | cooldown on `polling and advice` instead of `or` | killed |
+| M2 | identity compare inverted | killed |
+| M3 | idempotent re-send keeps the ambiguous endpoint | killed |
+| M4 | refusal also drops the verified identity | survived, then killed by `test_a_refusal_keeps_the_verified_identity_but_a_failed_connect_drops_it` |
+| M5 | re-send goes to any endpoint (`resend_same` ignored) | killed |
+| M6 | 503 not a refusal | killed |
+| M7 | 504 not ambiguous | killed |
+| M8 | failed connect classified ambiguous | killed |
+| M9 | identity ignores the service name | killed |
+| M10 | deadline stop reason swapped | survived, then killed by `test_the_stop_reason_after_the_deadline_depends_on_whether_a_request_may_have_run` |
+| M11 | `in_flight` may go negative | equivalent: `finish` raises unless exactly one attempt is open, so the clamp is unreachable; not killable |
+
+### Configuration audit
+
+| Item | Keys | Validated config | Profile value (all committed profiles) | Override test | Refusal test | Class |
+|---|---|---|---|---|---|---|
+| vision, segmentation, knowledge.embedding, DINO client, job client | `endpoints[].url` | `EndpointEntry`, canonical-URL uniqueness, scheme and loopback rules unchanged | `- url:` | `test_endpoint_settings` (per section, several URLs where allowed) | empty, duplicate, unknown key, `base_url` beside `endpoints`, neither, 2 entries in the job client | configurable |
+| same | `dispatch.policy` | `least_loaded \| ordered` | `least_loaded` | per section | unknown value | configurable |
+| same | `dispatch.readings` | `service_signals \| none` | `none` (one endpoint) | `service_signals` with 2 endpoints | `none` with 2 endpoints | configurable |
+| same | `dispatch.idempotent` | bool, pure_compute only | DINO `true`, others `false` | `true` on a pure_compute section | `true` on job/paid class | configurable (class itself `safety-bound`) |
+| same | `dispatch.capacity_poll_seconds`, `capacity_ttl_seconds`, `cooldown_seconds` | positive finite floats, poll not above ttl | 5.0, 15.0, 10.0 | per key | zero, negative, NaN, bool, string, poll above ttl | configurable |
+| same | `dispatch.max_endpoint_attempts` | int, `ge=1`, no ceiling | 1 (DINO and job client keep today's totals) | non-default per section; 9 accepted | zero, bool, float; removed `max_attempts` refused by name | configurable |
+| vision, embedding | `transport_retries` | unchanged | 0 | unchanged | non-zero with 2+ endpoints | configurable |
+| editor routes, Images Generations client | `endpoints`, `dispatch` | `refuse_endpoint_list` | absent | n/a | named refusal per section | n/a |
+| tracked profiles | all of the above | loader | 36 YAML files migrated by Edit; sweep test over committed profiles | sweep | missing key refused (`require_explicit_profile`) | configurable |
+
+Retained literals in the changed path: retry class per route `safety-bound`; outcome names, `/ready`, `/v1/service-info`, `Retry-After` header, status sets {429, 503} (refused) and {502, 504} (ambiguous) `protocol-bound`; `PROBE_BODY_MAX_BYTES` 65536 and the `Retry-After` text bound `safety-bound`; `MAX_ENDPOINT_URL_CHARS` 2048 `protocol-bound`; service names in `endpoint_identity` (`dino-v1`, `managed-embedding`, `sam3-segmentation`, `qwen-vlm-gateway`) `protocol-bound`; test deadlines and fake clocks `test-only`. No `defect`.
+
+### Stale hash scopes (U11) and golden re-pins
+
+- `config_sha256` and YAML bytes of the 36 migrated profiles (so every generation job `config_sha256` and r1 manifest bound to them); `test_auto_reference_off_golden` nine pins re-pinned (old and new 8-hex prefixes are in the test comment).
+- Implementation hashes of the five top scopes (`gemini-reference`, `flux-http`, `qwen-http`, `served`, `capacity-one`, hence `GLOBAL_EDIT`): they hash `config.py`, `qwen_client.py`, `sam3_client.py`, `openai_embeddings.py`, `knowledge_runtime.py` and now the five new modules (`client_dispatch`, `endpoint_identity`, `endpoint_settings`, `sdk_dispatch`, `service_dispatch`). **Requalify list:** every recorded qualification or served-evidence report bound to those scopes (Images Edit capacity-one and micro-batch, Qwen HTTP, FLUX HTTP, Gemini reference smoke). No old evidence is reused.
+- `tests/fixtures/r3_depth_inventory.json` (one row), `tests/support/config_effect_allowlist.py` (rows above).
+- **Ignored local profiles needing migration (listed, not edited; for the PM patch):** `configs/claude-vlm.local.yaml` (segmentation `base_url` at line 25), `configs/evaluation/r3-concept-eval-gemma2-gpu-wt.local.yaml` and `...-wt2.local.yaml` (managed `knowledge.embedding`: `base_url:` becomes `endpoints: []` and `dispatch: null`). `r3-ocr-o4-vlm.local.yaml` carries an OCR-VLM `base_url` that is out of scope.
+
+### not_run
+
+Full suite (Ubuntu CI is canonical); Linux rows (mypy linux ran, tests did not); any live multi-replica run, real socket against two servers, GPU, H200, paid or Haiku call; `explore` beyond three runs; mutants beyond the 11 above; the ignored local profiles (not edited).
+
+### Named limitations
+
+1. Editor and Images Generations stay on one endpoint with no dispatch until an evidence re-binding task exists (Q1).
+2. The job client accepts exactly one endpoint; poll, download and cancel go to the accepting service by construction.
+3. A single-endpoint pool never polls; the sticky baseline means the first identified endpoint decides identity for the pool's life.
+4. Embedding capability evidence stays bound to the first endpoint.
+5. DINO takes one re-send after 502/504 or a lost reply, not repeated ones (`next_attempt` caps ambiguous re-sends at one).
+6. SDK retries compound with dispatch attempts when one endpoint has `transport_retries > 0`.
+7. Class 27 was read as in Result; nothing else is claimed for it.
+
+### Handoff
+
+- **Current status:** S3 built and verified on Windows, uncommitted in the worktree; `.tmp/s3` and `.tmp/pytest` removed, no process left running, no Git writes.
+- **What was already done:** everything above; docs once (`contracts/README.md`, `configs/README.md`, `docs/note/R3-service-scaling-design.md` section 5, `implementation-notes.md`).
+- **What the next agent must do:** review the delta (`client_dispatch.py` state machine, `sdk_dispatch.py` classification, the config validators, the migrated profiles); the PM migrates the three ignored local profiles, dispatches Ubuntu CI, decides on the requalify list and on the evidence re-binding task for editor/generation.
+- **What must not be repeated:** the 390-file regression, the 11 mutants and the `explore` runs, unless the bytes of the dispatch, identity or settings modules change.
+
 ## Batch 7: S2 fix round 1 report
 
 Sonnet 5.5 implementer, fresh session; worktree `r3-svcres-s2` at `2386bcb5` plus the untracked review `tasks/R3_SERVICE_RESOURCES_S2_REVIEW.md` (kept); decisions 112, 130, 315, 384, 415; R-254, R-261; Step 0 `trivial`. Reviews: Sonnet (RETURN, F1-F6) and Gemini (RETURN, F1-F4). Uncommitted; no Git write.
@@ -2697,3 +3166,452 @@ The same for `sam3`, `embedding`, `vlm`, `editor --service-id sdxl-editor` (SDXL
 **Open for the PM.** (1) `editor-flux2.json` uses `FLUX2_MODEL_ID` of the 4B Klein build (`flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m`); the 9B profile would need its own model id. (2) The embedding probe is for the gemma2 profile; the Qwen3-Embedding profile needs the model `Qwen/Qwen3-Embedding-0.6B` in a second probe if it is measured. (3) The 8 GB command shape in part 1 gains `--kill-timeout-seconds <s>` and `--probe tests/fixtures/cold_start_probes/<kind>.json`.
 
 **Cleanup.** `.tmp/s6b/` deleted at handoff; no process started by me remains.
+
+### S5 fix round 1
+
+Sonnet 5.5 implementer, fresh session, head `be49e9f8`, decisions 112, 130, 315, 336 (round 1 of 3), 416(5); R-254, R-255. High risk (release proof, lifecycle). No Git write.
+
+**Step 0 (findings given by the PM brief, so the plan is the brief; as in B2 fix round 1):** no blocking unknown. Plan: (1) F1: the attached pool reports `loaded=True` (declared resident `model`, as `claim_from_resources`), so the generic `counters_released` never proves a release; the drain ends `failed` / `drain_proof_missing` / exit 4 ("no release proof"), `service_drain.py` untouched; class sweep of every `counters_released` / `closed` / exit-code consumer and every fronting service. (2) F2: one log line per mismatch episode from the poll thread, a fixed `/ready` reason `backend_identity_mismatch` (not advised) and a keyed `/metrics` gauge. (3) F3: drop `le=10` / `le=60`. (4) F4: `checked_at` at cycle start plus a total per-probe deadline from `readiness_probe_timeout_seconds`. (5) F5: `stop()` stops the poller in a `finally`. Finish line: changed tests green through the slot, ruff / format / flake8 / mypy (win32, linux) clean, 3-6 mutants killed.
+
+**Research evidence:** none new (no external API touched; `DrainController`, `counters_released`, the signal front and the httpx streaming loop read in this repo and the installed `.venv`).
+
+**Result:** F1-F5 fixed in one attempt, uncommitted, no Git write.
+
+| # | Class | Fix | Sibling sweep |
+|---|---|---|---|
+| F1 (P2) | vacuous release proof | `AttachedBackendPool.signal_counters` and `AttachedEndpoint` report `loaded=True` (declared resident `model`, as `claim_from_resources`). The generic `counters_released` therefore never holds, and an attached drain ended `failed` / `drain_proof_missing` / exit status 4 after a clean stop (superseded by the PM's second turn: now `stopped_resident`, exit status 5, see "Second turn"; pool closed, poller joined, backend untouched); never `closed`. `service_drain.py` untouched (the existing `loaded` clause of the generic proof is the mechanism). `test_vlm_backend_gateway.py` line 519 now asserts `failed` + `DRAIN_PROOF_MISSING`; new: idle drain over `http` and `sigterm` x both kinds never ends `closed`, `/health` 503 `drain_proof_missing`, `counters_released` is false for every (kind, closed, polled, mismatched) combination | See below |
+| F2 (P3) | operator-invisible permanent fault | Poll thread logs one WARNING per mismatch reason and episode (kind, fixed code, declared alias and release; no body, no URL). A fresh identity/version mismatch makes the counters `starting` + `fault_code=backend_identity_mismatch`. The signal front maps that code (`STARTING_FAULT_REASONS`, a new fixed member of `READY_REASONS`, not in `ADVISED_READY_REASONS`) to the keyed `/ready` reason with no `Retry-After` (the public body stays `{"ready":false}`, also without it), and adds `service_ready_fault{service,reason} 1` to the keyed `/metrics` only while it holds. Contract allowance: `READY_REASONS` is the documented fixed set; the one new code is added to it, `contracts/README.md` and `test_only_the_transient_ready_reasons_advise_waiting` updated. No new profile key (no threshold added) | An unlisted fault string, `failed`, `closed`, `draining`, and `serving` states never change the reason or emit the gauge (tests) |
+| F3 (P3) | source ceiling on user timeouts | `le=10` and `le=60` removed from `readiness_poll_interval_seconds` / `readiness_probe_timeout_seconds` (`config.py:1314-1319`); `gt=0` floor kept; `allow_inf_nan=False` added so removing the ceiling does not admit infinity. Overrides 11.0 / 120.0 for both attached examples, 300.0 for the managed `vlm.example.yaml`; refusals 0, negative, inf, nan, string, bool | Residual below |
+| F4 (P3) | probe bounds | `checked_at` is the cycle start (`poll_once` takes `started`, passed to `_probe` / `_unready`). Each probe has a total deadline equal to `probe_timeout_seconds`: `get_from_backend` checks after the headers and after every body chunk (a slow-drip body ends in `httpx.ReadTimeout`; an operation already in flight still ends within its own httpx timeout), and the poller's `_get` re-checks around any transport (so a double or a different transport is bounded too); an overdue probe reads `backend_unreachable`, an overdue metrics scrape only drops the counts. **Consequence (decision for the PM, stated because the brief did not):** a start-stamped reading must outlive one full cycle plus the poll gap plus the next cycle before its successor is stored, so `freshness_seconds` is now `poll + 2 x 4 x probe_timeout` (was `poll + 4 x probe_timeout` with an end stamp). Without it a healthy but slow backend (probes near the timeout) would flap to `starting`. Docs, the two example comments and the window test updated; no profile value changed | - |
+| F5 (P3) | stop order | `AttachedBackendPool.stop()` stops the poller in a `finally` even when it raises for held leases (a poller that will not stop replaces the lease error; both are `AttachedPoolError`) | Other `stop` paths: `serve_vlm_gateway` closes only an unclosed pool; managed `QwenSupervisorPool.stop` untouched |
+
+**Class sweep (F1, "closed is not a release").** (a) `counters_released` consumers: `DrainController._close` (default proof of the VLM gateway, DINO, embedding, OCR: each reports `loaded` from its own worker or reader residency, so unchanged) and the editor and SAM 3 proofs (`counters_released(...) and ...`, `loaded=service.model_resident`, owned models, unchanged). (b) `closed` consumers: `overlay`, `health_failure`, `_STATE_REASON`, `close_service`: none treats `closed` as "VRAM free" except the drain proof above. (c) Drain exit code: `serve_listener` exits 4 for `failed`; this worktree has no S6 reader (it will read exit 0 as a release, which an attached gateway can no longer produce). (d) Other services whose counters could say `loaded=False` while something they front stays resident: grep of every `SignalCounters(` in `src` finds one hard-coded `loaded=False`, the one fixed here; correction (`loaded=True`, own proof) and knowledge (`loaded=True`, proof `active.count == 0`, documented as a service with no model of its own: its embedding is an independent service with its own host admission and release proof, decision 364(3)); the llama.cpp gateway reads `any(replica.loaded)` from supervised processes it stops itself; `external` vision profiles run no gateway. (e) `AttachedEndpoint.loaded` defaulted to `False` too: fixed with the pool.
+
+**Open (for the PM):** (1) an attached drain now ends `failed` / exit 4 on every clean shutdown, because the drain has only the two outcomes "proven release" and "failed". If a supervisor must tell "stopped cleanly, nothing to release" from "close failed", that needs a third outcome (a `DrainHooks` field and a new exit status) in `service_drain.py` (S2); I did not add it (brief: minimal, consumer sweep only). (2) Sibling source ceilings on user timeouts in the same `VisionSettings` block, outside the briefed F3 and untouched: `request_timeout_seconds le=3_600`, `startup_timeout_seconds le=600`, `shutdown_timeout_seconds le=600` (`config.py:1311-1313`): `defect` class under decision 315 for managed llama.cpp, a separate removal task. (3) The `freshness_seconds` change under F4 above.
+
+**Checks (each once on the final bytes unless stated):**
+
+| Check | Result |
+|---|---|
+| Import origin (`PYTHONPATH` = worktree `src`, `ANTHROPIC_*` cleared) | `...\.tmp\worktrees\r3-svcres-s5\src\image_correction\__init__.py`; scratch copy asserted the same for the mutants |
+| Touched and neighbouring tests through the slot, `-n 2`, 16 files (VLM config / protocol / gateway, signal front, drain, signals, wp12 VLM and service profiles, hash scopes, effect scan / gates / key effect, qwen service, config, OCR and embedding servers) | `1528 passed, 1 skipped` (the skip: Windows never generates SIGTERM, S2 D7) |
+| Final re-run after the docs, example-comment and docstring edits (config, protocol, gateway, signal front, wp12 profiles, golden pins, hash scopes, effect scan) | `892 passed` |
+| `ruff check` / `ruff format --check` / `flake8` (7 changed source and test files) | `All checks passed!` / `7 files already formatted` / exit 0; the docstring-only edit afterwards: same three clean on `service_signal_front.py` |
+| `mypy --platform win32` and `--platform linux` | `Success: no issues found in 374 source files` (both) |
+| `eol_check.py` | `eol_check: clean` |
+
+**Mutants** (scratch copy `.tmp/s5-fix1/mut`, import origin asserted, focused files, `-n 2`): 11 of 11 killed. M1 `loaded=False` again; M2 mismatch without fault code; M3 `/ready` keeps `service_starting`; M4 mismatch added to `ADVISED_READY_REASONS`; M5 log on every poll; M6 reading stamped at the cycle end; M7 no total deadline in the poller; M8 no total deadline in the real transport; M9 `stop()` skips the poller when leases are held; M10 `le=60` restored; M11 poll interval accepts infinity.
+
+**Configuration audit rows changed:** readiness poll interval and probe timeout (row "readiness"): override test `test_a_readiness_timeout_above_the_old_ceiling_is_a_profile_choice` (11.0 / 120.0, both examples) plus the managed profile at 300.0, refusal tests `test_a_readiness_timeout_must_stay_a_finite_positive_float` and the existing `None` matrix rows; the freshness window derives from them (`test_a_reading_expires_after_one_poll_gap_plus_two_probe_cycles`). Lifecycle row: `loaded: true`, drain outcome `failed` / `drain_proof_missing` (tests above). No new key, no profile byte of any committed profile changed except comments in the two attached examples (not pinned by a golden or manifest: the golden and hash-scope tests are green), so no re-pin. Literal classification of the changed path: `BACKEND_MISMATCH_CODE` / `STARTING_FAULT_REASONS` `protocol-bound` (wire code); `PROBES_PER_CYCLE` and the factor 2 in the window `protocol-bound` (probes issued per cycle, cycles a reading must outlive); no `defect` left in the briefed path (residual (2) above is outside it).
+
+**`not_run`:** full suite (decision 111; Ubuntu CI is canonical), Hypothesis `explore`, any live vLLM or SGLang server, Linux execution of the drain exit status (only the state and `/health` are asserted on Windows; `serve_listener` exit 4 was not re-run because `service_drain.py` is untouched), OCR / DINO / embedding drain tests beyond the green files listed. (First turn; the `service_drain.py` statement is superseded below.)
+
+#### Second turn (PM answers to the three decisions; same attempt, fix round 1 of 3)
+
+**Contract change on the merged S2 batch (stated for the record):** `service_drain.py` (S2, merged) gains a third drain outcome and one exit status. Provenance in S2 terms: S2 exit table was `0` (proven drain), `3` (uvicorn `STARTUP_FAILURE`), `4` (`DRAIN_FAILED_EXIT_STATUS`, close failed or proof missing); S2 retained-literals row classed those `protocol-bound`. New: `DrainState` member `stopped_resident`, `DRAIN_STOPPED_RESIDENT_EXIT_STATUS = 5` (`protocol-bound`, next free status), `DrainHooks.resident: bool = False`, `counters_stopped_resident`, `SignalCounters.release_proof_none: bool = False` (signal front, default false so no other service changes), `serve_listener` exits 5. Minimal: the existing outcomes, codes, hooks and exit 4 are unchanged.
+
+| # | Decision | Done |
+|---|---|---|
+| 1 | Freshness `poll + 2 x 4 x probe_timeout` | Accepted by the PM; nothing to change |
+| 2 | Third outcome | A clean stop of an attached gateway ends `stopped_resident`, exit 5: reachable only when **both** the hook declares `resident` (set by `create_vlm_gateway_app` only for `AttachedBackendPool`) **and** the counters declare `release_proof_none` (the attached pool does), and the counters are closed, fault-free, not stranded, no busy slot (same terms as the generic proof minus the loaded model). `counters_released` is now always false for `release_proof_none`, so a managed service whose counters claim `none` ends `failed` / `drain_proof_missing` / exit 4 and can never reach it or `closed`; a resident hook with counters that do not claim `none` gets no special treatment (ordinary `closed` or `failed`); `bind` refuses `resident` together with a custom `release_proof`. A failed close (including `AttachedBackendPool.stop` raising) still ends `failed` / `drain_close_failed` / exit 4. `/health` 503 `closed`, `/ready` 503 `service_closed` (overlay maps it to `closed`) |
+| 3 | Ceilings, same class as F3 | `le=3_600` / `le=600` / `le=600` removed from `VisionSettings.request_timeout_seconds` / `startup_timeout_seconds` / `shutdown_timeout_seconds` (`config.py:1312-1314`), `gt=0` floor kept, `allow_inf_nan=False` added; override tests above the old ceilings (startup 700 and shutdown 700 on the managed `vlm.example.yaml` with the gateway cross-field values raised; request timeout 4000 passes the field and is refused only by the gateway cross-field rule because of residual (a) below) and refusal tests (0, negative, inf, nan, string, bool) |
+
+**Consumers of the drain state and exit status (swept; all treat the new outcome as "not a release"):** `DrainController.overlay` (maps to `closed` counters), `SignalFront.health_failure` and `ready_reading` (`closed` reasons), `DrainGate` (`refusing` is any state but `serving`), the `POST /v1/drain` body (reports the state string), `serve_listener` (exit 5), `counters_released` and the editor and SAM 3 proofs built on it (false for `release_proof_none`; both services leave the flag false), the four evidence modules that only hash `service_drain.py` into their implementation manifests (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`; hash-scope test green, no pinned value moved), the runners (`draining_runner` users) and `tests/support`. In this worktree there is no S6 harness and no script or supervisor reading the exit code; S6 must treat only `0` as a proven release. Tests: `test_a_clean_resident_stop_is_stopped_resident_not_closed_and_not_failed`, `test_only_a_resident_hook_with_none_counters_and_no_work_left_stops_resident` (7 rows incl. the managed-claims-none refusal and the hook-alone case), `test_a_failed_close_of_a_resident_service_is_failed_never_stopped_resident`, `test_a_resident_service_supplies_no_release_proof`, `test_release_proof_none_can_never_be_a_release_and_only_a_clean_stop_is_resident`, `test_the_exit_statuses_are_distinct_and_the_resident_stop_is_not_a_release`, three real-listener exit tests in `test_service_drain.py` (5, 4, 4); in `test_vlm_backend_gateway.py` the attached drain tests (idle drain over `http` and `sigterm` x both kinds, drain with a cancelled chat, `/health` + `/ready` readings, real listener exit 5, failed close still `failed`).
+
+**Residual `le=` ceilings in `config.py` (listed, not changed; decision 315, same class):** 88 lines on timeout, interval, deadline or `_ms` fields and about 199 more on limit, size, count, token or worker fields. Timeouts by line: (a) `VisionServiceSettings.request_timeout_seconds` 1128 `le=3_600` (the vision timeout cannot exceed it through the gateway cross-field rule), `keep_alive_timeout_seconds` 902, 1116, 5294, 5412, 5797, 6446 `le=300`; `server_failure_cooldown_seconds` 1334 `le=60`; editor/SAM route `batch_window_milliseconds`, `request_deadline_seconds`, `worker_startup/shutdown/kill` 1921-1927 and 2665-2671; `request_timeout_seconds` 2249, 4758, 4900, 6717, 8278 `le=600` and 3741, 5034, 5291, 5794, 6457, 8467 `le=3_600`; 4061-4063; `cleanup_timeout_seconds` 4759, 5292, 5410, 5795, 6465; `*busy_timeout_ms` 4770, 4899, 4983, 6540, 8592 `le=60_000`; 5045-5046, 5226, 5244, 5271, 5804, 5938-5939; correction `job/planning/reference/support/candidate_timeout_seconds` 6460-6464; 6542, 6545, 6579, 6836; Claude/Gemini `connect/read/total_deadline/retry_backoff` 7372-7377 and 7802-7806; `pass_timeout_seconds` 7440, 7618; 7454, 7522, 7670, 7874; `*_seconds` 8542-8547, 8593-8594, 8627, 8715, 8786. Limits and sizes: for example `max_concurrent_requests le=1_024`, `max_request_bytes`/`max_response_bytes` and `max_image_bytes` families (1306-1308, 1128 neighbours), `image_min/max_tokens le=16_384` (1309-1310), `max_images_per_request le=1_024`. Several are real parser or wire bounds; none was classified here. Run `grep -nE "\ble=" src/image_correction/config.py` for the full list; one task per block with a per-field classification is the way to close the class.
+
+**Checks (second turn, each once on the final bytes):** targeted tests through the slot, `-n 2`: 24 files before the last small edits (VLM config / protocol / gateway, drain, signal front and signals, auto-reference client, correction / knowledge / DINO / editor / embedding / OCR / SAM 3 signals and drain wiring, store instance, wp12 VLM and profiles, hash scopes, golden pins, effect scan / gates / key effect, config, qwen service): `1960 passed, 3 skipped, 1 failed`; the one failure (the drain-with-cancelled-chat gateway test) was my first definition of "no work left" (it counted the gateway's request counter, which lags the cancel), fixed to the generic proof's terms (no busy slot); final re-run on the final bytes (config, protocol, gateway, drain, signal front, hash scopes, wp12 VLM, SAM 3 service, editor service): `1074 passed, 1 skipped` (the skip: Windows never generates SIGTERM, S2 D7). `ruff check`: `All checks passed!`; `ruff format --check` on the 10 touched files after one `ruff format` of the gateway test: `10 files already formatted`; `flake8`: exit 0; `mypy --platform win32` and `--platform linux`: `Success: no issues found in 374 source files` (both). Mutants (scratch copy, import origin asserted, focused files, `-n 2`): 6 of 6 killed. N1 resident hook not required, N2 `release_proof_none` no longer blocks `counters_released`, N3 listener exits 0 for the new outcome, N4 a fault no longer blocks the resident stop, N5 the attached gateway does not declare itself resident, N6 request-timeout ceiling restored.
+
+**Configuration audit rows changed (second turn):** vision `request_timeout_seconds`, `startup_timeout_seconds`, `shutdown_timeout_seconds`: override and refusal tests above, no profile value changed (committed profiles stay at 120 / 180 / 10 s, so no golden re-pin; golden and effect-scan tests green); lifecycle row: drain outcome `stopped_resident` (exit 5). Literals: `DRAIN_STOPPED_RESIDENT_EXIT_STATUS = 5` `protocol-bound`; the state name `stopped_resident` `protocol-bound`; no `defect` in the briefed path (residual list above is outside it).
+
+**`not_run` (second turn):** full suite, Hypothesis `explore`, Linux SIGTERM and Linux exit-status run of the new outcome (the exit 5 is asserted through the real uvicorn `DrainingServer` listener on Windows via `POST`-free `request("sigterm")`), live vLLM or SGLang, an S6 reader (absent here).
+
+### Merge with the batch (11705e32) (S3 report, Batch 10)
+
+`git merge --no-commit r3-batch-20261011` was run by the PM's merge job (S3 `78f625ca` plus S1, S2, B3, B4, CI-FIX15). Resolved with Edit; **the guard refused `git add`, so every resolved file is unstaged and the PM stages them.** No marker is left (Grep `^(<<<<<<<|=======|>>>>>>>)` over `src`, `tests`, `configs`, `contracts`, `docs`, `*.md`, `tasks/R3_*`: none).
+
+### Conflicts and resolution (8)
+
+| File | Conflict | Resolution |
+|---|---|---|
+| `flux2_private_http.py`, `gemini_reference_smoke.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py` | S3 added five modules to the implementation-file manifest where S2 added `service_drain.py` | both kept: the five S3 modules, then `service_drain.py`; `test_evidence_hash_scopes` (import-closure equality) passes, so B3, B4 and S2 added no other module the scopes miss |
+| `configs/README.md` | S3 `endpoints`/`dispatch` row vs S2 `drain_deadline_seconds` row | both rows kept |
+| `implementation-notes.md` | S3 and S2 sections | both kept (S3 bullet on DINO retry updated, below) |
+| `tasks/R3_SERVICE_RESOURCES_TASK.md` | S3 Step 0/report vs S2 fix-round-1 report | both kept, markers removed |
+| `tests/unit/test_auto_reference_off_golden.py` | nine pins, S3 vs batch | see Golden pins |
+
+Semantic check of the 18 auto-merged overlap files (`config.py`, `correction_production.py`, `b3_cluster_smoke.py`, `contracts/README.md`, `config_factories.py`, `r3_depth_inventory.json`, `config_effect_allowlist.py`, the profile files and tests): all 36 S3 profiles and the batch's B3 `resources`/`gpu_lease`, S2 `scaling.drain_deadline_seconds` and B4 pool-member keys load together (the nine golden profiles load; every touched profile is exercised by the test run below). The batch added no profile file, so none needed the S3 keys; my profiles already carry the batch keys. The pre-B3 residency keys stay refused by name (B3 tests pass beside my `endpoints` validators). S2's drain floor reads served request and job-step timeouts, which S3 does not change, so no floor moved. B4 and CI-FIX15 (`recover()`, `SecretLoader`) do not read `base_url` or `max_attempts` (grep over the batch's new modules and tests: no hit). `GenerationAutoReferenceClientSettings` keeps `max_attempts` with `le=5` (auto-reference client, outside the S3 scope in the Step 0 inventory; reported, not changed).
+
+### Golden pins (`test_auto_reference_off_golden.py`)
+
+Recomputed from the merged settings with the test's own procedure (`runtime_config_sha256(load_runtime_settings(profile, ROOT))`, script `.tmp/s3m/digests.py`, deleted). New prefixes in entry order: dev `743ea0a0`, linux-h200 `75328334`, correction.example `f2069e17`, klein-9b `bd6d215d`, klein `f93cf24f`, r1-c06 `2eaf47a4`, r1-gemini `108ca591`, r1-private `b629117f`, r1-white-mug `40bcb9dc`. The attribution comment keeps the earlier chain and names the batch-only pins (7668ff21, 64848bfa, 8581539f, 4421a474, add737a0, a367600f, 6d88df18, 2dc21d20, 45c05f56) and the S3-only pins before this merge (e25901a3, 9e80c0f1, 2bad392d, 423c8e3d, 1f926f0d, a08c0c70, f41358a7, 44df88c6, 8830a72c).
+
+### DINO on one endpoint: existing contract, regression, restored
+
+- **Was it an existing contract?** Yes. Before S3 the DINO client retried transport errors and 429/502/503/504 up to `max_attempts` (module docstring of `dino_identity_client.py` and `_RETRYABLE_STATUSES = {429, 502, 503, 504}` at `243939cd`), and `test_dino_identity_client.py::test_retryable_statuses_are_retried_within_max_attempts` pinned all four statuses on one endpoint. The S3 build changed that test to "502/504 not retried on a lone endpoint" (my own re-pin, not a requirement).
+- **Regression?** Yes, for every profile with a single DINO endpoint (8 GB and H200 alike): a 502/504 or a lost reply on a deterministic, unpaid read ended the metric as unavailable instead of being retried.
+- **Fix, inside the S3 retry classes.** `client_dispatch.DispatchRun._allowed`: when `next_attempt` says `resend_other_endpoint` and the pool has exactly one endpoint, the re-send goes back to it. Only `pure_compute` + `idempotent: true` reaches that decision, so paid, job-submission and non-idempotent calls are unchanged (still `unknown_outcome`). Tests: `test_a_lone_endpoint_takes_the_one_idempotent_re_send_itself` (re-send once, a second ambiguous attempt ends, non-idempotent not re-sent), `test_a_gateway_answer_is_ambiguous_and_a_lone_endpoint_is_retried_once` (502 and 504, both ending and recovering), and the Hypothesis property now allows the same URL only for a one-endpoint pool.
+- **Residual difference, stated for the reviewer.** `next_attempt` (S0, batch) caps ambiguous re-sends at one ("the one idempotent re-send may have run too"). So two consecutive 502/504 now end the call, where before up to `max_attempts` (4 in the DINO profiles) were allowed. 429, 503 and failed connects still retry up to `dispatch.max_endpoint_attempts`. Restoring unlimited ambiguous retries for DINO would need a change to the S0 rule (all idempotent clients), which I did not make; the PM decides whether that is wanted. The metric stays report-only, so the worst case is an unavailable metric, never a changed verdict.
+
+### Checks (Windows 11, project `.venv`, via `test_slot`, `-n 2`, worktree `src` on `PYTHONPATH`; on the final merged bytes)
+
+| Check | Result |
+|---|---|
+| Changed and touched test files: the 93 test files that differ from `78f625ca` plus S3's changed tests plus the inventory, golden, B3, Vast, config and WP8 files (116 files) | `8868 passed, 65 skipped` in 1275 s; no failure. The known worktree artifact (3 `test_b3_cluster_smoke.py`, 2 `test_r3_precision.py` child tests) passes with the worktree `src` on the path. A first launch was killed by the 10-minute background default and re-run with a longer limit; only the second run counts |
+| `ruff check` / `ruff format --check` / `flake8` on the 156 changed `.py` | `All checks passed!` / `156 files already formatted` / no output |
+| `mypy --platform win32` and `--platform linux` (project config) | `Success: no issues found in 377 source files` (both) |
+| Mutants / `explore` | not re-run; one changed line (`_allowed`) is covered by the new tests (reasoned: reverting it fails `test_a_lone_endpoint_takes_the_one_idempotent_re_send_itself`), not mutation-run |
+
+not_run: full suite (CI is canonical), Linux test rows, GPU, network, paid calls. `.tmp/s3m` and the test base temp are removed; no process is left running. Git: the merge is uncommitted; `git add` was refused, so nothing is staged by me.
+
+### S3 polish round 1 Step 0 (brief 2026-10-17, Sonnet 5.5; head `96226b0c`; fix round 1 of 3; decisions 112, 130, 315, 336, 416(4); R-254, R-255; no source edit yet)
+
+Inspected so far (read only): both reviews, `service_dispatch.next_attempt`, grep of the sleep/classification sites. Nothing run.
+
+#### 1. Unknowns and failure modes
+
+- **F9 reach.** Line 85 (`pure_compute and ambiguous > 1`) is reachable only for `pure_compute` + `idempotent: true` (paid and non-idempotent already stop at line 83-84), so removing it cannot touch paid, job or non-idempotent calls; `next_attempt`'s own tests and the Hypothesis oracle (`len(later) <= 1`, F7) encode the cap and must change together. Unknown: with 2+ endpoints, `DispatchRun._allowed` still excludes every endpoint whose attempt was ambiguous (`client_dispatch.py:295`), so an idempotent call stops once every replica answered ambiguously, whatever `max_endpoint_attempts` says (Q1).
+- **F4 class.** Four dispatch loops await between `run.step()` (which reserves `in_flight`) and the `try/finally` that calls `finish`: backoff `_sleep(pause)` in `dino_identity_client.py:234` and `generation_http_client.py:779`; SAM 3 and the SDK sync/async dispatchers need the same check (probe awaits, `wait` sleeps, the send itself). Failure mode: `CancelledError` (or any exception) at an await after the reservation leaves `in_flight` incremented for the pool's life. I will enumerate every await between a reserving `step()` and `finish` in the five clients before choosing the shape (one helper or per-loop `try`).
+- **F8 reasoning to verify, not assume.** My expectation: `httpx.ConnectTimeout` is raised only by httpcore before any request byte is written (TCP connect, proxy CONNECT, TLS handshake), so it is `not_sent`; the SDK's `APITimeoutError` carries the httpx error as `__cause__`. I will read the installed `httpcore`/`httpx`/`openai` (and `anthropic` if the VLM path uses it) source for the exact mapping, incl. the TLS-handshake case, and record it in Research evidence before editing. If any path can raise `ConnectTimeout` after a write, the classification stays `ambiguous` there.
+- **Hash and byte readers.** Editing comments in `configs/dev.yaml` and `linux-h200.yaml` changes YAML bytes; the goldens pin the parsed-settings hash (comments should not move it) but any other raw-byte reader would. I will check for a raw-byte reader before touching them, and re-pin only if a pin moves.
+- **Hash scopes (F3).** Changed modules this round (`service_dispatch`, `client_dispatch`, `sdk_dispatch`, `sam3_client`, `dino_identity_client`, `generation_http_client`) are already in the five S3 top scopes; the completeness list must come from grepping every implementation-file list and import closure (`test_evidence_hash_scopes`), not from the review's two names.
+- **F7.** The 40 000-example `explore` run is slow (minutes); one run, bounded timeout, no `faulthandler` timers.
+- **Rule conflicts.** `tasks/R3_SERVICE_RESOURCES_TASK.md` named limitation 5 and `implementation-notes.md` (DINO bullet) say "one re-send"; they become false with F9. I correct the live statements (`implementation-notes.md`, contract, design note) and add a correction line here instead of rewriting the old S3 report.
+
+#### 2. Questions (ranked; the default applies and is logged "PM decision pending user review" if unanswered)
+
+1. **F9 with 2+ endpoints.** After removing the cap, a single endpoint retries up to `max_endpoint_attempts`; with 2+ endpoints an idempotent call still never returns to an endpoint whose attempt was ambiguous, so it stops when every replica was ambiguous once. *Default:* keep that (narrow change, matches the brief's "that class only"; no committed profile has 2+ endpoints with `idempotent: true`), and state it in the contract as the stated bound. The alternative (prefer fresh endpoints, then go back to any, so the profile total rules everywhere) is a one-line change in `_allowed`; say so if wanted.
+2. **F8 outcome if verified.** `ConnectTimeout` becomes `not_sent` in the SDK dispatcher (it is already `not_sent` in SAM 3 and DINO); a black-holed replica then moves the call to the next endpoint. *Default:* yes, only after the source reading above holds.
+3. **F5 pinned run.** *Default:* route a pinned run through the same identity verification (cheap if `_direct` can take the baseline check); if it needs a redesign, record it as residual. The pin has no production caller.
+4. **F10 baseline versus `endpoints[0]`.** *Default:* residual, documented (anchoring the baseline to `endpoints[0]` means waiting on a down replica, a behaviour change outside this round), unless a one-line evidence note is enough.
+5. **Gemini 4.** *Default:* an explicit `raise`-style check, not `assert` (asserts vanish under `-O`), unless the surrounding loop already uses `assert`; I will match the loop's style.
+
+#### 3. Plan (after approval; two task-file lines per step) and finish line
+
+| Step | Work | Finish check |
+|---|---|---|
+| 1 | Research evidence: httpcore/httpx/openai ConnectTimeout mapping; `Configuration impact` (no new key; `dispatch.max_endpoint_attempts` now also bounds idempotent ambiguous re-sends) | table rows with installed versions |
+| 2 | F9: drop `ambiguous > 1`; classify remaining class rules `safety-bound` in comments; tests: DINO-style lone endpoint retries to `max_endpoint_attempts` on 502/504 and lost replies, non-default total, paid and job calls unchanged, direct `_allowed` guard example (F6, two endpoints, other excluded for identity, ambiguous idempotent: stop), `next_attempt` table | focused files green; mutants on the guard killed by the example, not only the property |
+| 3 | F7: property reads the profile `max_examples`; oracle counts only sends that may have reached the service | `ci` and one 40 000-example `explore` run pass |
+| 4 | F4: every await between a reserving `step()` and `finish` releases on cancel, in all five dispatch loops; one test per loop kind (cancel in backoff sleep, wait sleep, probe) | `in_flight == 0` after cancel in each |
+| 5 | F8: one shared classification of `ConnectTimeout` across SDK dispatcher, SAM 3, DINO; test per client | tests green |
+| 6 | F2: client-level SAM 3 dispatch tests (read timeout, 2 endpoints, non-idempotent, idempotent, connect error, 503 + `Retry-After`, 502, lone endpoint; probe 401 and identity mismatch) | mutant M-B (connect check always true) killed |
+| 7 | F1/F11-doc/F3: `contracts/README.md`, DINO comments in the two profiles, design-note S3 acceptance row, `implementation-notes.md`, any sibling found by grepping `base_url`, `max_attempts`, "one-entry", "lone endpoint is not retried"; complete stale-scope list (grep of every implementation-file list and `config.py`/changed-module hashing) | grep shows no contradicting line; list in the report |
+| 8 | Cheap items: F5, F11 probe-client lock, Gemini 4 (F10 as per Q4) | each fixed or listed as residual with reason |
+| 9 | Checks once on final bytes: touched test files via `test_slot` (worktree `src` on the path, `ANTHROPIC_*` cleared), ruff check/format, flake8, mypy win32 and linux, 4-8 mutants on a scratch copy with the import origin verified; re-pin goldens only if a pin moves; report `### S3 polish round 1` | all green; `not_run` listed |
+
+**Configuration impact (before any edit):** no new key and no new default. `dispatch.max_endpoint_attempts` (existing, `ge=1`, no ceiling) now alone bounds ambiguous re-sends of an idempotent `pure_compute` call on one endpoint; the source cap is removed. Remaining class rules in `next_attempt` stay source-side as `safety-bound` (paid and non-idempotent never re-sent after an ambiguous attempt; a job submission re-sends to the same endpoint with the same key); outcome names, status sets and probe limits stay `protocol-bound` or `safety-bound` as classified in the S3 report. Audit rows touched: `dispatch.max_endpoint_attempts` (non-default override: a DINO-style call with 4 attempts makes 4 sends on 502/504; refusal rows unchanged) and `dispatch.idempotent`.
+
+**Limits kept:** no Git writes, no network, GPU or paid call, `.secrets/` untouched; probes under `.tmp/s3-fix1/`, deleted at the end.
+
+### S3 polish round 1 (Sonnet 5.5; PM "go" 2026-10-17 with Q1 changed; head `96226b0c`, work uncommitted; decisions 112, 130, 315, 336; R-254, R-255)
+
+PM answers applied (each pending user review): **Q1** the profile total `dispatch.max_endpoint_attempts` bounds an idempotent `pure_compute` call's ambiguous re-sends with one or many endpoints, each re-send preferring an endpoint not yet ambiguous for the call and going back to one only when every endpoint was; Q2-Q5 defaults. No Git write, no network, GPU or paid call, `.secrets/` untouched. **Correction to the S3 report above:** its named limitation 5 ("DINO takes one re-send ... `next_attempt` caps ambiguous re-sends at one") and the "Residual difference" paragraph of the merge section are superseded by this round; the live statements are fixed in `contracts/README.md`, the design note, `implementation-notes.md` and the DINO docstring.
+
+#### Steps
+
+1. Research: httpcore/httpx/openai source read for `ConnectTimeout` (table below). `Configuration impact`: no new key; `dispatch.max_endpoint_attempts` now alone bounds idempotent ambiguous re-sends.
+2. F9: removed `ambiguous > 1` in `service_dispatch.next_attempt`; `_allowed` is now `others or slots`; the two remaining class rules are commented `safety-bound`. Tests rewritten and added at `next_attempt`, pool, DINO, SAM 3 and SDK level.
+3. F7: the property reads the profile size; the oracle checks the preference for untried endpoints at every send instead of `len(later) <= 1`.
+4. F4: new `DispatchRun.abandon` (release a reservation, no outcome) and `abandon_probe`; DINO and generation call them when the backoff sleep or a probe is cancelled.
+5. F8: one `client_dispatch.connect_failed` used by the SDK classifier, SAM 3 and DINO.
+6. F2: new `tests/unit/test_sam3_client_dispatch.py` (12 tests, scripted transport, fake clock).
+7. F1/F3/F11-doc: contract, two profile comments, design note (section 5 row and S3 acceptance row), `implementation-notes.md`, DINO docstring and comment; stale-scope list completed (below).
+8. F5, F11 lock, Gemini 4 done; F10 residual (Q4).
+9. Checks, 12 mutants, cleanup.
+
+#### Findings fixed
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| F9 / Gemini 1 (PM) | cap removed; one rule for one or many endpoints; paid and non-idempotent stop at the first ambiguous attempt; job submission unchanged | `test_idempotent_pure_compute_resends_a_possibly_run_call_up_to_the_profile_total`, `test_a_call_that_is_not_idempotent_stops_at_its_first_ambiguous_attempt`, `test_an_idempotent_call_prefers_an_untried_endpoint_then_the_profile_total_rules`, `test_a_lone_endpoint_retries_an_idempotent_call_up_to_the_profile_total`, `test_a_large_profile_total_never_re_sends_a_paid_call_and_pins_a_job`; DINO 502/504 and lost replies (`ReadTimeout`, `ReadError`, `WriteTimeout`) retry to 4 and end at 4 |
+| F6 | direct guard examples (excluded replica never sent to, lone usable endpoint retried to the total, large total with paid/job) | `test_an_idempotent_call_with_a_lone_usable_endpoint_retries_it_up_to_the_total`; M2, M3 killed by examples first, not by the property |
+| F1 / Gemini 2-3 | contract sentence, DINO comments in `dev.yaml` and `linux-h200.yaml`, design note rows, notes bullet, DINO docstring | grep sweep below |
+| F2 | client-level SAM 3 dispatch tests | M4 (connect check always true) killed by `test_a_lost_reply_is_never_re_sent_when_the_call_is_not_idempotent` |
+| F3 | stale-scope list completed | below |
+| F4 | class: every await between a reserving `step()` and `finish`, and every probe await | below |
+| F8 | `connect_failed` | below |
+| F7 | decorator no longer sets `max_examples`; oracle fixed | `explore` ran 2000 examples (Hypothesis statistics); 40 000 random examples passed on the dispatch property (61 s) and `test_next_attempt_invariants` (22 s) |
+| F5 | `_pinned`: a pinned run on a polling pool probes identity first, then sends whatever the reading says (a poll or cancel must still reach the job's service) | `test_a_pinned_run_verifies_the_identity_of_its_endpoint_before_any_send`; M9 killed |
+| F11 (lock) | `SyncSdkDispatcher._probe_client` creation under a lock (async needs none: no await between check and creation) | reasoned; the SAM 3 client owns its transport |
+| Gemini 4 | `assert step.kind == "send" and step.url is not None` in the generation exchange (the loop already uses `assert`) | style-matched |
+| F11 (docs) | design-note S3 acceptance row now says what was built (no pooled Gemini/Claude/third-party loop to extend; editor routes refuse the list) | text |
+
+#### Class sweep (decision 130)
+
+- **F9, re-send bounds:** every `next_attempt` consumer (`DispatchRun._stop_reason`, `_allowed`, the pool constructor's validation call) read; clients route through one pool; no other source constant caps a retry count on this path (`grep ambiguous`, `grep max_attempts` over the five clients and the pool). Sibling forms: paid (stop), job (same endpoint, same key), non-idempotent (stop), refusals (429/503 unchanged), failed connect (unchanged).
+- **F4, cancel and exception between reservation and finish:** `step()` reserves only on `send`; sites with an await or a raising call between a `send` step and the `try/finally` that calls `finish`: DINO and generation backoff sleep (fixed with `abandon`); the `remaining <= 0` path already calls `finish(..., "not_sent")`; SDK sync/async and SAM 3 have nothing between `step()` and the `try` (read: `sdk_dispatch.py` call loops, `sam3_client._post_with_dispatch`). Probe steps set `probing` in `step()`; an awaited probe cancelled before `probe_done` left it for one ttl, now `abandon_probe` frees it in the SDK sync/async dispatchers, DINO and SAM 3 (BaseException handlers, re-raise). A cancel during the send itself stays `ambiguous` by design (the body may be written), asserted by `test_async_invoke_cancelled_mid_send_records_an_ambiguous_attempt`.
+- **F8, connect-class classification:** DINO catches httpx errors directly, SAM 3 reads `__cause__`, the SDK wraps. One helper now handles all three shapes. The generation job client still treats every httpx error as ambiguous (job_submission re-sends to the same endpoint with the same key either way; only a later definite 4xx is not treated as a proof): residual, safe direction.
+
+#### Research evidence (F8)
+
+| Question | Source | Finding | Class |
+|---|---|---|---|
+| Can `httpx.ConnectTimeout` follow a written request byte? | httpcore 1.0.9 `_async/connection.py:78` (`_connect(request)` runs before `AsyncHTTP11Connection` exists, `:94`), `:105-156` (`_connect`: `connect_tcp` `:124`, `start_tls` `:156`); `_backends/anyio.py:62` (`start_tls`), `:109` (`connect_tcp`), `:134` (`connect_unix_socket`) map `TimeoutError` to `ConnectTimeout`; `_backends/sync.py:151,203,232` the same for `socket.timeout`; body-write timeouts are `WriteTimeout` (`anyio.py:44`, `sync.py:88,134`) | `ConnectTimeout` is raised only while the connection opens (TCP, unix socket, TLS handshake), before the HTTP layer writes the request; TLS can send a ClientHello but never request headers or body. `trust_env=False` in our clients (no proxy CONNECT) | source-verified |
+| httpx mapping | httpx 0.28.1 `_transports/default.py:79` (`httpcore.ConnectTimeout: ConnectTimeout`), `:81` `WriteTimeout` | one-to-one | source-verified |
+| SDK wrapping | openai 3.13.0 `_base_client.py:1094`, `:1717` (`raise APITimeoutError(request=request) from err`), `:1111`, `:1734` (`APIConnectionError ... from err`) | the httpx error is `__cause__`; `APITimeoutError` covers connect and read timeouts, so the cause must be read first | source-verified |
+
+#### Checks (Windows 11, project `.venv`, `PYTHONNOUSERSITE=1`, worktree `src` first on the path and `image_correction.__file__` asserted, `test_slot`, `-n 2`, `ANTHROPIC_*` cleared; once on the final bytes)
+
+| Check | Result |
+|---|---|
+| 18 changed and touched test files (dispatch, service dispatch, SDK dispatch, new SAM 3 dispatch, SAM 3, DINO, generation HTTP client, golden, config-effect gates/scan/key effect, embedding live smoke, endpoint identity/settings, evidence hash scopes, Gemini smoke, OpenAI embeddings, Qwen client) | `922 passed in 208.99s` |
+| `ruff format --check` on the 12 changed `.py` | `12 files already formatted` (a first `ruff format` reformatted 4; one E501 in `test_sdk_dispatch.py` fixed by hand) |
+| `ruff check` / `flake8` | `All checks passed!` / exit 0, no output |
+| `mypy --platform win32` and `--platform linux` (project config, all `src`) | `Success: no issues found in 377 source files` (both) |
+| `eol_check.py` on the 17 changed tracked files | `clean` |
+| Hypothesis | `explore` 2000 examples honoured; 40 000-example random-seed run of both properties passed (`.tmp/s3-fix1/hunt.py`, deleted) |
+| Golden pins | `test_auto_reference_off_golden` passes: the two profile edits are comments, the pins hash the parsed settings, nothing re-pinned |
+
+#### Mutants (decision 110; scratch copy `.tmp/s3-fix1/mut` of src/tests/prompts/configs/contracts/scripts, `image_correction.__file__` asserted under it; six dispatch test files, `-x`, 2 workers) - 12 of 12 killed
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | cap on ambiguous re-sends restored | `test_idempotent_pure_compute_resends_..._up_to_the_profile_total`, pool test |
+| M2 | no fall-back to a tried endpoint | pool and SAM 3 lone-endpoint tests |
+| M3 | fall-back only for a lone endpoint (the old merge rule) | pool and SDK many-attempt tests |
+| M4 | `connect_failed` always true (Sonnet M-B) | SDK classifier case, SAM 3 lost-reply test |
+| M5 | connect timeout not a failed connect | SDK classifier case, SAM 3 connect-failure test |
+| M6 | SDK classifier tests the timeout before the cause | classifier case `APITimeoutError <- ConnectTimeout` |
+| M7 | DINO cancelled pause keeps the reservation | `test_a_cancelled_backoff_pause_releases_the_endpoint_slot` (DINO) |
+| M8 | generation cancelled pause keeps the reservation | same test name in the generation file |
+| M9 | pinned run skips the identity probe | `test_a_pinned_run_verifies_the_identity_of_its_endpoint_before_any_send` |
+| M10 | `abandon` leaves `in_flight` | `test_an_abandoned_attempt_releases_its_slot_and_records_no_outcome` |
+| M11 | paid class may be re-sent | `test_a_call_that_is_not_idempotent_stops_...`, paid pool test |
+| M12 | async probe cancel keeps `probing` | `test_an_async_cancelled_probe_frees_the_probe_slot` |
+
+#### Configuration audit: rows changed
+
+| Value | Config path / validation | Profile value | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| ambiguous re-sends of an idempotent call | `dispatch.max_endpoint_attempts` (`StrictInt`, `ge=1`, no ceiling; unchanged) | DINO and job client keep today's totals; no profile needed a value change | DINO 502/504 and lost replies retry to 4 and end at 4 (`max_attempts=4`); SDK/SAM 3/pool tests with totals 3, 4, 5; `next_attempt` totals 2, 4, 9 | `test_endpoint_settings` zero, bool, float, removed `max_attempts` (unchanged, passes) | configurable |
+| class rules in `next_attempt` | none (code) | n/a | n/a | `next_attempt` refuses `idempotent` for paid/job (existing parametrised refusals) | `safety-bound`: paid and non-idempotent calls never repeat work that may have run; job submission goes back only to its endpoint with its key |
+| `connect_failed` cases | none (code) | n/a | n/a | n/a | `protocol-bound`: httpx/httpcore exception classes (source cited above) |
+| `Sam3ExternalClientConfig` with no `dispatch` builds a pool with literal 1.0/1/`ordered` | tool or direct-construction path only; profile-driven callers always pass the block | n/a | n/a | n/a | `test-only` (never consulted: one endpoint, one attempt, no readings); residual from review F11 |
+
+No retained literal in the changed path is a `defect`.
+
+#### Stale hash scopes (U11), completed (F3)
+
+Computed by `.tmp/s3-fix1/scopes.py` (imports every implementation-file tuple and reads the literal names of the function-body lists; deleted) against the S3 changed modules plus this round's (`client_dispatch`, `service_dispatch`, `sdk_dispatch`, `sam3_client`, `dino_identity_client`, `generation_http_client`):
+
+- **The five top scopes of the S3 report** (hence `GLOBAL_EDIT`): `flux2_private_http`, `gemini_reference_smoke`, `served` (`MICRO_BATCH`, `CAPACITY_ONE`, `GLOBAL_EDIT`), `qwen21.HTTP`. Their lists contain `config.py`, `qwen_client`, `sam3_client`, `openai_embeddings`, `knowledge_runtime`, `vlm_selection`, `requirement_runtime`, `correction_production`, `image_generation_client` and the six dispatch modules, so this round's edits to `client_dispatch`, `service_dispatch`, `sdk_dispatch` and `sam3_client` change their hashes again.
+- **Missed in the S3 report, now listed:** `gemini_smoke._implementation_sha256` (`config.py`); `embedding_live_smoke._IMPLEMENTATION_FILES` (`config.py`, `knowledge_runtime.py`); `editor_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES`, `flux2_service_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES`, `qwen21_qualification.BASE_IMPLEMENTATION_FILES` and `SERVICE_IMPLEMENTATION_FILES` (each lists `image_generation_client.py`, changed by S3 for the by-name refusal).
+- **No hit:** `editor_smoke`, `flux2_smoke`, `reviewed_placement` (checked), `flux2_reference_smoke` (own file only).
+- Requalify list = every recorded report bound to a scope above (Images Edit capacity-one and micro-batch, Qwen HTTP and Qwen base/service, FLUX HTTP and FLUX service concurrency, Gemini reference smoke, Gemini editor smoke, editor concurrency smoke, `embedding-live-smoke-v3`) plus every artifact that binds the YAML bytes or `config_sha256` of the 36 profiles. Runtime hash checks refuse stale reports (fail-closed); no old evidence is reused.
+
+#### Residual (not fixed, with reason)
+
+- **F10** (baseline = first identified endpoint, evidence names `endpoints[0]`): Q4 default, residual. Per-response checks (embedding identity header, VLM `expected_model`) stay fail-closed, so no wrong result; fix would be to anchor the baseline to `endpoints[0]` (waits on a down replica) or record the baseline endpoint in the evidence.
+- **Found by the F9 sweep, not changed (outside this round, not a retry count):** `GenerationHttpClientSettings` (`generation_http_client.py:200-205`) still carries source ceilings `le=` on `connect_timeout_seconds` (120), `read_timeout_seconds` (600), `request_deadline_seconds` (3600), `retry_backoff_seconds` (60), `max_receipt_bytes` and `max_image_bytes` (268 435 456). They predate S3 (job-client settings are not new in S3) and are unclassified in the S3 audit; decision 315 reads "timeout ... never capped by `le=`", so the PM should classify each as `protocol-bound` (with a reason) or schedule their removal. The sweep over the other five clients and `endpoint_settings.py` found no `le=` and no remaining `max_attempts` use except the by-name refusal.
+- Generation job client treats a connect error as `ambiguous` (above); safe direction.
+- Identity is read at first contact and after a failure, not on every `/ready` refresh (design-note Q5 sketch); unchanged from the S3 report.
+- Ignored local profiles (`configs/claude-vlm.local.yaml`, the two `r3-concept-eval-gemma2-gpu-wt*.local.yaml`) still need the PM patch listed in the S3 report; not touched.
+
+#### not_run
+
+Full suite (Ubuntu CI canonical); Linux test rows; any live multi-replica, GPU, H200, network or paid run; a second `explore` run at a different seed; the 390-file regression of the S3 round (no change outside the dispatch, client and doc files named above).
+
+#### Changed files
+
+`src/image_correction/{service_dispatch,client_dispatch,sdk_dispatch,sam3_client,dino_identity_client,generation_http_client}.py`; tests `test_service_dispatch`, `test_client_dispatch`, `test_sdk_dispatch`, `test_dino_identity_client`, `test_generation_http_client` and new `test_sam3_client_dispatch.py`; `contracts/README.md`, `configs/dev.yaml` and `configs/linux-h200.yaml` (comments only), `docs/note/R3-service-scaling-design.md`, `implementation-notes.md`, this file.
+
+#### Handoff
+
+- **Current status:** S3 polish round 1 built and verified on Windows, uncommitted; scratch `.tmp/s3-fix1` removed, no process left running, no Git writes.
+- **What was already done:** everything above; docs updated once.
+- **What the next agent must do:** review the delta (the `_allowed` rule, `abandon`/`abandon_probe`, `_pinned`, `connect_failed` and the two cancel sites); the PM commits, migrates the three ignored profiles, dispatches Ubuntu CI and decides the requalify list.
+- **What must not be repeated:** the 922-test run, the 12 mutants and the 40 000-example hunt, unless the bytes of the files listed under "Changed files" change.
+
+### S3 fix round 2 (Sonnet 5.5; fix round 2 of 3, decisions 112, 130, 315, 336; R-254, R-255; work uncommitted on top of polish round 1)
+
+**Step 0:** the brief fixes the scope (D1-D4 from `## Delta review (polish round 1)`) and the finish line (focused tests, lint, mutants B2/B3 plus own D1 mutants); no open question, so I built without stopping. **Configuration impact:** none (no key, default or literal added; `connect_failed` classes are `protocol-bound` transport classes). No Git write, network, GPU or paid call; `.secrets/` untouched.
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| D1 (P2) | `client_dispatch.connect_failed` accepts the `httpx` and `httpx2` `ConnectError`/`ConnectTimeout` (directly or as `__cause__`); `test_sdk_dispatch` builds every failure with the real `openai` client over a scripted transport | probe `s3-fix2/probe_sdk.py`: real sync and async SDK clients, both families, `ConnectError`/`ConnectTimeout` -> `not_sent`; `ReadTimeout`, `WriteTimeout`, `PoolTimeout`, `ReadError`, `RemoteProtocolError` -> `ambiguous`; C1-C5 killed |
+| D2 (P3) | default-suite tests `test_an_idempotent_re_send_waits_for_an_untried_endpoint_instead_of_going_back` (A saturated, B ambiguous once: sends `[B]`, never re-sent to B, ends `unknown_outcome`), `..._goes_to_the_untried_endpoint_once_it_has_room`, `..._goes_back_to_a_tried_endpoint_only_after_all_were_tried`; `drive` gained `after_send`; the duplicate `len(sends) <= attempts` assert removed | B2 killed by the first |
+| D3 (P3) | `test_a_cancelled_probe_frees_the_probe_slot_without_judging_the_endpoint` in the SAM 3 and DINO files (no `probing`, no cooldown, `in_flight == 0`) | B3 and B3b killed |
+| D4 (P3) | `contracts/README.md`, `implementation-notes.md` and the design note section 5 row now say: VLM, embedding, SAM 3 and DINO clients classify a connect error or connect timeout `not_sent`; the generation job client keeps every transport error `ambiguous`; pool, write and read timeouts and resets stay `ambiguous` | grep: no remaining "always `not_sent`" or "every client" |
+
+**Correction to the polish-round-1 research row "SDK wrapping":** the wrapped error is an `httpx2` class, not an `httpx` one; the mutants M4-M6 of that round proved the helper, not the SDK.
+
+#### Research evidence (D1; installed source, nothing run beyond the probe)
+
+| Question | Source | Finding | Class |
+|---|---|---|---|
+| Which classes does the OpenAI SDK raise? | openai 3.13.0 `_base_client.py:37` (`import httpx2`), `_exceptions.py:6`, `_base_client.py:863` (`_DefaultHttpxClient(httpx2.Client)`); `:1081-1094` and `:1717` (`except timeout_exceptions()` -> `APITimeoutError ... from err`), `:1098-1111` and `:1721-1734` (`except Exception` -> `APIConnectionError ... from err`) | the SDK wraps whatever the transport raises; with its own client that is `httpx2` | source-verified + probe |
+| Does it accept a legacy `httpx` client? | `_httpx2.py:97-99` (`timeout_exceptions()` adds `httpx.TimeoutException` when `httpx` is in `sys.modules`), `_base_client.py:603` (legacy-client branch) | yes; a legacy client's errors reach `__cause__` as `httpx` classes (probe: `APIConnectionError`/`APITimeoutError` with an `httpx` cause) | source-verified + probe |
+| Are `httpx` and `httpx2` classes related? | `httpx2` 2.12.0 `_exceptions.py:151,198` define their own `ConnectTimeout`, `ConnectError`; reviewer's probe `httpx is httpx2` false | no shared base | source-verified |
+| Can `httpx2` raise a connect class after a request byte? | httpx2 `_transports/default.py:76-81` (maps `httpcore2.ConnectTimeout`/`ConnectError` one to one); httpcore2 2.12.0 `_async/connection.py:74` (`_connect` runs before `AsyncHTTP11Connection` exists, `:87`), `:98-140` (`connect_tcp` `:117`, `start_tls` `:140`); `_backends/anyio.py:57-67` (`start_tls`), `:100-113` (`connect_tcp`), `:127-138` (unix), `sync.py:144-152,184-200,214-227`, `trio.py` the same; grep: no other `raise ConnectError`/`ConnectTimeout` site in httpx2, httpcore2, openai or anthropic. `http11.py:209` comment mentions "ConnectError" but the code raises `RemoteProtocolError` | connect classes appear only while the connection opens; write/read timeouts are `WriteTimeout`/`ReadTimeout` | source-verified |
+| Anthropic? | anthropic 1.12.1 `_base_client.py:39` imports `httpx2` | it is reached only through `claude_client` (own transport, not behind `connect_failed`); `connect_failed` callers are `sdk_dispatch`, `sam3_client`, `dino_identity_client` (grep) | source-verified |
+
+#### Class sweep (decision 130, sibling library family)
+
+- **src:** every `httpx.<Error>` test in `src` read; the ones on an SDK error path are only `connect_failed`. Other sites catch errors of their own `httpx` clients (SAM 3 and DINO transports, probes, `ocr_vlm_reader`, `vlm_gateway`, qualification and smoke readers) or test SDK classes (`APITimeoutError`, `APIStatusError`); `claude_client` already uses `httpx2`. The probe clients in `sdk_dispatch` are our own `httpx` clients (caught as `httpx.HTTPError`), correct.
+- **tests:** `test_sdk_dispatch` was the only file building SDK causes from `httpx`; `status_error`, `connect_failure`, `lost_reply` now come from the real SDK (also status errors, whose response is an `httpx2.Response`). The `replicas` fixture replaced `httpx.Client` with a lambda, which breaks the SDK's `isinstance(client, httpx.Client)`; it now subclasses. Other tests assert SDK classes only.
+- **Not classified `not_sent` (safe direction):** `PoolTimeout`, `ProxyError` (`trust_env=False`), `WriteError`: all `ambiguous`; pinned by the parametrized tests.
+
+#### Checks (Windows 11, project `.venv`, `PYTHONNOUSERSITE=1`, worktree `src` on `PYTHONPATH` and `-o pythonpath`, `image_correction.__file__` asserted under the worktree, `test_slot`, `-n 2`, no `ANTHROPIC_*` in the environment; once on the final bytes)
+
+| Check | Result |
+|---|---|
+| 4 changed test files + `test_service_dispatch`, `test_evidence_hash_scopes`, `test_generation_http_client`, `test_sam3_client`, `test_qwen_client`, `test_openai_embeddings` | `652 passed in 158.50s` (the four changed files alone: `205 passed in 13.85s`) |
+| `ruff format --check` (5 changed `.py`) | `5 files already formatted` |
+| `ruff check` / `flake8` | `All checks passed!` / exit 0, no output |
+| `mypy --platform win32` / `--platform linux` (project config) | `Success: no issues found in 377 source files` (both) |
+| `eol_check.py` on the 8 changed files | `eol_check: clean` |
+
+#### Mutants (decision 110; scratch copy `.tmp/s3-fix2/mut`, origin asserted under it, the four focused files, `-x`, 2 workers; baseline `205 passed`) - 8 of 8 killed
+
+| # | Mutant | Killed by |
+|---|---|---|
+| B2 | `others or slots` -> `slots` | `test_an_idempotent_re_send_waits_for_an_untried_endpoint_instead_of_going_back` |
+| B3 | SAM 3 `_probe` without `abandon_probe` | SAM 3 `test_a_cancelled_probe_frees_...` |
+| B3b | DINO `_probe` without `abandon_probe` | DINO `test_a_cancelled_probe_frees_...` |
+| C1 | `connect_failed` tests `httpx` classes only (the pre-fix code) | `test_only_a_connect_error_..._failed_to_connect[...httpx2]`, SDK real-client `ConnectError` case |
+| C2 | a direct `httpx2` error is not accepted as the cause | the `httpx2` direct case |
+| C3 | `httpx2` classes only | the `httpx` cases (also SAM 3/DINO) |
+| C4 | `httpx2.ConnectTimeout` dropped | `ConnectTimeout-httpx2` case, `test_a_connect_timeout_moves_on_even_when_the_call_is_not_idempotent` |
+| C5 | every `httpx2` timeout counts as a failed connect | `ReadTimeout-False-httpx2` and the SDK `ReadTimeout` case |
+
+#### Configuration audit: rows changed
+
+None: no new or changed key, default or source constant. The retained literal in the changed path, the `connect_failed` class tuple, is `protocol-bound` (transport exception classes; the rule that only the connect classes prove "not sent" is `safety-bound`).
+
+#### Changed files
+
+`src/image_correction/client_dispatch.py`; tests `test_sdk_dispatch`, `test_client_dispatch`, `test_sam3_client_dispatch`, `test_dino_identity_client`; docs `contracts/README.md`, `implementation-notes.md`, `docs/note/R3-service-scaling-design.md`, this file. The module hash scopes need no change (`client_dispatch` was already in the S3 scopes; `test_evidence_hash_scopes` passed).
+
+#### not_run
+
+Full suite (Ubuntu CI canonical); Linux test rows; a second `explore` Hypothesis run (the D2 scenario is now an example test); any live, GPU, network or paid run; a real socket refusal (the transports are scripted).
+
+#### Handoff
+
+- **Current status:** D1-D4 fixed and verified on Windows, uncommitted; scratch `.tmp/s3-fix2` removed, nothing left running, no Git writes.
+- **What was already done:** everything above; docs corrected once.
+- **What the next agent must do:** re-review the delta (`connect_failed`, the rewritten SDK test helpers, the three new pool tests, the two cancelled-probe tests, the three doc sentences); the PM commits.
+- **What must not be repeated:** the 652-test run and the 8 mutants, unless the bytes of the files under "Changed files" change.
+
+### S5 integration with S3 (Sonnet 5.5; decisions 112, 130, 315, 416(4-5); R-254, R-255; work uncommitted and unstaged on top of the PM's `git merge --no-commit r3-batch-20261011`)
+
+**Step 0 (deviation, stated):** the PM brief is the plan (named conflicts, named integration, two named P3s, named evidence), so I built without stopping for approval, as in B2 and S5 fix round 1; the footer asks for Step 0 unless the brief says `trivial`, which it does not. **Another deviation:** one tracked source edit (the P3-2 / `_FAULT_REASONS` block in `vlm_backend.py`) was applied by a script under `.tmp/s5-int/` instead of the Edit tool (footer rule 15); the text was asserted exact-once and every later edit went through Edit. No Git write, network, GPU or paid call; `.secrets/` untouched.
+
+#### Conflicts (3) and profiles
+
+| File | Resolution |
+|---|---|
+| `src/image_correction/config.py` (`VisionSettings`) | both kept: `deployment_mode` has S5's `attached`; `endpoints` / `dispatch` are S3's; `base_url` is only S3's read-only property (S5's field and default are gone). **Decision (pending user review):** `max_endpoints` is 1 for `managed_local` and `attached` (a gateway is one process), none for `external` |
+| `tasks/R3_SERVICE_RESOURCES_TASK.md` | both appended sections kept (Batch 11 S5 and Batch 10 S3 reports, S5 fix round 1, the S3 merge / polish / fix-round-2 sections), no marker left |
+| `tests/unit/test_auto_reference_off_golden.py` | nine pins recomputed from the merged settings with the test's own procedure (`runtime_config_sha256(load_runtime_settings(profile, ROOT))`, script deleted): dev `46e2ef89`, linux-h200 `cf9aaf80`, correction `feb70d7b`, klein-9b `c06ad55f`, klein `ee14c0d9`, r1-c06 `0d275998`, r1-gemini `d74eb060`, r1-private `afb6db58`, r1-white-mug `1617b7ce`; attribution comment names the S2-chain pins and the batch-with-S3 pins (743ea0a0, 75328334, f2069e17, bd6d215d, f93cf24f, 2eaf47a4, 108ca591, b629117f, 40bcb9dc) |
+| auto-merged profiles | a key sweep over `configs/**/*.yaml` found 25 profiles with a `vision:` block; 23 carried both `backend` and `endpoints`/`dispatch`; the two S5 attached examples (`vlm-attached-vllm`, `-sglang`) still had `base_url` and no `dispatch` (they were written before S3) and were refused at load. Fixed with the S3 shape (`endpoints: [{url}]`, `dispatch` as `vlm.example.yaml`: `least_loaded`, `none`, not idempotent, 5 / 15 / 10 s, 1 attempt); re-sweep: `25 profiles 0 bad`. The three ignored local profiles stay the PM patch of the S3 report |
+
+#### Integration with S3 dispatch (the S5 report's "For S3" item)
+
+| Code (wire) | Client reading before | Now |
+|---|---|---|
+| `service_starting` (503 + `Retry-After`) | already `refused_before_start` with the advice | unchanged by code, locked by tests through the real gateway: the pool waits at least the advice (7 s), never past the call's deadline (3 s deadline: one attempt, clock stops at the deadline, backend never reached), and a second attempt succeeds once the gateway is ready. Same for `upstream_unavailable` |
+| `backend_identity_mismatch`, 503 (before any work, no `Retry-After`) | `refused_before_start`, a lone endpoint was re-sent up to the profile total, a pooled one after the default cooldown | `refused_before_start` **and** `DispatchRun.finish(..., exclude_for_call=True)`: the endpoint is excluded for the rest of the call; a lone endpoint stops with the gateway's own error after one send and no wait; a pooled call moves to another endpoint |
+| `backend_identity_mismatch`, 502 (on a backend answer) | `ambiguous`; an idempotent call could return to the same endpoint | `ambiguous` **and** excluded for the call: an idempotent call goes to another endpoint, a call that is not idempotent stops (work may have run), a lone endpoint is never re-sent |
+| `invalid_upstream_response` 502 (control) | `ambiguous` | unchanged: an idempotent lone endpoint still retries to the profile total |
+| drain outcome `stopped_resident` (exit 5) | no client reads it | still none: grep of `src`, `scripts`, `tools` finds no consumer of a drain exit status or of `closed` as a release. Tests through the real pool show the gateway reads `closed`, `loaded: true`, not accepting, is never sent to, and a lone one answers 503 `service_draining` with `Retry-After`. S6 must treat only exit status 0 as a release (contract and deployment doc say so) |
+
+Code: `client_dispatch.DispatchRun.finish(..., *, exclude_for_call=False)` with `_excluded_urls` (per call, not per pool; `_allowed` filters it, so it also stops a pinned run and a `resend_same_endpoint` class; `excluded_for_call` lists it); `sdk_dispatch.is_backend_mismatch` (502/503 `APIStatusError` whose parsed body has `code == backend_identity_mismatch`; both dispatchers pass it); `BACKEND_MISMATCH_CODE` moved from `service_signal_front.py` to `service_signals.py` (a client must not import a server module; `vlm_backend` and the front import it from there). Known limit: openai 3.13.0 puts `body["error"]` (or the document itself when it has no `error` key) into `error.body`, so a top-level `{"code": "backend_identity_mismatch"}` reads like the gateway shape; harmless for the gateway's own answers.
+
+#### S5 delta P3s
+
+- **P3-1.** `vlm_runtime.attached_freshness_seconds(poll, probe)` (`poll + 2 x ATTACHED_PROBES_PER_CYCLE x probe`, the constant moved from `vlm_backend.PROBES_PER_CYCLE`, both the spec and the profile read it); `VisionSettings._validate_attached` refuses a pair whose window is not finite (probe 1e308: 8 x 1e308 is `inf`). Sibling form found by the sweep: a finite window above `threading.TIMEOUT_MAX` raised `OverflowError` in `Thread.join` (in `stop`) and `Event.wait` (in the poller), now capped there (`protocol-bound`, a platform limit; the user's value is unchanged). The wait-limit cap is a runtime guard, not a new refusal (it would make profile validity depend on the OS).
+- **P3-2.** One rule, in `vlm_backend.py` (above `_FAULT_REASONS`) and the docs: an HTTP 200 whose body the pinned protocol refuses (another alias, another or unreadable release, an unreadable model list, an oversize body, i.e. identity, version and protocol reasons) is a configuration fault, operator-visible exactly like the F2 mismatch (fixed fault code, no `Retry-After`, `service_ready_fault`, one WARNING per episode, `backend.reason` names which); a non-200 status or a transport failure on any route is transient (`backend_unhealthy`, chat code `upstream_unavailable` with `Retry-After`, no fault code, no log). So a single non-200 from the version route reads `backend_unhealthy` (was `backend_version_mismatch`), and a permanently malformed models route is a fault (was a silent `backend_protocol_error`). Sibling forms probed: oversize body, non-JSON body and a truncated body on the version route (fault, as the models route); `/health`, models and metrics non-200 (transient, unchanged); the catch-all in `poll_once` keeps `backend_protocol_error` and is now a fault too (a parser or transport surprise outside HTTP errors). **Residual:** a route that permanently answers non-200 stays transient and shows only in the keyed `backend.reason`; telling it from a long outage needs a threshold, which would be a new profile value and is not added.
+
+#### Configuration impact and audit
+
+Impact: no new key and no new default. Changed validators: `vision.endpoints` for `attached` (one entry, like managed), `vision.readiness_*` (derived window finite). Two example profiles gained the S3 keys (not golden-pinned; golden and effect tests green).
+
+| Row | Value | Config key | Override test | Refusal test | Profile | Result |
+|---|---|---|---|---|---|---|
+| attached endpoint list | exactly 1 | `vision.endpoints` | both attached examples load with one entry (`test_the_attached_examples_load_with_the_declared_identity`) | two entries refused ("accepts 1 endpoint", matrix row); non-loopback and loopback-HTTPS rows now set through `endpoints` | both attached examples | pass |
+| attached dispatch block | S3 keys required | `vision.dispatch` | S3 `test_endpoint_settings` (per section) | missing block refused at load (`require_explicit_profile`; the examples failed before the fix) | both attached examples, 25-profile key sweep | pass |
+| readiness window | finite | `readiness_poll_interval_seconds`, `readiness_probe_timeout_seconds` | `test_a_huge_but_finite_freshness_window_is_a_profile_choice` (probe 1e300), 11.0 / 120.0 existing | `test_a_readiness_pair_whose_freshness_window_is_not_finite_is_refused` (4 pairs x 2 kinds), existing inf / nan / 0 rows | examples | pass |
+| poller wait / join | capped at the platform wait limit | none (code) | `test_a_finite_but_huge_wait_does_not_overflow_the_platform_wait_limit` (3 pairs) | n/a | n/a | pass |
+| classification | fault vs transient | none (code) | `test_only_a_200_answer_the_protocol_refuses_carries_the_fixed_fault_code` (9 rows x 2 kinds), gateway test with the `protocol` fault, version-route 404 transient test | n/a | n/a | pass |
+
+Retained literals in the changed path: `ATTACHED_PROBES_PER_CYCLE` 4 `protocol-bound`; the factor 2 in the window `protocol-bound`; `_MISMATCH_STATUSES` {502, 503} `protocol-bound` (the gateway's statuses for the code); `BACKEND_MISMATCH_CODE` `protocol-bound`; `threading.TIMEOUT_MAX` cap `protocol-bound` (platform); the rule that a mismatch excludes the endpoint for the call `safety-bound`; test ports and hosts `test-only`. No `defect` in the briefed path.
+
+#### Checks (Windows 11, project `.venv`, worktree `src` on `PYTHONPATH` and `-o pythonpath`, import origin asserted, `ANTHROPIC_*` cleared, `test_slot`, `-n 2`)
+
+| Check | Result |
+|---|---|
+| 30 changed and touched files (the new `test_vlm_backend_dispatch`, VLM backend config / protocol / gateway, client / SDK / service dispatch, service signals / front / drain, endpoint settings / identity, SAM 3 dispatch, `test_auto_reference_off_golden`, `test_image_generation_fix_round`, `test_r3_gpu_runbook_profiles`, `test_wp12_service_profiles`, `test_wp12_vlm`, `test_config_r1_edges`, `test_evidence_hash_scopes`, `test_b3_tls_qualifier`, `test_config`, config effect gates / scan / key effect, `test_qwen_service`, VLM runtime / selection, signals config, B3 cluster smoke) | first run `7 failed, 2672 passed, 3 skipped in 542.33s`; the 7 were stale expectations of my own changes, fixed: two protocol-class rows of the old rule, two config rows that set `base_url` beside `endpoints` (the S3 alias is refused), my own wrong expectation that a `paid` call may go to another endpoint after `not_sent` (it re-sends to the same endpoint only), and the SDK top-level `code` shape (limit above) |
+| the five changed test files re-run on the final bytes (`test_vlm_backend_dispatch`, `_config`, `_protocol`, `test_client_dispatch`, `test_sdk_dispatch`) | `609 passed in 10.81s`; Hypothesis `explore` profile on the dispatch property (now with per-call exclusions): `1 passed` |
+| `ruff check` / `ruff format --check` / `flake8` (14 changed `.py`) | `All checks passed!` / `14 files already formatted` / exit 0 |
+| `mypy --platform win32` and `--platform linux` (project config) | `Success: no issues found in 378 source files` (both) |
+| `eol_check.py` (21 changed files) | `eol_check: clean`; marker grep over `src tests configs contracts docs` and both task files: none |
+
+**Mutants** (scratch copy `.tmp/s5-int/mut` of `src tests prompts configs contracts scripts tasks`, origin asserted under it, six focused files, baseline `840 passed`, `-x -n 2`): 7 of 7 killed. M1 `_MISMATCH_STATUSES` without 502; M2 sync dispatcher never excludes; M3 `_allowed` ignores `_excluded_urls`; M4 a non-200 version route reads `backend_version_mismatch` again; M5 `backend_protocol_error` not a fault; M6 finite-window check disabled; M7 join not capped at `TIMEOUT_MAX`. Not mutated: the async dispatcher's own `exclude_for_call` line (covered by `test_the_async_dispatcher_excludes_the_endpoint_the_same_way`, not mutation-run).
+
+**Stale hash scopes:** `config.py`, `client_dispatch.py`, `sdk_dispatch.py`, `vlm_backend.py`, `vlm_runtime.py`, `service_signals.py`, `service_signal_front.py` changed again, so the S3 and S5 requalify lists stand (the five top scopes plus the extras listed in the S3 polish round); `test_evidence_hash_scopes` (import-closure equality) passes. The nine golden pins above and the YAML bytes of the two attached examples are the only pinned values that moved.
+
+**`not_run`:** full suite and Ubuntu CI (workflow rule 111); Linux test rows; live vLLM / SGLang, GPU, network or paid call; a real socket (the gateway is reached through in-process transports, the backend behind it is a scripted double reconstructed from the pinned sources); the ignored local profiles; an S6 reader of the drain exit status (absent).
+
+**Changed files:** `src/image_correction/{client_dispatch,sdk_dispatch,service_signals,service_signal_front,vlm_backend,vlm_runtime,config}.py`; `configs/services/vlm-attached-{vllm,sglang}.example.yaml`; tests `test_vlm_backend_dispatch` (new), `test_client_dispatch`, `test_sdk_dispatch`, `test_vlm_backend_{config,protocol,gateway}`, `test_auto_reference_off_golden`; docs `contracts/README.md`, `docs/deployment.md`, `docs/note/R3-s5-backend-protocols.md`, `implementation-notes.md`, this file. Nothing is staged by me; `config.py` and the two other conflict files stay `UU` until the PM stages them. Scratch `.tmp/s5-int/` removed; nothing left running.
+
+#### Handoff
+
+- **Current status:** merge conflicts resolved, S5 integrated with S3 dispatch, P3-1 and P3-2 fixed, all checks above green; uncommitted, unstaged.
+- **What was already done:** everything above; docs updated once.
+- **What the next agent must do:** the PM stages (`config.py`, the task file and the golden test are the conflicted ones) and commits the merge; dispatch Ubuntu CI; decide the per-call vs per-pool exclusion (below) and the two attached-gateway decisions (one endpoint, protocol error as a fault); review the delta (`exclude_for_call`, `is_backend_mismatch`, `_FAULT_REASONS`, the window check) if wanted.
+- **What must not be repeated:** the 2,682-test run and the 7 mutants, unless the bytes of the files under "Changed files" change.
+- **Decisions pending user review (PM may change):** (1) the exclusion is per call, not per pool (the pool cools an unready endpoint through its `/ready` poll); (2) an attached gateway takes exactly one endpoint; (3) `backend_protocol_error` joins the operator-visible faults (the chat and `/ready` code stays `backend_identity_mismatch`, `backend.reason` names the cause).
+
+### S6 build (steps 2 and 4) (2026-10-17, Sonnet 5.5; decisions 315, 371, 373, 418; R-254, R-255, R-261; work uncommitted and unstaged on top of the PM's merge)
+
+**Result.** Steps 2 and 4 are built and CPU-tested; nothing is staged by me.
+
+- **Conflicts.** `service_signal_front.py` (`SignalCounters` keeps S6's `load` and S5's `release_proof_none`) and this file (S6 sections, then S5 fix round 1) resolved by keeping both sides; the auto-merged profiles were all checked. The attached S5 backend counters (`vlm_backend.py:679`) pass no `load` and set `release_proof_none=True`, so an attached gateway's cold start stays `null` (unmeasured), as intended.
+- **Step 2 (decision 418).** `ScalingSettings.workload_class|min_replicas|idle_period_seconds` with `validate_scale_to_zero_choice` (together-or-none in memory; `latency_gated` needs `min_replicas >= 1` naming the three keys; `min_replicas <= max_replicas`; `min_replicas: 0` needs `idle_period_seconds >= 1`; strict ints, no ceiling), a loader gate that refuses a missing or `null` key, a detector row, and all 50 committed profiles (the 27 under `configs/services/` incl. both S5 attached profiles, the rest under `configs/` and `configs/evaluation/`) at `latency_gated` / 1 / 300 with the unmeasured label. The two attached profiles say the backend is resident and external and `min_replicas` counts the gateway only; `configs/README.md` says so too and tells a user how to pick each value. The overlay `configs/overlays/concept-retrieval.example.yaml` is a fragment and untouched. The host files `configs/hosts/*.example.yaml` (incl. `gpu-host-attached-vlm*.example.yaml`) have **no `scaling` block** (they list member profiles), so there was nothing to add; recorded in `configs/README.md`.
+- **Step 4.** `service_demand.py` (`DemandGauge`, closed set `sam3|vlm|embedding|dino|generation`, `PROCESS_DEMAND`), `EndpointPool(service=, demand=)`, `DispatchRun` registers on a `probe`/`wait` step and leaves on `send`, `stop`, `abandon_probe`, `close`, a raising step, or its deadline; the two SDK dispatchers, the SAM 3, DINO and generation clients call `run.close()` when a pause is cancelled; every production pool names its service; `SignalFront(demand=)` exports `service_demand_waiting{service="<target>"}` and `signals.demand_waiting`, and only `correction_jobs_api.py` passes the gauge.
+- **Harness.** Exit 0 is the only release; exit 5 raises reason `stopped_resident` and the report cycle becomes `{status: "stopped_resident", reason: "stopped_resident"}` with no timings, `complete: false`, run ends; other non-zero codes stay `exit_status_nonzero`.
+- **Fallout fixed.** Nine golden pins recomputed with the test's own procedure (`runtime_config_sha256(load_runtime_settings(profile))`; old/new in the attribution comment at `test_auto_reference_off_golden.py`: dev 46e2ef89 -> 9affdec1, linux-h200 cf9aaf80 -> fc07dad8, correction feb70d7b -> 51ca0193, klein-9b c06ad55f -> bf12d906, klein ee14c0d9 -> d09bf156, r1-c06 0d275998 -> f53e032f, r1-gemini d74eb060 -> a1709e0d, r1-private afb6db58 -> bda3fdcd, r1-white-mug 1617b7ce -> eaaecfbb); `service_cold_start.py` and `service_demand.py` added to the four top evidence manifests (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`); the harness service-info read and the probe-file read moved to `loads_bounded` (two BOUNDED rows in `tests/fixtures/r3_depth_inventory.json`, no open parser); `test_store_instance.py` pins the new `scaling` key set.
+
+**Checks (Windows 11, project `.venv`, `PYTHONPATH` = worktree `src` with the import origin asserted, `ANTHROPIC_*` cleared, via `test_slot`, `-n 2`).**
+
+| Run | Result |
+|---|---|
+| First run of the named profile-reading set (`test_auto_reference_off_golden`, `test_image_generation_fix_round`, `test_r3_gpu_runbook_profiles`, `test_r3_precision_a2_fix1`, `test_wp12_service_profiles`, `test_config_r1_edges`, `test_evidence_hash_scopes`, `test_b3_tls_qualifier`, `test_json_depth`, config-effect detector tests, `test_signals_config`) | 790 passed, 28 failed (9 golden pins, 18 evidence scopes, 1 depth inventory): the fallout fixed above |
+| `test_evidence_hash_scopes` after the manifests | 93 passed |
+| All touched tests once (dispatch, clients, signal front, drain, cold start, harness, probes, S5 backend, golden, depth, detector, profiles, new files; 30 files) | 2,414 passed, 4 skipped (Windows or privilege), 1 failed: `test_store_instance` pinned the old `scaling` key set |
+| After that fix and removing a redundant `_end_demand` call from `abandon` (a waiting run holds no open send) | `test_service_demand`, `test_store_instance`, `test_client_dispatch`, `test_sdk_dispatch`: 229 passed, 2 skipped |
+| Ruff check / `ruff format --check` / flake8 on the 24 changed files | `All checks passed!` / `24 files already formatted` / clean |
+| mypy (project gate, `src/image_correction`) win32 and linux | `Success: no issues found in 382 source files` on both |
+
+Mutants (9, scratch copy `.tmp/s6/mut`, `PYTHONPATH` = the copy, import origin asserted, focused tests, an unmutated control passed 34 tests first; an earlier batch whose control failed on a missing test support file was discarded): A `min_replicas < 1` -> `< 0` KILLED; B zero replicas with `idle < 1` -> `< 0` KILLED; C `min > max` -> `> max + 1` KILLED; D a `probe` step not counted KILLED (after adding `test_a_call_still_probing_for_an_endpoint_counts_as_waiting`); E prune `>=` -> `>` KILLED; F exit 5 not recognised KILLED; G `stopped_resident` status -> `failed` KILLED; H `close()` a no-op KILLED; I front ignores the gauge KILLED. Nine of nine killed.
+
+**Configuration audit.**
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Workload class | `scaling.workload_class` | `Literal["latency_gated","batch"]`; loader refuses a missing or `null` key; all three keys together in memory | all 50 profiles `latency_gated` | `test_a_batch_profile_with_zero_replicas_and_an_idle_period_loads_and_is_honoured`, `test_the_loader_honours_a_batch_profile_written_to_yaml` / `test_an_invalid_or_inconsistent_value_is_refused[burst]`, `test_the_loader_refuses_a_profile_missing_a_key` | configurable |
+| Minimum replicas (processes, never weights) | `scaling.min_replicas` | `StrictInt >= 0`; `latency_gated` needs `>= 1`; `<= max_replicas` | all 50 profiles `1` | `test_each_choice_is_selectable_without_a_source_ceiling`, `test_a_replicable_profile_accepts_two_latency_gated_replicas` / `test_a_latency_gated_profile_with_zero_replicas_is_refused_naming_the_keys`, `-1`, `True`, `"1"`, `1.0`, `min > max`, missing, `null` | configurable |
+| Idle period | `scaling.idle_period_seconds` | `StrictInt >= 0`; `min_replicas: 0` needs `>= 1`; no ceiling | all 50 profiles `300` (unmeasured, inert while `min == max`) | `idle_period_seconds` 45, 90, 2,592,000 in the override tests / `-1`, `True`, `"300"`, `1.5`, `0` with zero replicas, missing, `null`; Hypothesis `test_property_a_scaling_block_loads_only_when_consistent` | configurable |
+| Attached VLM `min_replicas` meaning | comment in `vlm-attached-vllm|sglang.example.yaml`, `configs/README.md`, `ScalingSettings` docstring | n/a (semantics) | both attached profiles | `test_an_attached_vlm_profile_says_min_replicas_counts_the_gateway_only` | n/a |
+| Demand-gauge service names | `DemandService` (`sam3|vlm|embedding|dino|generation`) | closed set; unknown name refused when the pool is built | every production pool names one | `test_the_service_set_is_closed_and_a_typo_is_refused`; no user value | protocol-bound (label values) |
+| Which process exports the gauge | `SignalContext.front(demand=)` | explicit argument; default exports nothing | `correction_jobs_api.py` only | `test_only_the_correction_process_passes_the_process_gauge`, `test_a_front_without_a_gauge_exports_no_demand`, `test_metrics_and_service_info_export_the_waiting_demand_by_target_service` | safety-bound (a service exports only what it owns) |
+| Waiting-call lifetime | the call's own deadline | registration pruned at the deadline; computed, never negative | n/a | `test_a_call_whose_caller_vanished_is_dropped_at_its_deadline`, Hypothesis `test_property_the_count_equals_the_live_registrations_and_is_never_negative` | safety-bound |
+| Harness exit mapping | `DRAIN_STOPPED_RESIDENT_EXIT_STATUS` (5), `0` | only 0 releases; 5 -> `stopped_resident`; others fail | n/a | `test_an_attached_gateways_stopped_resident_exit_is_no_release_and_no_sample`, `test_the_report_names_stopped_resident_and_never_a_measured_cold_start` / `test_every_other_nonzero_exit_stays_a_plain_failure` | protocol-bound (S2 exit codes) |
+| Retained parser limits in the changed path | `_MAX_INFO_BYTES` 262,144; `MAX_PROBE_DOCUMENT_BYTES` 262,144; `MAX_REQUEST_JSON_DEPTH` | refused above the limit; depth-bounded decode | n/a | harness and probe refusal tests (part 1/1b); depth inventory test | protocol-bound (parser) |
+| Defects | none found | | | | none |
+
+**`not_run`:** full suite and Ubuntu CI (workflow rule 111); Linux test rows; the real `SystemRuntime` (process, HTTP, `nvidia-smi`) and every live cold-start or scale-to-zero run on the 8 GB profile and the H200; any GPU, network or paid call; mypy of the `tests/` tree (not part of the project gate; it reports 6 errors, 3 in the older `tests/config_factories.py` and 3 in `test_cold_start_harness.py` lines 252, 651, 652 from part 1b, none from this build).
+
+**Ignored local profiles that still lack the three keys (not edited, the PM or user adds them):** `configs/claude-vlm.local.yaml`; `configs/evaluation/r3-concept-eval-gemma2-gpu-wt.local.yaml`, `...-wt2.local.yaml`, `r3-ocr-o4-paddle-ocr.local.yaml`, `r3-ocr-o4-paddle-spotting.local.yaml`, `r3-ocr-o4-surya.local.yaml`, `r3-ocr-o4-vlm.local.yaml` (they live in the canonical checkout, not in this worktree). Add under `scaling:` the same three lines as `configs/dev.yaml`.
+
+**Changed files:** `src/image_correction/{config,service_demand (new),client_dispatch,endpoint_settings,sdk_dispatch,sam3_client,dino_identity_client,generation_http_client,openai_embeddings,qwen_client,service_signal_front,correction_jobs_api,cold_start_harness,cold_start_probe,flux2_private_http,gemini_reference_smoke,images_edit_served_evidence,qwen21_qualification}.py`; the 50 profiles; tests `test_scaling_scale_to_zero_choice` (new), `test_service_demand` (new), `test_cold_start_harness`, `test_auto_reference_off_golden`, `test_store_instance`, `support/config_effect_allowlist.py`, `fixtures/r3_depth_inventory.json`; docs `configs/README.md`, `contracts/README.md`, `docs/gpu-execution.md`, `docs/note/R3-service-scaling-design.md`, `tests/CPU_GPU_TEST_PLAN.md`, `implementation-notes.md`, this file. `service_signal_front.py` and this file stay `UU` until the PM stages them; scratch `.tmp/s6/` removed; nothing left running.
+
+#### Handoff
+
+- **Current status:** merge conflicts resolved, steps 2 and 4 built, the harness treats only exit 0 as a release, all checks above green; uncommitted, unstaged.
+- **What was already done:** parts 1 and 1b (recorder, wiring, harness, probes, owned deadlines) plus this build; docs updated once.
+- **What the next agent must do:** the PM stages the two `UU` files and commits; dispatch Ubuntu CI; add the three keys to the ignored local profiles above; the live 8 GB and H200 harness runs stay for a GPU round; review the delta if wanted (`service_demand.py`, `DispatchRun._note_demand`, `validate_scale_to_zero_choice`, the exit-5 branch).
+- **What must not be repeated:** the 2,414-test run and the 9 mutants, unless the files under "Changed files" change.
+- **Decisions pending user review (PM may change):** (1) the gauge label is the target service (`service="sam3"`), not the publishing process like the other gauges; (2) the five-name closed set covers the pooled clients only (editor routes and Images Generations keep `base_url`, no pool); (3) one process-wide gauge, exported only where a composition passes it (correction); (4) `min_replicas: 0` needs `idle_period_seconds >= 1` and `latency_gated` is refused at zero in the model validator, not only by the loader; (5) a `stopped_resident` cycle ends the run (an attached gateway always exits 5); (6) the host files carry no scaling keys.
