@@ -168,7 +168,7 @@ def test_image_geometry_drives_the_required_frame() -> None:
 
 
 def test_worker_frame_limit_is_bounded_by_the_protocol_only() -> None:
-    refused(worker_frame_max_bytes=512 * 1024 * 1024 + 1)
+    refused(worker_frame_max_bytes=2**32)
     refused(worker_frame_max_bytes=0)
 
 

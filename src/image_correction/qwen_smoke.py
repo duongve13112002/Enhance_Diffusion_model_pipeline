@@ -77,7 +77,7 @@ class VisionSmokeObservation(BaseModel):
 
     subject: Literal["fox", "car", "other"]
     dominant_color: str = Field(min_length=1, max_length=64)
-    object_count: StrictInt = Field(ge=0, le=100)
+    object_count: StrictInt = Field(ge=0)
 
 
 @dataclass(frozen=True, slots=True)

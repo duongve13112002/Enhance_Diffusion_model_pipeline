@@ -35,7 +35,6 @@ from pydantic import (
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.wait_limits import bounded_wait
 
-from .config import EDITOR_SOURCE_MAX_SIDE_LIMIT
 from .editor_model_packages import EditorModelPackageError
 from .editor_package_identity import (
     EditorPackageIdentity,
@@ -89,9 +88,6 @@ from .sam3_process_ownership import (
 _REPORT = "flux2-qualification.json"
 _FAILURE = "flux2-qualification-failure.json"
 _MAX_REPORT_BYTES = 4 * 1024 * 1024
-# Parser bound for report geometry (the editor schema limit). The qualified envelope
-# is the report's own exercised geometry, enforced against the profile at load.
-_MAX_REPORT_SIDE = EDITOR_SOURCE_MAX_SIDE_LIMIT
 _VRAM_RETURN_TOLERANCE_MIB = 64
 _CASE_NAMES = frozenset({"empty", "full", "partial", "batch_a", "batch_b"})
 _CASE_GROUPS = (("full",), ("partial",), ("empty",), ("batch_a", "batch_b"))
@@ -135,8 +131,8 @@ class Flux2CaseEvidence(_Model):
     mask_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     output_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     output_file: str = Field(pattern=r"^candidate-[a-z_]+\.png$")
-    width: StrictInt = Field(ge=1, le=_MAX_REPORT_SIDE)
-    height: StrictInt = Field(ge=1, le=_MAX_REPORT_SIDE)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
     elapsed_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
     mean_absolute_error: StrictFloat = Field(ge=0, le=255)
     inside_mask_mae: StrictFloat | None = Field(default=None, ge=0, le=255)
@@ -248,8 +244,8 @@ class Flux2QualificationReport(_Model):
     resource_envelope: ResourceEnvelopeEvidence
     source_file: Literal["source.png"]
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    source_width: StrictInt = Field(ge=16, le=_MAX_REPORT_SIDE)
-    source_height: StrictInt = Field(ge=16, le=_MAX_REPORT_SIDE)
+    source_width: StrictInt = Field(ge=16)
+    source_height: StrictInt = Field(ge=16)
     mask_convention: Literal["white pixels identify editable source pixels"]
     pixel_exact_supported: Literal[False]
     references_supported: Literal[False]

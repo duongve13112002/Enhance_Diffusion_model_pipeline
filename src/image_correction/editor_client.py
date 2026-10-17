@@ -20,7 +20,6 @@ from image_correction.wait_limits import bounded_wait
 from .auto_reference_access import explicit_bytes
 from .edit_compiler import compile_edit_instruction
 from .editor_contracts import (
-    MAX_CANDIDATE_IMAGE_BYTES,
     MAX_REFERENCES,
     EditorResult,
     EditorResultStatus,
@@ -159,24 +158,16 @@ class EditorExternalClientConfig:
             self.max_candidate_bytes,
             self.max_response_bytes,
         ):
-            if type(value) is not int or not 1 <= value <= 536_870_912:
+            if type(value) is not int or value < 1:
                 raise ValueError("external editor byte bound is invalid")
-        if (
-            type(self.max_concurrent_requests) is not int
-            or not 2 <= self.max_concurrent_requests <= 32
-        ):
+        if type(self.max_concurrent_requests) is not int or self.max_concurrent_requests < 2:
             raise ValueError("external editor concurrency is invalid")
-        if (
-            type(self.max_prompt_characters) is not int
-            or not 1_024 <= self.max_prompt_characters <= 65_536
-        ):
+        if type(self.max_prompt_characters) is not int or self.max_prompt_characters < 1_024:
             raise ValueError("external editor prompt bound is invalid")
-        if type(self.max_image_pixels) is not int or not 1 <= self.max_image_pixels <= 67_108_864:
+        if type(self.max_image_pixels) is not int or self.max_image_pixels < 1:
             raise ValueError("external editor pixel bound is invalid")
         if self.max_request_body_bytes < 2 * self.max_image_bytes:
             raise ValueError("external editor body bound cannot hold source and mask")
-        if self.max_candidate_bytes > MAX_CANDIDATE_IMAGE_BYTES:
-            raise ValueError("external editor candidate bound exceeds the contract")
         if self.max_response_bytes < editor_response_body_limit(self.max_candidate_bytes):
             raise ValueError("external editor response bound cannot hold a candidate")
         if (
@@ -184,7 +175,7 @@ class EditorExternalClientConfig:
             or type(self.reference_hard_limit) is not int
             or not 0 <= self.reference_hard_limit <= MAX_REFERENCES
             or type(self.max_total_reference_pixels) is not int
-            or not 1 <= self.max_total_reference_pixels <= 67_108_864
+            or self.max_total_reference_pixels < 1
             or (self.reference_contract_version == "0.1" and self.reference_hard_limit != 0)
         ):
             raise ValueError("external editor reference contract is invalid")
@@ -511,10 +502,7 @@ def editor_client_config_from_settings(
 def editor_response_body_limit(max_candidate_bytes: int) -> int:
     """Return the bounded JSON response capacity for one raw candidate."""
 
-    if (
-        type(max_candidate_bytes) is not int
-        or not 1 <= max_candidate_bytes <= MAX_CANDIDATE_IMAGE_BYTES
-    ):
+    if type(max_candidate_bytes) is not int or max_candidate_bytes < 1:
         raise ValueError("external editor candidate bound is invalid")
     return _base64_encoded_size(max_candidate_bytes) + _MAX_RESULT_METADATA_BYTES
 

@@ -150,6 +150,7 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
 )
 from image_correction.visual_verifier import VisualVerifier
+from image_correction.wait_limits import bounded_wait
 
 # Protocol-bound: the generator families of the enhancer templates and roster styles.
 FAMILY_FLUX2 = "flux2"
@@ -543,7 +544,7 @@ class ProductionGenerationStages:
     ) -> ReferenceVerificationResult:
         settings = self._settings.retrieval.reference_verification
         # Each call's timeout is bounded by both the stage budget and the job deadline.
-        stage_end = time.monotonic() + settings.timeout_seconds
+        stage_end = time.monotonic() + bounded_wait(settings.timeout_seconds)
 
         def remaining() -> float:
             return min(stage_end, context.deadline_monotonic) - time.monotonic()

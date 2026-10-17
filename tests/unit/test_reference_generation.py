@@ -89,9 +89,6 @@ from image_correction.reference_generation import (
     REFERENCE_CLIENT_CODES,
     REFERENCE_ERROR_CODES,
     REFERENCE_GENERATION_CAPABILITY,
-    REFERENCE_IMAGE_PIXELS_LIMIT,
-    REFERENCE_MAX_SIDE,
-    REFERENCE_TOTAL_PIXELS_LIMIT,
     REFERENCE_WIRE_MAX_IMAGES,
     ReferenceBinding,
     ReferenceGenerationClient,
@@ -923,7 +920,6 @@ def test_service_info_projection_refuses_malformed_reference_generation_and_glob
         {**good, "max_reference_images": REFERENCE_WIRE_MAX_IMAGES + 1},
         {**good, "max_reference_images": True},
         {**good, "max_total_pixels": 0},
-        {**good, "max_total_pixels": REFERENCE_TOTAL_PIXELS_LIMIT + 1},
         {**good, "max_total_pixels": 1.5},
         {**good, "declared_extension": {"canvas": "source"}},
         {**good, "declared_extension": {"canvas": "none", "extra": "x"}},
@@ -1305,15 +1301,15 @@ def test_qwen_backend_refuses_mixed_over_cap_disabled_and_size_policy(project_tm
         (True, 1),
         (1.0, 1),
         (1, 0),
-        (1, REFERENCE_TOTAL_PIXELS_LIMIT + 1),
         (1, True),
     ],
 )
 def test_limits_object_refuses_values_outside_the_protocol_bounds(count: Any, total: Any) -> None:
     with pytest.raises(ValueError, match="limits are invalid"):
         ReferenceGenerationLimits(max_images=count, max_total_pixels=total)
-    # Both bounds themselves are valid, and the private launch wire round-trips exactly.
-    top = ReferenceGenerationLimits(REFERENCE_WIRE_MAX_IMAGES, REFERENCE_TOTAL_PIXELS_LIMIT)
+    # The wire image-count bound is valid, the pixel budget has no source ceiling, and the
+    # private launch wire round-trips exactly.
+    top = ReferenceGenerationLimits(REFERENCE_WIRE_MAX_IMAGES, 10**18)
     assert ReferenceGenerationLimits.from_wire(top.to_wire()) == top
 
 
@@ -1397,24 +1393,22 @@ def test_wire_bound_is_the_qwen_artifact_ceiling(project_tmp: Path) -> None:
     assert pipe.calls == []
 
 
-def test_reference_literals_are_classified_named_constants() -> None:
-    """``32_768`` is the wire descriptor side bound, not a deployment choice (audit row)."""
+def test_reference_geometry_and_bytes_have_no_source_ceiling() -> None:
+    """The descriptor side and byte count echo profile values, so no constant caps them."""
 
-    assert REFERENCE_MAX_SIDE == 32_768
-    assert REFERENCE_IMAGE_PIXELS_LIMIT == 67_108_864 == 8192 * 8192
-    assert REFERENCE_TOTAL_PIXELS_LIMIT == REFERENCE_WIRE_MAX_IMAGES * REFERENCE_IMAGE_PIXELS_LIMIT
-    # A binding refuses a side above the bound and accepts exactly the bound.
     values = {
         "position": 1,
         "sha256": "0" * 64,
         "media_type": "image/png",
-        "width": REFERENCE_MAX_SIDE,
-        "height": 1,
-        "byte_count": 1,
+        "width": 10**9,
+        "height": 10**9,
+        "byte_count": 10**18,
     }
-    assert ReferenceBinding.model_validate(values).width == REFERENCE_MAX_SIDE
-    with pytest.raises(ValidationError):
-        ReferenceBinding.model_validate({**values, "width": REFERENCE_MAX_SIDE + 1})
+    binding = ReferenceBinding.model_validate(values)
+    assert (binding.width, binding.height, binding.byte_count) == (10**9, 10**9, 10**18)
+    for key in ("width", "height", "byte_count"):
+        with pytest.raises(ValidationError):
+            ReferenceBinding.model_validate({**values, key: 0})
 
 
 def test_edit_base_digests_ignore_the_reference_generation_limits(project_tmp: Path) -> None:
@@ -1919,7 +1913,6 @@ def test_listener_settings_validation() -> None:
         {**base, "max_reference_images": REFERENCE_WIRE_MAX_IMAGES + 1},
         {**base, "max_reference_images": True},
         {**base, "max_total_pixels": 0},
-        {**base, "max_total_pixels": REFERENCE_TOTAL_PIXELS_LIMIT + 1},
         {**base, "max_total_pixels": 1.5},
         {**base, "extra": 1},
     ):
@@ -1940,13 +1933,21 @@ def test_client_settings_validation_and_evidence_stability() -> None:
         {"max_reference_images": 11},
         {"max_reference_bytes": 0},
         {"max_reference_pixels": 0},
-        {"max_reference_pixels": REFERENCE_IMAGE_PIXELS_LIMIT + 1},
         {"max_total_pixels": 0},
-        {"max_total_pixels": REFERENCE_TOTAL_PIXELS_LIMIT + 1},
         {"enabled": "yes"},
     ):
         with pytest.raises(ValidationError):
             ReferenceGenerationClientSettings.model_validate({**CLIENT_BLOCK, **change})
+    # Pixel and byte budgets are profile values without a source ceiling.
+    large = ReferenceGenerationClientSettings.model_validate(
+        {
+            **CLIENT_BLOCK,
+            "max_reference_bytes": 10**18,
+            "max_reference_pixels": 10**18,
+            "max_total_pixels": 10**19,
+        }
+    )
+    assert large.max_total_pixels == 10**19
     # Enabling the capability never changes the text-generation deployment digest.
     assert client_settings().deployment() == client_config().deployment()
     assert "reference_generation" not in client_settings().model_dump()
@@ -2014,7 +2015,6 @@ def test_flux_listener_override_and_refusals() -> None:
     for bad in (
         enabled_variant(local, limit=REFERENCE_WIRE_MAX_IMAGES + 1),
         enabled_variant(local, total=0),
-        enabled_variant(local, total=REFERENCE_TOTAL_PIXELS_LIMIT + 1),
         {**enabled_variant(local), "images_generations": local.model_dump()["images_generations"]},
         enabled_variant(local, concurrency_mode="capacity_one"),
         enabled_variant(local, worker_max_frame_bytes=local.worker_max_frame_bytes),

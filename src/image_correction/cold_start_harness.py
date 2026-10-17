@@ -215,7 +215,7 @@ def owned_bounds(
         raise HarnessError("setup_refused")
     return OwnedBounds(
         startup_seconds=settings.startup_timeout_seconds,
-        shutdown_seconds=float(drain + graceful),
+        shutdown_seconds=float(bounded_wait(drain + graceful)),
         kill_seconds=settings.kill_timeout_seconds,
     )
 

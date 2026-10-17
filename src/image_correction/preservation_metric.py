@@ -100,17 +100,17 @@ class PreservationMetricParameters(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
 
     metric_id: StrictStr
-    tile_px: StrictInt = Field(ge=8, le=512)
-    exterior_margin_px: StrictInt = Field(ge=0, le=256)
+    tile_px: StrictInt = Field(ge=8)
+    exterior_margin_px: StrictInt = Field(ge=0)
     max_registration_shift_px: FiniteFloat = Field(ge=0.0, allow_inf_nan=False)
     registration_min_overlap_fraction: FiniteFloat = Field(gt=0.0, le=1.0)
     registration_trim_fraction: FiniteFloat = Field(ge=0.0, lt=0.5)
-    local_shift_radius_px: StrictInt = Field(ge=0, le=16)
+    local_shift_radius_px: StrictInt = Field(ge=0)
     colour_fit_trim_fraction: FiniteFloat = Field(ge=0.0, lt=0.5)
-    colour_fit_max_samples: StrictInt = Field(ge=1_024, le=16_777_216)
+    colour_fit_max_samples: StrictInt = Field(ge=1_024)
     max_colour_gain_deviation: FiniteFloat = Field(ge=0.0, le=1.0)
     max_colour_offset: FiniteFloat = Field(ge=0.0, le=255.0)
-    min_exterior_tiles: StrictInt = Field(ge=1, le=1_000_000)
+    min_exterior_tiles: StrictInt = Field(ge=1)
     # Every tile with a usable exterior pixel is scored for flags; it counts as clean evidence
     # only when its usable pixels cover at least this share of it.
     min_tile_exterior_fraction: FiniteFloat = Field(gt=0.0, le=1.0)

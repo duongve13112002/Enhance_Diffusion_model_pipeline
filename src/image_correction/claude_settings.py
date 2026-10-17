@@ -220,7 +220,7 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     sqlite_minimum_version: str
     sqlite_accepted_risk: str | None
     path: str = Field(min_length=1, max_length=512)
-    busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
+    busy_timeout_ms: StrictInt = Field(ge=1)
     max_successful_calls: StrictInt = Field(ge=1)
     max_api_errors: StrictInt = Field(ge=1)
     role_limits: ClaudeRoleLimits
@@ -566,8 +566,8 @@ class ClaudeSettings(ClaudeConfigModel):
     # Anthropic SDK retries per logical call (decision 321(2): configurable, default 0). The
     # ledger reserves 1 + this many calls and worst cases for every call before it is sent.
     sdk_max_retries: StrictInt = Field(ge=0)
-    max_response_bytes: StrictInt = Field(ge=1, le=1_048_576)
-    max_prompt_bytes: StrictInt = Field(ge=1, le=1_048_576)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_prompt_bytes: StrictInt = Field(ge=1)
     max_output_tokens: StrictInt = Field(ge=1)
     thinking_mode: Literal["default", "adaptive", "disabled", "enabled"]
     thinking_budget_tokens: StrictInt | None = Field(ge=1024)

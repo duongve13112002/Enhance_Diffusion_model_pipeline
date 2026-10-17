@@ -64,7 +64,6 @@ from .editor_concurrency_smoke import run_sdxl_editor_service_concurrency_smoke
 from .endpoint_settings import set_section_url
 from .images_edit_endpoint import IMAGES_EDIT_PATH
 from .images_edit_qualification import (
-    MAX_POLL_MILLISECONDS,
     MIN_POLL_MILLISECONDS,
     ImagesEditQualificationError,
     _boundary_transport,
@@ -291,8 +290,8 @@ class QualificationSettings(StrictModel):
     prompt: str = Field(min_length=1, max_length=16384, repr=False)
     seed: StrictInt = Field(ge=0, le=2_147_483_647)
     strength: float = Field(gt=0, lt=1)
-    rounds: StrictInt = Field(ge=1, le=8)
-    poll_milliseconds: StrictInt = Field(ge=MIN_POLL_MILLISECONDS, le=MAX_POLL_MILLISECONDS)
+    rounds: StrictInt = Field(ge=1)
+    poll_milliseconds: StrictInt = Field(ge=MIN_POLL_MILLISECONDS)
 
 
 class JobInput(StrictModel):
@@ -301,9 +300,9 @@ class JobInput(StrictModel):
 
 
 class ProbeSettings(StrictModel):
-    request_count: StrictInt = Field(ge=1, le=32)
-    width: StrictInt = Field(ge=64, le=1536, multiple_of=8)
-    height: StrictInt = Field(ge=64, le=1536, multiple_of=8)
+    request_count: StrictInt = Field(ge=1)
+    width: StrictInt = Field(ge=64, multiple_of=8)
+    height: StrictInt = Field(ge=64, multiple_of=8)
     deadline_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     prompt: str = Field(min_length=1, max_length=512, repr=False)
 
@@ -330,7 +329,7 @@ class LauncherSettings(StrictModel):
     jobs_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     gpu_return_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     gpu_probe_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
-    gpu_memory_tolerance_mib: StrictInt = Field(ge=0, le=1024)
+    gpu_memory_tolerance_mib: StrictInt = Field(ge=0)
     lease_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Compatibility default; the opt-in policy never advertises guaranteed coverage.
     lease_budget_policy: Literal["guaranteed", "best_effort"] = "guaranteed"
@@ -338,8 +337,8 @@ class LauncherSettings(StrictModel):
     service_lease_timeout_seconds: dict[str, StrictFloat] | None = None
     observation_window_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     observation_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
-    concurrency: StrictInt = Field(ge=2, le=32)
-    job_count: StrictInt = Field(ge=2, le=64)
+    concurrency: StrictInt = Field(ge=2)
+    job_count: StrictInt = Field(ge=2)
     jobs: tuple[JobInput, ...]
     sam_probe: ProbeSettings
     editor_probe: EditorProbeSettings

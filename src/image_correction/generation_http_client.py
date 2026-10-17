@@ -202,8 +202,8 @@ class GenerationHttpClientSettings(FrozenConfigModel):
     read_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     request_deadline_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     retry_backoff_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
-    max_receipt_bytes: StrictInt = Field(ge=4_096, le=268_435_456)
-    max_image_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+    max_receipt_bytes: StrictInt = Field(ge=4_096)
+    max_image_bytes: StrictInt = Field(ge=1_024)
 
     @model_validator(mode="before")
     @classmethod

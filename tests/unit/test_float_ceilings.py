@@ -312,7 +312,16 @@ def test_sdk_millisecond_timeout_is_an_integer_the_platform_can_honour(module_na
 def test_bounded_offset_keeps_a_present_day_datetime_in_range() -> None:
     assert bounded_offset(60.0) == 60.0
     assert bounded_offset(1e300) == DATETIME_OFFSET_MAX_SECONDS
-    assert datetime.now(UTC) + timedelta(seconds=bounded_offset(1e300)) > datetime.now(UTC)
+    now = datetime.now(UTC)
+    assert now + timedelta(seconds=bounded_offset(1e300)) > now
+    # A retention cutoff is ``now - offset``: it must stay in range too (C-A capped at year 9999).
+    assert now - timedelta(seconds=bounded_offset(1e300)) < now
+    assert datetime(8997, 1, 1, tzinfo=UTC) + timedelta(seconds=DATETIME_OFFSET_MAX_SECONDS) < (
+        datetime.max.replace(tzinfo=UTC)
+    )
+    assert datetime(1003, 12, 31, tzinfo=UTC) - timedelta(seconds=DATETIME_OFFSET_MAX_SECONDS) > (
+        datetime.min.replace(tzinfo=UTC)
+    )
 
 
 # --- the sink ledger -----------------------------------------------------------------------

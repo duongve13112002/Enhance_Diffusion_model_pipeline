@@ -1659,7 +1659,6 @@ def test_segmentation_rejects_insecure_or_sequential_profiles(
         ({"worker_kill_seconds": 0.0}, None),
         ({"worker_shutdown_seconds": 60.1}, None),
         ({"worker_max_frame_bytes": True}, None),
-        ({"worker_max_frame_bytes": 536_870_913}, None),
         ({"worker_max_frame_bytes": 33_554_431}, None),
         ({}, {"cpu_threads": 0}),
         ({}, {"cpu_threads": True}),
@@ -1956,8 +1955,8 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
 
     invalid_values: dict[str, tuple[object, ...]] = {
         "include_source_image": ("false", 0, None),
-        "max_atomic_excerpt_units": (0, 65, True, 4.0),
-        "min_blocking_uncovered_run_units": (0, 65, True, 2.0),
+        "max_atomic_excerpt_units": (0, True, 4.0),
+        "min_blocking_uncovered_run_units": (0, True, 2.0),
         "max_uncovered_unit_fraction": (-0.1, 1.0, True, "0.34"),
         "audit_protocol": ("free_form", "", None),
     }

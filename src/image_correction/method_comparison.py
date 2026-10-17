@@ -47,6 +47,7 @@ from image_correction.claude_settings import CLAUDE_ESCALATION_CALL_ROLES, Claud
 from image_correction.config import RuntimeSettings
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPathError, ProjectPaths
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.verifier_switch import (
     DECISION_198,
     HumanLabel,
@@ -331,7 +332,7 @@ class ComparisonSpec(_Strict):
     schema_id: Literal["method-comparison-spec/1"] = Field(alias="schema")
     latency_target_seconds: float = Field(gt=0, allow_inf_nan=False)
     target_percentile: Literal[50, 95]
-    small_n_threshold: int = Field(ge=1, le=10_000)
+    small_n_threshold: int = Field(ge=1)
     # A JSON array becomes the tuple (strict mode refuses a list); each run stays strict.
     runs: tuple[ComparisonRunSpec, ...] = Field(min_length=1, max_length=MAX_RUNS, strict=False)
 
@@ -404,7 +405,7 @@ def _no_constant(_name: str) -> Any:
 def _read_document(path: Path, *, limit: int, code: str) -> Any:
     try:
         with path.open("rb") as handle:
-            data = handle.read(limit + 1)
+            data = read_at_most(handle, limit + 1)
     except OSError:
         raise ComparisonError(f"{code}_unreadable") from None
     if len(data) > limit:

@@ -47,7 +47,6 @@ EMBEDDING_PROBE_REVISION: Literal["openai_embeddings_probe_v2"] = "openai_embedd
 EMBEDDING_ROLE_PROBE_REVISION: Literal["openai_embeddings_role_probe_v1"] = (
     "openai_embeddings_role_probe_v1"
 )
-MAX_EMBEDDING_DIMENSIONS = 65_536
 
 
 def _unique_service_info_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -135,17 +134,17 @@ class OpenAIEmbeddingConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_operational_bounds(self) -> OpenAIEmbeddingConfig:
-        if self.dimensions is not None and not 1 <= self.dimensions <= MAX_EMBEDDING_DIMENSIONS:
-            raise ValueError("dimensions is outside its finite supported range")
-        integer_bounds = {
-            "max_batch_size": (self.max_batch_size, 1, 2_048),
-            "max_concurrent_requests": (self.max_concurrent_requests, 2, 1_024),
-            "max_input_characters": (self.max_input_characters, 1, 16_777_216),
-            "max_response_bytes": (self.max_response_bytes, 1, 268_435_456),
+        if self.dimensions is not None and self.dimensions < 1:
+            raise ValueError("dimensions is below its supported minimum 1")
+        integer_floors = {
+            "max_batch_size": (self.max_batch_size, 1),
+            "max_concurrent_requests": (self.max_concurrent_requests, 2),
+            "max_input_characters": (self.max_input_characters, 1),
+            "max_response_bytes": (self.max_response_bytes, 1),
         }
-        for name, (value, lower, upper) in integer_bounds.items():
-            if not lower <= value <= upper:
-                raise ValueError(f"{name} is outside its finite supported range")
+        for name, (value, lower) in integer_floors.items():
+            if value < lower:
+                raise ValueError(f"{name} is below its supported minimum {lower}")
         if not math.isfinite(self.request_timeout_seconds) or self.request_timeout_seconds <= 0.0:
             raise ValueError("request_timeout_seconds must be finite and positive")
         if self.transport_retries < 0:
@@ -209,10 +208,10 @@ class EmbeddingProbeEvidence(BaseModel):
 
     @model_validator(mode="after")
     def validate_observation(self) -> EmbeddingProbeEvidence:
-        if not 1 <= self.dimensions <= MAX_EMBEDDING_DIMENSIONS:
-            raise ValueError("dimensions is outside its finite supported range")
-        if not 1 <= self.observed_batch_size <= 2_048:
-            raise ValueError("observed_batch_size is outside its finite supported range")
+        if self.dimensions < 1:
+            raise ValueError("dimensions is below its supported minimum 1")
+        if self.observed_batch_size < 1:
+            raise ValueError("observed_batch_size is below its supported minimum 1")
         return self
 
 
@@ -303,10 +302,10 @@ class EmbeddingRoleProbeEvidence(BaseModel):
 
     @model_validator(mode="after")
     def validate_observation(self) -> EmbeddingRoleProbeEvidence:
-        if not 1 <= self.dimensions <= MAX_EMBEDDING_DIMENSIONS:
-            raise ValueError("dimensions is outside its finite supported range")
-        if not 1 <= self.observed_batch_size <= 2_048:
-            raise ValueError("observed_batch_size is outside its finite supported range")
+        if self.dimensions < 1:
+            raise ValueError("dimensions is below its supported minimum 1")
+        if self.observed_batch_size < 1:
+            raise ValueError("observed_batch_size is below its supported minimum 1")
         if tuple(role.input_kind for role in self.roles) != _PROBED_ROLES:
             raise ValueError("a role probe exercises exactly the query and document roles")
         if self.roles[0].vectors_sha256 == self.roles[1].vectors_sha256:
@@ -1258,9 +1257,7 @@ def _validate_embedding_response(
                 "embedding_vector_invalid",
                 "Embedding response vector is invalid.",
             )
-        if len(raw_vector) > MAX_EMBEDDING_DIMENSIONS or (
-            expected_dimensions is not None and len(raw_vector) != expected_dimensions
-        ):
+        if expected_dimensions is not None and len(raw_vector) != expected_dimensions:
             raise OpenAIEmbeddingError(
                 "embedding_dimension_mismatch",
                 "Embedding response dimensions are inconsistent.",

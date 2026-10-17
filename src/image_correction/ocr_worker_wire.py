@@ -13,11 +13,12 @@ import json
 import struct
 from typing import Any, BinaryIO, Final
 
+from image_correction.wait_limits import UINT32_MAX
+
 VERSION: Final = "ocr-worker-1"
-# Protocol-bound parser memory bound, not the wire limit (the 4-byte length prefix alone allows
-# just under 4 GiB): one frame is held in memory whole while it is parsed, so a profile chooses
-# the actual limit, which may not exceed this.
-MAX_FRAME_BYTES: Final = 512 * 1024 * 1024
+# Protocol-bound: the 4-byte length prefix (``!I``) allows just under 4 GiB. One frame is held in
+# memory whole while it is parsed, so a profile chooses the actual limit, up to this width.
+MAX_FRAME_BYTES: Final = UINT32_MAX
 MAX_GENERATION: Final = 2**63 - 1
 # Protocol-bound parser limit on nesting inside a frame.
 MAX_DEPTH: Final = 16

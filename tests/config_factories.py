@@ -32,7 +32,6 @@ from image_correction.config import (
 )
 from image_correction.correction_api import CorrectionApiLimits, create_correction_app
 from image_correction.editor_client import EditorExternalClientConfig
-from image_correction.editor_contracts import MAX_CANDIDATE_IMAGE_BYTES
 from image_correction.editor_package_identity import (
     PACKAGE_IDENTITY_SCHEMA,
     EditorPackageIdentity,
@@ -58,10 +57,7 @@ from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, ArtifactPla
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientConfig as RuntimeQwenClientConfig
 from image_correction.qwen_service import QwenServerConfig
-from image_correction.requirement_planner import (
-    MAX_PLANNER_RESPONSE_BYTES,
-    RequirementPlannerService,
-)
+from image_correction.requirement_planner import RequirementPlannerService
 from image_correction.resource_settings import ResourceSettings
 from image_correction.sam3_client import Sam3ExternalClientConfig
 from image_correction.vlm_evidence import EvidenceWriteFailurePolicy, VlmCompletionEvidenceSink
@@ -303,7 +299,7 @@ def make_gemini_editor_settings(**kwargs: Any) -> GeminiEditorSettings:
                 "max_concurrency": 2,
                 "max_reference_images": 4,
                 "max_input_image_bytes": 16_777_216,
-                "max_candidate_bytes": MAX_CANDIDATE_IMAGE_BYTES,
+                "max_candidate_bytes": 64 * 1024 * 1024,
                 "max_output_pixels": 4_194_304,
                 "max_total_input_bytes": 256 * 1024 * 1024,
                 "max_safe_transport_attempts": 1,
@@ -320,7 +316,7 @@ def make_gemini_planner_settings(**kwargs: Any) -> GeminiFlashLitePlannerSetting
                 "model_id": GEMINI_FLASH_LITE_PLANNER_MODEL,
                 "secret_path": ".secrets/gemini.api-key",
                 "timeout_seconds": 120.0,
-                "max_response_bytes": MAX_PLANNER_RESPONSE_BYTES,
+                "max_response_bytes": 1_048_576,
                 "sampling_temperature": None,
             },
         )
@@ -345,7 +341,7 @@ def make_requirement_planner_service[PlannerT: RequirementPlannerService](
                 "max_queue_size": 8,
                 "timeout_seconds": 120.0,
                 "cleanup_timeout_seconds": 25.0,
-                "max_response_bytes": MAX_PLANNER_RESPONSE_BYTES,
+                "max_response_bytes": 1_048_576,
             },
         )
     )

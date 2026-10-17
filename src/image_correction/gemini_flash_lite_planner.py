@@ -41,7 +41,6 @@ from image_correction.requirement_ledger import (
     RequirementPlannerPayload,
 )
 from image_correction.requirement_planner import (
-    MAX_PLANNER_RESPONSE_BYTES,
     PlannerDeploymentMode,
     PlannerImage,
     PlannerProviderCompletion,
@@ -104,10 +103,10 @@ class GeminiFlashLitePlannerSettings(BaseModel):
     model_id: StrictStr
     secret_path: str = Field(min_length=1, max_length=512)
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    max_response_bytes: StrictInt = Field(ge=1, le=MAX_PLANNER_RESPONSE_BYTES)
+    max_response_bytes: StrictInt = Field(ge=1)
     sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
-    max_output_tokens: StrictInt = Field(ge=1, le=65_536)
+    max_output_tokens: StrictInt = Field(ge=1)
 
     @field_validator("model_id")
     @classmethod

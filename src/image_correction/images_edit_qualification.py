@@ -79,7 +79,7 @@ import httpx
 from PIL import Image, ImageChops, ImageStat
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
@@ -200,7 +200,6 @@ from .reference_downscale import (
 from .reference_generation import (
     CANVAS_NONE,
     REFERENCE_GENERATION_CAPABILITY,
-    REFERENCE_TOTAL_PIXELS_LIMIT,
     REFERENCE_WIRE_MAX_IMAGES,
 )
 from .reference_prompt_compiler import QWEN_IMAGE_INDEXED_V1, compile_qwen_indexed_instruction
@@ -228,7 +227,6 @@ IMPLEMENTATION_FILES = MICRO_BATCH_IMPLEMENTATION_FILES
 # Protocol-bound parser limit of this driver's service-info reads.
 MAX_SERVICE_INFO_BYTES = 4 * 1024 * 1024
 MIN_POLL_MILLISECONDS = 50
-MAX_POLL_MILLISECONDS = 5_000
 MAX_CONCURRENT_ROUNDS = 8
 MAX_SEED = 0x7FFF_FFFF_FFFF_FFFF
 MAX_CPU_SAMPLES = 100_000
@@ -682,9 +680,7 @@ def plan_images_edit_qualification(
     paths = resolved.project_paths
     if type(concurrent_rounds) is not int or not 1 <= concurrent_rounds <= MAX_CONCURRENT_ROUNDS:
         raise ImagesEditQualificationError("concurrent round count is outside its bound")
-    if type(poll_milliseconds) is not int or not (
-        MIN_POLL_MILLISECONDS <= poll_milliseconds <= MAX_POLL_MILLISECONDS
-    ):
+    if type(poll_milliseconds) is not int or poll_milliseconds < MIN_POLL_MILLISECONDS:
         raise ImagesEditQualificationError("poll interval is outside its bound")
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
         raise ImagesEditQualificationError("seed is outside its bound")
@@ -832,7 +828,7 @@ def plan_images_edit_qualification(
         rounds=concurrent_rounds,
         request_timeout_seconds=binding.request_timeout_seconds,
         settle_timeout_seconds=teardown,
-        poll_seconds=poll_milliseconds / 1_000,
+        poll_seconds=milliseconds_to_seconds(poll_milliseconds),
         max_response_bytes=binding.max_response_bytes,
         max_image_pixels=min(binding.max_output_pixels, local.max_image_pixels),
         api_key=api_key,
@@ -1952,7 +1948,7 @@ def _project_reference_generation(value: Any) -> dict[str, Any]:
         mode = _info_value(mode, _INFO_GENERATION_MODES, f"{field_name}.generation_mode")
     if not 1 <= projected["max_reference_images"] <= REFERENCE_WIRE_MAX_IMAGES:
         _refuse(f"{field_name}.max_reference_images")
-    if not 1 <= projected["max_total_pixels"] <= REFERENCE_TOTAL_PIXELS_LIMIT:
+    if projected["max_total_pixels"] < 1:
         _refuse(f"{field_name}.max_total_pixels")
     projected["declared_extension"] = {CANVAS_FIELD: CANVAS_NONE}
     projected["generation_mode"] = mode

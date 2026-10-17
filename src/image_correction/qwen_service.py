@@ -44,7 +44,7 @@ from image_correction.resources import (
     ResourceWaitError,
     residency_from_execution,
 )
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import INT32_MAX, bounded_wait
 
 from .owned_service_events import StartupReason, emit_failure
 from .service_cold_start import LoadReading, combine_loads
@@ -112,15 +112,16 @@ class QwenServerConfig:
             raise ValueError("Qwen service port is invalid")
         if not self.model_alias or len(self.model_alias) > 128:
             raise ValueError("Qwen model alias is invalid")
+        # No source ceiling on the context or image token budget (decision 315): llama.cpp
+        # takes a larger context than the GGUF was trained on and the profile chooses it.
         integer_bounds = (
-            # Artifact-bound: the pinned GGUF's ``qwen35.context_length`` (B3 R11).
-            (self.context_size, 1_024, 262_144),
+            (self.context_size, 1_024, None),
             (self.parallel_slots, 2, 16),
-            (self.image_min_tokens, 1, 16_384),
-            (self.image_max_tokens, 1, 16_384),
+            (self.image_min_tokens, 1, None),
+            (self.image_max_tokens, 1, None),
         )
         if any(
-            type(value) is not int or not minimum <= value <= maximum
+            type(value) is not int or value < minimum or (maximum is not None and value > maximum)
             for value, minimum, maximum in integer_bounds
         ):
             raise ValueError("Qwen server resource setting is invalid")
@@ -135,8 +136,8 @@ class QwenServerConfig:
             raise ValueError("Qwen image token range is invalid")
         if type(self.thinking) is not bool or type(self.reasoning_budget_tokens) is not int:
             raise ValueError("Qwen reasoning controls have invalid types")
-        if not 0 <= self.reasoning_budget_tokens <= 65_536:
-            raise ValueError("Qwen reasoning budget is outside its bounded range")
+        if self.reasoning_budget_tokens < 0:
+            raise ValueError("Qwen reasoning budget must not be negative")
         if self.thinking and self.reasoning_budget_tokens == 0:
             raise ValueError("thinking Qwen requires a positive reasoning budget")
         if not self.thinking and self.reasoning_budget_tokens != 0:
@@ -180,7 +181,7 @@ class QwenServerConfig:
         elif self.tensor_split is not None:
             raise ValueError("Qwen tensor weights require tensor split mode")
         if self.main_gpu is not None:
-            if type(self.main_gpu) is not int or not 0 <= self.main_gpu <= 255:
+            if type(self.main_gpu) is not int or not 0 <= self.main_gpu <= INT32_MAX:
                 raise ValueError("Qwen main GPU index is invalid")
             if self.split_mode not in {"none", "row"}:
                 raise ValueError("Qwen main GPU is supported only for none or row split mode")

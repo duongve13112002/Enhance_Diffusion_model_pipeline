@@ -8,6 +8,7 @@ import os
 import stat
 from collections.abc import Callable
 from pathlib import Path
+from typing import BinaryIO
 
 _BOUNDED_READ_CHUNK_BYTES = 1_048_576
 _REPARSE_POINT_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -15,6 +16,26 @@ _REPARSE_POINT_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 # (Linux man-pages 6.19); FUSE and network filesystems use the generic "not supported"
 # codes. Any other failure still fails closed, only with a less specific message.
 _NO_HARD_LINK_ERRNOS = frozenset({errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS})
+
+
+def read_at_most(stream: BinaryIO, size: int) -> bytes:
+    """Read up to ``size`` bytes in bounded chunks.
+
+    ``BufferedReader.read(n)`` allocates its result for ``n`` up front: ``MemoryError`` from about
+    10**12 and ``OverflowError`` above ``2**63 - 1`` even on a ten-byte file (measured, CPython
+    3.12 / Windows 11). A size that comes from a profile limit (``limit + 1``) must never become
+    that allocation, so the read loops over chunks of ``_BOUNDED_READ_CHUNK_BYTES``.
+    """
+
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining > 0:
+        chunk = stream.read(min(remaining, _BOUNDED_READ_CHUNK_BYTES))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
 
 
 class ProjectArtifactSizeError(ValueError):

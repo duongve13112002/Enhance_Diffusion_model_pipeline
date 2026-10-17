@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 from .concurrency import (
     ConcurrencySnapshot,
@@ -233,8 +233,8 @@ class Sam3ServiceConfig:
             raise ValueError("SAM 3 batch size exceeds concurrent admission")
         if self.worker_count > self.max_concurrent_requests:
             raise ValueError("SAM 3 worker count exceeds concurrent admission")
-        if not 0 <= self.batch_window_seconds <= 1:
-            raise ValueError("SAM 3 batch window must be in [0, 1]")
+        if not math.isfinite(self.batch_window_seconds) or self.batch_window_seconds < 0:
+            raise ValueError("SAM 3 batch window must be finite and not negative")
         if not math.isfinite(self.request_deadline_seconds) or self.request_deadline_seconds <= 0:
             raise ValueError("SAM 3 request deadline must be finite and positive")
         if (
@@ -919,7 +919,7 @@ def sam3_service_config_from_settings(resolved: object) -> Sam3ServiceConfig:
         max_queue_size=settings.max_queue_depth,
         max_batch_size=settings.max_batch_size,
         max_concurrent_requests=settings.max_concurrent_requests,
-        batch_window_seconds=settings.batch_window_milliseconds / 1_000,
+        batch_window_seconds=milliseconds_to_seconds(settings.batch_window_milliseconds),
         request_deadline_seconds=settings.request_deadline_seconds,
         worker_startup_timeout_seconds=settings.worker_startup_timeout_seconds,
         max_image_pixels=settings.max_image_pixels,

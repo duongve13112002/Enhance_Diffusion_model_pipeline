@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Callable, Hashable, Sequence
@@ -195,9 +196,10 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
         if (
             not isinstance(batch_window_seconds, (int, float))
             or isinstance(batch_window_seconds, bool)
-            or not 0 <= batch_window_seconds <= 1
+            or not math.isfinite(batch_window_seconds)
+            or batch_window_seconds < 0
         ):
-            raise ValueError("batch window must be between zero and one second")
+            raise ValueError("batch window must be finite and not negative")
         self._processor = processor
         self._max_queue_size = max_queue_size
         self._max_batch_size = max_batch_size

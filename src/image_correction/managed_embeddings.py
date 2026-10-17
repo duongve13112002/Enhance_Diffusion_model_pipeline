@@ -32,7 +32,7 @@ from image_correction.gpu_lease import (
     GpuLeaseConflictError,
     LeasedBackendFactory,
 )
-from image_correction.openai_embeddings import MAX_EMBEDDING_DIMENSIONS, EmbeddingBatchResult
+from image_correction.openai_embeddings import EmbeddingBatchResult
 from image_correction.resource_settings import ResourceSettings
 from image_correction.resources import validate_inprocess_embedding_precision
 from image_correction.service_cold_start import LoadReading
@@ -79,7 +79,7 @@ class ManagedEmbeddingSettings(BaseModel):
     project_root: Path
     snapshot_path: Path
     allow_download: Literal[False]
-    dimensions: StrictInt = Field(ge=1, le=MAX_EMBEDDING_DIMENSIONS)
+    dimensions: StrictInt = Field(ge=1)
     instruction: str | None = Field(min_length=1, max_length=4_096)
     query_prompt_name: str | None = None
     document_prompt_name: str | None = None
@@ -96,12 +96,12 @@ class ManagedEmbeddingSettings(BaseModel):
     allow_tf32: StrictBool
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"]
     # Artifact-bound: the approved embedding models' context length (embedding_families).
-    max_length_tokens: StrictInt = Field(ge=1, le=32_768)
-    max_batch_inputs: StrictInt = Field(ge=1, le=2_048)
-    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
-    max_queue_requests: StrictInt = Field(ge=2, le=4_096)
-    max_input_characters: StrictInt = Field(ge=1, le=16_777_216)
-    max_total_characters: StrictInt = Field(ge=1, le=67_108_864)
+    max_length_tokens: StrictInt = Field(ge=1)
+    max_batch_inputs: StrictInt = Field(ge=1)
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    max_queue_requests: StrictInt = Field(ge=2)
+    max_input_characters: StrictInt = Field(ge=1)
+    max_total_characters: StrictInt = Field(ge=1)
     request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     backend_close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)

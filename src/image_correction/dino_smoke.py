@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.wait_limits import bounded_wait
 
 from .dino_artifacts import DinoError, read_metadata
@@ -104,7 +105,7 @@ def run_smoke(settings: DinoSettings, paths: ProjectPaths, args: argparse.Namesp
     inputs = []
     for path in image_paths:
         with path.open("rb") as handle:
-            raw = handle.read(settings.max_image_bytes + 1)
+            raw = read_at_most(handle, settings.max_image_bytes + 1)
         if len(raw) > settings.max_image_bytes or path.suffix.lower() not in media:
             raise DinoError("image_too_large")
         inputs.append(

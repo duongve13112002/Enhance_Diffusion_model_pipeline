@@ -279,8 +279,8 @@ class AutoThresholdSet(_AutoModel):
 
     version: Literal["auto-threshold-set-v4"]
     min_dense_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
-    per_keyword_max_references: StrictInt = Field(ge=1, le=16)
-    candidate_window: StrictInt = Field(ge=1, le=10_000)
+    per_keyword_max_references: StrictInt = Field(ge=1)
+    candidate_window: StrictInt = Field(ge=1)
     min_rights_validity_seconds: StrictInt = Field(ge=0)
     max_blob_bytes: StrictInt = Field(ge=1)
     allowed_media_types: tuple[str, ...] = Field(min_length=1)
@@ -290,7 +290,7 @@ class AutoThresholdSet(_AutoModel):
     dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
     embedding_model: str = Field(min_length=1, max_length=256)
     embedding_revision: str = Field(min_length=1, max_length=256)
-    dimensions: StrictInt = Field(ge=1, le=65_536)
+    dimensions: StrictInt = Field(ge=1)
     embedding_identity: EmbeddingRunIdentity
     record_text_form: TextProjection
     lexical_form: LexicalForm

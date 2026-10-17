@@ -30,7 +30,7 @@ from image_correction.sqlite_driver import (
     SqliteIdentity,
     SqlitePolicy,
 )
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_int32, bounded_wait, milliseconds_to_seconds
 
 # Storage-bound: a role limit is bound as an SQLite parameter, so it must fit the signed 64-bit
 # integer. Every role's ceiling is the user's configured value (image edit ``max_calls_per_run``,
@@ -147,8 +147,8 @@ class GeminiCallLedger:
         if type(allow_inactive_planner_history) is not bool:
             raise ValueError("Inactive planner history mode must be a boolean")
         self._allow_inactive_planner_history = allow_inactive_planner_history
-        if type(busy_timeout_ms) is not int or not 1 <= busy_timeout_ms <= 60_000:
-            raise ValueError("Gemini ledger busy timeout must be between 1 and 60000 ms")
+        if type(busy_timeout_ms) is not int or busy_timeout_ms < 1:
+            raise ValueError("Gemini ledger busy timeout must be a positive number of ms")
         self._busy_timeout_ms = busy_timeout_ms
         if not require_existing:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -377,7 +377,7 @@ class GeminiCallLedger:
             connection = self._sqlite.connect(
                 current.as_uri() + "?mode=rw" if self._require_existing else current,
                 uri=self._require_existing,
-                timeout=bounded_wait(self._busy_timeout_ms / 1_000),
+                timeout=bounded_wait(milliseconds_to_seconds(self._busy_timeout_ms)),
                 isolation_level=None,
             )
         except (OSError, self._sqlite.Error) as error:
@@ -394,7 +394,7 @@ class GeminiCallLedger:
                 if row != [(self._SCHEMA_VERSION, self._expected_instance_id)]:
                     raise GeminiCallLedgerError("Gemini call ledger provisioned identity changed")
             self._validate_open_database(connection, pre_connect=pre_connect)
-            connection.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms}")
+            connection.execute(f"PRAGMA busy_timeout = {bounded_int32(self._busy_timeout_ms)}")
             return connection
         except BaseException:
             connection.close()
@@ -529,7 +529,7 @@ class GeminiCallLedger:
         self._record_committed_generation(generation, token=token)
 
     def _initialize(self) -> str:
-        deadline = time.monotonic() + self._busy_timeout_ms / 1_000
+        deadline = time.monotonic() + milliseconds_to_seconds(self._busy_timeout_ms)
         with self._connection() as connection:
             self._enable_wal_before_deadline(connection, deadline)
             remaining_ms = math.ceil((deadline - time.monotonic()) * 1_000)
@@ -537,7 +537,9 @@ class GeminiCallLedger:
                 raise GeminiCallLedgerError(
                     "Gemini call ledger bootstrap exceeded its busy deadline"
                 )
-            connection.execute(f"PRAGMA busy_timeout = {min(remaining_ms, self._busy_timeout_ms)}")
+            connection.execute(
+                f"PRAGMA busy_timeout = {bounded_int32(min(remaining_ms, self._busy_timeout_ms))}"
+            )
             try:
                 connection.execute("BEGIN IMMEDIATE")
             except self._sqlite.OperationalError as error:

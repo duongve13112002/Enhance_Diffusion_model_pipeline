@@ -41,7 +41,6 @@ from image_correction.config import (
 from image_correction.contracts import ImageSize, require_supported_cloud_logical_calls
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.editor_contracts import (
-    MAX_CANDIDATE_IMAGE_BYTES,
     CancellationSupport,
     CanvasMode,
     ConcurrencyEvidence,
@@ -111,12 +110,12 @@ class GeminiEditorSettings(BaseModel):
     # Model-bound: must be an output size the reviewed model documents.
     output_resolution: StrictInt
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    max_concurrency: StrictInt = Field(ge=2, le=32)
+    max_concurrency: StrictInt = Field(ge=2)
     max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
-    max_input_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
-    max_candidate_bytes: StrictInt = Field(ge=1, le=MAX_CANDIDATE_IMAGE_BYTES)
-    max_output_pixels: StrictInt = Field(ge=1, le=16_777_216)
-    max_total_input_bytes: StrictInt = Field(ge=1, le=512 * 1024 * 1024)
+    max_input_image_bytes: StrictInt = Field(ge=1)
+    max_candidate_bytes: StrictInt = Field(ge=1)
+    max_output_pixels: StrictInt = Field(ge=1)
+    max_total_input_bytes: StrictInt = Field(ge=1)
     # Counted attempts per logical call: 1 + the profile's ``transport_retries`` (decision
     # 319(7)); each attempt after the first needs a recorded RATE_LIMITED response and a free
     # unit of the role's call limit.

@@ -14,6 +14,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.safe_artifact_io import read_at_most
 
 from .config import (
     OFFLINE_ARTIFACT_LOADING,
@@ -151,15 +152,15 @@ class _CliResultModel(BaseModel):
 
 class EditorLiveSmokeResult(_CliResultModel):
     passed: StrictBool
-    case_count: StrictInt = Field(ge=1, le=64)
+    case_count: StrictInt = Field(ge=1)
     concurrent_overlap_observed: StrictBool
     service_stopped: StrictBool
 
 
 class VerifyReplayResult(_CliResultModel):
     passed: StrictBool
-    verification_count: StrictInt = Field(ge=1, le=10_000)
-    luna_replay_count: StrictInt = Field(ge=0, le=10_000)
+    verification_count: StrictInt = Field(ge=1)
+    luna_replay_count: StrictInt = Field(ge=0)
 
     @model_validator(mode="after")
     def validate_counts(self) -> VerifyReplayResult:
@@ -1830,7 +1831,7 @@ def _correction_review_register(args: argparse.Namespace) -> int:
         )
         maximum = correction.service.max_metadata_bytes
         with decision_path.open("rb") as decision_file:
-            payload = decision_file.read(maximum + 1)
+            payload = read_at_most(decision_file, maximum + 1)
         decision = parse_operator_review_decision(payload, max_bytes=maximum)
         if decision.actor_id != correction.service.development_actor_id:
             raise OperatorReviewError("review actor differs from the local service actor")
@@ -1885,7 +1886,7 @@ def _correction_support_preview(args: argparse.Namespace) -> int:
             args.preview_request, approved_directories={"runs"}, require_exists=True
         )
         with path.open("rb") as handle:
-            data = handle.read(correction.service.max_metadata_bytes + 1)
+            data = read_at_most(handle, correction.service.max_metadata_bytes + 1)
         if len(data) > correction.service.max_metadata_bytes:
             raise OperatorReviewError("support preview packet exceeds the configured bound")
         packet = parse_support_preview_request(
@@ -1952,7 +1953,7 @@ def _correction_relation_envelope_proposal(args: argparse.Namespace) -> int:
             args.proposal_request, approved_directories={"runs"}, require_exists=True
         )
         with path.open("rb") as handle:
-            data = handle.read(correction.service.max_metadata_bytes + 1)
+            data = read_at_most(handle, correction.service.max_metadata_bytes + 1)
         packet = parse_relation_proposal_request(
             data, max_bytes=correction.service.max_metadata_bytes
         )
@@ -2027,7 +2028,7 @@ def _correction_review_fork(args: argparse.Namespace) -> int:
         )
         maximum = correction.service.max_metadata_bytes
         with packet_path.open("rb") as packet_file:
-            payload = packet_file.read(maximum + 1)
+            payload = read_at_most(packet_file, maximum + 1)
         packet = parse_reviewed_fork_packet(payload, max_bytes=maximum)
         if (
             not isinstance(packet, PlacementAcceptancePacket)
@@ -2210,7 +2211,7 @@ def _correction_placement_final_count(args: argparse.Namespace) -> int:
         )
         maximum = correction.service.max_metadata_bytes
         with path.open("rb") as handle:
-            payload = handle.read(maximum + 1)
+            payload = read_at_most(handle, maximum + 1)
         if len(payload) > maximum:
             raise OperatorReviewError("final count attestation exceeds the configured bound")
         composition = correction_production_from_settings(resolved)

@@ -563,7 +563,12 @@ def run_dump(
     sizes: dict[str, tuple[int, int]] = {}
     for item in plan.images:
         payload = read_image(
-            paths, item.path, item.sha256, item.role, segmentation.max_image_pixels
+            paths,
+            item.path,
+            item.sha256,
+            item.role,
+            segmentation.max_image_pixels,
+            segmentation.max_image_bytes,
         )
         sizes[item.sha256] = (payload.descriptor.size.width, payload.descriptor.size.height)
     output = resolve_inside(paths, dump.output, DUMP_DIRECTORIES)
@@ -707,7 +712,12 @@ def run_dump(
                 break
             try:
                 data = read_image(
-                    paths, work.path, work.sha256, work.role, segmentation.max_image_pixels
+                    paths,
+                    work.path,
+                    work.sha256,
+                    work.role,
+                    segmentation.max_image_pixels,
+                    segmentation.max_image_bytes,
                 ).data
             except CountQualificationError as error:
                 writer.write(

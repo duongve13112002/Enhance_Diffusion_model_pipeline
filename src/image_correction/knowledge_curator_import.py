@@ -98,6 +98,7 @@ from image_correction.references import (
     TransferPolicy,
 )
 from image_correction.rights_classes import MAX_RIGHTS_CLASSES, validate_rights_class_name
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.wp8_contracts import WP8ContractError, load_strict_yaml
 
 PROFILE_SCHEMA_VERSION = "knowledge-curator-import-v1"
@@ -683,7 +684,7 @@ def inspect_image_file(
 
     try:
         with path.open("rb") as handle:
-            data = handle.read(limits.max_asset_bytes + 1)
+            data = read_at_most(handle, limits.max_asset_bytes + 1)
     except OSError:
         return None, ("file_unreadable", "the image file could not be read")
     if len(data) > limits.max_asset_bytes:
@@ -790,7 +791,7 @@ def plan_folder_import(
     if not source_root.is_dir() or not catalogue_path.is_file():
         raise CuratorImportError("the source must be a folder and the catalogue a file")
     with catalogue_path.open("rb") as handle:
-        data = handle.read(profile.max_catalogue_bytes + 1)
+        data = read_at_most(handle, profile.max_catalogue_bytes + 1)
     rows, issues = parse_catalogue(data, profile)
     catalogue_sha = hashlib.sha256(data).hexdigest()
     origin = {

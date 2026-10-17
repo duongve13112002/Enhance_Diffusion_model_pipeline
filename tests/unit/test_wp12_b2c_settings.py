@@ -16,7 +16,6 @@ import yaml
 from pydantic import ValidationError
 
 from image_correction.config import (
-    EDITOR_SOURCE_MAX_PIXELS_LIMIT,
     FLUX_REFERENCE_MAX_PIXELS,
     PROJECT_EDITOR_RUNTIME_ID,
     RuntimeSettings,
@@ -140,9 +139,9 @@ def test_binding_cap_above_the_listener_cap_is_refused() -> None:
     _refused(payload, "binding reference cap exceeds its managed editor")
 
 
-@pytest.mark.parametrize("ceiling", [1_048_576, 4_194_304, EDITOR_SOURCE_MAX_PIXELS_LIMIT])
+@pytest.mark.parametrize("ceiling", [1_048_576, 4_194_304, 67_108_864, 10**12])
 def test_raw_reference_ceiling_accepts_a_non_default_value(ceiling: int) -> None:
-    """Decision 63: the raw ceiling is profile data between the cap and the parser bound."""
+    """Decision 63: the raw ceiling is profile data above the cap; no source constant bounds it."""
 
     for profile, section in ((R1_PRIVATE, None), (VLLM_OMNI, "openai_images")):
         payload = _raw(profile)
@@ -162,7 +161,6 @@ def test_raw_reference_ceiling_accepts_a_non_default_value(ceiling: int) -> None
     [
         (None, "max_raw_reference_pixels is required by, and only valid with"),
         (1_048_575, "max_raw_reference_pixels is outside its supported range"),
-        (EDITOR_SOURCE_MAX_PIXELS_LIMIT + 1, "max_raw_reference_pixels is outside its"),
         ("16777216", "valid integer"),
     ],
 )

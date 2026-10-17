@@ -78,6 +78,7 @@ from image_correction.requirement_ledger import (
     LedgerStatus,
     RequirementLedger,
 )
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamProvenance
 from image_correction.wait_limits import bounded_offset
 
@@ -895,7 +896,9 @@ def publish_pending_placement(
             if not path.is_relative_to(run_root):
                 raise ValueError("placement response belongs to another run")
             with path.open("rb") as response_file:
-                response_bytes = response_file.read(correction.service.max_metadata_bytes + 1)
+                response_bytes = read_at_most(
+                    response_file, correction.service.max_metadata_bytes + 1
+                )
         if (
             len(response_bytes) > correction.service.max_metadata_bytes
             or hashlib.sha256(response_bytes).hexdigest() != digest
@@ -1076,7 +1079,7 @@ class PlacementSourceAttestation(_PlacementData):
     source_instances: Annotated[
         tuple[SourceInstanceAttestation, ...], Field(max_length=MAX_EXISTING_INSTANCES)
     ]
-    unlisted_source_instances: int | None = Field(ge=0, le=1_000)
+    unlisted_source_instances: int | None = Field(ge=0)
 
 
 class PlacementAttestationRecord(_PlacementData):

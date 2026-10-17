@@ -83,7 +83,7 @@ class IndexEmbeddingRequest(BaseModel):
 
     model: str = Field(min_length=1, max_length=256)
     revision: str = Field(min_length=1, max_length=256)
-    dimensions: StrictInt = Field(ge=1, le=65_536)
+    dimensions: StrictInt = Field(ge=1)
     input_kind: Literal["document"]
     texts: tuple[str, ...] = Field(min_length=1, max_length=10_000)
 

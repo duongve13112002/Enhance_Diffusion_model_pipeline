@@ -103,7 +103,7 @@ class CorrectionUserMaskPart(CorrectionJobsApiModel):
 
     role: str = Field(min_length=1, max_length=32)
     media_type: str = Field(min_length=1, max_length=64)
-    byte_count: StrictInt = Field(ge=1, le=134_217_728)
+    byte_count: StrictInt = Field(ge=1)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
@@ -113,7 +113,7 @@ class CorrectionJobSubmissionEnvelope(CorrectionJobsApiModel):
     request: CorrectionRequest | CorrectionRequestV06 = Field(discriminator="schema_version")
     reference_bundle: FrozenReferenceBundle | None = None
     source_media_type: Literal["image/png", "image/jpeg", "image/webp"]
-    source_byte_count: StrictInt = Field(ge=1, le=134_217_728)
+    source_byte_count: StrictInt = Field(ge=1)
     user_mask: CorrectionUserMaskPart | None = None
 
 

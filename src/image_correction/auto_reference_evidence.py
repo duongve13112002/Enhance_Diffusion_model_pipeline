@@ -397,7 +397,7 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     audit_template_sha256: Sha256Digest | None = None
     # Every received audit reply, including one carried by a failed call (T9); each
     # digest names a stored ``auto_reference_reply`` job artifact.
-    audit_calls: StrictInt = Field(ge=0, le=64)
+    audit_calls: StrictInt = Field(ge=0)
     audit_response_sha256s: tuple[Sha256Digest, ...] = Field(default=(), max_length=64)
     # Enabled multi-pass binds the planning debit; legacy/off evidence omits this field.
     execution_extra_vlm_calls_remaining: StrictInt | None = Field(
@@ -547,7 +547,7 @@ class AutoReferenceAllocation(AutoEvidenceModel):
     record_id: str = Field(min_length=1, max_length=256)
     reference_asset_id: RegistryId
     blob_id: Sha256Digest
-    rank: StrictInt = Field(ge=1, le=16)
+    rank: StrictInt = Field(ge=1)
     outcome: AllocationOutcome
 
 
@@ -582,8 +582,8 @@ class AutoReferenceOverlay(AutoEvidenceModel):
     service_id: RegistryId
     capability_id: RegistryId
     cloud_route: bool
-    route_max_reference_images: StrictInt = Field(ge=0, le=64)
-    cap: StrictInt = Field(ge=0, le=64)
+    route_max_reference_images: StrictInt = Field(ge=0)
+    cap: StrictInt = Field(ge=0)
     assignments: tuple[AutoEditAssignment, ...] = Field(max_length=512)
     allocations: tuple[AutoReferenceAllocation, ...] = Field(max_length=MAX_AUTO_ALLOCATIONS)
     identity_targets: tuple[AutoIdentityTarget, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
@@ -629,7 +629,7 @@ class AutoReferenceRecord(AutoEvidenceModel):
     evidence: AutoReferenceEvidence
     overlay: AutoReferenceOverlay
     identity_template_sha256: Sha256Digest | None = None
-    identity_calls: StrictInt = Field(ge=0, le=64)
+    identity_calls: StrictInt = Field(ge=0)
     identity_response_sha256s: tuple[Sha256Digest, ...] = Field(default=(), max_length=64)
     identity: tuple[AutoIdentityJudgement, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
     cap_reasons: tuple[RegistryId, ...] = Field(max_length=32)

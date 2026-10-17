@@ -47,7 +47,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.language_tables import language_data_binding_bytes
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 from .auto_reference_access import explicit_bytes
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
@@ -1169,14 +1169,19 @@ def run_flux_http_qualification(
                 raise FluxHttpError("FLUX HTTP server exited before readiness")
             try:
                 before = _service_info(
-                    binding.base_url, route.http_qualification.readiness_poll_milliseconds / 1_000
+                    binding.base_url,
+                    milliseconds_to_seconds(route.http_qualification.readiness_poll_milliseconds),
                 )
                 break
             except (httpx.HTTPError, ValueError) as error:
                 if time.monotonic() >= start_deadline:
                     raise FluxHttpError("FLUX HTTP server readiness expired") from error
                 time.sleep(
-                    bounded_wait(route.http_qualification.readiness_poll_milliseconds / 1_000)
+                    bounded_wait(
+                        milliseconds_to_seconds(
+                            route.http_qualification.readiness_poll_milliseconds
+                        )
+                    )
                 )
         _require_service_info(before, binding)
         if _json_sha256(before.get("capacity")) != capacity_sha256:
@@ -1194,7 +1199,9 @@ def run_flux_http_qualification(
             job,
             samples,
             rss_samples,
-            poll_seconds=route.http_qualification.readiness_poll_milliseconds / 1_000,
+            poll_seconds=milliseconds_to_seconds(
+                route.http_qualification.readiness_poll_milliseconds
+            ),
             reference_request=reference_request,
         )
         expected_requests = 2 + (reference_request is not None)
@@ -1204,7 +1211,9 @@ def run_flux_http_qualification(
             expected_requests,
             request_timeout=local.end_to_end_deadline_seconds,
             settle_seconds=route.http_qualification.teardown_timeout_seconds,
-            poll_seconds=route.http_qualification.readiness_poll_milliseconds / 1_000,
+            poll_seconds=milliseconds_to_seconds(
+                route.http_qualification.readiness_poll_milliseconds
+            ),
         )
         _require_service_info(after_info, binding)
         if _json_sha256(after_info.get("capacity")) != capacity_sha256:
@@ -1284,7 +1293,11 @@ def run_flux_http_qualification(
     samples.append(after_gpu)
     return_deadline = time.monotonic() + route.http_qualification.teardown_timeout_seconds
     while not _resources_returned(baseline, after_gpu) and time.monotonic() < return_deadline:
-        time.sleep(bounded_wait(route.http_qualification.readiness_poll_milliseconds / 1_000))
+        time.sleep(
+            bounded_wait(
+                milliseconds_to_seconds(route.http_qualification.readiness_poll_milliseconds)
+            )
+        )
         after_gpu = _gpu_sample(gpu_id)
         samples.append(after_gpu)
     if (
@@ -1680,7 +1693,7 @@ def _exercise_http_callers(
         deadline = (
             time.monotonic()
             + local.end_to_end_deadline_seconds
-            + local.batch_window_milliseconds / 1_000
+            + milliseconds_to_seconds(local.batch_window_milliseconds)
         )
         try:
             while any(thread.is_alive() for thread in threads):

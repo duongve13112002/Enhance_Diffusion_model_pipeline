@@ -235,24 +235,17 @@ def test_image_payload_rejects_hash_size_role_and_byte_bound_mismatches() -> Non
         ImagePayload(descriptor=descriptor, data=b"abc")
     with pytest.raises(ValidationError, match="byte count"):
         ImagePayload(descriptor=descriptor, data=b"abcd")
-    with pytest.raises(ValidationError, match="role-specific"):
-        ImageDescriptor(
-            image_id="reference-1",
-            role=ImageRole.REFERENCE,
-            sha256="a" * 64,
-            media_type=ImageMediaType.PNG,
-            size=ImageSize(width=1, height=1),
-            byte_count=32 * 1024 * 1024 + 1,
-        )
-    with pytest.raises(ValidationError, match="dimensions"):
-        ImageDescriptor(
-            image_id="source-oversized",
-            role=ImageRole.SOURCE,
+    # Source, reference and candidate bytes and sides are profile values: no source ceiling.
+    for role in (ImageRole.REFERENCE, ImageRole.SOURCE):
+        descriptor = ImageDescriptor(
+            image_id="large-image",
+            role=role,
             sha256="a" * 64,
             media_type=ImageMediaType.PNG,
             size=ImageSize(width=32_769, height=1),
-            byte_count=1,
+            byte_count=32 * 1024 * 1024 + 1,
         )
+        assert descriptor.byte_count == 32 * 1024 * 1024 + 1
 
     payload = request_payload()
     payload["source"] = image_payload("source-image", ImageRole.REFERENCE)

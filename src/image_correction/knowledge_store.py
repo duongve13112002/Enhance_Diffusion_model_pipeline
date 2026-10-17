@@ -56,7 +56,12 @@ from image_correction.sqlite_driver import (
     SqliteIdentity,
     SqlitePolicy,
 )
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import (
+    SQLITE_COUNT_LIMIT_MAX,
+    bounded_int32,
+    bounded_wait,
+    milliseconds_to_seconds,
+)
 
 _SAFE_OPERATION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _BLOB_SHARD_HEX_CHARS = 2
@@ -120,7 +125,7 @@ class KnowledgeStoreLimits(BaseModel):
     sqlite_policy: SqlitePolicy
     busy_timeout_ms: StrictInt = Field(gt=0)
     max_records_per_transaction: StrictInt = Field(gt=0)
-    max_read_records: StrictInt = Field(gt=0)
+    max_read_records: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
     max_read_connections: StrictInt = Field(gt=0)
     max_write_connections: StrictInt = Field(gt=0)
     # safety-bound: the store only removes its own temporary blob files; a committed
@@ -636,7 +641,9 @@ class KnowledgeStore:
         semaphore: threading.BoundedSemaphore,
         label: str,
     ) -> Iterator[None]:
-        acquired = semaphore.acquire(timeout=bounded_wait(self._limits.busy_timeout_ms / 1000.0))
+        acquired = semaphore.acquire(
+            timeout=bounded_wait(milliseconds_to_seconds(self._limits.busy_timeout_ms))
+        )
         if not acquired:
             raise KnowledgeStoreLimitError(f"knowledge {label} concurrency is saturated")
         try:
@@ -663,14 +670,16 @@ class KnowledgeStore:
         try:
             connection = self._sqlite.connect(
                 uri,
-                timeout=bounded_wait(self._limits.busy_timeout_ms / 1000.0),
+                timeout=bounded_wait(milliseconds_to_seconds(self._limits.busy_timeout_ms)),
                 isolation_level=None,
                 uri=True,
             )
         except self._sqlite.Error:
             self._poison_database_identity("knowledge database could not be opened safely")
         try:
-            connection.execute(f"PRAGMA busy_timeout = {self._limits.busy_timeout_ms}")
+            connection.execute(
+                f"PRAGMA busy_timeout = {bounded_int32(self._limits.busy_timeout_ms)}"
+            )
             connection.execute("PRAGMA foreign_keys = ON")
             self._validate_database_binding(connection, opening=True)
         except BaseException:

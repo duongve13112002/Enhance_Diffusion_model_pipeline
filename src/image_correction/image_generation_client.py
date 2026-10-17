@@ -54,9 +54,9 @@ class GenerationClientSettings(GenerationModel):
     ]
     request: GenerationSettings | FluxGenerationSettings
     request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
-    max_concurrent_requests: StrictInt = Field(ge=1, le=1024)
-    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
-    max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
+    max_concurrent_requests: StrictInt = Field(ge=1)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_candidate_bytes: StrictInt = Field(ge=1)
     # Optional ``reference_generation`` capability of the Images Edit endpoint (R3
     # GEN-WIRE). Absent or disabled means the capability is not advertised; it is outside
     # ``deployment()`` so the text-generation qualification bytes do not change.

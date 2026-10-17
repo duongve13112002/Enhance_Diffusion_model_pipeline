@@ -163,13 +163,9 @@ class Sam3ExternalClientConfig:
             self.max_request_body_bytes,
             self.max_response_bytes,
         ):
-            if type(value) is not int or value < 1 or value > 536_870_912:
+            if type(value) is not int or value < 1:
                 raise ValueError("external SAM 3 byte budget is invalid")
-        if (
-            type(self.max_image_pixels) is not int
-            or self.max_image_pixels < 1
-            or self.max_image_pixels > 67_108_864
-        ):
+        if type(self.max_image_pixels) is not int or self.max_image_pixels < 1:
             raise ValueError("external SAM 3 pixel budget is invalid")
         if self.max_request_body_bytes < self.max_image_bytes:
             raise ValueError("external SAM 3 request budget is smaller than its image budget")

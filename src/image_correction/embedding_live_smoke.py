@@ -92,7 +92,7 @@ class SemanticPairEvidence(BaseModel):
 class CudaMemoryEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    device_id: StrictInt = Field(ge=0, le=63)
+    device_id: StrictInt = Field(ge=0)
     allocated_bytes: StrictInt = Field(ge=0)
     reserved_bytes: StrictInt = Field(ge=0)
     peak_allocated_bytes: StrictInt = Field(ge=0)
@@ -111,7 +111,7 @@ class HostMemoryEvidence(BaseModel):
 class GpuEnvironmentEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    device_id: StrictInt = Field(ge=0, le=63)
+    device_id: StrictInt = Field(ge=0)
     name: str = Field(min_length=1, max_length=256)
     total_bytes: StrictInt = Field(ge=1)
     compute_capability: str = Field(pattern=r"^[0-9]{1,2}\.[0-9]{1,2}$")
@@ -139,7 +139,7 @@ class EmbeddingLiveSmokeEvidence(BaseModel):
     artifact_manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     model: str
     revision: str = Field(pattern=r"^[0-9a-f]{40}$")
-    dimensions: StrictInt = Field(ge=1, le=65_536)
+    dimensions: StrictInt = Field(ge=1)
     device_ids: tuple[str, ...] = Field(min_length=1)
     query_count: Literal[4]
     document_count: Literal[8]
@@ -161,7 +161,7 @@ class EmbeddingLiveSmokeEvidence(BaseModel):
     baseline_host: HostMemoryEvidence
     peak_host: HostMemoryEvidence
     after_close_host: HostMemoryEvidence
-    idle_ram_tolerance_bytes: StrictInt = Field(ge=0, le=1_073_741_824)
+    idle_ram_tolerance_bytes: StrictInt = Field(ge=0)
     ram_released: StrictBool
     runtime_environment: RuntimeEnvironmentEvidence
     evidence_path: str

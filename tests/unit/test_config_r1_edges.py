@@ -585,14 +585,6 @@ def test_gemini_editor_budget_and_retry_contracts_are_explicit(
         ({"provider_id": "bad provider"}, "provider_id is invalid"),
         ({"fixed_output_width": 1_024}, "must be configured together"),
         (
-            {"fixed_output_width": 16_385, "fixed_output_height": 1_024},
-            "width is outside its finite supported range",
-        ),
-        (
-            {"fixed_output_width": 1_024, "fixed_output_height": 16_385},
-            "height is outside its finite supported range",
-        ),
-        (
             {"fixed_output_width": 4_096, "fixed_output_height": 4_097},
             "geometry exceeds the output pixel budget",
         ),
@@ -686,7 +678,6 @@ def test_single_candidate_policy_refuses_a_fallback_list() -> None:
     [
         (0, "greater_than_equal"),
         (-1, "greater_than_equal"),
-        (101, "less_than_equal"),
         (3.0, "int_type"),
         (3.5, "int_type"),
         ("3", "int_type"),

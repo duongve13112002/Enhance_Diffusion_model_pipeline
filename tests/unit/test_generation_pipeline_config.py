@@ -86,7 +86,7 @@ def test_every_deadline_must_be_declared(field: str) -> None:
 
 
 @pytest.mark.parametrize("field", list(generation_deadlines_payload()))
-@pytest.mark.parametrize("value", [0, -1, 86_401, True, 60.0, "60", None])
+@pytest.mark.parametrize("value", [0, -1, True, 60.0, "60", None])
 def test_deadlines_refuse_out_of_range_and_non_integer_values(field: str, value: object) -> None:
     with pytest.raises(ValidationError, match=field):
         deadlines(**{field: value})
@@ -136,15 +136,11 @@ def test_every_store_setting_must_be_declared(field: str) -> None:
     ("updates", "message"),
     [
         ({"busy_timeout_ms": 0}, "busy_timeout_ms"),
-        ({"busy_timeout_ms": 60_001}, "busy_timeout_ms"),
         ({"idempotency_ttl_seconds": 0}, "idempotency_ttl_seconds"),
-        ({"idempotency_ttl_seconds": 31_536_001}, "idempotency_ttl_seconds"),
         ({"retention_seconds": 0}, "retention_seconds"),
         ({"retention_seconds": -1}, "retention_seconds"),
-        ({"retention_seconds": 31_536_001}, "retention_seconds"),
         ({"retention_seconds": True}, "retention_seconds"),
         ({"max_recovery_jobs": 0}, "max_recovery_jobs"),
-        ({"max_recovery_jobs": 100_001}, "max_recovery_jobs"),
         ({"max_recovery_jobs": 1.5}, "max_recovery_jobs"),
     ],
 )
@@ -162,7 +158,7 @@ def test_the_interruption_policy_defaults_to_fail_and_resume_is_accepted() -> No
     assert store(max_resumes_per_job=10).max_resumes_per_job == 10
 
 
-@pytest.mark.parametrize("value", [-1, 11, 101, True, 1.5, "2", None])
+@pytest.mark.parametrize("value", [-1, True, 1.5, "2", None])
 def test_the_resume_budget_refuses_values_outside_its_bound(value: object) -> None:
     with pytest.raises(ValidationError, match="max_resumes_per_job"):
         store(max_resumes_per_job=value)
@@ -243,19 +239,14 @@ def test_every_admission_setting_must_be_declared(field: str) -> None:
     ("updates", "message"),
     [
         ({"max_concurrent_jobs": 1}, "max_concurrent_jobs"),
-        ({"max_concurrent_jobs": 65}, "max_concurrent_jobs"),
         ({"max_queue_jobs": -1}, "max_queue_jobs"),
-        ({"max_queue_jobs": 4_097}, "max_queue_jobs"),
         ({"max_concurrent_heavy_stages": 0}, "max_concurrent_heavy_stages"),
-        ({"max_concurrent_heavy_stages": 65}, "max_concurrent_heavy_stages"),
         ({"max_concurrent_heavy_stages": True}, "max_concurrent_heavy_stages"),
         ({"generator_busy_retries": -1}, "generator_busy_retries"),
-        ({"generator_busy_retries": 11}, "generator_busy_retries"),
         ({"generator_busy_backoff_seconds": 0.0}, "generator_busy_backoff_seconds"),
         ({"generator_busy_backoff_seconds": float("inf")}, "generator_busy_backoff_seconds"),
         ({"generator_busy_backoff_seconds": float("nan")}, "generator_busy_backoff_seconds"),
         ({"max_prompt_characters": 0}, "max_prompt_characters"),
-        ({"max_prompt_characters": 65_537}, "max_prompt_characters"),
         ({"max_prompt_characters": True}, "max_prompt_characters"),
         ({"max_prompt_characters": 8.5}, "max_prompt_characters"),
     ],
@@ -263,6 +254,22 @@ def test_every_admission_setting_must_be_declared(field: str) -> None:
 def test_admission_refuses_invalid_values(updates: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         admission(**updates)
+
+
+def test_generation_limits_above_the_former_ceilings_are_profile_values() -> None:
+    big = 10**12
+    assert deadlines(job_seconds=big, generation_seconds=86_401).generation_seconds == 86_401
+    assert deadlines(job_seconds=big, verification_seconds=big // 2).job_seconds == big
+    assert store(busy_timeout_ms=60_001).busy_timeout_ms == 60_001
+    assert store(idempotency_ttl_seconds=31_536_001).idempotency_ttl_seconds == 31_536_001
+    assert store(retention_seconds=big).retention_seconds == big
+    assert store(max_recovery_jobs=100_001).max_recovery_jobs == 100_001
+    assert store(max_resumes_per_job=101).max_resumes_per_job == 101
+    assert admission(max_queue_jobs=4_097).max_queue_jobs == 4_097
+    assert admission(max_prompt_characters=65_537).max_prompt_characters == 65_537
+    assert admission(generator_busy_retries=11).generator_busy_retries == 11
+    assert acceptance(max_identity_references_per_call=65).max_identity_references_per_call == 65
+    assert acceptance(max_identity_extra_calls=9).max_identity_extra_calls == 9
 
 
 @pytest.mark.parametrize("seconds", [61.0, 1e9, 1e18])
@@ -301,10 +308,8 @@ def test_every_identity_cap_must_be_declared(field: str) -> None:
     ("updates", "message"),
     [
         ({"max_identity_references_per_call": 0}, "max_identity_references_per_call"),
-        ({"max_identity_references_per_call": 65}, "max_identity_references_per_call"),
         ({"max_identity_references_per_call": True}, "max_identity_references_per_call"),
         ({"max_identity_extra_calls": -1}, "max_identity_extra_calls"),
-        ({"max_identity_extra_calls": 9}, "max_identity_extra_calls"),
         ({"max_identity_extra_calls": 1.0}, "max_identity_extra_calls"),
     ],
 )

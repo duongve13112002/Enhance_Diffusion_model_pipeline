@@ -63,7 +63,7 @@ from image_correction.sqlite_driver import (
     SqliteIdentity,
     SqlitePolicy,
 )
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX, bounded_wait
 
 _TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 _SQLITE_PROGRESS_OPCODES = 1_000
@@ -115,7 +115,7 @@ class HybridRetrievalSettings(BaseModel):
     snapshot_path: Path
     embedding_model: str
     embedding_revision: str
-    dimensions: StrictInt = Field(ge=1, le=65_536)
+    dimensions: StrictInt = Field(ge=1)
     lexical_backend: Literal["sqlite_fts5"]
     text_projection: TextProjection
     lexical_form: LexicalForm
@@ -127,9 +127,9 @@ class HybridRetrievalSettings(BaseModel):
     fusion_algorithm: Literal["weighted_sum_v1"]
     lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
     dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
-    candidate_limit: StrictInt = Field(ge=1, le=10_000)
-    per_requirement_limit: StrictInt = Field(ge=1, le=1_000)
-    max_query_characters: StrictInt = Field(ge=1, le=1_048_576)
+    candidate_limit: StrictInt = Field(ge=1, le=SQLITE_COUNT_LIMIT_MAX)
+    per_requirement_limit: StrictInt = Field(ge=1)
+    max_query_characters: StrictInt = Field(ge=1)
     sqlite_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @field_validator("embedding_model")

@@ -135,7 +135,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.user_mask import USER_MASK_EDITOR_UNSUPPORTED, order_routes_for_user_mask
 from image_correction.vlm_prompts import ImageManifestEntry
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_int32, bounded_wait
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
@@ -1346,16 +1346,15 @@ def _qwen_route_budget_fits(
         sizing = None
         if getattr(contract, "condition_size_policy", "runtime_default") != "runtime_default":
             # Route input limits are enforced again by the adapter and managed
-            # admission. Here the same exact plan supplies pre-review RoPE frames.
-            from .config import EDITOR_SOURCE_MAX_PIXELS_LIMIT, EDITOR_SOURCE_MAX_SIDE_LIMIT
-
+            # admission. Here the same exact plan supplies pre-review RoPE frames, so it carries
+            # no geometry bound of its own: no source constant stands in for a profile value.
             sizing = prompt_sizing_plan(
                 contract,
                 condition_sizes=(sent, *reference_sizes),
                 target_size=sent,
-                max_side=EDITOR_SOURCE_MAX_SIDE_LIMIT,
-                max_pixels=EDITOR_SOURCE_MAX_PIXELS_LIMIT,
-                max_reference_pixels=EDITOR_SOURCE_MAX_PIXELS_LIMIT * route.max_reference_images,
+                max_side=None,
+                max_pixels=None,
+                max_reference_pixels=None,
             )
         route.counter.check(
             prompt,
@@ -1452,10 +1451,10 @@ def serve_correction_jobs(
         host=service.bind_host,
         port=service.port,
         workers=LISTENER_SERVER_WORKERS,
-        backlog=service.server_backlog,
+        backlog=bounded_int32(service.server_backlog),
         # No uvicorn ``limit_concurrency``: it counts every open connection, signal polls
         # included. The dispatcher's own admission (HTTP 429) is the cap.
-        timeout_keep_alive=service.keep_alive_timeout_seconds,
+        timeout_keep_alive=int(bounded_wait(service.keep_alive_timeout_seconds)),
         timeout_graceful_shutdown=int(bounded_wait(service.graceful_shutdown_seconds)),
         access_log=service.access_log_enabled,
         server_header=service.server_header_enabled,

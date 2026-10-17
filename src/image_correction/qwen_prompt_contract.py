@@ -94,7 +94,7 @@ class QwenPromptContract(BaseModel):
                 )
         elif (
             self.condition_resolution is None
-            or not 256 <= self.condition_resolution <= 2048
+            or self.condition_resolution < 256
             or self.condition_resolution % 32
         ):
             raise ValueError("Qwen condition resolution is outside its supported range")

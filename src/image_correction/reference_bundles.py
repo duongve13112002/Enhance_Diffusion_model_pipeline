@@ -48,11 +48,11 @@ class ReferenceBundleSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     contract_version: Literal["reference_bundle_v1"]
-    max_entries: StrictInt = Field(ge=1, le=10_000)
-    max_entries_per_requirement: StrictInt = Field(ge=1, le=1_000)
+    max_entries: StrictInt = Field(ge=1)
+    max_entries_per_requirement: StrictInt = Field(ge=1)
     cloud_projection_enabled: StrictBool
     require_cloud_retention_permission: StrictBool
-    max_age_seconds: StrictInt = Field(ge=1, le=31_536_000)
+    max_age_seconds: StrictInt = Field(ge=1)
 
     @model_validator(mode="after")
     def validate_limits(self) -> ReferenceBundleSettings:

@@ -53,7 +53,7 @@ from pydantic import (
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.language_tables import language_data_binding_bytes
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 from .concurrency import (
     ConcurrencySnapshot,
@@ -672,8 +672,8 @@ class Qwen21CaseEvidence(_Model):
     output_sha256: str = Field(pattern=_SHA)
     provenance_file: Literal["provenance-instruction.json", "provenance-reference.json"]
     provenance_sha256: str = Field(pattern=_SHA)
-    width: StrictInt = Field(ge=1, le=16_384)
-    height: StrictInt = Field(ge=1, le=16_384)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
     startup_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
     inference_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
     wall_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
@@ -782,8 +782,8 @@ class Qwen21QualificationReport(_Model):
     resource_envelope: ResourceEnvelopeEvidence
     source_file: Literal["source.png"]
     source_sha256: str = Field(pattern=_SHA)
-    source_width: StrictInt = Field(ge=16, le=16_384)
-    source_height: StrictInt = Field(ge=16, le=16_384)
+    source_width: StrictInt = Field(ge=16)
+    source_height: StrictInt = Field(ge=16)
     reference_files: tuple[str, ...] = Field(max_length=9)
     reference_sha256s: tuple[str, ...] = Field(max_length=9)
     mask_transport: Literal["none"]
@@ -791,8 +791,8 @@ class Qwen21QualificationReport(_Model):
     pixel_exact_supported: Literal[False]
     raw_candidate_only: Literal[True]
     output_alpha_policy: Literal["rgba_flattened_over_white"]
-    condition_resolution: StrictInt = Field(ge=256, le=2_048)
-    inference_steps: StrictInt = Field(ge=1, le=100)
+    condition_resolution: StrictInt = Field(ge=256)
+    inference_steps: StrictInt = Field(ge=1)
     use_kv_cache: bool
     # The header-only GGUF closure; a safetensors package is proven by its own preflight.
     component_closure: Qwen21ClosureReport | None
@@ -2147,7 +2147,7 @@ def _run_http_qualification(
                 creationflags=_creation_flags(),
                 cleanup_timeout_seconds=qualification.teardown_timeout_seconds,
             )
-        poll = qualification.readiness_poll_milliseconds / 1_000
+        poll = milliseconds_to_seconds(qualification.readiness_poll_milliseconds)
         start_deadline = (
             linux_start_deadline
             if sys.platform == "linux"
@@ -3072,7 +3072,7 @@ def _exercise_http(
             deadline = (
                 time.monotonic()
                 + local.end_to_end_deadline_seconds
-                + local.batch_window_milliseconds / 1_000
+                + milliseconds_to_seconds(local.batch_window_milliseconds)
             )
             try:
                 # Ends when every caller returns, the deadline passes or the server exits.

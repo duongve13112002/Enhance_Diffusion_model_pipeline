@@ -22,7 +22,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 from .auto_reference_access import explicit_bytes
 from .concurrency import (
@@ -357,8 +357,8 @@ class EditorServiceConfig:
             raise ValueError("editor batch size exceeds service capacity")
         if self.worker_count > self.max_concurrent_requests:
             raise ValueError("editor worker count exceeds concurrent admission")
-        if not 0 <= self.batch_window_seconds <= 1:
-            raise ValueError("editor batch window is invalid")
+        if not math.isfinite(self.batch_window_seconds) or self.batch_window_seconds < 0:
+            raise ValueError("editor batch window must be finite and not negative")
         for deadline_value in (self.request_deadline_seconds, self.worker_startup_timeout_seconds):
             if (
                 isinstance(deadline_value, bool)
@@ -377,7 +377,7 @@ class EditorServiceConfig:
             or not 0 <= self.reference_soft_limit <= self.reference_hard_limit
             or self.reference_overflow_mode not in {"strict", "warning"}
             or type(self.max_total_reference_pixels) is not int
-            or not 1 <= self.max_total_reference_pixels <= 67_108_864
+            or self.max_total_reference_pixels < 1
             or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
         ):
             raise ValueError("editor reference evaluation settings are invalid")
@@ -1319,7 +1319,7 @@ def editor_service_config_from_settings(
         max_queue_size=settings.max_queue_depth,
         max_batch_size=settings.max_batch_size,
         max_concurrent_requests=settings.max_concurrent_requests,
-        batch_window_seconds=settings.batch_window_milliseconds / 1_000,
+        batch_window_seconds=milliseconds_to_seconds(settings.batch_window_milliseconds),
         request_deadline_seconds=settings.request_deadline_seconds,
         worker_count=worker_count,
         worker_startup_timeout_seconds=settings.worker_startup_timeout_seconds,

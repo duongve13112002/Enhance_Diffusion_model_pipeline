@@ -16,12 +16,14 @@ from dataclasses import dataclass
 from typing import Any, BinaryIO
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import UINT32_MAX
 
 from .sam3_client import validate_sam_response
 from .sam3_contracts import SamQueryResult, SamRequest, SamResponse, SamWorkItem
 
 PROTOCOL_VERSION = "sam3-worker-1"
-MAX_FRAME_BYTES = 512 * 1024 * 1024
+# Protocol-bound: the u32 length prefix (``!I``); the profile chooses the actual frame limit.
+MAX_FRAME_BYTES = UINT32_MAX
 MAX_BATCH_ITEMS = 32
 # The adapter sizes outputs against this maximum-width generation field before the
 # parent assigns the actual (smaller or equal) generation identifier.

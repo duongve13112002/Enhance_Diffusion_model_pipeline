@@ -290,11 +290,7 @@ class SdxlBackendConfig:
             self.source_min_side > self.source_max_side
             or smallest_valid_side > self.source_max_side
             or self.source_max_pixels < smallest_valid_side**2
-            or self.source_max_pixels > 67_108_864
-            or self.source_size_multiple > 128
-            or self.inference_steps > 100
             or self.max_prompt_characters < 1_024
-            or self.max_prompt_characters > 65_536
         ):
             raise ValueError("SDXL geometry or step count exceeds its bound")
         for numeric_value in (self.guidance_scale, self.strength):
@@ -306,7 +302,7 @@ class SdxlBackendConfig:
                 raise ValueError("SDXL numeric settings must be finite")
         if not 0 < self.strength < 1 or not self.guidance_scale >= 0:
             raise ValueError("SDXL guidance or strength is outside the supported bound")
-        if type(self.max_output_bytes) is not int or not 1 <= self.max_output_bytes <= 64 << 20:
+        if type(self.max_output_bytes) is not int or self.max_output_bytes < 1:
             raise ValueError("SDXL output byte bound is invalid")
         if any(
             type(value) is not bool

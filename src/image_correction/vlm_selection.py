@@ -231,7 +231,7 @@ class PromptEnhancementSettings(SelectionModel):
         default=None, gt=0, exclude_if=lambda value: value is None, allow_inf_nan=False
     )
     # Completion budget of every call of the enhancer role, ledger extraction included.
-    max_output_tokens: StrictInt = Field(ge=1, le=65536)
+    max_output_tokens: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod

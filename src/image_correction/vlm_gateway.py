@@ -35,7 +35,7 @@ from image_correction.json_depth import (
     JsonDepthError,
     loads_bounded,
 )
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_int32, bounded_wait
 
 from .concurrency import ServiceBusyError
 from .gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS, GpuLeaseConflictError
@@ -105,7 +105,8 @@ _FLOAT_SAMPLER_RANGES: dict[str, tuple[float, float, bool]] = {
     "presence_penalty": (-2.0, 2.0, True),
     "frequency_penalty": (-2.0, 2.0, True),
 }
-_REPETITION_PENALTY_RANGE = (0.0, 2.0, False)
+# No documented upper bound (the profile field has none either): only a positive finite number.
+_REPETITION_PENALTY_RANGE = (0.0, math.inf, False)
 # ``MAX_SEED`` is the signed 31-bit WP10 bound: inside uint32 and below llama.cpp's
 # 0xFFFFFFFF "random seed" sentinel (N030 addendum).
 _INTEGER_SAMPLER_RANGES: dict[str, tuple[int, int]] = {
@@ -778,15 +779,15 @@ def serve_vlm_gateway(
                 host=service.bind_host,
                 port=service.port,
                 workers=LISTENER_SERVER_WORKERS,
-                backlog=service.server_backlog,
+                backlog=bounded_int32(service.server_backlog),
                 # QA P3-10: uvicorn's connection guard (503 text/plain) sits above the
                 # application admission bound (429 ``overloaded``), so an admitted-but-full
                 # gateway answers 429. It counts every open connection before
                 # authentication, including idle keep-alive connections and the pollers of
                 # ``/ready``: an operator sizes ``max_open_connections`` for them (S1, Q2).
                 limit_concurrency=service.max_open_connections,
-                timeout_keep_alive=service.keep_alive_timeout_seconds,
-                timeout_graceful_shutdown=service.graceful_shutdown_seconds,
+                timeout_keep_alive=int(bounded_wait(service.keep_alive_timeout_seconds)),
+                timeout_graceful_shutdown=int(bounded_wait(service.graceful_shutdown_seconds)),
                 access_log=service.access_log_enabled,
                 server_header=service.server_header_enabled,
                 reload=False,

@@ -33,11 +33,11 @@ class FluxGlobalEditSettings(GenerationModel):
 
     mode: Literal["disabled", "qualification", "qualified"]
     guidance_scale: StrictFloat = Field(ge=1.0, le=1.0)
-    inference_steps: StrictInt = Field(ge=1, le=100)
+    inference_steps: StrictInt = Field(ge=1)
     reference_hard_limit: StrictInt = Field(ge=0, le=MAX_REFERENCES)
     reference_soft_limit: StrictInt = Field(ge=0, le=MAX_REFERENCES)
     reference_overflow_mode: Literal["strict", "warning"]
-    max_total_reference_pixels: StrictInt = Field(ge=1, le=67_108_864)
+    max_total_reference_pixels: StrictInt = Field(ge=1)
     evidence_path: StrictStr | None
     evidence_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
 

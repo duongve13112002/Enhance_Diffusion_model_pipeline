@@ -186,18 +186,14 @@ class CorrectionRuntimeSettings:
             raise ValueError("correction planning timeout must fit job timeout")
         if not self.reference_timeout_seconds < self.job_timeout_seconds:
             raise ValueError("correction reference timeout must fit job timeout")
-        if type(self.max_request_bytes) is not int or not 1 <= self.max_request_bytes <= (
-            536_870_912
-        ):
+        if type(self.max_request_bytes) is not int or self.max_request_bytes < 1:
             raise ValueError("correction request byte bound is invalid")
         if (
             type(self.max_metadata_bytes) is not int
             or not 1 <= self.max_metadata_bytes <= self.max_request_bytes
         ):
             raise ValueError("correction metadata byte bound is invalid")
-        if type(self.max_source_image_pixels) is not int or not (
-            1 <= self.max_source_image_pixels <= 268_435_456
-        ):
+        if type(self.max_source_image_pixels) is not int or self.max_source_image_pixels < 1:
             raise ValueError("correction source-image pixel bound is invalid")
         require_supported_cloud_logical_calls("fallback planner", self.max_planner_logical_calls)
         if type(self.max_edit_rounds) is not int or self.max_edit_rounds < 1:

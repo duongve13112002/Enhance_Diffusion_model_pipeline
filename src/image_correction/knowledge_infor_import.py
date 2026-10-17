@@ -57,6 +57,7 @@ from image_correction.knowledge_unicode import is_default_ignorable, letter_scri
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.references import MAX_CONCEPT_LABEL_CHARACTERS, ReferenceConcept
 from image_correction.rights_classes import rights_class_license_id
+from image_correction.safe_artifact_io import read_at_most
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 # Safety-bound: categories never stored in curator text (controls, format, surrogates, private
@@ -312,7 +313,7 @@ def _scan_folder(
         return None
     try:
         with infor.open("rb") as handle:
-            data = handle.read(rule.max_infor_bytes + 1)
+            data = read_at_most(handle, rule.max_infor_bytes + 1)
         text = parse_infor(
             data,
             max_bytes=rule.max_infor_bytes,

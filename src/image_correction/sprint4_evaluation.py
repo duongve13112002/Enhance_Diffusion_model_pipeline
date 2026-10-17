@@ -107,7 +107,7 @@ class EvaluationCaseRecord(EvaluationOutputModel):
     config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     status: EvaluationCaseStatus
     qwen_response_received: StrictBool
-    qwen_attempt_count: int = Field(ge=0, le=2)
+    qwen_attempt_count: int = Field(ge=0)
     qwen_repaired: StrictBool
     qwen_failure_code: str | None = Field(default=None, min_length=1, max_length=128)
     schema_valid: StrictBool
@@ -170,7 +170,7 @@ class LunaQwenEvidence(EvaluationOutputModel):
     case_id: str = Field(pattern=r"^C(?:0[1-9]|1[0-4])$")
     status: EvaluationCaseStatus
     qwen_response_received: StrictBool
-    qwen_attempt_count: int = Field(ge=0, le=2)
+    qwen_attempt_count: int = Field(ge=0)
     qwen_repaired: StrictBool
     qwen_failure_code: str | None = Field(default=None, min_length=1, max_length=128)
     raw_attempt_artifacts: Annotated[tuple[RawAttemptArtifact, ...], Field(max_length=2)] = ()

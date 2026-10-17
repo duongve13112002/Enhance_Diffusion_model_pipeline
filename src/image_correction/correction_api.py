@@ -100,7 +100,7 @@ class ExecutionBinaryMetadata(CorrectionApiModel):
     sha256: Sha256Digest
     media_type: Literal["image/png", "image/jpeg", "image/webp"]
     size: ImageSize
-    byte_count: StrictInt = Field(ge=1, le=134_217_728)
+    byte_count: StrictInt = Field(ge=1)
 
     @field_validator("part_name")
     @classmethod

@@ -33,16 +33,11 @@ COMPOSITE_PROVENANCE_SCHEMA: Literal["deterministic_composite_v1"] = "determinis
 COMPOSITE_VERIFICATION_SCHEMA: Literal["decoded_composite_verification_v1"] = (
     "decoded_composite_verification_v1"
 )
-# Bounded validation limit for the inner seam band: one 3x3 erosion pass per pixel.
-MAX_INNER_FEATHER_PX = 64
 # Bounded validation limit of zlib/PNG compression levels (protocol-bound).
 MAX_PNG_COMPRESS_LEVEL = 9
-# Bounded validation limit for mask dilation: one 3x3 dilation pass per pixel, costed
-# with the feather passes against ``max_feather_pixel_passes`` (R2 WP12-A2 decision 30).
-MAX_MASK_DILATION_PX = 64
-# Bounded validation limits for a route's longest sent side (R2 WP12-A2 decision 35).
+# Floor of a route's longest sent side (R2 WP12-A2 decision 35). The feather and dilation
+# widths have no ceiling: every pass is costed against ``max_feather_pixel_passes``.
 MIN_ROUTE_RESOLUTION = 64
-MAX_ROUTE_RESOLUTION = 8_192
 # Resampling filters (R2 WP12-A2 decision 35; Pillow 12.3.0, N039). The route's
 # ``restore_resample`` (R3-EXPLICIT-CONFIG, decision 314) names the filter that restores a
 # downscaled candidate: the allowlist is the Pillow ``Resampling`` members that interpolate
@@ -131,13 +126,10 @@ class PreservationStrategy:
             self.max_image_pixels,
             self.max_feather_pixel_passes,
         )
-        if type(self.mask_dilation_px) is not int or not (
-            0 <= self.mask_dilation_px <= MAX_MASK_DILATION_PX
-        ):
+        if type(self.mask_dilation_px) is not int or self.mask_dilation_px < 0:
             raise ValueError("composite mask dilation is out of bounds")
         if self.max_resolution is not None and (
-            type(self.max_resolution) is not int
-            or not MIN_ROUTE_RESOLUTION <= self.max_resolution <= MAX_ROUTE_RESOLUTION
+            type(self.max_resolution) is not int or self.max_resolution < MIN_ROUTE_RESOLUTION
         ):
             raise ValueError("route max resolution is out of bounds")
         if self.name is PreservationStrategyName.NATIVE_ONLY:
@@ -161,7 +153,7 @@ class PreservationStrategy:
         assert self.max_final_bytes is not None
         assert self.max_image_pixels is not None
         assert self.max_feather_pixel_passes is not None
-        if not 0 <= self.inner_feather_px <= MAX_INNER_FEATHER_PX:
+        if self.inner_feather_px < 0:
             raise ValueError("composite inner feather width is out of bounds")
         if not 0 <= self.png_compress_level <= MAX_PNG_COMPRESS_LEVEL:
             raise ValueError("composite PNG compression level is out of bounds")
@@ -634,7 +626,7 @@ def band_weights(
     before every pass so cancellation and the candidate deadline bound the loop.
     """
 
-    if type(inner_feather_px) is not int or not 0 <= inner_feather_px <= MAX_INNER_FEATHER_PX:
+    if type(inner_feather_px) is not int or inner_feather_px < 0:
         raise ValueError("inner feather width is out of bounds")
     binary = mask.point(_BINARY_TABLE)
     if inner_feather_px == 0:
@@ -666,7 +658,7 @@ def dilate_mask(
     it never grows past the image border. ``should_stop`` is checked before each pass.
     """
 
-    if type(dilation_px) is not int or not 0 <= dilation_px <= MAX_MASK_DILATION_PX:
+    if type(dilation_px) is not int or dilation_px < 0:
         raise ValueError("mask dilation is out of bounds")
     current = mask.point(_BINARY_TABLE)
     for _ in range(dilation_px):
@@ -922,7 +914,7 @@ class CompositeProvenance(BaseModel):
     # Decision 30: ``support_mask_sha256`` names the dilated mask; the reviewed mask and
     # the band between them are recorded separately. Absent before R2 WP12-A2 (no band).
     reviewed_support_mask_sha256: Sha256Digest | None = None
-    mask_dilation_px: StrictInt = Field(default=0, ge=0, le=MAX_MASK_DILATION_PX)
+    mask_dilation_px: StrictInt = Field(default=0, ge=0)
     dilation_band_pixels: StrictInt = Field(default=0, ge=0)
     dilation_band_changed_pixels: StrictInt = Field(default=0, ge=0)
     # Decision 384 (fix 1 Q2): the person's mask the dilated support was clipped back to.
@@ -937,14 +929,12 @@ class CompositeProvenance(BaseModel):
     sent_height: StrictInt | None = Field(default=None, gt=0)
     sent_scale_x: StrictFloat | None = Field(default=None, gt=0, lt=1)
     sent_scale_y: StrictFloat | None = Field(default=None, gt=0, lt=1)
-    max_resolution: StrictInt | None = Field(
-        default=None, ge=MIN_ROUTE_RESOLUTION, le=MAX_ROUTE_RESOLUTION
-    )
+    max_resolution: StrictInt | None = Field(default=None, ge=MIN_ROUTE_RESOLUTION)
     size_multiple: StrictInt | None = Field(default=None, ge=1)
     sent_source_sha256: Sha256Digest | None = None
     restored_candidate_sha256: Sha256Digest | None = None
     restore_resample: RestoreResample | None = None
-    inner_feather_px: StrictInt = Field(ge=0, le=MAX_INNER_FEATHER_PX)
+    inner_feather_px: StrictInt = Field(ge=0)
     png_compress_level: StrictInt = Field(ge=0, le=MAX_PNG_COMPRESS_LEVEL)
     support_pixels: StrictInt = Field(ge=0)
     outside_pixels: StrictInt = Field(ge=1)
@@ -1418,10 +1408,7 @@ __all__ = [
     "CANDIDATE_ROUTE_UNSUPPORTED",
     "COMPOSITE_PRECALL_REFUSALS",
     "COMPOSITE_PROVENANCE_SCHEMA",
-    "MAX_INNER_FEATHER_PX",
-    "MAX_MASK_DILATION_PX",
     "MAX_PNG_COMPRESS_LEVEL",
-    "MAX_ROUTE_RESOLUTION",
     "MIN_ROUTE_RESOLUTION",
     "NATIVE_ONLY_PRESERVATION",
     "RESTORE_RESAMPLE_FILTERS",

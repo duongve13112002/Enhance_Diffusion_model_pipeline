@@ -93,8 +93,8 @@ class GeminiCandidateEvidence(_EvidenceModel):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     byte_count: StrictInt = Field(ge=1)
     media_type: Literal["image/jpeg"]
-    width: StrictInt = Field(ge=1, le=32_768)
-    height: StrictInt = Field(ge=1, le=32_768)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
     output_file: str = Field(pattern=r"^candidate-[a-z][a-z0-9-]{0,127}\.jpg$")
     raw_candidate_retained: Literal[True]
     client_postprocessing: Literal["none"]
