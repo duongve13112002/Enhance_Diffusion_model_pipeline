@@ -115,6 +115,9 @@ class Script:
     def __init__(self) -> None:
         self.modes: list[str] = []
         self.gates: list[asyncio.Event] = []
+        # Work requests whose inner app is running right now: the cap is about this, not about
+        # how many handlers wait (signal requests are not counted).
+        self.running = 0
 
     def add(self, mode: str) -> int:
         self.modes.append(mode)
@@ -124,13 +127,23 @@ class Script:
     async def app(self, scope: Scope, receive: Receive, send: Send) -> None:
         _ = receive
         index = int(scope["query_string"].decode().split("=")[1])
-        if self.modes[index] == "hang":
-            await asyncio.sleep(3600)
-        await self.gates[index].wait()
-        if self.modes[index] == "error":
-            raise RuntimeError("scripted failure")
-        await send({"type": "http.response.start", "status": 200, "headers": []})
-        await send({"type": "http.response.body", "body": b"ok"})
+        work = scope["path"] == "/work"
+        self.running += work
+        try:
+            if self.modes[index] == "hang":
+                await asyncio.sleep(3600)
+            if self.modes[index] == "stubborn":
+                # Ignores cancellation until its gate opens, like work stuck in a native call.
+                while not self.gates[index].is_set():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await self.gates[index].wait()
+            await self.gates[index].wait()
+            if self.modes[index] == "error":
+                raise RuntimeError("scripted failure")
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+        finally:
+            self.running -= work
 
 
 async def _settle(middleware: Any, load: ActiveRequests) -> None:
@@ -149,8 +162,11 @@ async def _client(middleware: Any, scope: Scope, sent: list[Message]) -> None:
         await middleware(scope, _receive, send)
 
 
-def _in_bounds(load: ActiveRequests) -> None:
+def _in_bounds(load: ActiveRequests, script: Script) -> None:
     assert 0 <= load.count <= CAP, load.count
+    # A slot is never free while the work it guarded still runs (S1 fix round 2).
+    assert script.running <= load.count, (script.running, load.count)
+    assert script.running <= CAP, script.running
 
 
 Action = tuple[Any, ...]
@@ -161,23 +177,26 @@ async def _drive(name: str, actions: list[Action]) -> None:
     script = Script()
     middleware = BUILDERS[name](script.app, load, CAP)
     clients: list[asyncio.Task[None]] = []
-    for action in actions:
-        kind = action[0]
-        if kind == "start":
-            _, signal, mode = action
-            index = script.add(mode)
-            clients.append(asyncio.create_task(_client(middleware, _scope(signal, index), [])))
-        elif kind == "finish" and clients:
-            script.gates[action[1] % len(clients)].set()
-        elif kind == "cancel" and clients:
-            clients[action[1] % len(clients)].cancel()
-        elif kind == "tick":
-            await asyncio.sleep(REQUEST_TIMEOUT * 2)
-        for _ in range(3):
-            await asyncio.sleep(0)
-        _in_bounds(load)
-    for gate in script.gates:
-        gate.set()
+    try:
+        for action in actions:
+            kind = action[0]
+            if kind == "start":
+                _, signal, mode = action
+                index = script.add(mode)
+                clients.append(asyncio.create_task(_client(middleware, _scope(signal, index), [])))
+            elif kind == "finish" and clients:
+                script.gates[action[1] % len(clients)].set()
+            elif kind == "cancel" and clients:
+                clients[action[1] % len(clients)].cancel()
+            elif kind == "tick":
+                await asyncio.sleep(REQUEST_TIMEOUT * 2)
+            for _ in range(3):
+                await asyncio.sleep(0)
+            _in_bounds(load, script)
+    finally:
+        # Also after a failed bound: a stubborn request must not outlive the test loop.
+        for gate in script.gates:
+            gate.set()
     await asyncio.gather(*clients, return_exceptions=True)
     shutdown = getattr(middleware, "_shutdown_owned_requests", None)
     if shutdown is not None:
@@ -188,7 +207,11 @@ async def _drive(name: str, actions: list[Action]) -> None:
 
 _ACTIONS = st.lists(
     st.one_of(
-        st.tuples(st.just("start"), st.booleans(), st.sampled_from(("finish", "error", "hang"))),
+        st.tuples(
+            st.just("start"),
+            st.booleans(),
+            st.sampled_from(("finish", "error", "hang", "stubborn")),
+        ),
         st.tuples(st.just("finish"), st.integers(0, 9)),
         st.tuples(st.just("cancel"), st.integers(0, 9)),
         st.tuples(st.just("tick")),
@@ -276,6 +299,33 @@ async def test_a_second_cancellation_cannot_skip_the_release(name: str) -> None:
     script.gates[0].set()
     await _settle(middleware, load)
     assert load.count == 0
+
+
+@pytest.mark.parametrize("name", sorted(BUILDERS))
+@pytest.mark.parametrize("mode", ["hang", "stubborn"])
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_keeps_the_slot_until_its_work_has_stopped(
+    name: str, mode: str
+) -> None:
+    """The shield outlives the caller, so the slot must outlive it too (class 13, outer cancel)."""
+    load = ActiveRequests()
+    script = Script()
+    middleware = BUILDERS[name](script.app, load, CAP)
+    client = asyncio.create_task(_client(middleware, _scope(False, script.add(mode)), []))
+    try:
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert (load.count, script.running) == (1, 1)
+        client.cancel()
+        # Past the cleanup deadline: a stubborn task is still running and still owns the slot.
+        await asyncio.sleep(CLEANUP_TIMEOUT * 3)
+        if mode == "stubborn":
+            assert (load.count, script.running) == (1, 1)
+    finally:
+        script.gates[0].set()
+    await asyncio.gather(client, return_exceptions=True)
+    await _settle(middleware, load)
+    assert (load.count, script.running) == (0, 0)
 
 
 @pytest.mark.asyncio

@@ -1436,3 +1436,69 @@ Full suite (CI is canonical), Linux rows, GPU/H200/network/paid calls, the `expl
 - **What was already done:** the items above; docs once (`contracts/README.md`, `docs/deployment.md`, `implementation-notes.md`).
 - **What the next agent must do:** delta review of the changed lines only (`knowledge_api.py` timeout branch and drain, the three synchronous releases, `service_signal_front.py` ready handler and sets, `editor_service.py` `_EditorSignals`, `gpu_lease.py` `_read_ledger_without_writing`); the PM patches the 8 ignored profiles and dispatches Ubuntu CI.
 - **What must not be repeated:** the 938/504 test runs, the inventory set and the eight mutants (unless the bytes change). Open for the PM: the embedding `CancelledError` residual above; `_read_ledger_without_writing` calls `gpu_ledger._holder_alive` (a private helper; `gpu_ledger.py` was not to be edited), a candidate for a public reader in S0 later.
+
+## Batch 5: S1 fix round 2 report
+
+**Step 0: `trivial`** (PM fixed the plan; no stop). Sonnet 5.5 fresh implementer, worktree `r3-svcres-s1` (head `167ae7c4`), uncommitted (the PM commits); decisions 112, 130, 336, 413; R-254, R-261. Inputs: this file's round 1 report, Sonnet delta (`R3_SERVICE_RESOURCES_S1_REVIEW.md`), Gemini delta D1/D2 (`.tmp/pm-state/svcres-s1-gemini-delta-review.md`). F1-F8 untouched.
+
+### Result
+
+**Bug class (F1 family, class 13):** a slot is released while the work it guarded keeps running. Here: the work task is `asyncio.shield`ed, so cancelling only the caller (disconnect, wrapper, graceful shutdown) skipped the stop and the `finally` freed the slot.
+
+| Item | Fix | Evidence |
+|---|---|---|
+| D1 embedding | new `_stop_owned(task)`: cancel, wait up to `cleanup_timeout_seconds`, then keep waiting (never abandoned: past the deadline the slot stays taken, as DINO's `_stop_owned`/`await_owned` and OCR do); used by the new `except asyncio.CancelledError` branch (re-raises) and by the timeout branch, whose second cancel could also free the slot early (`embedding_server.py:263-295`) | red before, green after |
+| D2 knowledge | `except asyncio.CancelledError`: `task.cancel()`, `_drain_task_nonabandoning(task)` (survives repeated cancels, same helper the timeout drain uses), re-raise (`knowledge_api.py:586-591`) | red before, green after |
+| VLM gateway (same form, found by the sweep) | the upstream thread cannot be interrupted: on a cancel or timeout the handler sets `cancel`, stops releasing in its `finally` and hands the slot to `forwarding.add_done_callback(return_slot)`; the handler does not wait for the thread (`vlm_gateway.py:326-375`). Behaviour change: after a 504 the slot is held until the thread ends (the real upstream call is bounded by the same deadline) | `test_a_cancelled_caller_does_not_free_the_slot_of_a_running_upstream_call` (new), `test_gateway_admission_is_returned_by_every_ending_of_a_chat_request` (the 504 row now sees 1, then 0 after the thread ends) |
+| Property | `Script.app` counts running work (`/work` only); `_in_bounds` asserts `running <= count` and `running <= CAP` after every step; new mode `stubborn` (ignores cancel until its gate opens); gates are opened in a `finally` so a failed bound cannot hang the loop; new test `test_a_cancelled_caller_keeps_the_slot_until_its_work_has_stopped` over the four services x `hang`/`stubborn` | red before: property `[embedding]`, `[knowledge]` and the new test for both fail on `HEAD` sources |
+| N3 editor | **not changed as briefed, PM decision pending user review.** `CapacitySnapshot` (`service_signals.py:84,90`) enforces `requests_free == max(0, limit - requests_active)` and `saturated` from it, so a real `requests_active` with only `requests_free` at 0 needs a wire-contract change (`service-signals/1`, read by `service_dispatch.py`). Conservative choice: keep the derived value and document it in `contracts/README.md` (one sentence: `requests_active` reads as the limit while the global slot is taken; the real endpoint count stays in `/v1/service-info`). The existing test `(2, 0)` stays correct | doc only |
+| N5 doc | separator restored in the Retry-After bullet (`contracts/README.md:44`) | doc only |
+
+### Sweep (outer-cancel path, every service)
+
+| Service | Outer cancel while the work runs | Verdict |
+|---|---|---|
+| Knowledge | fixed (D2) | holds the slot until the task stops |
+| Embedding | fixed (D1) | same |
+| DINO | `except CancelledError` -> `_stop_owned` -> `await_owned`, then `finally` (`dino_server.py:209-211`) | already held |
+| OCR | `_stop_owned` on `TimeoutError` and `CancelledError` (`ocr_server.py:174-185`) | already held |
+| SAM 3 | the handler awaits the work directly; no shield, admission released in `finally` after the inner call ends | n/a |
+| Editor | admission context released in `finally`; the late-completion release is owned by the scheduler (round 1 sweep) | unchanged |
+| VLM gateway | fixed (thread hand-off) | holds the slot until the thread ends |
+| Correction | load is `len(self._tasks)`; the entry leaves in `owned()`'s `finally` | cannot drift |
+
+### Checks (Windows 11, project `.venv`, worktree `src` first on the path, via `test_slot`, `-n 2`, `ANTHROPIC_*` cleared; each on the final bytes)
+
+| Check | Result |
+|---|---|
+| Changed tests plus related (accounting, VLM, embedding x3, knowledge api/signals, managed embeddings, DINO service, OCR server, correction signals, FLUX global admission) and the inventory set (`reader_inventory`, `json_inventory_indirection`, `json_depth`, `evidence_hash_scopes`, `auto_reference_off_golden`, `config_key_effect`) | `1141 passed` (no hashed-module digest moved: `test_evidence_hash_scopes` passes, no re-record) |
+| Accounting file after the last format edit | `48 passed` |
+| `ruff check` / `ruff format --check` / `flake8` on the 5 changed `.py` files | `All checks passed!` / `5 files already formatted` / no output |
+| `mypy --platform win32 src` and `--platform linux src` | `Success: no issues found in 368 source files` (both) |
+| `eol_check.py` | `clean` |
+| Red before green | `HEAD` embedding/knowledge/VLM sources, new tests: 8 failed, 158 passed |
+
+### Mutants (decision 110; scratch copy `.tmp/s1-fix2/mut`, `image_correction.__file__` asserted under it, accounting + VLM files, 5 of 5 killed)
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | embedding cancel branch does not stop the work | cancel test `[hang/stubborn-embedding]`, property `[embedding]` |
+| M2 | knowledge cancel branch does not drain | cancel test `[stubborn-knowledge]` |
+| M3 | embedding `_stop_owned` abandons a stubborn task after the deadline | cancel test `[stubborn-embedding]`, property `[embedding]` |
+| M4 | VLM hands off the slot but never returns it | both VLM tests |
+| M5 | VLM hands off and also releases in `finally` (double release) | both VLM tests |
+
+### Configuration audit
+
+`Configuration impact: None` (accounting and docs; no user or deployment value, no new key). `cleanup_timeout_seconds` and `request_timeout_seconds` stay profile values used as before; the new code reads them, it adds no literal. Retained literals in the changed path: none new (test deadlines 0.1 s/0.04 s: test-only). No `defect`.
+
+### not_run
+
+Full suite (CI is canonical), Linux rows, GPU/H200/network/paid calls, a real socket, uvicorn graceful shutdown end to end (the cancel is driven in-process), the `explore` Hypothesis profile. A first run of the pre-fix copy hung because a stubborn double outlived a failed assertion; I stopped it by recorded PID tree and made the doubles open their gates in a `finally`.
+
+### Handoff
+
+- **Current status:** all briefed items done and verified on Windows, uncommitted; `.tmp/s1-fix2/` deleted, no process left running, no Git writes.
+- **What was already done:** the table above; docs once (`contracts/README.md`, `implementation-notes.md`).
+- **What the next agent must do:** delta review of the changed lines only (`embedding_server.py` `_stop_owned` and cancel branch, `knowledge_api.py` cancel branch, `vlm_gateway.py` hand-off); the PM answers the editor `requests_active` question (wire change or the documented derived value) and dispatches Ubuntu CI.
+- **What must not be repeated:** the 1141-test run and the five mutants, unless the bytes change.

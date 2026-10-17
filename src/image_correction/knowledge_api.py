@@ -583,6 +583,12 @@ class _KnowledgeBoundaryMiddleware:
                 "Knowledge service response exceeded its configured limit.",
                 request_id,
             )
+        except asyncio.CancelledError:
+            # The shield keeps the work task alive when only the caller is cancelled, so the
+            # slot is held until the task has really stopped (never abandoned, as in a drain).
+            task.cancel()
+            await _drain_task_nonabandoning(task)
+            raise
         finally:
             if release_capacity:
                 self._release_capacity()
