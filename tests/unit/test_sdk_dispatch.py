@@ -1,7 +1,10 @@
 """Endpoint dispatch around the SDK clients of the VLM and the embedding service (R3 S3).
 
-The probes run over an in-process ``httpx.MockTransport`` and the per-endpoint SDK transports
-are labelled fakes; nothing opens a socket or calls a model. Fail-closed invariants: only a
+The probes run over an in-process ``httpx.MockTransport``. The failures the dispatchers classify
+are raised by the real ``openai`` client (3.13.0) over a scripted ``httpx2`` transport (and, for
+the legacy family it also accepts, ``httpx``), never built by hand: the SDK wraps a transport
+error in its own class and keeps the transport class as ``__cause__``. Nothing opens a socket
+or calls a model. Fail-closed invariants: only a
 refusal before start, a failed connect, or (for an idempotent call) a lost reply moves a call to
 another endpoint; a definite answer is surfaced unchanged; a keyed ``/ready`` probe carries the
 service key; every wait ends at the call's deadline.
@@ -12,11 +15,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
 import httpx
+import httpx2
 import openai
 import pytest
 
@@ -44,7 +48,6 @@ from tests.unit.test_service_dispatch import _reading
 ROOT = Path(__file__).resolve().parents[2]
 A = "https://a.example:8443/v1"
 B = "https://b.example:8443/v1"
-REQUEST = httpx.Request("POST", "https://a.example:8443/v1/chat/completions")
 
 
 class Clock:
@@ -62,35 +65,87 @@ class Clock:
         self.sleep(seconds)
 
 
-def status_error(status: int, headers: dict[str, str] | None = None) -> openai.APIStatusError:
-    response = httpx.Response(status, headers=headers or {}, request=REQUEST)
-    cls: type[openai.APIStatusError] = {
-        429: openai.RateLimitError,
-        400: openai.BadRequestError,
-        500: openai.InternalServerError,
-        502: openai.InternalServerError,
-        503: openai.InternalServerError,
-        504: openai.InternalServerError,
-    }[status]
-    return cls("failed", response=response, body=None)
+CHAT = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+COMPLETION = {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 0,
+    "model": "m",
+    "choices": [
+        {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}
+    ],
+}
 
 
-def connect_failure() -> openai.APIConnectionError:
-    error = openai.APIConnectionError(request=REQUEST)
-    error.__cause__ = httpx.ConnectError("refused", request=REQUEST)
-    return error
+def raising(cause: BaseException) -> Callable[[Any], Any]:
+    """A scripted transport handler that fails the way a broken network would."""
+
+    def handler(request: Any) -> Any:
+        raise cause
+
+    return handler
 
 
-def caused_by(error: BaseException, cause: BaseException) -> BaseException:
-    error.__cause__ = cause
-    return error
+def answering(status: int, headers: dict[str, str] | None = None) -> Callable[[Any], Any]:
+    def handler(request: Any) -> Any:
+        return httpx2.Response(status, headers=headers or {}, json=COMPLETION)
+
+    return handler
 
 
-def connect_timeout() -> openai.APITimeoutError:
-    """What the SDK raises for a connect timeout: ``APITimeoutError`` from the httpx error."""
-    error = openai.APITimeoutError(request=REQUEST)
-    error.__cause__ = httpx.ConnectTimeout("black hole")
-    return error
+def sdk_client(
+    handler: Callable[[Any], Any], family: Any = httpx2, base_url: str = A
+) -> openai.OpenAI:
+    """The real OpenAI SDK client (openai 3.13.0, no SDK retries) over a scripted transport.
+
+    The SDK imports ``httpx2`` and raises its classes (``_base_client.py:37``); it also accepts
+    a legacy ``httpx`` client (``_httpx2.py`` ``timeout_exceptions``), so ``family`` selects the
+    transport family. Nothing opens a socket.
+    """
+    return openai.OpenAI(
+        api_key="dummy-key",
+        base_url=base_url,
+        max_retries=0,
+        http_client=family.Client(transport=family.MockTransport(handler)),
+    )
+
+
+def sdk_failure(handler: Callable[[Any], Any], family: Any = httpx2) -> BaseException:
+    """What the real SDK raises when its transport runs ``handler``."""
+    with sdk_client(handler, family) as client, pytest.raises(openai.OpenAIError) as caught:
+        client.chat.completions.create(**CHAT)
+    return caught.value
+
+
+async def async_sdk_failure(handler: Callable[[Any], Any]) -> BaseException:
+    client = openai.AsyncOpenAI(
+        api_key="dummy-key",
+        base_url=A,
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    )
+    async with client:
+        with pytest.raises(openai.OpenAIError) as caught:
+            await client.chat.completions.create(**CHAT)
+    return caught.value
+
+
+def status_error(status: int, headers: dict[str, str] | None = None) -> BaseException:
+    return sdk_failure(answering(status, headers))
+
+
+def connect_failure() -> BaseException:
+    return sdk_failure(raising(httpx2.ConnectError("refused")))
+
+
+def connect_timeout() -> BaseException:
+    """``APITimeoutError`` from the transport's ``ConnectTimeout``."""
+    return sdk_failure(raising(httpx2.ConnectTimeout("black hole")))
+
+
+def lost_reply() -> BaseException:
+    """``APITimeoutError`` from a ``ReadTimeout``: the request may have run."""
+    return sdk_failure(raising(httpx2.ReadTimeout("slow reply")))
 
 
 def dispatch(**overrides: Any) -> DispatchSettings:
@@ -146,14 +201,20 @@ def _json_response(status: int, document: object) -> httpx.Response:
 @pytest.fixture
 def replicas(monkeypatch: pytest.MonkeyPatch) -> Replicas:
     served = Replicas()
-    real_client, real_async = httpx.Client, httpx.AsyncClient
     transport = httpx.MockTransport(served.handler)
-    monkeypatch.setattr(
-        httpx, "Client", lambda **kw: real_client(transport=transport, **_plain(kw))
-    )
-    monkeypatch.setattr(
-        httpx, "AsyncClient", lambda **kw: real_async(transport=transport, **_plain(kw))
-    )
+
+    # Subclasses, not lambdas: the SDK runs ``isinstance(client, httpx.Client)`` to tell a
+    # legacy client from an httpx2 one, so ``httpx.Client`` must stay a class.
+    class ProbeClient(httpx.Client):
+        def __init__(self, **kw: Any) -> None:
+            super().__init__(transport=transport, **_plain(kw))
+
+    class ProbeAsyncClient(httpx.AsyncClient):
+        def __init__(self, **kw: Any) -> None:
+            super().__init__(transport=transport, **_plain(kw))
+
+    monkeypatch.setattr(httpx, "Client", ProbeClient)
+    monkeypatch.setattr(httpx, "AsyncClient", ProbeAsyncClient)
     return served
 
 
@@ -173,44 +234,68 @@ def pool_and_auth(clock: Clock, settings: DispatchSettings | None = None) -> Any
 
 
 @pytest.mark.parametrize(
-    ("error", "expected"),
+    ("status", "headers", "expected"),
     [
-        (status_error(429, {"retry-after": "7"}), ("refused_before_start", "7")),
-        (status_error(503), ("refused_before_start", None)),
-        (status_error(502), ("ambiguous", None)),
-        (status_error(504), ("ambiguous", None)),
-        (openai.APITimeoutError(request=REQUEST), ("ambiguous", None)),
-        (TimeoutError(), ("ambiguous", None)),
-        (connect_failure(), ("not_sent", None)),
-        (openai.APIConnectionError(request=REQUEST), ("ambiguous", None)),
-        # F8: a connect timeout is raised before any byte is written (httpcore 1.0.9
-        # ``_connect``), a read timeout or a reset after the upload; the SDK wraps both.
-        (connect_timeout(), ("not_sent", None)),
-        (
-            caused_by(openai.APITimeoutError(request=REQUEST), httpx.ReadTimeout("slow")),
-            ("ambiguous", None),
-        ),
-        (
-            caused_by(openai.APIConnectionError(request=REQUEST), httpx.ConnectTimeout("x")),
-            ("not_sent", None),
-        ),
-        (
-            caused_by(openai.APIConnectionError(request=REQUEST), httpx.ReadError("reset")),
-            ("ambiguous", None),
-        ),
-        (
-            caused_by(openai.APITimeoutError(request=REQUEST), httpx.WriteTimeout("body")),
-            ("ambiguous", None),
-        ),
-        (status_error(400), (None, None)),
-        (status_error(500), (None, None)),
-        (ValueError("bad"), (None, None)),
+        (429, {"retry-after": "7"}, ("refused_before_start", "7")),
+        (503, None, ("refused_before_start", None)),
+        (502, None, ("ambiguous", None)),
+        (504, None, ("ambiguous", None)),
+        (400, None, (None, None)),
+        (500, None, (None, None)),
     ],
 )
-def test_a_failure_is_classified_by_what_it_proves(
-    error: BaseException, expected: tuple[str | None, str | None]
+def test_a_status_answer_is_classified_by_what_it_proves(
+    status: int, headers: dict[str, str] | None, expected: tuple[str | None, str | None]
 ) -> None:
+    assert classify_sdk_failure(status_error(status, headers)) == expected
+
+
+# D1: openai 3.13.0 raises the ``httpx2`` classes (``_base_client.py:37``, ``_exceptions.py:6``),
+# which are not subclasses of ``httpx``'s; a legacy ``httpx`` client is also accepted
+# (``_httpx2.py`` ``timeout_exceptions``). A connect error or connect timeout is raised before
+# any request byte is written (httpcore 1.0.9 and httpcore2 2.12.0 ``_connect``); a write
+# timeout, a read timeout or a reset happens after the upload began. The SDK reports a connect
+# timeout and a read timeout alike as ``APITimeoutError``.
+TRANSPORT_FAILURES = [
+    ("ConnectError", "APIConnectionError", ("not_sent", None)),
+    ("ConnectTimeout", "APITimeoutError", ("not_sent", None)),
+    ("ReadTimeout", "APITimeoutError", ("ambiguous", None)),
+    ("WriteTimeout", "APITimeoutError", ("ambiguous", None)),
+    ("PoolTimeout", "APITimeoutError", ("ambiguous", None)),
+    ("ReadError", "APIConnectionError", ("ambiguous", None)),
+    ("WriteError", "APIConnectionError", ("ambiguous", None)),
+    ("RemoteProtocolError", "APIConnectionError", ("ambiguous", None)),
+]
+
+
+@pytest.mark.parametrize("family", [httpx2, httpx], ids=["httpx2", "httpx"])
+@pytest.mark.parametrize(("name", "sdk_class", "expected"), TRANSPORT_FAILURES)
+def test_a_transport_failure_through_the_real_sdk_is_classified_by_what_it_proves(
+    family: Any, name: str, sdk_class: str, expected: tuple[str | None, str | None]
+) -> None:
+    error = sdk_failure(raising(getattr(family, name)("failed")), family)
+    assert type(error).__name__ == sdk_class
+    assert type(error.__cause__).__module__ == family.__name__
     assert classify_sdk_failure(error) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "sdk_class", "expected"), TRANSPORT_FAILURES)
+async def test_an_async_transport_failure_through_the_real_sdk_is_classified_the_same_way(
+    name: str, sdk_class: str, expected: tuple[str | None, str | None]
+) -> None:
+    error = await async_sdk_failure(raising(getattr(httpx2, name)("failed")))
+    assert type(error).__name__ == sdk_class
+    assert classify_sdk_failure(error) == expected
+
+
+def test_a_failure_that_is_not_a_transport_or_status_error_is_classified_as_before() -> None:
+    assert classify_sdk_failure(TimeoutError()) == ("ambiguous", None)
+    assert classify_sdk_failure(ValueError("bad")) == (None, None)
+    # A connection error whose cause is neither transport family proves nothing about the send.
+    other = sdk_failure(raising(OSError("reset by peer")))
+    assert isinstance(other, openai.APIConnectionError)
+    assert classify_sdk_failure(other) == ("ambiguous", None)
 
 
 # --- the synchronous dispatcher -----------------------------------------------------------------
@@ -265,10 +350,10 @@ def test_a_failed_connect_moves_to_the_other_endpoint(replicas: Replicas) -> Non
 
 def test_a_lost_reply_is_not_re_sent_unless_the_call_is_idempotent(replicas: Replicas) -> None:
     with pytest.raises(openai.APITimeoutError):
-        run_sync(replicas, {A: [openai.APITimeoutError(request=REQUEST)], B: []})
+        run_sync(replicas, {A: [lost_reply()], B: []})
     result, seen, _ = run_sync(
         replicas,
-        {A: [openai.APITimeoutError(request=REQUEST)], B: []},
+        {A: [lost_reply()], B: []},
         settings=dispatch(policy="ordered", idempotent=True, max_endpoint_attempts=3),
     )
     assert result == f"ok@{B}" and seen == [A, B]
@@ -282,10 +367,63 @@ def test_a_connect_timeout_moves_on_even_when_the_call_is_not_idempotent(
     assert result == f"ok@{B}" and seen == [A, B]
 
 
+def _sdk_call(
+    handlers: dict[str, Callable[[Any], Any]], settings: DispatchSettings | None = None
+) -> tuple[Any, list[str]]:
+    """One dispatched call whose ``invoke`` is a real SDK client per endpoint (D1, end to end)."""
+    clients = {url: sdk_client(handler, base_url=url) for url, handler in handlers.items()}
+    seen: list[str] = []
+
+    def invoke(url: str, remaining: float) -> str | None:
+        seen.append(url)
+        return clients[url].chat.completions.create(**CHAT).choices[0].message.content
+
+    clock = Clock()
+    pool, auth = pool_and_auth(clock, settings)
+    dispatcher = SyncSdkDispatcher(
+        pool, ca_bundle=None, auth_headers=auth, clock=clock, sleep=clock.sleep
+    )
+    try:
+        return dispatcher.call(invoke, 30.0), seen
+    finally:
+        dispatcher.close()
+        for client in clients.values():
+            client.close()
+
+
+@pytest.mark.parametrize("failure", ["ConnectError", "ConnectTimeout"])
+def test_a_replica_that_cannot_be_connected_moves_the_call_on_through_the_real_sdk(
+    replicas: Replicas, failure: str
+) -> None:
+    # The SDK's own error, not a hand-built one: the cause is an httpx2 class, which the
+    # classifier must recognise or the call would end ``ambiguous`` and stop.
+    handlers = {A: raising(getattr(httpx2, failure)("unreachable")), B: answering(200)}
+    result, seen = _sdk_call(handlers)
+    assert result == "ok" and seen == [A, B]
+
+
+def test_a_lost_reply_through_the_real_sdk_is_not_re_sent_to_another_replica(
+    replicas: Replicas,
+) -> None:
+    reached: list[str] = []
+
+    def reply_lost(request: Any) -> Any:
+        reached.append("A")
+        raise httpx2.ReadTimeout("slow reply")
+
+    def would_answer(request: Any) -> Any:
+        reached.append("B")
+        return answering(200)(request)
+
+    with pytest.raises(openai.APITimeoutError):
+        _sdk_call({A: reply_lost, B: would_answer})
+    assert reached == ["A"]
+
+
 def test_an_idempotent_call_returns_to_a_tried_endpoint_up_to_the_profile_total(
     replicas: Replicas,
 ) -> None:
-    lost = openai.APITimeoutError(request=REQUEST)
+    lost = lost_reply()
     many = dispatch(policy="ordered", idempotent=True, max_endpoint_attempts=5)
     result, seen, _ = run_sync(replicas, {A: [lost, lost], B: [lost, lost]}, settings=many)
     assert result.startswith("ok@") and len(seen) == 5 and seen[:2] == [A, B]
@@ -404,7 +542,39 @@ async def test_async_refusal_moves_on_and_a_lost_reply_does_not(replicas: Replic
     result, seen = await run_async(replicas, {A: [status_error(503)], B: []})
     assert result == f"ok@{B}" and seen == [A, B]
     with pytest.raises(openai.APITimeoutError):
-        await run_async(replicas, {A: [openai.APITimeoutError(request=REQUEST)], B: []})
+        await run_async(replicas, {A: [lost_reply()], B: []})
+
+
+@pytest.mark.asyncio
+async def test_async_connect_timeout_moves_on_through_the_real_sdk(replicas: Replicas) -> None:
+    handlers = {A: raising(httpx2.ConnectTimeout("black hole")), B: answering(200)}
+    clients = {
+        url: openai.AsyncOpenAI(
+            api_key="dummy-key",
+            base_url=url,
+            max_retries=0,
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+        )
+        for url, handler in handlers.items()
+    }
+    seen: list[str] = []
+
+    async def invoke(url: str, remaining: float) -> str | None:
+        seen.append(url)
+        completion = await clients[url].chat.completions.create(**CHAT)
+        return completion.choices[0].message.content
+
+    clock = Clock()
+    pool, auth = pool_and_auth(clock)
+    dispatcher = AsyncSdkDispatcher(
+        pool, ca_bundle=None, auth_headers=auth, clock=clock, sleep=clock.asleep
+    )
+    try:
+        assert await dispatcher.call(invoke, 30.0) == "ok" and seen == [A, B]
+    finally:
+        await dispatcher.close()
+        for client in clients.values():
+            await client.close()
 
 
 @pytest.mark.asyncio

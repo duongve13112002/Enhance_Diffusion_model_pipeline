@@ -288,3 +288,24 @@ def test_a_probe_without_an_answer_cools_the_endpoint_down() -> None:
     client = Sam3ExternalClient(config, transport=Dead(nodes), clock=clock, sleep=clock.sleep)
     assert client.segment(work_item()).request_id == "request-1"
     assert nodes[A].received == 0 and nodes[B].received == 1
+
+
+def test_a_cancelled_probe_frees_the_probe_slot_without_judging_the_endpoint() -> None:
+    # D3 (mutant B3: `_probe` without `abandon_probe`): a caller cancelled inside the probe
+    # leaves nothing marked as probing and no cooldown, so the next call probes at once.
+    class Cancelled(BaseException):
+        pass
+
+    class Cancelling(Transport):
+        def get(self, **kwargs: Any) -> MultipartResponse:
+            raise Cancelled
+
+    nodes = {A: Node(), B: Node()}
+    client, _ = _client(nodes)
+    client._transport = Cancelling(nodes)
+    with pytest.raises(Cancelled):
+        client.segment(work_item())
+    slots = list(client._pool._slots.values())
+    assert slots and all(not s.probing and s.cooldown_until == 0.0 for s in slots)
+    assert all(s.in_flight == 0 for s in slots)
+    assert nodes[A].received == 0 and nodes[B].received == 0

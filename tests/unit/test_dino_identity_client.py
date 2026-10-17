@@ -51,7 +51,11 @@ from image_correction.paths import ProjectPaths
 from image_correction.result_gate import FinalResultStatus
 from image_correction.secrets import LoadedSecret, SecretLoadError
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
-from tests.config_factories import generation_acceptance_payload, generation_dino_client_payload
+from tests.config_factories import (
+    endpoint_dispatch_payload,
+    generation_acceptance_payload,
+    generation_dino_client_payload,
+)
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
     PROMPT_TAGS,
@@ -481,6 +485,32 @@ async def test_a_cancelled_backoff_pause_releases_the_endpoint_slot() -> None:
         await client.embed([_png("red")])
     slot = next(iter(client._pool._slots.values()))  # type: ignore[attr-defined]
     assert calls["n"] == 1 and slot.in_flight == 0 and slot.sent_since_reading == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_probe_frees_the_probe_slot_without_judging_the_endpoint() -> None:
+    # D3 (mutant B3 for DINO): two endpoints with readings, so the first step is a probe. A
+    # caller cancelled inside it leaves nothing marked as probing and no cooldown.
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        raise asyncio.CancelledError
+
+    client = _client(
+        "m",
+        _mock(handler),
+        endpoints=[{"url": "https://a.example:8443"}, {"url": "https://b.example:8443"}],
+        dispatch=endpoint_dispatch_payload(
+            readings="service_signals", idempotent=True, max_endpoint_attempts=3
+        ),
+        allow_remote_endpoint=True,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await client.embed([_png("red")])
+    slots = list(client._pool._slots.values())  # type: ignore[attr-defined]
+    assert calls["n"] == 1 and len(slots) == 2
+    assert all(not s.probing and s.cooldown_until == 0.0 and s.in_flight == 0 for s in slots)
 
 
 @pytest.mark.asyncio

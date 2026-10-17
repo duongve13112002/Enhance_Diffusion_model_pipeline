@@ -9,9 +9,12 @@ only when ``next_attempt`` allows it (a paid call is never re-sent after an ambi
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
+import httpx2
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -20,6 +23,7 @@ from image_correction.client_dispatch import (
     DispatchError,
     EndpointPool,
     ProbeKind,
+    connect_failed,
     ready_url,
     service_info_url,
 )
@@ -128,8 +132,13 @@ def drive(
     deadline_in: float = 60.0,
     pin: str | None = None,
     max_steps: int = 400,
+    after_send: Callable[[str], None] | None = None,
 ) -> Log:
-    """Run one call to its end; waits advance the fake clock to the step's ``until``."""
+    """Run one call to its end; waits advance the fake clock to the step's ``until``.
+
+    ``after_send`` runs after each attempt is recorded, so a test can change a replica's
+    reading between two attempts of the same call.
+    """
     log = Log()
     deadline = clock.t + deadline_in
     run = pool.run(deadline, pin=pin)
@@ -159,6 +168,8 @@ def drive(
             outcome, advice = node.sends.pop(0) if node.sends else ("completed", None)
             log.events.append(("send", step.url, outcome))
             run.finish(step.url, outcome, advice)
+            if after_send is not None:
+                after_send(step.url)
             if outcome == "completed":
                 return log
         else:
@@ -532,6 +543,40 @@ def test_a_non_idempotent_pure_compute_call_is_not_re_sent_after_an_ambiguous_at
     assert log.sends() == [(A, "ambiguous")] and log.stop() == "unknown_outcome"
 
 
+@pytest.mark.parametrize("family", [httpx, httpx2], ids=["httpx", "httpx2"])
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("ConnectError", True),
+        ("ConnectTimeout", True),
+        ("ReadTimeout", False),
+        ("WriteTimeout", False),
+        ("PoolTimeout", False),
+        ("ReadError", False),
+        ("WriteError", False),
+        ("RemoteProtocolError", False),
+        ("ProxyError", False),
+    ],
+)
+def test_only_a_connect_error_or_connect_timeout_of_either_transport_family_failed_to_connect(
+    family: Any, name: str, expected: bool
+) -> None:
+    # D1: openai 3.13.0 raises httpx2 classes, the SAM 3 and DINO transports raise httpx ones;
+    # the two packages share no classes, and the SDKs wrap the transport error as ``__cause__``.
+    cause = getattr(family, name)("failed")
+    assert connect_failed(cause) is expected
+    wrapper = RuntimeError("wrapped")
+    wrapper.__cause__ = cause
+    assert connect_failed(wrapper) is expected
+
+
+def test_a_failure_without_a_transport_cause_did_not_fail_to_connect() -> None:
+    wrapper = RuntimeError("wrapped")
+    wrapper.__cause__ = OSError("connection refused")
+    assert not connect_failed(wrapper) and not connect_failed(OSError("refused"))
+    assert not connect_failed(RuntimeError("no cause"))
+
+
 def test_an_idempotent_call_prefers_an_untried_endpoint_then_the_profile_total_rules() -> None:
     # Several endpoints: the first re-send leaves the ambiguous endpoint; once every endpoint
     # was ambiguous the call goes back to one, and only max_endpoint_attempts ends it.
@@ -549,6 +594,48 @@ def test_an_idempotent_call_prefers_an_untried_endpoint_then_the_profile_total_r
     pool = make_pool(clock=clock, idempotent=True, policy="ordered", attempts=5)
     log = drive(pool, nodes, clock, deadline_in=300.0)
     assert len(log.sends()) == 5 and log.sends()[-1][1] == "completed"
+
+
+def test_an_idempotent_re_send_waits_for_an_untried_endpoint_instead_of_going_back() -> None:
+    # D2 (mutant B2: `others or slots` -> `slots`). A is untried but saturated, B is free and
+    # takes the first send, which is ambiguous. The rule is "untried first, a tried endpoint
+    # only when every endpoint was tried": B is free again but the call waits for A, up to the
+    # deadline, and ends unknown. It never re-sends to B while an untried replica exists.
+    amb = ("ambiguous", None)
+    clock = Clock()
+    nodes = {A: Node(), B: Node(sends=[amb])}
+    nodes[A].free(limit=4, active=4)
+    pool = make_pool(clock=clock, idempotent=True, policy="ordered", attempts=3)
+    log = drive(pool, nodes, clock, deadline_in=30.0)
+    assert log.sends() == [(B, "ambiguous")] and log.stop() == "unknown_outcome"
+    assert nodes[A].received == 0 and nodes[B].received == 1
+
+
+def test_an_idempotent_re_send_goes_to_the_untried_endpoint_once_it_has_room() -> None:
+    amb = ("ambiguous", None)
+    clock = Clock()
+    nodes = {A: Node(), B: Node(sends=[amb])}
+    nodes[A].free(limit=4, active=4)
+    pool = make_pool(clock=clock, idempotent=True, policy="ordered", attempts=3)
+
+    def a_frees_up(url: str) -> None:
+        if url == B:
+            nodes[A].free(limit=4, active=0)
+
+    log = drive(pool, nodes, clock, deadline_in=30.0, after_send=a_frees_up)
+    assert log.sends() == [(B, "ambiguous"), (A, "completed")]
+
+
+def test_an_idempotent_call_goes_back_to_a_tried_endpoint_only_after_all_were_tried() -> None:
+    # Both endpoints were ambiguous once: the preference is exhausted and the (free) tried
+    # endpoint takes the next attempt, bounded by the profile total.
+    amb = ("ambiguous", None)
+    clock = Clock()
+    nodes = {A: Node(sends=[amb]), B: Node(sends=[amb])}
+    pool = make_pool(clock=clock, idempotent=True, policy="ordered", attempts=3)
+    log = drive(pool, nodes, clock, deadline_in=60.0)
+    assert [url for url, _ in log.sends()][:2] == [A, B] and len(log.sends()) == 3
+    assert log.sends()[-1][1] == "completed"
 
 
 def test_an_idempotent_call_with_a_lone_usable_endpoint_retries_it_up_to_the_total() -> None:
@@ -783,9 +870,7 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
             assert later == [], "re-sent after an ambiguous attempt"
         elif scenario.retry_class == "job_submission":
             assert all(url == sends[ambiguous_at[0]][0] for url, _, _ in later)
-        else:
-            # Idempotent pure_compute: how many sends follow an ambiguous one is the profile
-            # total's business alone (checked above: ``len(sends) <= attempts``); the
-            # preference for untried endpoints was checked at every send.
-            assert len(sends) <= scenario.attempts
+        # Idempotent pure_compute: how many sends follow an ambiguous one is the profile
+        # total's business alone (``len(sends) <= attempts`` above); the preference for
+        # untried endpoints was checked at every send.
     assert clock.t <= deadline + 1e-9

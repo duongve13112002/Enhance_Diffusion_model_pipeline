@@ -74,17 +74,24 @@ def connect_failed(error: BaseException) -> bool:
     """Whether the transport failed while connecting, before any request byte was written.
 
     ``error`` is an httpx error or a wrapper that carries one as ``__cause__`` (the OpenAI
-    SDK's ``APIConnectionError`` and ``APITimeoutError``, the SAM 3 transport error). httpcore
-    (1.0.9) raises ``ConnectError`` and ``ConnectTimeout`` only while it opens the connection
-    (TCP connect, unix socket, TLS handshake, ``_async/connection.py`` ``_connect``), before
-    the HTTP connection object that writes the request exists; a body write that times out is
-    ``WriteTimeout``, a lost reply ``ReadTimeout``/``ReadError``. A connect timeout therefore
-    never means the request was sent, so every client classifies it ``not_sent`` through here.
+    SDK's ``APIConnectionError`` and ``APITimeoutError``, the SAM 3 transport error). Two
+    transport families can appear: ``httpx`` (0.28.1, the SAM 3 and DINO clients) and
+    ``httpx2`` (2.12.0, what openai 3.13.0 imports and raises; the two packages share no
+    classes). httpcore (1.0.9) and httpcore2 (2.12.0) raise ``ConnectError`` and
+    ``ConnectTimeout`` only while they open the connection (TCP connect, unix socket, TLS
+    handshake, ``_async/connection.py`` ``_connect``), before the HTTP connection object that
+    writes the request exists; a body write that times out is ``WriteTimeout``, a lost reply
+    ``ReadTimeout``/``ReadError``. A connect error or timeout therefore never means the request
+    was sent, so every client classifies it ``not_sent`` through here.
     """
     import httpx
+    import httpx2
 
-    cause = error if isinstance(error, httpx.HTTPError) else error.__cause__
-    return isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout))
+    cause = error if isinstance(error, (httpx.HTTPError, httpx2.HTTPError)) else error.__cause__
+    return isinstance(
+        cause,
+        (httpx.ConnectError, httpx.ConnectTimeout, httpx2.ConnectError, httpx2.ConnectTimeout),
+    )
 
 
 class DispatchError(RuntimeError):

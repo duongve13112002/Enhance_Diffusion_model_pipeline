@@ -2925,3 +2925,74 @@ Full suite (Ubuntu CI canonical); Linux test rows; any live multi-replica, GPU, 
 - **What was already done:** everything above; docs updated once.
 - **What the next agent must do:** review the delta (the `_allowed` rule, `abandon`/`abandon_probe`, `_pinned`, `connect_failed` and the two cancel sites); the PM commits, migrates the three ignored profiles, dispatches Ubuntu CI and decides the requalify list.
 - **What must not be repeated:** the 922-test run, the 12 mutants and the 40 000-example hunt, unless the bytes of the files listed under "Changed files" change.
+
+### S3 fix round 2 (Sonnet 5.5; fix round 2 of 3, decisions 112, 130, 315, 336; R-254, R-255; work uncommitted on top of polish round 1)
+
+**Step 0:** the brief fixes the scope (D1-D4 from `## Delta review (polish round 1)`) and the finish line (focused tests, lint, mutants B2/B3 plus own D1 mutants); no open question, so I built without stopping. **Configuration impact:** none (no key, default or literal added; `connect_failed` classes are `protocol-bound` transport classes). No Git write, network, GPU or paid call; `.secrets/` untouched.
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| D1 (P2) | `client_dispatch.connect_failed` accepts the `httpx` and `httpx2` `ConnectError`/`ConnectTimeout` (directly or as `__cause__`); `test_sdk_dispatch` builds every failure with the real `openai` client over a scripted transport | probe `s3-fix2/probe_sdk.py`: real sync and async SDK clients, both families, `ConnectError`/`ConnectTimeout` -> `not_sent`; `ReadTimeout`, `WriteTimeout`, `PoolTimeout`, `ReadError`, `RemoteProtocolError` -> `ambiguous`; C1-C5 killed |
+| D2 (P3) | default-suite tests `test_an_idempotent_re_send_waits_for_an_untried_endpoint_instead_of_going_back` (A saturated, B ambiguous once: sends `[B]`, never re-sent to B, ends `unknown_outcome`), `..._goes_to_the_untried_endpoint_once_it_has_room`, `..._goes_back_to_a_tried_endpoint_only_after_all_were_tried`; `drive` gained `after_send`; the duplicate `len(sends) <= attempts` assert removed | B2 killed by the first |
+| D3 (P3) | `test_a_cancelled_probe_frees_the_probe_slot_without_judging_the_endpoint` in the SAM 3 and DINO files (no `probing`, no cooldown, `in_flight == 0`) | B3 and B3b killed |
+| D4 (P3) | `contracts/README.md`, `implementation-notes.md` and the design note section 5 row now say: VLM, embedding, SAM 3 and DINO clients classify a connect error or connect timeout `not_sent`; the generation job client keeps every transport error `ambiguous`; pool, write and read timeouts and resets stay `ambiguous` | grep: no remaining "always `not_sent`" or "every client" |
+
+**Correction to the polish-round-1 research row "SDK wrapping":** the wrapped error is an `httpx2` class, not an `httpx` one; the mutants M4-M6 of that round proved the helper, not the SDK.
+
+#### Research evidence (D1; installed source, nothing run beyond the probe)
+
+| Question | Source | Finding | Class |
+|---|---|---|---|
+| Which classes does the OpenAI SDK raise? | openai 3.13.0 `_base_client.py:37` (`import httpx2`), `_exceptions.py:6`, `_base_client.py:863` (`_DefaultHttpxClient(httpx2.Client)`); `:1081-1094` and `:1717` (`except timeout_exceptions()` -> `APITimeoutError ... from err`), `:1098-1111` and `:1721-1734` (`except Exception` -> `APIConnectionError ... from err`) | the SDK wraps whatever the transport raises; with its own client that is `httpx2` | source-verified + probe |
+| Does it accept a legacy `httpx` client? | `_httpx2.py:97-99` (`timeout_exceptions()` adds `httpx.TimeoutException` when `httpx` is in `sys.modules`), `_base_client.py:603` (legacy-client branch) | yes; a legacy client's errors reach `__cause__` as `httpx` classes (probe: `APIConnectionError`/`APITimeoutError` with an `httpx` cause) | source-verified + probe |
+| Are `httpx` and `httpx2` classes related? | `httpx2` 2.12.0 `_exceptions.py:151,198` define their own `ConnectTimeout`, `ConnectError`; reviewer's probe `httpx is httpx2` false | no shared base | source-verified |
+| Can `httpx2` raise a connect class after a request byte? | httpx2 `_transports/default.py:76-81` (maps `httpcore2.ConnectTimeout`/`ConnectError` one to one); httpcore2 2.12.0 `_async/connection.py:74` (`_connect` runs before `AsyncHTTP11Connection` exists, `:87`), `:98-140` (`connect_tcp` `:117`, `start_tls` `:140`); `_backends/anyio.py:57-67` (`start_tls`), `:100-113` (`connect_tcp`), `:127-138` (unix), `sync.py:144-152,184-200,214-227`, `trio.py` the same; grep: no other `raise ConnectError`/`ConnectTimeout` site in httpx2, httpcore2, openai or anthropic. `http11.py:209` comment mentions "ConnectError" but the code raises `RemoteProtocolError` | connect classes appear only while the connection opens; write/read timeouts are `WriteTimeout`/`ReadTimeout` | source-verified |
+| Anthropic? | anthropic 1.12.1 `_base_client.py:39` imports `httpx2` | it is reached only through `claude_client` (own transport, not behind `connect_failed`); `connect_failed` callers are `sdk_dispatch`, `sam3_client`, `dino_identity_client` (grep) | source-verified |
+
+#### Class sweep (decision 130, sibling library family)
+
+- **src:** every `httpx.<Error>` test in `src` read; the ones on an SDK error path are only `connect_failed`. Other sites catch errors of their own `httpx` clients (SAM 3 and DINO transports, probes, `ocr_vlm_reader`, `vlm_gateway`, qualification and smoke readers) or test SDK classes (`APITimeoutError`, `APIStatusError`); `claude_client` already uses `httpx2`. The probe clients in `sdk_dispatch` are our own `httpx` clients (caught as `httpx.HTTPError`), correct.
+- **tests:** `test_sdk_dispatch` was the only file building SDK causes from `httpx`; `status_error`, `connect_failure`, `lost_reply` now come from the real SDK (also status errors, whose response is an `httpx2.Response`). The `replicas` fixture replaced `httpx.Client` with a lambda, which breaks the SDK's `isinstance(client, httpx.Client)`; it now subclasses. Other tests assert SDK classes only.
+- **Not classified `not_sent` (safe direction):** `PoolTimeout`, `ProxyError` (`trust_env=False`), `WriteError`: all `ambiguous`; pinned by the parametrized tests.
+
+#### Checks (Windows 11, project `.venv`, `PYTHONNOUSERSITE=1`, worktree `src` on `PYTHONPATH` and `-o pythonpath`, `image_correction.__file__` asserted under the worktree, `test_slot`, `-n 2`, no `ANTHROPIC_*` in the environment; once on the final bytes)
+
+| Check | Result |
+|---|---|
+| 4 changed test files + `test_service_dispatch`, `test_evidence_hash_scopes`, `test_generation_http_client`, `test_sam3_client`, `test_qwen_client`, `test_openai_embeddings` | `652 passed in 158.50s` (the four changed files alone: `205 passed in 13.85s`) |
+| `ruff format --check` (5 changed `.py`) | `5 files already formatted` |
+| `ruff check` / `flake8` | `All checks passed!` / exit 0, no output |
+| `mypy --platform win32` / `--platform linux` (project config) | `Success: no issues found in 377 source files` (both) |
+| `eol_check.py` on the 8 changed files | `eol_check: clean` |
+
+#### Mutants (decision 110; scratch copy `.tmp/s3-fix2/mut`, origin asserted under it, the four focused files, `-x`, 2 workers; baseline `205 passed`) - 8 of 8 killed
+
+| # | Mutant | Killed by |
+|---|---|---|
+| B2 | `others or slots` -> `slots` | `test_an_idempotent_re_send_waits_for_an_untried_endpoint_instead_of_going_back` |
+| B3 | SAM 3 `_probe` without `abandon_probe` | SAM 3 `test_a_cancelled_probe_frees_...` |
+| B3b | DINO `_probe` without `abandon_probe` | DINO `test_a_cancelled_probe_frees_...` |
+| C1 | `connect_failed` tests `httpx` classes only (the pre-fix code) | `test_only_a_connect_error_..._failed_to_connect[...httpx2]`, SDK real-client `ConnectError` case |
+| C2 | a direct `httpx2` error is not accepted as the cause | the `httpx2` direct case |
+| C3 | `httpx2` classes only | the `httpx` cases (also SAM 3/DINO) |
+| C4 | `httpx2.ConnectTimeout` dropped | `ConnectTimeout-httpx2` case, `test_a_connect_timeout_moves_on_even_when_the_call_is_not_idempotent` |
+| C5 | every `httpx2` timeout counts as a failed connect | `ReadTimeout-False-httpx2` and the SDK `ReadTimeout` case |
+
+#### Configuration audit: rows changed
+
+None: no new or changed key, default or source constant. The retained literal in the changed path, the `connect_failed` class tuple, is `protocol-bound` (transport exception classes; the rule that only the connect classes prove "not sent" is `safety-bound`).
+
+#### Changed files
+
+`src/image_correction/client_dispatch.py`; tests `test_sdk_dispatch`, `test_client_dispatch`, `test_sam3_client_dispatch`, `test_dino_identity_client`; docs `contracts/README.md`, `implementation-notes.md`, `docs/note/R3-service-scaling-design.md`, this file. The module hash scopes need no change (`client_dispatch` was already in the S3 scopes; `test_evidence_hash_scopes` passed).
+
+#### not_run
+
+Full suite (Ubuntu CI canonical); Linux test rows; a second `explore` Hypothesis run (the D2 scenario is now an example test); any live, GPU, network or paid run; a real socket refusal (the transports are scripted).
+
+#### Handoff
+
+- **Current status:** D1-D4 fixed and verified on Windows, uncommitted; scratch `.tmp/s3-fix2` removed, nothing left running, no Git writes.
+- **What was already done:** everything above; docs corrected once.
+- **What the next agent must do:** re-review the delta (`connect_failed`, the rewritten SDK test helpers, the three new pool tests, the two cancelled-probe tests, the three doc sentences); the PM commits.
+- **What must not be repeated:** the 652-test run and the 8 mutants, unless the bytes of the files under "Changed files" change.
