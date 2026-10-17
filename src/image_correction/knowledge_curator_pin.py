@@ -37,12 +37,9 @@ from pydantic import TypeAdapter, ValidationError
 
 from image_correction.contracts import RegistryId
 from image_correction.paths import ProjectPathError, ProjectPaths
-from image_correction.secrets import (
-    _WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
-    SecretLoader,
-    SecretLoadError,
-)
+from image_correction.secrets import SecretLoader, SecretLoadError
 from image_correction.windows_acl_adapter import (
+    POWERSHELL_DACL_WRITE_TIMEOUT_SECONDS,
     POWERSHELL_PIPE_ENCODING,
     POWERSHELL_PIPE_ERRORS,
     POWERSHELL_READ_PATH,
@@ -229,7 +226,7 @@ def _restrict_windows_permissions(path: Path) -> None:
         capture_output=True,
         encoding=POWERSHELL_PIPE_ENCODING,
         errors=POWERSHELL_PIPE_ERRORS,
-        timeout=_WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
+        timeout=POWERSHELL_DACL_WRITE_TIMEOUT_SECONDS,
         input=encode_powershell_path(path),
         env=trusted_powershell_environment(),
         cwd=trusted_powershell_working_directory(),

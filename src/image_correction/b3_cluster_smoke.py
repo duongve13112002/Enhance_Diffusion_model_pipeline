@@ -91,8 +91,9 @@ from .process_origin import child_origin_environment
 from .sam3_client import validate_sam_response
 from .sam3_contracts import SamQuery, SamRequest, SamResponse
 from .sam3_process_ownership import WindowsJob
-from .secrets import _WINDOWS_ACL_PROBE_TIMEOUT_SECONDS, SecretLoader
+from .secrets import SecretLoader
 from .windows_acl_adapter import (
+    POWERSHELL_DACL_WRITE_TIMEOUT_SECONDS,
     POWERSHELL_PIPE_ENCODING,
     POWERSHELL_PIPE_ERRORS,
     POWERSHELL_READ_PATH,
@@ -424,7 +425,7 @@ def _restrict_windows_file_permissions(path: Path) -> None:
         # Explicit codec on both pipe ends; never the ANSI code page.
         encoding=POWERSHELL_PIPE_ENCODING,
         errors=POWERSHELL_PIPE_ERRORS,
-        timeout=_WINDOWS_ACL_PROBE_TIMEOUT_SECONDS,
+        timeout=POWERSHELL_DACL_WRITE_TIMEOUT_SECONDS,
         input=encode_powershell_path(path),
         env=trusted_powershell_environment(),
         cwd=trusted_powershell_working_directory(),

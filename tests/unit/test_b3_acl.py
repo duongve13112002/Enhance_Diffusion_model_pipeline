@@ -60,7 +60,7 @@ def test_windows_restriction_writes_dacl_only_and_keeps_the_assigned_owner(
     tmp_path: Path, name: str
 ) -> None:
     """Each stage reports its own detail on a failing runner (dummy file, no secret)."""
-    from image_correction.secrets import _SDDL_OWNER_PATTERN
+    from image_correction.secrets import _parse_sddl
 
     path = tmp_path / name
     path.write_text("dummy-test-owned-key", encoding="utf-8")
@@ -71,10 +71,10 @@ def test_windows_restriction_writes_dacl_only_and_keeps_the_assigned_owner(
         except subprocess.CalledProcessError as error:
             pytest.fail(f"DACL write failed ({error.returncode}): {error.stderr!r}")
         after, sid, token = SecretLoader._read_windows_security(path)
-        owner_before = _SDDL_OWNER_PATTERN.search(before)
-        owner_after = _SDDL_OWNER_PATTERN.search(after)
+        owner_before = _parse_sddl(before)
+        owner_after = _parse_sddl(after)
         assert owner_before is not None and owner_after is not None
-        assert owner_after.group("owner") == owner_before.group("owner"), (before, after)
+        assert owner_after.owner == owner_before.owner, (before, after)
         assert SecretLoader._windows_sddl_is_restricted(after, sid, token), (
             f"validator refused {after} for {sid} / {token}"
         )
