@@ -24,8 +24,8 @@ EXAMPLE = "configs/evaluation/r3-gen-8gb.example.yaml"
 SEED = 182
 PRODUCT_N = 2
 SIZE = "1024x1024"
-# FLUX listener WeeLLM host RAM budget for the 8 GB run (decision 239); dev keeps 16 GB.
-RAM_BUDGET_GB = 8.0
+# FLUX listener WeeLLM host RAM budget for the 8 GB run (decision 239); dev keeps 16 GiB.
+RAM_BUDGET_BYTES = 8 << 30
 # Unset-evidence digest convention: an all-zero value fails closed until the report is bound.
 UNSET_DIGEST = "0" * 64
 
@@ -67,7 +67,8 @@ def test_example_loads_with_generation_disabled_and_the_explicit_run_values() ->
         assert (policy["size"], policy["seed"], policy["n"]) == (SIZE, SEED, PRODUCT_N)
     assert client(raw)["base_url"] == listener(raw)["base_url"] == "http://127.0.0.1:8101/v1"
     flux = resolved.settings.editor.local_services["flux2-klein"]
-    assert flux.weellm_ram_budget_gb == RAM_BUDGET_GB
+    assert flux.resources is not None
+    assert flux.resources.ram_budget_bytes == RAM_BUDGET_BYTES
     # Stale R2 evidence is replaced by unset digests, never carried over.
     service = listener(raw)["service"]
     assert service["capability_evidence_sha256"] == UNSET_DIGEST
@@ -100,9 +101,10 @@ def test_run_values_follow_the_profile_not_the_source() -> None:
     raw = switch_on(raw_example())
     for policy in (listener(raw)["images_generations"], client(raw)["request"]):
         policy.update(seed=7, n=1, size="512x512")
-    listener(raw)["weellm_ram_budget_gb"] = 12.0
+    listener(raw)["resources"]["ram_budget_bytes"] = 12 << 30
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
-    assert resolved.settings.editor.local_services["flux2-klein"].weellm_ram_budget_gb == 12.0
+    resources = resolved.settings.editor.local_services["flux2-klein"].resources
+    assert resources is not None and resources.ram_budget_bytes == 12 << 30
     pipeline = resolved.settings.generation_pipeline
     assert pipeline is not None
     client_settings = pipeline.select_generator()[1].client
@@ -111,9 +113,14 @@ def test_run_values_follow_the_profile_not_the_source() -> None:
     assert (request.seed, request.n, request.size) == (7, 1, "512x512")
 
 
-def test_ram_budget_below_the_schema_floor_is_refused() -> None:
+def test_ram_budget_below_the_weellm_floor_is_refused() -> None:
     raw = raw_example()
-    listener(raw)["weellm_ram_budget_gb"] = 3.5
+    listener(raw)["resources"]["ram_budget_bytes"] = (4 << 30) - 1
+    with pytest.raises(ValidationError, match="WeeLLM"):
+        RuntimeSettings.model_validate(raw)
+    # The pre-B3 GB key is refused by name, never silently ignored.
+    raw = raw_example()
+    listener(raw)["weellm_ram_budget_gb"] = 8.0
     with pytest.raises(ValidationError, match="weellm_ram_budget_gb"):
         RuntimeSettings.model_validate(raw)
 
@@ -142,7 +149,7 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
         client(expected)["request"],
     ):
         policy.update(seed=SEED, n=PRODUCT_N)
-    listener(expected)["weellm_ram_budget_gb"] = RAM_BUDGET_GB
+    listener(expected)["resources"]["ram_budget_bytes"] = RAM_BUDGET_BYTES
     service = listener(expected)["service"]
     for key in (
         "capability_evidence_path",

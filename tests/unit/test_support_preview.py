@@ -651,24 +651,21 @@ def test_external_identity_override_and_missing_binding_are_effective(project_ro
         allow_remote_endpoint=True,
         service_api_key_file="./.secrets/test-owned-sam.key",
         service=None,
-        gpu_sharing=None,
+        # B3: the managed device, workers and lease live in ``resources`` + ``gpu_lease``.
+        resources=None,
+        gpu_lease=None,
     )
     for field in (
         "artifact_repository",
         "artifact_revision",
         "artifact_manifest_path",
         "model_snapshot_path",
-        "device",
         "dtype",
         "attention_backend",
-        "gpu_ids",
-        "max_gpu_workers",
-        "max_cpu_workers",
         "worker_shutdown_seconds",
         "worker_kill_seconds",
         "worker_max_frame_bytes",
         "worker_max_response_bytes",
-        "worker_cpu_threads",
         "worker_startup_timeout_seconds",
     ):
         raw[field] = None

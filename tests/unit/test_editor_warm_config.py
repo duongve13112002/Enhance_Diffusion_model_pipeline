@@ -1,4 +1,8 @@
-"""Editor warm-pool configuration: required key, SDXL-only residency, budgets (decision 320)."""
+"""Editor warm-pool configuration: required key, SDXL-only residency, budgets (decision 320).
+
+B3: the residency choice is ``resources.lifecycle`` (``unload: warm`` plus its idle timeout);
+the pre-B3 ``resource_residency``/``idle_grace_seconds``/``allow_warm_pool`` keys are refused.
+"""
 
 from __future__ import annotations
 
@@ -7,12 +11,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from image_correction.config import RuntimeSettings, load_runtime_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = "configs/dev.yaml"
+_WARM_LIFECYCLE = {"unload": "warm", "idle_timeout_seconds": 600.0, "release_proof": "process_exit"}
 
 
 def _pool(**overrides: Any) -> dict[str, Any]:
@@ -34,35 +40,43 @@ def _payload() -> dict[str, Any]:
     return copy.deepcopy(load_runtime_settings(PROFILE, ROOT).settings.model_dump(mode="python"))
 
 
-def _warm(**local_overrides: Any) -> dict[str, Any]:
+def _make_warm(local: dict[str, Any]) -> None:
+    local["resources"]["lifecycle"] = dict(_WARM_LIFECYCLE)
+    local["warm_pool"] = _pool()
+
+
+def _warm(*, resources: dict[str, Any] | None = None, **local_overrides: Any) -> dict[str, Any]:
     """Make the SDXL listener warm; the legacy ``local`` block mirrors its service entry."""
 
     data = _payload()
     for local in (data["editor"]["local"], data["editor"]["local_services"]["sdxl"]):
-        local.update(
-            resource_residency="warm_pool",
-            idle_grace_seconds=600,
-            allow_warm_pool=True,
-            warm_pool=_pool(),
-        )
+        _make_warm(local)
+        local["resources"].update(copy.deepcopy(resources or {}))
         local.update(copy.deepcopy(local_overrides))
     return data
 
 
 def test_the_committed_choice_is_unload_when_idle_without_a_pool() -> None:
     local = load_runtime_settings(PROFILE, ROOT).settings.editor.local
-    assert local is not None
+    assert local is not None and local.resources is not None
+    assert local.resources.lifecycle.unload == "on_drain"
     assert (local.resource_residency, local.idle_grace_seconds) == ("unload_when_idle", 0)
     assert local.allow_warm_pool is False and local.warm_pool is None
 
 
-@pytest.mark.parametrize(
-    "key", ["resource_residency", "idle_grace_seconds", "allow_warm_pool", "warm_pool"]
-)
+@pytest.mark.parametrize("key", ["resources", "gpu_lease", "warm_pool"])
 def test_a_missing_editor_residency_key_is_refused(key: str) -> None:
     data = _payload()
     del data["editor"]["local"][key]
     with pytest.raises(ValidationError, match="must declare every setting explicitly"):
+        RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("key", ["resource_residency", "idle_grace_seconds", "allow_warm_pool"])
+def test_a_pre_b3_residency_key_is_refused_by_name(key: str) -> None:
+    data = _payload()
+    data["editor"]["local"][key] = None
+    with pytest.raises(ValidationError, match=f"local editor no longer accepts {key}"):
         RuntimeSettings.model_validate(data)
 
 
@@ -97,48 +111,53 @@ def test_a_single_use_compute_core_refuses_a_warm_pool(backend: str) -> None:
     entry = next(
         item for item in data["editor"]["local_services"].values() if item["backend"] == backend
     )
-    entry.update(
-        resource_residency="warm_pool",
-        idle_grace_seconds=600,
-        allow_warm_pool=True,
-        warm_pool=_pool(),
-    )
-    with pytest.raises(ValidationError, match="SDXL inpainting backend only"):
+    _make_warm(entry)
+    # The WeeLLM capability table offers no warm unload, and the SDXL-only rule backs it.
+    with pytest.raises(ValidationError, match=r"unload=warm|SDXL inpainting backend only"):
         RuntimeSettings.model_validate(data)
 
 
 @pytest.mark.parametrize(
-    ("overrides", "message"),
+    ("overrides", "resources", "message"),
     [
-        ({"allow_warm_pool": False}, "allow_warm_pool must equal"),
-        ({"warm_pool": None}, "warm_pool block is present"),
-        ({"resource_residency": "unload_when_idle"}, "allow_warm_pool must equal"),
-        ({"idle_grace_seconds": 0}, "idle_grace_seconds"),
-        ({"warm_pool": _pool(max_resident_workers=2)}, "max_resident_workers"),
-        ({"warm_pool": _pool(cpu_threads_budget=1)}, "cpu_threads_budget"),
-        ({"warm_pool": _pool(vram_budget_bytes=None)}, "vram"),
+        ({"warm_pool": None}, {}, "approved warm_pool block"),
+        (
+            {},
+            {"lifecycle": {**_WARM_LIFECYCLE, "unload": "on_drain"}},
+            "idle_timeout_seconds is required exactly when unload is warm",
+        ),
+        (
+            {},
+            {"lifecycle": {**_WARM_LIFECYCLE, "idle_timeout_seconds": 0.0}},
+            "idle_timeout_seconds",
+        ),
+        ({"warm_pool": _pool(max_resident_workers=2)}, {}, "max_resident_workers"),
+        ({"warm_pool": _pool(cpu_threads_budget=1)}, {}, "cpu_threads_budget"),
+        ({"warm_pool": _pool(vram_budget_bytes=None)}, {}, "vram"),
         (
             {"warm_pool": _pool(shared_gpu_residency="refuse", contention_poll_seconds=None)},
+            {},
             "refus",
         ),
     ],
 )
-def test_an_inconsistent_editor_pool_is_refused(overrides: dict[str, Any], message: str) -> None:
+def test_an_inconsistent_editor_pool_is_refused(
+    overrides: dict[str, Any], resources: dict[str, Any], message: str
+) -> None:
     """``LocalEditorSettings._validate_editor_warm_pool`` refuses an incoherent warm choice."""
 
     with pytest.raises(ValidationError, match=message):
-        RuntimeSettings.model_validate(_warm(**overrides))
+        RuntimeSettings.model_validate(_warm(resources=resources, **overrides))
 
 
 def test_allow_without_a_host_lease_is_refused() -> None:
     dedicated = {
-        "mode": "dedicated",
         "lease_directory": ".tmp/gpu-leases",
         "lease_timeout_seconds": None,
         "host_service_set": "configs/hosts/gpu-host.example.yaml",
     }
     with pytest.raises(ValidationError, match="requires gpu_sharing host_lease"):
-        RuntimeSettings.model_validate(_warm(gpu_sharing=dedicated))
+        RuntimeSettings.model_validate(_warm(resources={"share": "exclusive"}, gpu_lease=dedicated))
 
 
 def test_a_shared_gpu_needs_the_explicit_allow_choice() -> None:
@@ -150,16 +169,9 @@ def test_a_shared_gpu_needs_the_explicit_allow_choice() -> None:
 def test_an_external_listener_cannot_claim_a_pool() -> None:
     from image_correction.config import LocalEditorSettings
 
-    local = _payload()["editor"]["local"]
-    local.update(
-        deployment_mode="external",
-        external_protocol="project_editor_v1",
-        base_url="https://editor.example:443/v1",
-        allow_remote_endpoint=True,
-        service_api_key_file=".secrets/x.key",
-        warm_pool=_pool(),
-    )
-    for name in ("gpu_sharing", "resource_residency", "idle_grace_seconds", "allow_warm_pool"):
-        local[name] = None
-    with pytest.raises(ValidationError):
-        LocalEditorSettings.model_validate(local)
+    # The committed external listener validates; only its added pool is refused.
+    raw = yaml.safe_load((ROOT / "configs/external-editor.example.yaml").read_text("utf-8"))
+    local = raw["editor"]["local"]
+    LocalEditorSettings.model_validate(local)
+    with pytest.raises(ValidationError, match="external editor cannot claim local artifacts"):
+        LocalEditorSettings.model_validate(local | {"warm_pool": _pool()})

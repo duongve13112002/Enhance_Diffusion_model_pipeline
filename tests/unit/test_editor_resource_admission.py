@@ -20,13 +20,14 @@ from image_correction.resource_envelope import (
     ResourceInventory,
     ResourceProbeError,
 )
+from tests.support.resource_profiles import gpu_resource_overrides
 
 
 def _gib(value: float) -> int:
     return int(value * GIB_BYTES)
 
 
-def _resolved_flux(project_root, **overrides):
+def _resolved_flux(project_root, resources=None, **overrides):
     profile = load_runtime_settings(
         "configs/flux2-klein-native-mask.example.yaml",
         project_root,
@@ -35,6 +36,7 @@ def _resolved_flux(project_root, **overrides):
     assert configured is not None
     payload = configured.model_dump(mode="python")
     payload.update(overrides)
+    payload["resources"].update(resources or {})
     settings = LocalEditorSettings.model_validate(payload)
     return SimpleNamespace(
         project_paths=profile.project_paths,
@@ -58,12 +60,23 @@ def _resolved_flux(project_root, **overrides):
             {},
             ResourceInventory(HostMemory(_gib(32), _gib(32)), (DeviceMemory(0, _gib(8), _gib(5)),)),
         ),
+        # The profile budget plus reserve (5 + 1 GiB) needs 6 GiB free; one byte less refuses.
         (
-            {"minimum_host_ram_gb": 17.0},
+            {},
+            ResourceInventory(
+                HostMemory(_gib(32), _gib(32)), (DeviceMemory(0, _gib(8), _gib(6) - 1),)
+            ),
+        ),
+        (
+            {"ram_budget_bytes": _gib(33)},
             ResourceInventory(HostMemory(_gib(32), _gib(32)), (DeviceMemory(0, _gib(8), _gib(8)),)),
         ),
         (
-            {"minimum_device_vram_gb": 7.0},
+            {"gpu_vram_budget_bytes": {0: _gib(8)}},
+            ResourceInventory(HostMemory(_gib(32), _gib(32)), (DeviceMemory(0, _gib(8), _gib(8)),)),
+        ),
+        (
+            {"gpu_reserve_bytes": _gib(3) + 1},
             ResourceInventory(HostMemory(_gib(32), _gib(32)), (DeviceMemory(0, _gib(8), _gib(8)),)),
         ),
     ],
@@ -71,10 +84,10 @@ def _resolved_flux(project_root, **overrides):
 def test_every_admission_failure_stops_before_registry_or_model_construction(
     project_root,
     monkeypatch: pytest.MonkeyPatch,
-    overrides: dict[str, float],
+    overrides: dict[str, object],
     inventory: ResourceInventory,
 ) -> None:
-    resolved = _resolved_flux(project_root, **overrides)
+    resolved = _resolved_flux(project_root, resources=overrides)
     construction_calls = 0
 
     def forbidden_factory(*_args, **_kwargs):
@@ -131,15 +144,10 @@ def test_cpu_and_external_profiles_never_request_gpu_discovery(project_root) -> 
     assert configured is not None
     payload = configured.model_dump(mode="python")
     payload.update(
-        device="cpu",
         dtype="float32",
-        gpu_ids=(),
-        gpu_count=0,
-        max_gpu_workers=0,
-        max_cpu_workers=2,
         enable_model_cpu_offload=False,
         resource_probe_timeout_seconds=0.25,
-        gpu_sharing=None,
+        **gpu_resource_overrides(workers_per_gpu=2, ram=4 << 30, cpu_threads=2),
     )
     cpu_settings = LocalEditorSettings.model_validate(payload)
     cpu_resolved = SimpleNamespace(

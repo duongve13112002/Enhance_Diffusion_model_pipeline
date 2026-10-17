@@ -156,6 +156,11 @@ def _contexts(
         editor["services"] = {route_id: route}
         editor["gemini"]["enabled"] = False
         raw["editor"] = editor
+        # S2: the drain must cover the transplanted dev listener's end-to-end deadline (the
+        # Qwen-Image route serves longer than the base profile's drain); dev's drain covers it.
+        raw["scaling"]["drain_deadline_seconds"] = max(
+            raw["scaling"]["drain_deadline_seconds"], dev["scaling"]["drain_deadline_seconds"]
+        )
         contexts.append(resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path))
     return contexts[0], contexts[1], key
 
@@ -1263,7 +1268,8 @@ _MANAGED_ONLY_FIELDS = [
     "model_quantization_profile",
     "model_source_key_convention",
     "model_package_support_status",
-    "device",
+    "resources",
+    "gpu_lease",
     "dtype",
     "source_min_side",
     "source_max_side",
@@ -1273,35 +1279,19 @@ _MANAGED_ONLY_FIELDS = [
     "enable_model_cpu_offload",
     "enable_vae_tiling",
     "enable_vae_slicing",
-    "gpu_ids",
-    "gpu_count",
-    "max_gpu_workers",
-    "max_cpu_workers",
     "worker_shutdown_seconds",
     "worker_kill_seconds",
     "worker_startup_timeout_seconds",
     "worker_max_frame_bytes",
-    "worker_cpu_threads",
     "max_queue_depth",
     "max_batch_size",
     "batch_window_milliseconds",
-    "resource_residency",
-    "idle_grace_seconds",
-    "allow_warm_pool",
     "weellm_prefetch",
     "weellm_cache_to_ram",
-    "weellm_vram_budget_gb",
-    "weellm_vram_reserve_gb",
-    "weellm_ram_budget_gb",
-    "minimum_host_ram_gb",
-    "minimum_device_vram_gb",
-    "maximum_ram_fraction",
-    "maximum_vram_fraction",
     "resource_probe_timeout_seconds",
     "guidance_scale",
     "strength",
     "qwen_image",
-    "gpu_sharing",
     "warm_pool",
     "flux_prompt_contract",
     "qwen_prompt_contract",
@@ -1353,7 +1343,8 @@ def test_rehashed_listener_tampering_is_refused_through_composition(
     report, payload, path, _ = _bound_report(tmp_path, producer, route_id=route_id)
     listener = report["listener"]
     if tamper == "listener_budget":
-        listener["weellm_vram_budget_gb"] = float(listener["weellm_vram_budget_gb"]) + 1.0
+        budgets = listener["resources"]["gpu_vram_budget_bytes"]
+        budgets.update({gpu: int(value) + (1 << 30) for gpu, value in budgets.items()})
         expected = "listener budget differs from the evidence"
     elif tamper == "external_listener":
         # A strictly valid external listener, so only the managed_local check refuses it.

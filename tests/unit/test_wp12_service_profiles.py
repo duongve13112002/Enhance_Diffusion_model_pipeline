@@ -176,8 +176,9 @@ def test_vlm_standalone_profile_with_external_vision_must_own_a_managed_gateway(
 
 def test_full_profile_cannot_use_dedicated_gpu_sharing(project_root: Path) -> None:
     payload = _payload(project_root, "configs/dev.yaml")
-    payload["segmentation"]["gpu_sharing"] = {
-        "mode": "dedicated",
+    # B3: dedicated is ``resources.share: exclusive`` with a wait-free host-set lease.
+    payload["segmentation"]["resources"]["share"] = "exclusive"
+    payload["segmentation"]["gpu_lease"] = {
         "lease_directory": "./.tmp/gpu-leases",
         "lease_timeout_seconds": None,
         "host_service_set": "./configs/hosts/gpu-host.example.yaml",
@@ -360,24 +361,19 @@ def test_every_gpu_service_requires_sharing_below_its_deadline(
             return [data["knowledge"]["embedding"]]
         return [data[section]]
 
-    # The embedding binding moved to ``resources`` + ``gpu_lease`` (R-255): the sharing mode is
-    # ``resources.share`` (time_shared here), so only the lease placement and wait are assigned.
-    key = "gpu_lease" if section == "embedding" else "gpu_sharing"
+    # Every GPU service binds ``resources`` + ``gpu_lease`` (R-255; SAM 3, VLM, editor: B3): the
+    # sharing mode is ``resources.share`` (time_shared here), so only the lease is assigned.
+    key = "gpu_lease"
 
     def assign(data: dict[str, Any], value: dict[str, object] | None) -> None:
         for block in targets(data):
-            if value is not None and section == "embedding":
+            if value is not None:
                 value = {name: item for name, item in value.items() if name != "mode"}
             block[key] = copy.deepcopy(value)
 
     missing = copy.deepcopy(payload)
     assign(missing, None)
-    expected_missing = (
-        "requires an explicit gpu_lease block"
-        if section == "embedding"
-        else "requires explicit GPU sharing settings"
-    )
-    with pytest.raises(ValueError, match=expected_missing):
+    with pytest.raises(ValueError, match="requires an explicit gpu_lease block"):
         RuntimeSettings.model_validate(missing)
     slow = copy.deepcopy(payload)
     assign(slow, _sharing(lease_timeout_seconds=3600.0))
@@ -393,11 +389,14 @@ def test_every_gpu_service_requires_sharing_below_its_deadline(
 
 def test_external_services_cannot_claim_gpu_sharing(project_root: Path) -> None:
     payload = _payload(project_root, EXAMPLES["correction"])
+    RuntimeSettings.model_validate(payload)
+    lease = {name: item for name, item in _sharing().items() if name != "mode"}
     for section in ("segmentation", "vision"):
         broken = copy.deepcopy(payload)
-        broken[section]["gpu_sharing"] = _sharing()
-        with pytest.raises(ValueError):
+        broken[section]["gpu_lease"] = lease  # B3: the lease block is the claim
+        with pytest.raises(ValueError) as caught:
             RuntimeSettings.model_validate(broken)
+        assert "no longer accepts" not in str(caught.value)
 
 
 def test_model_setup_stale_lock_age_is_required_bounded_and_forwarded(

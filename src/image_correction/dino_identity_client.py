@@ -11,7 +11,7 @@ explicit remote approval) are enforced by ``GenerationDinoClientSettings``.
 Every received byte is bounded while streaming. Attempts are bounded by
 ``dispatch.max_endpoint_attempts`` and follow the pool's rules (``client_dispatch``): a
 429/503 or a failed connect may be retried; a 502/504 or a lost reply is ambiguous, so an
-idempotent call moves to another endpoint once and a lone endpoint is not retried. The
+idempotent call is re-sent once, to another endpoint or, with a single endpoint, to it. The
 whole call (connect, send, every retry and the body read) is bounded by one wall-clock
 deadline: the earlier of ``total_deadline_seconds`` and the caller's job deadline, enforced
 around each attempt because the httpx ``read`` timeout limits one chunk, not the body. Any

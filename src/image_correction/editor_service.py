@@ -147,7 +147,6 @@ from .reference_generation import (
 )
 from .references import EDITOR_INPUT_ROLES
 from .resource_envelope import (
-    GIB_BYTES,
     ResourceEnvelope,
     ResourceInventoryProbe,
     discover_resource_inventory,
@@ -156,7 +155,13 @@ from .resource_envelope import (
 )
 from .resources import run_non_abandonable_thread
 from .sam3_worker_protocol import WorkerResidencyReport
-from .service_signal_front import SignalContext, SignalCounters, with_signal_front
+from .service_drain import DrainHooks, counters_released
+from .service_signal_front import (
+    SignalContext,
+    SignalCounters,
+    close_service,
+    with_signal_front,
+)
 
 # Protocol-bound: pause before the warm monitor retries an eviction deferred because a finishing
 # batch still owns the slot (an internal hand-off window, as in the SAM 3 service).
@@ -1474,43 +1479,27 @@ def editor_resource_envelope_from_settings(
         raise ValueError("local editor is not configured")
     if settings.deployment_mode != "managed_local":
         raise ValueError("external editor deployment has no local resource envelope")
-    assert settings.minimum_host_ram_gb is not None
-    assert settings.minimum_device_vram_gb is not None
-    assert settings.maximum_ram_fraction is not None
-    assert settings.maximum_vram_fraction is not None
+    resources = settings.resources
+    assert resources is not None
     assert settings.resource_probe_timeout_seconds is not None
-    assert settings.gpu_ids is not None
-    assert settings.max_gpu_workers is not None
-    assert settings.max_cpu_workers is not None
-    if settings.device == "cuda":
+    cuda = resources.device == "cuda"
+    if cuda:
         validate_managed_cuda_environment()
-    weellm = settings.backend in _WEELLM_SETTINGS_BACKENDS
     probe = (
         discover_resource_inventory
         if resource_inventory_probe is None
         else resource_inventory_probe
     )
-    inventory = probe(
-        settings.resource_probe_timeout_seconds,
-        settings.device == "cuda",
-    )
+    inventory = probe(settings.resource_probe_timeout_seconds, cuda)
+    # The same declared bytes for every backend (B3): SDXL, FLUX.2 and Qwen-Image alike need
+    # budget plus reserve free on each GPU and their RAM budget available on the host.
     return evaluate_resource_envelope(
         inventory,
-        selected_device_ids=settings.gpu_ids,
-        minimum_host_ram_gb=settings.minimum_host_ram_gb,
-        minimum_device_vram_gb=settings.minimum_device_vram_gb,
-        maximum_ram_fraction=settings.maximum_ram_fraction,
-        maximum_vram_fraction=settings.maximum_vram_fraction,
-        requested_host_ram_gb=(settings.weellm_ram_budget_gb if weellm else None),
-        requested_device_vram_gb=(
-            settings.weellm_vram_budget_gb if weellm and settings.device == "cuda" else None
-        ),
-        device_vram_reserve_gb=(
-            settings.weellm_vram_reserve_gb if weellm and settings.device == "cuda" else None
-        ),
-        host_worker_count=(
-            settings.max_gpu_workers if settings.device == "cuda" else settings.max_cpu_workers
-        ),
+        selected_device_ids=tuple(resources.gpu_ids),
+        worker_ram_budget_bytes=resources.ram_budget_bytes,
+        device_vram_budget_bytes=settings.vram_budget_bytes,
+        device_vram_reserve_bytes=resources.gpu_reserve_bytes,
+        host_worker_count=resources.worker_count,
     )
 
 
@@ -1551,10 +1540,8 @@ def qwen21_backend_config_from_settings(
     settings: Any,
     *,
     gpu_id: int | None,
-    effective_vram_budget_gb: float,
-    effective_ram_budget_gb: float,
 ) -> Qwen21BackendConfig:
-    """Build the child backend settings; budgets are the admitted resource envelope."""
+    """Build the child backend settings from the declared (admitted) byte budgets."""
 
     qwen = settings.qwen_image
     if qwen is None or any(
@@ -1570,7 +1557,7 @@ def qwen21_backend_config_from_settings(
             "enable_vae_slicing",
             "weellm_prefetch",
             "weellm_cache_to_ram",
-            "weellm_vram_reserve_gb",
+            "resources",
         )
     ):
         raise LocalEditorError("setup_required", "Qwen-Image-2.1 settings are incomplete.")
@@ -1609,9 +1596,9 @@ def qwen21_backend_config_from_settings(
         enable_vae_slicing=settings.enable_vae_slicing,
         prefetch=settings.weellm_prefetch,
         cache_to_ram=settings.weellm_cache_to_ram,
-        vram_budget_gb=effective_vram_budget_gb,
-        vram_reserve_gb=settings.weellm_vram_reserve_gb,
-        ram_budget_gb=effective_ram_budget_gb,
+        vram_budget_bytes=settings.vram_budget_bytes,
+        vram_reserve_bytes=settings.resources.gpu_reserve_bytes,
+        ram_budget_bytes=settings.resources.ram_budget_bytes,
         max_prompt_characters=settings.max_prompt_characters,
         reference_evaluation_enabled=settings.reference_evaluation_enabled,
         reference_hard_limit=settings.reference_hard_limit,
@@ -1664,16 +1651,20 @@ def _registry_factory_from_settings(
     assert settings.enable_vae_tiling is not None
     assert settings.enable_vae_slicing is not None
     assert settings.worker_startup_timeout_seconds is not None
-    gpu_ids = settings.gpu_ids or (None,) * settings.max_cpu_workers
-
-    if settings.backend in _WEELLM_SETTINGS_BACKENDS:
-        if settings.device == "cuda":
-            assert resource_envelope.effective_device_vram_bytes is not None
-            effective_vram_budget_gb = resource_envelope.effective_device_vram_bytes / GIB_BYTES
-        else:
-            # The library's VRAM budget argument applies only on accelerator devices.
-            effective_vram_budget_gb = settings.weellm_vram_budget_gb
-        effective_ram_budget_gb = resource_envelope.per_worker_host_ram_bytes / GIB_BYTES
+    resources = settings.resources
+    assert resources is not None
+    gpu_ids = settings.gpu_ids or (None,) * resources.worker_count
+    # The envelope admits exactly the declared bytes (it never reduces a budget).
+    expected_device = (
+        None
+        if settings.vram_budget_bytes is None
+        else settings.vram_budget_bytes + resources.gpu_reserve_bytes
+    )
+    if (
+        resource_envelope.per_worker_host_ram_bytes != resources.ram_budget_bytes
+        or resource_envelope.effective_device_vram_bytes != expected_device
+    ):
+        raise ValueError("the admitted resource envelope does not match the editor resources")
     proof = None
     qwen_bundle: Qwen21RuntimeBundle | SafetensorsPackageProof
     if getattr(settings, "safetensors_package", None) is not None:
@@ -1722,16 +1713,11 @@ def _registry_factory_from_settings(
                 qwen_bundle,
                 settings,
                 gpu_id=gpu_ids[slot],
-                effective_vram_budget_gb=effective_vram_budget_gb,
-                effective_ram_budget_gb=effective_ram_budget_gb,
             )
         elif settings.backend == "flux2_klein_native_mask":
             assert settings.flux_prompt_contract is not None
             assert settings.weellm_prefetch is not None
             assert settings.weellm_cache_to_ram is not None
-            assert settings.weellm_vram_budget_gb is not None
-            assert settings.weellm_vram_reserve_gb is not None
-            assert settings.weellm_ram_budget_gb is not None
             backend_config = Flux2BackendConfig(
                 prompt_max_tokens=settings.flux_prompt_contract.max_tokens,
                 project_root=paths.root,
@@ -1761,9 +1747,9 @@ def _registry_factory_from_settings(
                 max_prompt_characters=settings.max_prompt_characters,
                 prefetch=settings.weellm_prefetch,
                 cache_to_ram=settings.weellm_cache_to_ram,
-                vram_budget_gb=effective_vram_budget_gb,
-                vram_reserve_gb=settings.weellm_vram_reserve_gb,
-                ram_budget_gb=effective_ram_budget_gb,
+                vram_budget_bytes=settings.vram_budget_bytes,
+                vram_reserve_bytes=resources.gpu_reserve_bytes,
+                ram_budget_bytes=resources.ram_budget_bytes,
                 reference_evaluation_enabled=settings.reference_evaluation_enabled,
                 reference_hard_limit=settings.reference_hard_limit,
                 reference_soft_limit=settings.reference_soft_limit,
@@ -1803,6 +1789,10 @@ def _registry_factory_from_settings(
                 enable_vae_slicing=settings.enable_vae_slicing,
                 max_prompt_characters=settings.max_prompt_characters,
                 negative_prompt=settings.negative_prompt,
+                vram_budget_bytes=settings.vram_budget_bytes,
+                vram_reserve_bytes=(
+                    resources.gpu_reserve_bytes if resources.device == "cuda" else None
+                ),
             )
         process_config = EditorProcessConfig(
             project_root=paths.root,
@@ -1816,9 +1806,10 @@ def _registry_factory_from_settings(
             request_timeout_seconds=settings.request_deadline_seconds,
             shutdown_seconds=settings.worker_shutdown_seconds,
             kill_seconds=settings.worker_kill_seconds,
-            cpu_threads=settings.worker_cpu_threads,
+            cpu_threads=resources.cpu_threads,
+            # SDXL has no child memory cap (Q3 residual): its RAM budget is admission only.
             max_process_rss_bytes=(
-                resource_envelope.per_worker_host_ram_bytes
+                resources.ram_budget_bytes
                 if settings.backend in _WEELLM_SETTINGS_BACKENDS
                 else None
             ),
@@ -2002,22 +1993,29 @@ def create_editor_app(
     # sends the key itself as the whole header value (protocol-bound schemes).
     expected_bearer = None if expected is None else b"Bearer " + expected
 
-    def authorize(request: Request, *, bearer: bool = False) -> None:
+    def key_matches(scope: Any, wanted: bytes | None) -> bool:
         # QA P3-1: compare raw header bytes; ``compare_digest`` rejects non-ASCII str
         # with a TypeError, which would surface as a 500 instead of a 401.
-        wanted = expected_bearer if bearer else expected
-        values = [
-            value for name, value in request.scope.get("headers", ()) if name == b"authorization"
-        ]
-        if wanted is not None and (len(values) != 1 or not hmac.compare_digest(values[0], wanted)):
+        values = [value for name, value in scope.get("headers", ()) if name == b"authorization"]
+        return wanted is None or (len(values) == 1 and hmac.compare_digest(values[0], wanted))
+
+    def authorize(request: Request, *, bearer: bool = False) -> None:
+        if not key_matches(request.scope, expected_bearer if bearer else expected):
             raise HTTPException(status_code=401, detail="unauthorized")
+
+    def drain_authorized(scope: Any) -> bool:
+        # Either accepted scheme: a draining refusal is shown only to a keyed caller.
+        return key_matches(scope, expected) or key_matches(scope, expected_bearer)
+
+    async def close() -> None:
+        await run_in_threadpool(service.close)
 
     @asynccontextmanager
     async def lifespan(_: Any) -> Any:
         try:
             yield
         finally:
-            await run_in_threadpool(service.close)
+            await close_service(front, close)
 
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -2030,15 +2028,23 @@ def create_editor_app(
         else _EndpointAdmission(service.global_capabilities.max_concurrent_requests)
     )
 
-    front = (
-        None
-        if signals is None
-        else signals.front(
-            "local-editor", _EditorSignals(service, endpoint_admission, global_admission)
+    source = _EditorSignals(service, endpoint_admission, global_admission)
+    front = None if signals is None else signals.front("local-editor", source)
+
+    def released() -> bool:
+        # The generic release plus, for worker processes, their verified teardown.
+        lifecycle = service.lifecycle_snapshot()
+        return counters_released(source.counters()) and (
+            not lifecycle["workers"] or lifecycle["cleanup_verified"] is True
         )
-    )
+
     if front is not None:
-        with_signal_front(app, front, authorize=authorize)
+        with_signal_front(
+            app,
+            front,
+            drain=DrainHooks(close=close, release_proof=released, authorized=drain_authorized),
+            authorize=authorize,
+        )
 
     @app.get("/health", response_model=None)
     async def health() -> dict[str, str] | JSONResponse:

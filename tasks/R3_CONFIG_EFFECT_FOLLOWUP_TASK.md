@@ -542,7 +542,7 @@ Sweeps over `src scripts tools tests` (`rg`/grep, run before removal): `embeddin
 
 ### Q5 queue (separate task, untouched)
 
-`RerankerServiceSettings.unload_when_idle` and `idle_timeout_seconds` (`reranker.py:230-231`), read only by the profile validator (`:293`); `RerankerServiceSettings.api` (`:237`) and `RerankerClientSettings` (`:298`), read only by the `RerankerProfile` cross-check (`:366-377`) and the served `RerankerClient` (`:451`), which the in-process pool does not build. These are `_RECORD` rows, so the detector does not see them. My Step 0 inspection listed rows only for the reranker classes; I did not enumerate the restorer's keys, so the brief's restorer half stays unexamined (`not_run`).
+`RerankerServiceSettings.unload_when_idle` and `idle_timeout_seconds` (`reranker.py:230-231`), read only by the profile validator (`:293`); `RerankerServiceSettings.api` (`:237`) and `RerankerClientSettings` (`:298`), read only by the `RerankerProfile` cross-check (`:366-377`) and the served `RerankerClient` (`:451`), which the in-process pool does not build. These are `_RECORD` rows, so the detector does not see them. My Step 0 inspection listed rows only for the reranker classes; I did not enumerate the restorer's keys, so the brief's restorer half stays unexamined (`not_run`). **Status after R3-SERVICE-RESOURCES B4 (pending review):** closed. `RerankerProfile` and `RestorerSettings` are scanned roots now; the listed keys are removed and refused by name, and the flagged remainder is classified once each (see `## Batch 9: B4 report` in [the service-resources task](R3_SERVICE_RESOURCES_TASK.md)).
 
 ### Ignored local profiles: exact keys for the PM patch
 

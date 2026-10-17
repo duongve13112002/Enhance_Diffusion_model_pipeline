@@ -1483,8 +1483,6 @@ def test_count_verified_is_refused_at_load_by_name(
         ("server_split_mode", "row"),
         ("server_strategy", "sharded"),
         ("server_tensor_split", (0.5, 0.5)),
-        ("server_device", "CUDA1"),
-        ("server_gpu_devices", ("CUDA0", "CUDA1")),
         ("server_main_gpu", 1),
     ],
 )
@@ -1498,6 +1496,27 @@ def test_a_report_of_another_compute_path_is_refused(
     assert getattr(bound.vision, name) != value
     with pytest.raises(CountQualificationError, match=rf"route: vlm\.vision\.{name}$"):
         verified_route(_drift(bound, **{name: value}), ProjectPaths(project_tmp))
+
+
+@pytest.mark.parametrize("gpu_ids", [(1,), (0, 1)])
+def test_a_report_of_another_vlm_device_is_refused(project_tmp: Path, gpu_ids: Any) -> None:
+    # B3: the llama.cpp devices are views of ``vision.resources.gpu_ids``, so a report
+    # qualified on one device set never carries over to another through the resources block.
+    settings, report = passing_report(project_tmp)
+    bound = bind(settings, project_tmp, report)
+    assert bound.vision is not None and bound.vision.resources is not None
+    moved = bound.vision.resources.model_copy(
+        update={
+            "device": "cuda",
+            "gpu_ids": gpu_ids,
+            "gpu_vram_budget_bytes": dict.fromkeys(gpu_ids, 3 << 30),
+        }
+    )
+    assert bound.vision.server_gpu_devices != tuple(f"CUDA{gpu}" for gpu in gpu_ids)
+    with pytest.raises(
+        CountQualificationError, match=r"route: vlm\.vision\.server_(device|gpu_devices)\b"
+    ):
+        verified_route(_drift(bound, resources=moved), ProjectPaths(project_tmp))
 
 
 def _block(settings: RuntimeSettings, **changes: Any) -> RuntimeSettings:

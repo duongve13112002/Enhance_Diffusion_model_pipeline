@@ -11,8 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
 
-import uvicorn
-
 from .editor_service import (
     EditorManagedService,
     create_editor_app,
@@ -40,6 +38,7 @@ from .service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from .service_drain import DrainController, draining_runner
 from .service_signal_front import SignalContext
 
 
@@ -82,12 +81,14 @@ class ManagedServiceComposition:
     api_settings: object
     # QA P3-8: required; there is no fail-open plaintext default.
     security: InboundSecurity
+    # The listener's drain (S2): the same controller the app's signal front was built with.
+    drain: DrainController | None = None
 
 
 def serve_sam3_service(
     resolved: object,
     *,
-    run_server: ManagedServiceRunner = uvicorn.run,
+    run_server: ManagedServiceRunner | None = None,
 ) -> None:
     """Serve the configured managed SAM 3 endpoint and always release workers."""
 
@@ -102,12 +103,13 @@ def serve_sam3_service(
         declared: GpuLeaseManager | None = None
         try:
             declared = _attach_gpu_leases(resolved, segmentation, service, label=SAM3_LEASE_LABEL)
+            signals = _signal_context(resolved)
             composition = ManagedServiceComposition(
                 app=wrap_inbound_app(
                     create_sam3_app(
                         service,
                         authorization_value=security.raw_authorization(),
-                        signals=_signal_context(resolved),
+                        signals=signals,
                     ),
                     security,
                     bearer=False,
@@ -116,6 +118,7 @@ def serve_sam3_service(
                 service_id=_required_attr(api, "service_id"),
                 api_settings=api,
                 security=security,
+                drain=signals.drain,
             )
         except Exception:
             service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
@@ -205,7 +208,7 @@ def serve_editor_service(
     resolved: object,
     *,
     service_id: str,
-    run_server: ManagedServiceRunner = uvicorn.run,
+    run_server: ManagedServiceRunner | None = None,
     http_qualification_child: bool = False,
 ) -> None:
     """Serve one selected, evidence-qualified managed editor service.
@@ -337,6 +340,7 @@ def serve_editor_service(
             reference_settings = getattr(local, "reference_generation", None)
             if reference_settings is not None:
                 reference_options = {"reference_generation": reference_settings}
+            signals = _signal_context(resolved)
             composition = ManagedServiceComposition(
                 app=wrap_inbound_app(
                     create_editor_app(
@@ -344,7 +348,7 @@ def serve_editor_service(
                         authorization_value=security.raw_authorization(),
                         # R2 WP12-A2: absent on pre-A2 profiles, which serve no endpoint.
                         images_edit=getattr(local, "images_edit", None),
-                        signals=_signal_context(resolved),
+                        signals=signals,
                         **generation_options,
                         **reference_options,
                     ),
@@ -355,6 +359,7 @@ def serve_editor_service(
                 service_id=configured_service_id,
                 api_settings=api,
                 security=security,
+                drain=signals.drain,
             )
         except Exception:
             service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
@@ -460,7 +465,7 @@ def _is_link_like(path: Path) -> bool:
 
 
 def _run_composition(
-    composition: ManagedServiceComposition, run_server: ManagedServiceRunner
+    composition: ManagedServiceComposition, run_server: ManagedServiceRunner | None
 ) -> None:
     api = composition.api_settings
     security = composition.security
@@ -471,7 +476,8 @@ def _run_composition(
         raise ManagedServiceServerError("managed service listener security is not loaded")
     try:
         run_listener(
-            run_server,
+            # ``run_server`` is a test seam; the default is the draining listener (S2).
+            draining_runner(composition.drain) if run_server is None else run_server,
             composition.app,
             host=_required_attr(api, "bind_host"),
             port=_required_attr(api, "port"),
@@ -578,7 +584,9 @@ def generation_listener_digest(local: Any) -> str:
         "transformer_artifact_manifest_path",
         "transformer_gguf_path",
         "weellm_revision",
-        "device",
+        # B3: device, GPUs, workers, threads, byte budgets, share, cap and lifecycle.
+        "resources",
+        "gpu_lease",
         "dtype",
         # Selected precision and loader leaves: a changed TF32 policy, weight variant,
         # artifact manifest digest or offload choice invalidates generation evidence.
@@ -594,13 +602,6 @@ def generation_listener_digest(local: Any) -> str:
         "enable_vae_slicing",
         "weellm_prefetch",
         "weellm_cache_to_ram",
-        "weellm_vram_budget_gb",
-        "weellm_vram_reserve_gb",
-        "weellm_ram_budget_gb",
-        "minimum_host_ram_gb",
-        "minimum_device_vram_gb",
-        "maximum_ram_fraction",
-        "maximum_vram_fraction",
         "resource_probe_timeout_seconds",
         "max_request_body_bytes",
         "max_output_bytes",
@@ -610,19 +611,10 @@ def generation_listener_digest(local: Any) -> str:
         "batch_window_milliseconds",
         "request_deadline_seconds",
         "worker_startup_timeout_seconds",
-        "gpu_ids",
-        "gpu_count",
-        "max_gpu_workers",
-        "max_cpu_workers",
         "worker_shutdown_seconds",
         "worker_kill_seconds",
         "worker_max_frame_bytes",
-        "worker_cpu_threads",
-        "resource_residency",
-        "idle_grace_seconds",
-        "allow_warm_pool",
         "warm_pool",
-        "gpu_sharing",
         "concurrency_mode",
     }
     from .config import OFFLINE_ARTIFACT_LOADING

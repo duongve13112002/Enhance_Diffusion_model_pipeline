@@ -519,11 +519,19 @@ def test_an_idempotent_pure_compute_call_moves_to_another_endpoint_once() -> Non
     assert log.stop() == "unknown_outcome"
 
 
-def test_a_single_endpoint_has_no_other_endpoint_to_take_an_idempotent_re_send() -> None:
+def test_a_lone_endpoint_takes_the_one_idempotent_re_send_itself() -> None:
+    # An idempotent, unpaid call with nowhere else to go goes back to its endpoint once (the
+    # single-endpoint DINO retry of a lost reply or a 502/504 that existed before S3); a second
+    # ambiguous attempt ends the call (next_attempt), as does a non-idempotent call.
     clock = Clock()
-    nodes = {A: Node(sends=[("ambiguous", None)])}
+    again = {A: Node(sends=[("ambiguous", None)])}
     pool = make_pool((A,), clock=clock, idempotent=True, readings="none", attempts=3)
-    log = drive(pool, nodes, clock)
+    assert drive(pool, again, clock).sends() == [(A, "ambiguous"), (A, "completed")]
+    twice = {A: Node(sends=[("ambiguous", None), ("ambiguous", None)])}
+    log = drive(make_pool((A,), clock=clock, idempotent=True, readings="none"), twice, clock)
+    assert log.sends() == [(A, "ambiguous"), (A, "ambiguous")] and log.stop() == "unknown_outcome"
+    once = {A: Node(sends=[("ambiguous", None)])}
+    log = drive(make_pool((A,), clock=clock, readings="none"), once, clock)
     assert log.sends() == [(A, "ambiguous")] and log.stop() == "unknown_outcome"
 
 
@@ -669,5 +677,8 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
             assert all(url == sends[ambiguous_at[0]][0] for url, _, _ in later)
         else:
             assert len(later) <= 1
-            assert all(url != sends[ambiguous_at[0]][0] for url, _, _ in later)
+            # A lone endpoint has no other replica, so its one re-send goes back to it.
+            assert len(scenario.urls) == 1 or all(
+                url != sends[ambiguous_at[0]][0] for url, _, _ in later
+            )
     assert clock.t <= deadline + 1e-9

@@ -89,6 +89,7 @@ class FixtureAdapter(Sam3ProcessAdapter):
                     device="cpu",
                     dtype="float32",
                     attention_backend="sdpa",
+                    ram_budget_bytes=4 << 30,
                 ),
                 max_image_bytes=1024 * 1024,
                 max_frame_bytes=1024 * 1024,

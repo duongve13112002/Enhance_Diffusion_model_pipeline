@@ -901,12 +901,10 @@ class Overlay:
 
 def gpu_ids_from_profile(service: str, raw: Mapping[str, Any]) -> tuple[int, ...]:
     if service == "vlm":
-        vision = raw["vision"]
-        devices = vision["server_gpu_devices"] or [vision["server_device"]]
-        ids = [int(device.removeprefix("CUDA")) for device in devices]
+        ids = list(raw["vision"]["resources"]["gpu_ids"])
     elif service in {"sam3", "editor"}:
         section = raw["segmentation"] if service == "sam3" else raw["editor"]["local"]
-        ids = list(section["gpu_ids"])
+        ids = list(section["resources"]["gpu_ids"])
     elif service == "embedding":
         ids = list(raw["embedding"]["engine"]["resources"]["gpu_ids"])
     else:
@@ -1262,14 +1260,6 @@ def build_overlays(
             },
         )
 
-    def sharing(section: dict[str, Any], service: str) -> None:
-        section["gpu_sharing"] = {
-            "mode": "host_lease",
-            "lease_directory": f"{run_relative}/leases",
-            "lease_timeout_seconds": waits[service],
-            "host_service_set": None,
-        }
-
     def resource_sharing(section: dict[str, Any], service: str) -> None:
         # ``resources.share`` replaces ``gpu_sharing.mode``; the lease placement is ``gpu_lease``.
         section["resources"]["share"] = "time_shared"
@@ -1301,7 +1291,7 @@ def build_overlays(
         private_ports: tuple[int, ...] = ()
         if service == "vlm":
             vision = raw["vision"]
-            sharing(vision, service)
+            resource_sharing(vision, service)
             listener(vision["service"], service)
             count = len(gpu_ids) if vision["server_strategy"] == "replicated" else 1
             private_ports = tuple(
@@ -1316,13 +1306,13 @@ def build_overlays(
             section = raw["segmentation"]
             client(section, service)
             section["service_api_key_file"] = None
-            sharing(section, service)
+            resource_sharing(section, service)
             listener(section["service"], service)
         elif service == "editor":
             section = raw["editor"]["local"]
             client(section, service)
             section["service_api_key_file"] = None
-            sharing(section, service)
+            resource_sharing(section, service)
             listener(section["service"], service)
             raw["editor"]["local_services"] = {"sdxl": copy.deepcopy(section)}
             # Qualify exactly the correction profile's declared fields, not the listener's

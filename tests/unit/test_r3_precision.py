@@ -40,6 +40,7 @@ from image_correction.resources import (
     torch_tf32_scope,
 )
 from tests.support.precision import configured_cudnn, precision_backends
+from tests.support.resource_profiles import gpu_resource_overrides
 from tests.unit.test_editor_safetensors import _package
 from tests.unit.test_local_editor import backend_config
 
@@ -137,9 +138,11 @@ def test_cpu_precision_remains_explicit_float32(tmp_path: Path) -> None:
     payload = yaml.safe_load(
         (ROOT / "configs/services/sam3.example.yaml").read_text(encoding="utf-8")
     )["segmentation"]
-    payload.update(device="cpu", dtype="bfloat16")
+    # B3: the device is ``resources.device``; the CPU block carries no lease.
+    payload.update(gpu_resource_overrides(ram=4 << 30, cpu_threads=1), dtype="float32")
+    SegmentationSettings.model_validate(payload)
     with pytest.raises(ValueError, match="CPU"):
-        SegmentationSettings.model_validate(payload)
+        SegmentationSettings.model_validate(payload | {"dtype": "bfloat16"})
 
 
 def fixture_snapshot(root: Path, variant: str) -> tuple[ArtifactManifest, Path]:
@@ -488,9 +491,9 @@ def test_float32_budget_refuses_before_pipeline_loader(
         dtype="float32",
         device="cuda",
         allow_tf32=False,
-        ram_budget_gb=bf.materialized_weight_bytes / (1 << 30),
-        vram_budget_gb=64.0,
-        vram_reserve_gb=1.0,
+        ram_budget_bytes=bf.materialized_weight_bytes,
+        vram_budget_bytes=63 << 30,
+        vram_reserve_bytes=1 << 30,
     )
     for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "DIFFUSERS_OFFLINE"):
         monkeypatch.setenv(name, "1")
@@ -527,12 +530,12 @@ def test_float32_streaming_budget_counts_expanded_tensors(
         text_encoder_gguf_path=tmp_path / "te",
         text_encoder_path=tmp_path / "te",
         vae_path=tmp_path / "v",
-        ram_budget_gb=24 / (1 << 30),
-        vram_budget_gb=1.0 + 24 / (1 << 30),
-        vram_reserve_gb=1.0,
+        ram_budget_bytes=24,
+        vram_budget_bytes=24,
+        vram_reserve_bytes=1 << 30,
     )
     editor_safetensors.admit_float32_streaming(config, backend)
-    config.ram_budget_gb = 23 / (1 << 30)
+    config.ram_budget_bytes = 23
     with pytest.raises(editor_safetensors.EditorModelPackageError) as refusal:
         editor_safetensors.admit_float32_streaming(config, backend)
     assert refusal.value.code == "resource_budget_exceeded"
@@ -633,6 +636,7 @@ def test_worker_launch_serializes_explicit_precision(tmp_path: Path) -> None:
         dtype="float32",
         attention_backend="sdpa",
         allow_tf32=True,
+        ram_budget_bytes=4 << 30,
     )
     assert json.loads(json.dumps(asdict(sam), default=str))["allow_tf32"] is True
 

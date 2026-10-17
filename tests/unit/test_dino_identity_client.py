@@ -383,11 +383,13 @@ async def test_refusals_before_start_are_retried_within_max_attempts(status: int
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [502, 504])
-async def test_a_gateway_answer_may_follow_work_and_a_lone_endpoint_is_not_retried(
+async def test_a_gateway_answer_is_ambiguous_and_a_lone_endpoint_is_retried_once(
     status: int,
 ) -> None:
-    # 502/504 are ambiguous: an idempotent pure-compute call may only move to ANOTHER endpoint
-    # (service_dispatch.next_attempt), and a one-entry list has none (S3 behaviour change).
+    # 502/504 may follow work, so they are ambiguous; the DINO call is idempotent and unpaid, so
+    # a one-entry list is tried once more (service_dispatch.next_attempt allows one re-send
+    # after an ambiguous attempt). Before S3 every retryable status was retried up to
+    # max_attempts; a second consecutive ambiguous answer now ends the call.
     calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -395,8 +397,20 @@ async def test_a_gateway_answer_may_follow_work_and_a_lone_endpoint_is_not_retri
         return _resp(status, json={"error": {"code": "service_busy"}})
 
     with pytest.raises(DinoIdentityClientError) as caught:
-        await _client("m", _mock(handler), max_attempts=3).embed([_png("red")])
-    assert caught.value.code == "service_busy" and calls["n"] == 1
+        await _client("m", _mock(handler), max_attempts=4).embed([_png("red")])
+    assert caught.value.code == "service_busy" and calls["n"] == 2
+
+    recovered = {"n": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        recovered["n"] += 1
+        if recovered["n"] == 1:
+            return _resp(status, json={"error": {"code": "service_busy"}})
+        return _ok("m", [[1.0]])
+
+    client = _client("m", _mock(flaky), max_attempts=3, retry_backoff_seconds=0.25)
+    assert (await client.embed([_png("red")])).vectors == ((1.0,),)
+    assert recovered["n"] == 2
 
 
 @pytest.mark.asyncio

@@ -99,8 +99,6 @@ _MAX_JSON_BYTES = 16 << 20
 # Safety-bound read size for streaming hash and tied-payload comparison. It bounds parent
 # memory per read; it is not a throughput or resource budget.
 _IO_CHUNK_BYTES = 1 << 20
-# Protocol-bound unit conversion: RAM, VRAM and reserve budgets are configured in GiB.
-_BYTES_PER_GIB = 1 << 30
 # Protocol-bound IEEE-754 and bfloat16 bit layouts: (byte width, signed integer view, magnitude
 # mask, infinity bit pattern). A value is NaN exactly when its magnitude exceeds infinity.
 _NAN_LAYOUTS = {
@@ -971,14 +969,14 @@ def _materialization_budget_bytes(config: Any) -> float:
     other device refuses instead of guessing a bound (PM disposition F6, 2026-10-09).
     """
     if config.device == "cpu":
-        budget_gb = config.ram_budget_gb
+        budget_bytes = config.ram_budget_bytes
     elif config.device == "cuda":
-        budget_gb = min(config.ram_budget_gb, config.vram_budget_gb - config.vram_reserve_gb)
+        budget_bytes = min(config.ram_budget_bytes, config.vram_budget_bytes)
     else:
         raise EditorModelPackageError(
             "unsupported_runtime", "Materialization admission requires a cpu or cuda device."
         )
-    return float(budget_gb) * _BYTES_PER_GIB
+    return float(budget_bytes)
 
 
 def admit_float32_streaming(config: Any, backend: str) -> None:

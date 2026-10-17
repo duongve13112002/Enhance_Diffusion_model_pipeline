@@ -352,7 +352,10 @@ def test_wired_owner_dbapi_failures(driver, owner, project_tmp):
             project_tmp,
             ".tmp/ledger.sqlite3",
             sqlite_policy=driver.policy,
-            busy_timeout_ms=25,
+            # One deadline covers the whole first bootstrap (open, WAL, DDL), so a budget near
+            # the 25 ms this used to carry refused a slow Windows runner (R3-CI-FIX15); this
+            # test never exercises contention.
+            busy_timeout_ms=5_000,
             image_edit_limit=5,
             planner_limit=6,
         )

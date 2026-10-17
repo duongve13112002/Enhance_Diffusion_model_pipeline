@@ -16,9 +16,17 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.config import SegmentationSettings, WarmPoolSettings
-from tests.config_factories import host_lease_sharing, managed_segmentation_settings
+from tests.config_factories import managed_segmentation_settings
+from tests.support.resource_profiles import resource_block
 
 _ROOT = Path(__file__).resolve().parents[2]
+# B3: SAM 3 declares residency as resources.lifecycle; a warm worker keeps its idle timeout.
+_WARM_LIFECYCLE = {"unload": "warm", "idle_timeout_seconds": 600.0, "release_proof": "process_exit"}
+_DEDICATED_LEASE = {
+    "lease_directory": ".tmp/gpu-leases",
+    "lease_timeout_seconds": None,
+    "host_service_set": "configs/hosts/gpu-host.example.yaml",
+}
 
 
 def _pool(**overrides: Any) -> dict[str, Any]:
@@ -36,14 +44,11 @@ def _pool(**overrides: Any) -> dict[str, Any]:
     return values
 
 
-def _warm(**overrides: Any) -> SegmentationSettings:
+def _warm(*, resources: dict[str, Any] | None = None, **overrides: Any) -> SegmentationSettings:
     payload = managed_segmentation_settings().model_dump(mode="python")
-    payload.update(
-        resource_residency="warm_pool",
-        idle_grace_seconds=600,
-        allow_warm_pool=True,
-        warm_pool=_pool(),
-    )
+    payload["resources"]["lifecycle"] = dict(_WARM_LIFECYCLE)
+    payload["resources"].update(resources or {})
+    payload.update(warm_pool=_pool())
     payload.update(overrides)
     return SegmentationSettings(**payload)
 
@@ -51,14 +56,11 @@ def _warm(**overrides: Any) -> SegmentationSettings:
 def _cpu_payload(**overrides: Any) -> dict[str, Any]:
     payload = managed_segmentation_settings().model_dump(mode="python")
     payload.update(
-        device="cpu",
         dtype="float32",
-        gpu_ids=(),
-        max_gpu_workers=0,
-        gpu_sharing=None,
-        resource_residency="warm_pool",
-        idle_grace_seconds=600,
-        allow_warm_pool=True,
+        resources=resource_block(
+            ram=4 << 30, cpu_threads=1, unload="warm", idle_timeout_seconds=600.0
+        ),
+        gpu_lease=None,
         warm_pool=_pool(
             vram_budget_bytes=None, shared_gpu_residency="refuse", contention_poll_seconds=None
         ),
@@ -69,6 +71,8 @@ def _cpu_payload(**overrides: Any) -> dict[str, Any]:
 
 def test_committed_default_is_unload_when_idle() -> None:
     settings = managed_segmentation_settings()
+    assert settings.resources is not None
+    assert settings.resources.lifecycle.unload == "on_drain"
     assert settings.resource_residency == "unload_when_idle"
     assert settings.idle_grace_seconds == 0
     assert settings.allow_warm_pool is False
@@ -79,6 +83,8 @@ def test_a_warm_pool_on_a_shared_gpu_with_allow_is_accepted() -> None:
     settings = _warm()
     assert settings.warm_pool is not None
     assert settings.warm_pool.shared_gpu_residency == "allow"
+    # The pre-B3 views read the lifecycle block.
+    assert settings.resource_residency == "warm_pool" and settings.allow_warm_pool
     assert settings.idle_grace_seconds == 600
 
 
@@ -89,51 +95,74 @@ def test_config_refuses_warm_pool_with_host_lease() -> None:
 
 
 def test_allow_without_host_lease_is_refused() -> None:
-    dedicated = {
-        "mode": "dedicated",
-        "lease_directory": ".tmp/gpu-leases",
-        "lease_timeout_seconds": None,
-        "host_service_set": "configs/hosts/gpu-host.example.yaml",
-    }
     with pytest.raises(ValidationError, match="requires gpu_sharing host_lease"):
-        _warm(gpu_sharing=dedicated)
+        _warm(resources={"share": "exclusive"}, gpu_lease=_DEDICATED_LEASE)
 
 
 def test_dedicated_gpu_with_refuse_is_accepted() -> None:
-    dedicated = {
-        "mode": "dedicated",
-        "lease_directory": ".tmp/gpu-leases",
-        "lease_timeout_seconds": None,
-        "host_service_set": "configs/hosts/gpu-host.example.yaml",
-    }
     settings = _warm(
-        gpu_sharing=dedicated,
+        resources={"share": "exclusive"},
+        gpu_lease=_DEDICATED_LEASE,
         warm_pool=_pool(shared_gpu_residency="refuse", contention_poll_seconds=None),
     )
     assert settings.warm_pool is not None
     assert settings.warm_pool.shared_gpu_residency == "refuse"
+    assert settings.gpu_sharing is not None and settings.gpu_sharing.mode == "dedicated"
 
 
 @pytest.mark.parametrize(
-    ("overrides", "message"),
+    ("overrides", "resources", "message"),
     [
-        ({"allow_warm_pool": False}, "allow_warm_pool must equal"),
-        ({"idle_grace_seconds": 0}, "positive if and only if"),
-        ({"warm_pool": None}, "warm_pool block is present"),
-        ({"resource_residency": "unload_when_idle"}, "allow_warm_pool must equal"),
+        ({"warm_pool": None}, {}, "needs the service's approved warm_pool block"),
+        (
+            {},
+            {"lifecycle": {**_WARM_LIFECYCLE, "unload": "on_drain"}},
+            "idle_timeout_seconds is required exactly when unload is warm",
+        ),
+        (
+            {},
+            {"lifecycle": {**_WARM_LIFECYCLE, "idle_timeout_seconds": None}},
+            "idle_timeout_seconds is required exactly when unload is warm",
+        ),
+        (
+            {},
+            {"lifecycle": {**_WARM_LIFECYCLE, "idle_timeout_seconds": 0.0}},
+            "positive finite",
+        ),
+        (
+            {},
+            {"lifecycle": {**_WARM_LIFECYCLE, "release_proof": "allocator_zero"}},
+            "release_proof",
+        ),
     ],
 )
-def test_warm_pool_keys_consistency(overrides: dict[str, Any], message: str) -> None:
+def test_warm_pool_keys_consistency(
+    overrides: dict[str, Any], resources: dict[str, Any], message: str
+) -> None:
     with pytest.raises(ValidationError, match=message):
-        _warm(**overrides)
+        _warm(resources=resources, **overrides)
 
 
 def test_an_unload_profile_cannot_carry_a_pool_block_or_grace() -> None:
     payload = managed_segmentation_settings().model_dump(mode="python")
-    with pytest.raises(ValidationError, match="warm_pool block is present"):
+    with pytest.raises(ValidationError, match="needs lifecycle unload=warm"):
         SegmentationSettings(**{**payload, "warm_pool": _pool()})
-    with pytest.raises(ValidationError, match="positive if and only if"):
-        SegmentationSettings(**{**payload, "idle_grace_seconds": 5})
+    lifecycle = {**payload["resources"]["lifecycle"], "idle_timeout_seconds": 5.0}
+    with pytest.raises(ValidationError, match="required exactly when unload is warm"):
+        SegmentationSettings(
+            **{**payload, "resources": {**payload["resources"], "lifecycle": lifecycle}}
+        )
+
+
+@pytest.mark.parametrize(
+    "removed",
+    ["resource_residency", "idle_grace_seconds", "allow_warm_pool", "gpu_sharing"],
+)
+def test_pre_b3_residency_keys_are_refused_by_name(removed: str) -> None:
+    payload = managed_segmentation_settings().model_dump(mode="python")
+    payload[removed] = None
+    with pytest.raises(ValidationError, match=f"segmentation no longer accepts {removed}"):
+        SegmentationSettings(**payload)
 
 
 @pytest.mark.parametrize(
@@ -185,7 +214,7 @@ def test_pool_larger_than_the_configured_workers_is_refused() -> None:
 
 def test_cpu_budget_below_worker_threads_is_refused() -> None:
     with pytest.raises(ValidationError, match="cpu_threads_budget cannot be below"):
-        _warm(worker_cpu_threads=3)
+        _warm(resources={"cpu_threads": 3})
 
 
 def test_vram_budget_is_required_on_a_gpu_and_forbidden_on_cpu() -> None:
@@ -202,23 +231,23 @@ def test_vram_budget_is_required_on_a_gpu_and_forbidden_on_cpu() -> None:
 
 
 def test_contention_poll_plus_teardown_must_fit_the_lease_timeout() -> None:
-    sharing = host_lease_sharing(lease_timeout_seconds=5.0).model_dump(mode="python")
+    def lease(timeout: float) -> dict[str, Any]:
+        return {
+            "lease_directory": ".tmp/gpu-leases",
+            "lease_timeout_seconds": timeout,
+            "host_service_set": None,
+        }
+
     # poll 1 + shutdown 2 + kill 2 = 5 is not shorter than the 5 s timeout.
     with pytest.raises(ValidationError, match="shorter than the GPU lease timeout"):
-        _warm(gpu_sharing=sharing)
-    ok = _warm(gpu_sharing=host_lease_sharing(lease_timeout_seconds=5.5).model_dump(mode="python"))
+        _warm(gpu_lease=lease(5.0))
+    ok = _warm(gpu_lease=lease(5.5))
     assert ok.warm_pool is not None
 
 
 def test_external_segmentation_cannot_claim_a_pool() -> None:
-    payload: dict[str, Any] = {
-        "resource_residency": "warm_pool",
-        "idle_grace_seconds": 600,
-        "allow_warm_pool": True,
-        "warm_pool": _pool(),
-    }
     external = _external_payload()
-    external.update(payload)
+    external["warm_pool"] = _pool()
     with pytest.raises(ValidationError, match="cannot claim a warm pool"):
         SegmentationSettings(**external)
 
@@ -230,19 +259,15 @@ def _external_payload() -> dict[str, Any]:
         "artifact_revision",
         "artifact_manifest_path",
         "model_snapshot_path",
-        "device",
+        "resources",
+        "gpu_lease",
         "dtype",
         "attention_backend",
-        "gpu_ids",
-        "max_gpu_workers",
-        "max_cpu_workers",
         "worker_shutdown_seconds",
         "worker_kill_seconds",
         "worker_max_frame_bytes",
         "worker_max_response_bytes",
-        "worker_cpu_threads",
         "worker_startup_timeout_seconds",
-        "gpu_sharing",
         "service",
     ):
         base[name] = None
@@ -260,9 +285,7 @@ def test_external_segmentation_with_unload_defaults_is_accepted() -> None:
     assert SegmentationSettings(**_external_payload()).warm_pool is None
 
 
-@pytest.mark.parametrize(
-    "missing", ["resource_residency", "idle_grace_seconds", "allow_warm_pool", "warm_pool"]
-)
+@pytest.mark.parametrize("missing", ["resources", "gpu_lease", "warm_pool"])
 def test_every_residency_key_is_required(missing: str) -> None:
     payload = managed_segmentation_settings().model_dump(mode="python")
     del payload[missing]
@@ -305,11 +328,26 @@ _APPROVED_BUDGETS: dict[str, dict[str, int]] = {
 _PROFILE_SUFFIXES = (".yaml", ".yml", ".json")
 
 
+def _lifecycle(block: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The B3 ``resources.lifecycle`` mapping of a service block, if it has one."""
+
+    resources = block.get("resources")
+    lifecycle = resources.get("lifecycle") if isinstance(resources, Mapping) else None
+    return lifecycle if isinstance(lifecycle, Mapping) else None
+
+
 def _warm_blocks(node: object) -> Iterator[Mapping[str, Any]]:
-    """Every mapping of a parsed profile that selects ``resource_residency: warm_pool``."""
+    """Every mapping of a parsed profile that selects a warm pool.
+
+    Pre-B3 services select ``resource_residency: warm_pool``; B3 services select
+    ``resources.lifecycle.unload: warm``. Both forms are guarded.
+    """
 
     if isinstance(node, Mapping):
-        if node.get("resource_residency") == "warm_pool":
+        lifecycle = _lifecycle(node)
+        if node.get("resource_residency") == "warm_pool" or (
+            lifecycle is not None and lifecycle.get("unload") == "warm"
+        ):
             yield node
         for child in node.values():
             yield from _warm_blocks(child)
@@ -332,7 +370,12 @@ def warm_profile_problems(text: str) -> list[str]:
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError:
-        named = re.search(r"^\s*[\"']?resource_residency[\"']?\s*:\s*[\"']?warm_pool\b", text, re.M)
+        named = re.search(
+            r"^\s*[\"']?(resource_residency[\"']?\s*:\s*[\"']?warm_pool"
+            r"|unload[\"']?\s*:\s*[\"']?warm)\b",
+            text,
+            re.M,
+        )
         return ["unparseable profile selects warm_pool"] if named else []
     problems: list[str] = []
     for block in _warm_blocks(data):
@@ -356,6 +399,14 @@ def warm_profile_problems(text: str) -> list[str]:
             for key in (*_WARM_BUDGET_KEYS, "cpu_threads_budget")
             if not _positive_int(pool.get(key))
         )
+        lifecycle = _lifecycle(block)
+        if lifecycle is not None and lifecycle.get("unload") == "warm":
+            grace = lifecycle.get("idle_timeout_seconds")
+            if type(grace) not in (int, float) or not grace > 0:
+                problems.append(
+                    "resources.lifecycle.idle_timeout_seconds is missing or not positive"
+                )
+            continue
         grace = block.get("idle_grace_seconds")
         if type(grace) not in (int, float) or not grace > 0:
             problems.append("idle_grace_seconds is missing or not positive")
@@ -479,32 +530,79 @@ def test_a_warm_profile_without_an_approving_decision_or_a_budget_is_refused(
     assert warm_profile_problems(_warm_profile(**changes)) != []
 
 
+def _b3_warm_profile(**changes: Any) -> str:
+    """The B3 form: ``resources.lifecycle.unload: warm`` beside the same warm_pool block."""
+
+    legacy = yaml.safe_load(_warm_profile())["section"]["nested"]
+    block: dict[str, Any] = {
+        "resources": {
+            "lifecycle": {
+                "unload": "warm",
+                "idle_timeout_seconds": 900.0,
+                "release_proof": "process_exit",
+            }
+        },
+        "warm_pool": legacy["warm_pool"],
+    }
+    for key, value in changes.items():
+        target = block["resources"]["lifecycle"] if key == "idle_timeout_seconds" else block
+        if key in block["warm_pool"]:
+            target = block["warm_pool"]
+        if value is _GONE:
+            target.pop(key, None)
+        else:
+            target[key] = value
+    return yaml.safe_dump({"segmentation": block})
+
+
+def test_the_b3_lifecycle_form_is_guarded_like_the_legacy_form() -> None:
+    assert warm_profile_problems(_b3_warm_profile()) == []
+    on_drain = {"resources": {"lifecycle": {"unload": "on_drain", "idle_timeout_seconds": None}}}
+    assert warm_profile_problems(yaml.safe_dump(on_drain)) == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"approval_decision": "999"},
+        {"approval_decision": _GONE},
+        {"ram_budget_bytes": 16 * _GIB},
+        {"vram_budget_bytes": None},
+        {"warm_pool": _GONE},
+        {"idle_timeout_seconds": _GONE},
+        {"idle_timeout_seconds": 0},
+    ],
+)
+def test_a_b3_warm_profile_without_an_approval_or_budget_is_refused(
+    changes: dict[str, Any],
+) -> None:
+    assert warm_profile_problems(_b3_warm_profile(**changes)) != []
+
+
 def test_a_warm_profile_is_found_wherever_it_is_nested_or_unparseable() -> None:
     assert warm_profile_problems("a: [\nresource_residency: warm_pool\n") != []
+    assert warm_profile_problems("a: [\n  unload: warm\n") != []
     listed = yaml.safe_dump({"profiles": [yaml.safe_load(_warm_profile(approval_decision="999"))]})
     assert warm_profile_problems(listed) != []
 
 
 @given(
-    grace=st.one_of(st.integers(min_value=-5, max_value=5), st.floats(allow_nan=True)),
+    grace=st.one_of(st.none(), st.floats(min_value=-5, max_value=5), st.floats(allow_nan=True)),
     warm=st.booleans(),
-    allow=st.booleans(),
     block=st.booleans(),
 )
-def test_residency_keys_describe_one_state(
-    grace: float, warm: bool, allow: bool, block: bool
-) -> None:
-    """Invariant: a valid combination is exactly (warm, allow, grace>0, block) all aligned."""
+def test_residency_keys_describe_one_state(grace: float | None, warm: bool, block: bool) -> None:
+    """Invariant: valid exactly when (unload warm, idle timeout > 0, pool block) all align."""
 
     payload = managed_segmentation_settings().model_dump(mode="python")
-    payload.update(
-        resource_residency="warm_pool" if warm else "unload_when_idle",
-        idle_grace_seconds=grace,
-        allow_warm_pool=allow,
-        warm_pool=_pool() if block else None,
-    )
-    finite = math.isfinite(grace) and grace >= 0
-    aligned = warm == allow == block and finite and warm == (grace > 0)
+    payload["resources"]["lifecycle"] = {
+        "unload": "warm" if warm else "on_drain",
+        "idle_timeout_seconds": grace,
+        "release_proof": "process_exit",
+    }
+    payload["warm_pool"] = _pool() if block else None
+    positive = grace is not None and math.isfinite(grace) and grace > 0
+    aligned = warm == block and (positive if warm else grace is None)
     try:
         SegmentationSettings(**payload)
     except ValidationError:

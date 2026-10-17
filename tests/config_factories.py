@@ -7,7 +7,7 @@ from collections.abc import Callable
 from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import yaml
 from fastapi import FastAPI
@@ -22,6 +22,7 @@ from image_correction.config import (
     SAM3_REPOSITORY,
     SAM3_REVISION,
     ExecutionSettings,
+    GpuLeaseSettings,
     GpuSharingSettings,
     ManagedServiceApiSettings,
     RuntimeSettings,
@@ -61,6 +62,7 @@ from image_correction.requirement_planner import (
     MAX_PLANNER_RESPONSE_BYTES,
     RequirementPlannerService,
 )
+from image_correction.resource_settings import ResourceSettings
 from image_correction.sam3_client import Sam3ExternalClientConfig
 from image_correction.vlm_evidence import EvidenceWriteFailurePolicy, VlmCompletionEvidenceSink
 from image_correction.vlm_runtime import VlmRequestParameters
@@ -241,7 +243,12 @@ def make_flux2_backend_config(**kwargs: Any) -> Flux2BackendConfig:
 
 
 def make_sdxl_backend_config(**kwargs: Any) -> SdxlBackendConfig:
-    return SdxlBackendConfig(**_filled(kwargs, {"max_prompt_characters": 16_384}))
+    # B3: a CUDA SDXL child needs its byte budget; test-owned 8 GB values (7 GiB, reserve 0).
+    gpu_budget = {"vram_budget_bytes": 7 << 30, "vram_reserve_bytes": 0}
+    defaults = {"max_prompt_characters": 16_384}
+    if kwargs.get("device") == "cuda":
+        defaults.update(gpu_budget)
+    return SdxlBackendConfig(**_filled(kwargs, defaults))
 
 
 def make_llama_build_config(platform: ArtifactPlatform, **kwargs: Any) -> LlamaBuildConfig:
@@ -483,6 +490,16 @@ def managed_vision_payload() -> dict[str, object]:
     return payload["vision"]
 
 
+def managed_vision_on_gpus(gpu_ids: tuple[int, ...]) -> dict[str, Any]:
+    """The development Qwen payload with ``resources`` on ``gpu_ids`` (each GPU its budget)."""
+
+    payload = managed_vision_payload()
+    resources = dict(cast(dict[str, Any], payload["resources"]))
+    budget = next(iter(resources["gpu_vram_budget_bytes"].values()))
+    resources.update(gpu_ids=list(gpu_ids), gpu_vram_budget_bytes=dict.fromkeys(gpu_ids, budget))
+    return {**payload, "resources": resources}
+
+
 def managed_vision_settings(**overrides: object) -> VisionSettings:
     return VisionSettings.model_validate(managed_vision_payload() | overrides)
 
@@ -538,6 +555,25 @@ def make_runtime_settings(**kwargs: Any) -> RuntimeSettings:
     return RuntimeSettings(**kwargs)
 
 
+# The SAM 3 ``resources`` block of ``configs/dev.yaml`` (B3).
+SAM3_DEV_RESOURCES: dict[str, Any] = {
+    "device": "cuda",
+    "gpu_ids": [0],
+    "workers_per_gpu": 1,
+    "gpu_vram_budget_bytes": {0: 3 << 30},
+    "gpu_reserve_bytes": 1 << 30,
+    "ram_budget_bytes": 4 << 30,
+    "cpu_threads": 1,
+    "share": "time_shared",
+    "cap": "allocator_fraction",
+    "lifecycle": {
+        "unload": "on_drain",
+        "idle_timeout_seconds": None,
+        "release_proof": "process_exit",
+    },
+}
+
+
 def managed_segmentation_settings() -> SegmentationSettings:
     """Build the formerly implicit SAM service profile for bounded unit tests."""
 
@@ -552,7 +588,6 @@ def managed_segmentation_settings() -> SegmentationSettings:
         artifact_revision=SAM3_REVISION,
         artifact_manifest_path=SAM3_ARTIFACT_MANIFEST_PATH,
         model_snapshot_path=SAM3_MODEL_SNAPSHOT_PATH,
-        device="cuda",
         dtype="bfloat16",
         attention_backend="sdpa",
         instance_threshold=0.5,
@@ -568,22 +603,18 @@ def managed_segmentation_settings() -> SegmentationSettings:
         max_concurrent_requests=2,
         batch_window_milliseconds=10,
         request_deadline_seconds=120.0,
-        gpu_ids=(0,),
-        max_gpu_workers=1,
-        max_cpu_workers=1,
         worker_shutdown_seconds=2.0,
         worker_kill_seconds=2.0,
         worker_max_frame_bytes=134_217_728,
         worker_max_response_bytes=134_217_728,
-        worker_cpu_threads=1,
         allow_tf32=False,
         worker_startup_timeout_seconds=180.0,
         tls_ca_bundle_file=None,
-        resource_residency="unload_when_idle",
-        idle_grace_seconds=0,
-        allow_warm_pool=False,
         warm_pool=None,
-        gpu_sharing=host_lease_sharing(),
+        resources=ResourceSettings.model_validate(SAM3_DEV_RESOURCES),
+        gpu_lease=GpuLeaseSettings(
+            lease_directory="./.tmp/gpu-leases", lease_timeout_seconds=60.0, host_service_set=None
+        ),
         service=ManagedServiceApiSettings(
             service_id="sam3",
             bind_host="127.0.0.1",

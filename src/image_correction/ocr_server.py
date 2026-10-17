@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -40,10 +39,12 @@ from .ocr_vlm_reader import vlm_backend_from_settings
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .process_origin import child_origin_refusal
 from .service_boundary import InboundSecurity, load_inbound_security, wrap_inbound_app
+from .service_drain import DrainHooks, draining_runner
 from .service_signal_front import (
     ActiveRequests,
     SignalContext,
     SignalCounters,
+    close_service,
     is_signal_request,
     with_signal_front,
 )
@@ -237,14 +238,17 @@ class _OcrSignals:
 def create_ocr_app(service: OcrService, *, signals: SignalContext) -> FastAPI:
     settings, api = service.settings, service.settings.api
 
+    async def close() -> None:
+        # Readiness drops first; the queue then ends and the reader is stopped.
+        service.begin_drain()
+        await service.close()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> Any:
         try:
             yield
         finally:
-            # Readiness drops first; the queue then ends and the reader is stopped.
-            service.begin_drain()
-            await service.close()
+            await close_service(front, close)
 
     app = FastAPI(
         title="OCR service",
@@ -258,7 +262,8 @@ def create_ocr_app(service: OcrService, *, signals: SignalContext) -> FastAPI:
     service.bind_boundary_load(lambda: active.count)
     app.add_middleware(OcrBoundary, settings=settings, active=active)
     front = signals.front("ocr", _OcrSignals(service))
-    with_signal_front(app, front)
+    # Release proof: the counters say closed, reader not started, nothing stranded.
+    with_signal_front(app, front, drain=DrainHooks(close=close))
 
     @app.get("/health")
     async def health() -> JSONResponse:
@@ -270,6 +275,9 @@ def create_ocr_app(service: OcrService, *, signals: SignalContext) -> FastAPI:
             reason = service.fault_code or state
         elif service.stranded:
             reason = "cleanup_failed"
+        else:
+            # A drain that could not prove the release (S2).
+            reason = front.health_failure()
         if reason is not None:
             return JSONResponse({"status": "unavailable", "reason": reason}, status_code=503)
         return JSONResponse({"status": "ok", "service": "ocr", "protocol_version": WIRE_VERSION})
@@ -357,9 +365,15 @@ def build_backend(resolved: ResolvedRuntimeSettings, settings: OcrSettings) -> O
 
 
 def compose_ocr(
-    resolved: ResolvedRuntimeSettings, backend: OcrBackend | None = None
+    resolved: ResolvedRuntimeSettings,
+    backend: OcrBackend | None = None,
+    *,
+    signals: SignalContext | None = None,
 ) -> tuple[ASGIApp, OcrService, InboundSecurity]:
-    """Wire settings, backend, service and the inbound boundary; ``backend`` is a test seam."""
+    """Wire settings, backend, service and the inbound boundary; ``backend`` is a test seam.
+
+    ``signals`` defaults to the profile's (the listener passes its own, to run its drain).
+    """
     settings = require_ocr_service_settings(resolved)
     security = load_inbound_security(
         resolved.project_paths,
@@ -370,7 +384,8 @@ def compose_ocr(
     service = OcrService(
         settings, build_backend(resolved, settings) if backend is None else backend
     )
-    signals = SignalContext.from_runtime(resolved.settings)
+    if signals is None:
+        signals = SignalContext.from_runtime(resolved.settings)
     app = wrap_inbound_app(
         create_ocr_app(service, signals=signals),
         security,
@@ -381,10 +396,11 @@ def compose_ocr(
 
 
 def serve(resolved: ResolvedRuntimeSettings) -> None:
-    app, service, security = compose_ocr(resolved)
+    signals = SignalContext.from_runtime(resolved.settings)
+    app, service, security = compose_ocr(resolved, signals=signals)
     api = service.settings.api
     run_listener(
-        uvicorn.run,
+        draining_runner(signals.drain),
         app,
         host=api.bind_host,
         port=api.port,

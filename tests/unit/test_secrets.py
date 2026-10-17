@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import stat
 import subprocess
@@ -306,6 +307,7 @@ def test_windows_loader_fails_closed_on_broad_acl(
 def test_windows_acl_probe_failures_are_redacted(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     root = _dummy_secret_root(project_tmp)
     _write_dummy(root, "dummy.token", b"dummy-value")
@@ -314,8 +316,31 @@ def test_windows_acl_probe_failures_are_redacted(
         raise subprocess.TimeoutExpired("private-command", 5)
 
     monkeypatch.setattr(SecretLoader, "_read_windows_security", staticmethod(fail))
-    with pytest.raises(SecretLoadError) as error:
+    with (
+        caplog.at_level(logging.WARNING, logger="image_correction.secrets"),
+        pytest.raises(SecretLoadError) as error,
+    ):
         SecretLoader(ProjectPaths(root)).load(".secrets/dummy.token")
 
     assert "private-command" not in str(error.value)
     assert "dummy.token" not in str(error.value)
+    # R3-CI-FIX15: a stalled probe is told apart from a policy refusal, without any detail.
+    assert "stage=permissions exception_class=TimeoutExpired" in caplog.text
+    assert "private-command" not in caplog.text
+    assert "dummy.token" not in caplog.text
+    assert "dummy-value" not in caplog.text
+
+
+def test_a_missing_secret_logs_only_its_stage_and_class(
+    project_tmp: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root = _dummy_secret_root(project_tmp)
+    with (
+        caplog.at_level(logging.WARNING, logger="image_correction.secrets"),
+        pytest.raises(SecretLoadError),
+    ):
+        SecretLoader(ProjectPaths(root)).load(".secrets/absent-dummy.token")
+
+    assert "stage=path exception_class=ProjectPathError" in caplog.text
+    assert "absent-dummy.token" not in caplog.text

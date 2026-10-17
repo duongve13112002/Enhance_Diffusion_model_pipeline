@@ -813,10 +813,16 @@ def test_host_set_rejects_a_dedicated_gpu_claimed_twice(
     root = host_root(project_root, project_tmp)
     sam_gpu = validate_member(root, "sam3")[0].gpu_ids
 
+    # B3 moved the editor's GPU choice to ``resources.gpu_ids`` (the old key is refused by name);
+    # the per-GPU budget is keyed by the same ids, so it moves with them.
+    def move(resources: dict[str, Any]) -> None:
+        budget = next(iter(resources["gpu_vram_budget_bytes"].values()))
+        resources["gpu_ids"] = sorted(sam_gpu)
+        resources["gpu_vram_budget_bytes"] = dict.fromkeys(sorted(sam_gpu), budget)
+
     def collide(payload: dict[str, Any]) -> None:
-        local = payload["editor"]["local"]
-        local["gpu_ids"] = sorted(sam_gpu)
-        payload["editor"]["local_services"]["sdxl"]["gpu_ids"] = sorted(sam_gpu)
+        move(payload["editor"]["local"]["resources"])
+        move(payload["editor"]["local_services"]["sdxl"]["resources"])
 
     edit_yaml(root, HOST_MEMBERS["editor"], collide)
     with pytest.raises(HostServiceSetError, match=r"dedicated GPU \d+ is claimed by more"):

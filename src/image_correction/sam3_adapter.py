@@ -16,6 +16,8 @@ from typing import Any, Literal, Protocol, TypeVar, cast
 from PIL import Image, ImageOps
 
 from .masking import encode_binary_mask, normalized_box_to_pixels, validate_mask_png
+from .resource_admission import AdmissionError, admit_free, allocator_fraction
+from .resource_envelope import HostMemory, ResourceProbeError, probe_host_memory
 from .resources import tf32_environment, torch_tf32_scope, validate_device_dtype
 from .sam3_contracts import (
     SAM_THRESHOLDS_VERSION,
@@ -74,10 +76,31 @@ class Sam3AdapterConfig:
     local_files_only: bool = True
     use_safetensors: bool = True
     max_response_bytes: int = 128 * 1024 * 1024
+    # One CUDA worker's allocator budget and reserve (``segmentation.resources``, decision
+    # 366(3)); both are required on CUDA and absent on the CPU.
+    vram_budget_bytes: int | None = None
+    vram_reserve_bytes: int | None = None
+    # One worker's host-RAM budget (``segmentation.resources.ram_budget_bytes``), admitted
+    # against available host memory before the weights load. Required on every device; the
+    # ``None`` default exists only for dataclass field order and is refused.
+    ram_budget_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if type(self.allow_tf32) is not bool:
             raise ValueError("SAM allow_tf32 must be a strict boolean")
+        if type(self.ram_budget_bytes) is not int or self.ram_budget_bytes < 1:
+            raise ValueError("SAM 3 requires a positive integer host RAM budget")
+        budgets = (self.vram_budget_bytes, self.vram_reserve_bytes)
+        if self.device == "cpu":
+            if budgets != (None, None):
+                raise ValueError("CPU SAM 3 has no GPU budget or reserve")
+        elif (
+            type(self.vram_budget_bytes) is not int
+            or type(self.vram_reserve_bytes) is not int
+            or self.vram_budget_bytes < 1
+            or self.vram_reserve_bytes < 0
+        ):
+            raise ValueError("CUDA SAM 3 requires an integer GPU budget and reserve")
         snapshot = self.snapshot_path.resolve(strict=False)
         object.__setattr__(self, "snapshot_path", snapshot)
         if self.device != "cpu" and not self.device.startswith("cuda:"):
@@ -108,6 +131,66 @@ class Sam3AdapterConfig:
             raise ValueError("SAM 3 response budget is invalid")
 
 
+def admit_worker_ram(
+    config: Sam3AdapterConfig, host_probe: Callable[[], HostMemory] = probe_host_memory
+) -> None:
+    """Refuse the load when available host RAM is below this worker's budget (B3).
+
+    Admission only: the child has no RSS cap, as for SDXL (PM answer Q3).
+    """
+
+    budget = config.ram_budget_bytes
+    assert budget is not None  # refused in ``__post_init__``
+    try:
+        available = host_probe().available_bytes
+    except ResourceProbeError:
+        raise Sam3AdapterError("setup_required", "The host-memory probe failed.") from None
+    if available < budget:
+        raise Sam3AdapterError("out_of_memory", "Available host RAM is below the SAM 3 budget.")
+
+
+def cap_worker_allocator(torch_module: Any, config: Sam3AdapterConfig) -> None:
+    """Bound this worker's caching allocator to its budget before any weight loads.
+
+    Same order as the DINO worker (B2): an empty allocator, the device's own total memory as
+    the fraction base (torch multiplies the fraction by it), the fraction, then free memory
+    after this process's CUDA context exists must still hold budget plus reserve. The parent
+    holds the GPU lease; a budget that does not fit is refused, never clamped.
+    """
+
+    budget, reserve = config.vram_budget_bytes, config.vram_reserve_bytes
+    if budget is None or reserve is None:
+        raise Sam3AdapterError("setup_required", "CUDA SAM 3 has no GPU budget.")
+    index = int(config.device.split(":", 1)[1])
+    cuda = torch_module.cuda
+    # The loader runs outside the inference error mapping, so a CUDA call that fails here
+    # (bad ordinal, driver error) is typed as the adapter's setup error, never a raw RuntimeError.
+    try:
+        allocated = cuda.memory_allocated(index)
+        total = cuda.get_device_properties(index).total_memory
+    except (RuntimeError, ValueError, AssertionError):
+        raise Sam3AdapterError("setup_required", "The SAM 3 GPU could not be queried.") from None
+    if allocated != 0:
+        raise Sam3AdapterError("out_of_memory", "The SAM 3 GPU allocator is not empty.")
+    try:
+        fraction = allocator_fraction(budget, reserve, total, device_total_bytes=total)
+    except AdmissionError:
+        raise Sam3AdapterError(
+            "out_of_memory", "The SAM 3 GPU budget plus reserve exceeds the device."
+        ) from None
+    try:
+        cuda.set_per_process_memory_fraction(fraction, index)
+        free = cuda.mem_get_info(index)[0]
+    except (RuntimeError, ValueError, AssertionError):
+        raise Sam3AdapterError(
+            "setup_required", "The SAM 3 GPU cap could not be applied."
+        ) from None
+    if not admit_free(budget, reserve, free):
+        raise Sam3AdapterError(
+            "out_of_memory", "Free GPU memory is below the SAM 3 budget plus reserve."
+        )
+
+
 class TransformersSam3RuntimeLoader:
     """Load the verified SAM 3 classes only when the first request runs."""
 
@@ -117,10 +200,12 @@ class TransformersSam3RuntimeLoader:
         processor_class: Any | None = None,
         model_class: Any | None = None,
         torch_module: Any | None = None,
+        host_probe: Callable[[], HostMemory] = probe_host_memory,
     ) -> None:
         self._processor_class = processor_class
         self._model_class = model_class
         self._torch_module = torch_module
+        self._host_probe = host_probe
 
     def __call__(self, config: Sam3AdapterConfig) -> tuple[Any, Any, Any]:
         tf32_environment(config.allow_tf32)
@@ -150,6 +235,9 @@ class TransformersSam3RuntimeLoader:
             validate_device_dtype(torch_module, config.device, config.dtype)
         except RuntimeError as error:
             raise Sam3AdapterError("unsupported_precision", str(error)) from error
+        admit_worker_ram(config, self._host_probe)
+        if config.device != "cpu":
+            cap_worker_allocator(torch_module, config)
         dtype = getattr(torch_module, config.dtype)
         common = {
             "local_files_only": True,
@@ -592,10 +680,16 @@ def sam3_adapter_config_from_settings(resolved: Any, *, worker_index: int = 0) -
     if settings.backend != SAM3_BACKEND:
         # Section 10: SAM 3 runs only through Transformers Sam3Model and Sam3Processor.
         raise ValueError("segmentation names a backend this adapter does not implement")
-    if settings.device == "cuda":
-        if settings.gpu_ids is None or not 0 <= worker_index < len(settings.gpu_ids):
+    resources = settings.resources
+    budget: int | None = None
+    reserve: int | None = None
+    if resources.device == "cuda":
+        if not 0 <= worker_index < len(resources.gpu_ids):
             raise ValueError("SAM 3 worker index has no configured GPU")
-        device = f"cuda:{settings.gpu_ids[worker_index]}"
+        gpu = resources.gpu_ids[worker_index]
+        device = f"cuda:{gpu}"
+        budget = resources.gpu_vram_budget_bytes[gpu]
+        reserve = resources.gpu_reserve_bytes
     else:
         if worker_index != 0:
             raise ValueError("CPU SAM 3 supports one local worker")
@@ -612,6 +706,9 @@ def sam3_adapter_config_from_settings(resolved: Any, *, worker_index: int = 0) -
         model_repository=settings.artifact_repository,
         model_revision=settings.artifact_revision,
         max_response_bytes=settings.worker_max_response_bytes,
+        vram_budget_bytes=budget,
+        vram_reserve_bytes=reserve,
+        ram_budget_bytes=resources.ram_budget_bytes,
     )
 
 

@@ -302,6 +302,26 @@ async def test_a_second_cancellation_cannot_skip_the_release(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", sorted(BUILDERS))
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_is_still_cancelled_once_its_work_has_stopped(name: str) -> None:
+    """The boundary waits for its work, then re-raises: swallowing it would hide the cancel
+    from the server (a cancelled drain request must end as cancelled, S1 carry-over F5)."""
+    load = ActiveRequests()
+    script = Script()
+    middleware = BUILDERS[name](script.app, load, CAP)
+    client = asyncio.create_task(_client(middleware, _scope(False, script.add("hang")), []))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert (load.count, script.running) == (1, 1)
+    client.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(client, 10)
+    assert client.cancelled()
+    await _settle(middleware, load)
+    assert (load.count, script.running) == (0, 0)
+
+
+@pytest.mark.parametrize("name", sorted(BUILDERS))
 @pytest.mark.parametrize("mode", ["hang", "stubborn"])
 @pytest.mark.asyncio
 async def test_a_cancelled_caller_keeps_the_slot_until_its_work_has_stopped(

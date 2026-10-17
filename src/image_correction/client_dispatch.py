@@ -292,7 +292,11 @@ class DispatchRun:
         if decision == "resend_same_endpoint":
             return [slot for slot in slots if slot.url == self._last_url]
         if decision == "resend_other_endpoint":
-            return [slot for slot in slots if slot.url not in self._ambiguous_urls]
+            others = [slot for slot in slots if slot.url not in self._ambiguous_urls]
+            # An idempotent, unpaid call with a single configured endpoint has no other
+            # replica to move to; the lost reply cost nothing, so the lone endpoint is tried
+            # again (next_attempt still allows only one re-send after an ambiguous attempt).
+            return others if others or len(pool._order) > 1 else slots
         return slots
 
     def _direct(self, now: float, allowed: list[_Slot]) -> DispatchStep:

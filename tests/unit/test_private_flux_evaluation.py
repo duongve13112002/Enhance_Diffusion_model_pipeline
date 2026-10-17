@@ -637,7 +637,15 @@ def test_flux_service_rejects_capacity_or_route_mismatch(
         flux_service_from_settings(resolved, "another-editor")
     local = resolved.settings.editor.local_for_route("flux2-klein")
     assert local is not None
-    changed = local.model_copy(update={"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2})
+    assert local.resources is not None and local.vram_budget_bytes is not None
+    two_gpus = local.resources.model_copy(
+        update={
+            "gpu_ids": (0, 1),
+            "gpu_vram_budget_bytes": dict.fromkeys((0, 1), local.vram_budget_bytes),
+        }
+    )
+    changed = local.model_copy(update={"resources": two_gpus})
+    assert changed.gpu_count == 2 and changed.max_gpu_workers == 2
     route_settings = resolved.settings.model_copy(
         update={
             "editor": resolved.settings.editor.model_copy(

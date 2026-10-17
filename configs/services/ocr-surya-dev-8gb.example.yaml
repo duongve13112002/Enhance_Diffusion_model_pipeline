@@ -12,6 +12,8 @@ verification:
 service_profile: ocr
 scaling:
   max_replicas: 1
+  # S2: >= ocr.request_timeout_seconds (120), the longest served request timeout.
+  drain_deadline_seconds: 120
 signals:
   retry_after_seconds: 5
   metrics_enabled: false

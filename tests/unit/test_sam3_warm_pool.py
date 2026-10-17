@@ -518,12 +518,13 @@ def _warm_settings(**overrides: Any) -> Any:
     payload = managed_segmentation_settings().model_dump(mode="python")
     from tests.unit.test_warm_pool_config import _pool
 
-    payload.update(
-        resource_residency="warm_pool",
-        idle_grace_seconds=600,
-        allow_warm_pool=True,
-        warm_pool=_pool(),
-    )
+    # B3: residency is ``resources.lifecycle`` (warm plus its idle timeout).
+    payload["resources"]["lifecycle"] = {
+        "unload": "warm",
+        "idle_timeout_seconds": 600.0,
+        "release_proof": "process_exit",
+    }
+    payload["warm_pool"] = _pool()
     payload.update(overrides)
     return type(managed_segmentation_settings())(**payload)
 
@@ -591,11 +592,11 @@ def test_peer_labels_come_from_the_other_members_of_the_host_service_set(
         "- {profile: ./configs/c.yaml, kind: vlm, service_id: null}\n",
         encoding="utf-8",
     )
-    sharing = managed_segmentation_settings().gpu_sharing
-    assert sharing is not None
+    lease = managed_segmentation_settings().gpu_lease
+    assert lease is not None
     settings = _warm_settings(
-        gpu_sharing={
-            **sharing.model_dump(mode="python"),
+        gpu_lease={
+            **lease.model_dump(mode="python"),
             "host_service_set": "configs/hosts/h.yaml",
         }
     )

@@ -12,12 +12,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-import uvicorn
-
 from image_correction.concept_model_pool import ConceptModelPool, load_concept_model_pool
 from image_correction.concept_pool_loaders import (
     BackendFactory,
     PoolModelLender,
+    cuda_allocated_bytes,
     default_factories,
     load_pool_profiles,
     pool_loaders,
@@ -72,6 +71,7 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from image_correction.service_drain import DrainController, draining_runner
 from image_correction.service_signal_front import SignalContext
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
@@ -132,6 +132,8 @@ class CuratorServiceComposition:
     security: InboundSecurity
     # The ``gpu-lease/2`` declaration to withdraw when the listener stops (None: no lease).
     declaration: GpuLeaseManager | None = None
+    # The listener's drain (S2); None only for an in-memory profile without the deadline.
+    drain: DrainController | None = None
 
 
 class DevelopmentLoopbackAuthorizer:
@@ -329,6 +331,7 @@ def compose_curator_service(
         api_settings=api,
         security=security,
         declaration=declaration,
+        drain=signals.drain,
     )
 
 
@@ -360,8 +363,12 @@ def compose_concept_retrieval_service(
     )
     if factories is None:
         restorer_factory, reranker_factory = default_factories(root, root)
+        # Real Transformers members: the pool proves the allocator is back to zero once the
+        # last one closes. Injected test factories load nothing, so there is nothing to probe.
+        allocator_probe = cuda_allocated_bytes
     else:
         restorer_factory, reranker_factory = factories.restorer, factories.reranker
+        allocator_probe = None
 
     def initialize_precision(allow_tf32: bool) -> None:
         from image_correction.resources import initialize_owned_torch_precision
@@ -374,7 +381,13 @@ def compose_concept_retrieval_service(
         reranker_factory=reranker_factory,
         initialize_precision=initialize_precision,
     )
-    pool = ConceptModelPool(pool_settings, resolved.project_paths, loaders, code_root=root)
+    pool = ConceptModelPool(
+        pool_settings,
+        resolved.project_paths,
+        loaders,
+        code_root=root,
+        allocator_probe=allocator_probe,
+    )
     managed = runtime.managed_embedding
     external = runtime.external_embedding
     if managed is not None:
@@ -478,10 +491,13 @@ def serve_curator_service(
     resolved: ResolvedRuntimeSettings,
     *,
     authorizer: TrustedGatewayAuthorizer | None = None,
-    run_server: KnowledgeServerRunner = uvicorn.run,
+    run_server: KnowledgeServerRunner | None = None,
     managed_embedding_backend_factory: ManagedEmbeddingBackendFactory | None = None,
 ) -> None:
-    """Run the configured single-process asynchronous curator service."""
+    """Run the configured single-process asynchronous curator service.
+
+    ``run_server`` is a test seam; the default is the draining listener (S2).
+    """
 
     # The listener never owns a model (decision 364(3)): an in-process managed embedding is
     # reachable only through a test-injected backend factory.
@@ -502,7 +518,7 @@ def serve_curator_service(
     api = composition.api_settings
     try:
         run_listener(
-            run_server,
+            draining_runner(composition.drain) if run_server is None else run_server,
             composition.app,
             host=api.bind_host,
             port=api.port,

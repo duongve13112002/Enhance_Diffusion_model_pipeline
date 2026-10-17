@@ -43,7 +43,6 @@ from .flux2_smoke import (
 from .image_headers import read_encoded_image_header
 from .paths import resolve_project_path, resolve_project_root
 from .process_origin import child_origin_refusal
-from .resource_envelope import GIB_BYTES
 from .resources import initialize_owned_torch_precision
 from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess
 
@@ -263,13 +262,15 @@ def _run_case(
                 rss = _process_tree_rss_bytes(owned)
                 if rss is not None:
                     peak_rss = max(peak_rss, rss)
-                    if rss > int(backend.ram_budget_gb * GIB_BYTES):
+                    if rss > backend.ram_budget_bytes:
                         raise FluxReferenceProbeError("probe child exceeded configured RAM budget")
                 gpu = _gpu_sample(backend)
                 peak_gpu = max(peak_gpu, gpu.memory_used_mib)
-                if (gpu.memory_used_mib - baseline.memory_used_mib) * (
-                    1 << 20
-                ) > backend.vram_budget_gb * GIB_BYTES:
+                # The board may hold the streaming budget plus the reserve (pre-B3 total).
+                assert backend.vram_budget_bytes is not None
+                if (gpu.memory_used_mib - baseline.memory_used_mib) * (1 << 20) > (
+                    backend.vram_budget_bytes + backend.vram_reserve_bytes
+                ):
                     raise FluxReferenceProbeError("probe child exceeded configured VRAM budget")
                 samples += 1
                 time.sleep(_POLL_SECONDS)
@@ -401,13 +402,7 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
         text_encoder_gguf_path=local.text_encoder_gguf_path,
     )
     backend = replace(
-        _backend_config(
-            root,
-            bundle,
-            local,
-            effective_ram_budget_gb=envelope.per_worker_host_ram_bytes / GIB_BYTES,
-            effective_vram_budget_gb=envelope.effective_device_vram_bytes / GIB_BYTES,
-        ),
+        _backend_config(root, bundle, local),
         reference_evaluation_enabled=True,
         reference_hard_limit=local.reference_hard_limit,
         reference_soft_limit=local.reference_soft_limit,

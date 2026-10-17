@@ -1,9 +1,15 @@
-# Vietnamese diacritics restorer (R3-CONCEPT-RETRIEVAL lever (c); R-258, R-261). Every key is
-# required; validated by image_correction.diacritics_restoration.load_restorer_profile.
+# Vietnamese diacritics restorer (R3-CONCEPT-RETRIEVAL lever (c); R3-SERVICE-RESOURCES B4;
+# R-254, R-258, R-261; decisions 411, 373). Every key is required; validated by
+# image_correction.diacritics_restoration.load_restorer_profile.
 # The pinned snapshot (Apache-2.0 weights; the card asks to treat output text as
 # CC-BY-SA-4.0) is acquired once into models/ and verified offline against
 # configs/artifacts/vn-diacritic-vit5-base-30ea5a9e4a0b9436e18915fd4dbb5876eaee7325.json.
-# In-process evaluation backend only; no network service exists yet.
+# Loaded in process by the knowledge host's ConceptModelPool, which owns residency; no network
+# service exists (decision 411).
+# Resources: VRAM budget 2 GiB and RAM 4 GiB are the member caps this profile always carried
+# (the pool footprints equal them); the measured peak is 950 009 856 bytes reserved (8 GB
+# board, float32, runs/concept-b6b/rs26-fit.out, 592 model calls). The 1 GiB reserve is
+# unmeasured (audit example). cpu_threads 1 is the pool's footprint value.
 diacritics_restorer:
   identity:
     family: vit5_diacritics
@@ -22,8 +28,6 @@ diacritics_restorer:
   snapshot_path: ./models/restorers/vn-diacritic-vit5-base-30ea5a9e4a0b9436e18915fd4dbb5876eaee7325
   manifest_sha256: f6681af2bb8bb96d2af97acd34ca270928e8cc2a439e3ec81ecd476c6dab3796
   allow_download: false
-  device_ids:
-  - cuda:0
   attention_implementation: sdpa
   max_batch_prompts: 8
   max_prompt_characters: 2000
@@ -31,11 +35,25 @@ diacritics_restorer:
   load_timeout_seconds: 300.0
   close_timeout_seconds: 60.0
   resource_probe_timeout_seconds: 10.0
-  max_ram_bytes: 4294967296
-  max_vram_bytes_per_worker: 2147483648
-  gpu_sharing:
-    mode: host_lease
+  resources:
+    device: cuda
+    gpu_ids:
+    - 0
+    workers_per_gpu: 1
+    gpu_vram_budget_bytes:
+      0: 2147483648
+    gpu_reserve_bytes: 1073741824
+    ram_budget_bytes: 4294967296
+    cpu_threads: 1
+    share: time_shared
+    cap: none
+    lifecycle:
+      unload: on_drain
+      idle_timeout_seconds: null
+      release_proof: allocator_zero_on_drain
+  gpu_lease:
     lease_directory: ./.tmp/gpu-leases
     lease_timeout_seconds: 60.0
+    host_service_set: null
   cache_path: ./.cache/restorer
   temp_path: ./.tmp/restorer

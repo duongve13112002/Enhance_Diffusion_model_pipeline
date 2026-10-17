@@ -1469,7 +1469,8 @@ def test_canonical_ledger_limits_and_busy_timeout_follow_profile(
     resolved = reference_profile(project_root)
 
     def mutate(payload: dict[str, object]) -> None:
-        payload["requirement_planner"]["gemini_ledger_busy_timeout_ms"] = 77
+        # Non-default and large enough for a first bootstrap to finish inside it (R3-CI-FIX15).
+        payload["requirement_planner"]["gemini_ledger_busy_timeout_ms"] = 7_077
         payload["requirement_planner"]["gemini_planner_logical_call_limit"] = 7
         payload["editor"]["gemini"]["max_calls_per_run"] = 3
 
@@ -1487,7 +1488,7 @@ def test_canonical_ledger_limits_and_busy_timeout_follow_profile(
     assert ledger.limit_for(GeminiCallRole.IMAGE_EDIT) == 3
     assert ledger.limit_for(GeminiCallRole.PLANNER) == 7
     assert module._ledger_snapshot(updated)[1] == 0
-    assert observed and all(value == 0.077 for value in observed)
+    assert observed and all(value == 7.077 for value in observed)
 
 
 def test_provisioning_is_explicit_create_only_and_never_a_reset(project_root: Path) -> None:

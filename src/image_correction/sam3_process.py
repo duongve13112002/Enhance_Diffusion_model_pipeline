@@ -89,7 +89,8 @@ class Sam3ProcessConfig:
         ):
             if type(value) not in {float, int} or not math.isfinite(value) or not 0 < value <= 3600:
                 raise ValueError("worker time budgets must be finite and positive")
-        if type(self.cpu_threads) is not int or not 1 <= self.cpu_threads <= 256:
+        # ``segmentation.resources.cpu_threads`` has no source ceiling (decision 315, B3).
+        if type(self.cpu_threads) is not int or self.cpu_threads < 1:
             raise ValueError("worker CPU thread count is invalid")
 
 

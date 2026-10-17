@@ -146,25 +146,20 @@ def _own_caps() -> dict[str, dict[str, int | None]]:
     def read(name: str) -> Any:
         return yaml.safe_load((services / name).read_text(encoding="utf-8"))
 
-    restorer = read("diacritics-restorer.example.yaml")["diacritics_restorer"]
-    reranker = read("reranker.example.yaml")["reranker"]["service"]
-    resources = read("embedding-gemma2.example.yaml")["embedding"]["engine"]["resources"]
+    restorer = read("diacritics-restorer.example.yaml")["diacritics_restorer"]["resources"]
+    reranker = read("reranker.example.yaml")["reranker"]["service"]["resources"]
+    embedder = read("embedding-gemma2.example.yaml")["embedding"]["engine"]["resources"]
     return {
-        "restorer": {
-            "ram_bytes": restorer["max_ram_bytes"],
-            "vram_bytes": restorer["max_vram_bytes_per_worker"],
-            "cpu_threads": None,
-        },
-        "reranker": {
-            "ram_bytes": reranker["max_ram_bytes"],
-            "vram_bytes": reranker["max_vram_bytes_per_worker"],
-            "cpu_threads": None,
-        },
-        "embedder": {
+        name: {
             "ram_bytes": resources["ram_budget_bytes"],
             "vram_bytes": resources["gpu_vram_budget_bytes"][0] * resources["workers_per_gpu"],
             "cpu_threads": resources["cpu_threads"],
-        },
+        }
+        for name, resources in (
+            ("restorer", restorer),
+            ("reranker", reranker),
+            ("embedder", embedder),
+        )
     }
 
 

@@ -20,6 +20,8 @@ StartupReason = Literal[
     "child_exited_before_ready",
     "readiness_deadline_exceeded",
     "model_load_failed",
+    "resource_limited",
+    "vlm_budget_exceeded",
 ]
 STARTUP_REASONS = frozenset(
     {
@@ -32,6 +34,10 @@ STARTUP_REASONS = frozenset(
         "child_exited_before_ready",
         "readiness_deadline_exceeded",
         "model_load_failed",
+        # B3 VLM sizing (``cap: none``): free memory refused before spawn, or the board-use
+        # delta after readiness exceeded budget plus reserve.
+        "resource_limited",
+        "vlm_budget_exceeded",
     }
 )
 # Safety-bound (section 8): every project listener runs one server process, because its

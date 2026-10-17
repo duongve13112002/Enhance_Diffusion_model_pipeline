@@ -81,6 +81,8 @@ EXTRA_ROOTS: tuple[tuple[str, str, str], ...] = (
     ("launcher", "image_correction.b3_cluster_smoke", "LauncherSettings"),
     ("sam_count_sweep", "image_correction.sam_count_sweep_profile", "SweepProfile"),
     ("wp8_evaluation", "image_correction.wp8_contracts", "WP8Settings"),
+    ("reranker", "image_correction.reranker", "RerankerProfile"),
+    ("diacritics_restorer", "image_correction.diacritics_restoration", "RestorerSettings"),
 )
 
 # Roots that were evaluated and are not scanned (F3). ``discover_validated_classes`` finds every
@@ -261,18 +263,6 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     *((module, _RECORD) for module in _RECORD_TOOL_MODULES),
     *((name, _RECORD) for name in _RECORD_CLASSES),
     (
-        "reranker.RerankerProfile",
-        "reranker member profile of the concept pool, a separate file named by the pool profile "
-        "that knowledge.concept_retrieval.model_pool_profile selects (concept_pool_loaders reads "
-        "it); tests/unit/test_reranker.py covers its override and refusal rows",
-    ),
-    (
-        "diacritics_restoration.RestorerSettings",
-        "diacritics-restorer member profile of the concept pool, a separate file named by the "
-        "pool profile (concept_pool_loaders reads it); tests/unit/test_diacritics_restoration.py "
-        "covers its override and refusal rows",
-    ),
-    (
         "concept_model_pool.ConceptModelPoolSettings",
         "concept model pool profile, a separate file named by the scanned key "
         "knowledge.concept_retrieval.model_pool_profile; every key is read by ConceptModelPool "
@@ -416,10 +406,6 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "per-route edit cap used by reference_pass_execution when batching edits",
     ),
     Derivation(
-        "image_correction.config.VisionSettings.replica_device_groups",
-        "GPU placement of VLM replicas, consumed by qwen_service and host_service_set",
-    ),
-    Derivation(
         "image_correction.config.VisionSettings.request_parameters",
         "builds the sampling and thinking fields of every VLM request (qwen_client)",
     ),
@@ -491,6 +477,28 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.config.OcrSettings.gpu_sharing",
         "lease placement of the OCR service (ocr_server builds its lease manager from it; B2)",
+    ),
+    Derivation(
+        "image_correction.config.SegmentationSettings.gpu_sharing",
+        "lease placement of the SAM 3 service (sam3_service builds its lease manager from it; B3)",
+    ),
+    Derivation(
+        "image_correction.config.VisionSettings.gpu_sharing",
+        "lease placement of the managed VLM replicas (qwen_service supervisors; B3)",
+    ),
+    Derivation(
+        "image_correction.config.LocalEditorSettings.gpu_sharing",
+        "lease placement of a managed editor listener (editor_service lease manager; B3)",
+    ),
+    Derivation(
+        "image_correction.reranker.RerankerServiceSettings.gpu_sharing",
+        "lease placement of the reranker pool member (host_service_set reads it for the pool's "
+        "host admission; B4)",
+    ),
+    Derivation(
+        "image_correction.diacritics_restoration.RestorerSettings.gpu_sharing",
+        "lease placement of the restorer pool member (host_service_set reads it for the pool's "
+        "host admission; B4)",
     ),
 )
 
@@ -1203,16 +1211,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
                 _TESTS
                 + "test_warm_resources.py::test_the_profile_refuses_an_incoherent_warm_choice",
             ),
-            (
-                "config.LocalEditorSettings.allow_warm_pool",
-                "LocalEditorSettings._validate_editor_warm_pool",
-                _TESTS + "test_editor_warm_config.py::test_an_inconsistent_editor_pool_is_refused",
-            ),
-            (
-                "config.SegmentationSettings.allow_warm_pool",
-                "SegmentationSettings._validate_warm_pool",
-                _TESTS + "test_warm_pool_config.py::test_warm_pool_keys_consistency",
-            ),
+            # B3: the editor and segmentation allow_warm_pool keys are views of
+            # resources.lifecycle.unload now, not profile keys, so they need no exemption.
         )
     ),
     *(
@@ -1411,6 +1411,14 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "config.py|KnowledgeEmbeddingSettings.validate_provider",
         KNOWLEDGE_EMBEDDING_TEST,
     ),
+    # R3-SERVICE-RESOURCES B4: the restorer pins one verified snapshot, so a download is refused
+    # (the reranker honours allow_download; its backend reads it).
+    *_gates(
+        "diacritics_restoration.RestorerSettings",
+        "allow_download",
+        "diacritics_restoration.py|RestorerSettings.consistent",
+        _TESTS + "test_diacritics_restoration.py::test_a_restorer_that_downloads_is_refused",
+    ),
     *_gates(
         "config.LocalEditorSettings",
         "allow_remote_endpoint",
@@ -1492,13 +1500,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         SERVICE_PROFILE_TEST,
     ),
     # S4: no launcher starts replicas yet; the bound's effect is refusing a stateful
-    # profile that declares more than one (replicas are deployed outside this project).
-    *_gates(
-        "config.RuntimeSettings",
-        "scaling",
-        "config.py|RuntimeSettings.validate_replicas_against_local_stores",
-        _TESTS + "test_store_instance.py::test_more_replicas_are_refused_naming_the_local_stores",
-    ),
+    # profile that declares more than one (replicas are deployed outside this project). The
+    # ``scaling`` block itself reaches the runtime since S2 (``drain_deadline_seconds``).
     *_gates(
         "config.ScalingSettings",
         "max_replicas",
@@ -2009,6 +2012,26 @@ PINS: tuple[Exemption, ...] = (
         ),
         "315|sam3_adapter.py|sam3_adapter_config_from_settings",
         ("config.SegmentationSettings.backend",),
+    ),
+    *_exempt(
+        SCHEMA_PINNED,
+        (
+            "model family of a pinned snapshot (artifact-bound, like its model and revision): the "
+            "family names the scoring implementation that the verified snapshot belongs to, and "
+            "the snapshot check refuses a profile written for another family"
+        ),
+        "315|qwen_reranker_artifacts.py|verify_qwen3_reranker_snapshot",
+        ("reranker.RerankerIdentity.family",),
+    ),
+    *_exempt(
+        SCHEMA_PINNED,
+        (
+            "model family of a pinned snapshot (artifact-bound, like its model and revision): the "
+            "family names the restoration implementation that the verified snapshot belongs to, "
+            "and the snapshot check refuses a profile written for another family"
+        ),
+        "315|diacritics_restoration.py|verify_restorer_snapshot",
+        ("diacritics_restoration.RestorerIdentity.family",),
     ),
 )
 

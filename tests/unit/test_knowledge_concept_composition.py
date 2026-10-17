@@ -17,6 +17,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 import image_correction.knowledge_server as knowledge_server
+from image_correction.concept_pool_loaders import cuda_allocated_bytes
 from image_correction.concept_retrieval_service import ConceptRetrievalService
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationError
@@ -132,6 +133,29 @@ def test_the_composed_service_is_the_concept_service_over_the_profile_block(
     ((block, service),) = seen
     assert isinstance(service, ConceptRetrievalService)
     assert block.sent_concepts == 5 and block.retrieval_seconds == 100.0
+
+
+@pytest.mark.parametrize("injected", [False, True], ids=["real-factories", "injected-factories"])
+def test_only_real_member_factories_get_the_allocator_probe(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch, injected: bool
+) -> None:
+    # B4: the pool proves the allocator back at zero (allocator_zero_on_drain) only for real
+    # Transformers members; injected test factories load nothing, so there is nothing to probe.
+    root = _owned_root_with_configs(project_root, project_tmp)
+    probes: list[Any] = []
+    real_pool = knowledge_server.ConceptModelPool
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        probes.append(kwargs.get("allocator_probe"))
+        return real_pool(*args, **kwargs)
+
+    monkeypatch.setattr(knowledge_server, "ConceptModelPool", spy)
+    extra: dict[str, Any] = {"concept_backend_factories": FACTORIES} if injected else {}
+    _compose(
+        _payload(project_root, root), root, managed_embedding_backend_factory=_never_loaded, **extra
+    )
+
+    assert probes == [None if injected else cuda_allocated_bytes]
 
 
 def test_a_profile_without_the_block_serves_no_concept_route(

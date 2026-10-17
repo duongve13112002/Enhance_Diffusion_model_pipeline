@@ -232,10 +232,24 @@ class SdxlBackendConfig:
     max_prompt_characters: int
     # R3-A1: the listener's optional negative prompt; None sends no negative prompt.
     negative_prompt: str | None = None
+    # B3 (decision 366(3)): this CUDA worker's allocator budget and reserve, set as its
+    # ``set_per_process_memory_fraction`` before the pipeline loads; both None on the CPU.
+    vram_budget_bytes: int | None = None
+    vram_reserve_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if self.weights_variant not in {"fp16", "none"} or type(self.allow_tf32) is not bool:
             raise ValueError("SDXL weights_variant or allow_tf32 is invalid")
+        if self.device == "cuda":
+            if (
+                type(self.vram_budget_bytes) is not int
+                or type(self.vram_reserve_bytes) is not int
+                or self.vram_budget_bytes < 1
+                or self.vram_reserve_bytes < 0
+            ):
+                raise ValueError("CUDA SDXL requires an integer GPU budget and reserve")
+        elif (self.vram_budget_bytes, self.vram_reserve_bytes) != (None, None):
+            raise ValueError("CPU SDXL has no GPU budget or reserve")
         if self.device == "cpu" and self.dtype != "float32":
             raise ValueError("CPU SDXL requires float32; no implicit substitution")
         root = resolve_project_root(self.project_root)
@@ -515,6 +529,8 @@ class SdxlDiffusersBackend:
                 validate_device_dtype(torch, self._generator_device(), self.config.dtype)
             except RuntimeError as error:
                 raise LocalEditorError("unsupported_precision", str(error)) from error
+            if self.config.device == "cuda":
+                self._cap_allocator(torch)
             self._stored_dtypes = sdxl_stored_dtypes(self.config)
             dtype = getattr(torch, self.config.dtype)
             loader = self.pipeline_loader
@@ -562,6 +578,31 @@ class SdxlDiffusersBackend:
             if isinstance(error, TorchPrecisionError):
                 raise LocalEditorError(error.code, str(error)) from error
             raise LocalEditorError("setup_required", "SDXL runtime setup failed.") from error
+
+    def _cap_allocator(self, torch: Any) -> None:
+        """Bound this worker's caching allocator before the pipeline loads (366(3)).
+
+        The parent admitted ``budget + reserve`` free before spawning this child; here the
+        device's own total is the fraction base (torch multiplies by it). There is no second
+        free check: this process's CUDA context has already taken part of the reserve.
+        """
+
+        from .resource_admission import AdmissionError, allocator_fraction
+
+        budget, reserve = self.config.vram_budget_bytes, self.config.vram_reserve_bytes
+        assert budget is not None and reserve is not None and self.config.gpu_id is not None
+        index = self.config.gpu_id
+        cuda = torch.cuda
+        if cuda.memory_allocated(index) != 0:
+            raise LocalEditorError("resource_limited", "The SDXL GPU allocator is not empty.")
+        total = cuda.get_device_properties(index).total_memory
+        try:
+            fraction = allocator_fraction(budget, reserve, total, device_total_bytes=total)
+        except AdmissionError:
+            raise LocalEditorError(
+                "resource_limited", "The SDXL GPU budget plus reserve exceeds the device."
+            ) from None
+        cuda.set_per_process_memory_fraction(fraction, index)
 
     def _generator_device(self) -> str:
         if self.config.device == "cuda":

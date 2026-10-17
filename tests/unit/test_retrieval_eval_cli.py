@@ -46,6 +46,7 @@ from scripts.retrieval_eval.vectors import (
 )
 from scripts.retrieval_eval.window_stage import STAGES
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.pool_member_profiles import to_cpu
 from tests.unit.test_retrieval_eval_store import (
     LIMITS,
     make_gemini_base,
@@ -1221,10 +1222,8 @@ def _reranker_profile(space: dict[str, Any], *, gpu: bool = False, **service: An
     data = yaml.safe_load(RERANKER_EXAMPLE.read_text(encoding="utf-8"))
     block = data["reranker"]["service"]
     if not gpu:
-        block.update(device_ids=["cpu"], gpu_sharing=None, max_vram_bytes_per_worker=0)
+        to_cpu(block)
     block.update(service)
-    for name in ("max_query_characters", "max_document_characters", "max_documents_per_request"):
-        data["reranker"]["client"][name] = min(data["reranker"]["client"][name], block[name])
     path = space["root"] / "configs" / "services" / "reranker.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -1586,13 +1585,22 @@ def test_rerank_pool_refuses_inputs_outside_its_bounds_before_loading(
         ({"max_query_characters": 5}, "entailment_instruction exceeds the reranker"),
         ({"max_document_characters": 5}, "exceeds the reranker bounds"),
         ({"max_documents_per_request": 2}, "max_documents_per_request"),
-        ({"device_ids": ["cuda:0", "cuda:1"]}, "exactly one device"),
     ):
-        _reranker_profile(workspace, gpu="device_ids" in service, **service)
+        _reranker_profile(workspace, **service)
         factory_backend = FakeReranker()
         with pytest.raises(cli.EvaluationError, match=message):
             _rerank(workspace, "r8", factory_backend)
         assert not factory_backend.calls
+    # One worker on one device is a rule of the pool-member profile itself (B4), so two GPU ids
+    # are refused when the profile loads, before any backend is built.
+    committed = yaml.safe_load(RERANKER_EXAMPLE.read_text("utf-8"))["reranker"]["service"]
+    two_gpus = committed["resources"]
+    two_gpus.update(gpu_ids=[0, 1], gpu_vram_budget_bytes={0: 1 << 30, 1: 1 << 30})
+    _reranker_profile(workspace, gpu=True, resources=two_gpus)
+    factory_backend = FakeReranker()
+    with pytest.raises(ValueError, match="one device"):
+        _rerank(workspace, "r8", factory_backend)
+    assert not factory_backend.calls
     _reranker_profile(workspace)
     # The profile must lie under the code root's configs/; a run id is never reused.
     outside = workspace["root"] / "rerank.yaml"
@@ -1769,7 +1777,7 @@ def _restorer_profile(space: dict[str, Any], *, gpu: bool = False, **changes: An
     data = yaml.safe_load(RESTORER_EXAMPLE.read_text(encoding="utf-8"))
     block = data["diacritics_restorer"]
     if not gpu:
-        block.update(device_ids=["cpu"], gpu_sharing=None, max_vram_bytes_per_worker=0)
+        to_cpu(block)
     block.update(changes)
     path = space["root"] / "configs" / "services" / "restorer.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1896,8 +1904,12 @@ def test_restore_prompts_unloads_on_failure_and_timeout_and_refuses_bad_inputs(
     outside.write_text("diacritics_restorer: {}\n", encoding="utf-8")
     with pytest.raises(cli.EvaluationError, match="under the code root's configs"):
         _restore(space, "rs5", FakeRestorer(), "--restorer-profile", str(outside))
-    two = _restorer_profile(space, gpu=True, device_ids=["cuda:0", "cuda:1"])
-    with pytest.raises(cli.EvaluationError, match="exactly one device"):
+    # One worker on one device is a rule of the pool-member profile itself (B4).
+    committed = yaml.safe_load(RESTORER_EXAMPLE.read_text("utf-8"))["diacritics_restorer"]
+    two_gpus = committed["resources"]
+    two_gpus.update(gpu_ids=[0, 1], gpu_vram_budget_bytes={0: 1 << 30, 1: 1 << 30})
+    two = _restorer_profile(space, gpu=True, resources=two_gpus)
+    with pytest.raises(ValueError, match="one device"):
         _restore(space, "rs5", FakeRestorer(), "--restorer-profile", two)
 
 
@@ -3081,10 +3093,10 @@ def test_rerank_pool_refuses_a_pool_that_does_not_match_the_reranker(
     _reranker_profile(
         workspace,
         gpu=True,
-        gpu_sharing={
-            "mode": "host_lease",
+        gpu_lease={
             "lease_directory": "./.tmp/other-leases",
             "lease_timeout_seconds": 60.0,
+            "host_service_set": None,
         },
     )
     with pytest.raises(cli.EvaluationError, match="different GPU leases"):
