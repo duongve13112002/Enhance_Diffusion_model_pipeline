@@ -25,7 +25,6 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
@@ -52,7 +51,13 @@ from .service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
-from .service_signal_front import SignalContext, SignalCounters, with_signal_front
+from .service_drain import DrainHooks, draining_runner
+from .service_signal_front import (
+    SignalContext,
+    SignalCounters,
+    close_service,
+    with_signal_front,
+)
 from .vlm_runtime import (
     MAX_SEED,
     MAX_TOP_K,
@@ -63,6 +68,9 @@ from .vlm_runtime import (
 
 # Protocol-bound: the only forwarded OpenAI-compatible operation.
 _CHAT_ROUTE = "/v1/chat/completions"
+# Protocol-bound: how often the close re-reads the pool for a returned replica lease; the
+# wait itself is bounded by the profile's ``request_timeout_seconds``.
+_LEASE_RELEASE_POLL_SECONDS = 0.05
 # Protocol-bound: the WP10 request envelope the project Qwen client sends. Sampler and
 # budget fields come from the runtime adapter table (``vlm_runtime.py``, N030).
 _ENVELOPE_FIELDS = frozenset({"model", "messages", "n", "stream", "response_format"})
@@ -255,12 +263,25 @@ def create_vlm_gateway_app(
     active = 0
     model_alias = policy.model_alias
 
+    def stop_when_released() -> None:
+        # A request the drain cancelled has set its cancel event, but its worker thread keeps the
+        # replica lease until the upstream call returns, at most the request timeout; the pool
+        # refuses to stop before that. A lease still held past it fails the close (and the drain).
+        # The wall clock, not the injected request clock: a test clock may never advance.
+        limit = time.monotonic() + settings.request_timeout_seconds
+        while pool.busy_replicas and time.monotonic() < limit:
+            time.sleep(_LEASE_RELEASE_POLL_SECONDS)
+        pool.stop()
+
+    async def close() -> None:
+        await asyncio.to_thread(stop_when_released)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> Any:
         try:
             yield
         finally:
-            await asyncio.to_thread(pool.stop)
+            await close_service(front, close)
 
     # No generated documentation routes: they would be reachable only with the key, and
     # the gateway publishes its contract in docs instead (QA P3-2).
@@ -279,7 +300,7 @@ def create_vlm_gateway_app(
         else signals.front("qwen-vlm-gateway", _GatewaySignals(pool, settings, lambda: active))
     )
     if front is not None:
-        with_signal_front(app, front)
+        with_signal_front(app, front, drain=DrainHooks(close=close))
 
     @app.get("/health", response_model=None)
     async def health() -> dict[str, str] | JSONResponse:
@@ -365,6 +386,10 @@ def create_vlm_gateway_app(
         except TimeoutError:
             cancel.set()
             return _error(504, "deadline_exceeded")
+        except asyncio.CancelledError:
+            # Cancelled by the drain (or a disconnect): the worker thread stops waiting too.
+            cancel.set()
+            raise
         except ServiceBusyError:
             return _error(429, "overloaded")
         except GpuLeaseConflictError:
@@ -657,10 +682,13 @@ def _is_json_object(payload: bytes) -> bool:
 def serve_vlm_gateway(
     resolved: Any,
     *,
-    run_server: Callable[..., None] = uvicorn.run,
+    run_server: Callable[..., None] | None = None,
     pool_factory: Callable[[Any], QwenSupervisorPool] = managed_qwen_supervisor_pool,
 ) -> None:
-    """Serve the configured gateway and always stop every owned replica."""
+    """Serve the configured gateway and always stop every owned replica.
+
+    ``run_server`` is a test seam; the default is the draining listener (S2).
+    """
 
     from .host_service_set import HostServiceSetError, validate_host_service_set
     from .managed_service_server import ManagedServiceServerError, managed_runtime_environment
@@ -696,7 +724,7 @@ def serve_vlm_gateway(
                 pool, service, policy=gateway_request_policy(vision), signals=signals
             )
             run_listener(
-                run_server,
+                draining_runner(signals.drain) if run_server is None else run_server,
                 wrap_inbound_app(
                     app, security, bearer=True, public_paths=signals.policy.public_paths
                 ),

@@ -9,6 +9,8 @@ verification:
 service_profile: null
 scaling:
   max_replicas: 1
+  # S2: no section of this profile serves a request timeout (every service is external).
+  drain_deadline_seconds: 0
 signals:
   retry_after_seconds: 5
   metrics_enabled: false

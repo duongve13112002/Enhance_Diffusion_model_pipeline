@@ -12,6 +12,10 @@
 # replaces. An H200 host uses overlays/concept-retrieval.h200.example.yaml instead (retrieval_seconds
 # 19.0 and the warm pool concept-models.h200.example.yaml). retrieval_seconds covers the wait for a
 # service slot and the answer; the budget table is in tasks/R3_CONCEPT_BUDGET_TASK.md.
+scaling:
+  # S2 (decision 415): >= knowledge.api.request_timeout_seconds below, the longest served
+  # request timeout once this overlay is applied.
+  drain_deadline_seconds: 180
 knowledge:
   api:
     # retrieval_seconds must stay below this request deadline.

@@ -468,7 +468,13 @@ def test_blob_bounds_are_checked_before_any_download() -> None:
 def test_bounded_retries_on_retryable_statuses_then_success_d15() -> None:
     built = _built()
     service = Service(built)
-    service.queue = [lambda _request: httpx.Response(503), lambda _request: httpx.Response(429)]
+    # The 503 is the knowledge drain's refusal of /retrieval (S2): transient for this client.
+    draining = httpx.Response(
+        503,
+        headers={"retry-after": "5"},
+        json={"error": {"code": "service_draining", "message": "The service is draining."}},
+    )
+    service.queue = [lambda _request: draining, lambda _request: httpx.Response(429)]
     clock = Clock()
     result = _client(service, clock).retrieve(REQUEST, now=NOW)
     assert result.bundle == built.bundle

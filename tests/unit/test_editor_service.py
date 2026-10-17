@@ -824,6 +824,51 @@ async def test_editor_signals_are_keyed_outside_the_cap_and_the_cap_refuses_with
 
 
 @pytest.mark.asyncio
+async def test_a_drained_editor_keeps_the_key_finishes_held_work_and_closes_proven() -> None:
+    """S2: the drain is keyed; an unkeyed caller learns nothing; the close is proven."""
+
+    from image_correction.service_drain import DrainController
+    from image_correction.service_signal_front import SignalContext, SignalPolicy
+    from image_correction.service_signals import Replication
+    from tests.support.drain_checks import assert_draining_refusal, drain_finished
+
+    gate = threading.Event()
+    managed = _gated_service(gate, concurrent=1)
+    drain = DrainController(deadline_seconds=30)
+    signals = SignalContext(SignalPolicy(19, False, False), Replication(True, ()), drain)
+    app = create_editor_app(managed, authorization_value="Bearer service-test", signals=signals)
+    auth = {"Authorization": "Bearer service-test"}
+    first, second = (
+        make_request(f"request-complete-{index}", active_capabilities=managed.capabilities)
+        for index in range(2)
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            held = asyncio.create_task(
+                client.post("/v1/edit", headers=auth, files=_edit_files(first))
+            )
+            deadline = time.monotonic() + 10
+            while (await client.get("/ready", headers=auth)).json()["requests_active"] < 1:
+                assert time.monotonic() < deadline, "held request was never admitted"
+                await asyncio.sleep(0.01)
+            assert (await client.post("/v1/drain")).status_code == 401
+            assert (await client.post("/v1/drain", headers=auth)).status_code == 202
+            refused = await client.post("/v1/edit", headers=auth, files=_edit_files(second))
+            assert_draining_refusal(refused, 19)
+            unkeyed = await client.post("/v1/edit", files=_edit_files(second))
+            assert unkeyed.status_code == 401
+            gate.set()
+            assert (await held).status_code == 200
+            await drain_finished(drain)
+    finally:
+        gate.set()
+        managed.close()
+    assert drain.state == "closed"
+
+
+@pytest.mark.asyncio
 async def test_editor_admission_is_returned_by_a_refusal_a_failure_and_a_success() -> None:
     """S1 fix round 1 (class 13): the one capacity-one slot is free after every ending."""
 

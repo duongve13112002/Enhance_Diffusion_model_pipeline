@@ -256,6 +256,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "resource_settings.py",
     "service_signals.py",
     "service_signal_front.py",
+    "service_drain.py",
     "store_instance.py",
     "resources.py",
     "runtime_pins.py",

@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
@@ -47,10 +46,12 @@ from .json_depth import JsonDepthError, validate_json_bounded
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .paths import ProjectPaths
 from .service_boundary import PUBLIC_HEALTH_PATHS, load_inbound_security, wrap_inbound_app
+from .service_drain import DrainHooks, draining_runner
 from .service_signal_front import (
     ActiveRequests,
     SignalContext,
     SignalCounters,
+    close_service,
     is_signal_request,
     merged_active,
     with_signal_front,
@@ -258,7 +259,7 @@ def create_dino_app(service: DinoService, *, signals: SignalContext | None = Non
         try:
             yield
         finally:
-            await service.close()
+            await close_service(front, service.close)
 
     app = FastAPI(
         title="DINO embedding service",
@@ -272,12 +273,18 @@ def create_dino_app(service: DinoService, *, signals: SignalContext | None = Non
     app.add_middleware(DinoBoundary, settings=boundary_settings(settings), active=active)
     front = None if signals is None else signals.front("dino", _DinoSignals(service, active))
     if front is not None:
-        with_signal_front(app, front)
+        # Release proof: the counters say closed, no resident worker, no fault (allocator
+        # zero is checked by each backend's unload, which faults the service otherwise).
+        with_signal_front(app, front, drain=DrainHooks(close=service.close))
 
     @app.get("/health")
     async def health() -> JSONResponse:
         snapshot = service.snapshot()
-        healthy = snapshot["cleanup_error_code"] is None and not snapshot["closed"]
+        healthy = (
+            snapshot["cleanup_error_code"] is None
+            and not snapshot["closed"]
+            and (front is None or front.health_failure() is None)
+        )
         return JSONResponse(
             {"status": "ok" if healthy else "unavailable"}, status_code=200 if healthy else 503
         )
@@ -473,10 +480,18 @@ def main(argv: list[str] | None = None) -> int:
 def serve(
     settings: DinoSettings, root: Path, *, credential_context: ResolvedRuntimeSettings | None = None
 ) -> None:
-    app, _, security = compose_dino(settings, root, credential_context=credential_context)
+    signals = (
+        None
+        if credential_context is None
+        else SignalContext.from_runtime(credential_context.settings)
+    )
+    app, _, security = compose_dino(
+        settings, root, credential_context=credential_context, signals=signals
+    )
     api = settings.api
     run_listener(
-        uvicorn.run,
+        # Refuses a listener without a drain (no loaded profile, or no drain deadline).
+        draining_runner(None if signals is None else signals.drain),
         app,
         host=api.bind_host,
         port=api.port,
