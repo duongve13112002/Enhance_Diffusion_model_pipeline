@@ -35,3 +35,11 @@ No P0-P2 finding. One P3 (nonblocking).
 | Docs/comments consistency | One P3 (F1). |
 
 Result: READY.
+
+## Gemini review (second reviewer, delta to `8d9e274e`)
+
+Verdict READY; no P0-P2; its only P3 is F1, already fixed in `8d9e274e`. Confirmed CLAUDE.md and AGENTS.md byte-identical and within budget.
+
+## PM integration
+
+F1 comment fixed by the PM. Merge tests: every test file importing `claude_settings` or `claude_call_ledger` (CI-FIX18 lesson).
