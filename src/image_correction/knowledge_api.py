@@ -128,6 +128,8 @@ from image_correction.sqlite_driver import SqliteSetupError
 _API_PREFIX = "/knowledge-v1"
 _CURATOR_MAPPING_VERSION = "curator-mapping-v1"
 _RECORD_RESOURCE_VERSION = "curator-record-resource-v1"
+# Protocol-bound (R3-CEILING-SWEEP Q2): the public page size of the versioned knowledge-v1
+# routes; the profile page size and retrieval limits follow it, a client reads the same bound.
 _MAX_PAGE_SIZE = 100
 _MIN_PAGE_SIZE = 1
 _REGISTRY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"

@@ -1250,10 +1250,15 @@ def test_sdxl_batch_window_non_default_loads_through_the_yaml_loader(tmp_path: P
     assert editor_service_config_from_settings(resolved).batch_window_seconds == 0.25
 
 
+def test_sdxl_batch_window_above_the_former_ceiling_is_a_profile_value(tmp_path: Path) -> None:
+    root, profile = _dev_with_sdxl_window(tmp_path, "1001")
+    editor = load_runtime_settings(profile, root).settings.editor
+    assert editor.local_services["sdxl"].batch_window_milliseconds == 1001
+
+
 @pytest.mark.parametrize(
     ("value", "cause"),
     [
-        ("1001", "batch_window_milliseconds"),
         ("-1", "batch_window_milliseconds"),
         ('"100"', "batch_window_milliseconds"),
         ("100.0", "batch_window_milliseconds"),
@@ -1724,7 +1729,6 @@ def test_plan_derives_every_bound_from_the_profile(dev, tmp_path: Path) -> None:
         ({"concurrent_rounds": 0}, "round count"),
         ({"concurrent_rounds": 9}, "round count"),
         ({"poll_milliseconds": 49}, "poll interval"),
-        ({"poll_milliseconds": 5001}, "poll interval"),
         ({"seed": -1}, "seed"),
         ({"strength": None}, "strength"),
         ({"strength": 1.5}, "strength"),

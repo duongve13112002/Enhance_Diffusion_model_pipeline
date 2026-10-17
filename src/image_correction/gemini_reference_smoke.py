@@ -449,6 +449,7 @@ IMPLEMENTATION_FILES = (
     "rights_classes.py",
     "runtime_pins.py",
     "safe_artifact_io.py",
+    "wait_limits.py",
     "sam3_adapter.py",
     "sam3_artifacts.py",
     "sam3_client.py",

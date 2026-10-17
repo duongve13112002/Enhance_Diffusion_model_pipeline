@@ -37,6 +37,9 @@ EDITOR_PROMPT_REVISION: Literal["V06"] = "V06"
 MAX_GUIDE_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_MASK_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_BINDINGS = 512
+# Protocol-bound (R3-CEILING-SWEEP Q2): the reference list of the versioned editor request
+# (schema 0.1) that the client and every editor service validate with this same value;
+# raising it needs a schema version, so a profile reference count follows it, never the reverse.
 MAX_REFERENCES = 64
 MAX_TEXT = 4_096
 # Protocol bound of one reference subject noun (R3-A1), as for a transfer entry.

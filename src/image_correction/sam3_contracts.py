@@ -74,6 +74,8 @@ class SamQuery(SamContractModel):
     boxes: tuple[NormalizedBox, ...] = Field(default=(), max_length=32)
     box_labels: tuple[Literal[0, 1], ...] = Field(default=(), max_length=32)
     selection: Literal["one", "all"] = "all"
+    # Protocol-bound (R3-CEILING-SWEEP Q2): the versioned SAM request schema; the count route
+    # asks for ``max_count + 1`` candidates, so ``SAM_COUNT_MAX`` follows this bound.
     max_candidates: StrictInt = Field(default=32, ge=1, le=128)
 
     @field_validator("query_id")

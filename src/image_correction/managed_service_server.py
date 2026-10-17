@@ -626,7 +626,8 @@ def generation_listener_digest(local: Any) -> str:
     values = local.model_dump(mode="json")
     material = {name: values[name] for name in fields}
     # The former offline-load and worker keys are safety-bound constants now; the digest still
-    # binds them under their old names, so recorded listener evidence keeps its bytes.
+    # binds them under their old names. The listener digest bytes changed with B3 (all four
+    # listeners), so recorded evidence from before B3 does not keep its bytes.
     material.update(OFFLINE_ARTIFACT_LOADING)
     material["qwen_image"] = (
         local.qwen_image.model_dump(

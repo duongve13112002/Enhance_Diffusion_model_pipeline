@@ -851,6 +851,7 @@ def _implementation_sha256() -> str:
         "gemini_call_ledger.py",
         "gemini_models.py",
         "json_depth.py",
+        "wait_limits.py",
         "reference_prompt_compiler.py",
         "contracts.py",
         "image_headers.py",

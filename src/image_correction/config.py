@@ -98,7 +98,11 @@ from .knowledge_text_projection import (
     TextProjection,
     validate_lexical_column_weights,
 )
-from .language_tables import configure_language_data_root_if_present
+from .language_tables import (
+    active_keyword_gate_tables,
+    configure_language_data_root_if_present,
+    language_data_root_configured,
+)
 from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
@@ -4667,7 +4671,8 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
     # paid dispatch under the PLANNER call limit. 0 = none.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     # One strict repair of a readable but untrusted reply is a further planner attempt (a
-    # distinct paid call). Capability-bound: the provider implements at most one repair.
+    # distinct paid call). Artifact-bound (R3-CEILING-SWEEP Q3): the provider implements at most
+    # one repair (``claude_requirement_provider``, ``claude_merged_escalation.py:95``).
     repair_attempts: StrictInt = Field(ge=0, le=1)
     sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
@@ -6786,7 +6791,9 @@ class AutomaticCountRemovalSettings(FrozenConfigModel):
     enabled: StrictBool
     # One selection call; also capped by the remaining job deadline.
     request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    # The client spends at most one structural repair (``request_validated``).
+    # The client spends at most one structural repair (``request_validated``). Artifact-bound
+    # (R3-CEILING-SWEEP Q3): ``QwenClient.request_validated`` and ``count_removal`` run a
+    # one-shot repair, not a loop.
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
 
 
@@ -7618,9 +7625,6 @@ def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
     return value is None or (value.mode == "off" and not value.multipass.enabled)
 
 
-# Protocol-bound upper bound of one route's configured maximum, the same 64 as the
-# multipass pass and route inventory bounds; each profile chooses its value below it.
-MAX_EDITS_PER_EDITOR_REQUEST = 64
 # Protocol-bound: a batched chain exists only above the per-request maximum, so it has at
 # least two passes; a profile must fit that shortest chain.
 SHORTEST_EDIT_BATCH_CHAIN_PASSES = 2
@@ -7662,9 +7666,11 @@ class CorrectionEditBatchingSettings(FrozenConfigModel):
     """
 
     mode: Literal["batched", "one_pass", "sequential"]
-    max_edits_per_request_by_route: dict[
-        str, Annotated[StrictInt, Field(ge=1, le=MAX_EDITS_PER_EDITOR_REQUEST)]
-    ] = Field(min_length=1, max_length=64)
+    # Each route's own maximum is a profile value: no wire field limits the edit count
+    # (R3-CEILING-SWEEP Q2); the route set size cap is a collection cap (Sweep-2).
+    max_edits_per_request_by_route: dict[str, Annotated[StrictInt, Field(ge=1)]] = Field(
+        min_length=1, max_length=64
+    )
     pass_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="before")
@@ -8344,7 +8350,9 @@ class PlacementPlanningSettings(FrozenConfigModel):
     max_adjacency_gap_fraction: StrictFloat = Field(ge=0.0, le=1.0)
     # Largest area ratio between a new instance and the mean visible instance.
     max_instance_scale_ratio: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
-    # Schema repairs per placement call; the request policy may lower it further.
+    # Schema repairs per placement call; the request policy may lower it further. Artifact-bound
+    # (R3-CEILING-SWEEP Q3): the one-shot repair of ``audit_service`` and
+    # ``auto_reference_synthesis`` (``min(limits.max_schema_repairs, ...)``) is not a loop.
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
     # Cap for each placement call and its repair, never above the vision timeout.
     request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -8440,8 +8448,14 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
     never proves that two words name unrelated objects (N056 invariant 2).
     """
 
-    # English first (decision 148): an attested prompt in any other language reviews.
-    supported_languages: tuple[Literal["en"], ...] = Field(min_length=1, max_length=1)
+    # Language codes of the attested prompts (decision 148 starts with ``en``; the profile value
+    # stays ``[en]``). Each code must have rows in ``configs/languages/keyword_gate.json``
+    # whenever the profile loader has configured the language data root. The English script
+    # allowlist of the clause checklist is a separate safety-bound gate: a language whose text
+    # falls outside it still reviews.
+    supported_languages: tuple[Annotated[str, Field(pattern=r"^[a-z]{2,3}$")], ...] = Field(
+        min_length=1
+    )
     veto_hypernyms: tuple[SemanticHypernymRelation, ...] = Field(max_length=SEMANTIC_MAX_HYPERNYMS)
     veto_synonyms: tuple[tuple[str, ...], ...] = Field(max_length=SEMANTIC_MAX_SYNONYM_GROUPS)
 
@@ -8480,6 +8494,11 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
     def validate_table(self) -> PlacementSemanticGuardSettings:
         if len(set(self.supported_languages)) != len(self.supported_languages):
             raise ValueError("supported languages must be unique")
+        if language_data_root_configured():
+            known = active_keyword_gate_tables().languages
+            unknown = [code for code in self.supported_languages if code not in known]
+            if unknown:
+                raise ValueError(f"supported languages {unknown} have no keyword gate rows")
         canonical: dict[str, str] = {}
         for group in self.veto_synonyms:
             for term in group:

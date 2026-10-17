@@ -91,7 +91,7 @@ The new seed is explicit `null` in dev, correction and H200 profiles. To choose 
 
 | Setting | Validation / effect | Tracked profiles |
 |---|---|---|
-| `placement_semantic_guard.supported_languages` | Exactly one entry, `en` (English first); an attestation in another language, or a prompt whose raw text or any decoded view (HTML and XML character references, including legacy named references without a semicolon, JSON or C escapes, percent-encoding, iterated to a fixed point) falls outside the English script allowlist, or whose decoded view keeps an `&` reference that cannot be certified (such as `R&D`), is refused | `[en]` |
+| `placement_semantic_guard.supported_languages` | A non-empty, unique list of two- or three-letter language codes, each with rows in `configs/languages/keyword_gate.json` once the profile loader has configured the language data root (a code without rows is refused); the tracked value is `[en]` (English first). An attestation in a language outside the list, or a prompt whose raw text or any decoded view (HTML and XML character references, including legacy named references without a semicolon, JSON or C escapes, percent-encoding, iterated to a fixed point) falls outside the English script allowlist, or whose decoded view keeps an `&` reference that cannot be certified (such as `R&D`), is refused | `[en]` |
 | `.veto_hypernyms` | At most 128 `{term, covers}` relations, 1-32 covered terms each; a term is one to four lower-case ASCII words; unique terms, no self-cover, acyclic | Starter animal/pet/vehicle/person/furniture/plant table |
 | `.veto_synonyms` | At most 64 groups of 2-8 terms; a term belongs to one group; no hypernym edge inside a group | `[car, automobile]`, `[sofa, couch]`, `[child, kid]` |
 
@@ -201,15 +201,15 @@ For managed SAM, `worker_max_response_bytes` is a separate aggregate mask/candid
 Every profile with a `correction` section declares `correction.preservation`: exactly one entry per route in `correction.technical_verification`. Each entry sets five keys:
 
 - `strategy`: `native_only` or `deterministic_composite`.
-- `inner_feather_px`: an integer from 0 to 64 for a composite, or `null` for `native_only`.
+- `inner_feather_px`: an integer of at least 0 for a composite, or `null` for `native_only`.
 - `png_compress_level`: an integer from 0 to 9 for a composite, or `null` for `native_only`.
-- `max_feather_pixel_passes`: an integer from 0 to 64 × 268,435,456 for a composite, or `null` for `native_only`. It bounds the CPU work of the feather band: loading fails when `inner_feather_px × technical_verification.<route>.max_image_pixels` exceeds it. The profiles use 1,073,741,824 (2^30, about 19 s of band work on the development host), which admits feather ≤ 16 at 67,108,864 px. RAM does not depend on the feather; `max_image_pixels` governs it (about 57 bytes per pixel).
+- `max_feather_pixel_passes`: an integer of at least 0 for a composite, or `null` for `native_only`. It bounds the CPU work of the feather band: loading fails when `inner_feather_px × technical_verification.<route>.max_image_pixels` exceeds it. The profiles use 1,073,741,824 (2^30, about 19 s of band work on the development host), which admits feather ≤ 16 at 67,108,864 px. RAM does not depend on the feather; `max_image_pixels` governs it (about 57 bytes per pixel).
 - `candidate_color_metadata`: `untagged` or `undeclared` for a composite, or `null` for `native_only` (R2 WP12-A0 P3-A, PM decision pending user review). `untagged` declares that the route's candidates carry no ICC profile or `gAMA`/`cHRM`/`sRGB` chunk, so a source with an ICC profile or a `gAMA` or `cHRM` chunk is refused before the editor call as the advanceable `composite_route_output_color_mismatch`. A source whose only colour chunk is `sRGB` is admitted (R2 WP12-A2 decision 25). `undeclared` keeps only the post-call colour comparison. `dev.yaml` declares its composite SDXL route `untagged` (its `native_only` routes carry `null`); a composite override on an external vLLM-Omni or SGLang route should declare `undeclared`. Ignored per-run profiles under `configs/evaluation/*.local.yaml` that predate this key fail to load until it is added.
 
 Two further keys are optional, so older ignored local profiles keep loading, and every tracked profile declares them (R2 WP12-A2, PM decisions approved, decision 159):
 
-- `mask_dilation_px` (decision 30): an integer from 0 to 64; default and tracked value 0. A positive value widens both the mask sent to the editor and the composite support mask by that many pixels, and the band is recorded and re-verified in provenance. It also enters the cost bound twice: loading fails when `(inner_feather_px + 2 × mask_dilation_px) × max_image_pixels` exceeds `max_feather_pixel_passes`.
-- `max_resolution` (decision 35): `null` or an integer from 64 to 8,192; default and tracked value `null`. When the source's longest side is larger, the editor receives a BICUBIC downscale whose longest side equals the value, with both sides rounded down to the route's size multiple. The mask is resized with NEAREST and larger references follow the same rule. The candidate is restored with BICUBIC and composited inside the mask only.
+- `mask_dilation_px` (decision 30): an integer of at least 0; default and tracked value 0. A positive value widens both the mask sent to the editor and the composite support mask by that many pixels, and the band is recorded and re-verified in provenance. It also enters the cost bound twice: loading fails when `(inner_feather_px + 2 × mask_dilation_px) × max_image_pixels` exceeds `max_feather_pixel_passes`.
+- `max_resolution` (decision 35): `null` or an integer of at least 64; default and tracked value `null`. When the source's longest side is larger, the editor receives a BICUBIC downscale whose longest side equals the value, with both sides rounded down to the route's size multiple. The mask is resized with NEAREST and larger references follow the same rule. The candidate is restored with BICUBIC and composited inside the mask only.
 
 Either key with a non-default value on a `native_only` route fails at load time. See [editors: deterministic composite](../docs/editors.md#deterministic-composite-r2-wp11).
 
@@ -281,10 +281,10 @@ for the full boundary and the current anonymous qualification-runner limit.
 - `max_response_bytes`;
 - `request_timeout_seconds`;
 - a graceful shutdown that covers the replica stop phases;
-- `max_open_connections` (2 to 65,535; must exceed `max_concurrent_requests`; example 16): uvicorn's `limit_concurrency` guard (PM decision approved, decision 159).
-- `max_images_per_request` (1 to 1,024; example 66): inline images counted across all messages, checked before an image is decoded. The visual verifier sends at most 66, so a profile that serves verification must allow at least that.
-- `max_image_pixels` (1 to 67,108,864; example 67,108,864): pixel bound of the header check on every inline image.
-- `max_json_schema_bytes` (1,024 to 1 GiB, at most `max_request_bytes`; example 12,582,912): compact UTF-8 size of `response_format.json_schema`. The largest schema the requirement contract allows (512 requirements of 4,096 four-byte characters) is about 9.7 MB; real schemas are near 0.3 MB.
+- `max_open_connections` (at least 2, capped at the listener's 2^31 - 1 int; must exceed `max_concurrent_requests`; example 16): uvicorn's `limit_concurrency` guard (PM decision approved, decision 159).
+- `max_images_per_request` (at least 1; example 66): inline images counted across all messages, checked before an image is decoded. The visual verifier sends at most 66, so a profile that serves verification must allow at least that.
+- `max_image_pixels` (at least 1; example 67,108,864): pixel bound of the header check on every inline image.
+- `max_json_schema_bytes` (at least 1,024, at most `max_request_bytes`; example 12,582,912): compact UTF-8 size of `response_format.json_schema`. The largest schema the requirement contract allows (512 requirements of 4,096 four-byte characters) is about 9.7 MB; real schemas are near 0.3 MB.
 - `max_json_schema_depth` (2 to 64; example 16): dict and list nesting of `json_schema.schema`, with the schema root at depth 1. Real schemas reach depth 7.
 
 These four caps are configurable (QA round 2; PM decision approved, decision 159) and have no source default.

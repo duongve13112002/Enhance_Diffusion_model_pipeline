@@ -675,7 +675,7 @@ def test_pin_attempt_limit_min_length_and_file_come_from_the_profile(curator_pro
         {"pin_max_attempts": 11},
         {"pin_max_attempts": True},
         {"pin_min_length": 5},
-        {"pin_min_length": 65},
+        {"pin_min_length": 129},
         {"pin_file": "curator-pin"},
         {"pin_file": ".secrets/sub/pin"},
         {"pin_file": ".secrets/../pin"},
@@ -688,6 +688,14 @@ def test_invalid_pin_profile_settings_are_refused(
 ) -> None:
     profile = _profile_variant(curator_project, "bad-pin.yaml", **override)
     assert _cli(curator_project, "pending", profile_path=profile) == EXIT_REFUSED
+
+
+@pytest.mark.parametrize("length", [65, 128])
+def test_pin_min_length_is_a_profile_value_up_to_the_vault_parser_bound(
+    curator_project: Path, length: int
+) -> None:
+    profile = _profile_variant(curator_project, "long-pin.yaml", pin_min_length=length)
+    assert _cli(curator_project, "pending", profile_path=profile) == EXIT_OK
 
 
 @pytest.mark.parametrize("missing", ["pin_file", "pin_max_attempts", "pin_min_length"])

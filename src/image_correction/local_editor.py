@@ -573,7 +573,9 @@ class SdxlDiffusersBackend:
             self.unload()
             if isinstance(error, TorchPrecisionError):
                 raise LocalEditorError(error.code, str(error)) from error
-            raise LocalEditorError("setup_required", "SDXL runtime setup failed.") from error
+            raise LocalEditorError(
+                "setup_required", f"SDXL runtime setup failed ({type(error).__name__})."
+            ) from error
 
     def _cap_allocator(self, torch: Any) -> None:
         """Bound this worker's caching allocator before the pipeline loads (366(3)).

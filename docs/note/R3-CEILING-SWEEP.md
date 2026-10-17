@@ -1,0 +1,34 @@
+# R3-CEILING-SWEEP: source ceilings become profile values (decision 315 / N088)
+
+Evidence for the sweep that removed `le`/`lt` ceilings from user and deployment choices (CLAUDE.md section 5). Task file with the inventory, counts and audit rows: [tasks/R3_CEILING_SWEEP_TASK.md](../../tasks/R3_CEILING_SWEEP_TASK.md). Three commits: C-A floats and wait sinks, C-B integers and readers, C-C wire constants, pins, docs.
+
+## Rule applied
+
+- A user or deployment choice keeps its floor (`ge`/`gt`), loses its ceiling, and a missing value stays refused. Today's value stays in every committed profile, so no profile digest moves.
+- A limit stays in source only with a mechanism: protocol-bound (wire format, platform call width, versioned contract), artifact-bound (pinned model or one-shot loop), safety-bound. The mechanism is written next to the constant.
+- Removing a ceiling must not open an overflow, so each runtime sink caps at the platform limit (below) and the profile value stays unclamped.
+
+## Platform limits measured (Windows 11, CPython 3.12.10; Ubuntu CI is the Linux verifier)
+
+| Sink | Observed | Source cap |
+|---|---|---|
+| `Event.wait`, `Queue.get`, `Thread.join`, `Lock.acquire`, `time.sleep` | `OverflowError` above `threading.TIMEOUT_MAX` (4,294,967 s) | `wait_limits.WAIT_PLATFORM_MAX_SECONDS` |
+| `socket.settimeout` | `OverflowError` at 4,294,967 s (C timeval) | same (the minimum of both) |
+| SQLite `PRAGMA busy_timeout` | above 2^31 - 1 ms reads back 0, so the busy handler stops waiting | `milliseconds_to_seconds`, `bounded_int32` |
+| `datetime` arithmetic | `now +/- offset` leaves the year 1..9999 range | `bounded_offset` (about 1002 years, valid for clock years 1003 to 8997) |
+| `float(10**400)`, `monotonic() + 10**400` | `OverflowError` | `bounded_wait` and `Fraction` at the use site |
+| `read(n)` on a buffered reader | preallocates `n` (`MemoryError`/`OverflowError`) | `safe_artifact_io.read_at_most` (1 MiB chunks) |
+| `limit + 1` bound into SQLite | `OverflowError` at 2^63 | `SQLITE_COUNT_LIMIT_MAX = 2**62` |
+| worker frame `!I` length prefix | 32-bit unsigned | `UINT32_MAX` (editor, SAM and OCR protocols) |
+
+## Decisions of this commit (C-C)
+
+- **Wire constants stay protocol-bound with the mechanism written next to them** (PM answer to Q2): `MAX_REFERENCES` (editor schema 0.1), `SamQuery.max_candidates` 128 (so `SAM_COUNT_MAX` = 127), knowledge-v1 page size and record parsers, `KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS`. The profile follows the wire bound, never the reverse.
+- **Made configurable:** `MAX_EDITS_PER_EDITOR_REQUEST` (no wire field limits the edit count; the route set size cap is a collection cap, Sweep-2) and `PIN_MIN_LENGTH_CEILING`, whose upper end is now the vault's own parser bound `PIN_MAX_CHARS` (128; a longer minimum could never be satisfied). `pin_max_attempts` stays safety-bound.
+- **One-shot retry and repair caps stay artifact-bound** (Q3); each comment names the code that runs exactly one repair. Counts that drive a generic loop are configurable.
+- **`placement_semantic_guard.supported_languages`** is a unique list of language codes checked against `configs/languages/keyword_gate.json` whenever the profile loader configured the language data root (a bare constructor call without the root checks only the code shape). Profile value stays `[en]`. The English script allowlist of the clause checklist is a separate safety-bound gate.
+- Residuals: the SDXL setup error names the failure class; the listener digest comment says what holds.
+
+## Verification status
+
+Source and CPU tests only (focused files through `test_slot`); no live GPU or Linux run. Mutants and the Configuration audit rows are in the task file. Open items: R3-CEILING-SWEEP-2 (collection and length caps, raised floors, untied hand-written validator ceilings).

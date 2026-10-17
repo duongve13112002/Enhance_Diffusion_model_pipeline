@@ -272,6 +272,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "resources.py",
     "runtime_pins.py",
     "safe_artifact_io.py",
+    "wait_limits.py",
     "sam3_contracts.py",
     "sam3_process_ownership.py",
     "secrets.py",
