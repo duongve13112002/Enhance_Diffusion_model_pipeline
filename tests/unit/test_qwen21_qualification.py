@@ -1746,8 +1746,6 @@ def _fake_http_boundary(
 ) -> list[_FakeJob]:
     """Replace the child, service-info and multipart client with labelled test doubles."""
 
-    from dataclasses import asdict
-
     import image_correction.editor_client as editor_client_module
 
     jobs: list[_FakeJob] = []
@@ -1758,7 +1756,8 @@ def _fake_http_boundary(
         return created
 
     local = bound.settings.editor.local_for_route(binding.route_id)
-    capacity = asdict(
+    # The block the real listener serves as ``capacity`` (it omits the warm-pool policy).
+    capacity = q.editor_capacity_wire(
         q.editor_service_config_from_settings(
             q._route_resolved(bound, local), capabilities=binding.capabilities
         )
@@ -2137,3 +2136,51 @@ def test_http_runner_preflight_refuses_a_tls_or_keyed_listener_without_gpu(
             seed_a=1,
             seed_b=2,
         )
+
+
+def test_the_qwen_capacity_digest_is_of_the_served_capacity_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3-QUAL-SIGNALS: the digest binds ``editor_capacity_wire``, which omits ``warm``."""
+
+    from test_images_edit_signals_projection import served_service_configs
+
+    from image_correction.editor_service import editor_capacity_wire
+
+    plain, warm = served_service_configs()
+    assert warm.warm is not None
+    binding = SimpleNamespace(capabilities=object())
+    monkeypatch.setattr(q, "_route_resolved", lambda *_a: object())
+    monkeypatch.setattr(q, "_client_config", lambda *_a: replace(plain))
+    digests = []
+    for config in (plain, warm):
+        monkeypatch.setattr(
+            q, "editor_service_config_from_settings", lambda *_a, _c=config, **_k: _c
+        )
+        digests.append(q._wire_config_digests(object(), binding, object())[0])  # type: ignore[arg-type]
+    served = q._json_sha256(editor_capacity_wire(plain))
+    assert digests == [served, served]
+
+
+def test_the_qwen_capacity_digest_equals_the_hash_of_what_the_real_app_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3-QUAL-SIGNALS: served ``capacity`` of the real editor app, with and without ``warm``."""
+
+    from test_images_edit_signals_projection import (
+        served_capacity_and_config,
+        served_service_configs,
+    )
+
+    served, config = served_capacity_and_config()
+    warm = served_service_configs()[1].warm
+    assert warm is not None and "warm" not in served
+    binding = SimpleNamespace(capabilities=object())
+    monkeypatch.setattr(q, "_route_resolved", lambda *_a: object())
+    monkeypatch.setattr(q, "_client_config", lambda *_a: replace(config))
+    for variant in (config, replace(config, warm=warm)):
+        monkeypatch.setattr(
+            q, "editor_service_config_from_settings", lambda *_a, _c=variant, **_k: _c
+        )
+        digest = q._wire_config_digests(object(), binding, object())[0]  # type: ignore[arg-type]
+        assert digest == q._json_sha256(served)

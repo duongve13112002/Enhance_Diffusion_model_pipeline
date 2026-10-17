@@ -122,6 +122,7 @@ from .editor_process import (
 from .editor_safetensors import preflight_safetensors_package
 from .editor_service import (
     EditorBatchObservation,
+    editor_capacity_wire,
     editor_resource_envelope_from_settings,
     editor_service_config_from_settings,
     editor_service_for_concurrency_qualification_from_settings,
@@ -2731,7 +2732,8 @@ def _wire_config_digests(
     resolved: ResolvedRuntimeSettings, binding: Qwen21RouteBinding, local: LocalEditorSettings
 ) -> tuple[str, str]:
     route_resolved = _route_resolved(resolved, local)
-    capacity = asdict(
+    # The digest is of the block the listener serves as ``capacity``, never of the whole config.
+    capacity = editor_capacity_wire(
         editor_service_config_from_settings(route_resolved, capabilities=binding.capabilities)
     )
     transport = asdict(_client_config(cast(Any, binding), local))

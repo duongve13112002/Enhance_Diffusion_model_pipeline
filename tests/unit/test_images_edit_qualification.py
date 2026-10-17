@@ -308,6 +308,7 @@ def _served_app(
     service_config: EditorServiceConfig | None = None,
     authorization_value: str | None = None,
     gpu_leases: Any = None,
+    signals: Any = None,
 ) -> tuple[Any, Any]:
     managed = _managed_service(
         record,
@@ -336,6 +337,7 @@ def _served_app(
         managed,
         authorization_value=authorization_value,
         images_edit=endpoint,  # type: ignore[arg-type]
+        signals=signals,
     )
     return app, managed
 

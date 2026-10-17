@@ -1165,6 +1165,48 @@ def test_the_real_runner_refuses_a_fetch_that_returns_more_than_the_projection(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
+def test_the_real_runner_names_a_permanent_projection_refusal_instead_of_timing_out(
+    tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R3-QUAL-SIGNALS: a complete document of the wrong shape ends the readiness wait."""
+
+    calls: list[int] = []
+
+    def refused(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        calls.append(1)
+        driver._refuse("signals")
+
+    monkeypatch.setattr(driver, "fetch_service_info", refused)
+    with pytest.raises(ImagesEditQualificationError, match="qualification failed"):
+        run_b3_runner(tmp_path, project_root, monkeypatch)
+    assert len(calls) == 1
+    (failure,) = _failure_records(tmp_path)
+    assert json.loads(failure.read_text(encoding="utf-8"))["error_reason"] == (
+        "service-info signals is invalid"
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
+def test_the_real_runner_still_waits_through_a_transient_service_info_refusal(
+    tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A non-200 answer of a starting listener is retried until the document is readable."""
+
+    fetch = driver.fetch_service_info
+    calls: list[int] = []
+
+    def starting(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise driver.ServiceInfoRefusedError("service-info is invalid")
+        return fetch(*args, **kwargs)
+
+    monkeypatch.setattr(driver, "fetch_service_info", starting)
+    run_b3_runner(tmp_path, project_root, monkeypatch)
+    assert len(calls) > 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
 def test_the_real_runner_never_writes_a_report_carrying_the_credential(
     tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

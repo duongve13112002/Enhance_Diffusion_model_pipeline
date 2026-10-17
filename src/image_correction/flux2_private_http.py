@@ -87,7 +87,7 @@ from .editor_process import (
     project_editor_environment,
     project_editor_python,
 )
-from .editor_service import editor_service_config_from_settings
+from .editor_service import editor_capacity_wire, editor_service_config_from_settings
 from .flux2_smoke import (
     GpuSample,
     _backend_config,
@@ -844,7 +844,8 @@ def _wire_config_digests(
         update={"editor": resolved.settings.editor.model_copy(update={"local": local})}
     )
     route_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
-    capacity = asdict(
+    # The digest is of the block the listener serves as ``capacity``, never of the whole config.
+    capacity = editor_capacity_wire(
         editor_service_config_from_settings(route_resolved, capabilities=binding.capabilities)
     )
     transport = asdict(_client_config(binding, local))
