@@ -50,6 +50,7 @@ from image_correction.service_drain import (
     serve_listener,
 )
 from image_correction.service_signal_front import (
+    DrainGate,
     SignalContext,
     SignalCounters,
     SignalPolicy,
@@ -104,6 +105,7 @@ class Service:
         reads: bool = False,
         shape: Any = "object",
         authorized: Callable[[Any], bool] | None = None,
+        admitted: Callable[[Any], bool] | None = None,
     ) -> None:
         self.source = Source()
         self.drain = drain
@@ -111,6 +113,7 @@ class Service:
         self.entered = asyncio.Event()
         self.events: list[str] = []
         self.close_error = close_error
+        self.close_hold: asyncio.Event | None = None
         context = SignalContext(
             SignalPolicy(RETRY_AFTER_SECONDS, False, False), Replication(True, ()), drain
         )
@@ -119,6 +122,7 @@ class Service:
             close=self.close,
             release_proof=proof,
             reads_admitted=reads,
+            admitted_while_draining=admitted,
             error_shape=shape,
             authorized=authorized,
         )
@@ -150,10 +154,17 @@ class Service:
         async def read() -> dict[str, bool]:
             return {"read": True}
 
+        @app.post("/stop")
+        async def stop() -> dict[str, bool]:
+            self.events.append("stop")
+            return {"stopped": True}
+
         self.app = app
 
     async def close(self) -> None:
         self.events.append("close")
+        if self.close_hold is not None:
+            await self.close_hold.wait()
         if self.close_error is not None:
             raise self.close_error
         self.source.closed = True
@@ -210,6 +221,53 @@ def test_a_request_refuses_at_once_and_a_second_one_only_expedites() -> None:
     assert drain.trigger == "sigterm" and not drain._expedited
     drain.request("sigint")
     assert drain.trigger == "sigterm" and drain._expedited
+
+
+@pytest.mark.parametrize(
+    ("order", "expedited"),
+    [
+        (("http", "sigterm"), False),
+        (("http", "sigbreak"), False),
+        (("http", "http", "sigint"), False),
+        (("http", "sigterm", "sigterm"), True),
+        (("http", "sigterm", "http"), False),
+        (("server", "sigterm"), False),
+        (("server", "sigterm", "sigint"), True),
+        (("sigterm", "http"), False),
+        (("sigterm", "sigterm"), True),
+        (("sigint", "http", "sigbreak"), True),
+    ],
+)
+def test_only_an_operator_signal_after_an_earlier_one_expedites(
+    order: tuple[str, ...], expedited: bool
+) -> None:
+    """The pre-stop hook (``POST /v1/drain``) then the orchestrator's signal keeps the deadline."""
+    clock = [5.0]
+    drain = DrainController(deadline_seconds=30, clock=lambda: clock[0])
+    for index, trigger in enumerate(order):
+        clock[0] += index
+        drain.request(trigger)  # type: ignore[arg-type]
+    assert drain.trigger == order[0] and drain._requested_at == 5.0
+    assert drain._expedited is expedited
+
+
+@pytest.mark.asyncio
+async def test_a_signal_after_an_http_drain_waits_for_the_running_request() -> None:
+    drain = DrainController(deadline_seconds=30)
+    service = Service(drain)
+    async with _client(service.app) as client:
+        held = asyncio.create_task(client.post("/work"))
+        await asyncio.wait_for(service.entered.wait(), WAIT_SECONDS)
+        drain.request("http")
+        drain.ensure_running()
+        drain.request("sigterm")
+        await asyncio.sleep(0.2)
+        # The orchestrator's SIGTERM after the hook neither cancels nor closes early.
+        assert not held.done() and service.events == [] and drain.state == "draining"
+        service.gate.set()
+        assert (await asyncio.wait_for(held, WAIT_SECONDS)).status_code == 200
+    await _until(lambda: drain.finished)
+    assert service.events == ["work_done", "close"] and drain.state == "closed"
 
 
 @pytest.mark.parametrize(
@@ -346,6 +404,144 @@ async def test_drain_time_reads_are_served_but_never_hold_the_drain_open() -> No
         assert late.status_code == 503 and late.json()["error"]["code"] == DRAINING_CODE
 
 
+def _stops(scope: Any) -> bool:
+    return scope.get("method") == "POST" and scope.get("path") == "/stop"
+
+
+@pytest.mark.asyncio
+async def test_a_work_stopping_request_is_admitted_only_while_draining() -> None:
+    """F2: admission by effect. ``/stop`` and ``/work`` are both POST; only the first is named."""
+    drain = DrainController(deadline_seconds=30)
+    service = Service(drain, admitted=_stops)
+    service.close_hold = asyncio.Event()
+    async with _client(service.app) as client:
+        assert (await client.post("/stop")).status_code == 200
+        held = asyncio.create_task(client.post("/work"))
+        await asyncio.wait_for(service.entered.wait(), WAIT_SECONDS)
+        drain.request("http")
+        drain.ensure_running()
+        stop = await client.post("/stop")
+        assert stop.status_code == 200 and stop.json() == {"stopped": True}
+        # A sibling of the same method, and a read (reads were not declared), stay refused.
+        for refused in (await client.post("/work"), await client.get("/read")):
+            assert refused.status_code == 503
+            assert refused.json()["error"]["code"] == DRAINING_CODE
+            assert refused.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
+        service.gate.set()
+        assert (await asyncio.wait_for(held, WAIT_SECONDS)).status_code == 200
+        await _until(lambda: "close" in service.events)
+        # Once the close began the stop request is refused like any other request.
+        assert drain.state == "closing"
+        late = await client.post("/stop")
+        assert late.status_code == 503 and late.json()["error"]["code"] == DRAINING_CODE
+        service.close_hold.set()
+        await _until(lambda: drain.finished)
+    assert service.events.count("stop") == 2 and drain.state == "closed"
+
+
+@pytest.mark.asyncio
+async def test_a_stop_request_is_waited_for_by_the_drain_not_cancelled_early() -> None:
+    drain = DrainController(deadline_seconds=30)
+    service = Service(drain, admitted=lambda scope: scope.get("path") == "/stop-slow")
+    holding = asyncio.Event()
+    release = asyncio.Event()
+
+    @service.app.post("/stop-slow")
+    async def stop_slow() -> dict[str, bool]:
+        holding.set()
+        await release.wait()
+        service.events.append("stop_done")
+        return {"stopped": True}
+
+    async with _client(service.app) as client:
+        work = asyncio.create_task(client.post("/work"))
+        await asyncio.wait_for(service.entered.wait(), WAIT_SECONDS)
+        drain.request("http")
+        drain.ensure_running()
+        slow = asyncio.create_task(client.post("/stop-slow"))
+        await asyncio.wait_for(holding.wait(), WAIT_SECONDS)
+        service.gate.set()
+        assert (await asyncio.wait_for(work, WAIT_SECONDS)).status_code == 200
+        await asyncio.sleep(0.2)
+        # Unlike a read, a stop request holds the drain open until it finishes.
+        assert drain.in_flight == 1 and not drain.finished
+        assert service.events == ["work_done"]
+        release.set()
+        assert (await asyncio.wait_for(slow, WAIT_SECONDS)).status_code == 200
+    await _until(lambda: drain.finished)
+    assert service.events == ["work_done", "stop_done", "close"] and drain.state == "closed"
+
+
+@pytest.mark.parametrize("admits", [lambda scope: 1, lambda scope: "yes", lambda scope: None])
+@pytest.mark.asyncio
+async def test_an_allowlist_that_does_not_say_true_admits_nothing(
+    admits: Callable[[Any], Any],
+) -> None:
+    drain = DrainController(deadline_seconds=30)
+    service = Service(drain, admitted=admits)
+    drain.request("sigterm")
+    async with _client(service.app) as client:
+        refused = await client.post("/stop")
+    assert refused.status_code == 503 and refused.json()["error"]["code"] == DRAINING_CODE
+    assert "stop" not in service.events
+
+
+@pytest.mark.asyncio
+async def test_an_allowlist_that_raises_admits_nothing() -> None:
+    def broken(scope: Any) -> bool:
+        raise RuntimeError("labelled allowlist failure")
+
+    drain = DrainController(deadline_seconds=30)
+    service = Service(drain, admitted=broken)
+    drain.request("sigterm")
+    async with _client(service.app) as client:
+        refused = await client.post("/stop")
+    assert refused.status_code == 503 and refused.json()["error"]["code"] == DRAINING_CODE
+    assert "stop" not in service.events
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_after_the_response_started_is_not_answered_twice() -> None:
+    """F4: the gate answers 503 ``drain_cancelled`` only while no response has started."""
+    drain = DrainController(deadline_seconds=0)
+    source = Source()
+    closed = asyncio.Event()
+
+    async def close() -> None:
+        source.closed = True
+        closed.set()
+
+    hooks = DrainHooks(close=close, release_proof=lambda: True)
+    drain.bind(hooks, source)
+    sent: list[dict[str, Any]] = []
+    started = asyncio.Event()
+
+    async def streaming(scope: Any, receive: Any, send: Any) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        started.set()
+        await asyncio.Event().wait()
+
+    async def receive() -> dict[str, Any]:
+        raise AssertionError("the request body is never read")
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    gate = DrainGate(streaming, drain=drain, hooks=hooks)
+    request = asyncio.create_task(
+        gate({"type": "http", "method": "GET", "path": "/s"}, receive, send)
+    )
+    await asyncio.wait_for(started.wait(), WAIT_SECONDS)
+    assert drain.in_flight == 1
+    drain.request("sigterm")
+    drain.ensure_running()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(request, WAIT_SECONDS)
+    await _until(lambda: drain.finished)
+    assert [message["type"] for message in sent] == ["http.response.start"]
+    assert drain.in_flight == 0 and drain.state == "closed"
+
+
 @pytest.mark.asyncio
 async def test_the_close_runs_once_when_the_lifespan_also_closes() -> None:
     drain = DrainController(deadline_seconds=30)
@@ -441,7 +637,7 @@ async def test_an_unauthorized_request_learns_nothing_about_the_drain() -> None:
 EVENTS = st.lists(st.sampled_from(["end", "signal", "http", "deadline"]), max_size=6)
 
 
-async def _scenario(events: list[str], close_ok: bool, proof_ok: bool) -> None:
+async def _scenario(events: list[str], close_ok: bool, proof_ok: bool, first: str) -> None:
     clock = [0.0]
     closes: list[str] = []
     drain = DrainController(deadline_seconds=10, clock=lambda: clock[0])
@@ -468,9 +664,12 @@ async def _scenario(events: list[str], close_ok: bool, proof_ok: bool) -> None:
     drain.admit(task)
     task.add_done_callback(drain.release)
     await asyncio.sleep(0)
-    drain.request("sigterm")
+    drain.request(first)  # type: ignore[arg-type]
     drain.ensure_running()
     expected = None
+    # Only an operator signal after an earlier operator signal expedites; the HTTP hook never
+    # counts as the earlier one (F1).
+    signalled = first != "http"
     for event in events:
         if event == "end":
             ended.set()
@@ -480,7 +679,9 @@ async def _scenario(events: list[str], close_ok: bool, proof_ok: bool) -> None:
             expected = expected or "cancelled"
         elif event == "signal":
             drain.request("sigint")
-            expected = expected or "cancelled"
+            if signalled:
+                expected = expected or "cancelled"
+            signalled = True
         else:
             # A repeated HTTP drain decides nothing.
             drain.request("http")
@@ -500,12 +701,17 @@ async def _scenario(events: list[str], close_ok: bool, proof_ok: bool) -> None:
     assert drain.state != "serving" and drain.refusing
 
 
-@given(events=EVENTS, close_ok=st.booleans(), proof_ok=st.booleans())
+@given(
+    events=EVENTS,
+    close_ok=st.booleans(),
+    proof_ok=st.booleans(),
+    first=st.sampled_from(["sigterm", "http"]),
+)
 def test_every_event_order_ends_in_one_close_and_a_truthful_state(
-    events: list[str], close_ok: bool, proof_ok: bool
+    events: list[str], close_ok: bool, proof_ok: bool, first: str
 ) -> None:
     with mock.patch.object(service_drain, "_POLL_SECONDS", 0):
-        asyncio.run(_scenario(events, close_ok, proof_ok))
+        asyncio.run(_scenario(events, close_ok, proof_ok, first))
 
 
 # --- the real uvicorn listener ------------------------------------------------------------
@@ -791,8 +997,10 @@ def _example(service: str) -> str:
     [
         ("correction", "correction.service.candidate_timeout_seconds", 1400),
         ("vlm", "vision.service.request_timeout_seconds", 300),
-        ("sam3", "segmentation.request_deadline_seconds", 120),
-        ("editor-sdxl", "editor.local.request_deadline_seconds", 300),
+        # SAM 3 and the editor serve the end-to-end budget: a cold worker start plus inference.
+        ("sam3", "segmentation.end_to_end_deadline_seconds", 300),
+        ("sam3-b3", "segmentation.end_to_end_deadline_seconds", 600),
+        ("editor-sdxl", "editor.local.end_to_end_deadline_seconds", 480),
         ("embedding", "embedding.api.request_timeout_seconds", 65),
         ("dino", "dino.request_timeout_seconds", 120),
         ("ocr", "ocr.request_timeout_seconds", 600),

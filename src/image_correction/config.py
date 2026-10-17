@@ -8883,7 +8883,10 @@ class RuntimeSettings(FrozenConfigModel):
         gateway, SAM 3 or editor, the standalone embedding, DINO and OCR services, an enabled
         knowledge API and the correction service (its request and per-step timeouts; the whole
         job deadline is not a step: a job still running at the drain deadline is cancelled in
-        process and settled fail-closed, never ``passed``). Client-only
+        process and settled fail-closed, never ``passed``). SAM 3 and the editors serve the
+        caller's end-to-end budget (``end_to_end_deadline_seconds``: a cold worker start plus
+        inference), so that, not the inference deadline alone, is their floor; the VLM gateway's
+        ``request_timeout_seconds`` already covers replica startup plus inference. Client-only
         sections (external endpoints) are timed by their callers, not by this drain.
         """
 
@@ -8896,7 +8899,10 @@ class RuntimeSettings(FrozenConfigModel):
         segmentation = self.segmentation
         if segmentation is not None and segmentation.deployment_mode == "managed_local":
             candidates.append(
-                ("segmentation.request_deadline_seconds", segmentation.request_deadline_seconds)
+                (
+                    "segmentation.end_to_end_deadline_seconds",
+                    segmentation.end_to_end_deadline_seconds,
+                )
             )
         editors = {"editor.local": self.editor.local} | {
             f"editor.local_services.{name}": local
@@ -8905,7 +8911,7 @@ class RuntimeSettings(FrozenConfigModel):
         for key, local in editors.items():
             if local is not None and local.deployment_mode == "managed_local" and local.service:
                 candidates.append(
-                    (f"{key}.request_deadline_seconds", local.request_deadline_seconds)
+                    (f"{key}.end_to_end_deadline_seconds", local.end_to_end_deadline_seconds)
                 )
         embedding = self.embedding
         if embedding is not None and embedding.api.request_timeout_seconds is not None:

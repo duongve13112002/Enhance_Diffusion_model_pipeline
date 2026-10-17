@@ -154,6 +154,10 @@ async def test_a_knowledge_drain_serves_reads_refuses_writes_and_closes_proven(
             assert (await client.get("/knowledge-v1/records", headers=AUTH)).status_code == 200
             write = await client.post("/knowledge-v1/imports/validate", headers=AUTH, content=b"{}")
             assert_draining_refusal(write, RETRY_AFTER_SECONDS)
+            # PM decision on S2 fix round 1: retrieval runs the embedding model, so it is
+            # refused too; the correction client treats this 503 as transient (it retries).
+            retrieval = await client.post("/knowledge-v1/retrieval", headers=AUTH, content=b"{}")
+            assert_draining_refusal(retrieval, RETRY_AFTER_SECONDS)
             assert drain.state == "draining"
             service.gate.set()
             assert (await held).status_code == 200

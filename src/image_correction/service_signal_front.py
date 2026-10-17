@@ -39,7 +39,7 @@ import json
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from fastapi import FastAPI
 from starlette.requests import Request
@@ -428,7 +428,9 @@ class DrainGate:
 
     Installed inside :class:`RetryAfterMiddleware` (so a refusal carries ``Retry-After``) and
     outside the service's own boundary (so a refused request is never counted). Signal requests
-    and ``POST /v1/drain`` always pass. Every other request admitted here is an in-flight task
+    and ``POST /v1/drain`` always pass; while ``draining`` (never ``closing``) the reads and the
+    requests the service names in ``DrainHooks.admitted_while_draining`` pass too. Every other
+    request admitted here is an in-flight task
     the drain waits for; one it cancels at the deadline is answered 503 ``drain_cancelled``
     when no response has started.
     """
@@ -438,13 +440,21 @@ class DrainGate:
         self._drain = drain
         self._hooks = hooks
 
-    def _admitted_while_draining(self, scope: Scope) -> bool:
-        # Reads (Q2) only until the close begins: a closed store cannot answer them.
-        return (
-            self._hooks.reads_admitted
-            and self._drain.state == "draining"
-            and scope.get("method") in {"GET", "HEAD"}
-        )
+    def _admitted_while_draining(self, scope: Scope) -> Literal["read", "stop"] | None:
+        # Reads (Q2) and the service's work-stopping requests only until the close begins: a
+        # closed store cannot answer them. A read is never waited for; a stop request is.
+        if self._drain.state != "draining":
+            return None
+        if self._hooks.reads_admitted and scope.get("method") in {"GET", "HEAD"}:
+            return "read"
+        effect = self._hooks.admitted_while_draining
+        if effect is None:
+            return None
+        try:
+            return "stop" if effect(scope) is True else None
+        except Exception:
+            # An allowlist that fails admits nothing.
+            return None
 
     async def _refuse(self, send: Send, code: str) -> None:
         error: object = (
@@ -472,9 +482,10 @@ class DrainGate:
         drain = self._drain
         read = False
         if drain.refusing:
-            read = self._admitted_while_draining(scope)
+            admitted = self._admitted_while_draining(scope)
+            read = admitted == "read"
             authorized = self._hooks.authorized
-            if not read and (authorized is None or authorized(scope)):
+            if admitted is None and (authorized is None or authorized(scope)):
                 await self._refuse(send, DRAINING_CODE)
                 return
         task = asyncio.current_task()

@@ -20,6 +20,7 @@ from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse, Response
+from starlette.types import Scope
 
 from image_correction.auto_reference_artifacts import (
     purge_and_report,
@@ -677,8 +678,10 @@ class DurableCorrectionDispatcher:
     @property
     def released(self) -> bool:
         """The drain's release proof: the close succeeded, no job task is owned and the store's
-        instance lock is no longer held. A job cancelled by the close keeps its durable
-        non-terminal state, which the next recovery fails closed (``recover_interrupted``).
+        instance lock is no longer held. A job cancelled by the close is settled before it
+        (decision 384: ``completed_unverified`` with its stored candidate, else imageless
+        ``cancelled`` or a terminal failure, never ``passed``); ``recover_interrupted`` only
+        handles a hard kill.
         """
         close = self._close_task
         return (
@@ -1075,6 +1078,8 @@ def create_correction_jobs_app(
                 release_proof=lambda: dispatcher.released and operations.released,
                 # Job and result reads stay served during a drain (PM decision on S2 Q2).
                 reads_admitted=True,
+                # Cancel and revoke stop or withdraw work, so they stay served while draining.
+                admitted_while_draining=_stops_work,
                 error_shape="string",
             ),
         )
@@ -1660,6 +1665,23 @@ async def _timed_bounded_body(
 
 def _request_deadline(limits: CorrectionJobsApiLimits) -> float:
     return asyncio.get_running_loop().time() + limits.request_timeout_seconds
+
+
+# Protocol-bound routes: the only POSTs that stop or withdraw work (job cancel, withdrawal of an
+# automatic reference's image rights). Admitted while draining (decision 415, PM decision on S2
+# fix round 1); every other POST creates or resumes work and is refused.
+_STOP_WORK_ROUTE = re.compile(
+    r"/v1/correction/jobs/[^/]+/(?:cancel|automatic-references/revoke)", re.ASCII
+)
+
+
+def _stops_work(scope: Scope) -> bool:
+    path = scope.get("path")
+    return (
+        scope.get("method") == "POST"
+        and isinstance(path, str)
+        and _STOP_WORK_ROUTE.fullmatch(path) is not None
+    )
 
 
 def _remaining_request_seconds(deadline_monotonic: float) -> float:

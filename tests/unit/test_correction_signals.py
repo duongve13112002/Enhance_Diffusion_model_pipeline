@@ -334,9 +334,34 @@ async def test_reads_stay_served_while_a_correction_drain_waits(project_tmp: Pat
             # The running job keeps the drain waiting: reads answer, writes are refused.
             read = await client.get("/v1/correction/jobs/read-1", headers=KEY)
             assert read.status_code == 200 and read.json()["job_id"] == "read-1"
-            cancel = await client.post("/v1/correction/jobs/read-1/cancel", headers=KEY)
-            assert cancel.status_code == 503 and cancel.json() == {"error": "service_draining"}
-            assert drain.state == "draining"
+            etag = read.json()["etag"]
+            # Work-creating and work-resuming POSTs are refused with the transient code (the
+            # knowledge client retries a 503 inside its budget), each with Retry-After.
+            for path, files, body in (
+                ("/v1/correction/jobs", multipart(png_bytes(), "read-2"), None),
+                ("/v1/correction/jobs/read-1/plan-review", None, {"expected_etag": etag}),
+                ("/v1/correction/jobs/read-1/candidate-review", None, {"expected_etag": etag}),
+                ("/v1/correction/jobs/read-1/support-preview", None, {"expected_etag": etag}),
+                ("/v1/correction/jobs/read-1/reviewed-authorizations", None, {}),
+            ):
+                refused = await client.post(path, files=files, json=body, headers=KEY)
+                assert refused.status_code == 503, path
+                assert refused.json() == {"error": "service_draining"}, path
+                assert refused.headers["retry-after"] == str(RETRY_AFTER_SECONDS), path
+            # Revoke withdraws image rights: it answers its own result, never the drain refusal.
+            revoke = await client.post(
+                "/v1/correction/jobs/read-1/automatic-references/revoke",
+                json={"expected_etag": etag},
+                headers=KEY,
+            )
+            assert revoke.status_code in {204, 409}, revoke.text
+            # Cancel stops the running job: admitted while draining, and waited for.
+            cancel = await client.post(
+                "/v1/correction/jobs/read-1/cancel", json={"expected_etag": etag}, headers=KEY
+            )
+            assert cancel.status_code in {200, 202}, cancel.text
+            assert cancel.json()["job_id"] == "read-1"
+            assert drain.state in {"draining", "closing", "closed"}
         finally:
             release.set()
         await asyncio.wait_for(_finished(drain), 10)

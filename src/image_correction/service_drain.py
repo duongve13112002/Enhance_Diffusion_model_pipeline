@@ -69,6 +69,7 @@ _SIGNAL_TRIGGERS: dict[str, DrainTrigger] = {
     "SIGINT": "sigint",
     "SIGBREAK": "sigbreak",
 }
+_OPERATOR_TRIGGERS = frozenset(_SIGNAL_TRIGGERS.values())
 
 
 class DrainError(RuntimeError):
@@ -103,7 +104,11 @@ class DrainHooks:
     ``close`` is the service's own close (the one its lifespan ran before S2).
     ``release_proof`` replaces :func:`counters_released` for a service whose counters cannot
     show a release. ``reads_admitted`` lets ``GET``/``HEAD`` requests through during a drain
-    (correction and knowledge job and record reads, PM decision on S2 Q2). ``error_shape`` is
+    (correction and knowledge job and record reads, PM decision on S2 Q2).
+    ``admitted_while_draining`` admits a request by its effect, not its method: only requests
+    that stop or withdraw work (correction cancel and automatic-reference revoke), and only
+    while ``draining`` (never in ``closing``). A request it does not name is refused like any
+    other work. ``error_shape`` is
     the service's error body (correction answers ``{"error": "<code>"}``). ``authorized`` is
     set by a service that checks its key inside its handlers (SAM 3, editor): a request it does
     not authorize is passed to the handler, which refuses it, so a drain tells nothing to an
@@ -113,6 +118,7 @@ class DrainHooks:
     close: Callable[[], Awaitable[None]]
     release_proof: Callable[[], bool] | None = None
     reads_admitted: bool = False
+    admitted_while_draining: Callable[[Scope], bool] | None = None
     error_shape: Literal["object", "string"] = "object"
     authorized: Callable[[Scope], bool] | None = None
 
@@ -134,6 +140,8 @@ class DrainController:
         self._trigger: DrainTrigger | None = None
         self._requested_at = 0.0
         self._expedited = False
+        # An operator signal (not the HTTP hook) has been seen; only a later one expedites.
+        self._signalled = False
         self._failure: str | None = None
         self._hooks: DrainHooks | None = None
         self._source: SignalSource | None = None
@@ -190,16 +198,21 @@ class DrainController:
         return len(self._requests)
 
     def request(self, trigger: DrainTrigger) -> None:
-        """Start the drain; a later signal moves it to its deadline path at once.
+        """Start the drain; a second operator signal moves it to its deadline path at once.
 
         The deadline counts from this first request. A repeated ``POST /v1/drain`` changes
-        nothing (an HTTP retry must stay idempotent); a second operator signal expedites.
+        nothing (an HTTP retry must stay idempotent), and neither does the orchestrator's
+        signal after a ``POST /v1/drain`` pre-stop hook: only an operator signal that follows
+        an earlier operator signal expedites.
         """
+        self._state = "draining" if self._state == "serving" else self._state
         if self._trigger is None:
             self._requested_at = self._clock()
             self._trigger = trigger
-        elif trigger != "http":
-            self._expedited = True
+        if trigger in _OPERATOR_TRIGGERS:
+            if self._signalled:
+                self._expedited = True
+            self._signalled = True
 
     def ensure_running(self) -> None:
         if self._trigger is not None and self._run_task is None:
@@ -260,7 +273,7 @@ class DrainController:
             # Past the deadline (or expedited) every request still running is cancelled; when
             # idle only drain-time reads can remain. ``closing`` from here refuses new reads (a
             # close the lifespan already ran keeps its outcome).
-            if self._state == "serving":
+            if self._state in {"serving", "draining"}:
                 self._state = "closing"
             if self._requests:
                 self._cancel_requests()

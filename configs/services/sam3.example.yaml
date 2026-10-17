@@ -15,8 +15,8 @@ verification:
 service_profile: sam3
 scaling:
   max_replicas: 1
-  # S2: >= segmentation.request_deadline_seconds (120), the longest served request timeout.
-  drain_deadline_seconds: 120
+  # S2: >= segmentation.end_to_end_deadline_seconds (300), the longest served request timeout (worker start plus inference).
+  drain_deadline_seconds: 300
 signals:
   retry_after_seconds: 5
   metrics_enabled: false
