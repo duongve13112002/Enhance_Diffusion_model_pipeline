@@ -92,16 +92,7 @@ from .sam3_client import validate_sam_response
 from .sam3_contracts import SamQuery, SamRequest, SamResponse
 from .sam3_process_ownership import WindowsJob
 from .secrets import SecretLoader
-from .windows_acl_adapter import (
-    POWERSHELL_DACL_WRITE_TIMEOUT_SECONDS,
-    POWERSHELL_PIPE_ENCODING,
-    POWERSHELL_PIPE_ERRORS,
-    POWERSHELL_READ_PATH,
-    encode_powershell_path,
-    trusted_powershell,
-    trusted_powershell_environment,
-    trusted_powershell_working_directory,
-)
+from .windows_acl_adapter import restrict_file_to_current_user
 
 # Protocol identities and fixed startup order, not deployment defaults.
 B3ServiceKind = Literal["vlm", "sam3", "editor", "embedding", "knowledge", "correction"]
@@ -389,47 +380,22 @@ def restrict_file_permissions(path: Path) -> None:
         else:
             raise ValueError("Unsupported permission platform.")
         SecretLoader._validate_permissions(path)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError):
         raise LauncherError("credential_permissions_refused") from None
 
 
 def _restrict_windows_file_permissions(path: Path) -> None:
     """Replace the DACL with current-user access; never retain inherited grants.
 
-    Only the protected DACL is written, through ``File.SetAccessControl``, which persists
-    just the modified sections. The owner is left as the OS assigned it: an elevated
-    administrator's new files are owned by BUILTIN\\Administrators, and reassigning
-    ownership needs WRITE_OWNER or a privilege the process may not hold. SecretLoader
-    accepts that owner and refuses any other one, so a non-allowlisted owner fails closed
-    in the verification that follows instead of being rewritten. ``Set-Acl`` is avoided:
-    on Windows PowerShell 5.1 it raised ``SeSecurityPrivilege`` not held when re-applied
-    to a file that already carried a protected DACL (reproduced on a standard account).
+    The native writer replaces only the protected DACL, in-process, and reads it back. The
+    owner is left as the OS assigned it: an elevated administrator's new files are owned
+    by BUILTIN\\Administrators, and reassigning ownership needs WRITE_OWNER or a privilege
+    the process may not hold. SecretLoader accepts that owner and refuses any other one, so
+    a non-allowlisted owner fails closed in the verification that follows instead of being
+    rewritten. A fresh DACL also removes arbitrary explicit trustees, not just known broad
+    groups.
     """
-    executable = str(trusted_powershell())
-    # Safety-bound access set: the current SID is accepted by SecretLoader. A fresh
-    # DACL also removes arbitrary explicit trustees, not just known broad groups.
-    script = (
-        f"& {{ $ErrorActionPreference='Stop'; {POWERSHELL_READ_PATH}; "
-        "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; "
-        "$acl=[Security.AccessControl.FileSecurity]::new(); "
-        "$acl.SetAccessRuleProtection($true,$false); "
-        "$rule=[Security.AccessControl.FileSystemAccessRule]::new("
-        "$sid,[Security.AccessControl.FileSystemRights]::FullControl,"
-        "[Security.AccessControl.AccessControlType]::Allow); "
-        "$acl.AddAccessRule($rule); [System.IO.File]::SetAccessControl($p,$acl) }"
-    )
-    subprocess.run(
-        [executable, "-NoProfile", "-NonInteractive", "-Command", script],
-        check=True,
-        capture_output=True,
-        # Explicit codec on both pipe ends; never the ANSI code page.
-        encoding=POWERSHELL_PIPE_ENCODING,
-        errors=POWERSHELL_PIPE_ERRORS,
-        timeout=POWERSHELL_DACL_WRITE_TIMEOUT_SECONDS,
-        input=encode_powershell_path(path),
-        env=trusted_powershell_environment(),
-        cwd=trusted_powershell_working_directory(),
-    )
+    restrict_file_to_current_user(path)
 
 
 class ServiceCheck(StrictModel):

@@ -16,7 +16,6 @@ import pytest
 import image_correction.b3_cluster_smoke as driver
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader, SecretLoadError
-from image_correction.windows_acl_adapter import encode_powershell_path
 
 
 def _restore_inherited_windows_acl(path: Path) -> None:
@@ -66,10 +65,7 @@ def test_windows_restriction_writes_dacl_only_and_keeps_the_assigned_owner(
     path.write_text("dummy-test-owned-key", encoding="utf-8")
     try:
         before, _, _ = SecretLoader._read_windows_security(path)
-        try:
-            driver._restrict_windows_file_permissions(path)
-        except subprocess.CalledProcessError as error:
-            pytest.fail(f"DACL write failed ({error.returncode}): {error.stderr!r}")
+        driver._restrict_windows_file_permissions(path)
         after, sid, token = SecretLoader._read_windows_security(path)
         owner_before = _parse_sddl(before)
         owner_after = _parse_sddl(after)
@@ -86,9 +82,7 @@ def test_windows_restriction_writes_dacl_only_and_keeps_the_assigned_owner(
         _restore_inherited_windows_acl(path)
 
 
-@pytest.mark.parametrize(
-    "error", [OSError("private"), ValueError("private"), subprocess.TimeoutExpired("private", 30)]
-)
+@pytest.mark.parametrize("error", [OSError("private"), ValueError("private")])
 def test_permission_adapter_refuses_fixed_code_on_apply_or_verify_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
@@ -110,37 +104,30 @@ def test_permission_adapter_refuses_fixed_code_on_apply_or_verify_failure(
             driver.restrict_file_permissions(path)
 
 
-def test_windows_adapter_uses_stdin_and_bounded_checked_command(
+def test_windows_adapter_hands_the_exact_path_to_the_native_writer_and_starts_no_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "dummy ' ü"
-    monkeypatch.setattr(driver, "trusted_powershell", lambda: Path("native-test-double"))
-    monkeypatch.setattr(
-        driver, "trusted_powershell_environment", lambda: {"PSModulePath": "native"}
-    )
-    monkeypatch.setattr(driver, "trusted_powershell_working_directory", lambda: tmp_path)
+    received: list[Path] = []
+    monkeypatch.setattr(driver, "restrict_file_to_current_user", received.append)
 
-    def run(command: list[str], **kwargs: Any) -> None:
-        assert str(path) not in command
-        assert kwargs["input"] == encode_powershell_path(path)
-        assert kwargs["input"].isascii() and kwargs["encoding"] == "ascii"
-        assert kwargs["check"] is True and kwargs["capture_output"] is True
-        assert kwargs["timeout"] == 30
-        assert "shell" not in kwargs
-        assert kwargs.get("env") == {"PSModulePath": "native"}
-        assert kwargs.get("cwd") == tmp_path
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("the DACL write started a process")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
     driver._restrict_windows_file_permissions(path)
+    assert received == [path]
 
 
-def test_windows_adapter_refuses_missing_executable(monkeypatch: pytest.MonkeyPatch) -> None:
-    def unavailable() -> Path:
-        raise ValueError("Windows ACL adapter is unavailable.")
+def test_windows_adapter_refuses_off_windows_with_the_fixed_adapter_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.windows_acl_adapter as adapter
 
-    monkeypatch.setattr(driver, "trusted_powershell", unavailable)
+    monkeypatch.setattr(adapter, "sys", SimpleNamespace(platform="linux"))
     with pytest.raises(ValueError, match="unavailable"):
-        driver._restrict_windows_file_permissions(Path("test-owned"))
+        driver._restrict_windows_file_permissions(tmp_path / "test-owned")
 
 
 def test_posix_permission_adapter_keeps_owner_only_mode(
@@ -185,7 +172,7 @@ def test_generated_material_restricts_every_sibling(
 def test_qualifier_scrubbed_environment_loads_run_credentials(
     tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Real Python/PowerShell/ACL; no listener, model or network is started."""
+    """Real Python and native ACL; no listener, model or network is started."""
     import json
 
     from image_correction.editor_process import project_editor_environment
@@ -286,34 +273,3 @@ print('wrapper_started')
         ]
     finally:
         owned.remove()
-
-
-@pytest.mark.parametrize("missing", [False, True])
-def test_provisioner_shares_os_authority_and_never_searches(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: bool
-) -> None:
-    import image_correction.windows_acl_adapter as adapter
-
-    system = tmp_path / "native-system"
-    native = system / "WindowsPowerShell/v1.0/powershell.exe"
-    native.parent.mkdir(parents=True)
-    if not missing:
-        native.write_bytes(b"labelled-native-double")
-    monkeypatch.setattr(adapter, "_system_directory", lambda: system)
-    monkeypatch.setenv("SYSTEMROOT", str(tmp_path))
-    monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "powershell.exe").write_bytes(b"must-not-execute")
-    (tmp_path / "pwsh.exe").write_bytes(b"must-not-execute")
-    calls = []
-
-    def run(argv: list[str], **kwargs: Any) -> None:
-        calls.append(argv[0])
-        assert argv[0] == str(native)
-        assert kwargs["check"] is True
-        raise subprocess.CalledProcessError(2, argv[0])
-
-    monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises((ValueError, subprocess.CalledProcessError)):
-        driver._restrict_windows_file_permissions(tmp_path / "public-dummy")
-    assert calls == ([] if missing else [str(native)])

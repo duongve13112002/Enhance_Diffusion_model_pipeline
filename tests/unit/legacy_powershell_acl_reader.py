@@ -11,7 +11,7 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
-from image_correction.windows_acl_adapter import (
+from tests.unit.legacy_powershell import (
     POWERSHELL_PIPE_ENCODING,
     POWERSHELL_PIPE_ERRORS,
     encode_powershell_path,

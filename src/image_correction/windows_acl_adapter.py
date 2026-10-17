@@ -1,30 +1,22 @@
-"""Native Windows ACL authority: in-process Win32 reads and the trusted PowerShell writer tool.
+"""Native Windows ACL authority: in-process Win32 reads and the current-user DACL writer.
 
-Reading a file's security and the current identity goes straight through ``ctypes`` to the
-OS (no child process, environment, PATH or working directory). The PowerShell helpers
-below remain only for the DACL *writers* (the B3 launcher and the curator PIN file).
+Reading a file's security and the current identity, and replacing a file's DACL with a
+protected current-user-only one, go straight through ``ctypes`` to the OS: no child process,
+environment, PATH or working directory, and no dependency beyond the standard library.
 """
 
 from __future__ import annotations
 
-import base64
+import contextlib
 import ctypes
 import os
 import sys
 import threading
-from collections.abc import Mapping
-from pathlib import Path
+from collections.abc import Iterator, Mapping
 from typing import Any
 
-# Protocol-bound Win32 UTF-16 path ceiling and DLL system-directory search flag.
-_PATH_CHARACTERS = 32768
+# Protocol-bound DLL system-directory search flag.
 _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
-
-# Safety-bound, not a user setting: it only stops a hung fail-closed PowerShell DACL write
-# (the B3 launcher and the curator PIN provisioner). PowerShell's cold start exceeded 5
-# seconds on a loaded CI runner, so a healthy host answers well inside it. The read path
-# no longer starts a process and has no timeout.
-POWERSHELL_DACL_WRITE_TIMEOUT_SECONDS = 30.0
 
 # Fixed refusal text: no path, account, SID or Win32 code ever reaches an exception message.
 _ACL_REFUSED = "Secret ACL could not be verified."
@@ -50,6 +42,37 @@ _ERROR_INSUFFICIENT_BUFFER = 122
 _SECURITY_DESCRIPTOR_BYTES = 64
 _TOKEN_USER_MAX_BYTES = 256
 _MAX_SDDL_CHARACTERS = 1 << 20
+
+# Writer constants. Protocol-bound Win32 ABI values: the DACL is replaced and protected from
+# inheritance; the owner, group and SACL bits are never part of a write. ACL_REVISION and the
+# ACL layout: an 8-byte header plus, per access-allowed ACE, an 8-byte fixed part and the SID
+# (the 12-byte ACCESS_ALLOWED_ACE minus its SidStart DWORD), DWORD aligned. A SID is 8 bytes
+# plus 4 per sub-authority, at most 15 of them.
+_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+_ACL_REVISION = 2
+_ACL_HEADER_BYTES = 8
+_ACE_FIXED_BYTES = 8
+_SID_MIN_BYTES = 8
+_SID_MAX_BYTES = 68
+# Open for exactly the rights a DACL write and its check need, with every sharing mode so an
+# idle reader cannot make the write fail (a handle without data access takes no part in
+# sharing checks), and without following a reparse point on the final path component.
+_READ_CONTROL = 0x00020000
+_WRITE_DAC = 0x00040000
+_FILE_READ_ATTRIBUTES = 0x00000080
+_FILE_SHARE_ALL = 0x00000007
+_OPEN_EXISTING = 3
+_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+# A failed CreateFileW is INVALID_HANDLE_VALUE, read back through c_void_p as all bits set.
+_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+# Safety-bound policy, not a choice: the owner of a secret file gets full control of it
+# (FILE_ALL_ACCESS, spelled ``FA``), no inheritance flags, and nobody else gets anything.
+_FILE_ALL_ACCESS = 0x001F01FF
+_NO_ACE_FLAGS = 0
+# The two DACL flag spellings the OS reports for the protected DACL this writer produces.
+_WRITTEN_DACL_FLAGS = ("P", "PAI")
 
 # Declarative Win32 signatures, defined on every platform so Linux can test the table.
 # Every handle, pointer and size-of-pointer value is ``c_void_p`` (a ``c_ulong`` is 32-bit
@@ -83,6 +106,27 @@ _SIGNATURES: dict[str, tuple[str, tuple[str, ...], str]] = {
     ),
     "InitializeSecurityDescriptor": ("advapi32", ("void_p", "uint32"), "int"),
     "SetSecurityDescriptorOwner": ("advapi32", ("void_p", "void_p", "int"), "int"),
+    # Writer. SetSecurityInfo returns the DWORD error code (0 = success); the others are BOOL.
+    # CreateFileW returns the handle, or INVALID_HANDLE_VALUE as an all-bits-set address.
+    "SetSecurityInfo": (
+        "advapi32",
+        ("void_p", "int", "uint32", "void_p", "void_p", "void_p", "void_p"),
+        "uint32",
+    ),
+    "IsValidSid": ("advapi32", ("void_p",), "int"),
+    "GetLengthSid": ("advapi32", ("void_p",), "uint32"),
+    "InitializeAcl": ("advapi32", ("void_p", "uint32", "uint32"), "int"),
+    "AddAccessAllowedAceEx": (
+        "advapi32",
+        ("void_p", "uint32", "uint32", "uint32", "void_p"),
+        "int",
+    ),
+    "CreateFileW": (
+        "kernel32",
+        ("wstr", "uint32", "uint32", "void_p", "uint32", "uint32", "void_p"),
+        "void_p",
+    ),
+    "GetFileInformationByHandle": ("kernel32", ("void_p", "void_p"), "int"),
     "GetCurrentProcess": ("kernel32", (), "void_p"),
     "CloseHandle": ("kernel32", ("void_p",), "int"),
     # NULL on success, the handle on failure.
@@ -104,6 +148,21 @@ class _SidAndAttributes(ctypes.Structure):
     """``TOKEN_USER`` is one ``SID_AND_ATTRIBUTES``; ``sid`` points into the caller's buffer."""
 
     _fields_ = [("sid", ctypes.c_void_p), ("attributes", ctypes.c_uint32)]
+
+
+class _ByHandleFileInformation(ctypes.Structure):
+    """``BY_HANDLE_FILE_INFORMATION``: 13 DWORDs, each FILETIME being two of them."""
+
+    _fields_ = [
+        ("attributes", ctypes.c_uint32),
+        ("times", ctypes.c_uint32 * 6),
+        ("volume_serial", ctypes.c_uint32),
+        ("size_high", ctypes.c_uint32),
+        ("size_low", ctypes.c_uint32),
+        ("links", ctypes.c_uint32),
+        ("index_high", ctypes.c_uint32),
+        ("index_low", ctypes.c_uint32),
+    ]
 
 
 def _functions() -> Mapping[str, Any]:
@@ -234,7 +293,14 @@ def _owner_spelling(functions: Mapping[str, Any], sid: int) -> str:
     return spelled[2:]
 
 
-def _current_identity(functions: Mapping[str, Any]) -> tuple[str, str]:
+@contextlib.contextmanager
+def _process_user_sid(functions: Mapping[str, Any]) -> Iterator[int]:
+    """Yield the process-token user's SID address; it lives only inside the ``with`` block.
+
+    The SID points into a token buffer that stays alive until the block ends, and the token
+    handle is closed exactly once afterwards (a failed close is a refusal).
+    """
+
     # The process token, not a thread's impersonation token: the service is the principal.
     token = ctypes.c_void_p()
     if not functions["OpenProcessToken"](
@@ -266,14 +332,18 @@ def _current_identity(functions: Mapping[str, Any]) -> tuple[str, str]:
         sid = _SidAndAttributes.from_buffer(buffer).sid
         if not sid:
             raise _refusal()
-        identity = _sid_text(functions, sid), _owner_spelling(functions, sid)
+        yield sid
     finally:
         address = token.value
         token.value = None
         closed = not address or bool(functions["CloseHandle"](address))
     if not closed:
         raise _refusal()
-    return identity
+
+
+def _current_identity(functions: Mapping[str, Any]) -> tuple[str, str]:
+    with _process_user_sid(functions) as sid:
+        return _sid_text(functions, sid), _owner_spelling(functions, sid)
 
 
 def read_file_sddl(path: str | os.PathLike[str]) -> str:
@@ -310,95 +380,120 @@ def read_current_identity() -> tuple[str, str]:
     return identity
 
 
-# Protocol-bound framing between this project and its own native PowerShell scripts.
-# A path travels on stdin as one ASCII line holding the base64 of its UTF-8 bytes, and
-# both pipe ends use this explicit codec. ASCII decodes identically under every ANSI and
-# OEM code page, so neither Python's ANSI default nor the child's console input code
-# page (OEM 437 on a runner without a console) can change a path in transit.
-POWERSHELL_PIPE_ENCODING = "ascii"
-# The input line is ASCII by construction. Replies are validated structurally (an SDDL
-# and a SID), so a replacement character in a localized diagnostic can only fail a
-# match, never forge one, and it cannot turn a successful run into a decode crash.
-POWERSHELL_PIPE_ERRORS = "replace"
-# Script fragment that reverses ``encode_powershell_path`` into ``$p``. It is ASCII-only,
-# and a missing or malformed line makes the script fail instead of targeting another path.
-POWERSHELL_READ_PATH = (
-    "$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))"
-)
+def _sddl_token_is_plain(token: str) -> bool:
+    """A SID or alias spelling is ASCII letters, digits and hyphens: no SDDL structure."""
+
+    return bool(token) and token.isascii() and token.replace("-", "").isalnum()
 
 
-def encode_powershell_path(path: str | os.PathLike[str]) -> str:
-    """Return the code-page-independent stdin line that carries ``path`` to PowerShell.
+def _written_dacl_is_exact(sddl: str, sid: str, token: str) -> bool:
+    """True only for ``O:..G:..D:`` + ``P``/``PAI`` + exactly one full-control allow ACE.
 
-    Raises ``ValueError`` for a non-text path and ``UnicodeEncodeError`` (also a
-    ``ValueError``) for text with no UTF-8 form, such as a lone surrogate, so an
-    unencodable path fails closed instead of reaching the child in a changed form.
+    The ACE trustee is the current SID or the alias the OS derived for it. This is stricter
+    than the loader's allowlist, which would also accept an extra ``SY`` or ``BA`` ACE.
     """
-    text = os.fspath(path)
-    if not isinstance(text, str):
-        raise ValueError("A PowerShell path must be text.")
-    return base64.b64encode(text.encode("utf-8")).decode("ascii") + "\n"
 
-
-def _system_directory() -> Path:
-    if sys.platform != "win32":
-        raise ValueError("Windows ACL adapter is unavailable.")
-    kernel = ctypes.WinDLL(
-        "kernel32.dll", use_last_error=True, winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32
-    )
-    query = kernel.GetSystemDirectoryW
-    query.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]
-    query.restype = ctypes.c_uint
-    buffer = ctypes.create_unicode_buffer(_PATH_CHARACTERS)
-    length = query(buffer, len(buffer))
-    if length == 0 or length >= len(buffer):
-        raise ValueError("Windows system directory is unavailable.")
-    return Path(buffer.value)
-
-
-def trusted_powershell() -> Path:
-    """Return only the existing, unredirected OS-native PowerShell executable.
-
-    GetSystemDirectoryW is the authority. Environment, cwd, PATH, registry and
-    optional PowerShell installations cannot supply a credential-permission tool.
-    """
-    system = _system_directory()
-    if not system.is_absolute():
-        raise ValueError("Windows system directory is invalid.")
-    executable = system / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    if not executable.is_file() or executable.resolve(strict=True) != executable:
-        raise ValueError("Windows ACL adapter is unavailable.")
-    # Safety-bound: even an inward link/junction is not native executable authority.
-    for component in (system, *executable.relative_to(system).parents):
-        path = component if component == system else system / component
-        if path.is_symlink() or path.is_junction():
-            raise ValueError("Windows ACL adapter is redirected.")
-    if executable.is_symlink() or executable.is_junction():
-        raise ValueError("Windows ACL adapter is redirected.")
-    return executable
-
-
-def trusted_powershell_working_directory() -> Path:
-    """Keep native child cwd under the same validated executable authority."""
-    return trusted_powershell().parent
-
-
-def trusted_powershell_environment() -> dict[str, str]:
-    """Isolate native module authority; retain only caller-owned scratch locations.
-
-    Safety-bound allowlist: no inherited module, profile, PATH or OS-root value
-    may redirect the credential-permission tool. TEMP/TMP do not resolve modules.
-    """
-    executable = trusted_powershell()
-    # Windows PowerShell prepends the Program Files module directory when this
-    # value exactly spells its default Modules path. An explicit trailing dot
-    # resolves to the same system directory while suppressing that expansion.
-    modules = str(executable.parent / "Modules") + os.sep + "."
-    environment = {
-        "SystemRoot": str(executable.parents[3]),
-        "PSModulePath": modules,
+    if not (_sddl_token_is_plain(sid) and _sddl_token_is_plain(token)):
+        return False
+    head, marker, dacl = sddl.partition("D:")
+    if not marker or "D:" in dacl or not head.startswith("O:") or head.find("G:", 2) < 3:
+        return False
+    return dacl in {
+        f"{flags}(A;;FA;;;{trustee})" for flags in _WRITTEN_DACL_FLAGS for trustee in (sid, token)
     }
-    for name in ("TEMP", "TMP"):
-        if name in os.environ:
-            environment[name] = os.environ[name]
-    return environment
+
+
+def _build_current_user_dacl(functions: Mapping[str, Any], sid: int) -> Any:
+    """Return a DWORD-aligned ACL buffer holding one full-control allow ACE for ``sid``."""
+
+    if not functions["IsValidSid"](sid):
+        raise _refusal()
+    length = functions["GetLengthSid"](sid)
+    if not _SID_MIN_BYTES <= length <= _SID_MAX_BYTES:
+        raise _refusal()
+    size = (_ACL_HEADER_BYTES + _ACE_FIXED_BYTES + length + 3) & ~3
+    acl = ctypes.create_string_buffer(size)
+    if not functions["InitializeAcl"](acl, size, _ACL_REVISION):
+        raise _refusal()
+    # AddAccessAllowedAceEx copies the SID bytes, so the ACL does not reference the token.
+    if not functions["AddAccessAllowedAceEx"](
+        acl, _ACL_REVISION, _NO_ACE_FLAGS, _FILE_ALL_ACCESS, sid
+    ):
+        raise _refusal()
+    return acl
+
+
+def _require_plain_file(functions: Mapping[str, Any], handle: int) -> None:
+    """Refuse unless the opened object is a regular file with exactly one name."""
+
+    information = _ByHandleFileInformation()
+    if not functions["GetFileInformationByHandle"](handle, ctypes.byref(information)):
+        raise _refusal()
+    if (
+        information.attributes & (_FILE_ATTRIBUTE_DIRECTORY | _FILE_ATTRIBUTE_REPARSE_POINT)
+        or information.links != 1
+    ):
+        raise _refusal()
+
+
+def _write_current_user_dacl(functions: Mapping[str, Any], path: str, sid: int) -> None:
+    acl = _build_current_user_dacl(functions, sid)
+    handle = functions["CreateFileW"](
+        path,
+        _READ_CONTROL | _WRITE_DAC | _FILE_READ_ATTRIBUTES,
+        _FILE_SHARE_ALL,
+        None,
+        _OPEN_EXISTING,
+        _FILE_FLAG_OPEN_REPARSE_POINT,
+        None,
+    )
+    if handle in (None, 0, _INVALID_HANDLE_VALUE):
+        raise _refusal()
+    try:
+        _require_plain_file(functions, handle)
+        # No owner, group or SACL: the owner stays as the OS assigned it (an elevated
+        # administrator's files are owned by BUILTIN\Administrators) and the loader decides
+        # whether that owner is acceptable. The DWORD result is an error code, 0 = success.
+        status = functions["SetSecurityInfo"](
+            handle,
+            _SE_FILE_OBJECT,
+            _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            acl,
+            None,
+        )
+        if status != 0:
+            raise _refusal()
+        # Success is never a status code alone: read the descriptor back through the same
+        # native reader the loader uses, while the handle is still held.
+        sid_text, token = _current_identity(functions)
+        if not _written_dacl_is_exact(_file_sddl(functions, path), sid_text, token):
+            raise _refusal()
+    finally:
+        closed = bool(functions["CloseHandle"](handle))
+    if not closed:
+        raise _refusal()
+
+
+def restrict_file_to_current_user(path: str | os.PathLike[str]) -> None:
+    """Replace the DACL of the regular file ``path`` with a protected current-user-only one.
+
+    Windows only; elsewhere ``ValueError("Windows ACL adapter is unavailable.")``. Every
+    other failure, including any ``ctypes`` exception, is the same fixed ``ValueError``.
+    """
+
+    if sys.platform != "win32":
+        raise ValueError(_ACL_UNAVAILABLE)
+    failed = False
+    try:
+        text = os.fspath(path)
+        if not isinstance(text, str) or not text or "\x00" in text:
+            raise _refusal()
+        functions = _functions()
+        with _process_user_sid(functions) as sid:
+            _write_current_user_dacl(functions, text, sid)
+    except _NATIVE_FAILURES:
+        failed = True
+    if failed:
+        raise _refusal()

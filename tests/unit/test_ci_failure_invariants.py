@@ -1,4 +1,4 @@
-"""CPU invariants for native ACL isolation and bounded stored JSON decoding."""
+"""CPU invariants for the legacy PowerShell helper isolation and bounded stored JSON decoding."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from image_correction import windows_acl_adapter as acl
 from image_correction.correction_review_operator import (
     OperatorReviewError,
     parse_operator_review_decision,
@@ -27,6 +26,7 @@ from image_correction.reviewed_authorizations import (
 )
 from image_correction.reviewed_placement import decode_proposal, strict_placement_json
 from image_correction.reviewed_plan_lineage import decode_lineage
+from tests.unit import legacy_powershell as acl
 
 
 @given(hostile=st.text(alphabet=st.characters(blacklist_categories=("Cs",)), max_size=100))
