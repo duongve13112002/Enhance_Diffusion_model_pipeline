@@ -74,4 +74,54 @@ Delta `e48ed4c9..bef377e2` in worktree `r3-svcres-s6` (branch `r3-svcres-s6-2026
 
 Re-review scope: the changed lines of the new tests, `run_cycle` (if F2a) or `main` (if F2b), and the three document lines.
 
-**RETURN**
+**RETURN** (first review; superseded by the delta review below)
+
+## Delta review (fix round 1)
+
+Delta `e8d5bbe7..73907f42`, fresh Sonnet 5.5 reviewer, round 2 of 2 (decisions 112, 130). Read-only except this file; no Git write; no service, GPU or network started.
+
+**Step 0 (read-only role, decision 336):** no blocking unknown. Plan: read both first reviews, the fix-round section and the delta; run the changed test files once through `test_slot`; probe the harness paths with the repo's own double; at most 3 mutants on a scratch copy. Finish line: one row per brief item 1-7, every first-review finding judged, READY or RETURN.
+
+### Verdict: READY (no P0-P2; three P3 items, nonblocking)
+
+Every first-review finding is fixed at its root: Sonnet F1 (production wiring and release-on-cancel now tested), F2 (a zero-count service is drained and its exit read), F3-F5, and Gemini 1-4.
+
+### Findings (decision 112 format; P3 never fails an attempt)
+
+**D1 (P3, reproduced): the service-info byte bound limits wire bytes, not decoded bytes.**
+- **Where:** `src/image_correction/cold_start_harness.py:778-786` (`SystemRuntime.get`, `response.iter_bytes()`).
+- **Probe:** `.tmp/s6-drev/probe_gzip.py` (a `MockTransport` answering `Content-Encoding: gzip`, 65,251 wire bytes that decode to 64 MiB).
+- **Observed:** the read returns `(200, None)` as designed, but the one chunk is decoded whole first: peak traced memory 141.4 MiB, and the request carried `Accept-Encoding: gzip, deflate` (httpx default). **Expected:** what is held stays near `_MAX_INFO_BYTES`.
+- **Impact:** small. The peer is the harness's own child on loopback, which does not compress; the new test uses uncompressed chunks. The docs sentence "stops at the first chunk that passes `_MAX_INFO_BYTES`" is true for decoded chunks only.
+- **Minimal fix:** read `response.iter_raw()` (no decoding; the service sends identity), or send `Accept-Encoding: identity`.
+
+**D2 (P3, reproduced / reasoned): the interrupt path is exercised for `run_harness` only.**
+- (a) `main`'s `if report["interrupted"]: return 130` (`:1007-1009`) and the write of the partial report before it are untested: a grep of both harness test files finds no `130` and no `main` test with an interrupted run (the only `main` calls are the two refusal tests at lines 559 and 564). Removing that block would return 1 and no test would fail (reasoned from grep; not run as a fourth mutant, to stay within the cap of three). Fix: one test that interrupts a run through `main` and asserts exit 130 plus a report file with `interrupted: true`.
+- (b) `runtime.hardware()` is evaluated in the report dict (`:692`) after the guarded loop. Probe `.tmp/s6-drev/probe_cycle.py` interrupts at each of the 442 side-effect calls of a clean two-cycle run: the report is lost only at the last call (`hardware`). At every other point each started child is killed or drained and closed once, except where the interrupt hits `child.close` itself (the handle is then released by `KILL_ON_JOB_CLOSE`, the Linux guardian, or exit). Impact: a Ctrl-C during the short `nvidia-smi` query after all cycles drops a complete report. Fix: compute `hardware` before the loop, or inside the guarded block.
+
+**D3 (P3, judgement on the brief's question): swallowing a close error in `_release` is acceptable; a trace would be better.**
+- It must not replace the cycle's verdict, and `except Exception` does not swallow `KeyboardInterrupt`. After a swallowed error nothing outlives the harness: Windows `_JobChild.close` attempts `job.close()` in a `finally` even when `process.close()` raises (`KILL_ON_JOB_CLOSE`; `sam3_process_ownership.py:339,465`). Linux `LinuxOwnedProcess.close` refuses only before verified reaping (`linux_process_ownership.py:739`); the guardian then ends the tree when the harness exits, and a failure ends the run at once.
+- Cost: the report says nothing when a close failed on a measured cycle. Optional: a `handles_closed: false` field on the cycle. Left to the PM (the author's Open 1).
+
+### Coverage table (brief items)
+
+| # | Dimension | Result | Evidence |
+|---|---|---|---|
+| 1 | Zero-count service drained, not killed | **Clean** | `_measure` `:515-539`. Probe cases (`probe_cycle.py`): zero-count with a service that ignores the drain -> `drain_timeout` and killed; drain POST timeout -> `drain_timeout` and killed; exit 5 -> `stopped_resident`, not killed; exit 0 -> `measurement_missing`; exit 0 with a tree left -> `child_not_reaped`; child gone before the drain -> `child_exited_before_ready`; every case `closed == 1`. (The drain-500 case shows `killed False` only because the double marks the child drained before it answers; a real child still running is killed by `_end`: reasoned.) Bounds: `drain_timeout_seconds` and `request_timeout_seconds` are required flags (`:937-938`), no source value; `_POLL_SECONDS` bounds no deadline. More than one counted is still refused before the drain. The inconsistency check skips only when `seconds_last` is `None`, which `_block` ties to a zero total (`:410`). Windows: `kill` is `TerminateJobObject` and `close` ends a running tree then closes the job; Linux: guardian `kill`, `close` after verified reaping. |
+| 2 | Interrupt, exit 130 | **Clean in `run_harness`; D2 for `main` and `hardware`** | `run_harness` `:639-675`; mutant C killed; probe over all 442 interrupt points. The window between `run_cycle` returning and `running = 0` could relabel a finished cycle `interrupted` (conservative, no false pass). |
+| 3 | Timeout classes | **Clean** | `is_request_timeout` `:296`. Installed `httpx` 0.28.1 and `httpx2` 2.12.0 (`probe_meta.py`): both `TimeoutException` MROs run `TimeoutException > TransportError > ...` with no builtin `TimeoutError`; `ConnectError` is not a timeout in either (not misread; a `ConnectTimeout` is a timeout and reads `request_timeout`). `httpx2` is a guaranteed import: `requirements.txt:18` `openai==3.13.0` requires `httpx2<3,>=2.7.0`, and `client_dispatch.py` already imports it. Mutant B killed by the timeout cases. |
+| 4 | Streamed service-info read | **Real for wire bytes; D1 for decoded bytes** | `:775-793`; the 1,000-chunk test passes; gzip probe in D1. |
+| 5 | Gauge label rename | **Clean** | The five values equal the fronts' own labels: `sam3_service.py:1088`, `vlm_gateway.py:324`, `embedding_server.py:395` (`endpoint_identity.EMBEDDING_SERVICE`), `dino_server.py:275`, `editor_service.py:2055`. All six `service=` sites carry the new names. A grep of `src tests docs contracts configs scripts tools` finds no consumer of `sam3`/`vlm`/`embedding`/`generation` as a demand label (the `service="sam3"`/`"vlm"` hits in `test_b3_*` are unrelated). Docs and contract name the new values. |
+| 6 | Ownership handles | **Clean (D3)** | `run_cycle` closes in a `finally` after `_measure` for every post-spawn exit; a failed spawn has no handle (`_spawn_windows` closes the job on `BaseException`, `:746-748`). `tree_reaped()` is read before `_release`. |
+| 7 | `gpu_unreadable` | **Clean** | Raised as `HarnessError` in `gpu_used_mib` (`:822-825`). Its only callers are `run_cycle` before spawn (no child exists; `run_harness` records the reason) and `_measure` after the drain (child already exited; closed in `finally`); `hardware()` has its own `ValueError` guard; no caller in the probe module or elsewhere (grep). A missing or stuck `nvidia-smi` stays `None`. |
+| - | Regression in the changed lines | **None found** | Tests below. The reason list, the `interrupted` field and the docs agree with the code (`docs/gpu-execution.md`, `contracts/README.md`, `implementation-notes.md`, `tests/CPU_GPU_TEST_PLAN.md`); schema `service-cold-start-report/1` has no other consumer (grep), so the added field breaks nothing. |
+
+### Evidence
+
+- **Tests (once, through `test_slot`, `-n 2`, worktree `src` on the path, `ANTHROPIC_*` cleared):** `test_cold_start_harness`, `test_service_demand`, `test_service_demand_clients`, `test_json_depth`: `333 passed, 2 warnings in 36.13s`.
+- **Mutants (3, scratch copy, `test_cold_start_harness.py` only; control `155 passed`):** A (the inconsistency comparison runs on a `None` figure) killed; B (drain timeout read as refusal) killed by the timeout-class cases; C (finished cycle not cleared from `running`) killed by the pause-interrupt test. 3 of 3 killed.
+- **Probes:** `probe_cycle.py` (harness paths, 442 interrupt points), `probe_gzip.py` (D1), `probe_meta.py` (library classes).
+- **Not run:** the full suite and Ubuntu CI (rule 111); ruff, format and mypy (the author ran them once; no suspicion); the real `SystemRuntime` spawn, `nvidia-smi` and HTTP, and every Linux path (CPU-only agent); any live cold start.
+- **Cleanup:** `.tmp/s6-drev/` deleted; no process started by me remains.
+
+**READY**
