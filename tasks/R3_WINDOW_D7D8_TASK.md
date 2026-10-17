@@ -143,7 +143,56 @@ D8, in order:
 
 ## Steps
 
-(none yet; waiting for approval)
+### Attempt 1 (Sonnet implementer; PM approved Step 0 with answers Q1-Q5)
+
+Progress log (updated in place):
+
+1. Step 1 reading done. Q1 evidence: `embedding_server.py:546-561` (no role header -> `default_input_kind`; all tracked service profiles say `query`), `managed_embeddings.py:664-671` (Qwen instruction applied when the batch kind is `query`), `knowledge_production.py:343-349` (client formats the instruction itself for `client`). So `client`+`forbid` against a `query`-default service embeds documents as instructed queries and double-wraps queries. **Settled: `server` + `input_kind_header_v1` + `instruction: null`** (`embedding_families.py:178-182`, `knowledge_runtime.py:86-94` allow it for qwen3 external; role evidence is required, `knowledge_production.py:303-309`). Finding for the follow-up task: the tracked `configs/external-knowledge.example.yaml:141,191-192` is `client`+`forbid` and has the same defect against any tracked service profile.
+2. Unknown 3 resolved: `ProjectPaths.resolve` has `require_exists=False` by default (`paths.py:67,102`) and `config.py:11826-11829` does not require the evidence file, so a profile with a placeholder sha and a not-yet-existing evidence path assembles (covered by a test).
+3. Credential (Q4): `SecretLoader._validate_path` and `config._resolve_direct_secret` (`secrets.py:288`, `config.py:11566`) require a direct `.secrets/<name>` child; a dummy under `.tmp/` or `runs/` is **not** accepted. **STOP for the live item: the user must create the owned dummy `.secrets/embedding-service.api-key`** (agents never touch `.secrets/`). Tests use a throwaway root with its own `.secrets/`.
+4. Keyless listener vs bearer key: `embedding_server.py` has no inbound auth code of its own; `service_boundary.load_inbound_security` loads a key only when `inbound_api_key_file` is set (`service_boundary.py:128-133`). Read-only evidence that a keyless listener does not check `Authorization`; the live confirmation is the window's `embedding-probe` step (not run here).
+5. D7 fix: `images_edit_qualification.py:693-698` (`accepts_strength` also requires `not binds_flux_global_projection(binding, local)`).
+6. D7 tests: `test_flux2_global_edit_qualification.py` (`real_global_project`, `test_the_real_plan_never_demands_a_strength_for_the_global_projection` x2 listener lists, `test_the_real_plan_refuses_a_strength_for_the_global_projection`); `test_images_edit_qualification.py::test_the_native_flux_route_keeps_demanding_a_non_default_strength`.
+7. D8: `src/image_correction/external_embedding_probe.py`, `embedding-probe` in `cli.py`, tests `tests/unit/test_external_embedding_probe.py`.
+8. Ruff format/check and mypy ran once (clean, see checks). Docs: `docs/knowledge-platform.md`, `scripts/README.md`, `configs/README.md` done; docs/note entry, implementation-notes entry, this file's report: below / pending.
+9. Pytest and mutants: **gated and not run** (see Checks).
+
+### Checks (attempt 1)
+
+- `ruff format --check` on the 6 changed Python files: `6 files already formatted`; `ruff check`: `All checks passed!` (one `ruff format` and one `ruff check --fix` import sort were applied first).
+- `mypy` on `external_embedding_probe.py`, `cli.py`, `images_edit_qualification.py`, `test_external_embedding_probe.py`: `Success: no issues found in 4 source files`. The flux2 and images_edit test files were not type-checked separately.
+- **Update (PM, same day): the 20,000 MB gate was miscalibrated; new rule = run when no `step.ps1` is running (0 were). Dummy key `.secrets/embedding-service.api-key` now exists (created by the user, decision 425; not opened).** Results of the run that followed:
+  - Focused run (`test_slot`, `-n 2`, 3 files, `-k "probe or real_plan or native_flux_route_keeps or global"`): first run `1 failed, 50 passed, 2 errors`. All three were test faults, no product fault: (a) a 40,000-character text in a parametrize id overflowed the Windows environment variable pytest sets (2 errors) -> explicit `pytest.param(..., id=...)`; (b) the `runs` root case expected `probe_output_invalid` but the existing directory is correctly refused as `probe_output_exists` -> expectation fixed with a comment. Rerun of `test_external_embedding_probe.py`: `24 passed in 10.93s`. After a one-line mypy fix in the flux2 test, `-k real_plan`: `3 passed`. No full-file rerun of the other two files on the final bytes (only a typing assert changed).
+  - **Mutants, 8 of 8 killed** on a scratch copy (script `.tmp/r3-window-d7d8/mutants.py`): M1 drop guard (1 failed), M2 invert guard (1 failed), M3 never accept strength (1 failed, 3 passed), M4 blank sha in CLI output (1 failed), M5 accept existing output dir (1 failed), M6 always plain probe (1 failed), M7 drop credential-leak check (1 failed), M8 skip cleanup after failed write (1 failed). The first M1-M3 pass was invalid (scratch lacked the top-level `requirements*.txt` the `stub_served_runtime_metadata` fixture reads, so they died on a setup error); the script now copies them and M1-M3 were rerun with real assertion failures.
+  - mypy on the two D7 test files: they are not mypy-clean in the repo (98 existing errors: untyped defs, the sibling `test_images_edit_qualification` import, so tests are not part of a mypy gate). The only error from my added lines (`Optional` `images_edit`, flux2 test line 509) was fixed; the new probe test file and the three src files are clean. The images_edit test I added keeps the file's untyped `dev` fixture parameter convention.
+  - Still **not run**: the live steps (07g, embedding-serve, embedding-probe against a real service, knowledge-serve index build) and the full suite (CI).
+- (Superseded) **pytest: `not_run`.** The brief allows pytest only with free RAM >= 20,000 MB. It read 17,524 MB at start and 17,624 and 17,836 MB at the ends of two 10-minute waits; no `step.ps1` was running. I did not bypass the gate. Nothing in the new tests has executed, so every test and its assertions are unproven until run (they may need small fixes).
+- **Mutants: `not_run`** (same gate). Planned and scripted in `.tmp/r3-window-d7d8/mutants.py` (8 mutants): M1 drop the guard, M2 invert it, M3 never accept strength (D7: must die in `-k "real_plan or native_flux_route_keeps"` of the two D7 test files); M4 blank sha in CLI output, M5 accept an existing output directory, M6 always plain probe, M7 drop the credential-leak check, M8 skip cleanup after a failed write (D8: must die in `test_external_embedding_probe.py`).
+- Commands for the PM or next session (when the gate opens, paths absolute, via the limiter): `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/tools/agent-workflow/test_slot.py -- D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m pytest -q -p no:cacheprovider -o pythonpath=<worktree>/src --basetemp <worktree>/.tmp/r3-window-d7d8/base <worktree>/tests/unit/test_external_embedding_probe.py <worktree>/tests/unit/test_flux2_global_edit_qualification.py <worktree>/tests/unit/test_images_edit_qualification.py -k "probe or real_plan or native_flux_route_keeps or global"` then `<venv python> .tmp/r3-window-d7d8/mutants.py <worktree> <worktree>/.tmp/r3-window-d7d8/mut` (env: `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`).
+- Known risks to look at first if a test fails: the loopback double vs the OpenAI SDK `dispatch` transport of the example profile; `copytree` of `configs/` into the throwaway root loading `external-knowledge.example.yaml`; the message regexes (`could not be read`, `extension policy`).
+
+### Configuration audit (attempt 1)
+
+| Item | Source of the value | Validated config / refusal | Example/profile | Override test | Refusal test | Class |
+| --- | --- | --- | --- | --- | --- | --- |
+| D7 strength rule | existing `extension_fields`, `strength`, route fields | existing | dev profile | listener `[seed]` vs `[seed, strength]` (new) | global route + strength refused (new) | no new value |
+| `--probe-text` | CLI option, required | argparse required; empty/blank/NUL/over `max_input_characters` refused | n/a | texts property | invalid-input and argument-error tests | configurable (operator) |
+| `--output-dir` | CLI option, required | must be new, under `runs/`, links/traversal refused | n/a | nested new dirs | exists / outside runs / `runs` root | configurable |
+| `--confirm-live` | CLI flag | required | n/a | pass path | missing flag refused | safety-bound |
+| `--config`, `--project-root` | CLI | profile loader (`load_service_settings` kind `knowledge`) | n/a | forbid and role profiles | managed_local refused | configurable |
+| endpoint, model, dimensions, route, protocol/backend revision, encoding, response limit, retries, timeout, policy, prompt owner, key file | `knowledge.embedding.*` of the profile | existing schema (13 external fields) | `external-knowledge.example.yaml` | two policies | missing key file, wrong model/dimension, unacknowledged role | configurable |
+| `EVIDENCE_FILENAME` `embedding-probe.json` | source constant | n/a | n/a | n/a | n/a | protocol-bound |
+| `EVIDENCE_PROJECT_DIRECTORY` `runs` | source constant | path containment | n/a | n/a | outside-runs test | safety-bound |
+| file mode `0o600`, O_EXCL | source | n/a | n/a | n/a | n/a | safety-bound |
+
+No hidden material default, no unclassified literal, no `defect`.
+
+## Handoff
+
+- **Current status:** code, tests, docs written; Ruff/mypy clean; pytest and mutants **not run** (RAM gate). One live item is blocked on the user: the owned dummy `.secrets/embedding-service.api-key` (the loader accepts only a direct `.secrets/<name>` child, so no `.tmp/` or `runs/` dummy works).
+- **Already done:** Q1 settled (`server` + `input_kind_header_v1` + `instruction: null`, evidence above); unknown 3 resolved (missing evidence path assembles); D7 fix; `embedding-probe`; docs once (knowledge-platform, scripts/configs README, docs/note + index, implementation-notes).
+- **Next agent must:** run the checks and mutants above when free RAM >= 20,000 MB (or the PM waives the gate), fix any test fault; then the window re-run steps in `docs/note/R3-window-d7d8-embedding-probe.md`; queue the tracked-profile follow-up (`dev.yaml`, `linux-h200.yaml`, 8 GB example, and `external-knowledge.example.yaml` which is `client` + `forbid` against `query`-default services).
+- **Must not be repeated:** Step 1 reading; Ruff/mypy on the same bytes.
 
 ## not_run
 

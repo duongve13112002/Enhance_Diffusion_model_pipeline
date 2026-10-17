@@ -59,6 +59,19 @@ Only `float` encoding and the configured model/dimension are accepted. A standar
 
 For the curator API, `knowledge.api.cleanup_timeout_seconds` is a cleanup grace period. When a synchronous store operation outlives it, the response remains discarded and admission capacity stays occupied until the thread actually exits; the middleware does not claim to cancel Python thread work. This prevents overlapping mutation ownership at the cost of capacity remaining unavailable if a dependency never returns.
 
+## Producing the external embedding evidence
+
+`knowledge-serve` loads the hash-bound probe named by `knowledge.embedding.capability_evidence_path/sha256` and refuses to start without a matching file. `embedding-probe` is the standalone producer ([note](note/R3-window-d7d8-embedding-probe.md)):
+
+```powershell
+.venv\Scripts\python.exe -m image_correction embedding-probe --project-root . --config configs/<knowledge profile>.yaml --output-dir runs/<new>/knowledge-embedding --probe-text "<one sentence>" --confirm-live
+```
+
+- It sends one real request (policy `forbid`: one plain call, evidence `openai_embeddings_probe_v2`; policy `input_kind_header_v1`: a `query` and a `document` call, evidence `openai_embeddings_role_probe_v1`, which also proves the service echoed each role and returned different vectors), using the profile's endpoint, model, dimensions, retries, response limit and the `.secrets/` key file. `--probe-text`, `--output-dir` and `--confirm-live` are required; there is no default text.
+- The output directory must be new and under `runs/`; it receives `embedding-probe.json`. The command prints `{status, evidence_path, sha256, ...}` and never edits a profile: the operator rebinds `capability_evidence_path` and `capability_evidence_sha256` (profile loading accepts a not-yet-existing evidence path and any 64-hex placeholder digest, so the probe can run first). Nothing is written when the service answers wrongly, the evidence does not match the profile, or the credential value would appear in the file; a failed write removes what the run created.
+- The probe proves transport, identity and shape only. It is not retrieval-quality evidence.
+- **Prompt owner.** The embedding service applies the Qwen query instruction to every text whose input kind is `query` and treats a request without the role header as `embedding.api.default_input_kind` (all tracked service profiles: `query`). With `prompt_owner: client` plus `forbid`, documents would be embedded as instructed queries and queries would be wrapped twice. Against such a service the knowledge profile therefore sets `prompt_owner: server`, `backend_extension_policy: input_kind_header_v1` and `instruction: null`; `client` plus `forbid` is only coherent for a service whose default kind is `document`.
+
 ## Configuration
 
 `knowledge.store` owns database/blob paths, WAL timeout, transaction size and read/write connection bounds. `knowledge.import_limits` owns JSONL, archive, member, asset, compression, image-pixel and media limits. Its allowed types are limited to UTF-8 plain text, strict JSON and fully verified single-frame PNG/JPEG/WebP images; a type without an implemented structural validator is rejected at configuration load. `knowledge.embedding` owns provider identity, exact model/revision, devices, dtype, token/memory/batch/concurrency/deadline/lifecycle values and local paths or external endpoint evidence. `knowledge.embedding_service` owns the managed HTTP bind, admission, byte/deadline and server lifecycle bounds. `knowledge.index` owns snapshot, candidate/fusion/query/SQLite values, the text projection, the lexical form with its column weights and the rights-class use map ([retrieval](retrieval.md#lexical-forms-and-rights-classes)). `knowledge.bundle` owns projection and size policy. `knowledge.api` owns curator transport, concurrent admission, scan/public bounds, gateway/dev identity and advertised capabilities.
