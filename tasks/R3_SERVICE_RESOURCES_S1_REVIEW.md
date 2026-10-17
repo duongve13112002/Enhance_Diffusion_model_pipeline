@@ -177,3 +177,64 @@ Minimal fix (post-S1, not blocking): in embedding and knowledge add `except asyn
 ### Handoff
 
 Current status: delta review done, **READY**; no file other than this section was edited; scratch `.tmp/s1-drev/` (mutant copy, two probe files, basetemp) is **not deleted**: the delete command was denied by the harness, so the PM removes it; nothing is left running. For the PM: follow-up for the embedding/knowledge (and VLM) outer-cancel form (N1/N2), not a blocker for S1; the 8 ignored local profiles and Ubuntu CI stay the PM's. What must not be repeated: the 651-test run, mutants A-C, the old-source comparison, the hunt (unless the touched bytes change).
+
+## Delta review 2 (Sonnet)
+
+Sonnet 5.5, single pass (decisions 112(4), 130; last round of the chain), read-only except this section. Scope: `git diff 167ae7c4 16d3d7f4` (embedding, knowledge, VLM gateway, the accounting and VLM tests, the docs). **Verdict: READY.** No P0-P2; no concrete wrong outcome found. Four P3 notes (three test-sensitivity gaps proved by mutants, one reasoned bound).
+
+### Per-item status
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Embedding and knowledge: outer cancel holds the slot until the work stops | **clean** | Embedding `_stop_owned` (`embedding_server.py:280-292`): `task.cancel()`, bounded wait, then `while not task.done(): suppress(CancelledError): await shield(task)`; the `finally` decrement (`276-278`) runs only after the task is done, on every exit (a task exception propagates out of `_stop_owned`, but the task is done by then). Knowledge (`knowledge_api.py:586-591`): `task.cancel()`, `_drain_task_nonabandoning` (survives repeated cancels, `163-179`), re-raise, then the `finally`. Past `cleanup_timeout_seconds` the slot stays taken (stubborn double, `test_a_cancelled_caller_keeps_the_slot_until_its_work_has_stopped`), same as DINO and OCR. |
+| 1a | Any path where the slot is never returned | **none found** | The count is taken with no await before the `try` (embedding `255-259`, knowledge `548-552`); the only way not to return it is a work task that never ends. Embedding's `_serve` and knowledge's `_serve` are cancellable at every await (a cancelled `to_thread` await returns at once), so the task ends; a task that really ignores cancel keeps the slot by design (the stubborn row). A task cancelled from inside (knowledge `_shutdown_owned_requests`) makes the shield raise `CancelledError` in the handler: the new branch finds the task done, drains nothing, re-raises, releases once (same outcome as before the change). |
+| 1b | Shutdown with S2's drain | **clean, reasoned** | S2 (`POST /v1/drain`) is not in this tree. Knowledge shutdown (`_shutdown_owned_requests`) cancels the tracked tasks and drains them; the handler's drain waits on the same task, neither waits on the other, so no cycle. Embedding has no tracked set; uvicorn's cancel reaches the handler, which cancels and waits for its own task. A drain that waits for `count == 0` now waits for the real work, which is the point; it ends when the work stops. A stubborn task blocks shutdown in DINO, OCR, knowledge (already) and embedding (new); it is the stated rule and not reachable with cancellable awaits. |
+| 2 | VLM gateway hand-off | **clean**, one P3 bound (N4) | See the proof below. |
+| 3 | Property | **clean** | `_in_bounds` (`test_service_admission_accounting.py:165-169`) asserts `running <= count <= CAP` on the real middlewares; `Script.app` counts `/work` only; the gates open in a `finally` (`196-199`) and in the cancel test (`324-325`), so a failed bound cannot hang the loop. `explore` hunt: committed file under `--hypothesis-profile=explore` plus a scratch copy of `_drive` at `max_examples=400`, `derandomize=False`, no deadline, four services: **52 passed** in 367 s. The committed test pins `max_examples=25`, so the `explore` profile does not widen it (N2). |
+| 4 | Editor `requests_active` | **clean** | `CapacitySnapshot` rejects `requests_free != max(0, limit - requests_active)` (`service_signals.py:84-85`), so the derived value is forced. The sentence in `contracts/README.md` is true: `/v1/service-info` returns the top-level `active_endpoint_requests: endpoint_admission.active` (`editor_service.py:2077`, not in this diff). The `signals.capacity` block there carries the derived value. |
+| 5 | Regression in changed lines, docs | **clean** | 166 tests pass. `embedding_server.py` timeout branch now waits for the task through the same helper (a stubborn embedding task delays the 504, as DINO does). N5 separator restored (`contracts/README.md:44`). The `implementation-notes.md` and `contracts/README.md` sentences match the code. |
+
+### VLM gateway proof (`vlm_gateway.py:326-387`)
+
+- **Release exactly once, every ending.** `release_now` is set `False` only in the one branch that registers `return_slot` (`358-364`: `cancel.set()`, `release_now = False`, `add_done_callback`, `raise`; no await, nothing that can raise between the three). Success, 400, 413, `ServiceBusyError`, lease conflict, stranded, `QwenServiceError`, `httpx.HTTPError`: `release_now` stays `True`, the `finally` decrements once, the callback is never registered. Cancel or the `asyncio.timeout` 504: the shield raises `CancelledError`, the callback owns the single decrement, the `finally` skips it. A cancel before `forwarding` exists (body read, validation): `release_now` is `True`, the `finally` releases. The callback decrements first and then retrieves the exception (`worker.exception()` cannot raise on a done, non-cancelled future), so an exception inside it cannot skip the release and no "never retrieved" log appears. If `forwarding` is already done at registration, the loop calls the callback on the next iteration (once).
+- **Probe (reproduced).** Cap 1, handler cancelled while the thread is held, then the thread ends in `ok`, `QwenServiceError`, `RuntimeError`: `requests_active` is 1 while held, a second request gets `429`, and it returns to 0 once (never negative) in all three; 150 random cancel-versus-completion races end at 0 with no drift (`.tmp/s1-drev2/test_vlm_probe.py`, 4 passed).
+- **The thread ends: bound.** Streaming is refused (`vlm_gateway.py:467-481`), so the reply is one body. The thread runs `pool.lease(deadline, cancel_event)` (start bounded by `deadline` and the cancel event, `qwen_service.py:470-533`; the resident path waits at most to `deadline`, `422-438`), then `post_to_replica` with `httpx.Timeout(remaining)` where `remaining = deadline - clock()` (`vlm_gateway.py:402-408`; `Timeout(x)` sets connect, read, write and pool to `x`, checked on httpx 0.28.1). The deadline is `clock() + settings.request_timeout_seconds` taken at admission, so the gateway profile key `request_timeout_seconds` (720 s in `configs/services/vlm-b3.example.yaml:144`) bounds the call; a silent or hung replica ends at about that deadline. After it, the last lease exit may stop the server inside the thread (`lease` `finally`, `_stop_locked(deadline=shutdown_deadline)`), bounded by `2 * shutdown_timeout_seconds` (`maximum_stop_seconds`). A cancelled caller therefore holds the slot for the real remaining work (the GPU is busy; that is the intent) and for no longer than the deadline plus the stop window.
+- **Hung upstream rated.** A replica that dribbles bytes (a byte per read window, up to `max_response_bytes`) is not bounded by a total deadline (the read timeout is per read; `iter_bytes` has no deadline check). With streaming refused and llama.cpp writing a non-streaming body at once, I found no producer: P3 (N4), no concrete wrong outcome.
+
+### Findings (all P3, none blocks)
+
+- **N1 - P3 - test gap, `reproduced` (mutant A).** Bug class: release-on-every-ending test coverage. `vlm_gateway.py:336-340`: mutant "`return_slot` decrements only when the worker did not fail" (`if worker.cancelled() or worker.exception() is None: active -= 1`) **survives** all 166 committed tests (the committed cancel test ends the thread with success only). It is killed by my probe (`[error]`, `[exception]`). Impact: a future edit could leak the slot after a cancelled caller and a failing upstream, undetected. Minimal fix: parametrize `test_a_cancelled_caller_does_not_free_the_slot_of_a_running_upstream_call` over a thread that returns, raises `QwenServiceError`, raises another exception.
+- **N2 - P3 - test sensitivity, `reproduced` (mutant B).** `embedding_server.py:263-264`: mutant "timeout branch only `task.cancel()`, no wait" **survives** the committed accounting file (48 passed): the deterministic tests cancel the caller, not the deadline, for `stubborn`, and the property's `max_examples=25` (derandomized) never draws `start stubborn` plus `tick`. A 400-example hunt kills it (`AssertionError: (1, 0)`, running 1, count 0). Impact: the second-cancel-frees-early claim in the report has no deterministic test. Minimal fix: add the `stubborn` row to `test_every_ending_of_a_request_returns_the_count_to_zero` or a deadline variant of the cancel test, asserting `(count, running) == (1, 1)` after the 504 and `(0, 0)` after the gate opens.
+- **N3 - P3 - test gap, `reproduced` (mutant C).** `knowledge_api.py:586-591`: mutant `return` instead of `raise` (swallows the caller's cancel) **survives** the accounting and knowledge API tests (140 passed). The code is right; nothing asserts that the cancel is re-raised. Minimal fix: in the cancel test assert the client task was cancelled (`client.cancelled()` or the `CancelledError` from the middleware) for both services.
+- **N4 - P3 - bound, `reasoned`.** `vlm_gateway.py:189,405-408`: the upstream timeout is per phase, not a total deadline (see above). Not reachable with the current gateway; optional hardening is a deadline check in the `iter_bytes` loop.
+- **Doc nit (not a finding).** `contracts/README.md` could name `active_endpoint_requests` as the real editor count, and the Admission bullet could say that a VLM `requests_active` can read 1 after a `504` until the upstream thread ends (today only in `implementation-notes.md` and the task report).
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| Changed test files (`test_service_admission_accounting.py`, `test_wp12_vlm.py`) through `test_slot`, `-n 2`, worktree `src` first (origin printed under the worktree), `ANTHROPIC_*` empty | `166 passed` |
+| `--hypothesis-profile=explore` hunt (scratch `_drive`, 400 examples, 4 services, plus the committed file) | `52 passed`, 367 s |
+| Probe: VLM cancel then ok/error/exception, cap-1 refusal, 150 random cancel-vs-completion races | `4 passed` (first run failed on my own probe: cap 2 let the second request run the raising thread; fixed to cap 1) |
+| Mutants on the scratch copy `.tmp/s1-drev2/mut` (`image_correction.__file__` printed under it before the runs) | A survives committed tests (killed by probe); B survives committed tests (killed by 400-example hunt); C survives. Three of three survive the committed tests: N1-N3 |
+| ruff, mypy, full suite, Linux, GPU, a real socket, uvicorn shutdown | `not_run` (no concrete suspicion; the implementer's runs stand; CI is canonical) |
+
+### Coverage
+
+| Dimension | Status |
+|---|---|
+| Correctness, embedding and knowledge release | clean |
+| Failure, cancel and exception paths (VLM callback) | clean, proved and probed |
+| Lifecycle, shutdown and drain | clean (reasoned; S2 absent) |
+| Property on the real middlewares, no hang | clean (N2 sensitivity) |
+| Editor `requests_active` doc | clean |
+| Security, secrets, authorization | clean (no changed line touches them) |
+| Configuration audit | clean (no new literal; `request_timeout_seconds` and `cleanup_timeout_seconds` are profile values) |
+| Tests | P3 gaps N1-N3 |
+| Docs vs code | clean (doc nit) |
+
+### Handoff
+
+- **Current status:** delta review 2 done, **READY**; no file other than this section was edited; the scratch `.tmp/s1-drev2/` is removed at the end of this pass (see the final reply); nothing is left running.
+- **For the PM:** N1-N3 are optional hardening of three tests (about ten lines), not blockers; N4 is a post-S1 note. Ubuntu CI and the local profiles stay the PM's.
+- **What must not be repeated:** the 166-test run, the 52-test hunt, the three mutants, unless the bytes change.
