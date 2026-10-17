@@ -542,10 +542,8 @@ def test_base_service_and_route_binding_contract(
         assert len(verified_bundles) == 1
         # Admission state is ready before the first request, without a model load.
         assert len(admission_loads) == 1
-        # The child budgets are the admitted envelope, not the raw profile numbers.
-        assert backend_budgets[0]["gpu_id"] == 0
-        assert 0 < backend_budgets[0]["effective_vram_budget_gb"] <= 6.0
-        assert 0 < backend_budgets[0]["effective_ram_budget_gb"] <= 16.0
+        # B3: the child reads the declared byte budgets itself; only the GPU slot is passed.
+        assert backend_budgets == [{"gpu_id": 0}]
     finally:
         if managed_service is not None:
             managed_service.close(timeout_seconds=5.0)

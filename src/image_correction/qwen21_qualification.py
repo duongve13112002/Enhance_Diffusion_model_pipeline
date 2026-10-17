@@ -187,7 +187,6 @@ from .qwen_prompt_contract import QwenPromptContract
 from .qwen_smoke import _gpu_memory_snapshot
 from .references import ReferenceRole
 from .resource_envelope import (
-    GIB_BYTES,
     ResourceEnvelope,
     ResourceEnvelopeEvidence,
     ResourceInventoryProbe,
@@ -2603,6 +2602,8 @@ def _backend_config(
     root: Path, paths: object, local: LocalEditorSettings, envelope: ResourceEnvelope
 ) -> Qwen21BackendConfig:
     assert envelope.effective_device_vram_bytes is not None and local.gpu_ids is not None
+    if envelope.per_worker_host_ram_bytes != cast(Any, local.resources).ram_budget_bytes:
+        raise Qwen21QualificationError("Qwen resource admission evidence differs")
     try:
         # R2 P4a (D3): the verified GGUF bundle or the reviewed safetensors package.
         bundle = (
@@ -2617,8 +2618,6 @@ def _backend_config(
             bundle,
             local,
             gpu_id=local.gpu_ids[0],
-            effective_vram_budget_gb=envelope.effective_device_vram_bytes / GIB_BYTES,
-            effective_ram_budget_gb=envelope.per_worker_host_ram_bytes / GIB_BYTES,
         )
     except (LocalEditorError, EditorModelPackageError) as error:
         raise Qwen21QualificationError("Qwen artifacts or settings are unavailable") from error
@@ -2699,9 +2698,10 @@ def _service_config_sha256(resolved: object) -> str:
         "worker_kill_seconds": local.worker_kill_seconds,
         "worker_max_frame_bytes": local.worker_max_frame_bytes,
         "worker_cpu_threads": local.worker_cpu_threads,
-        "ram_budget_gb": local.weellm_ram_budget_gb,
-        "vram_budget_gb": local.weellm_vram_budget_gb,
-        "vram_reserve_gb": local.weellm_vram_reserve_gb,
+        # B3: the byte budgets (the pre-B3 GB floats are gone, so old digests are stale).
+        "ram_budget_bytes": cast(Any, local.resources).ram_budget_bytes,
+        "vram_budget_bytes": local.vram_budget_bytes,
+        "vram_reserve_bytes": cast(Any, local.resources).gpu_reserve_bytes,
     }
     if isinstance(resolved, ResolvedRuntimeSettings):
         test_identity = loopback_test_security_identity(resolved)

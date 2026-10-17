@@ -31,6 +31,8 @@ from image_correction.gpu_lease import (
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.paths import ProjectPaths
+from image_correction.resource_admission import admit_free
+from image_correction.resource_envelope import ResourceInventoryProbe, discover_resource_inventory
 from image_correction.resources import (
     ResourceFootprint,
     ResourceManager,
@@ -85,6 +87,8 @@ class QwenServerConfig:
     split_mode: str | None = None
     tensor_split: tuple[float, ...] | None = None
     main_gpu: int | None = None
+    # ``vision.resources.cpu_threads`` as ``--threads`` (B3); None leaves the llama.cpp default.
+    cpu_threads: int | None = None
 
     def validate(self, paths: ProjectPaths) -> QwenServerConfig:
         """Return this config after proving its types, bounds and containment."""
@@ -102,9 +106,9 @@ class QwenServerConfig:
         if not self.model_alias or len(self.model_alias) > 128:
             raise ValueError("Qwen model alias is invalid")
         integer_bounds = (
+            # Artifact-bound: the pinned GGUF's ``qwen35.context_length`` (B3 R11).
             (self.context_size, 1_024, 262_144),
             (self.parallel_slots, 2, 16),
-            (self.gpu_layers, 0, 1_000),
             (self.image_min_tokens, 1, 16_384),
             (self.image_max_tokens, 1, 16_384),
         )
@@ -113,6 +117,13 @@ class QwenServerConfig:
             for value, minimum, maximum in integer_bounds
         ):
             raise ValueError("Qwen server resource setting is invalid")
+        # llama.cpp offloads at most the model's layers: no source ceiling (decision 315).
+        if type(self.gpu_layers) is not int or self.gpu_layers < 0:
+            raise ValueError("Qwen server resource setting is invalid")
+        if self.cpu_threads is not None and (
+            type(self.cpu_threads) is not int or self.cpu_threads < 1
+        ):
+            raise ValueError("Qwen server CPU thread count is invalid")
         if self.image_min_tokens > self.image_max_tokens:
             raise ValueError("Qwen image token range is invalid")
         if type(self.thinking) is not bool or type(self.reasoning_budget_tokens) is not int:
@@ -206,6 +217,8 @@ class QwenServerConfig:
         ]
         if self.device is not None:
             command.extend(("--device", self.device))
+        if self.cpu_threads is not None:
+            command.extend(("--threads", str(self.cpu_threads)))
         if self.split_mode is not None:
             command.extend(("--split-mode", self.split_mode))
         if self.tensor_split is not None:
@@ -218,6 +231,65 @@ class QwenServerConfig:
 
 ProcessFactory = Callable[..., subprocess.Popen[bytes]]
 ReadinessProbe = Callable[[str, str, float], bool]
+
+
+class QwenSizingError(QwenServiceError):
+    """A replica start refused or stopped by the ``cap: none`` sizing check (B3)."""
+
+    def __init__(self, reason: StartupReason) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True, slots=True)
+class QwenReplicaSizing:
+    """``vision.resources`` of one llama-server process (``cap: none``, B3, Q4).
+
+    llama.cpp has no allocator cap, so the budget only sizes: before spawn every GPU of the
+    replica must have budget plus reserve free and the host its RAM budget available; after
+    readiness the replica's board-use delta on each GPU must stay within budget plus reserve.
+    The check attributes the delta to this replica because the GPU lease (``time_shared``) or
+    the host set (``exclusive``) keeps every other project service off those GPUs meanwhile.
+    """
+
+    gpu_ids: tuple[int, ...]
+    vram_budget_bytes: Mapping[int, int]
+    vram_reserve_bytes: int
+    ram_budget_bytes: int
+    probe_timeout_seconds: float
+    inventory_probe: ResourceInventoryProbe = discover_resource_inventory
+
+    def admit(self) -> dict[int, int]:
+        """Refuse a start without room; return each GPU's board use before spawn."""
+
+        inventory = self.inventory_probe(self.probe_timeout_seconds, bool(self.gpu_ids))
+        if inventory.host.available_bytes < self.ram_budget_bytes:
+            raise QwenSizingError("resource_limited")
+        by_id = {item.device_id: item for item in inventory.devices}
+        used: dict[int, int] = {}
+        for gpu in self.gpu_ids:
+            device = by_id.get(gpu)
+            if device is None or not admit_free(
+                self.vram_budget_bytes[gpu], self.vram_reserve_bytes, device.available_bytes
+            ):
+                raise QwenSizingError("resource_limited")
+            used[gpu] = device.total_bytes - device.available_bytes
+        return used
+
+    def verify(self, used_before: Mapping[int, int]) -> None:
+        """Refuse a ready replica whose board-use delta exceeds budget plus reserve."""
+
+        if not self.gpu_ids:
+            return
+        inventory = self.inventory_probe(self.probe_timeout_seconds, True)
+        by_id = {item.device_id: item for item in inventory.devices}
+        for gpu in self.gpu_ids:
+            device = by_id.get(gpu)
+            if device is None:
+                raise QwenSizingError("vlm_budget_exceeded")
+            delta = device.total_bytes - device.available_bytes - used_before[gpu]
+            if delta > self.vram_budget_bytes[gpu] + self.vram_reserve_bytes:
+                raise QwenSizingError("vlm_budget_exceeded")
 
 
 def _default_process_factory(
@@ -280,9 +352,11 @@ class QwenServerSupervisor:
         wait: Callable[[float], None] = time.sleep,
         gpu_lease: tuple[GpuLeaseManager, tuple[int, ...]] | None = None,
         residency: tuple[ResourceManager, str] | None = None,
+        sizing: QwenReplicaSizing | None = None,
     ) -> None:
         self._paths = paths
         self._config = config.validate(paths)
+        self._sizing = sizing
         self._process_factory = process_factory
         self._readiness_probe = readiness_probe
         self._clock = clock
@@ -493,6 +567,8 @@ class QwenServerSupervisor:
                     else min(lease_limit, deadline)
                 )
                 lease_done = self._clock() if timed else None
+                startup_reason = "resource_limited"
+                used_before = None if self._sizing is None else self._sizing.admit()
                 startup_reason = "child_spawn_failed"
                 self._process = self._process_factory(
                     self._config.command(),
@@ -525,6 +601,9 @@ class QwenServerSupervisor:
                         self._config.model_alias,
                         min(self._config.probe_timeout_seconds, remaining),
                     ):
+                        if self._sizing is not None and used_before is not None:
+                            startup_reason = "vlm_budget_exceeded"
+                            self._sizing.verify(used_before)
                         return
                     remaining = effective_deadline - self._clock()
                     if remaining > 0:
@@ -536,6 +615,8 @@ class QwenServerSupervisor:
                     startup_reason = "gpu_lease_timeout"
                 elif isinstance(error, GpuLeaseConflictError):
                     startup_reason = "gpu_lease_conflict"
+                elif isinstance(error, QwenSizingError):
+                    startup_reason = error.reason
                 outcome = startup_reason
                 emit_failure("model_load", descendant=True, reason=startup_reason)
                 self._stop_locked(deadline=shutdown_deadline)
@@ -844,11 +925,31 @@ def qwen_replica_configs(
     )
 
 
+def qwen_replica_sizing(
+    vision: Any, gpu_ids: tuple[int, ...], inventory_probe: ResourceInventoryProbe
+) -> QwenReplicaSizing:
+    """The ``cap: none`` sizing check of one replica from ``vision.resources`` (B3)."""
+
+    resources = vision.resources
+    timeout = vision.resource_probe_timeout_seconds
+    if resources is None or timeout is None:
+        raise ValueError("managed Qwen resources are not configured")
+    return QwenReplicaSizing(
+        gpu_ids=gpu_ids,
+        vram_budget_bytes={gpu: resources.gpu_vram_budget_bytes[gpu] for gpu in gpu_ids},
+        vram_reserve_bytes=resources.gpu_reserve_bytes,
+        ram_budget_bytes=resources.ram_budget_bytes,
+        probe_timeout_seconds=float(timeout),
+        inventory_probe=inventory_probe,
+    )
+
+
 def managed_qwen_supervisor_pool(
     resolved: object,
     *,
     process_factory: ProcessFactory = _default_process_factory,
     readiness_probe: ReadinessProbe = _default_readiness_probe,
+    inventory_probe: ResourceInventoryProbe = discover_resource_inventory,
 ) -> QwenSupervisorPool:
     """Build the validated managed topology without starting any process."""
 
@@ -885,12 +986,11 @@ def managed_qwen_supervisor_pool(
         footprint = ResourceFootprint(
             ram_bytes=spec.ram_bytes, vram_bytes=spec.vram_bytes, cpu_threads=spec.cpu_threads
         )
-    groups: tuple[tuple[int, ...], ...] = ()
-    if manager is not None:
-        # Replica ``i`` occupies ``replica_device_groups()[i]`` (the config order).
-        groups = vision.replica_device_groups()
-        if len(groups) != len(configs):
-            raise ValueError("managed Qwen GPU lease groups do not match its replicas")
+    # Replica ``i`` occupies ``replica_device_groups()[i]`` (the config order); a CPU replica
+    # occupies no GPU.
+    groups = vision.replica_device_groups() or ((),)
+    if len(groups) != len(configs):
+        raise ValueError("managed Qwen GPU lease groups do not match its replicas")
     supervisors = tuple(
         QwenServerSupervisor(
             paths,
@@ -899,6 +999,7 @@ def managed_qwen_supervisor_pool(
             readiness_probe=readiness_probe,
             gpu_lease=None if manager is None else (manager, groups[index]),
             residency=None if residency is None else (residency, f"qwen-replica-{index}"),
+            sizing=qwen_replica_sizing(vision, groups[index], inventory_probe),
         )
         for index, config in enumerate(configs)
     )
@@ -985,7 +1086,7 @@ def managed_qwen_server_configs(resolved: object) -> tuple[QwenServerConfig, ...
         raise ValueError("external Qwen endpoints are not managed local processes")
     base = _managed_qwen_base_config(resolved)
     strategy = vision.server_strategy or "replicated"
-    devices = vision.server_gpu_devices or ((vision.server_device,) if vision.server_device else ())
+    devices = vision.server_gpu_devices or ()
     if strategy == "replicated":
         if not devices:
             return (replace(base, device=None),)
@@ -1072,4 +1173,5 @@ def _managed_qwen_base_config(resolved: object) -> QwenServerConfig:
         poll_interval_seconds=vision.readiness_poll_interval_seconds,
         probe_timeout_seconds=vision.readiness_probe_timeout_seconds,
         mmproj_offload=vision.mmproj_offload,
+        cpu_threads=None if vision.resources is None else vision.resources.cpu_threads,
     ).validate(paths)

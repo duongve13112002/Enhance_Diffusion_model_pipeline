@@ -285,7 +285,13 @@ class _SdxlLoadFixture:
             lambda _paths, *, snapshot_path, **_kwargs: snapshot_path,
         )
         # Labelled Torch global-state double: the loader requires an owned precision surface.
-        torch = SimpleNamespace(backends=precision_backends(), float16="float16-dtype")
+        # The B3 allocator cap runs before the pin check: an empty 8 GiB device double.
+        cuda = SimpleNamespace(
+            memory_allocated=lambda _index: 0,
+            get_device_properties=lambda _index: SimpleNamespace(total_memory=8 << 30),
+            set_per_process_memory_fraction=lambda _fraction, _index: None,
+        )
+        torch = SimpleNamespace(backends=precision_backends(), float16="float16-dtype", cuda=cuda)
         return SdxlDiffusersBackend(
             backend_config(root),
             torch_loader=lambda: torch,  # type: ignore[arg-type,return-value]

@@ -508,9 +508,10 @@ def test_openai_images_central_schema_cross_field_failures(
 WEELLM_LABEL = f"weellm:{WEELLM_REVISION}"
 BUDGET = {
     "backend": "flux2_klein_native_mask",
-    "weellm_vram_budget_gb": 6.0,
-    "weellm_vram_reserve_gb": 1.0,
-    "weellm_ram_budget_gb": 16.0,
+    # B3 bytes: the VRAM budget excludes the reserve (the former 6.0 GiB minus 1.0 GiB).
+    "vram_budget_bytes": 5 << 30,
+    "vram_reserve_bytes": 1 << 30,
+    "ram_budget_bytes": 16 << 30,
     "weellm_prefetch": False,
     "weellm_cache_to_ram": False,
 }
@@ -531,7 +532,7 @@ def weellm_payload(**overrides: Any) -> dict[str, Any]:
 def test_weellm_evidence_records_the_listener_budget() -> None:
     evidence = OpenAIImagesEditCapabilityEvidence.model_validate(weellm_payload())
     assert evidence.managed_listener_budget is not None
-    assert evidence.managed_listener_budget.weellm_ram_budget_gb == 16.0
+    assert evidence.managed_listener_budget.ram_budget_bytes == 16 << 30
 
 
 @pytest.mark.parametrize(
@@ -551,9 +552,15 @@ def test_weellm_evidence_records_the_listener_budget() -> None:
             {"data_boundary": "third_party", "model_variant": "operator-declared"},
             "another backend or data boundary",
         ),
-        ({"managed_listener_budget": {**BUDGET, "weellm_vram_budget_gb": 0.5}}, "range"),
-        ({"managed_listener_budget": {**BUDGET, "weellm_vram_reserve_gb": 5.5}}, "range"),
-        ({"managed_listener_budget": {**BUDGET, "weellm_ram_budget_gb": 3.0}}, "range"),
+        ({"managed_listener_budget": {**BUDGET, "vram_budget_bytes": (1 << 30) - 1}}, "range"),
+        ({"managed_listener_budget": {**BUDGET, "vram_reserve_bytes": 0}}, "range"),
+        ({"managed_listener_budget": {**BUDGET, "ram_budget_bytes": (4 << 30) - 1}}, "range"),
+        ({"managed_listener_budget": {**BUDGET, "ram_budget_bytes": 16.0}}, "ram_budget_bytes"),
+        # A pre-B3 GB record is refused, not reinterpreted.
+        (
+            {"managed_listener_budget": {**BUDGET, "weellm_vram_budget_gb": 6.0}},
+            "weellm_vram_budget_gb",
+        ),
         ({"managed_listener_budget": {**BUDGET, "weellm_cache_to_ram": 1}}, "cache_to_ram"),
         ({"managed_listener_budget": {**BUDGET, "weellm_prefetch": "no"}}, "weellm_prefetch"),
         ({"managed_listener_budget": {**BUDGET, "backend": "sdxl_inpainting"}}, "backend"),
@@ -649,9 +656,9 @@ def test_managed_route_refuses_evidence_recorded_with_other_listener_budgets(
         (route, listener)
     ]
     for change in (
-        {"weellm_vram_budget_gb": 5.0},
-        {"weellm_vram_reserve_gb": 1.5},
-        {"weellm_ram_budget_gb": 24.0},
+        {"vram_budget_bytes": 4 << 30},
+        {"vram_reserve_bytes": 3 << 29},
+        {"ram_budget_bytes": 24 << 30},
         {"weellm_prefetch": True},
     ):
         with pytest.raises(ExternalServiceConfigurationError, match="other listener budgets"):

@@ -379,7 +379,7 @@ def test_flux_loader_refuses_an_uncovered_or_linked_ram_cache_before_loading(
 
     with pytest.raises(LocalEditorError, match="RAM cache exceeds") as starved:
         _load_pinned_weellm_pipeline(
-            replace(config, ram_budget_gb=1e-12), pipeline_name="Flux2KleinPipeline"
+            replace(config, ram_budget_bytes=1), pipeline_name="Flux2KleinPipeline"
         )
     assert starved.value.code == "resource_limited"
     monkeypatch.setattr(flux2_editor_module.os.path, "islink", lambda _path: True)
@@ -888,9 +888,10 @@ def backend_config(root: Path) -> Flux2BackendConfig:
         enable_vae_slicing=True,
         prefetch=True,
         cache_to_ram=False,
-        vram_budget_gb=1.5,
-        vram_reserve_gb=0.25,
-        ram_budget_gb=4.0,
+        # The budget excludes the reserve (B3): WeeLLM streams 1.25 GiB.
+        vram_budget_bytes=5 << 28,
+        vram_reserve_bytes=1 << 28,
+        ram_budget_bytes=4 << 30,
     )
 
 

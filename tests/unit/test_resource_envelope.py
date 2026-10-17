@@ -14,22 +14,17 @@ from pydantic import ValidationError
 from image_correction import resource_envelope as resource_envelope_module
 from image_correction.resource_envelope import (
     GIB_BYTES,
-    MAX_CAPACITY_BYTES,
     MAX_GPU_DEVICE_COUNT,
     MAX_MEMINFO_BYTES,
     DeviceMemory,
     DeviceResourceBudget,
     HostMemory,
-    ResourceAdjustment,
-    ResourceAdjustmentCode,
-    ResourceAdjustmentEvidence,
     ResourceAdmissionError,
     ResourceEnvelope,
     ResourceEnvelopeEvidence,
     ResourceInventory,
     ResourceProbeError,
     evaluate_resource_envelope,
-    gib_to_bytes,
     parse_linux_meminfo,
     parse_nvidia_smi_memory,
     probe_host_memory,
@@ -61,25 +56,17 @@ def _evaluate(
     inventory: ResourceInventory,
     *,
     selected_device_ids: tuple[int, ...] = (0,),
-    minimum_host_ram_gb: float = 4.0,
-    minimum_device_vram_gb: float = 1.0,
-    maximum_ram_fraction: float = 0.85,
-    maximum_vram_fraction: float = 0.85,
-    requested_host_ram_gb: float | None = 16.0,
-    requested_device_vram_gb: float | None = 6.0,
-    device_vram_reserve_gb: float | None = 1.0,
+    worker_ram_budget_bytes: int = 16 * GIB_BYTES,
+    device_vram_budget_bytes: int | None = 5 * GIB_BYTES,
+    device_vram_reserve_bytes: int = GIB_BYTES,
     host_worker_count: int = 1,
-):
+) -> ResourceEnvelope:
     return evaluate_resource_envelope(
         inventory,
         selected_device_ids=selected_device_ids,
-        minimum_host_ram_gb=minimum_host_ram_gb,
-        minimum_device_vram_gb=minimum_device_vram_gb,
-        maximum_ram_fraction=maximum_ram_fraction,
-        maximum_vram_fraction=maximum_vram_fraction,
-        requested_host_ram_gb=requested_host_ram_gb,
-        requested_device_vram_gb=requested_device_vram_gb,
-        device_vram_reserve_gb=device_vram_reserve_gb,
+        worker_ram_budget_bytes=worker_ram_budget_bytes,
+        device_vram_budget_bytes=device_vram_budget_bytes,
+        device_vram_reserve_bytes=device_vram_reserve_bytes,
         host_worker_count=host_worker_count,
     )
 
@@ -237,13 +224,6 @@ def test_gpu_parser_rejects_invalid_capacity_and_encoding(output: bytes, error: 
         parse_nvidia_smi_memory(output)
 
 
-def test_resource_gib_conversion_rejects_positive_sub_byte_values() -> None:
-    with pytest.raises(ValueError, match="below one byte"):
-        gib_to_bytes(1 / (GIB_BYTES * 2))
-    with pytest.raises(ValueError, match="exceeds"):
-        gib_to_bytes((MAX_CAPACITY_BYTES + 1) / GIB_BYTES)
-
-
 def test_nvidia_inventory_parser_and_probe_timeout_are_redacted() -> None:
     devices = parse_nvidia_smi_memory(b"0, 8192, 7168\n2, 24576, 20480\n")
     assert devices == (
@@ -288,8 +268,9 @@ def test_nvidia_probe_rejects_nonzero_duplicate_empty_and_oversized_results() ->
         probe_nvidia_gpu_memory(1.0, executable_finder=lambda _name: None)
     with pytest.raises(ValueError, match="timeout"):
         probe_nvidia_gpu_memory(0.0)
-    with pytest.raises(ValueError, match="timeout"):
-        probe_nvidia_gpu_memory(60.01)
+    # B3 (decision 315): the former 60 s ceiling is gone; a long profile deadline is accepted.
+    with pytest.raises(ResourceProbeError, match="unavailable"):
+        probe_nvidia_gpu_memory(600.0, executable_finder=lambda _name: None)
     with pytest.raises(ResourceProbeError, match="unavailable"):
         probe_nvidia_gpu_memory(
             1.0,
@@ -406,168 +387,131 @@ def test_managed_cuda_rejects_ambiguous_ambient_device_mapping(
     validate_managed_cuda_environment({"CUDA_DEVICE_ORDER": "PCI_BUS_ID"})
 
 
-@pytest.mark.parametrize("fraction", [float("nan"), float("inf"), 0.0, -0.5])
-def test_invalid_resource_fractions_fail_closed(fraction: float) -> None:
-    with pytest.raises(ValueError, match="fraction"):
-        _evaluate(_inventory(), maximum_ram_fraction=fraction)
-    with pytest.raises(ValueError, match="fraction"):
-        _evaluate(_inventory(), maximum_vram_fraction=fraction)
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"worker_ram_budget_bytes": 0}, "RAM budget must be positive"),
+        ({"worker_ram_budget_bytes": -1}, "non-negative integer"),
+        ({"worker_ram_budget_bytes": 1.0}, "non-negative integer"),
+        ({"worker_ram_budget_bytes": True}, "non-negative integer"),
+        ({"device_vram_reserve_bytes": -1}, "non-negative integer"),
+        ({"device_vram_reserve_bytes": 1.0}, "non-negative integer"),
+        ({"device_vram_budget_bytes": 0}, "positive integer byte count"),
+        ({"device_vram_budget_bytes": 5.0 * GIB_BYTES}, "positive integer byte count"),
+        ({"device_vram_budget_bytes": True}, "positive integer byte count"),
+        ({"host_worker_count": 0}, "worker count"),
+        ({"host_worker_count": MAX_GPU_DEVICE_COUNT + 1}, "worker count"),
+    ],
+)
+def test_invalid_byte_budgets_fail_closed(overrides: dict[str, object], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        _evaluate(_inventory(), **overrides)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("fraction", [float("nan"), float("inf"), float("-inf")])
-def test_resource_adjustment_evidence_rejects_non_finite_fractions(fraction: float) -> None:
-    with pytest.raises(ValidationError):
-        ResourceAdjustmentEvidence(
-            code=ResourceAdjustmentCode.HOST_RAM_FRACTION_NORMALIZED,
-            resource="host_ram",
-            configured_fraction=fraction,
-            effective_fraction=1.0,
-        )
+def test_pre_b3_envelope_evidence_with_adjustments_is_refused() -> None:
+    evidence = _evaluate(_inventory()).evidence()
+    ResourceEnvelopeEvidence.model_validate(evidence)
+    with pytest.raises(ValidationError, match="adjustments"):
+        ResourceEnvelopeEvidence.model_validate({**evidence, "adjustments": ()})
 
 
 @pytest.mark.parametrize(
     ("inventory", "overrides", "message"),
     [
-        (_inventory(host_total=3, host_available=3), {}, "physical minimum"),
-        (_inventory(), {"requested_host_ram_gb": 3.0}, "Requested host RAM"),
-        (_inventory(), {"requested_device_vram_gb": 0.5}, "Requested device VRAM"),
-        (_inventory(devices=((0, 0.5, 0.5),)), {}, "physical minimum"),
+        (_inventory(host_total=15, host_available=15), {}, "below the configured RAM budget"),
+        (_inventory(host_available=15), {}, "available host RAM"),
+        (_inventory(devices=((0, 5.5, 5.5),)), {}, "below the budget plus reserve"),
         (_inventory(devices=((1, 8, 8),)), {}, "selected GPU is missing"),
-        (_inventory(host_available=8), {}, "available host RAM"),
-        (_inventory(devices=((0, 8, 4),)), {}, "available GPU VRAM"),
+        (_inventory(devices=((0, 8, 5.5),)), {}, "available GPU VRAM"),
+        (_inventory(host_available=20), {"host_worker_count": 2}, "available host RAM"),
     ],
 )
 def test_fail_closed_resource_admission(
     inventory: ResourceInventory,
-    overrides: dict[str, float],
+    overrides: dict[str, int],
     message: str,
 ) -> None:
     with pytest.raises(ResourceAdmissionError, match=message):
         _evaluate(inventory, **overrides)
 
 
-def test_above_ceiling_requests_clamp_and_smallest_device_bounds_all_workers() -> None:
+def test_budgets_above_the_removed_fraction_ceilings_are_admitted_unchanged() -> None:
+    # B3 (decision 315): no 85 % clamp; each GPU gets exactly budget plus reserve.
     result = _evaluate(
-        _inventory(
-            host_total=20,
-            host_available=20,
-            devices=((0, 8, 8), (1, 12, 12)),
-        ),
+        _inventory(host_total=20, host_available=20, devices=((0, 8, 8), (1, 12, 12))),
         selected_device_ids=(0, 1),
-        requested_host_ram_gb=20.0,
-        requested_device_vram_gb=8.0,
+        worker_ram_budget_bytes=_gib(20),
+        device_vram_budget_bytes=_gib(7),
+        device_vram_reserve_bytes=_gib(1),
     )
 
-    assert result.effective_host_ram_bytes == _gib(17)
-    assert result.effective_device_vram_bytes == _gib(6.8)
-    assert tuple(item.effective_bytes for item in result.device_budgets) == (
-        _gib(6.8),
-        _gib(6.8),
-    )
-    assert tuple(item.code for item in result.adjustments) == (
-        ResourceAdjustmentCode.HOST_RAM_CLAMPED_TO_FRACTION,
-        ResourceAdjustmentCode.DEVICE_VRAM_CLAMPED_TO_FRACTION,
-        ResourceAdjustmentCode.DEVICE_VRAM_BOUNDED_BY_SELECTED_MINIMUM,
-    )
+    assert result.effective_host_ram_bytes == result.requested_host_ram_bytes == _gib(20)
+    assert result.effective_device_vram_bytes == _gib(8)
+    assert tuple(
+        (item.requested_bytes, item.effective_bytes) for item in result.device_budgets
+    ) == ((_gib(8), _gib(8)), (_gib(8), _gib(8)))
 
 
-def test_fraction_above_one_normalizes_with_explicit_evidence() -> None:
+def test_h200_scale_budgets_are_admitted_without_a_source_ceiling() -> None:
     result = _evaluate(
-        _inventory(host_total=20, host_available=20),
-        maximum_ram_fraction=1.25,
-        maximum_vram_fraction=2.0,
-        requested_host_ram_gb=16.0,
-        requested_device_vram_gb=6.0,
+        _inventory(host_total=2048, host_available=2000, devices=((0, 141, 140),)),
+        worker_ram_budget_bytes=64 * GIB_BYTES,
+        device_vram_budget_bytes=60 * GIB_BYTES,
+        device_vram_reserve_bytes=4 * GIB_BYTES,
     )
 
-    assert result.effective_host_ram_bytes == _gib(16)
-    assert result.effective_device_vram_bytes == _gib(6)
-    assert tuple(item.code for item in result.adjustments) == (
-        ResourceAdjustmentCode.HOST_RAM_FRACTION_NORMALIZED,
-        ResourceAdjustmentCode.DEVICE_VRAM_FRACTION_NORMALIZED,
-    )
-    evidence = result.evidence()["adjustments"]
-    assert evidence[0]["configured_fraction"] == 1.25
-    assert evidence[0]["effective_fraction"] == 1.0
+    assert result.effective_device_vram_bytes == 64 * GIB_BYTES
+    assert result.per_worker_host_ram_bytes == 64 * GIB_BYTES
 
 
 def test_exact_capacity_boundaries_pass_and_one_byte_below_fails() -> None:
-    minimum = _gib(4)
-    device_minimum = _gib(1)
+    ram = _gib(4)
+    budget = _gib(1)
+    reserve = 7
     exact = ResourceInventory(
-        host=HostMemory(minimum, minimum),
-        devices=(DeviceMemory(0, device_minimum, device_minimum),),
+        host=HostMemory(ram, ram),
+        devices=(DeviceMemory(0, budget + reserve, budget + reserve),),
     )
-    result = _evaluate(
-        exact,
-        maximum_ram_fraction=1.0,
-        maximum_vram_fraction=1.0,
-        requested_host_ram_gb=4.0,
-        requested_device_vram_gb=1.0,
-        device_vram_reserve_gb=None,
-    )
-    assert result.effective_host_ram_bytes == minimum
-    assert result.effective_device_vram_bytes == device_minimum
+    values = {
+        "worker_ram_budget_bytes": ram,
+        "device_vram_budget_bytes": budget,
+        "device_vram_reserve_bytes": reserve,
+    }
+    result = _evaluate(exact, **values)
+    assert result.effective_host_ram_bytes == ram
+    assert result.effective_device_vram_bytes == budget + reserve
 
+    with pytest.raises(ResourceAdmissionError, match="below the configured RAM budget"):
+        _evaluate(ResourceInventory(HostMemory(ram - 1, ram - 1), exact.devices), **values)
     with pytest.raises(ResourceAdmissionError, match="available host RAM"):
+        _evaluate(ResourceInventory(HostMemory(ram, ram - 1), exact.devices), **values)
+    with pytest.raises(ResourceAdmissionError, match="below the budget plus reserve"):
         _evaluate(
             ResourceInventory(
-                host=HostMemory(minimum, minimum - 1),
-                devices=exact.devices,
+                exact.host, (DeviceMemory(0, budget + reserve - 1, budget + reserve - 1),)
             ),
-            maximum_ram_fraction=1.0,
-            maximum_vram_fraction=1.0,
-            requested_host_ram_gb=4.0,
-            requested_device_vram_gb=1.0,
-            device_vram_reserve_gb=None,
+            **values,
         )
     with pytest.raises(ResourceAdmissionError, match="available GPU VRAM"):
         _evaluate(
             ResourceInventory(
-                host=exact.host,
-                devices=(DeviceMemory(0, device_minimum, device_minimum - 1),),
+                exact.host, (DeviceMemory(0, budget + reserve, budget + reserve - 1),)
             ),
-            maximum_ram_fraction=1.0,
-            maximum_vram_fraction=1.0,
-            requested_host_ram_gb=4.0,
-            requested_device_vram_gb=1.0,
-            device_vram_reserve_gb=None,
+            **values,
         )
 
 
-def test_fraction_ceiling_below_minimum_fails_instead_of_clamping_under_policy() -> None:
-    with pytest.raises(ResourceAdmissionError, match="RAM ceiling"):
-        _evaluate(
-            _inventory(host_total=4, host_available=4),
-            requested_host_ram_gb=4.0,
-        )
-    with pytest.raises(ResourceAdmissionError, match="VRAM ceiling"):
-        _evaluate(
-            _inventory(devices=((0, 1, 1),)),
-            requested_device_vram_gb=1.0,
-            device_vram_reserve_gb=None,
-        )
-    with pytest.raises(ResourceAdmissionError, match="RAM ceiling"):
-        _evaluate(
-            _inventory(host_total=4, host_available=4),
-            requested_host_ram_gb=None,
-            requested_device_vram_gb=None,
-            device_vram_reserve_gb=None,
-        )
-
-
-def test_requested_budget_exactly_at_fraction_cap_is_not_reported_as_clamped() -> None:
+def test_no_physical_minimum_floor_remains() -> None:
+    # The removed minimum_host_ram_gb / minimum_device_vram_gb floors refused a small host
+    # whatever the budget; a small declared budget now fits a small host.
     result = _evaluate(
-        _inventory(host_total=8, host_available=8, devices=((0, 8, 8),)),
-        maximum_ram_fraction=0.75,
-        maximum_vram_fraction=0.75,
-        requested_host_ram_gb=6.0,
-        requested_device_vram_gb=6.0,
+        _inventory(host_total=1, host_available=1, devices=((0, 0.5, 0.5),)),
+        worker_ram_budget_bytes=_gib(1),
+        device_vram_budget_bytes=_gib(0.25),
+        device_vram_reserve_bytes=_gib(0.25),
     )
 
-    assert result.effective_host_ram_bytes == _gib(6)
-    assert result.effective_device_vram_bytes == _gib(6)
-    assert result.adjustments == ()
+    assert result.effective_device_vram_bytes == _gib(0.5)
 
 
 def test_asymmetric_selected_devices_fail_on_the_insufficient_member() -> None:
@@ -578,20 +522,21 @@ def test_asymmetric_selected_devices_fail_on_the_insufficient_member() -> None:
         )
 
 
-def test_asymmetric_free_memory_is_checked_against_final_common_budget() -> None:
+def test_asymmetric_devices_get_the_same_declared_budget() -> None:
     result = _evaluate(
-        _inventory(devices=((0, 8, 5.5), (1, 5, 5))),
+        _inventory(devices=((0, 8, 6.5), (1, 6, 6))),
         selected_device_ids=(0, 1),
     )
 
-    assert result.effective_device_vram_bytes == _gib(4.25)
-    assert all(item.effective_bytes == _gib(4.25) for item in result.device_budgets)
+    assert result.effective_device_vram_bytes == _gib(6)
+    assert all(item.effective_bytes == _gib(6) for item in result.device_budgets)
 
 
-def test_host_budget_is_aggregate_and_divided_across_workers() -> None:
+def test_host_budget_is_per_worker_and_multiplied_by_the_worker_count() -> None:
     result = _evaluate(
         _inventory(host_total=32, host_available=20, devices=((0, 8, 8), (1, 8, 8))),
         selected_device_ids=(0, 1),
+        worker_ram_budget_bytes=_gib(8),
         host_worker_count=2,
     )
 
@@ -627,20 +572,21 @@ def test_numeric_probe_values_are_bounded_and_normalized() -> None:
             platform_name="win32",
             windows_provider=lambda: ("private", 1),  # type: ignore[return-value]
         )
-    with pytest.raises(ValueError, match="exceeds"):
-        gib_to_bytes(1e300)
 
 
 def test_invalid_selected_device_topology_and_budget_pairing_fail_closed() -> None:
     with pytest.raises(ValueError, match="unique"):
         _evaluate(_inventory(), selected_device_ids=(0, 0))
-    with pytest.raises(ResourceAdmissionError, match="requires a selected GPU"):
+    with pytest.raises(ValueError, match="exactly when GPUs are selected"):
         _evaluate(_inventory(devices=()), selected_device_ids=())
-    with pytest.raises(ResourceAdmissionError, match="reserve requires"):
+    with pytest.raises(ValueError, match="exactly when GPUs are selected"):
+        _evaluate(_inventory(), device_vram_budget_bytes=None)
+    with pytest.raises(ValueError, match="reserve requires"):
         _evaluate(
-            _inventory(),
-            requested_device_vram_gb=None,
-            device_vram_reserve_gb=1.0,
+            _inventory(devices=()),
+            selected_device_ids=(),
+            device_vram_budget_bytes=None,
+            device_vram_reserve_bytes=1,
         )
     with pytest.raises(ValueError, match="supported range"):
         DeviceMemory(MAX_GPU_DEVICE_COUNT, _gib(8), _gib(8))
@@ -662,7 +608,6 @@ def test_resource_contracts_reject_cross_field_inconsistency() -> None:
             per_worker_host_ram_bytes=6 * gib,
             device_budgets=(),
             effective_device_vram_bytes=None,
-            adjustments=(),
         )
     with pytest.raises(ValueError, match="device budget summary"):
         ResourceEnvelope(
@@ -674,13 +619,6 @@ def test_resource_contracts_reject_cross_field_inconsistency() -> None:
             per_worker_host_ram_bytes=4 * gib,
             device_budgets=(),
             effective_device_vram_bytes=gib,
-            adjustments=(),
-        )
-    with pytest.raises(ValueError, match="resource adjustment fraction"):
-        ResourceAdjustment(
-            ResourceAdjustmentCode.HOST_RAM_FRACTION_NORMALIZED,
-            "maximum_ram_fraction",
-            effective_fraction=1.01,
         )
 
     valid = _evaluate(_inventory()).evidence()
@@ -689,7 +627,7 @@ def test_resource_contracts_reject_cross_field_inconsistency() -> None:
         ResourceEnvelopeEvidence.model_validate(valid)
 
 
-def test_inventory_and_adjustment_contracts_reject_mutable_or_ambiguous_evidence() -> None:
+def test_inventory_contracts_reject_mutable_or_ambiguous_evidence() -> None:
     host = HostMemory(_gib(16), _gib(12))
     gpu = DeviceMemory(0, _gib(8), _gib(6))
     with pytest.raises(ValueError, match="immutable"):
@@ -699,18 +637,8 @@ def test_inventory_and_adjustment_contracts_reject_mutable_or_ambiguous_evidence
     with pytest.raises(ValueError, match="duplicate devices"):
         ResourceInventory(host, (gpu, gpu))
 
-    code = ResourceAdjustmentCode.HOST_RAM_FRACTION_NORMALIZED
-    with pytest.raises(ValueError, match="identity"):
-        ResourceAdjustment(code, "")
-    with pytest.raises(ValueError, match="byte value"):
-        ResourceAdjustment(code, "ram", requested_bytes=True)
-    with pytest.raises(ValueError, match="device ID"):
-        ResourceAdjustment(code, "ram", device_id=MAX_GPU_DEVICE_COUNT)
-    with pytest.raises(ValueError, match="fraction"):
-        ResourceAdjustment(code, "ram", configured_fraction=float("nan"))
 
-
-def test_envelope_rejects_mismatched_device_ownership_and_mutable_adjustments() -> None:
+def test_envelope_rejects_mismatched_device_ownership() -> None:
     baseline = _evaluate(_inventory())
     device = baseline.device_budgets[0]
     with pytest.raises(ValueError, match="requested host budget"):
@@ -723,8 +651,6 @@ def test_envelope_rejects_mismatched_device_ownership_and_mutable_adjustments() 
         replace(baseline, effective_device_vram_bytes=None)
     with pytest.raises(ValueError, match="summary is inconsistent"):
         replace(baseline, effective_device_vram_bytes=device.effective_bytes + 1)
-    with pytest.raises(ValueError, match="adjustments must be immutable"):
-        replace(baseline, adjustments=list(baseline.adjustments))  # type: ignore[arg-type]
 
 
 def test_serialized_resource_evidence_rejects_repeated_or_unbound_gpu_budgets() -> None:
@@ -752,30 +678,28 @@ def test_serialized_resource_evidence_rejects_repeated_or_unbound_gpu_budgets() 
         ResourceEnvelopeEvidence.model_validate(wrong_device)
 
 
-def test_envelope_and_adjustment_state_are_immutable_and_safe_for_parallel_reads() -> None:
+def test_envelope_state_is_immutable_and_safe_for_parallel_reads() -> None:
     result = _evaluate(
-        _inventory(host_total=20, host_available=20),
-        requested_host_ram_gb=20.0,
+        _inventory(host_total=20, host_available=20), worker_ram_budget_bytes=_gib(20)
     )
 
     with pytest.raises(FrozenInstanceError):
         result.effective_host_ram_bytes = 1  # type: ignore[misc]
     with pytest.raises(FrozenInstanceError):
-        result.adjustments[0].effective_bytes = 1  # type: ignore[misc]
+        result.device_budgets[0].effective_bytes = 1  # type: ignore[misc]
     with ThreadPoolExecutor(max_workers=8) as executor:
         evidence = tuple(executor.map(lambda _index: result.evidence(), range(64)))
     assert all(item == evidence[0] for item in evidence)
 
 
-def test_sdxl_style_minimum_only_admission_does_not_invent_absolute_budgets() -> None:
+def test_cpu_admission_checks_host_ram_only() -> None:
     result = _evaluate(
-        _inventory(),
-        requested_host_ram_gb=None,
-        requested_device_vram_gb=None,
-        device_vram_reserve_gb=None,
+        _inventory(devices=()),
+        selected_device_ids=(),
+        device_vram_budget_bytes=None,
+        device_vram_reserve_bytes=0,
     )
 
-    assert result.requested_host_ram_bytes is None
-    assert result.effective_host_ram_bytes == _gib(4)
-    assert result.device_budgets[0].requested_bytes is None
-    assert result.effective_device_vram_bytes == _gib(1)
+    assert result.requested_host_ram_bytes == result.effective_host_ram_bytes == _gib(16)
+    assert result.device_budgets == ()
+    assert result.effective_device_vram_bytes is None

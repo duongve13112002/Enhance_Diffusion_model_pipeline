@@ -91,7 +91,6 @@ editor:
     text_encoder_gguf_path: null
     weellm_revision: null
     qwen_image: null
-    device: cuda
     dtype: float16
     allow_tf32: false
     weights_variant: fp16
@@ -109,13 +108,6 @@ editor:
     enable_vae_slicing: true
     weellm_prefetch: null
     weellm_cache_to_ram: null
-    weellm_vram_budget_gb: null
-    weellm_vram_reserve_gb: null
-    weellm_ram_budget_gb: null
-    minimum_host_ram_gb: 4.0
-    minimum_device_vram_gb: 1.0
-    maximum_ram_fraction: 0.85
-    maximum_vram_fraction: 0.85
     resource_probe_timeout_seconds: 5.0
     max_image_bytes: 16777216
     max_image_pixels: 16777216
@@ -138,21 +130,27 @@ editor:
     batch_window_milliseconds: 100
     request_deadline_seconds: 300.0
     worker_startup_timeout_seconds: 180.0
-    gpu_ids:
-    - 1
-    gpu_count: 1
-    max_gpu_workers: 1
-    max_cpu_workers: 1
     worker_shutdown_seconds: 5.0
     worker_kill_seconds: 5.0
     worker_max_frame_bytes: 134217728
-    worker_cpu_threads: 2
-    resource_residency: unload_when_idle
-    idle_grace_seconds: 0
-    allow_warm_pool: false
     warm_pool: null
-    gpu_sharing:
-      mode: dedicated
+    # B3: 7 GiB fits the >= 7,240 MiB free of the recorded 8 GB runs (docs/editors.md); allocator peak unmeasured.
+    resources:
+      device: cuda
+      gpu_ids: [1]
+      workers_per_gpu: 1
+      gpu_vram_budget_bytes:
+        1: 7516192768
+      gpu_reserve_bytes: 0
+      ram_budget_bytes: 4294967296
+      cpu_threads: 2
+      share: exclusive
+      cap: allocator_fraction
+      lifecycle:
+        unload: on_drain
+        idle_timeout_seconds: null
+        release_proof: process_exit
+    gpu_lease:
       lease_directory: ./.tmp/gpu-leases
       lease_timeout_seconds: null
       host_service_set: ./configs/hosts/gpu-host.example.yaml
@@ -217,7 +215,6 @@ editor:
       text_encoder_gguf_path: null
       weellm_revision: null
       qwen_image: null
-      device: cuda
       dtype: float16
       allow_tf32: false
       weights_variant: fp16
@@ -235,13 +232,6 @@ editor:
       enable_vae_slicing: true
       weellm_prefetch: null
       weellm_cache_to_ram: null
-      weellm_vram_budget_gb: null
-      weellm_vram_reserve_gb: null
-      weellm_ram_budget_gb: null
-      minimum_host_ram_gb: 4.0
-      minimum_device_vram_gb: 1.0
-      maximum_ram_fraction: 0.85
-      maximum_vram_fraction: 0.85
       resource_probe_timeout_seconds: 5.0
       max_image_bytes: 16777216
       max_image_pixels: 16777216
@@ -264,21 +254,27 @@ editor:
       batch_window_milliseconds: 100
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0
-      gpu_ids:
-      - 1
-      gpu_count: 1
-      max_gpu_workers: 1
-      max_cpu_workers: 1
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
       worker_max_frame_bytes: 134217728
-      worker_cpu_threads: 2
-      resource_residency: unload_when_idle
-      idle_grace_seconds: 0
-      allow_warm_pool: false
       warm_pool: null
-      gpu_sharing:
-        mode: dedicated
+      # B3: 7 GiB fits the >= 7,240 MiB free of the recorded 8 GB runs (docs/editors.md); allocator peak unmeasured.
+      resources:
+        device: cuda
+        gpu_ids: [1]
+        workers_per_gpu: 1
+        gpu_vram_budget_bytes:
+          1: 7516192768
+        gpu_reserve_bytes: 0
+        ram_budget_bytes: 4294967296
+        cpu_threads: 2
+        share: exclusive
+        cap: allocator_fraction
+        lifecycle:
+          unload: on_drain
+          idle_timeout_seconds: null
+          release_proof: process_exit
+      gpu_lease:
         lease_directory: ./.tmp/gpu-leases
         lease_timeout_seconds: null
         host_service_set: ./configs/hosts/gpu-host.example.yaml

@@ -930,12 +930,12 @@ def test_linux_tracker_counts_new_session_child_and_rejects_lingering_teardown(
         rss_samples: list[int] = []
         module._sample_owned(server, tracker, local, [gpu], rss_samples)
         assert rss_samples[-1] >= aggregate
+        assert local.resources is not None
+        over_budget = local.resources.ram_budget_bytes + 1
         monkeypatch.setattr(
             module,
             "_process_tree_rss_bytes",
-            lambda ids: (
-                int(local.weellm_ram_budget_gb * module.GIB_BYTES) + 1 if child_pid in ids else 0
-            ),
+            lambda ids: over_budget if child_pid in ids else 0,
         )
         with pytest.raises(FluxHttpError, match="RAM budget"):
             module._sample_owned(server, tracker, local, [gpu], rss_samples)
@@ -1282,12 +1282,15 @@ def test_owned_ram_vram_sampling_and_report_publication_bounds(
         module._sample_owned(process, job, local, samples, rss)
     # P3-1: the sampler and the report's marker share one limit computation.
     assert module._memory_limits(local, 10) == (6.0 * 1024 + 10, 16 * 1024**3)
-    assert module._memory_limits(local.model_copy(update={"weellm_vram_budget_gb": 5.5}), 0)[0] == (
-        5.5 * 1024
+    assert local.resources is not None
+    smaller = local.resources.model_copy(
+        update={"gpu_vram_budget_bytes": {0: 9 << 29}, "gpu_reserve_bytes": 1 << 29}
     )
-    for field in ("weellm_vram_budget_gb", "weellm_ram_budget_gb"):
-        with pytest.raises(FluxHttpError, match="memory budgets"):
-            module._memory_limits(local.model_copy(update={field: None}), 10)
+    assert module._memory_limits(local.model_copy(update={"resources": smaller}), 0)[0] == (
+        5.0 * 1024
+    )
+    with pytest.raises(FluxHttpError, match="memory budgets"):
+        module._memory_limits(local.model_copy(update={"resources": None}), 10)
     path = project_tmp / "atomic-test.json"
     module._publish_report(path, {"passed": False, "test_only": True}, project_root=project_root)
     assert path.is_file() and not path.with_name(path.name + ".staging").exists()

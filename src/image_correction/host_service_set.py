@@ -12,7 +12,7 @@ set when:
 * the members that carry a ``resources`` block do not fit the board totals
   (``resource_admission.admit_static``: per-worker budget plus reserve, phases, idle bytes);
 * a ``budgeted`` member shares a GPU with a member that has no ``resources`` block (its
-  bytes are unknown; SAM 3, editor and VLM until batch B3; PM answer Q2);
+  bytes are unknown; PM answer Q2; every managed GPU service carries one since batch B3);
 * a ``reranker`` member is listed (no reranker service exists until batch B4; Q3).
 
 The serving process must itself be a member, so an undeclared service cannot use the
@@ -87,10 +87,12 @@ def _member_claim(
 ) -> tuple[GpuSharingSettings | None, frozenset[int], ResourceSettings | None]:
     if kind == "sam3":
         segmentation = settings.require_segmentation()
-        workers = segmentation.max_gpu_workers or 0
-        gpus = segmentation.gpu_ids or ()
-        used = gpus[:workers] if segmentation.device == "cuda" else ()
-        return segmentation.gpu_sharing, frozenset(used), None
+        resources = segmentation.resources
+        return (
+            segmentation.gpu_sharing,
+            frozenset() if resources is None else _cuda_ids(resources),
+            resources,
+        )
     if kind == "editor":
         local = (
             settings.editor.local_services.get(service_id)
@@ -99,13 +101,21 @@ def _member_claim(
         )
         if local is None:
             raise HostServiceSetError("editor member names no configured editor route")
-        workers = local.max_gpu_workers or 0
-        used_ids = (local.gpu_ids or ())[:workers] if local.device == "cuda" else ()
-        return local.gpu_sharing, frozenset(used_ids), None
+        resources = local.resources
+        return (
+            local.gpu_sharing,
+            frozenset() if resources is None else _cuda_ids(resources),
+            resources,
+        )
     if kind == "vlm":
         vision = settings.require_vision()
         groups = vision.replica_device_groups()
-        return vision.gpu_sharing, frozenset(index for group in groups for index in group), None
+        # An external VLM keeps no resources block; its replicas run elsewhere.
+        return (
+            vision.gpu_sharing,
+            frozenset(index for group in groups for index in group),
+            vision.resources if groups else None,
+        )
     if kind == "embedding":
         binding = settings.served_embedding_binding()
         if binding is None:

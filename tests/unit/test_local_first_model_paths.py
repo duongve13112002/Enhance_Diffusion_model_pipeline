@@ -229,9 +229,6 @@ def test_sdxl_snapshot_directory_is_configurable_without_changing_model_identity
         weellm_revision=None,
         weellm_prefetch=None,
         weellm_cache_to_ram=None,
-        weellm_vram_budget_gb=None,
-        weellm_vram_reserve_gb=None,
-        weellm_ram_budget_gb=None,
     )
     # QA P3-3: the legacy block and its twin on the same listener stay one runner.
     payload["editor"]["local_services"]["sdxl"] = copy.deepcopy(local)

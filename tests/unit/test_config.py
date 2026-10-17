@@ -47,6 +47,7 @@ from tests.config_factories import (
     managed_vision_payload,
     verification_settings,
 )
+from tests.support.resource_profiles import gpu_resource_overrides
 from tests.support.tracked_profiles import (
     NONCOMPOSABLE_TRACKED_PROFILES,
     is_non_runtime,
@@ -77,6 +78,16 @@ def test_qwen_raw_capture_setting_is_forbidden_in_all_planner_profiles() -> None
 def _profile_payload(path: str) -> dict[str, object]:
     root = Path(__file__).resolve().parents[2]
     return load_runtime_settings(path, root).settings.model_dump(mode="python")
+
+
+def _vision_on_gpus(vision: dict[str, Any], gpu_ids: tuple[int, ...]) -> dict[str, Any]:
+    """The vision payload with its ``resources`` on ``gpu_ids`` (each GPU the dev budget)."""
+
+    resources = dict(vision["resources"])
+    budget = next(iter(resources["gpu_vram_budget_bytes"].values()))
+    resources["gpu_ids"] = list(gpu_ids)
+    resources["gpu_vram_budget_bytes"] = dict.fromkeys(gpu_ids, budget)
+    return {**vision, "resources": resources}
 
 
 def _mirror_dev_local(payload: dict[str, object]) -> None:
@@ -121,9 +132,6 @@ def test_editor_backend_selector_keeps_sdxl_explicit_and_flux_artifacts_disjoint
         weellm_revision=None,
         weellm_prefetch=None,
         weellm_cache_to_ram=None,
-        weellm_vram_budget_gb=None,
-        weellm_vram_reserve_gb=None,
-        weellm_ram_budget_gb=None,
     )
 
     settings = RuntimeSettings.model_validate(payload)
@@ -158,11 +166,11 @@ def test_qwen_multi_gpu_replica_and_sharded_topologies_validate_strictly() -> No
         vlm=VlmSelectionSettings.model_validate(_profile_payload("configs/dev.yaml")["vlm"]),
         vision=config_module.VisionSettings.model_validate(managed_vision_payload()),
     ).model_dump(mode="python")
-    vision = payload["vision"]
+    vision = _vision_on_gpus(payload["vision"], (0, 1))
+    payload["vision"] = vision
     vision.update(
         {
             "server_strategy": "sharded",
-            "server_gpu_devices": ("CUDA0", "CUDA1"),
             "server_split_mode": "tensor",
             "server_tensor_split": (1.0, 2.0),
             "server_main_gpu": None,
@@ -195,10 +203,9 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 "profile": "tensor-main-gpu",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
-                "vision": managed_vision_payload()
+                "vision": _vision_on_gpus(managed_vision_payload(), (0, 1))
                 | {
                     "server_strategy": "sharded",
-                    "server_gpu_devices": ("CUDA0", "CUDA1"),
                     "server_split_mode": "tensor",
                     "server_tensor_split": (1.0, 1.0),
                     "server_main_gpu": 1,
@@ -208,19 +215,15 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 ),
             }
         )
-    for devices in (("CUDA0,CUDA1", "CUDA2"), ("cuda0",), ("CUDA01",)):
-        with pytest.raises(ValueError, match="device topology"):
-            RuntimeSettings.model_validate(
-                {
-                    "verification": verification_settings("model"),
-                    "execution": make_execution_settings(),
-                    "profile": "invalid-device-selector",
-                    "segmentation": managed_segmentation_settings().model_dump(mode="python"),
-                    "vlm": _profile_payload("configs/dev.yaml")["vlm"],
-                    "vision": managed_vision_payload()
-                    | {"server_gpu_devices": devices, "server_device": devices[0]},
-                }
-            )
+    for key, value in (
+        ("server_gpu_devices", ("CUDA0",)),
+        ("server_device", "CUDA0"),
+        ("placement", "cuda"),
+        ("gpu_sharing", None),
+    ):
+        # B3: the pre-``resources`` VLM keys are refused by name, not ignored.
+        with pytest.raises(ValueError, match=f"vision no longer accepts {key}"):
+            VisionSettings.model_validate(managed_vision_payload() | {key: value})
     with pytest.raises(ValueError, match="execution GPU IDs"):
         RuntimeSettings.model_validate(
             {
@@ -229,7 +232,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 "profile": "device-mismatch",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
-                "vision": managed_vision_payload() | {"server_gpu_devices": ("CUDA0", "CUDA1")},
+                "vision": _vision_on_gpus(managed_vision_payload(), (0, 1)),
             }
         )
     with pytest.raises(ValueError, match="collides"):
@@ -239,8 +242,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 "profile": "port-collision",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
-                "vision": managed_vision_payload()
-                | {"server_gpu_devices": tuple(f"CUDA{index}" for index in range(11))},
+                "vision": _vision_on_gpus(managed_vision_payload(), tuple(range(11))),
                 "execution": make_execution_settings(
                     gpu_ids=tuple(range(11)), max_gpu_workers=11
                 ).model_dump(mode="python"),
@@ -285,10 +287,12 @@ def test_dev_configuration_resolves_without_reading_credentials(project_root: Pa
     assert resolved.settings.editor.local.dtype == "float16"
     assert resolved.settings.editor.local.model_package_id is None
     assert resolved.settings.editor.local.model_family is None
-    assert resolved.settings.editor.local.minimum_host_ram_gb == 4.0
-    assert resolved.settings.editor.local.minimum_device_vram_gb == 1.0
-    assert resolved.settings.editor.local.maximum_ram_fraction == 0.85
-    assert resolved.settings.editor.local.maximum_vram_fraction == 0.85
+    sdxl_resources = resolved.settings.editor.local.resources
+    assert sdxl_resources is not None
+    assert sdxl_resources.gpu_vram_budget_bytes == {0: 7 << 30}
+    assert sdxl_resources.gpu_reserve_bytes == 0
+    assert sdxl_resources.ram_budget_bytes == 4 << 30
+    assert sdxl_resources.cap == "allocator_fraction"
     assert resolved.settings.editor.local.resource_probe_timeout_seconds == 5.0
     assert resolved.settings.editor.local.source_max_side == 1536
     assert resolved.settings.editor.local.source_max_pixels == 1_572_864
@@ -326,12 +330,14 @@ def test_flux_editor_profile_selects_exact_project_local_bundle(project_root: Pa
     assert resolved.settings.editor.local.model_package_support_status == "implemented"
     assert resolved.settings.editor.local.source_size_multiple == 16
     assert resolved.settings.editor.local.source_max_pixels == 1_572_864
-    assert resolved.settings.editor.local.weellm_vram_budget_gb == 6.0
-    assert resolved.settings.editor.local.weellm_vram_reserve_gb == 1.0
-    assert resolved.settings.editor.local.weellm_ram_budget_gb == 16.0
+    flux_resources = resolved.settings.editor.local.resources
+    assert flux_resources is not None
+    # The former 6.0 GiB budget minus its 1.0 GiB reserve; WeeLLM still receives 5.0 GiB.
+    assert flux_resources.gpu_vram_budget_bytes == {0: 5 << 30}
+    assert flux_resources.gpu_reserve_bytes == 1 << 30
+    assert flux_resources.ram_budget_bytes == 16 << 30
+    assert flux_resources.cap == "library_budget"
     assert resolved.settings.editor.local.weellm_prefetch is False
-    assert resolved.settings.editor.local.minimum_host_ram_gb == 4.0
-    assert resolved.settings.editor.local.minimum_device_vram_gb == 1.0
     assert resolved.component_paths["editor_transformer_gguf"].is_relative_to(project_root)
     assert resolved.component_paths["editor_text_encoder_gguf"].is_relative_to(project_root)
 
@@ -430,9 +436,8 @@ def test_flux_dtype_defaults_to_bfloat16_and_rejects_float16() -> None:
 
     assert defaults.editor.local.backend == "flux2_klein_native_mask"
     assert defaults.editor.local.dtype == "bfloat16"
-    assert defaults.editor.local.weellm_vram_budget_gb == 6.0
-    assert defaults.editor.local.weellm_vram_reserve_gb == 1.0
-    assert defaults.editor.local.weellm_ram_budget_gb == 16.0
+    assert defaults.editor.local.resources is not None
+    assert defaults.editor.local.resources.gpu_vram_budget_bytes == {0: 5 << 30}
     assert defaults.editor.local.weellm_prefetch is False
     payload = defaults.model_dump(mode="python")
     payload["editor"]["local"]["dtype"] = "float16"
@@ -440,46 +445,48 @@ def test_flux_dtype_defaults_to_bfloat16_and_rejects_float16() -> None:
     with pytest.raises(ValueError, match="dtype"):
         RuntimeSettings.model_validate(payload)
 
-    payload = defaults.model_dump(mode="python")
-    payload["editor"]["local"]["weellm_vram_budget_gb"] = 6.0
-    payload["editor"]["local"]["weellm_vram_reserve_gb"] = 5.5
-    with pytest.raises(ValueError, match="reserve"):
+    # The kept WeeLLM floors (budget >= 1 GiB, reserve > 0) still refuse.
+    for key, value in (("gpu_vram_budget_bytes", {0: (1 << 30) - 1}), ("gpu_reserve_bytes", 0)):
+        payload = defaults.model_dump(mode="python")
+        payload["editor"]["local"]["resources"][key] = value
+        with pytest.raises(ValueError, match="WeeLLM"):
+            RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "weellm_vram_budget_gb",
+        "weellm_vram_reserve_gb",
+        "weellm_ram_budget_gb",
+        "minimum_host_ram_gb",
+        "minimum_device_vram_gb",
+        "maximum_ram_fraction",
+        "maximum_vram_fraction",
+        "device",
+        "gpu_ids",
+        "gpu_count",
+        "max_gpu_workers",
+        "max_cpu_workers",
+        "worker_cpu_threads",
+        "resource_residency",
+        "idle_grace_seconds",
+        "allow_warm_pool",
+        "gpu_sharing",
+    ],
+)
+def test_removed_editor_resource_keys_are_refused_by_name(key: str) -> None:
+    payload = _profile_payload("configs/flux2-klein-native-mask.example.yaml")
+    payload["editor"]["local"][key] = None
+
+    with pytest.raises(ValueError, match=f"local editor no longer accepts {key}"):
         RuntimeSettings.model_validate(payload)
-
-
-@pytest.mark.parametrize("field", ["maximum_ram_fraction", "maximum_vram_fraction"])
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), 0.0, -0.5])
-def test_editor_resource_fraction_rejects_nonfinite_or_nonpositive_values(
-    field: str,
-    value: float,
-) -> None:
-    payload = _profile_payload("configs/dev.yaml")
-    payload["editor"]["local"][field] = value
-
-    with pytest.raises(ValueError):
-        RuntimeSettings.model_validate(payload)
-
-
-def test_editor_resource_fraction_above_one_remains_explicit_for_runtime_normalization() -> None:
-    payload = _profile_payload("configs/dev.yaml")
-    payload["editor"]["local"]["maximum_ram_fraction"] = 1.25
-    payload["editor"]["local"]["maximum_vram_fraction"] = 2.0
-    _mirror_dev_local(payload)
-
-    settings = RuntimeSettings.model_validate(payload)
-
-    assert settings.editor.local is not None
-    assert settings.editor.local.maximum_ram_fraction == 1.25
-    assert settings.editor.local.maximum_vram_fraction == 2.0
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("minimum_host_ram_gb", 0.0),
-        ("minimum_device_vram_gb", -1.0),
         ("resource_probe_timeout_seconds", 0.0),
-        ("resource_probe_timeout_seconds", 61.0),
         ("resource_probe_timeout_seconds", float("inf")),
     ],
 )
@@ -501,15 +508,11 @@ def test_cpu_worker_counts_and_shutdown_budgets_are_effective_non_default_overri
     payload = _profile_payload("configs/dev.yaml")
     segmentation = payload["segmentation"]
     segmentation.update(
-        device="cpu",
         dtype="float32",
-        gpu_ids=(),
-        max_gpu_workers=0,
-        max_cpu_workers=3,
         worker_shutdown_seconds=1.25,
         worker_kill_seconds=0.75,
         max_concurrent_requests=4,
-        gpu_sharing=None,
+        **gpu_resource_overrides(workers_per_gpu=3, ram=4 << 30, cpu_threads=1),
     )
     local = payload["editor"]["local"]
     assert isinstance(local, dict)
@@ -530,20 +533,12 @@ def test_cpu_worker_counts_and_shutdown_budgets_are_effective_non_default_overri
         weellm_revision=None,
         weellm_prefetch=None,
         weellm_cache_to_ram=None,
-        weellm_vram_budget_gb=None,
-        weellm_vram_reserve_gb=None,
-        weellm_ram_budget_gb=None,
-        device="cpu",
         dtype="float32",
-        gpu_ids=(),
-        gpu_count=0,
-        max_gpu_workers=0,
-        max_cpu_workers=2,
         worker_shutdown_seconds=2.5,
         worker_kill_seconds=1.5,
         max_concurrent_requests=4,
         enable_model_cpu_offload=False,
-        gpu_sharing=None,
+        **gpu_resource_overrides(workers_per_gpu=2, ram=4 << 30, cpu_threads=2),
     )
     _mirror_dev_local(payload)
     settings = RuntimeSettings.model_validate(payload)
@@ -939,7 +934,9 @@ def test_direct_settings_cannot_materialize_hidden_qwen_inference_defaults() -> 
         VisionSettings()
     for missing_field in (
         "sampling_temperature",
-        "server_device",
+        "resources",
+        "gpu_lease",
+        "resource_probe_timeout_seconds",
         "gguf_model_path",
         "server_failure_cooldown_seconds",
     ):
@@ -1291,10 +1288,8 @@ def test_external_editor_profile_requires_https_and_never_claims_local_artifacts
     assert local.worker_shutdown_seconds is None
     assert local.source_min_side is None
     assert local.source_max_side is None
-    assert local.minimum_host_ram_gb is None
-    assert local.minimum_device_vram_gb is None
-    assert local.maximum_ram_fraction is None
-    assert local.maximum_vram_fraction is None
+    assert local.resources is None
+    assert local.gpu_lease is None
     assert local.resource_probe_timeout_seconds is None
 
     payload = resolved.settings.model_dump(mode="python")
@@ -1352,16 +1347,7 @@ def test_gemini_image_edit_ceiling_is_a_required_profile_value() -> None:
         {"gemini": {"transport_retries": 1}},
         {"local": {"max_concurrent_requests": 1}},
         {"local": {"max_batch_size": 1}},
-        {"local": {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 1}},
-        {
-            "local": {
-                "gpu_ids": (0, 1, 2),
-                "gpu_count": 3,
-                "max_gpu_workers": 3,
-                "max_concurrent_requests": 2,
-            }
-        },
-        {"local": {"allow_warm_pool": True}},
+        {"local": {"resources": None}},
         {"local": {"mask_white_means_edit": True}},
         {"local": {"source_min_side": 1537}},
         {"local": {"source_max_pixels": 20_000_000}},
@@ -1591,84 +1577,113 @@ def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_bo
     assert settings.requirement_planner.gemini_fallback.model == "gemini-3.1-flash-lite"
 
 
+_EXTERNAL_SAM3 = {
+    "allow_tf32": False,
+    "deployment_mode": "external",
+    "base_url": "http://sam3.internal.example:8090/v1",
+    "allow_remote_endpoint": True,
+    "service_api_key_file": ".secrets/sam3-service.api-key",
+    "artifact_repository": None,
+    "artifact_revision": None,
+    "artifact_manifest_path": None,
+    "model_snapshot_path": None,
+    "resources": None,
+    "gpu_lease": None,
+    "dtype": None,
+    "attention_backend": None,
+    "worker_shutdown_seconds": None,
+    "worker_kill_seconds": None,
+    "worker_max_frame_bytes": None,
+    "worker_max_response_bytes": None,
+    "worker_startup_timeout_seconds": None,
+    "service": None,
+}
+
+
+def _segmentation_settings(
+    changes: dict[str, object], resources: dict[str, object] | None = None
+) -> RuntimeSettings:
+    """Validate the full managed SAM 3 payload with ``changes`` (never a partial payload)."""
+
+    segmentation = managed_segmentation_settings().model_dump(mode="python")
+    segmentation.update(copy.deepcopy(changes))
+    if resources:
+        segmentation["resources"].update(copy.deepcopy(resources))
+    return RuntimeSettings.model_validate(
+        {
+            "verification": verification_settings("model"),
+            "execution": make_execution_settings(),
+            "profile": "invalid-sam3",
+            "segmentation": segmentation,
+        }
+    )
+
+
+def test_the_segmentation_refusal_base_payload_is_valid() -> None:
+    # Positive control: each refusal below changes only its own keys.
+    assert _segmentation_settings({}).segmentation is not None
+
+
 @pytest.mark.parametrize(
-    "segmentation",
+    ("changes", "resources"),
     [
-        {
-            "allow_tf32": False,
-            "deployment_mode": "external",
-            "base_url": "http://sam3.internal.example:8090/v1",
-            "allow_remote_endpoint": True,
-            "service_api_key_file": ".secrets/sam3-service.api-key",
-            "artifact_repository": None,
-            "artifact_revision": None,
-            "artifact_manifest_path": None,
-            "model_snapshot_path": None,
-            "device": None,
-            "dtype": None,
-            "attention_backend": None,
-            "gpu_ids": None,
-            "max_gpu_workers": None,
-            "worker_shutdown_seconds": None,
-            "worker_kill_seconds": None,
-            "worker_max_frame_bytes": None,
-            "worker_cpu_threads": None,
-        },
-        {"max_concurrent_requests": 1},
-        {"max_batch_size": 1},
-        {"max_gpu_workers": 0},
-        {"gpu_ids": (0, 1), "max_gpu_workers": 1},
-        {
-            "gpu_ids": (0, 1, 2),
-            "max_gpu_workers": 3,
-            "max_concurrent_requests": 2,
-        },
-        {"gpu_count": 1},
-        {"resource_residency": "warm"},
+        # A plain-HTTP remote endpoint.
+        (_EXTERNAL_SAM3, None),
+        ({"max_concurrent_requests": 1}, None),
+        ({"max_batch_size": 1}, None),
+        ({}, {"workers_per_gpu": 0}),
+        ({}, {"workers_per_gpu": 2}),
+        ({}, {"gpu_ids": [0, 1]}),
+        (
+            {"max_concurrent_requests": 2},
+            {"gpu_ids": [0, 1, 2], "gpu_vram_budget_bytes": dict.fromkeys((0, 1, 2), 3 << 30)},
+        ),
+        ({"gpu_count": 1}, None),
+        (
+            {},
+            {
+                "lifecycle": {
+                    "unload": "warm",
+                    "idle_timeout_seconds": 60.0,
+                    "release_proof": "process_exit",
+                }
+            },
+        ),
     ],
 )
 def test_segmentation_rejects_insecure_or_sequential_profiles(
-    segmentation: dict[str, object],
+    changes: dict[str, object], resources: dict[str, object] | None
 ) -> None:
     with pytest.raises(ValueError):
-        RuntimeSettings.model_validate(
-            {
-                "verification": verification_settings("model"),
-                "execution": make_execution_settings(),
-                "profile": "invalid-sam3",
-                "segmentation": segmentation,
-            }
-        )
+        _segmentation_settings(changes, resources)
 
 
 @pytest.mark.parametrize(
-    "segmentation",
+    ("changes", "resources"),
     [
-        {"worker_shutdown_seconds": True},
-        {"worker_shutdown_seconds": float("nan")},
-        {"worker_kill_seconds": float("inf")},
-        {"worker_kill_seconds": 0.0},
-        {"worker_shutdown_seconds": 60.1},
-        {"worker_max_frame_bytes": True},
-        {"worker_max_frame_bytes": 536_870_913},
-        {"worker_max_frame_bytes": 33_554_431},
-        {"worker_cpu_threads": 0},
-        {"worker_cpu_threads": 65},
-        {"worker_cpu_threads": True},
+        ({"worker_shutdown_seconds": True}, None),
+        ({"worker_shutdown_seconds": float("nan")}, None),
+        ({"worker_kill_seconds": float("inf")}, None),
+        ({"worker_kill_seconds": 0.0}, None),
+        ({"worker_shutdown_seconds": 60.1}, None),
+        ({"worker_max_frame_bytes": True}, None),
+        ({"worker_max_frame_bytes": 536_870_913}, None),
+        ({"worker_max_frame_bytes": 33_554_431}, None),
+        ({}, {"cpu_threads": 0}),
+        ({}, {"cpu_threads": True}),
     ],
 )
 def test_segmentation_rejects_invalid_local_worker_limits(
-    segmentation: dict[str, object],
+    changes: dict[str, object], resources: dict[str, object] | None
 ) -> None:
     with pytest.raises(ValueError):
-        RuntimeSettings.model_validate(
-            {
-                "verification": verification_settings("model"),
-                "execution": make_execution_settings(),
-                "profile": "invalid-sam3-worker",
-                "segmentation": segmentation,
-            }
-        )
+        _segmentation_settings(changes, resources)
+
+
+def test_segmentation_worker_threads_have_no_source_ceiling() -> None:
+    # Decision 315: the pre-B3 64-thread ceiling is gone; the profile chooses.
+    settings = _segmentation_settings({}, {"cpu_threads": 65}).segmentation
+    assert settings is not None and settings.worker_cpu_threads == 65
 
 
 @pytest.mark.parametrize(
@@ -1705,17 +1720,17 @@ def test_cpu_vision_placement_is_authoritative() -> None:
             "vlm": _profile_payload("configs/dev.yaml")["vlm"],
             "vision": managed_vision_payload()
             | {
-                "placement": "cpu",
                 "server_gpu_layers": 0,
-                "server_device": None,
-                "server_gpu_devices": (),
                 "mmproj_offload": False,
-                "gpu_sharing": None,
+                **gpu_resource_overrides(ram=4 << 30, cpu_threads=4),
             },
         }
     )
     assert settings.vision.server_gpu_layers == 0
+    assert settings.vision.placement == "cpu"
     assert settings.vision.server_device is None
+    assert settings.vision.server_gpu_devices is None
+    assert settings.vision.replica_device_groups() == ()
     assert settings.vision.mmproj_offload is False
 
     with pytest.raises(ValueError, match="cannot allocate GPU"):
@@ -1725,7 +1740,8 @@ def test_cpu_vision_placement_is_authoritative() -> None:
                 "execution": make_execution_settings(),
                 "profile": "bad-cpu-qwen",
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
-                "vision": managed_vision_payload() | {"placement": "cpu"},
+                "vision": managed_vision_payload()
+                | gpu_resource_overrides(ram=4 << 30, cpu_threads=4),
             }
         )
 

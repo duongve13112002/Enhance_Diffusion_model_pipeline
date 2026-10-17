@@ -1647,12 +1647,44 @@ def weellm_ram_cache_bytes(paths: Collection[str | os.PathLike[str]]) -> int:
     return total
 
 
-def weellm_ram_cache_fits(paths: Collection[str | os.PathLike[str]], ram_budget_gb: float) -> bool:
-    """Whether the RSS budget WeeLLM is given (GiB, as the pinned streamer reads it) covers
-    the shards ``cache_to_ram`` keeps resident (decision 369). Raises
-    ``WeeLLMRamCacheLinkError`` for a linked artifact."""
+def weellm_ram_cache_fits(paths: Collection[str | os.PathLike[str]], ram_budget_bytes: int) -> bool:
+    """Whether the RSS budget WeeLLM is given covers the shards ``cache_to_ram`` keeps
+    resident (decision 369). Raises ``WeeLLMRamCacheLinkError`` for a linked artifact."""
 
-    return weellm_ram_cache_bytes(paths) <= ram_budget_gb * 1024**3
+    return weellm_ram_cache_bytes(paths) <= ram_budget_bytes
+
+
+# Unit of the pinned WeeLLM 0.1.0 budget arguments: the streamer multiplies them by 1024**3.
+_WEELLM_BUDGET_UNIT_BYTES = 1 << 30
+
+
+def weellm_budget_gb(value_bytes: int | None) -> float | None:
+    """A byte budget as the GiB float WeeLLM reads; exact for every integer below 2**53."""
+
+    return None if value_bytes is None else value_bytes / _WEELLM_BUDGET_UNIT_BYTES
+
+
+def validate_weellm_budget_bytes(
+    device: str, vram_budget_bytes: int | None, vram_reserve_bytes: int, ram_budget_bytes: int
+) -> None:
+    """Child-side check of the WeeLLM budgets (B3): integer bytes and no source ceiling.
+
+    The floors equal the profile's: a CUDA streaming budget of at least 1 GiB (which excludes
+    the reserve) and a positive reserve; the CPU has neither.
+    """
+
+    if type(ram_budget_bytes) is not int or ram_budget_bytes < 1:
+        raise ValueError("WeeLLM RAM budget must be a positive integer byte count")
+    if device == "cuda":
+        if (
+            type(vram_budget_bytes) is not int
+            or type(vram_reserve_bytes) is not int
+            or vram_budget_bytes < _WEELLM_BUDGET_UNIT_BYTES
+            or vram_reserve_bytes < 1
+        ):
+            raise ValueError("WeeLLM VRAM budget or reserve is invalid")
+    elif vram_budget_bytes is not None or vram_reserve_bytes != 0:
+        raise ValueError("CPU WeeLLM execution has no VRAM budget or reserve")
 
 
 def exact_weellm_dtype(base: Any, device: str, requested: Any, torch: Any) -> Any:

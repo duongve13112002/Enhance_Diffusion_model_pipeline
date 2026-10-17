@@ -124,7 +124,6 @@ from .reference_downscale import (
     planned_reference_size,
 )
 from .references import ReferenceRole
-from .resource_envelope import GIB_BYTES
 from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
 from .sam3_process_ownership import (
     WindowsJob,
@@ -1067,15 +1066,8 @@ def run_flux_http_qualification(
     )
     # R2 P4a (D3): the configured GGUF bundle or reviewed safetensors package.
     bundle = _verified_package(resolved.project_paths, local)
-    envelope = _recompute_reported_resource_envelope(local, base.resource_envelope)
-    assert envelope.effective_device_vram_bytes is not None
-    backend = _backend_config(
-        resolved.project_paths.root,
-        bundle,
-        local,
-        effective_ram_budget_gb=envelope.per_worker_host_ram_bytes / GIB_BYTES,
-        effective_vram_budget_gb=envelope.effective_device_vram_bytes / GIB_BYTES,
-    )
+    _recompute_reported_resource_envelope(local, base.resource_envelope)
+    backend = _backend_config(resolved.project_paths.root, bundle, local)
     process_config = _process_config(resolved.project_paths.root, backend, local)
     config_file = resolve_project_path(
         resolved.project_paths.root,
@@ -1479,15 +1471,17 @@ def _require_enforced_memory_budget(report: FluxHttpReport, local: LocalEditorSe
 def _memory_limits(local: LocalEditorSettings, baseline_mib: int) -> tuple[float, int]:
     """Return the enforced board VRAM (MiB) and process-tree RAM (bytes) limits.
 
-    The VRAM limit is the WeeLLM VRAM budget above the GPU's measured baseline; the RAM
-    limit is the WeeLLM RAM budget. ``_sample_owned`` and the report use the same values.
+    The VRAM limit is the WeeLLM budget plus its reserve above the GPU's measured baseline;
+    the RAM limit is the per-worker RAM budget. ``_sample_owned`` and the report use the same
+    values.
     """
 
-    if local.weellm_ram_budget_gb is None or local.weellm_vram_budget_gb is None:
+    budget = local.vram_budget_bytes
+    if local.resources is None or budget is None:
         raise FluxHttpError("FLUX HTTP memory budgets are not configured")
     return (
-        float(local.weellm_vram_budget_gb * 1_024 + baseline_mib),
-        int(local.weellm_ram_budget_gb * GIB_BYTES),
+        (budget + local.resources.gpu_reserve_bytes) / (1 << 20) + baseline_mib,
+        local.resources.ram_budget_bytes,
     )
 
 

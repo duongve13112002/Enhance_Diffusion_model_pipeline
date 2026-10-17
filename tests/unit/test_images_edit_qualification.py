@@ -112,8 +112,10 @@ from image_correction.openai_images_editor import OpenAIImagesEditConfig, manage
 from image_correction.paths import ProjectPaths
 from image_correction.private_flux_evaluation import FluxReferenceListenerService
 from image_correction.qwen21_editor import QWEN21_MODEL_ID
+from image_correction.resource_settings import ResourceSettings
 from image_correction.runtime_pins import DIFFUSERS_RUNTIME_LABEL
 from tests.config_factories import copy_gguf_package_manifests, make_editor_service_config
+from tests.support.resource_profiles import resource_block
 
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
 
@@ -1109,7 +1111,12 @@ def test_binding_selection_refuses_a_keyed_or_unknown_listener(dev) -> None:
     with pytest.raises(ImagesEditQualificationError, match="named editor route"):
         select_served_binding(dev.settings.model_copy(update={"editor": unnamed}), ROUTE)
     with pytest.raises(ImagesEditQualificationError, match="CUDA"):
-        select_served_binding(_with_listener(dev, device="cpu"), ROUTE)
+        select_served_binding(
+            _with_listener(
+                dev, resources=ResourceSettings.model_validate(resource_block(ram=4 << 30))
+            ),
+            ROUTE,
+        )
     with pytest.raises(ImagesEditQualificationError, match="not an enabled"):
         select_served_binding(dev.settings, "sdxl")
     # R2 P4a (D3) residual: a materialized safetensors listener is not served here yet
@@ -2046,7 +2053,7 @@ def test_weellm_process_config_runs_the_route_preflight(dev, monkeypatch) -> Non
         calls.append(("bundle", sorted(kwargs)))
         return "bundle"
 
-    def flux_backend(root: Path, verified: Any, local: Any, **budgets: float) -> str:
+    def flux_backend(root: Path, verified: Any, local: Any, **budgets: Any) -> str:
         calls.append(("backend", (verified, budgets)))
         return "backend"
 
@@ -2067,7 +2074,8 @@ def test_weellm_process_config_runs_the_route_preflight(dev, monkeypatch) -> Non
     assert calls == [
         ("report", ("flux2_klein_native_mask", Path(flux.service.capability_evidence_path).name)),
         ("bundle", ["component_snapshot_path", "text_encoder_gguf_path", "transformer_gguf_path"]),
-        ("backend", ("bundle", {"effective_ram_budget_gb": 8.0, "effective_vram_budget_gb": 4.0})),
+        # B3: the backend reads the configured byte budgets; no envelope-derived GB overrides.
+        ("backend", ("bundle", {})),
     ]
     calls.clear()
     monkeypatch.setattr(qwen21_qualification, "validate_qwen21_qualification_report", validated)

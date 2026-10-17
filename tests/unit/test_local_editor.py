@@ -266,6 +266,10 @@ def backend_config(root: Path, **updates: object) -> SdxlBackendConfig:
         "enable_vae_slicing": True,
     }
     values.update(updates)
+    if values["device"] == "cuda":
+        # B3: the dev profile's SDXL allocator budget and reserve (none on the CPU).
+        values.setdefault("vram_budget_bytes", 7 << 30)
+        values.setdefault("vram_reserve_bytes", 0)
     return make_sdxl_backend_config(**values)  # type: ignore[arg-type]
 
 

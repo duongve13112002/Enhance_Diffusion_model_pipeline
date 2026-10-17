@@ -25,6 +25,7 @@ from image_correction.qwen_service import (
     QwenSupervisorPool,
     managed_qwen_supervisor_pool,
 )
+from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from image_correction.resources import ResourceState
 from tests.config_factories import (
     make_execution_settings,
@@ -32,6 +33,7 @@ from tests.config_factories import (
     managed_vision_payload,
     verification_settings,
 )
+from tests.support.resource_profiles import resource_block
 from tests.unit.test_qwen_service import vlm_selection_payload
 
 GIB = 1 << 30
@@ -46,6 +48,31 @@ SHARING = {
     "lease_timeout_seconds": 5.0,
     "host_service_set": "configs/hosts/h.yaml",
 }
+# B3: the VLM declares the same lease as ``gpu_lease`` (its ``share: time_shared`` is the mode).
+LEASE = {key: value for key, value in SHARING.items() if key != "mode"}
+
+
+def _vlm_resources(gpu_ids: tuple[int, ...], grace: float | None) -> dict[str, Any]:
+    """``vision.resources``: ``unload: warm`` with the pool's idle grace, else on_drain."""
+
+    return resource_block(
+        gpu_ids,
+        vram=3 * GIB,
+        reserve=GIB,
+        ram=4 * GIB,
+        cpu_threads=2,
+        cap="none",
+        unload="on_drain" if grace is None else "warm",
+        idle_timeout_seconds=None if grace is None else float(grace),
+        release_proof="process_exit",
+    )
+
+
+def _ample_inventory(_timeout: float, include_gpus: bool) -> ResourceInventory:
+    """Test double: room for every replica, so the ``cap: none`` sizing check admits it."""
+
+    devices = tuple(DeviceMemory(gpu, 80 * GIB, 80 * GIB) for gpu in (0, 1))
+    return ResourceInventory(HostMemory(64 * GIB, 64 * GIB), devices if include_gpus else ())
 
 
 class _Process:
@@ -108,12 +135,10 @@ def _cpu(grace: float = 0.2, **pool: Any) -> tuple[dict[str, Any], dict[str, Any
         "warm_pool": _pool_block(**pool),
     }
     vision = {
-        "placement": "cpu",
         "server_gpu_layers": 0,
-        "server_device": None,
-        "server_gpu_devices": (),
         "mmproj_offload": False,
-        "gpu_sharing": None,
+        "resources": _vlm_resources((), grace),
+        "gpu_lease": None,
         "warm_footprint": _footprint(),
     }
     return execution, vision
@@ -139,8 +164,8 @@ def _shared(grace: float = 30, **pool: Any) -> tuple[dict[str, Any], dict[str, A
         "gpu_sharing": SHARING,
     }
     vision = {
-        "server_gpu_devices": ("CUDA0", "CUDA1"),
-        "gpu_sharing": SHARING,
+        "resources": _vlm_resources((0, 1), grace),
+        "gpu_lease": LEASE,
         "warm_footprint": _footprint(vram_bytes=3 * GIB),
     }
     return execution, vision
@@ -181,12 +206,14 @@ def _pool(
         resolved,
         process_factory=host.factory,  # type: ignore[arg-type]
         readiness_probe=readiness_probe or (lambda _url, _alias, _timeout: True),
+        inventory_probe=_ample_inventory,
     )
 
 
 def _off() -> tuple[dict[str, Any], dict[str, Any]]:
     _, vision = _cpu()
-    return {}, {key: vision[key] for key in vision if key != "warm_footprint"}
+    vision = {key: vision[key] for key in vision if key != "warm_footprint"}
+    return {}, vision | {"resources": _vlm_resources((), None)}
 
 
 def test_a_warm_execution_profile_keeps_the_vlm_loaded_for_the_idle_grace(
@@ -301,11 +328,23 @@ def test_a_shared_pool_owns_the_host_lease_and_publishes_its_own_label(
 @pytest.mark.parametrize(
     ("execution", "vision", "message"),
     [
-        (_cpu()[0], _off()[1], "requires vision.warm_footprint"),
+        (
+            _cpu()[0],
+            {key: value for key, value in _cpu()[1].items() if key != "warm_footprint"},
+            "requires vision.warm_footprint",
+        ),
         (
             {},
             _off()[1] | {"warm_footprint": _footprint()},
             "requires execution.allow_warm_pool",
+        ),
+        # B3 (Q5): the VLM lifecycle and the execution pool describe one residency.
+        (_cpu()[0], _off()[1], "unload is warm exactly when execution.allow_warm_pool"),
+        ({}, _off()[1] | {"resources": _vlm_resources((), 0.2)}, "unload is warm exactly"),
+        (
+            _cpu(grace=0.2)[0],
+            _cpu(grace=0.3)[1],
+            "idle_timeout_seconds must equal execution.idle_grace_seconds",
         ),
         (
             _cpu()[0],
@@ -319,7 +358,7 @@ def test_a_shared_pool_owns_the_host_lease_and_publishes_its_own_label(
         ),
         (
             _shared()[0],
-            _shared()[1] | {"gpu_sharing": SHARING | {"lease_timeout_seconds": 9.0}},
+            _shared()[1] | {"gpu_lease": LEASE | {"lease_timeout_seconds": 9.0}},
             "execution.gpu_sharing must equal vision.gpu_sharing",
         ),
     ],
@@ -355,7 +394,7 @@ def test_a_stopped_unpooled_vlm_withdraws_its_lease_protocol_declaration(
         "gpu_ids": execution["gpu_ids"],
         "max_gpu_workers": 2,
     }
-    vision = {**vision, "warm_footprint": None}
+    vision = {**vision, "resources": _vlm_resources((0, 1), None), "warm_footprint": None}
     pool = _pool(project_tmp, monkeypatch, host, execution, vision)
     marker = project_tmp / "root" / ".tmp" / "leases" / "protocol-vlm"
     assert marker.exists()

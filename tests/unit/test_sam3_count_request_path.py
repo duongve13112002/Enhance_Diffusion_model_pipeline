@@ -96,6 +96,7 @@ def sam_adapter(snapshot: Path) -> Sam3Adapter:
             dtype="float32",
             attention_backend="eager",
             max_response_bytes=4 * 1024 * 1024,
+            ram_budget_bytes=4 << 30,
         ),
         runtime_loader=lambda _: (processor(), FakeModel(), torch),
     )

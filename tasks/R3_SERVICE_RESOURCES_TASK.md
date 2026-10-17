@@ -1100,3 +1100,417 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `... 36 more lines`
 - last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tasks/R3_SERVICE_RESOURCES_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_dino_resources.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_ocr_device_admission.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_ocr_supervisor.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_host_service_set_b2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/host_service_set.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_gpu_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/support/ledger_holder.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/src/image_correction/gpu_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-service-resources/tests/unit/test_local_filesystem.py`
 - last assistant text: Now the lint and type checks on everything changed:
+
+## Batch 6: B3 Step 0
+
+Brief 2026-10-17, Opus 5.5, worktree `r3-svcres-b3`, head `23a8bbd8`. Decisions 315, 364, 366, 371, 373; R-254, R-255, R-261. High risk: GPU and process lifecycle, editor and VLM loading. No source edit yet. Recall was run (build plus 5 searches); no B3 point is settled beyond 366, 373, Q1-Q5, U3 and the B1/B2 rows.
+
+### B3 research evidence (primary sources, read-only)
+
+| # | Question | Answer | Source |
+|---|---|---|---|
+| R5 | WeeLLM `vram_budget_gb` unit and use | **GiB (2^30).** `from_pretrained` pops `vram_budget_gb`/`ram_budget_gb` (`weebasepipeline.py:356-372`) and stores them as `BaseTransformerStreamer._global_*_budget_gb`. The streamer multiplies by `1024 ** 3` (`base_transformer_streamer.py:176, 236, 609, 663`; the VAE does the same at `autoencoder_kl_minimax_h3.py:337`). The project uses GiB too (`resource_envelope.GIB_BYTES = 1 << 30`, `gib_to_bytes`). Today's call path: `budget_gb` -> envelope `gib_to_bytes`, clamped to `int(total * maximum_vram_fraction)` -> `effective_bytes / GIB_BYTES` (`editor_service.py:1670`) -> child passes `vram_budget_gb - vram_reserve_gb` to WeeLLM (`flux2_editor.py:962`, `qwen21_editor.py:1556`). | WeeLLM 0.1.0 in `.venv` (installed source) |
+| R6 | torch `set_per_process_memory_fraction` | torch **2.14.0+cu130**. The fraction must be a `float` in [0, 1]. The call runs `_lazy_init()` (CUDA context) and limits the caching allocator to `total_memory * fraction`. `get_per_process_memory_fraction` exists, so a test can read the order back. | `.venv/.../torch/cuda/memory.py:174-214` |
+| R11 | Qwen3.5-2B maximum context, to classify `context_size le=262_144` | Open. Read the pinned GGUF metadata or the model card (official docs only). Until then the bound stays `defect` (U10). | to do in attempt 1 |
+| M | Measured peaks (8 GB, board use including the CUDA context) | SAM 3: 2,994 MiB (`docs/sam3-transformers.md:59`). SDXL FP16 with offload, two-item batch: 7,254 MiB of 8,151 MiB (`docs/editors.md:22`). FLUX.2 Klein, budget 6.0/1.0: 6,110 MiB (`N032:24`). Qwen-Image d4: 7,754 MiB (`N033:50`). VLM: 2,328-2,350 MiB, measured at context 16,384 and stale for 28,672 (`docs/dev-8gb.md:15`). No torch allocator peak exists for SAM 3, SDXL or the VLM, and there is no H200 figure. | repository evidence |
+
+### 1. Unknowns and failure modes
+
+| # | Unknown or failure mode | Handling |
+|---|---|---|
+| V1 | "Heavy models refuse any sharing other than `exclusive`" conflicts with the 8 GB full profiles. `dev.yaml`, `r3-gen-8gb*`, `r1-*`, `flux2-klein-native-mask`, `qwen-image-2-1` and `linux-h200` run FLUX.2 and Qwen-Image on GPU 0 under `host_lease` (= `time_shared`) beside SAM 3, the VLM and SDXL. A full profile refuses `dedicated` (`config.py:9819-9825`), and `exclusive` never waits. Read literally, the rule makes FLUX and Qwen-Image unservable on 8 GB. | **Q1** |
+| V2 | No committed profile has a byte budget for SAM 3, SDXL or the VLM. SDXL's envelope `effective_device` is only `minimum_device_vram_gb` (1 GiB), and nothing consumes it. An allocator cap chosen too low is a new OOM, which is a behaviour change. | **Q2**; the values are labelled unmeasured and requalified in the GPU round |
+| V3 | Editor budget semantics. Old `weellm_vram_budget_gb` includes the reserve: WeeLLM streams within `budget - reserve`, and admission needs `free >= budget`. Under 366(3) the budget sits at allocator level with a separate reserve. | **Q3**: new budget = old budget - old reserve |
+| V4 | The envelope clamps declared budgets silently (`maximum_*_fraction`, recorded only as `ResourceAdjustment`), and `minimum_*_gb` duplicate the host-total refusal. Neither is a 366 concept. | **Q3**: remove and refuse by name |
+| V5 | SDXL RAM: today it has no child RSS cap (`max_process_rss_bytes=None`, `editor_service.py:1818-1822`). A required `ram_budget_bytes` must have an effect, or it becomes an ignored setting. | **Q3**: admission only (available host RAM >= budget); the RSS cap stays WeeLLM-only |
+| V6 | VLM sizing check. llama.cpp has no hard cap (audit 3), WDDM has no per-process VRAM (R7), and the watcher is B5. Accepting `cap: watcher` now would be a setting with no effect. | **Q4** |
+| V7 | Residency has two truths: `resource_residency`/`idle_grace_seconds`/`allow_warm_pool` (SAM 3, editor) versus `resources.lifecycle`. The execution warm pool keeps VLM replicas resident through `execution.gpu_sharing == vision.gpu_sharing` (`config.py:9852`). No committed profile enables a warm pool. | **Q5** |
+| V8 | Child processes. The SAM 3 worker launch JSON has a fixed key set (`sam3_worker.py:62-74`), and the model loads in `TransformersSam3RuntimeLoader.__call__` (`from_pretrained` then `.to`, `sam3_adapter.py:161-171`). SDXL loads in `local_editor._load` (`AutoPipelineForInpainting.from_pretrained` then `.to` or offload, `local_editor.py:520-547`). Both take injectable torch and loader seams, so an ordering double is possible. | The fraction and `admit_free` run inside the loader, after `_lazy_init` and before the first `from_pretrained` (the snapshot `verify` step stays first) |
+| V9 | Evidence shapes carry the GB floats: `ManagedListenerBudget` (`openai_images_editor.py:198-247`, inside capability evidence), the generation-evidence key list (`managed_service_server.py:607-614`), `edit_evidence_projection`, and the SAM 3 launch keys. | Shapes move to bytes; old evidence is stale (U11 list), never reinterpreted |
+| V10 | The VLM topology moves from `placement`/`server_device`/`server_gpu_devices` (`CUDAn`) to `resources.device`/`gpu_ids`, and the adapter translates to `--device CUDAn`. For a sharded process, the per-GPU budget is that process's share on each GPU (`workers_per_gpu: 1`). The sharding knobs (`server_strategy`, `split_mode`, `tensor_split`, `main_gpu`) stay VLM keys. | Plan step 4; 8 files read the old keys (`config`, `qwen_service`, `host_service_set`, `gpu_preflight`, `reviewed_placement`, `count_qualification`, `qwen_smoke`, `b3_cluster_smoke`) |
+| V11 | Windows versus Linux: process launch differs (SAM 3 uses a Windows job object), and `nvidia-smi` free memory is read the same way on both. | Unit tests patch both branches. Live runs are `not_run` |
+| V12 | Scope size: 32 committed profiles (U11 list) plus the host file, and 4 section types. | Two internal commit points for the PM: (a) SAM 3 + editors, (b) VLM. Both stay in one batch and one review |
+
+### 2. Questions (ranked by impact; each has a conservative default, logged as PM decision pending user review)
+
+1. **Heavy-model share (V1).** May FLUX.2 and Qwen-Image take `exclusive` **or** `time_shared` (whole GPU while resident; the lease serialises them, as in the audit's 1x8 GB example), with only `budgeted` refused? The literal rule (exclusive only) would make every 8 GB full profile unable to serve them. *Proposed:* yes, `{exclusive, time_shared}`; `budgeted` is refused by name for heavy models.
+2. **Budget values with no source today (V2).** *Proposed, all labelled unmeasured until the GPU round:*
+   - 8 GB, SAM 3: budget 3 GiB (3221225472), covering the 2,994 MiB board peak.
+   - 8 GB, SDXL: budget = board total - reserve = 8546942976 - 1073741824 = **7473201152**. The cap then fails only a run that would overflow the board anyway.
+   - 8 GB, VLM (`cap: none`): budget 3 GiB.
+   - All three: reserve 1 GiB; RAM is today's value, or 8 GiB where the service has none.
+   - H200 and `gpu-host.example` members: the same SAM 3 / SDXL / VLM values (they fit 141e9).
+   - Is a measured re-pin in the GPU round acceptable instead of a measurement first?
+3. **Editor mapping (V3-V5).**
+   - New `gpu_vram_budget_bytes` = (old `weellm_vram_budget_gb` - `weellm_vram_reserve_gb`) x 2^30; `gpu_reserve_bytes` = old reserve x 2^30. WeeLLM then receives exactly `budget_bytes / 2^30`, and free-memory admission is unchanged, so the result is bit-compatible.
+   - `maximum_ram_fraction`, `maximum_vram_fraction`, `minimum_device_vram_gb` and `minimum_host_ram_gb` are removed and refused by name. A budget that does not fit is refused, never clamped.
+   - SDXL `ram_budget_bytes` = today's effective host budget (`minimum_host_ram_gb` 4 GiB), enforced as admission only.
+   - *Proposed:* yes to all three.
+4. **VLM sizing check (V6).** Is this the right definition?
+   - The table allows `cap: none` only; `watcher` is refused by name until B5.
+   - Static: budget + reserve <= the device total (host total where declared).
+   - At each replica start, under the lease: `nvidia-smi` free >= budget + reserve on every replica GPU (`discover_resource_inventory`), else `resource_limited`.
+   - After readiness: the board-use delta per GPU must be <= budget + reserve, else the replica is stopped and the start fails `vlm_budget_exceeded`.
+   - `budgeted` stays refused (`none` is not an enforced cap, B2).
+   - *Proposed:* yes.
+5. **Residency (V7).** Should the SAM 3 and editor `resource_residency`/`idle_grace_seconds`/`allow_warm_pool` be replaced by `resources.lifecycle` (`warm` + `idle_timeout_seconds`) plus the existing `warm_pool` block through `check_warm_binding`, with the old keys refused by name? `execution` stays unmigrated (outside B3), and `vision.resources.lifecycle.unload` must equal `warm` exactly when `execution.allow_warm_pool`. *Proposed:* yes (one truth). WeeLLM tables admit `on_drain` only, as today.
+
+### 3. Key migration table (committed profiles; "all 8 GB" = the full profiles and service examples listed under U11)
+
+| Section | Old key(s) | New key | Value per committed profile (cited source) |
+|---|---|---|---|
+| `segmentation`, `vision`, `editor.local`, `editor.local_services.*` | `device` / `placement` | `resources.device` | unchanged: `cuda` everywhere managed (read-only raw-YAML probe of `configs/**` excluding `hosts/`, `artifacts/` and `*.local.yaml`; the probe was deleted, and the values are restated in this table) |
+| same | `gpu_ids` / `server_device` + `server_gpu_devices` (`CUDAn`) | `resources.gpu_ids` | `[0]`; `vlm.example`/`vlm-b3` `[2]`; `editor-sdxl.example`/`-b3` `[1]` (same probe) |
+| same | `gpu_count`, `max_gpu_workers`, `max_cpu_workers` (cuda: 1) | `resources.workers_per_gpu` | `1` (all profiles: one child per slot, `max_gpu_workers == len(gpu_ids)`) |
+| same | `worker_cpu_threads` | `resources.cpu_threads` | SAM 3 `1`; editors `2`; H200 SDXL `4`, H200 FLUX `8`. VLM: Q2 (no key today; propose `4`, which must reach `llama-server --threads`, or the key would be ignored; attempt 1 checks the current launch arguments) |
+| FLUX.2, Qwen-Image | `weellm_vram_budget_gb`, `weellm_vram_reserve_gb` | `resources.gpu_vram_budget_bytes {gpu: (b - r) x 2^30}`, `resources.gpu_reserve_bytes` | 8 GB 6.0/1.0 -> `5368709120` / `1073741824`; `linux-h200` FLUX 64.0/4.0 -> `64424509440` / `4294967296` (Q3) |
+| FLUX.2, Qwen-Image | `weellm_ram_budget_gb` | `resources.ram_budget_bytes` | 16.0 -> `17179869184`; `r3-gen-8gb*` FLUX 8.0 -> `8589934592` (decision 239); H200 64.0 -> `68719476736` |
+| SDXL, SAM 3, VLM | (none) | `resources.gpu_vram_budget_bytes`, `gpu_reserve_bytes`, `ram_budget_bytes` | Q2 values; SDXL RAM `4294967296` (today's `minimum_host_ram_gb` 4.0, its effective envelope budget) |
+| editors | `minimum_host_ram_gb`, `minimum_device_vram_gb`, `maximum_ram_fraction`, `maximum_vram_fraction` | removed, refused by name | today 4.0 / 1.0 / 0.85 / 0.85 (H200 FLUX 64.0 / 80.0) |
+| editors | `resource_probe_timeout_seconds` | kept (probe deadline, not a resource) | 5.0 |
+| all four | `gpu_sharing.{mode, lease_directory, lease_timeout_seconds, host_service_set}` | `resources.share` + `gpu_lease.{lease_directory, lease_timeout_seconds, host_service_set}` | `host_lease` -> `time_shared` (SAM 3/VLM 60.0, editors 120.0); `dedicated` -> `exclusive` + `gpu-host.example.yaml` (`sam3*`, `vlm*`, `editor-sdxl*` services) |
+| all four | (none) | `resources.cap` | SAM 3, SDXL `allocator_fraction`; FLUX.2, Qwen-Image `library_budget`; VLM `none` |
+| SAM 3, editors | `resource_residency`, `idle_grace_seconds`, `allow_warm_pool` | `resources.lifecycle.{unload, idle_timeout_seconds}` (Q5) | `unload_when_idle`/0/false -> `on_drain`/null everywhere |
+| all four | (none) | `resources.lifecycle.release_proof` | `process_exit` (every worker is a child process or `llama-server`) |
+| external sections | every key above | absent (`resources: null`, `gpu_lease: null`) | `external-*`, `services/correction.example` |
+
+Removed keys are refused by name with their replacement (B1 `refuse_removed_resource_keys`); there is no fallback. The ignored `*.local.yaml` profiles are listed for the PM patch at handoff (read-only probe of the main checkout).
+
+### 4. Fail-closed invariant (allowlist form)
+
+A SAM 3, VLM or editor worker touches a GPU only when all of these hold:
+- its own section's `resources` + `gpu_lease` block validates against that service's capability table:
+  - SAM 3 and SDXL: cap `allocator_fraction`; share `exclusive|time_shared|budgeted`; unload `on_drain|warm` (warm only with `warm_pool`); proof `process_exit`;
+  - FLUX.2 and Qwen-Image: cap `library_budget`; share per Q1; unload `on_drain`; proof `process_exit`;
+  - VLM: cap `none`; share `exclusive|time_shared`; unload `on_drain`, or `warm` only with the execution pool; proof `process_exit`;
+  - CPU: cap `none`, share `exclusive`;
+- no removed key is present;
+- `budget + reserve <= device total`;
+- `free >= budget + reserve`, checked after the lease and before load;
+- SAM 3 and SDXL: the child has called `set_per_process_memory_fraction(allocator_fraction(budget, reserve, total, device_total_bytes=total))` before the first `from_pretrained`;
+- WeeLLM: the call receives exactly `budget_bytes / 2**30` VRAM and `per_worker_ram_bytes / 2**30` RAM;
+- VLM: the replica passed the free-memory check, and its post-ready board delta is <= budget + reserve.
+
+Every other state refuses with a named code before any weight is placed; a budget is never clamped, substituted or defaulted.
+
+### 5. Tracked tests (attempt 1; pre-mortem classes 5, 7, 21, 22, 23, 24, 25, 26, 29)
+
+- **Bit-compatibility:** `test_weellm_arguments_equal_before_and_after_migration[<profile>/<route>]`, one row per committed FLUX/Qwen route (16 routes: dev 3, r3-gen-8gb 3, r3-gen-8gb-correction 3, flux2-klein-native-mask 2, qwen-image-2-1 2, linux-h200 1, r1-c06 1, r1-private-flux 1). It computes the old argument from the pre-B3 profile values, which are frozen in a test-only fixture with their source line, through the old formula: clamp at fraction 0.85, `effective/GIB - reserve`, RAM `per_worker/GIB`. It computes the new one from the migrated profile and asserts `==` on the float bits (`float.hex`) under the 8 GB (8546942976) and H200 (141e9) totals.
+- **Allocator order (SAM 3 / SDXL):** `test_sam3_loader_sets_the_allocator_fraction_before_from_pretrained` and `test_sdxl_loader_sets_the_allocator_fraction_before_from_pretrained`. A recording torch/loader double asserts the call order `_lazy_init`-equivalent -> `get_device_properties` -> `mem_get_info` -> `set_per_process_memory_fraction(budget/total)` -> `from_pretrained`. Each also has a refusal row: free one byte under -> `resource_unavailable` and no `from_pretrained`; a host total above the device total is refused.
+- **Child payload:** `test_sam3_worker_launch_carries_budget_and_reserve_bytes` (strict ints, unknown or missing key refused).
+- **Heavy share:** `test_heavy_models_refuse_budgeted` (+ `time_shared`, per Q1), parametrised FLUX/Qwen x share.
+- **VLM:** `test_vlm_refuses_watcher_until_b5`, `test_vlm_replica_start_needs_free_budget_plus_reserve`, `test_vlm_replica_stopped_when_board_delta_exceeds_budget`, `test_vlm_device_flag_from_gpu_ids` (replicated and sharded).
+- **Per key:** override (non-default) and refusal (missing, invalid, float, bool, `"6GB"`) for every new key in each of the 4 sections; `test_removed_b3_keys_refused_by_name` (each old key, each section).
+- **Ceilings:** `test_no_b3_source_ceiling` (AST scan of the changed models and child configs). Above-old-bound overrides: FLUX budget 120 GiB, RAM 1 TiB, 17+ VLM GPUs.
+- **Host set:** `test_host_set_admits_sam3_editor_vlm_claims` (fit at equality, one byte over refused, exclusive conflict), `test_budgeted_beside_sam3_now_admitted_by_bytes`.
+- **Residency:** `test_warm_lifecycle_needs_warm_pool` (SAM 3, SDXL), `test_weellm_refuses_warm`, `test_vision_warm_iff_execution_pool`.
+- **Hypothesis properties:** byte <-> GiB round trip for every byte value that came from a former GB float (exactness); and old-versus-new envelope agreement whenever the clamp is inactive, against an independent oracle.
+- **Migrated existing suites** (shape only): SAM 3, editor, VLM, host set, wp12, b3 cluster, config sweeps, golden digests (re-pinned with old -> new prefixes).
+
+### 6. Evidence hash scopes made stale (U11)
+
+None of this evidence is claimed after the change; each item needs requalification.
+- `config_sha256` and YAML hashes of every migrated profile: `dev`, `linux-h200`, `evaluation/r3-gen-8gb{,-correction}`, `claude-vlm`, `external-{editor,embeddings,knowledge,openai-images,qwen,sam3,sglang-qwen-image-2-1,vllm-omni-flux2-klein,vllm-omni-flux2-klein-9b}`, `flux2-klein-native-mask`, `qwen-image-2-1`, `r1-{c06,gemini,private-flux,white-mug}`, `vlm-{llamacpp,sglang,vllm}`, `services/{sam3,vlm,editor-sdxl}{,-b3,-b3-single-gpu}`. Plus every authorization, placement proposal and job `config_hash` bound to them, and the 9 golden pins.
+- `implementation_sha256` of the `flux-http`, `qwen-http`, `served`, `capacity-one`, `global-edit` and `gemini-reference` scopes: `config.py`, `editor_service.py`, `resource_envelope.py`, `flux2_editor.py`, `qwen21_editor.py`, `local_editor.py`, `openai_images_editor.py` and `managed_service_server.py` change.
+- Shapes that change:
+  - editor `edit_evidence_projection` bytes, i.e. every listener and Images Edit served evidence;
+  - the generation-evidence key list;
+  - `ManagedListenerBudget` inside FLUX/Qwen capability evidence (the files under each `capability_evidence_path` must be regenerated);
+  - the SAM 3 launch payload and provenance;
+  - VLM identity and settings digests that include topology keys;
+  - B3 cluster and host-set reports; r1 manifests (`r1_cli_manifests` closure).
+
+### 7. GPU parts that stay `not_run` on CPU
+
+- The real allocator cap in SAM 3 and SDXL: an OOM at the cap, and no OOM at the Q2 values.
+- WeeLLM streaming under the migrated bytes.
+- VLM free-memory and board-delta checks against a real `llama-server` on 8 GB and H200.
+- `nvidia-smi` on Linux/H200.
+- 8 GB and H200 requalification of every stale evidence item above.
+- Ubuntu CI and the Windows+Ubuntu dispatch (the PM runs them).
+
+### 8. Plan (after approval; two task-file lines per step)
+
+1. Env + import-origin check. R11 (Qwen3.5-2B context) from official docs or GGUF metadata.
+2. `config.py`: `resources` + `gpu_lease` in `SegmentationSettings`, `VisionSettings`, `LocalEditorSettings`. Derived read-only views (`gpu_ids`, `max_gpu_workers`, `gpu_sharing`, `device`) keep callers stable, as in B1. Per-service capability tables go in shape modules that keep the evidence scopes free of service imports. Removed keys are refused by name. B3 ceilings are removed and classified.
+3. Editor envelope in bytes, without clamps, at the WeeLLM boundary. The child-config ceilings go; `ManagedListenerBudget` moves to bytes; the evidence key list is updated.
+4. SAM 3 and SDXL children: budget/reserve fields; fraction plus `admit_free` in the loaders before `from_pretrained`.
+5. VLM: `--device` from `gpu_ids`; sizing check in the replica start; watcher refusal.
+6. `host_service_set`: sam3/editor/vlm claims carry `resources`; `admit_static` covers them.
+7. Migrate the 32 profiles and the `gpu-host.example` members; re-pin the golden digests.
+8. Tests (section 5), lint and mypy (win32 + linux), 5-10 mutants on a scratch copy, the audit, U11, the local-profile list, cleanup of `.tmp/b3`.
+
+### 9. Finish line (checkable)
+
+- Every committed profile loads with the new keys. Every removed key is refused by name (test).
+- The WeeLLM equality test is green for all 16 FLUX/Qwen routes.
+- The SAM 3 and SDXL ordering tests are green.
+- The heavy `budgeted` refusal test is green.
+- The VLM sizing and watcher tests are green.
+- Each new key has an override test and a refusal test.
+- The AST scan finds no B3 ceiling; each retained literal is classified.
+- `ruff format --check`, `ruff check`, `flake8` and `mypy --platform win32/linux` are clean.
+- 5-10 targeted mutants are killed, including an origin-control mutant.
+- The golden digests are re-pinned with old -> new prefixes.
+- The U11 list, the audit rows and the ignored-local-profile list are written.
+- No process is left running, and `.tmp/b3` is deleted.
+- Two fresh reviewers (high risk).
+
+**Configuration impact:**
+- New required keys: `resources.*` and `gpu_lease.*` in 4 section types.
+- Removed and refused by name:
+  - `gpu_sharing`, `placement`, `server_device`, `server_gpu_devices`;
+  - `gpu_count`, `max_gpu_workers`, `max_cpu_workers`, `worker_cpu_threads`;
+  - `weellm_{vram_budget,vram_reserve,ram_budget}_gb`, `minimum_{host_ram,device_vram}_gb`, `maximum_{ram,vram}_fraction`;
+  - per Q5: `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`.
+- Changed meaning (Q3): the editor budget excludes the reserve.
+- New behaviour:
+  - allocator caps in the SAM 3 and SDXL children;
+  - VLM sizing check;
+  - heavy `budgeted` refused;
+  - silent clamps removed.
+
+**PM decisions pending user review (defaults taken if unanswered):** Q1-Q5 as proposed; the two internal commit points (V12); `execution` stays legacy.
+
+### B3 PM approval (2026-10-17; each item is a PM decision pending user review)
+
+- **Q1 accepted:** heavy models (FLUX.2, Qwen-Image) take `exclusive|time_shared` and refuse `budgeted`.
+- **Q2 accepted, with a hard constraint: no configuration that runs today may be refused.**
+  - Budgets come from recorded VRAM evidence (`runs/`, `docs/note/`), cited. Only where none exists does the proposal apply, marked `unmeasured`.
+  - The SDXL proposal (7473201152 + 1 GiB = the whole board) would always fail the before-start free check. The mapping must give a check identical to today's, proven by a test with the 8 GB numbers.
+  - The 8 GB working set (FLUX.2, SAM 3, Qwen3.5-2B GGUF + mmproj, one heavy model at a time) must stay admitted.
+- **Q3 accepted:** removed clamps and floors are refused by name; SDXL RAM is checked at admission only; the missing SDXL child memory cap is a residual.
+- **Q4 accepted:** before the post-ready stop can act, the VLM budget must cover the real footprint at the committed `context_size` (cited), or be set high and marked `unmeasured`. A false stop is worse than a loose budget.
+- **Q5 accepted:** lifecycle semantics unchanged (warm-pool approval rule; on-demand load and unload). Requires a behaviour-equality test.
+- **R11:** read `context_length` from the pinned GGUF header if cheap; otherwise leave the bound and list it as open.
+- **Checks:** run once (changed tests plus the inventory set), the WeeLLM equality test for every committed profile, ruff/format/flake8/mypy (win32, linux), 3-10 mutants. The report goes in `## Batch 6: B3 report`.
+
+### B3 progress (implementer)
+
+**Design fixed before code (PM decisions pending user review; the next agent after a compaction continues from here):**
+- **Evidence for budgets** (8 GB, board use with baseline about 0-14 MiB; no allocator peak exists for SAM 3, SDXL or VLM):
+  - VLM at the committed 28,672 context: 2,350 MiB (`docs/note/R3-phase-a0-measurements.md:74`, 2026-10-15; the context change `2c2ed68c` is 2026-10-13). `runs/wp13-vlm-requalification/wp13-final/summary.json` `peak_board_gpu_used_mib` 2340.
+  - SAM 3: 2,994 MiB (`docs/sam3-transformers.md:59`).
+  - SDXL with offload: 7,254-7,256 MiB of 8,151 (`docs/editors.md:22`, `tasks/R2_FINAL_GPU_PHASE_B_TASK.md:204`).
+  - Idle board 0-14 MiB (`tasks/R1_C06_V07_QWEN_FIRST_LIVE_TASK.md:25`, phase E "0 MiB at both families' start").
+- **Values (the free check is `free >= budget + reserve`, before this worker's own CUDA context):**
+  - **SDXL 8 GB:** budget 7 GiB = 7516192768, reserve 0. The free check needs 7,168 MiB, and recorded runs reached 7,254 MiB from a <= 14 MiB baseline, so they had >= 7,240 MiB free. The allocator cap of 7 GiB is >= allocator peak whenever the CUDA context is >= 88 MiB (reasoned; allocator peak `unmeasured`).
+  - **SAM 3 8 GB:** budget 3 GiB (>= the 2,994 MiB board peak, which includes the context), reserve 1 GiB.
+  - **VLM 8 GB:** budget 3 GiB (>= 2,350 MiB), reserve 1 GiB. The post-ready stop triggers only above 4,096 MiB (1.74x the measured footprint).
+  - **H200:** same values (unmeasured); SDXL on `linux-h200` has offload off, so its budget is 16 GiB (unmeasured).
+  - **FLUX/Qwen:** budget = (old budget - old reserve) GiB, reserve = old reserve. The WeeLLM argument is `budget_bytes / 2**30`, and the parent free check `free >= budget + reserve` equals today's `free >= old budget`.
+- **Where checks run:**
+  - The editor parent keeps the nvidia-smi envelope (bytes, no clamp): host available >= `ram_budget_bytes`; per GPU, total >= budget + reserve and free >= budget + reserve.
+  - Editors require one uniform per-GPU budget (the envelope admits one budget for all slots; refusal named; capability).
+  - SDXL child: after `validate_device_dtype` and before the loader, `set_per_process_memory_fraction(allocator_fraction(budget, reserve, total, device_total_bytes=total), gpu)`. No second free check in the child: its own context already took memory.
+  - SAM 3 child (`TransformersSam3RuntimeLoader.__call__`, before `from_pretrained`): fraction, then `mem_get_info` free >= budget (after its own context, so the reserve is already spent; there is no parent probe for SAM).
+  - VLM parent (`QwenServerSupervisor` start, after the lease): nvidia-smi free >= budget + reserve per replica GPU; after readiness, board-used delta <= budget + reserve, else stop and fail `vlm_budget_exceeded`.
+  - VLM needs a probe timeout: new `vision.resource_probe_timeout_seconds` (5.0, the editors' committed value) for managed CUDA.
+  - VLM `cpu_threads` maps to `llama-server --threads` (new launch argument; value 4 unmeasured), so the key is effective.
+- **Capability tables:**
+  - SAM 3 and SDXL: cap `allocator_fraction`, share `exclusive|time_shared`. `budgeted` is refused in B3 because the SAM/editor lease paths do not pass a ledger claim (B2 `budget=`); refused by name.
+  - FLUX and Qwen-Image: `library_budget`, `exclusive|time_shared` (`budgeted` refused as heavy).
+  - VLM: `none`, `exclusive|time_shared` (`watcher` refused until B5).
+  - Unload: `on_drain|warm` for SAM 3 and SDXL (warm only with `warm_pool`), `on_drain` for WeeLLM, VLM `warm` exactly when `execution.allow_warm_pool`.
+  - Proof `process_exit` everywhere. CPU: `none`/`exclusive`.
+- **Shape:** `resources` + `gpu_lease` fields replace the old keys.
+  - Read-only properties keep the old names for callers: `device`, `gpu_ids`, `gpu_count`, `max_gpu_workers`, `max_cpu_workers`, `worker_cpu_threads`, `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`, `gpu_sharing`, VLM `placement`/`replica_device_groups`.
+  - Removed keys are refused by name.
+  - Child configs (`Flux2BackendConfig`, `Qwen21BackendConfig`, `ManagedListenerBudget`) carry bytes, with the `<= 64`/`<= 512`/`<= 16` ceilings removed. The floors (streaming >= 1 GiB, RAM >= 4 GiB) are kept, identical to today's.
+- **R11 answered (2026-10-17, header bytes only):** a 10,943,081-byte metadata read of the pinned `models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf` (GGUF v3, 46 keys) gives `qwen35.context_length` 262144 and `qwen35.block_count` 24.
+  - `context_size le=262_144` (`VisionSettings`, `QwenServerConfig`) equals the trained context of the pinned artifact, so it is classified `artifact-bound` and retained.
+  - Residual: when a second VLM artifact is pinned, derive the bound from its header.
+  - `server_gpu_layers le=1000` and `main_gpu le=255` are not B3 resource keys: unchanged, listed as open `defect` candidates for a later token or VLM task.
+- **Source edits done so far** (attempt 1, uncommitted; nothing has been run yet):
+  - `config.py`:
+    - `SegmentationSettings`, `VisionSettings` and `LocalEditorSettings` carry `resources` + `gpu_lease` (+ VLM `resource_probe_timeout_seconds`).
+    - Read-only views keep the old names: `device`, `gpu_ids`, `gpu_count`, `max_*_workers`, `worker_cpu_threads`, `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`, `gpu_sharing`, VLM `placement`, `server_device`, `server_gpu_devices`; editor `vram_budget_bytes` (uniform).
+    - Removed keys are refused by name: `SEGMENTATION_`, `VISION_` and `EDITOR_REMOVED_RESOURCE_KEYS`.
+    - Capability tables: `SAM3_CUDA_`, `SDXL_CUDA_`, `WEELLM_CUDA_`, `VLM_CUDA_` and `CPU_PROCESS_CAPABILITIES`. The heavy-model `budgeted` refusal is named; VLM `watcher` is refused (B5).
+    - VLM lifecycle `warm` iff `execution.allow_warm_pool`, with `idle_timeout_seconds == execution.idle_grace_seconds`.
+    - Removed: `MAX_QWEN_GPU_DEVICES`, the `CUDAn` regex, `server_gpu_layers le=1000`, the `weellm_*`/`minimum_*`/`maximum_*` fields, `resource_probe_timeout_seconds le=60`.
+    - WeeLLM floors kept: budget >= 1 GiB, reserve > 0, RAM >= 4 GiB.
+  - `resource_envelope.py`:
+    - `evaluate_resource_envelope(inventory, selected_device_ids, worker_ram_budget_bytes, device_vram_budget_bytes, device_vram_reserve_bytes, host_worker_count)`: no clamps, refuse-only.
+    - Removed: `ResourceAdjustment*`, `gib_to_bytes`, `_normalize_fraction` and the 60 s probe cap.
+    - The evidence shape lost `adjustments`.
+  - Child configs (`Flux2BackendConfig`, `Qwen21BackendConfig`) carry `vram_budget_bytes` (excluding the reserve; None on CPU), `vram_reserve_bytes` and `ram_budget_bytes`.
+    - Checked by `resources.validate_weellm_budget_bytes`; WeeLLM receives `resources.weellm_budget_gb(bytes)`.
+    - `weellm_ram_cache_fits(paths, ram_budget_bytes)`; `editor_safetensors._materialization_budget_bytes` works in bytes.
+  - `SdxlBackendConfig` and `Sam3AdapterConfig` gain `vram_budget_bytes`/`vram_reserve_bytes`:
+    - `LocalSdxlInpaintBackend._cap_allocator` sets the fraction before the loader;
+    - `sam3_adapter.cap_worker_allocator` sets the fraction, then `admit_free`, before `from_pretrained`.
+  - `editor_service`: the envelope comes from the bytes; the registry checks that envelope equals settings and passes bytes to the child configs.
+  - GB consumers migrated to bytes: `flux2_smoke`, `flux2_reference_smoke`, `flux2_private_http`, `flux2_service_concurrency_smoke`, `images_edit_qualification`, `qwen21_qualification` (config-hash keys renamed to `*_bytes`), `managed_service_server` digest list (`resources`, `gpu_lease`), `openai_images_editor.ManagedListenerBudget` (bytes, floors only).
+  - `owned_service_events`: reasons `resource_limited`, `vlm_budget_exceeded`.
+  - `qwen_service`: `QwenServerConfig.cpu_threads` -> `--threads`; `gpu_layers` without ceiling; `QwenReplicaSizing` (`admit` before spawn, `verify` after readiness; `QwenSizingError` -> startup reason, process stopped, lease released); `qwen_replica_sizing`; pool takes `inventory_probe`.
+  - VLM readers: `b3_cluster_smoke` reads `resources.gpu_ids` and writes `resources.share` + `gpu_lease` for all GPU services; `VisionSettings.server_gpu_devices`/`server_device` return `None` off CUDA (the removed fields' values, so `count_qualification.ROUTE_VISION_FIELDS` fingerprints keep their values); `host_service_set` sam3/editor/vlm claims carry `resources` (admit_static covers them); `gpu_preflight`/`sam3_service` read the views (unchanged).
+  - SAM 3 RAM effect: `Sam3AdapterConfig.ram_budget_bytes` (required int) and `admit_worker_ram` (available host RAM >= budget before `from_pretrained`, both devices; `out_of_memory`, probe failure `setup_required`). Value 4 GiB covers the 3,768,426,496-byte peak child RSS (`docs/note/N007...:86`, `docs/sam3-transformers.md:57`). `sam3_process` cpu_threads `<= 256` ceiling removed.
+  - Profiles: generator `.tmp/b3/migrate.py` (expected bytes under `.tmp/b3/expected/`, `verify` mode) and `.tmp/b3/check_expected.py` (all 33 expected files pass `RuntimeSettings.model_validate`). Applied and byte-verified so far: `services/{sam3,vlm,editor-sdxl}{,-b3,-b3-single-gpu}`, `services/correction`, `claude-vlm`, `external-{embeddings,knowledge,openai-images,qwen,sam3,sglang-qwen-image-2-1,vllm-omni-flux2-klein,vllm-omni-flux2-klein-9b,editor}`, `vlm-{llamacpp,sglang,vllm}`, `r1-{white-mug,gemini-planner}`.
+  - Lesson: an Edit with an empty `new_string` also removed the following newline; always keep an anchor line.
+- **Still to do (in order):**
+  - Profiles: DONE (33 byte-verified; all tracked runtime profiles load; generator fix: the decision-239 RAM comment sits on `ram_budget_bytes`). `qwen_replica_sizing` with `()` checked (RAM only).
+  - Test migration (in progress; discovery run of 97 files: 678 failed, `.tmp/b3/pytest-d1.log`, summarized by `.tmp/b3/tblines.py`). Done: `config_factories` SAM block, `test_resource_envelope` (refuse-only), `test_config` (topology via `_vision_on_gpus`, removed-key refusals, CPU via `gpu_resource_overrides`), `test_flux2_editor`/`_generation`/`_a2`, `test_qwen21_editor`, Sam3AdapterConfig constructions, `test_local_editor.backend_config` SDXL defaults, `test_r3_precision_fix1` (allocator double + fraction-before-load ordering for SDXL and SAM), new SAM RAM/allocator tests in `test_sam3_adapter`.
+  - Source fixes found by tests: `sam_count_dump.adapter_configs` took the route's CUDA budgets for a CPU/other-GPU sweep (now per device from `segmentation.resources`, refused when missing); `TransformersSam3RuntimeLoader(host_probe=...)` injectable.
+  - Also done since: editor_safetensors/r3_precision/r3_stage_fix/precision probe/owner-tree doubles (rule: bytes = (old budget - old reserve) GiB), `test_editor_service_failure_contracts` (non-default 5.5/1.5/12 GiB, exact bytes, one-byte-short refusal), `test_editor_resource_admission` (resource patches), `test_external_openai_services` (ManagedListenerBudget bytes, GB record refused), `test_flux2_smoke` (`_flux_resources`, view fields).
+  - Done after compaction: `test_flux2_service_concurrency_smoke` (RAM is per worker: two workers of 8 GiB), `test_flux2_reference_smoke`, `test_flux2_private_http`, `test_images_edit_{mock_contracts,served_evidence,qualification}`, `test_image_generation_followup` (digest field list = model fields), `test_qwen21_routes` (non-default bytes reach the child), `test_qwen21_qualification`, `test_r3_gen_8gb_profile`, `test_weellm_runtime_pin`, `test_b3_tls_qualifier`, `test_sam_count_dump`, `test_private_flux_evaluation`, `test_explicit_config_r255`, `test_h200_profile` (`_select_resource_gpus`), `test_qwen_service` CPU placement (+ `--threads`), `test_warm_pool_config` and `test_editor_warm_config` rewritten for `resources.lifecycle`.
+  - Bug class swept (vacuous `model_copy(update=...)` on a removed key, now a property): found and fixed in `test_images_edit_qualification` (`device="cpu"`), `test_images_edit_served_evidence` (`gpu_sharing=None`; the lease-free CUDA listener is unrepresentable, now a refusal test), `test_private_flux_evaluation`; `test_concept_pool_loaders` is not B3.
+  - Guard gap fixed: `test_warm_pool_config.warm_profile_problems` only recognised `resource_residency: warm_pool`; it now also guards `resources.lifecycle.unload: warm` (+ tests, incl. the unparseable form).
+  - Allowlist: the editor/segmentation `allow_warm_pool` exemptions removed (now views).
+  - New `tests/unit/test_b3_service_resources.py`: WeeLLM old-vs-new `float.hex` equality for the 16 committed listeners (table from `git show HEAD:configs/...`, completeness-checked), exact-GiB property, 8 GB working set admitted on the recorded 7,240 MiB free (one byte less refused), SDXL 7 GiB, H200 fit, capability refusals (budgeted, watcher, caps, proof), removed keys by name (all three maps), missing blocks, invalid bytes, no ceilings, SAM/VLM/SDXL overrides reaching consumers, VLM sizing admit/verify/supervisor order, count-dump per-device budgets.
+  - `test_config` segmentation refusal params were vacuous (partial payloads); now full managed payload + positive control; `cpu_threads 65` accepted (ceiling gone).
+  - Ignored local profiles (read-only probe `.tmp/b3/local_profiles.py` of the main checkout): only `configs/claude-vlm.local.yaml` `segmentation` has removed keys (device cuda, gpu_ids [0], workers 1/1, threads 1, unload_when_idle, grace 0, no warm pool, host_lease 60 s); the other 21 have no B3 section.
+  - d2 run (`.tmp/b3/pytest-d2.log`): 103 failed / 6378 passed. Fixed since: `test_qwen_warm_pool` (`vision.resources` lifecycle bound to the pool, `gpu_lease`, `_ample_inventory` double for the `cap: none` sizing, three new lifecycle-coupling refusals). Remaining files: editor smoke/concurrency smoke (SDXL budget defaults), b3_cluster_smoke, support_preview*, h200 (971, 914), editor/sam3 warm pool, wp12*, flux2_generation, runtime_pins, qwen_service (2), count_qualification:1499, singles.
+  - d3/d4/d5 (23 failing files): all green after fixes. Source fixes found: `editor_smoke._backend_config` passed no SDXL budgets (live SDXL qualification would fail on GPU); VLM device check compared ascending `resources.gpu_ids` to the host-order `execution.gpu_ids` (now set equality; Q2); `VisionSettings` `devices or ()` (mypy). Key-effect allowlist: 3 `gpu_sharing` derivations added, `replica_device_groups` removed. Inventory set + new file green (i2). Checks done: format/ruff/flake8 clean, mypy win32+linux `Success: no issues found in 367 source files`. Mutants M0-M10: all killed (M7 after the new per-GPU budget test). Docs done: configs/README, deployment, gpu-execution, N012/N027/N039/N067, scaling design, note index, implementation-notes B3 entry.
+  - Remaining: profile-sweep files not in list1 (`list8.txt`), the `## Batch 6: B3 report`, final `ruff format --check`, cleanup `.tmp/b3`.
+  - Earlier next step (done): rerun the d2 failures (list3), fix, `list2.txt` (new file + inventory set), checks, mutants, docs (B2 did docs in-attempt: `configs/README.md`, `docs/editors.md` 6, `docs/deployment.md`, notes N012/N027/N039/N052/N067, `R3-service-resources-audit`, `R3-service-scaling-design`, `implementation-notes.md`), report.
+  - Tests (migrate existing + new per Step 0 section 5); checks; report.
+- **Profiles:** a generator under `.tmp/b3/` computes the exact Edit operations (`replace_all` only where every occurrence is a target) and the expected file bytes. The edits are applied with Edit, then compared byte for byte.
+
+## Batch 6: B3 report
+
+**Result.** SAM 3, the VLM and the editors (SDXL, FLUX.2, Qwen-Image) read the shared `resources` + `gpu_lease` blocks. All 33 committed profiles with these sections are migrated, and every removed key is refused by name. Editor budgets are integer bytes, and WeeLLM receives bit-identical arguments for all 16 committed listeners. SAM 3 and SDXL cap their allocators before the model loads. The VLM has a sizing check with `cap: none`; `watcher` is refused (B5). The B3 ceilings are gone. Windows CPU only, uncommitted; the PM commits.
+
+### B3 checks (Windows 11, project `.venv`, test_slot, `-n 2`, each run once on its bytes)
+
+| Check | Result |
+|---|---|
+| Discovery runs over the 97 touched or B3-reading files (`d1`, `d2`) | `d2`: 103 failed, 6378 passed, 31 skipped. All were migration fallout or the source defects below |
+| Rerun of the 23 failing files (`d3` -> `d5`) | `d4` 3 failed, 2001 passed, 4 skipped; then the last 3 files `934 passed` |
+| New file plus inventory set (`test_b3_service_resources`, `test_auto_reference_reader_inventory`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `test_json_inventory_indirection`, `test_sqlite_driver`) | first run: 5 failed (3 key-effect rows, 2 new-test fixtures); after the fixes, the 2 affected files `113 passed`; new file after the M7 test `89 passed` |
+| Doc-reading and vision config files (`test_service_signals`, `test_editor_route_profiles`, `test_config`, `test_wp12_vlm`, `test_editor_smoke`, `test_wp12c_docker_compose`) | `451 passed` |
+| Profile sweeps not in the discovery list (31 files over `configs/**/*.yaml`, golden digests, SAM sweep) | `9 failed, 5465 passed, 37 skipped`: the 9 golden pins only; re-pinned, then `test_auto_reference_off_golden` green |
+| WeeLLM old-vs-new equality, every committed profile | `test_weellm_receives_bit_identical_budgets_after_the_byte_migration` (16 rows, `float.hex`) and `test_the_equality_table_covers_every_committed_weellm_listener`: green |
+| `ruff format --check` (83 changed or new `.py`) | first run `10 files would be reformatted, 72 files already formatted`; diffs applied by hand with Edit; final `83 files already formatted` |
+| `ruff check` | first run `Found 12 errors.` (E501 x11, RUF043 x1); final `All checks passed!` |
+| `flake8` | first run 11 x E501; final exit 0 |
+| `mypy --platform win32` / `--platform linux` (project scope) | first run 3 `arg-type` errors (`len` of an Optional in `VisionSettings`); final `Success: no issues found in 367 source files` on both |
+| Leftover processes (`Win32_Process`, command line with the worktree) | none besides the tool's own shell |
+
+**Source defects found by the tests and fixed (bug-class sweeps recorded):**
+- `editor_smoke._backend_config` built the SDXL child config without the B3 budgets, so the live SDXL qualification would have failed on a GPU. Sweep: every `SdxlBackendConfig`/`Sam3AdapterConfig`/`Flux2BackendConfig`/`Qwen21BackendConfig` construction in `src` and `scripts`. The others pass the budgets or deserialize a full payload.
+- The VLM device check compared ascending `resources.gpu_ids` with the host-order `execution.gpu_ids`, so a host list `[1, 0]` that runs today was refused (Q2). It now compares the sets. Found by the Hypothesis test in `test_h200_profile`.
+- `VisionSettings` called `len()` on the Optional device view (`devices or ()`). A CPU `sharded` VLM now gets the named refusal instead of a `TypeError`.
+- Test bug class: vacuous `model_copy(update=...)` on a removed key, which is now a property. Fixed in `test_count_qualification` (device drift now moves `resources`), on top of the earlier three. Sweep: grep of every removed-key override in `tests/`; the remaining hits are `execution`, concept-pool or ResourceManager keys (not B3).
+
+### B3 mutants (decision 110; scratch copy of src/tests/prompts/configs/contracts/scripts/tasks/docs under `.tmp/b3/mut`, `-o pythonpath=<scratch>/src`, focused tests, `-x`, 2 workers)
+
+| Id | Mutation | Focused tests | Result |
+|---|---|---|---|
+| M0 | origin control: `raise ImportError` in `resource_envelope` | `test_b3_service_resources` | killed (the scratch copy is what is imported) |
+| M1 | `weellm_budget_gb` divides by 1e9 | new file | killed |
+| M2 | `weellm_budget_gb` floor-divides | new file, `test_flux2_editor`, `test_qwen21_editor` | killed |
+| M3 | envelope device need drops the reserve | new file, `test_resource_envelope` | killed |
+| M4 | host RAM need not multiplied by the worker count | `test_resource_envelope`, `test_flux2_service_concurrency_smoke` | killed |
+| M5 | VLM admit ignores the reserve | new file | killed |
+| M6 | VLM post-ready check gets 1 GiB of slack | new file | killed |
+| M7 | count dump takes the first dump GPU's budget for every GPU | new file, `test_sam_count_dump` | survived, then **killed** by the new two-budget assertion in `test_the_count_dump_takes_each_device_budget_from_segmentation_resources` |
+| M8 | VLM idle-timeout equality check disabled | `test_qwen_warm_pool` | killed |
+| M9 | SDXL allocator cap call removed | `test_r3_precision_fix1`, `test_local_editor` | killed |
+| M10 | VLM device check back to order equality | `test_h200_profile` | killed |
+
+### B3 Configuration audit
+
+Each row lists its override (non-default) test and its refusal test. Section abbreviations: S = `segmentation`, V = `vision`, E = `editor.local` / `editor.local_services.*`.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override test / refusal test | Class |
+|---|---|---|---|---|---|
+| Device and GPU selection | S/V/E `resources.device`, `resources.gpu_ids` | B1 `ResourceSettings` (unique ascending ids; budget keys equal ids); subset of `execution.gpu_ids`; the VLM equals that set | `[0]`; `vlm*` `[2]`; `editor-sdxl*` `[1]` | `test_every_managed_section_follows_an_explicit_multi_gpu_selection`, `test_editor_service_gpus_must_be_a_subset_of_the_host_gpus` (Hypothesis), `test_a_report_of_another_vlm_device_is_refused` / `test_a_missing_resources_or_lease_block_is_refused`, the `outside execution.gpu_ids` rows | configurable |
+| Workers | `resources.workers_per_gpu` | `worker_count = max(len(gpu_ids), 1) x workers_per_gpu`; editors need one per GPU (WeeLLM) and concurrency >= workers | `1` | CPU `workers_per_gpu: 2` in `test_cpu_float32_selection_reaches_pipeline_device`; `test_two_flux_workers_each_receive_the_per_worker_host_budget` / "one worker for every selected GPU" row | configurable |
+| Per-GPU VRAM budget | `resources.gpu_vram_budget_bytes` | strict int > 0, no ceiling; WeeLLM >= 1 GiB (floor kept from pre-B3); editors uniform across GPUs | SAM 3 / VLM 3 GiB, SDXL 7 GiB (8 GB) / 16 GiB (H200 no offload), FLUX/Qwen (old b - r) GiB | `test_non_default_{sam3,vlm,sdxl}_resources_reach_*`, `test_budgets_above_the_removed_ceilings_are_accepted` (1<<50) / `test_an_invalid_byte_budget_is_refused` (0, float, wrong keys, WeeLLM floor) | configurable |
+| GPU reserve | `resources.gpu_reserve_bytes` | int >= 0; WeeLLM > 0 | 1 GiB (SDXL 0) | same override tests / `gpu_reserve_bytes 0` WeeLLM row | configurable |
+| Host RAM budget | `resources.ram_budget_bytes` | int > 0 per worker; WeeLLM >= 4 GiB; admission `available >= budget x workers` | SAM 3 4 GiB, VLM 4 GiB, SDXL 4 GiB, FLUX 16 GiB (r3-gen 8 GiB) | SAM `admit_worker_ram` tests, `test_two_flux_workers_*`, SDXL `per_worker_host_ram_bytes` / `ram_budget_bytes 0`, `1.5`, WeeLLM `(4<<30)-1` rows | configurable |
+| CPU threads | `resources.cpu_threads` | int >= 1, no ceiling (old SAM `<= 256` removed) | SAM 1, editors 2 (H200 4/8), VLM 4 | VLM CPU `--threads 3` (`test_qwen_service`), SDXL `cpu_threads 3`, `test_segmentation_worker_threads_have_no_source_ceiling` (65) / B1 `cpu_threads` refusals | configurable |
+| Share mode | `resources.share` | capability tables: SAM 3/SDXL/FLUX/Qwen/VLM `exclusive|time_shared`; CPU `exclusive`; `budgeted` refused (heavy, Q1; SAM/SDXL: no ledger claim in their lease path) | `time_shared`; `exclusive` in `services/*` | `test_full_profile_cannot_use_dedicated_gpu_sharing` (exclusive), `test_a_budgeted_member_beside_sam3_admits_the_sam3_bytes` / `test_a_resource_choice_the_service_cannot_honour_is_refused` (budgeted rows) | configurable |
+| Cap kind | `resources.cap` | SAM 3/SDXL `allocator_fraction`, WeeLLM `library_budget`, VLM `none`; `watcher` refused until B5 | as listed | ordering tests (`test_r3_precision_fix1`, `test_sam3_adapter`) / cap refusal rows incl. `watcher` | configurable (table safety-bound) |
+| Lifecycle | `resources.lifecycle.{unload, idle_timeout_seconds, release_proof}` | SAM 3/SDXL `on_drain|warm` (warm needs `warm_pool`), WeeLLM `on_drain`, VLM `warm` iff `execution.allow_warm_pool` with equal grace; proof `process_exit` | `on_drain`/null/`process_exit` | `test_warm_pool_config`, `test_editor_warm_config`, `test_sam3_warm_pool`, `test_editor_warm_pool`, `test_qwen_warm_pool` (warm 45/600/0.2 s) / pre-B3 keys refused, WeeLLM warm refused, the three VLM coupling rows, `release_proof` row | configurable |
+| GPU lease | S/V/E `gpu_lease.{lease_directory, lease_timeout_seconds, host_service_set}` | B1 `GpuLeaseSettings`; required for CUDA; below the deadline; dedicated needs a host set and a null timeout | `./.tmp/gpu-leases`, 60 s (SAM/VLM), 120 s (editors) | wp12 `12.5` s + other directory, b3-cluster wait map / missing (`requires an explicit gpu_lease block`), 3600 s, external lease rows | configurable |
+| VLM probe deadline | `vision.resource_probe_timeout_seconds` | > 0, required for managed CUDA; no ceiling (editor `le=60` removed) | 5.0 | `test_non_default_vlm_resources_reach_the_replica_sizing` / missing-key row | configurable |
+| VLM sizing | derived from `vision.resources` | admit before spawn (`free >= budget + reserve`, host RAM); post-ready delta <= budget + reserve, else stop + `vlm_budget_exceeded` | n/a | `test_the_vlm_sizing_check_admits_exactly_budget_plus_reserve` / `..._refuses_a_replica_above_its_budget`, `test_the_supervisor_sizes_before_spawn_and_after_readiness` | safety-bound |
+| Allocator fraction | derived (`allocator_fraction(budget, reserve, total)`) | set before `from_pretrained`; SAM 3 also child free and RAM checks | n/a | SDXL and SAM ordering tests / one-byte-short and non-empty-allocator rows | safety-bound |
+| WeeLLM arguments | derived `resources.weellm_budget_gb(bytes)` | exact GiB float | 16 listeners | equality test + `test_the_weellm_gib_float_is_exact_for_every_byte_budget` (Hypothesis) / M1, M2 | artifact-bound (WeeLLM 0.1.0 multiplies by 1024**3) |
+| Editor envelope | `resource_envelope.evaluate_resource_envelope` | refuse-only, no clamp; pre-B3 `adjustments` evidence refused | n/a | `test_the_8gb_working_set_stays_admitted_on_the_recorded_free_vram` (7,240 MiB; one byte less refused), `test_the_sdxl_8gb_free_check_is_the_measured_seven_gib`, `test_the_h200_profile_fits_its_board` / `test_pre_b3_envelope_evidence_with_adjustments_is_refused` | safety-bound |
+| Count-dump budgets | derived from `segmentation.resources` per dump GPU | GPU without a budget refused | sweep example GPU 0 | two-budget assertion (M7) / `no GPU budget for the dump GPUs [1]` | configurable |
+| Removed keys | S `device`, `gpu_ids`, `max_gpu_workers`, `max_cpu_workers`, `worker_cpu_threads`, `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`, `gpu_sharing`; V `placement`, `server_device`, `server_gpu_devices`, `gpu_sharing`; E the S keys plus `gpu_count`, `weellm_{vram_budget,vram_reserve,ram_budget}_gb`, `minimum_{host_ram,device_vram}_gb`, `maximum_{ram,vram}_fraction` | refused by name with the replacement | none | n/a / `test_every_removed_resource_key_is_refused_by_name` (every key, every section) | protocol-bound (schema) |
+
+**Retained literals in the changed path:**
+- `_WEELLM_BUDGET_UNIT_BYTES = 1 << 30`: artifact-bound (WeeLLM 0.1.0 multiplies by `1024 ** 3`, research R5).
+- `VisionSettings.context_size le=262_144` (`QwenServerConfig` too): artifact-bound (pinned GGUF `qwen35.context_length` 262144, R11).
+- WeeLLM floors (VRAM budget >= 1 GiB, reserve > 0, RAM >= 4 GiB): safety-bound, unchanged from the pre-B3 child checks. Residual: re-derive them from WeeLLM source when a second WeeLLM version is pinned.
+- `MAX_GPU_DEVICE_COUNT 64`, `MAX_CAPACITY_BYTES`: protocol-bound (inventory parser bounds, pre-existing).
+- Capability tables (`SAM3_CUDA_`, `SDXL_CUDA_`, `WEELLM_CUDA_`, `VLM_CUDA_`, `CPU_PROCESS_CAPABILITIES`) and the removed-key maps: safety-bound and protocol-bound respectively.
+- `server_main_gpu le=255`: not a B3 key; unchanged; open `defect` candidate (llama.cpp main-GPU index bound) for a later VLM task.
+- The GiB sizes, the 7,240 MiB free value and the 8546942976 board in tests: test-only, cited.
+- No `defect` remains in the B3 key list.
+
+### B3 behaviour changes (each a PM decision pending user review)
+
+- The 85% clamps are gone: a budget is admitted exactly or refused. The H200 FLUX listener (60 GiB + 4 GiB on 141e9) is now admitted at its declared value.
+- `ram_budget_bytes` is per worker; the host needs budget x worker count.
+- SDXL's 8 GB free check is 7 GiB (reserve 0). Recorded runs had >= 7,240 MiB free.
+- SAM 3 RAM admission (4 GiB available) is new, and so is the child free-VRAM check after the cap.
+- The VLM is launched with `--threads <resources.cpu_threads>` (4 committed, unmeasured), and its sizing check is new.
+- The managed VLM devices must equal the set of `execution.gpu_ids`. The order of the host list no longer matters; replicas run in ascending GPU order.
+- A SAM count dump takes each GPU's budget from `segmentation.resources` and refuses a GPU that has none. Pre-B3, a dump could run on GPUs the route profile did not list. The committed sweep example (GPU 0 dump, GPU 0 route) is unaffected.
+- With SAM 3 on `resources`, the host-set "budgeted beside a member without a resources block" refusal can no longer be reached by a CUDA member; SAM 3 is admitted by its bytes instead. The branch stays as a defensive check.
+
+### B3 stale hash scopes (U11)
+
+None of this evidence is claimed after the change; each item needs requalification.
+- **Profiles:** `config_sha256` of all 33 migrated profiles (Step 0 section 6 list), plus every authorization, placement proposal and job `config_hash` bound to them. All 9 golden pins were re-pinned (old -> new prefixes in `test_auto_reference_off_golden.py`).
+- **Implementation digests:** the `flux-http`, `qwen-http`, `served`, `capacity-one`, `global-edit` and `gemini-reference` scopes. Changed bytes: `config.py`, `editor_service.py`, `editor_smoke.py`, `editor_safetensors.py`, `resource_envelope.py`, `resources.py`, `flux2_editor.py`, `flux2_smoke.py`, `flux2_private_http.py`, `flux2_reference_smoke.py`, `flux2_service_concurrency_smoke.py`, `qwen21_editor.py`, `qwen21_qualification.py`, `images_edit_qualification.py`, `local_editor.py`, `openai_images_editor.py`, `managed_service_server.py`, `owned_service_events.py`, `qwen_service.py`, `sam3_adapter.py`, `sam3_process.py`, `sam_count_dump.py`, `host_service_set.py`, `b3_cluster_smoke.py`. `test_evidence_hash_scopes` is green (no scope gained an unlisted import).
+- **Shapes:**
+  - `ManagedListenerBudget` (bytes; GB records refused), so every FLUX/Qwen capability-evidence file must be regenerated;
+  - the resource-envelope evidence (no `adjustments`);
+  - `qwen21_qualification` config-hash keys (`*_bytes`);
+  - the managed-service digest field list (`resources`, `gpu_lease`);
+  - the SAM 3 launch payload (budget, reserve, RAM);
+  - VLM settings digests (`resources`, `gpu_lease`, `resource_probe_timeout_seconds`);
+  - B3 cluster and host-set reports.
+
+### Ignored local profiles: exact patch keys for the PM
+
+Read-only probe of the main checkout's 22 `*.local.yaml`. Only `configs/claude-vlm.local.yaml` needs a patch, in its `segmentation` section; the other 21 have no B3 section.
+- **Remove:** `device`, `gpu_ids`, `max_gpu_workers`, `max_cpu_workers`, `worker_cpu_threads`, `resource_residency`, `idle_grace_seconds`, `allow_warm_pool`, `gpu_sharing`.
+- **Add** (its current values; budgets as in `configs/claude-vlm.example.yaml`):
+
+```yaml
+  resources:
+    device: cuda
+    gpu_ids: [0]
+    workers_per_gpu: 1
+    gpu_vram_budget_bytes: {0: 3221225472}
+    gpu_reserve_bytes: 1073741824
+    ram_budget_bytes: 4294967296
+    cpu_threads: 1
+    share: time_shared
+    cap: allocator_fraction
+    lifecycle: {unload: on_drain, idle_timeout_seconds: null, release_proof: process_exit}
+  gpu_lease: {lease_directory: ./.tmp/gpu-leases, lease_timeout_seconds: 60.0, host_service_set: null}
+```
+
+### B3 `not_run`
+
+- Every GPU part: the real allocator caps (an OOM at the cap, none at the committed values), WeeLLM streaming under the migrated bytes, and the VLM free-memory and board-delta checks against a real `llama-server`. 8 GB and H200 (reason: no GPU in scope for this task).
+- `nvidia-smi` on Linux and H200, and the Linux `flock` paths. Ubuntu CI is canonical and the PM dispatches it.
+- The full suite (worktree rule; CI is canonical).
+- Requalification of every stale evidence item above (needs the GPU round).
+- Superseded runs, not to be repeated: `d1` to `d4`, `i1` and `s1` (their fixed files were rerun green).
+
+### B3 handoff
+
+- **Current status:** the B3 finish line is met on Windows CPU, uncommitted. It awaits two fresh reviewers (high risk: GPU and process lifecycle, editor and VLM loading), then Ubuntu CI.
+- **What was already done:**
+  - source, profiles, tests, docs (configs/README, editors, deployment, gpu-execution, N012/N027/N039/N067, scaling design, note index, implementation-notes);
+  - checks, mutants, audit, U11 and the local-profile list above;
+  - `.tmp/b3` deleted at handoff (decision 109), so the logs, generators and probes cited in the progress notes no longer exist; their results are restated here.
+- **What the next agent must do:**
+  - review `config.py` (resource views, capability tables, VLM coupling), `resource_envelope.py`, the WeeLLM mapping (`resources.py`, `flux2_editor.py`, `qwen21_editor.py`), the SAM 3/SDXL allocator caps, `QwenReplicaSizing`, and `sam_count_dump.adapter_configs`;
+  - the PM applies the `claude-vlm.local.yaml` patch and dispatches CI.
+- **What must not be repeated:** the superseded runs listed under `not_run`, and the first mutant pass (M7 is now killed).
+- **Residuals:**
+  - SDXL child memory cap (Q3);
+  - WeeLLM floor provenance;
+  - `server_main_gpu le=255`;
+  - the host-set "member without resources" branch is now defensive only;
+  - the VLM threads value 4 and every `unmeasured` budget need GPU-round measurement.

@@ -56,7 +56,7 @@ Evidence types: installed-source inspection, and CPU tests (`tests/unit/test_ima
 
 ## Decision impact and tradeoffs
 
-- Decision 34 is implemented as a precise load-time refusal: `enable_model_cpu_offload: true` on a `flux2_klein_native_mask` or `qwen_image_2_1` route fails with a message that points to `weellm_vram_budget_gb` and `weellm_ram_budget_gb`. The alternative, a best-effort call to the Diffusers API, was rejected because it could corrupt the streamed components without an error. This is a PM decision approved, decision 159.
+- Decision 34 is implemented as a precise load-time refusal: `enable_model_cpu_offload: true` on a `flux2_klein_native_mask` or `qwen_image_2_1` route fails with a message that points to `resources.gpu_vram_budget_bytes` and `resources.ram_budget_bytes` (B3; pre-B3 `weellm_vram_budget_gb` and `weellm_ram_budget_gb`). The alternative, a best-effort call to the Diffusers API, was rejected because it could corrupt the streamed components without an error. This is a PM decision approved, decision 159.
 - Decision 35 restores the editor output with BICUBIC (never Lanczos, as requested), after the RGB conversion above, and composites inside the mask only; outside pixels are the exact source.
 - Decision 30 dilation applies `mask_dilation_px` passes of a 3x3 `ImageFilter.MaxFilter` (chessboard distance, never past the border) and is counted twice in the composite cost bound.
 - See `implementation-notes.md`, "R2 WP12-A2".

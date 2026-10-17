@@ -30,8 +30,9 @@ def test_weellm_ram_cache_counts_each_weight_file_once_and_bounds_the_budget(
     # files are not counted.
     paths = (snapshot, snapshot / "vae" / "model.safetensors", transformer)
     assert weellm_ram_cache_bytes(paths) == 137
-    assert weellm_ram_cache_fits(paths, 137 / 1024**3)
-    assert not weellm_ram_cache_fits(paths, 136 / 1024**3)
+    # B3: the budget is integer bytes (pre-B3 a GiB float).
+    assert weellm_ram_cache_fits(paths, 137)
+    assert not weellm_ram_cache_fits(paths, 136)
 
 
 def _weight_tree(root: Path) -> Path:

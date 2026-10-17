@@ -417,10 +417,6 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "per-route edit cap used by reference_pass_execution when batching edits",
     ),
     Derivation(
-        "image_correction.config.VisionSettings.replica_device_groups",
-        "GPU placement of VLM replicas, consumed by qwen_service and host_service_set",
-    ),
-    Derivation(
         "image_correction.config.VisionSettings.request_parameters",
         "builds the sampling and thinking fields of every VLM request (qwen_client)",
     ),
@@ -492,6 +488,18 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.config.OcrSettings.gpu_sharing",
         "lease placement of the OCR service (ocr_server builds its lease manager from it; B2)",
+    ),
+    Derivation(
+        "image_correction.config.SegmentationSettings.gpu_sharing",
+        "lease placement of the SAM 3 service (sam3_service builds its lease manager from it; B3)",
+    ),
+    Derivation(
+        "image_correction.config.VisionSettings.gpu_sharing",
+        "lease placement of the managed VLM replicas (qwen_service supervisors; B3)",
+    ),
+    Derivation(
+        "image_correction.config.LocalEditorSettings.gpu_sharing",
+        "lease placement of a managed editor listener (editor_service lease manager; B3)",
     ),
 )
 
@@ -1208,16 +1216,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
                 _TESTS
                 + "test_warm_resources.py::test_the_profile_refuses_an_incoherent_warm_choice",
             ),
-            (
-                "config.LocalEditorSettings.allow_warm_pool",
-                "LocalEditorSettings._validate_editor_warm_pool",
-                _TESTS + "test_editor_warm_config.py::test_an_inconsistent_editor_pool_is_refused",
-            ),
-            (
-                "config.SegmentationSettings.allow_warm_pool",
-                "SegmentationSettings._validate_warm_pool",
-                _TESTS + "test_warm_pool_config.py::test_warm_pool_keys_consistency",
-            ),
+            # B3: the editor and segmentation allow_warm_pool keys are views of
+            # resources.lifecycle.unload now, not profile keys, so they need no exemption.
         )
     ),
     *(

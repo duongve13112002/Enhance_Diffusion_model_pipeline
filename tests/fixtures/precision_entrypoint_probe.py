@@ -458,9 +458,9 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
                 enable_vae_slicing=True,
                 prefetch=True,
                 cache_to_ram=False,
-                vram_budget_gb=1.5,
-                vram_reserve_gb=0.25,
-                ram_budget_gb=4.0,
+                vram_budget_bytes=5 << 28,
+                vram_reserve_bytes=1 << 28,
+                ram_budget_bytes=4 << 30,
                 prompt_max_tokens=512,
             )
             masks = flux2_smoke._write_masks(output, 64, 64)
