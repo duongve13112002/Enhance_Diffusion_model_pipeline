@@ -256,6 +256,7 @@ class _GatewaySignals:
             loaded=any(replica.loaded for replica in replicas),
             unit="requests",
             fault_code="gpu_lease_stranded" if stranded else None,
+            load=pool.load_reading(),
         )
 
 

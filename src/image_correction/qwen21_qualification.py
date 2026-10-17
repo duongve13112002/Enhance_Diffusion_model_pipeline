@@ -321,6 +321,10 @@ HTTP_IMPLEMENTATION_FILES = (
     "sdk_dispatch.py",
     "service_dispatch.py",
     "service_drain.py",
+    # R3-SERVICE-RESOURCES S6: the cold-start recorder and the waiting-demand gauge that the
+    # signal front and the client pools import.
+    "service_cold_start.py",
+    "service_demand.py",
     "store_instance.py",
     "sam3_process_ownership.py",
     "paths.py",

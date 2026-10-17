@@ -46,6 +46,7 @@ from image_correction.resources import (
 )
 
 from .owned_service_events import StartupReason, emit_failure
+from .service_cold_start import LoadReading, combine_loads
 
 # A caller that wants the startup telemetry of the lease it is about to take sets a mutable
 # mapping here; ``to_thread`` copies the context, so the supervisor thread fills the same
@@ -386,6 +387,11 @@ class QwenServerSupervisor:
         self._lease_state = threading.Lock()
         self._holds_gpu_lease = False
         self._stop_failed = False
+        # Cold-start evidence (S6): servers that reached readiness and the spawn-to-ready time
+        # of the latest, on the real monotonic clock (``clock`` may be a scripted test clock).
+        # Plain attribute reads, like ``loaded``: never taken under ``_lock``.
+        self._startups_total = 0
+        self._last_load_seconds: float | None = None
         # Execution warm pool (decision 320(2)): the manager owns the drain decision, so a
         # drained server stays loaded for the idle grace instead of stopping at zero leases.
         self._residency = residency
@@ -420,6 +426,14 @@ class QwenServerSupervisor:
 
         process = self._process
         return process is not None and process.poll() is None
+
+    @property
+    def startups_total(self) -> int:
+        return self._startups_total
+
+    @property
+    def last_load_seconds(self) -> float | None:
+        return self._last_load_seconds
 
     @property
     def running(self) -> bool:
@@ -587,6 +601,7 @@ class QwenServerSupervisor:
             lease_limit = startup_limit if shared else None
             lease_done: float | None = None
             spawned: float | None = None
+            load_began: float | None = None
             outcome = "ready"
             try:
                 self._acquire_gpu_lease(
@@ -607,6 +622,7 @@ class QwenServerSupervisor:
                     stderr=subprocess.DEVNULL,
                 )
                 spawned = self._clock() if timed else None
+                load_began = time.monotonic()
                 startup_reason = "model_load_failed"
                 configured_deadline = (
                     startup_limit
@@ -634,6 +650,10 @@ class QwenServerSupervisor:
                         if self._sizing is not None and used_before is not None:
                             startup_reason = "vlm_budget_exceeded"
                             self._sizing.verify(used_before)
+                        self._last_load_seconds = (
+                            None if load_began is None else time.monotonic() - load_began
+                        )
+                        self._startups_total += 1
                         return
                     remaining = effective_deadline - self._clock()
                     if remaining > 0:
@@ -849,6 +869,14 @@ class QwenSupervisorPool:
     def closed(self) -> bool:
         with self._lock:
             return self._closed
+
+    def load_reading(self) -> LoadReading | None:
+        """The replicas' own start count and spawn-to-ready time (lock-free reads)."""
+
+        return combine_loads(
+            ((item.startups_total, item.last_load_seconds) for item in self._supervisors),
+            scope="server_spawn_to_ready",
+        )
 
     @property
     def busy_replicas(self) -> int:

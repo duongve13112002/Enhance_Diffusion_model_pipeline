@@ -298,6 +298,7 @@ class Sam3ExternalClient:
                 cooldown_seconds=1.0,
                 max_endpoint_attempts=1,
                 clock=clock,
+                service="sam3-segmentation",
             )
         else:
             self._pool = EndpointPool(
@@ -312,6 +313,7 @@ class Sam3ExternalClient:
                 max_endpoint_attempts=dispatch.max_endpoint_attempts,
                 identity_of=sam3_identity_of,
                 clock=clock,
+                service="sam3-segmentation",
             )
 
     def segment(self, work_item: SamWorkItem) -> SamResponse:
@@ -388,7 +390,11 @@ class Sam3ExternalClient:
             step = run.step()
             if step.kind == "wait":
                 assert step.until is not None
-                self._sleep(max(step.until - self._clock(), 0.0))
+                try:
+                    self._sleep(max(step.until - self._clock(), 0.0))
+                except BaseException:
+                    run.close()
+                    raise
                 continue
             if step.kind == "probe":
                 self._probe(run, step, headers)

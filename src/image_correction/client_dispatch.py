@@ -30,6 +30,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from .json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from .service_demand import PROCESS_DEMAND, DemandGauge, DemandService
 from .service_dispatch import (
     AttemptOutcome,
     DispatchPolicy,
@@ -190,6 +191,8 @@ class EndpointPool:
         max_endpoint_attempts: int,
         identity_of: IdentityOf | None = None,
         clock: Callable[[], float] = time.monotonic,
+        service: DemandService | None = None,
+        demand: DemandGauge | None = None,
     ) -> None:
         if not urls or len(set(urls)) != len(urls):
             raise DispatchError("an endpoint pool needs unique endpoint URLs")
@@ -221,6 +224,12 @@ class EndpointPool:
         self._slots = {url: _Slot(url) for url in urls}
         self._order = tuple(urls)
         self._baseline: str | None = None
+        # The waiting-demand gauge (S6): only a pool built for a named service reports to it.
+        self._service = service
+        self._demand = (PROCESS_DEMAND if demand is None else demand) if service else None
+        if service is not None:
+            assert self._demand is not None
+            self._demand.declare(service)
 
     @property
     def urls(self) -> tuple[str, ...]:
@@ -277,19 +286,46 @@ class DispatchRun:
         if self._open_sends:
             raise DispatchError("finish the open attempt before the next step")
         with pool._lock:
-            now = pool._clock()
-            stop = self._stop_reason(now)
-            if stop is not None:
-                return DispatchStep("stop", reason=stop)
-            allowed = self._allowed()
-            if not allowed:
-                reason: StopReason = "unknown_outcome" if self.had_ambiguous else "no_endpoint"
-                return DispatchStep("stop", reason=reason)
-            if not pool.polling:
-                return self._direct(now, allowed)
-            if self._pin is not None:
-                return self._pinned(now, allowed)
-            return self._multi(now, allowed)
+            try:
+                result = self._next_step(pool._clock())
+            except BaseException:
+                self._end_demand()
+                raise
+            self._note_demand(result)
+            return result
+
+    def _next_step(self, now: float) -> DispatchStep:
+        pool = self._pool
+        stop = self._stop_reason(now)
+        if stop is not None:
+            return DispatchStep("stop", reason=stop)
+        allowed = self._allowed()
+        if not allowed:
+            reason: StopReason = "unknown_outcome" if self.had_ambiguous else "no_endpoint"
+            return DispatchStep("stop", reason=reason)
+        if not pool.polling:
+            return self._direct(now, allowed)
+        if self._pin is not None:
+            return self._pinned(now, allowed)
+        return self._multi(now, allowed)
+
+    def _note_demand(self, result: DispatchStep) -> None:
+        """A call with nothing to send to yet (``probe`` or ``wait``) is waiting demand."""
+        pool = self._pool
+        if pool._demand is None or pool._service is None:
+            return
+        if result.kind in ("probe", "wait"):
+            pool._demand.begin(self, pool._service, deadline=self._deadline, clock=pool._clock)
+        else:
+            pool._demand.end(self)
+
+    def _end_demand(self) -> None:
+        if self._pool._demand is not None:
+            self._pool._demand.end(self)
+
+    def close(self) -> None:
+        """End the call without another step (a cancelled pause); it stops counting as waiting."""
+        self._end_demand()
 
     def _stop_reason(self, now: float) -> StopReason | None:
         pool = self._pool
@@ -506,6 +542,7 @@ class DispatchRun:
         pool = self._pool
         with pool._lock:
             pool._slots[url].probing = False
+        self._end_demand()
 
     def probe_done(
         self,

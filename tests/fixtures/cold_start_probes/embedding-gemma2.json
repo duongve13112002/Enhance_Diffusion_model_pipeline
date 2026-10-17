@@ -1,0 +1,7 @@
+{
+  "label": "embedding-gemma2-first-request-synthetic-text",
+  "synthetic": true,
+  "path": "/v1/embeddings",
+  "images": {},
+  "json": {"model": "google/embeddinggemma-2", "input": ["cold start probe"]}
+}

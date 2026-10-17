@@ -19,6 +19,12 @@ scaling:
   max_replicas: 1
   # S2: >= embedding.api.request_timeout_seconds (65), the longest served request timeout.
   drain_deadline_seconds: 65
+  # S6 (decision 418): a user choice. latency_gated needs min_replicas >= 1; batch may use 0 with an idle period >= 1.
+  # min_replicas counts running service processes, never resident model weights (weights still load on demand and unload when idle).
+  workload_class: latency_gated
+  min_replicas: 1
+  # Unmeasured; no effect while min_replicas == max_replicas.
+  idle_period_seconds: 300
 signals:
   retry_after_seconds: 5
   metrics_enabled: false

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import math
+import time
 from collections.abc import Callable, Coroutine, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ from image_correction.gpu_lease import (
 from image_correction.openai_embeddings import MAX_EMBEDDING_DIMENSIONS, EmbeddingBatchResult
 from image_correction.resource_settings import ResourceSettings
 from image_correction.resources import validate_inprocess_embedding_precision
+from image_correction.service_cold_start import LoadReading
 
 QWEN3_EMBEDDING_MODEL: Literal["Qwen/Qwen3-Embedding-0.6B"] = "Qwen/Qwen3-Embedding-0.6B"
 QWEN3_EMBEDDING_REVISION: Literal["97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"] = (
@@ -275,6 +277,13 @@ class ManagedEmbeddingService:
         self._max_observed_batch_inputs = 0
         self._max_observed_batch_requests = 0
         self._cleanup_error: ManagedEmbeddingError | None = None
+        # Cold-start evidence (S6): backends this process finished loading, and the latest load
+        # time on the real monotonic clock.
+        self._loads_total = 0
+        self._last_load_seconds: float | None = None
+
+    def load_reading(self) -> LoadReading:
+        return LoadReading(self._loads_total, self._last_load_seconds, "backend_load")
 
     async def __aenter__(self) -> ManagedEmbeddingService:
         return self
@@ -553,6 +562,7 @@ class ManagedEmbeddingService:
                         active_batch = None
                         self._active_batches.pop(slot, None)
                         continue
+                    load_began = time.monotonic()
                     load_task = asyncio.create_task(
                         self._backend_factory(
                             self._settings,
@@ -564,6 +574,8 @@ class ManagedEmbeddingService:
                             asyncio.shield(load_task),
                             timeout=remaining,
                         )
+                        self._last_load_seconds = time.monotonic() - load_began
+                        self._loads_total += 1
                     except TimeoutError:
                         self._fail_batch_futures(batch, "managed_embedding_timeout")
                         with suppress(asyncio.CancelledError, Exception):

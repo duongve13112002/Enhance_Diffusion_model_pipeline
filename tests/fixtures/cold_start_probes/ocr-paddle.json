@@ -1,0 +1,7 @@
+{
+  "label": "ocr-paddle-first-request-synthetic-text-image",
+  "synthetic": true,
+  "path": "/v1/ocr",
+  "images": {"line": {"kind": "text_png", "width": 320, "height": 96, "text": "COLD START PROBE"}},
+  "json": {"model": "PaddlePaddle/PaddleOCR-VL-1.6", "images": ["@image:line"]}
+}

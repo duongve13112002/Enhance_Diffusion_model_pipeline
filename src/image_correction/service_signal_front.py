@@ -32,8 +32,11 @@ Fail-closed invariants:
   ``service_draining`` (:class:`DrainGate`), and the keyed ``POST /v1/drain`` starts it.
 
 ``starting`` is a state of the block, but uvicorn runs the lifespan startup before it binds the
-socket (``uvicorn/server.py`` ``startup``), so no HTTP-observable ``starting`` exists yet. The
-cold-start fields are reported as unmeasured (``null`` and ``0``) until batch S6.
+socket (``uvicorn/server.py`` ``startup``), so no HTTP-observable ``starting`` exists yet.
+
+Cold start (S6, :mod:`image_correction.service_cold_start`): :class:`ColdStartGate` times the first
+request of a cold period; the capacity block reports ``null`` and ``0`` until one such request has
+ended 2xx with a counted load, and never an estimate.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
@@ -52,6 +56,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from image_correction.config import RuntimeSettings, SignalsSettings
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.service_cold_start import (
+    ColdStartRecorder,
+    ColdTicket,
+    LoadReading,
+    profile_identity_sha256,
+)
+from image_correction.service_demand import METRIC_NAME as DEMAND_METRIC_NAME
+from image_correction.service_demand import DemandGauge
 from image_correction.service_drain import (
     DRAIN_CANCELLED_CODE,
     DRAIN_PATH,
@@ -165,6 +177,9 @@ class SignalCounters:
     loading: bool = False
     stranded: bool = False
     fault_code: str | None = None
+    # The service's own load count and timing; ``None`` when it cannot count its loads, which
+    # keeps its cold start unmeasured (S6).
+    load: LoadReading | None = None
     # The service declares release proof ``none``: it fronts a resident model it never unloads
     # (the attached VLM backend), so its counters can never prove a release (S5 fix round 1).
     release_proof_none: bool = False
@@ -189,6 +204,8 @@ class SignalContext:
     policy: SignalPolicy
     replication: Replication
     drain: DrainController | None = None
+    # The digest the cold-start reading is bound to; ``None`` (test factories) disables it.
+    profile_sha256: str | None = None
 
     @classmethod
     def from_runtime(cls, settings: RuntimeSettings) -> SignalContext:
@@ -198,15 +215,21 @@ class SignalContext:
             SignalPolicy.from_settings(settings.signals),
             settings.replication(),
             None if deadline is None else DrainController(deadline_seconds=deadline),
+            # Only a validated profile has an identity; a composition double reads null forever.
+            profile_identity_sha256(settings) if isinstance(settings, RuntimeSettings) else None,
         )
 
-    def front(self, service: str, source: SignalSource) -> SignalFront:
+    def front(
+        self, service: str, source: SignalSource, *, demand: DemandGauge | None = None
+    ) -> SignalFront:
         return SignalFront(
             service=service,
             source=source,
             policy=self.policy,
             replication=self.replication,
             drain=self.drain,
+            profile_sha256=self.profile_sha256,
+            demand=demand,
         )
 
 
@@ -254,13 +277,21 @@ class SignalFront:
         replication: Replication,
         replica_id: str | None = None,
         drain: DrainController | None = None,
+        profile_sha256: str | None = None,
+        cold_start_clock: Callable[[], float] = time.monotonic,
+        demand: DemandGauge | None = None,
     ) -> None:
         self.service = service
+        # The calls this process has waiting for another service (S6); ``None`` exports none.
+        self.demand = demand
         self.source = source
         self.policy = policy
         self.replication = replication
         self.replica_id = secrets.token_hex(8) if replica_id is None else replica_id
         self.drain = drain
+        self.cold_start = ColdStartRecorder(
+            profile_sha256=profile_sha256, replica_id=self.replica_id, clock=cold_start_clock
+        )
 
     def counters(self) -> SignalCounters:
         """The source reading with the drain's state laid over it."""
@@ -271,6 +302,7 @@ class SignalFront:
         counters = self.counters()
         requests_free = max(0, counters.requests_limit - counters.requests_active)
         queue_free = max(0, counters.queue_limit - counters.queue_depth)
+        cold = self.cold_start.reading()
         snapshot = CapacitySnapshot(
             state=counters.state,
             accepting=counters.state == "serving",
@@ -288,8 +320,8 @@ class SignalFront:
             unit=counters.unit,
             replica_id=self.replica_id,
             retry_after_seconds=self.policy.retry_after_seconds,
-            cold_start_seconds_last=None,
-            cold_starts_total=0,
+            cold_start_seconds_last=cold.seconds_last,
+            cold_starts_total=cold.cold_starts_total,
         )
         return snapshot, counters
 
@@ -349,12 +381,16 @@ class SignalFront:
             capacity: dict[str, Any] | None = self._wire(*self.capacity())
         except Exception:
             capacity = None
-        return {
+        block: dict[str, Any] = {
             "protocol": SERVICE_SIGNALS_PROTOCOL,
             "replicable": self.replication.replicable,
             "local_stores": list(self.replication.local_stores),
             "capacity": capacity,
+            "cold_start": self.cold_start.reading().wire(),
         }
+        if self.demand is not None:
+            block["demand_waiting"] = self.demand.snapshot()
+        return block
 
     def metrics_text(self) -> str | None:
         """Prometheus gauges from the same counters, or ``None`` when they cannot be read."""
@@ -384,6 +420,15 @@ class SignalFront:
             lines.append(
                 f'service_ready_fault{{service="{self.service}",reason="{counters.fault_code}"}} 1'
             )
+        if self.demand is not None:
+            # The label names the service the calls wait for (a closed set), not this process.
+            waiting = self.demand.snapshot()
+            if waiting:
+                lines.append(f"# TYPE {DEMAND_METRIC_NAME} gauge")
+                lines.extend(
+                    f'{DEMAND_METRIC_NAME}{{service="{target}"}} {count}'
+                    for target, count in waiting.items()
+                )
         return "\n".join(lines) + "\n"
 
 
@@ -531,6 +576,67 @@ class DrainGate:
                 drain.release(task)
 
 
+class ColdStartGate:
+    """Time the first request of a cold period for the recorder (S6, ASGI).
+
+    Installed inside :class:`DrainGate`, so a request the drain refused never opens a period, and
+    outside the service's own boundary, so its 429 answer closes the period without a record.
+    Signal and drain requests pass untouched. It never changes a request, a response or an
+    error: a reading that fails opens nothing and a close that fails records nothing.
+    """
+
+    def __init__(self, app: ASGIApp, *, front: SignalFront) -> None:
+        self._app = app
+        self._front = front
+
+    def _open(self) -> ColdTicket | None:
+        try:
+            counters = self._front.counters()
+            return self._front.cold_start.open(
+                serving=counters.state == "serving",
+                loaded=counters.loaded,
+                loading=counters.loading,
+                load=counters.load,
+            )
+        except Exception:
+            return None
+
+    def _close(self, ticket: ColdTicket, status: int | None) -> None:
+        try:
+            load = self._front.counters().load
+        except Exception:
+            load = None
+        self._front.cold_start.close(ticket, status=status, load=load)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or is_signal_request(scope)
+            or not self._front.cold_start.enabled
+        ):
+            await self._app(scope, receive, send)
+            return
+        ticket = self._open()
+        if ticket is None:
+            await self._app(scope, receive, send)
+            return
+        status: int | None = None
+        finished = False
+
+        async def observe(message: Message) -> None:
+            nonlocal status, finished
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            elif message["type"] == "http.response.body" and not message.get("more_body", False):
+                finished = True
+            await send(message)
+
+        try:
+            await self._app(scope, receive, observe)
+        finally:
+            self._close(ticket, status if finished else None)
+
+
 class RetryAfterMiddleware:
     """Add ``Retry-After`` to a 429 and to a 503 with a transient error code (ASGI).
 
@@ -625,6 +731,8 @@ def with_signal_front(
             raise DrainError("a served signal front needs the service's drain hooks")
         controller.bind(drain, front.source)
     install_signal_routes(app, front, authorize=authorize)
+    # Innermost of the three, so a drain refusal never opens a period.
+    app.add_middleware(ColdStartGate, front=front)
     if controller is not None and drain is not None:
         # Added before the Retry-After middleware, so it sits inside it.
         app.add_middleware(DrainGate, drain=controller, hooks=drain)
@@ -646,6 +754,7 @@ __all__ = [
     "RETRY_AFTER_PEEK_BYTES",
     "TRANSIENT_503_CODES",
     "ActiveRequests",
+    "ColdStartGate",
     "DrainGate",
     "RetryAfterMiddleware",
     "SignalContext",

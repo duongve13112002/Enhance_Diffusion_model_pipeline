@@ -1556,6 +1556,18 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "config.py|RuntimeSettings.validate_replicas_against_local_stores",
         _TESTS + "test_store_instance.py::test_more_replicas_are_refused_naming_the_local_stores",
     ),
+    # S6 (decisions 371, 418): the scale-to-zero choice is the user's; no launcher reads it yet
+    # (replicas are deployed outside this project), so its effect is refusing an inconsistent
+    # choice at load. ``idle_period_seconds`` is unmeasured and has no effect while
+    # ``min_replicas == max_replicas``.
+    *_gates(
+        "config.ScalingSettings",
+        "workload_class min_replicas idle_period_seconds",
+        "config.py|ScalingSettings.validate_scale_to_zero_choice",
+        _TESTS
+        + "test_scaling_scale_to_zero_choice.py::"
+        + "test_a_latency_gated_profile_with_zero_replicas_is_refused_naming_the_keys",
+    ),
     *_exempt(
         "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
         _TOOL_ONLY,

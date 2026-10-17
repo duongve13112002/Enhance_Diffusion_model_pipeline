@@ -525,7 +525,11 @@ class HttpGenerationService:
         # One endpoint (settings refuse more): the pool applies the job-submission retry class,
         # ``Retry-After`` and the attempt cap; a re-send always goes back to the same endpoint.
         self._pool = build_pool(
-            settings.endpoints, settings.dispatch, retry_class="job_submission", clock=monotonic
+            settings.endpoints,
+            settings.dispatch,
+            retry_class="job_submission",
+            clock=monotonic,
+            service="local-editor",
         )
 
     @classmethod
@@ -761,7 +765,11 @@ class HttpGenerationService:
             step = run.step()
             if step.kind == "wait":
                 assert step.until is not None
-                await self._sleep(max(step.until - self._monotonic(), 0.0))
+                try:
+                    await self._sleep(max(step.until - self._monotonic(), 0.0))
+                except BaseException:
+                    run.close()
+                    raise
                 continue
             if step.kind == "stop":
                 if self._monotonic() >= deadline:

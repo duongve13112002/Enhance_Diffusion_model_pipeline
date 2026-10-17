@@ -264,6 +264,10 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "sdk_dispatch.py",
     "service_dispatch.py",
     "service_drain.py",
+    # R3-SERVICE-RESOURCES S6: the cold-start recorder and the waiting-demand gauge that the
+    # signal front and the client pools import.
+    "service_cold_start.py",
+    "service_demand.py",
     "store_instance.py",
     "resources.py",
     "runtime_pins.py",

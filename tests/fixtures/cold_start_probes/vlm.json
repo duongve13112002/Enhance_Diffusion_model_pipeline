@@ -1,0 +1,11 @@
+{
+  "label": "vlm-first-request-synthetic-text",
+  "synthetic": true,
+  "path": "/v1/chat/completions",
+  "images": {},
+  "json": {
+    "model": "qwen35-2b",
+    "messages": [{"role": "user", "content": "Reply with the single word ready."}],
+    "max_tokens": 8
+  }
+}

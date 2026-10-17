@@ -26,6 +26,13 @@ scaling:
   max_replicas: 1
   # S2: >= vision.service.request_timeout_seconds (300), the longest served request timeout.
   drain_deadline_seconds: 300
+  # S6 (decision 418): a user choice. latency_gated needs min_replicas >= 1; batch may use 0 with an idle period >= 1.
+  # Attached backend: the vLLM server is resident and external (the operator starts and stops it), so min_replicas counts
+  # this gateway process only, never the backend server or its weights; scaling the gateway to zero stops no backend.
+  workload_class: latency_gated
+  min_replicas: 1
+  # Unmeasured; no effect while min_replicas == max_replicas.
+  idle_period_seconds: 300
 signals:
   retry_after_seconds: 5
   metrics_enabled: false

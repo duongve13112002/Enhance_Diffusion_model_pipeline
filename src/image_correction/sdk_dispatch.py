@@ -30,6 +30,7 @@ from image_correction.client_dispatch import (
 )
 from image_correction.endpoint_settings import DispatchSettings
 from image_correction.outbound_tls import client_verify
+from image_correction.service_demand import DemandService
 from image_correction.service_dispatch import AttemptOutcome
 from image_correction.service_signals import BACKEND_MISMATCH_CODE
 
@@ -97,8 +98,12 @@ def build_sdk_pool(
     dispatch: DispatchSettings,
     identity_of: IdentityOf,
     clock: Callable[[], float],
+    service: DemandService | None = None,
 ) -> EndpointPool:
-    """The pure-compute pool of one SDK client (chat and embeddings carry no side effect)."""
+    """The pure-compute pool of one SDK client (chat and embeddings carry no side effect).
+
+    ``service`` names the pool in the ``service_demand_waiting`` gauge (S6); ``None`` keeps it out.
+    """
 
     return EndpointPool(
         urls,
@@ -112,6 +117,7 @@ def build_sdk_pool(
         max_endpoint_attempts=dispatch.max_endpoint_attempts,
         identity_of=identity_of,
         clock=clock,
+        service=service,
     )
 
 
@@ -156,7 +162,11 @@ class SyncSdkDispatcher:
             step = run.step()
             if step.kind == "wait":
                 assert step.until is not None
-                self._sleep(max(step.until - self._clock(), 0.0))
+                try:
+                    self._sleep(max(step.until - self._clock(), 0.0))
+                except BaseException:
+                    run.close()
+                    raise
                 continue
             if step.kind == "probe":
                 self._probe(run, step)
@@ -252,7 +262,11 @@ class AsyncSdkDispatcher:
             step = run.step()
             if step.kind == "wait":
                 assert step.until is not None
-                await self._sleep(max(step.until - self._clock(), 0.0))
+                try:
+                    await self._sleep(max(step.until - self._clock(), 0.0))
+                except BaseException:
+                    run.close()
+                    raise
                 continue
             if step.kind == "probe":
                 await self._probe(run, step)

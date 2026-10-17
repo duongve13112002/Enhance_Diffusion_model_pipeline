@@ -492,6 +492,9 @@ class EditorProcessAdapter:
         self._escalated = False
         self._ownership = "not_started"
         self._last_startup_seconds: float | None = None
+        # Children that reached ``ready`` in this process (the cold-start evidence of S6); kept
+        # out of the snapshot, whose keys the service-info qualifier matches exactly.
+        self._startups_total = 0
         self._last_inference_seconds: float | None = None
         # Separate from the state lock, which a stopping child holds for its whole
         # bounded teardown: a telemetry read never waits for reaping.
@@ -604,6 +607,11 @@ class EditorProcessAdapter:
             request.prompt_revision,
             strength=request.strength,
         )
+
+    @property
+    def startups_total(self) -> int:
+        with self._state_lock:
+            return self._startups_total
 
     def snapshot(self) -> EditorProcessSnapshot:
         with self._state_lock:
@@ -894,6 +902,7 @@ class EditorProcessAdapter:
                     if not reuse:
                         with self._state_lock:
                             self._last_startup_seconds = ready_at[0] - spawned_at
+                            self._startups_total += 1
                     # Ready to result: bounded by the inference budget and the caller deadline.
                     inference_limit = ready_at[0] + self.config.request_timeout_seconds
                     if not wait_for(completed, min(inference_limit, deadline)):
