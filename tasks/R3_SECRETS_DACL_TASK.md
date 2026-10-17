@@ -272,3 +272,34 @@ Unchanged refusals: malformed owner, empty owner, lowercase alias, text after `N
 - **Follow-ups proposed (not started):** native `SetNamedSecurityInfoW` writers for `b3_cluster_smoke.py` and `knowledge_curator_pin.py` (same CI exposure); `validate_file` keeps its name-based window by design (TLS stack opens the file).
 - **Open points:** `.secrets/README.md` is in a directory my permissions deny, so it was neither read nor updated; check whether it mentions the ACL probe. `tasks/LESSONS_LEARNED.md` line 51 still holds the authority-subprocess rule, which stays true for the writers; no lesson added (no recurrence).
 - **Cleanup:** `.tmp/secrets-dacl/` removed before handoff; no process started by this task remains.
+
+### Polish round 1
+
+Reviews: [Sonnet](R3_SECRETS_DACL_REVIEW.md) and Gemini, both READY, P3 only. Base `9e13aa5e`. Not staged or committed.
+
+| Finding | Change | Test |
+|---|---|---|
+| Sonnet F1: flagged NULL DACL (`D:PNO_ACCESS_CONTROL`, `PAI`, `AI`, `AR`) | The base accepted these strings (probe below) and the first-round code refused them only by accident (the next character after the flags was not `(`). `_parse_sddl` now reads the flags first and then recognises `NO_ACCESS_CONTROL` explicitly (no trustees, so the caller refuses); anything after it is still refused. Fixtures F07b-d, four `_VERDICT_CHANGES` rows, the Hypothesis model writes flags before a NULL DACL and the reference grammar accepts them, the real-OS round trip includes the four NULL forms and asserts the refusal | `test_a_null_dacl_is_refused_under_every_flag_spelling` (all 40 spellings of up to three of `P`, `AI`, `AR`) |
+| Sonnet F2: non-ASCII callback text | Comment in `_descriptor_text` corrected (SDDL is ASCII except string literals in callback conditions, which the adapter refuses by design); recorded in the verdict table and the note; grammar not widened | `non_ascii_callback_condition` scenario (double), `test_non_ascii_text_in_a_callback_condition_is_refused_by_design`, real-OS `test_the_os_emits_non_ascii_callback_text_and_the_adapter_refuses_it`, a `_VERDICT_CHANGES` row |
+| Sonnet F3: PowerShell cold starts in the Windows suite | The legacy reader takes a list of paths and reads them in one child; a module-scoped fixture builds all 2 names x 4 ACL states (8 files, same cumulative states as before), makes the single call and resets every file at teardown. The identity test reuses that call. One child per module (was about 9). `LEGACY_PROBE_TIMEOUT_SECONDS = 120.0` stays, classified `test-only` in its comment | the same 8 differential cases and the identity test, now fed by the fixture |
+| Gemini F-02: empty condition `()` | `_is_one_group` requires a non-empty group. While writing the test I found that it also accepted text that does not start with `(` (for example `a(b)`); it now refuses that too (a sibling form of the same class: "exactly one group") | `test_a_callback_condition_is_exactly_one_non_empty_group` (13 cases), `test_a_callback_ace_with_a_malformed_condition_refuses_the_descriptor`, two `_VERDICT_CHANGES` rows |
+
+Base versus new (base file from `git show 1577dfd3`): `D:PNO_ACCESS_CONTROL`, `D:PAINO_ACCESS_CONTROL`, `D:AINO_ACCESS_CONTROL`, `D:ARNO_ACCESS_CONTROL`, the non-ASCII callback literal, `(XA;;FR;;;SY;())` and `(XA;;FR;;;SY;a(b))`: base accepted all seven, new refuses all seven. The plain `D:NO_ACCESS_CONTROL` was already refused by both.
+
+Residuals recorded, not changed (decision: leave as is):
+- **Gemini F-01:** if a `CloseHandle` fails while an earlier error is already unwinding, the `finally` sets `closed` but the active refusal propagates. The caller gets the same fixed refusal either way, so fail-closed holds.
+- **Gemini F-03:** a Windows filesystem that reports `st_dev` or `st_ino` as 0 makes `load()` refuse (intentional identity cross-check; NTFS is the supported volume; covered by the zero-identity tests).
+
+Checks (once, on these bytes):
+
+| Check | Result |
+|---|---|
+| `test_windows_native_acl`, `test_sddl_policy`, `test_secrets`, `test_secret_loader_open_first`, `test_windows_identity_binding`, `test_b3_acl`, `test_powershell_path_transport` through `test_slot`, `-n 2` | `479 passed, 4 skipped` in 19.6 s (skips: POSIX-only) |
+| `--hypothesis-profile=explore` on `test_sddl_policy.py` | `155 passed` |
+| `ruff format` on the five changed files, `ruff check`, `flake8` | `5 files left unchanged`; `All checks passed!`; flake8 exit 0 |
+| `mypy`, `--platform win32` and `--platform linux` | `Success: no issues found in 377 source files` (both) |
+| `eol_check.py` | `clean` |
+| Mutants (scratch copy, the two changed test files) | P1 empty-condition check removed: killed (`test_recorded_verdict_changes_are_all_refusals[empty callback condition]`); P2 NULL DACL recognised only without flags: killed (`test_a_null_dacl_is_refused_under_every_flag_spelling[PPAI]`); P3 start-with-`(` check removed: killed (`...[condition not starting with a parenthesis]`) |
+| Not rerun | the full 11-file focused run, `test_b3_cluster_smoke`, `test_b3_response_boundary`, `test_ci_failure_invariants`, `test_evidence_hash_scopes` (the delta touches only `secrets.py` parser branches, one comment, and tests; no suspicion); Ubuntu CI and the real-POSIX tests stay `not_run` |
+
+Configuration audit: unchanged (no deployment or user value, no new module-level name in `secrets.py` or `windows_acl_adapter.py`; the classification test still passes). Evidence scopes: `secrets.py` and `windows_acl_adapter.py` changed again, same five stale builders as in the results.

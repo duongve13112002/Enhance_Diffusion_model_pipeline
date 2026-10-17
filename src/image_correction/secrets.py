@@ -123,8 +123,14 @@ def _split_ace(text: str, start: int) -> tuple[list[str], int] | None:
 
 
 def _is_one_group(text: str) -> bool:
-    """True when ``text`` is exactly one balanced parenthesized group (quotes respected)."""
+    """True when ``text`` is exactly one non-empty balanced group (quotes respected).
 
+    The text must start with ``(``, end with its match and hold something between them: an
+    empty condition ``()`` is never emitted by Windows and is refused.
+    """
+
+    if not text.startswith("("):
+        return False
     depth = 0
     quoted = False
     for index, char in enumerate(text):
@@ -137,7 +143,7 @@ def _is_one_group(text: str) -> bool:
         elif char == ")":
             depth -= 1
             if depth <= 0:
-                return depth == 0 and index == len(text) - 1
+                return depth == 0 and index == len(text) - 1 and bool(text[1:index].strip())
     return False
 
 
@@ -185,14 +191,16 @@ def _parse_sddl(sddl: str) -> _ParsedSddl | None:
     if not sddl.startswith("D:", position):
         return None
     position += 2
-    if sddl.startswith(_SDDL_NULL_DACL, position):
-        if position + len(_SDDL_NULL_DACL) != len(sddl):
-            return None
-        return _ParsedSddl(owner.group(), None)
     flags = _SDDL_DACL_FLAGS.match(sddl, position)
     if flags is None:
         return None
     position = flags.end()
+    # A NULL DACL grants everyone access. Windows emits it with any flag spelling in front
+    # (``D:NO_ACCESS_CONTROL``, ``D:PNO_ACCESS_CONTROL``, ``D:PAINO_ACCESS_CONTROL``).
+    if sddl.startswith(_SDDL_NULL_DACL, position):
+        if position + len(_SDDL_NULL_DACL) != len(sddl):
+            return None
+        return _ParsedSddl(owner.group(), None)
     trustees: list[str] = []
     while position < len(sddl):
         if sddl[position] != "(":

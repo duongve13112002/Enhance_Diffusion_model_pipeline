@@ -163,8 +163,10 @@ def _descriptor_text(functions: Mapping[str, Any], descriptor: Any, information:
         value = ctypes.wstring_at(text.value)
         # The reported size is only an upper bound: measured 510 for a 489-character file SDDL
         # and exactly 48 for a 48-character owner-only one, so it neither counts the
-        # terminator reliably nor equals the length. The string must not exceed it, and SDDL
-        # from the OS is printable ASCII.
+        # terminator reliably nor equals the length. The string must not exceed it. SDDL is
+        # ASCII except for string literals inside a callback ACE condition (the OS emits
+        # ``(@USER.Title == "Über")`` as is); such a descriptor is refused by design, because
+        # the grammar is not widened for text it cannot constrain.
         if len(value) > length.value or not value.isascii() or not value.isprintable():
             raise _refusal()
     finally:

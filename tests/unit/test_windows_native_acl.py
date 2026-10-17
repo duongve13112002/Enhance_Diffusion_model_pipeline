@@ -13,7 +13,7 @@ import ctypes
 import os
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -203,6 +203,10 @@ FILE_FAILURES: dict[str, Callable[[FakeWin32], None]] = {
     "length_above_cap": lambda f: f.length.update(file=(1 << 20) + 1),
     "string_longer_than_reported": lambda f: f.length.update(file=5),
     "non_ascii_text": lambda f: f.text.update(file="O:SYG:SYD:P(A;;FA;;;SY)\u00e9"),
+    # The OS emits a non-ASCII literal inside a callback condition as is; it is refused by design.
+    "non_ascii_callback_condition": lambda f: f.text.update(
+        file='O:BAG:SYD:(XA;;FR;;;SY;(@USER.Title == "\u00dcber"))'
+    ),
     "newline_in_text": lambda f: f.text.update(file="O:SYG:SYD:P\n"),
     "free_of_text_fails": lambda f: f.fail_free_calls.add(1),
     "free_of_descriptor_fails": lambda f: f.fail_free_calls.add(2),
@@ -590,11 +594,11 @@ def test_live_identity_binds_whatever_the_runner_is() -> None:
 
 
 @nt_only
-def test_native_identity_matches_the_powershell_identity(tmp_path: Path) -> None:
-    probe = tmp_path / "identity-probe.token"
-    probe.write_bytes(b"dummy")
-    _sddl, sid, token = read_windows_security_via_powershell(probe)
-    assert adapter.read_current_identity() == (sid, token)
+def test_native_identity_matches_the_powershell_identity(
+    legacy_states: dict[tuple[str, str], tuple[Path, tuple[str, str, str]]],
+) -> None:
+    identities = {(sid, token) for _path, (_sddl, sid, token) in legacy_states.values()}
+    assert identities == {adapter.read_current_identity()}
 
 
 @nt_only
@@ -645,6 +649,10 @@ _OS_ROUND_TRIP_INPUTS = [
     "O:BAG:SYD:(A;CIOIIO;GA;;;CO)(A;;GR;;;OW)",
     "O:S-1-5-80-1-2-3-4-5G:SYD:P(A;;FA;;;S-1-5-80-1-2-3-4-5)",
     "O:BAG:SYD:P",
+    "O:BAG:BAD:NO_ACCESS_CONTROL",
+    "O:BAG:BAD:PNO_ACCESS_CONTROL",
+    "O:BAG:BAD:PAINO_ACCESS_CONTROL",
+    "O:BAG:BAD:AINO_ACCESS_CONTROL",
 ]
 
 
@@ -664,6 +672,27 @@ def test_everything_this_windows_emits_for_a_dacl_parses_under_the_strict_gramma
     finally:
         functions["LocalFree"](descriptor.value)
     assert secrets_module._parse_sddl(emitted) is not None, emitted
+    if "NO_ACCESS_CONTROL" in emitted:
+        # A NULL DACL grants everyone access under every flag spelling the OS prints.
+        sid, token = adapter.read_current_identity()
+        assert SecretLoader._windows_sddl_is_restricted(emitted, sid, token) is False
+
+
+@nt_only
+def test_the_os_emits_non_ascii_callback_text_and_the_adapter_refuses_it() -> None:
+    advapi = _bind_test_functions()
+    functions = adapter._functions()
+    descriptor = ctypes.c_void_p()
+    text = 'O:BAG:SYD:(XA;;FR;;;SY;(@User.Title=="Über"))'
+    assert advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        text, 1, ctypes.byref(descriptor), None
+    )
+    try:
+        # The converter itself succeeds; the refusal is the adapter's fail-closed ASCII check.
+        with pytest.raises(ValueError, match="could not be verified"):
+            adapter._descriptor_text(functions, descriptor.value, 7)
+    finally:
+        functions["LocalFree"](descriptor.value)
 
 
 def _icacls(path: Path, *arguments: str) -> None:
@@ -690,37 +719,60 @@ def _dacl_parts(sddl: str) -> tuple[str, str, str, list[str]]:
     return owner.group(), group.group(), flags.group(), sorted(aces)
 
 
-@nt_only
-@pytest.mark.parametrize("name", ["plain.token", "dummy \u00fc ' \U0001f600.token"])
-def test_native_reader_matches_the_powershell_reader_on_real_files(
-    tmp_path: Path, name: str
-) -> None:
-    path = tmp_path / name
-    path.write_bytes(b"dummy-test-owned-key")
+_LEGACY_NAMES = ["plain.token", "dummy \u00fc ' \U0001f600.token"]
+_PROTECTED = [["/inheritance:r"], ["/grant:r", "*{sid}:(F)"], ["/grant", "*S-1-5-18:(F)"]]
+# Cumulative ACL states (the same sequence the differential always used), one file per state.
+_LEGACY_STATES = {
+    "inherited": [],
+    "protected current user and system": _PROTECTED,
+    "plus Everyone read": [*_PROTECTED, ["/grant", "*S-1-1-0:(R)"]],
+    "plus Users read": [*_PROTECTED, ["/grant", "*S-1-1-0:(R)"], ["/grant", "*S-1-5-32-545:(R)"]],
+}
+
+
+@pytest.fixture(scope="module")
+def legacy_states(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[dict[tuple[str, str], tuple[Path, tuple[str, str, str]]]]:
+    """Build every (name, ACL state) file, then read them all with ONE PowerShell child."""
+
+    if os.name != "nt":
+        pytest.skip("real Windows ACL API")
+    root = tmp_path_factory.mktemp("legacy-states")
     sid, _token = adapter.read_current_identity()
-    states = [
-        ("inherited", []),
-        (
-            "protected current user and system",
-            [["/inheritance:r"], ["/grant:r", f"*{sid}:(F)"], ["/grant", "*S-1-5-18:(F)"]],
-        ),
-        ("plus Everyone read", [["/grant", "*S-1-1-0:(R)"]]),
-        ("plus Users read", [["/grant", "*S-1-5-32-545:(R)"]]),
-    ]
+    files: dict[tuple[str, str], Path] = {}
     try:
-        for label, steps in states:
-            for step in steps:
-                _icacls(path, *step)
-            native = SecretLoader._read_windows_security(path)
-            legacy = read_windows_security_via_powershell(path)
-            assert native[1:] == legacy[1:], label
-            # The OS keeps ACEs in stored order and Get-Acl reorders them: compare as a set.
-            assert _dacl_parts(native[0]) == _dacl_parts(legacy[0]), label
-            assert SecretLoader._windows_sddl_is_restricted(
-                *native
-            ) is SecretLoader._windows_sddl_is_restricted(*legacy), label
+        for name in _LEGACY_NAMES:
+            for label, steps in _LEGACY_STATES.items():
+                path = root / f"{len(files)}-{name}"
+                path.write_bytes(b"dummy-test-owned-key")
+                files[(name, label)] = path
+                for step in steps:
+                    _icacls(path, *(part.format(sid=sid) for part in step))
+        keys = list(files)
+        results = read_windows_security_via_powershell([files[key] for key in keys])
+        yield {key: (files[key], result) for key, result in zip(keys, results, strict=True)}
     finally:
-        _icacls(path, "/reset")
+        for path in files.values():
+            _icacls(path, "/reset")
+
+
+@nt_only
+@pytest.mark.parametrize("label", list(_LEGACY_STATES))
+@pytest.mark.parametrize("name", _LEGACY_NAMES)
+def test_native_reader_matches_the_powershell_reader_on_real_files(
+    legacy_states: dict[tuple[str, str], tuple[Path, tuple[str, str, str]]],
+    name: str,
+    label: str,
+) -> None:
+    path, legacy = legacy_states[(name, label)]
+    native = SecretLoader._read_windows_security(path)
+    assert native[1:] == legacy[1:], label
+    # The OS keeps ACEs in stored order and Get-Acl reorders them: compare as a set.
+    assert _dacl_parts(native[0]) == _dacl_parts(legacy[0]), label
+    assert SecretLoader._windows_sddl_is_restricted(
+        *native
+    ) is SecretLoader._windows_sddl_is_restricted(*legacy), label
 
 
 @nt_only

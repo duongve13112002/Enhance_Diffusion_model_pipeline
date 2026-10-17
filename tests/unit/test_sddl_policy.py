@@ -7,6 +7,7 @@ Expected verdicts come from the policy, not from running the code under test.
 
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass
 
@@ -52,6 +53,9 @@ _FIXTURES = [
     ("F05b", "O:BAG:BAD:P(A;;FA;;;LA)(A;;FA;;;SY)", f"{DOMAIN}-500", "LA", True, "F05 real shape"),
     ("F06", "O:BAG:BAD:P(A;;FA;;;CO)(A;;FA;;;OW)", "S-1-5-21-1001", None, True, ""),
     ("F07", "O:BAG:BAD:NO_ACCESS_CONTROL", "S-1-5-21-1001", None, False, "NULL DACL"),
+    ("F07b", "O:BAG:BAD:PNO_ACCESS_CONTROL", "S-1-5-21-1001", None, False, "protected NULL DACL"),
+    ("F07c", "O:BAG:BAD:PAINO_ACCESS_CONTROL", "S-1-5-21-1001", None, False, "PAI NULL DACL"),
+    ("F07d", "O:BAG:BAD:AINO_ACCESS_CONTROL", "S-1-5-21-1001", None, False, "AI NULL DACL"),
     ("F08", "O:BAG:BA", "S-1-5-21-1001", None, False, "no DACL"),
     (
         "F09",
@@ -162,10 +166,13 @@ def test_every_recorded_os_sddl_parses_and_gets_the_policy_verdict(
 
 
 # Verdict changes against the base validator (recorded by running both on each string).
-# base was True for every row; the new verdict is False. The first nine strings are
-# impossible for Windows to emit. The last two are emittable: a callback ACE whose condition
-# nests parentheses made the base regex swallow the next ACE, so an allow ACE for a broad
-# principal was never seen (a base fail-open, found by differential testing 2026-10-17).
+# base was True for every row; the new verdict is False. The first ten strings are
+# impossible for Windows to emit. The rest are emittable. A callback ACE whose condition nests
+# parentheses made the base regex swallow the next ACE, so an allow ACE for a broad principal
+# was never seen (a base fail-open, found by differential testing 2026-10-17). A NULL DACL with
+# DACL flags in front grants everyone access, but the base only looked for ``D:NO_ACCESS_CONTROL``
+# (fail-open, Sonnet review F1). A non-ASCII string literal in a callback condition is refused
+# by design (Sonnet review F2): fail-closed, no broad grant involved.
 _VERDICT_CHANGES = [
     ("unknown ACE type to Everyone", "O:BAG:BAD:P(ZZ;;FR;;;WD)"),
     ("unparsable ACE group", "O:BAG:BAD:P(A;FR;WD)"),
@@ -185,6 +192,13 @@ _VERDICT_CHANGES = [
         "emittable: quoted paren hides a later broad grant",
         'O:BAG:SYD:P(XA;;FA;;;SY;(@USER.a == "x;)y"))(A;;FR;;;LG)',
     ),
+    ("emittable: protected NULL DACL", "O:BAG:BAD:PNO_ACCESS_CONTROL"),
+    ("emittable: PAI NULL DACL", "O:BAG:BAD:PAINO_ACCESS_CONTROL"),
+    ("emittable: AI NULL DACL", "O:BAG:BAD:AINO_ACCESS_CONTROL"),
+    ("emittable: AR NULL DACL", "O:BAG:BAD:ARNO_ACCESS_CONTROL"),
+    ("emittable: non-ASCII callback literal", 'O:BAG:SYD:(XA;;FR;;;SY;(@USER.Title == "Über"))'),
+    ("empty callback condition", "O:BAG:SYD:(XA;;FR;;;SY;())"),
+    ("condition not starting with a parenthesis", "O:BAG:SYD:(XA;;FR;;;SY;a(b))"),
 ]
 
 
@@ -220,6 +234,64 @@ def test_malformed_text_is_refused(sddl: str) -> None:
 @pytest.mark.parametrize("sddl", [s for _l, s in _VERDICT_CHANGES[:10]])
 def test_the_ace_type_table_is_the_only_route_to_a_grant(sddl: str) -> None:
     assert secrets_module._parse_sddl(sddl) is None
+
+
+_FLAG_SPELLINGS = [
+    "".join(parts)
+    for count in range(4)
+    for parts in itertools.product(["P", "AI", "AR"], repeat=count)
+]
+
+
+@pytest.mark.parametrize("flags", _FLAG_SPELLINGS, ids=lambda f: f or "no-flags")
+def test_a_null_dacl_is_refused_under_every_flag_spelling(flags: str) -> None:
+    sddl = f"O:BAG:BAD:{flags}NO_ACCESS_CONTROL"
+    parsed = secrets_module._parse_sddl(sddl)
+    # It parses (so the refusal is the policy's, not a grammar accident) and carries no ACEs
+    # to allowlist: a NULL DACL grants everyone access.
+    assert parsed is not None and parsed.allowed_trustees is None
+    assert restricted(sddl) is False
+    assert restricted(f"O:{U}G:SYD:{flags}NO_ACCESS_CONTROL") is False
+    # Anything after it, or a malformed spelling around it, is not a NULL DACL at all.
+    assert secrets_module._parse_sddl(sddl + "x") is None
+    assert secrets_module._parse_sddl(sddl + "(A;;FA;;;SY)") is None
+    assert secrets_module._parse_sddl(f"O:BAG:BAD:{flags}XNO_ACCESS_CONTROL") is None
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("(a)", True),
+        ('(")")', True),
+        ('((a) && (b == "x;)"))', True),
+        ("()", False),
+        ("( )", False),
+        ("(())", True),  # an inner group is content; the OS never emits it, the grammar allows it
+        ("", False),
+        ("a(b)", False),
+        ("(a)b", False),
+        ("(a)(b)", False),
+        ("(a", False),
+        ('("a)', False),
+        (")(", False),
+    ],
+)
+def test_a_callback_condition_is_exactly_one_non_empty_group(text: str, expected: bool) -> None:
+    assert secrets_module._is_one_group(text) is expected
+
+
+@pytest.mark.parametrize("condition", ["()", "( )", "a(b)", "(a)b", ""])
+def test_a_callback_ace_with_a_malformed_condition_refuses_the_descriptor(condition: str) -> None:
+    assert secrets_module._parse_sddl(f"O:BAG:SYD:(XA;;FR;;;SY;{condition})") is None
+    assert restricted(f"O:BAG:SYD:(XA;;FR;;;SY;{condition})(A;;FA;;;SY)") is False
+
+
+def test_non_ascii_text_in_a_callback_condition_is_refused_by_design() -> None:
+    sddl = 'O:BAG:SYD:(XA;;FR;;;SY;(@USER.Title == "Über"))'
+    assert secrets_module._parse_sddl(sddl) is None
+    assert restricted(sddl) is False
+    # The same descriptor with an ASCII literal is fine, so only the non-ASCII text decides.
+    assert restricted(sddl.replace("Ü", "U")) is True
 
 
 def test_ace_type_table_names_every_dacl_type_once() -> None:
@@ -283,7 +355,7 @@ class Model:
     def sddl(self, order: tuple[Ace, ...] | None = None) -> str:
         text = f"O:{self.owner}" + (f"G:{self.group}" if self.group else "")
         if self.dacl == "null":
-            return text + "D:NO_ACCESS_CONTROL"
+            return text + "D:" + self.flags + "NO_ACCESS_CONTROL"
         if self.dacl == "absent":
             return text
         return text + "D:" + self.flags + "".join(a.text() for a in (order or self.aces))
@@ -379,7 +451,7 @@ _PRINCIPAL = r"(?:[A-Z]{2}|S-1-(?:\d+|0x[0-9A-Fa-f]+)(?:-\d+){1,15})"
 _FIELDS = rf"[A-Z]*;[0-9A-Za-z]*;[0-9A-Fa-f-]*;[0-9A-Fa-f-]*;{_PRINCIPAL}"
 _ACE = rf"\((?:(?:A|OA|D|OD);{_FIELDS}|(?:XA|XD|ZA);{_FIELDS}(?:;{_G3})?)\)"
 _REFERENCE = re.compile(
-    rf"O:{_PRINCIPAL}(?:G:{_PRINCIPAL})?(?:D:(?:NO_ACCESS_CONTROL|(?:P|AR|AI)*(?:{_ACE})*))?"
+    rf"O:{_PRINCIPAL}(?:G:{_PRINCIPAL})?(?:D:(?:P|AR|AI)*(?:NO_ACCESS_CONTROL|(?:{_ACE})*))?"
 )
 _EDIT_ALPHABET = '();:AODGPIXSZ-0123456789"x \n\x00é'
 
