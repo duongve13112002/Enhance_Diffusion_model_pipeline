@@ -785,7 +785,7 @@ def serve_vlm_gateway(
                 # gateway answers 429. It counts every open connection before
                 # authentication, including idle keep-alive connections and the pollers of
                 # ``/ready``: an operator sizes ``max_open_connections`` for them (S1, Q2).
-                limit_concurrency=service.max_open_connections,
+                limit_concurrency=bounded_int32(service.max_open_connections),
                 timeout_keep_alive=int(bounded_wait(service.keep_alive_timeout_seconds)),
                 timeout_graceful_shutdown=int(bounded_wait(service.graceful_shutdown_seconds)),
                 access_log=service.access_log_enabled,

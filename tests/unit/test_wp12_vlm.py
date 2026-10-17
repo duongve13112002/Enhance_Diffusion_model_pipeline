@@ -786,12 +786,14 @@ def test_gateway_transient_lease_refusals_advise_retry_after() -> None:
             assert response.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
 
 
+@pytest.mark.parametrize("beyond_the_c_int", [False, True], ids=["configured", "beyond-c-int"])
 def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    project_root: Path, monkeypatch: pytest.MonkeyPatch, beyond_the_c_int: bool
 ) -> None:
     import contextlib
 
     import image_correction.managed_service_server as server_module
+    from image_correction.wait_limits import INT32_MAX
 
     # Labelled double of the managed cache/temp scope: records which service it scopes
     # and whether the listener runs inside it, without creating directories.
@@ -826,7 +828,7 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
         "graceful_shutdown_seconds": 37,
         "access_log_enabled": False,
         "max_concurrent_requests": payload["server_parallel_slots"],
-        "max_open_connections": slots + 7,
+        "max_open_connections": 10**18 if beyond_the_c_int else slots + 7,
     }
     settings = RuntimeSettings.model_validate(
         {
@@ -859,7 +861,8 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
             "workers": 1,
             "backlog": 64,
             # The configured connection guard, not the admission bound (QA P3-10).
-            "limit_concurrency": slots + 7,
+            # A profile value past the listener's C int is capped at the bind (I32).
+            "limit_concurrency": INT32_MAX if beyond_the_c_int else slots + 7,
             "timeout_keep_alive": 3,
             "timeout_graceful_shutdown": 37,
             "access_log": False,

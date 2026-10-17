@@ -1041,7 +1041,7 @@ support_preview.py:130 CountSelectionApproval.selection_count ge=1 le=128 -> P/K
 |---|---|---|---|
 | `count_source.py:518`, `sam_count_route.py:640` | `min(remaining, 600.0)` | C1 | remove with `SamRequest.timeout_seconds le=600` and `SAM_COUNT_TIMEOUT_MAX` |
 | `config.py:3982`, `openai_images_editor.py:621` | `min(FLUX_REFERENCE_MAX_PIXELS, max_input_pixels)` | A2 | keep (pinned model geometry) |
-| `gemini_generator.py:380`, `generation_prompt_budget.py:236` | `min(MAX_PROMPT_CHARACTERS (65_536), settings.max_prompt_characters)` | C1 | remove; the source comment calls it a parser bound of a request body, the profile value already bounds the body |
+| `gemini_generator.py:380`, `generation_prompt_budget.py:236` | `min(MAX_PROMPT_CHARACTERS (65_536), settings.max_prompt_characters)` | C1 | removed in fix round 1 (the constant is deleted; the profile value is the bound) |
 | `count_source.py:502`, `support_assembly.py:1652` | `min(max_plural_candidates + 1, _SAM_QUERY_CANDIDATE_MAX (128))` | Q2 | follows `SamQuery.max_candidates` |
 | `knowledge_auto_bundles.py:597`, `knowledge_index.py:310`, `knowledge_production.py:2452,2464`, `reviewed_placement.py:423,707,1192`, `sam3_service.py:1369` | `min(setting, _MAX_QUERY_INPUT_CHARACTERS / _MAX_INDEX_DOCUMENTS / _INDEX_DOCUMENT_PROTOCOL_LIMIT / PROPOSAL_MAX_BYTES / ATTESTATION_MAX_BYTES / _MAX_METADATA_BYTES)` | Q2 | decided with the constant |
 | `vast_host.py:3060` | `min(10.0, max(1.0, poll_seconds))` | C1 | a clamp of a user poll interval; remove |

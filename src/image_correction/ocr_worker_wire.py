@@ -13,15 +13,17 @@ import json
 import struct
 from typing import Any, BinaryIO, Final
 
-from image_correction.wait_limits import UINT32_MAX
-
 VERSION: Final = "ocr-worker-1"
 # Protocol-bound: the 4-byte length prefix (``!I``) allows just under 4 GiB. One frame is held in
-# memory whole while it is parsed, so a profile chooses the actual limit, up to this width.
-MAX_FRAME_BYTES: Final = UINT32_MAX
+# memory whole while it is parsed, so a profile chooses the actual limit, up to this width. The
+# value equals ``wait_limits.UINT32_MAX``; this module may not import the package (reader venvs).
+MAX_FRAME_BYTES: Final = 2**32 - 1
 MAX_GENERATION: Final = 2**63 - 1
 # Protocol-bound parser limit on nesting inside a frame.
 MAX_DEPTH: Final = 16
+# Protocol-bound: the chunk of one stream read, so a declared frame size never becomes one
+# allocation (the editor and SAM 3 worker protocols read in the same 1 MiB chunks).
+_READ_CHUNK_BYTES: Final = 1024 * 1024
 
 # Exact field sets per frame kind. Parent to child: init, run, shutdown. Child to parent:
 # ready, result, error, closed.
@@ -102,10 +104,12 @@ def write_frame(stream: BinaryIO, payload: dict[str, Any], limit: int) -> None:
 
 
 def _read_exact(stream: BinaryIO, size: int) -> bytes:
+    # ``read(n)`` on a buffered stream allocates ``n`` up front, and a frame header can
+    # declare up to ``UINT32_MAX`` bytes: read in bounded chunks so that stays a clean failure.
     chunks: list[bytes] = []
     remaining = size
     while remaining:
-        chunk = stream.read(remaining)
+        chunk = stream.read(min(remaining, _READ_CHUNK_BYTES))
         if not chunk:
             raise WireError("OCR worker stream ended inside a frame")
         chunks.append(chunk)

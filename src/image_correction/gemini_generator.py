@@ -96,8 +96,6 @@ _JOB_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _REFERENCE_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,256}")
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 _REFERENCE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
-# Protocol-bound parser bound of one prompt (a request body bound, not a quality choice).
-MAX_PROMPT_CHARACTERS = 65_536
 
 
 def gemini_generator_identity(settings: GeminiGeneratorSettings) -> dict[str, str]:
@@ -380,7 +378,7 @@ class GeminiGenerator:
         if (
             not isinstance(prompt, str)
             or not prompt.strip()
-            or len(prompt) > min(MAX_PROMPT_CHARACTERS, settings.max_prompt_characters)
+            or len(prompt) > settings.max_prompt_characters
             or not isinstance(job_id, str)
             or _JOB_ID_PATTERN.fullmatch(job_id) is None
             or type(n) is not int

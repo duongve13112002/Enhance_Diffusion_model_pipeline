@@ -288,6 +288,7 @@ def test_the_exempt_modules_exist() -> None:
 
 _LISTENER_KEYWORDS = {
     "backlog": "bounded_int32",
+    "limit_concurrency": "bounded_int32",
     "timeout_keep_alive": "bounded_wait",
     "timeout_graceful_shutdown": "bounded_wait",
 }

@@ -59,7 +59,6 @@ from image_correction.gemini_call_ledger import (
 )
 from image_correction.gemini_generator import (
     GEMINI_GENERATOR_MODEL_REVISION,
-    MAX_PROMPT_CHARACTERS,
     GeminiGenerator,
     GeminiGeneratorError,
     GeminiProgress,
@@ -158,15 +157,15 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "max_calls_total": (5_000, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, 3, True)),
     "call_ledger_path": ("./runs/gen-gemini.sqlite3", ("", 5, "x" * 513)),
     "max_transport_attempts": (7, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, True)),
-    "max_concurrent_requests": (3, (0, 7, True)),
+    "max_concurrent_requests": (3, (0, True)),
     "request_timeout_seconds": (90.0, (0.0, float("nan"), float("inf"), "90", True)),
-    "max_candidate_bytes": (1024, (0, 67_108_865, True)),
-    "max_output_pixels": (1000, (0, 268_435_457, True)),
+    "max_candidate_bytes": (1024, (0, True)),
+    "max_output_pixels": (1000, (0, True)),
     "cloud_references": ("rights_checked", ("allowed", "Forbidden", True, None)),
     "require_cloud_retention": (False, ("yes", 1, None)),
     "max_reference_images": (2, (-1, 14, True)),
     "max_reference_image_bytes": (1000, (0, 134_217_729, True)),
-    "max_total_reference_bytes": (33_554_432, (0, 536_870_913, 100, True)),
+    "max_total_reference_bytes": (33_554_432, (0, 100, True)),
     "max_input_tokens": (32_768, (0, 1_048_577, True, "65536", 8191.5)),
     "max_tokens_per_character": (2, (0, 17, True, "4", 1.5)),
     "max_prompt_characters": (4_096, (0, 1_048_577, True, "8192")),
@@ -723,7 +722,6 @@ async def test_generation_limit_is_bounded_and_off_by_default(ledger_path: Path)
     [
         ("", "job", 1),
         ("   ", "job", 1),
-        ("x" * (MAX_PROMPT_CHARACTERS + 1), "job", 1),
         ("a cat", "", 1),
         ("a cat", "bad id", 1),
         ("a cat", "j" * 129, 1),
@@ -733,7 +731,7 @@ async def test_generation_limit_is_bounded_and_off_by_default(ledger_path: Path)
         (None, "job", 1),
         ("a cat \ud800", "job", 1),  # A lone surrogate cannot be encoded for the wire.
     ],
-    ids=[f"case{n}" for n in range(11)],
+    ids=[f"case{n}" for n in range(10)],
 )
 async def test_invalid_requests_are_refused_before_any_work(
     ledger_path: Path, prompt: Any, job_id: Any, n: Any
@@ -760,6 +758,24 @@ async def test_the_configured_prompt_character_bound_gates_a_request(ledger_path
     assert not factory.transport.calls and await ledger.used(GeminiCallRole.GENERATION) == 0
     result = await generator.generate("x" * 100, job_id="job-chars", n=1)
     assert len(result["images"]) == 1
+
+
+async def test_a_profile_character_bound_above_65_536_is_used_unclamped(
+    ledger_path: Path,
+) -> None:
+    # Decision 315: the profile value is the bound; no source constant clamps it.
+    generator, factory, _, _ = build(
+        ledger_path=ledger_path,
+        max_input_tokens=200_000,
+        max_tokens_per_character=1,
+        max_prompt_characters=100_000,
+    )
+    result = await generator.generate("x" * 70_000, job_id="job-long", n=1)
+    assert len(result["images"]) == 1
+    with pytest.raises(GeminiGeneratorError) as refused:
+        await generator.generate("x" * 100_001, job_id="job-longer", n=1)
+    assert refused.value.reason == "gemini_request_invalid"
+    assert len(factory.transport.calls) == 1
 
 
 def test_the_character_bound_times_the_assumed_token_ratio_cannot_exceed_the_input_limit() -> None:
