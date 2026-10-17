@@ -321,6 +321,21 @@ it; at that count `/ready` and `/health` get uvicorn's plain-text 503 (no JSON, 
 number of pollers.** Wire and reasons: [contracts/README.md](../contracts/README.md)
 (`service-signals/1`).
 
+**Stopping a service (R3-SERVICE-RESOURCES S2).** Send SIGTERM (Linux), Ctrl+C or
+`CTRL_BREAK_EVENT` (Windows), or call keyed `POST /v1/drain` from a pre-stop hook;
+each ends the process after a drain. The listener stays open while draining: `/ready`
+answers 503 `service_draining`, new work gets 503 with `Retry-After`, in-flight work
+finishes until `scaling.drain_deadline_seconds` and is then cancelled; the service
+then unloads and releases its leases. Exit status `0` means the release was proved;
+`4` means the close failed or its proof was missing, so check the GPU before
+restarting. Set the orchestrator's stop timeout (ECS `stopTimeout`, Kubernetes
+`terminationGracePeriodSeconds`) above the drain deadline plus the unload time
+(ECS on Fargate documents a 120 s `stopTimeout` maximum, so a profile with a longer
+deadline, such as correction at 1400 s, cannot drain fully there);
+SIGKILL before then skips the close, and correction then settles its jobs at the next
+start (`recover_interrupted`). Closing the Windows console window is not a graceful
+stop (Windows allows about 5 s).
+
 CPU tests show non-sequential execution with explicit test doubles (two
 in-flight VLM gateway requests admitted while a third gets 429; parallel SAM
 slots and overlapping editor workers on distinct simulated GPUs; parallel

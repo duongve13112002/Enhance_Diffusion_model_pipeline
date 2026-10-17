@@ -156,6 +156,11 @@ def _contexts(
         editor["services"] = {route_id: route}
         editor["gemini"]["enabled"] = False
         raw["editor"] = editor
+        # S2: the drain must cover the transplanted dev listener's end-to-end deadline (the
+        # Qwen-Image route serves longer than the base profile's drain); dev's drain covers it.
+        raw["scaling"]["drain_deadline_seconds"] = max(
+            raw["scaling"]["drain_deadline_seconds"], dev["scaling"]["drain_deadline_seconds"]
+        )
         contexts.append(resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path))
     return contexts[0], contexts[1], key
 

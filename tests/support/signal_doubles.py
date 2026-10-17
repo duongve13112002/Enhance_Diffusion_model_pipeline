@@ -23,8 +23,15 @@ def signals_block(
     )
 
 
-def signal_settings(**fields: Any) -> SimpleNamespace:
-    """A settings double carrying the signal values plus any other fields the test needs."""
+def signal_settings(*, drain_deadline_seconds: int | None = None, **fields: Any) -> SimpleNamespace:
+    """A settings double carrying the signal values plus any other fields the test needs.
+
+    ``drain_deadline_seconds`` is ``None`` by default: the composition then has no drain, and
+    its default runner refuses to serve (S2); a test of the served drain passes a value.
+    """
     return SimpleNamespace(
-        signals=signals_block(), replication=lambda: Replication(True, ()), **fields
+        signals=signals_block(),
+        replication=lambda: Replication(True, ()),
+        scaling=SimpleNamespace(drain_deadline_seconds=drain_deadline_seconds),
+        **fields,
     )

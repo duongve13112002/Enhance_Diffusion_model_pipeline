@@ -53,6 +53,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.secrets import LoadedSecret
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
+from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
 from image_correction.visual_verifier import VisualVerifierSettings
@@ -74,6 +75,7 @@ from tests.config_factories import (
     plaintext_loopback_tls,
     verification_settings,
 )
+from tests.support.drain_checks import assert_draining_refusal, drain_finished
 
 DUMMY_KEY = "test-owned-dummy-key-" + "k" * 24
 ALIAS = "qwen35-2b"
@@ -461,12 +463,17 @@ RETRY_AFTER_SECONDS = 7
 
 
 def signalled_gateway(
-    pool: Any, upstream: Any, *, ready_public: bool = False, **overrides: object
+    pool: Any,
+    upstream: Any,
+    *,
+    ready_public: bool = False,
+    drain: DrainController | None = None,
+    **overrides: object,
 ) -> Any:
     """The gateway composed as ``serve_vlm_gateway`` does: signals plus the key middleware."""
 
     context = SignalContext(
-        SignalPolicy(RETRY_AFTER_SECONDS, False, ready_public), Replication(True, ())
+        SignalPolicy(RETRY_AFTER_SECONDS, False, ready_public), Replication(True, ()), drain
     )
     app = create_vlm_gateway_app(
         pool,
@@ -535,6 +542,66 @@ async def test_signals_stay_outside_the_admission_cap_and_refusals_carry_retry_a
         release.set()
     assert [item.status_code for item in results] == [200, 200]
     assert after["saturated"] is False and after["requests_active"] == 0
+
+
+class _CancelSeeingPool(_FakePool):
+    """Labelled double that keeps the cancel event the gateway hands its lease."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancel_events: list[threading.Event] = []
+
+    def lease(self, **kwargs: object) -> Any:
+        self.cancel_events.append(kwargs["cancel_event"])  # type: ignore[arg-type]
+        return super().lease(**kwargs)
+
+    def stop(self) -> None:
+        # As the real supervisors: a stopped replica no longer reports a loaded model.
+        super().stop()
+        for replica in self.supervisors:
+            replica.loaded = False  # type: ignore[misc]
+
+
+@pytest.mark.asyncio
+async def test_a_drain_deadline_cancels_the_chat_its_thread_and_stops_after_the_lease() -> None:
+    """S2: the cancelled chat sets its cancel event, so the replica call stops; the close waits
+    for the returned lease before stopping the pool, then the release is proven."""
+    pool = _CancelSeeingPool()
+    entered = threading.Event()
+    returned: list[bool] = []
+
+    def held(*_args: Any, **_kwargs: Any) -> tuple[int, bytes]:
+        entered.set()
+        returned.append(pool.cancel_events[-1].wait(timeout=10))
+        return 200, reply()
+
+    drain = DrainController(deadline_seconds=0)
+    app = signalled_gateway(pool, held, drain=drain, request_timeout_seconds=30.0)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as client:
+        chat_task = asyncio.create_task(
+            client.post("/v1/chat/completions", json=chat(), headers=AUTH)
+        )
+        assert await asyncio.to_thread(entered.wait, 10)
+        assert (await client.post("/v1/drain", headers=AUTH)).status_code == 202
+        cut = await asyncio.wait_for(chat_task, 20)
+        await drain_finished(drain)
+    assert cut.status_code == 503 and cut.json()["error"]["code"] == "drain_cancelled"
+    assert cut.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
+    # The worker thread saw the cancel event (not its 10 s timeout) and returned the lease.
+    assert returned == [True] and pool.in_flight == 0
+    assert pool.stops == 1 and drain.state == "closed"
+
+
+def test_a_drained_gateway_refuses_new_chats_with_retry_after() -> None:
+    drain = DrainController(deadline_seconds=30)
+    app = signalled_gateway(_FakePool(), lambda *_a, **_k: (200, reply()), drain=drain)
+    drain.request("sigterm")
+    with TestClient(app) as client:
+        refused = client.post("/v1/chat/completions", json=chat(), headers=AUTH)
+        # An unkeyed caller still gets the key refusal, never the drain state.
+        assert client.post("/v1/chat/completions", json=chat()).status_code == 401
+    assert_draining_refusal(refused, RETRY_AFTER_SECONDS)
 
 
 def test_gateway_admission_is_returned_by_every_ending_of_a_chat_request() -> None:

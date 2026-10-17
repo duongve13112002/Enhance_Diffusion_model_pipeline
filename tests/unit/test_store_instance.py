@@ -951,7 +951,10 @@ def test_every_tracked_runtime_profile_declares_one_replica() -> None:
         if not isinstance(raw, dict) or "service_profile" not in raw:
             continue
         swept += 1
-        assert raw.get("scaling") == {"max_replicas": 1}, path.name
+        # S2 added the drain deadline beside the bound; its values are swept in
+        # ``test_service_drain.py``.
+        assert set(raw.get("scaling")) == {"max_replicas", "drain_deadline_seconds"}, path.name
+        assert raw["scaling"]["max_replicas"] == 1, path.name
     assert swept >= 41
 
 
