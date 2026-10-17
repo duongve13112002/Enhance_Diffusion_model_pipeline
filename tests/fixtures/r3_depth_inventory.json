@@ -469,7 +469,7 @@
     "call": "loads_bounded(bytes(received).decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "R3-SERVICE-RESOURCES S6: the service-info answer is streamed and the read stops at the first chunk that passes _MAX_INFO_BYTES (262144), then decoded at depth MAX_REQUEST_JSON_DEPTH; a larger or unreadable answer is no document and the cycle fails closed."
+    "reason": "R3-SERVICE-RESOURCES S6: the service-info answer is requested with Accept-Encoding: identity, refused unread if it carries any other Content-Encoding, streamed, and the read stops at the first chunk that passes _MAX_INFO_BYTES (262144), so the bound counts decoded bytes; the identity body is then decoded at depth MAX_REQUEST_JSON_DEPTH; a larger or unreadable answer is no document and the cycle fails closed."
   },
   {
     "file": "cold_start_probe.py",

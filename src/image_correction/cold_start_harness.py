@@ -644,6 +644,8 @@ def run_harness(
     cycles: list[dict[str, Any]] = []
     interrupted = False
     running = 0
+    # Read inside the guard: an interrupt during the query keeps the cycles (an empty record then).
+    hardware: dict[str, Any] = {}
     try:
         for number in range(1, settings.cycles + 1):
             running = number
@@ -669,6 +671,7 @@ def run_harness(
             cycles.append(record)
             if number < settings.cycles:
                 runtime.sleep(settings.pause_seconds)
+        hardware = runtime.hardware()
     except KeyboardInterrupt:
         interrupted = True
         if running:
@@ -689,7 +692,7 @@ def run_harness(
         "complete": len(cycles) == settings.cycles
         and all(c["status"] == "measured" for c in cycles),
         "interrupted": interrupted,
-        "hardware": runtime.hardware(),
+        "hardware": hardware,
         "cycles": cycles,
     }
 
@@ -774,11 +777,17 @@ class SystemRuntime:
 
     def get(self, url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, Any]:
         # Streamed, so the byte bound is real: the read stops at the first chunk that passes it
-        # instead of buffering whatever the peer sends.
+        # instead of buffering whatever the peer sends. The bound counts decoded bytes only when
+        # the body is identity-coded, so ``identity`` is asked for and any other coding is
+        # refused before one body byte is read (the service never compresses this answer).
+        request_headers = {k: v for k, v in headers.items() if k.lower() != "accept-encoding"}
+        request_headers["Accept-Encoding"] = "identity"
         with (
             self._client(timeout) as client,
-            client.stream("GET", url, headers=dict(headers)) as response,
+            client.stream("GET", url, headers=request_headers) as response,
         ):
+            if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+                return response.status_code, None
             received = bytearray()
             for chunk in response.iter_bytes():
                 received += chunk

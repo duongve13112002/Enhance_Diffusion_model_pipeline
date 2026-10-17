@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
 import json
 import math
+import os
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -965,6 +969,80 @@ def test_a_clean_run_is_not_marked_interrupted() -> None:
     assert report["interrupted"] is False and report["complete"] is True
 
 
+class HardwareInterrupted(FakeRuntime):
+    def hardware(self) -> dict[str, Any]:
+        raise KeyboardInterrupt
+
+
+def test_an_interrupt_during_the_hardware_query_still_returns_every_finished_cycle() -> None:
+    report = run_harness(
+        HardwareInterrupted(),
+        kind="embedding",
+        argv=["x"],
+        listener=LISTENER,
+        key=KEY,
+        probe=PROBE,
+        expected_profile_sha256=SHA,
+        settings=make_settings(cycles=2),
+    )
+    assert [item["status"] for item in report["cycles"]] == ["measured", "measured"]
+    assert report["interrupted"] is True
+    assert report["hardware"] == {}
+
+
+def run_main_with(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runtime: FakeRuntime
+) -> tuple[int, Path]:
+    """``main`` end to end with the profile, probe and runtime replaced by labelled doubles."""
+    venv = tmp_path / ".venv"
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"")
+    (tmp_path / "c.yaml").write_text("x: 1\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    monkeypatch.setattr(harness, "load_profile", lambda *args: SimpleNamespace(settings={}))
+    monkeypatch.setattr(
+        harness, "listener_of", lambda *args: Listener("http", "127.0.0.1", 9, None)
+    )
+    monkeypatch.setattr(harness, "read_probe", lambda *args: PROBE)
+    monkeypatch.setattr(harness, "owned_bounds", lambda *args: OwnedBounds(1.0, 1.0, 1.0))
+    monkeypatch.setattr(harness, "serve_command", lambda *args: ["x"])
+    monkeypatch.setattr(harness, "profile_identity_sha256", lambda settings: SHA)
+    monkeypatch.setattr(harness, "SystemRuntime", lambda *args: runtime)
+    flags = {**ALL_FLAGS, "--project-root": str(tmp_path), "--config": str(tmp_path / "c.yaml")}
+    argv = [item for pair in flags.items() for item in pair] + ["--confirm-live"]
+    return harness.main(argv), tmp_path / "runs" / "r.json"
+
+
+@pytest.mark.parametrize(
+    ("runtime", "statuses"),
+    [
+        (
+            FakeRuntime(probe_error=KeyboardInterrupt, probe_error_from_spawn=2),
+            ["measured", "failed"],
+        ),
+        (HardwareInterrupted(), ["measured", "measured", "measured"]),
+    ],
+    ids=["during_a_cycle", "during_the_hardware_query"],
+)
+def test_an_interrupted_run_writes_the_partial_report_and_exits_130(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runtime: FakeRuntime, statuses: list[str]
+) -> None:
+    status, report_file = run_main_with(monkeypatch, tmp_path, runtime)
+    assert status == 130
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    assert report["interrupted"] is True
+    assert [item["status"] for item in report["cycles"]] == statuses
+
+
+def test_a_clean_run_through_main_exits_zero_and_writes_the_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    status, report_file = run_main_with(monkeypatch, tmp_path, FakeRuntime())
+    assert status == 0
+    assert json.loads(report_file.read_text(encoding="utf-8"))["interrupted"] is False
+
+
 def test_a_refusing_owner_cannot_replace_the_reason_of_a_failed_cycle() -> None:
     class Latched(FakeChild):
         def kill(self) -> None:
@@ -1162,6 +1240,49 @@ def test_the_service_info_read_stops_at_the_byte_bound_without_buffering_the_res
     assert (status, document) == (200, None)
     # 262,144 bytes is four chunks; the fifth crosses the bound and the read stops there.
     assert len(pulled) <= 6
+
+
+@pytest.mark.parametrize("coding", ["gzip", "deflate", "br", "gzip, identity", "GZIP"])
+def test_a_compressed_service_info_answer_is_refused_before_one_body_byte_is_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, coding: str
+) -> None:
+    # A real gzip bomb: 8 MiB of zeros in a few KiB on the wire. Decoding it is what the bound
+    # must prevent, so the body must never be pulled at all.
+    bomb = gzip.compress(b"\0" * (8 * 1024 * 1024))
+    assert len(bomb) < 16_384
+    pulled: list[int] = []
+    requested: list[str | None] = []
+
+    def body() -> Any:
+        for start in range(0, len(bomb), 1_024):
+            pulled.append(start)
+            yield bomb[start : start + 1_024]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request.headers.get("accept-encoding"))
+        return httpx.Response(200, headers={"Content-Encoding": coding}, content=body())
+
+    runtime = live_runtime(monkeypatch, tmp_path, handler)
+    status, document = runtime.get(
+        "http://127.0.0.1:9/v1/service-info", {"accept-encoding": "gzip", "X-Api-Key": "k"}, 1.0
+    )
+    assert (status, document) == (200, None)
+    assert pulled == []
+    # The caller's own coding header is replaced, never sent next to ``identity``.
+    assert requested == ["identity"]
+
+
+def test_an_identity_coded_service_info_answer_is_read_as_before(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runtime = live_runtime(
+        monkeypatch,
+        tmp_path,
+        lambda request: httpx.Response(
+            200, headers={"Content-Encoding": "Identity"}, json={"signals": {}}
+        ),
+    )
+    assert runtime.get("http://127.0.0.1:9/v1/service-info", {}, 1.0) == (200, {"signals": {}})
 
 
 def test_the_service_info_read_returns_a_bounded_document_and_refuses_a_malformed_one(

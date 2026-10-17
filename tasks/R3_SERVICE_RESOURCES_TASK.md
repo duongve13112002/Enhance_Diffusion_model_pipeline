@@ -3689,3 +3689,35 @@ Sonnet 5.5 implementer, fresh session, head `e8d5bbe7` (S6 `bef377e2` plus the r
 **Handoff.** *Current status:* all review findings fixed, checks green, uncommitted. *Already done:* everything above. *Next agent / PM:* review the delta (`cold_start_harness.py` `run_cycle`/`_measure`/`run_harness`/`SystemRuntime.get/gpu_used_mib`, `service_demand.py`, `tests/unit/test_service_demand_clients.py`), commit, dispatch CI. *Must not be repeated:* the 18-file run and the eight mutants unless the files above change.
 
 **Cleanup.** `.tmp/s6-fix1/` deleted at handoff; no process started by me remains.
+
+### S6 polish
+
+Sonnet 5.5 implementer, head `2d6d9fc2`, uncommitted, no Git write. Decisions 112, 336; R-254, R-255. Scope: delta-review D1 and D2 only (D3 accepted, unchanged). Brief-listed, so the brief is the plan.
+
+| # | Fix | Why this one | Sweep |
+|---|---|---|---|
+| D1 (P3) | `SystemRuntime.get` sends `Accept-Encoding: identity` (a caller's own coding header is replaced) and returns `(status, None)` before reading one body byte if `Content-Encoding` is anything but `identity` (case-insensitive) | Repo convention for bounded reads (`wp8_live_io.py:196-200`, `concept_retrieval_client.py:107,133`, `generation_http_client.py:715`): the service-info answer is never compressed, so refusing costs nothing and the byte bound then counts decoded bytes; counting decoded bytes would still decode each chunk whole first | The only streamed read S6 added is `get` (grep of `iter_bytes`/`.stream(`/`.content` in the S6 modules: one hit). Older `iter_bytes` readers outside S6 (`sam3_client`, `vlm_*`, `editor_client`, ...) are untouched. Depth-inventory reason in `tests/fixtures/r3_depth_inventory.json` corrected; no doc states the old wording |
+| D2a (P3) | New `main` tests: an interrupt in a cycle and one in the hardware query each give exit 130 plus a partial report file with `interrupted: true`; a clean run gives 0 | The `return 130` block and the report write before it were untested | `run_main_with` replaces profile, probe, runtime with labelled doubles; real `main` flag parsing, root checks and `write_report` run |
+| D2b (P3) | `runtime.hardware()` moved inside the interrupt guard; an interrupt there leaves `hardware: {}` and keeps every finished cycle | Report was lost only at that last call (probe over 442 points in the review) | `test_an_interrupt_during_the_hardware_query_...` (`run_harness`) and the `main` case |
+
+**Checks** (Windows 11, project `.venv`, `PYTHONPATH` = worktree `src`, import origin asserted, `ANTHROPIC_*` cleared, `test_slot`, `-n 2`).
+
+| Run | Result |
+|---|---|
+| `test_cold_start_harness`, `test_json_depth` once | 314 passed, 1 warning (starlette deprecation) |
+| After one line-wrap in the test file (format only): control in the mutant copy, same file | 165 passed |
+| `ruff check src tests` / `ruff format --check src tests` / flake8 on the 2 changed Python files | `All checks passed!` / `1198 files already formatted` / no output |
+| mypy (project gate) win32 / linux | `Success: no issues found in 382 source files` / same |
+
+**Mutants** (scratch copy, import origin asserted under the copy, control 165 passed). Two of two killed:
+
+| Mutant | Killed by |
+|---|---|
+| M1: content-encoding refusal in `get` replaced by `if False:` | 5 gzip/deflate/br/mixed-case cases (`..._refused_before_one_body_byte_is_read`) |
+| M2: `hardware()` moved back after the guard | `test_an_interrupt_during_the_hardware_query_...` (the interrupt escapes and crashes the xdist worker) |
+
+**Configuration audit.** No new profile key, flag or deployment choice. `identity` is the wire value of the protocol (protocol-bound); `_MAX_INFO_BYTES` is unchanged (protocol-bound parser limit). No defect.
+
+**`not_run`.** Full suite and Ubuntu CI (rule 111); the real `SystemRuntime` HTTP (the tests use `httpx.MockTransport`, a labelled double); Linux rows; the other 16 suites of the fix round (no code they cover changed).
+
+**Handoff.** *Status:* D1 and D2 done, checks green, uncommitted (`cold_start_harness.py`, `test_cold_start_harness.py`, `r3_depth_inventory.json`, this file). *Next:* PM verifies and commits. *Not to repeat:* the two mutants. **Cleanup:** `.tmp/s6-polish/` deleted; nothing left running.
