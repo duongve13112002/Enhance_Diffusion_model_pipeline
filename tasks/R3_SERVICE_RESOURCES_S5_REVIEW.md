@@ -93,3 +93,81 @@ First run note: the first test launch mis-passed the worktree as a positional ar
 ## Retained literals in the changed path
 
 Classified: route paths and header names `protocol-bound`; pinned versions `artifact-bound`; inline-only images and loopback-only `safety-bound`; test fixtures `test-only`; `loaded=False` in F1 and the inherited `le=10`/`le=60` in F3 are the two `defect`-class items.
+
+## Delta review (fix round 1)
+
+Scope: `git diff be49e9f8 f7d31ada` (17 paths), fresh Sonnet 5.5 reviewer, single pass (decisions 112(4), 130, 315, 416(5)), read-only except this section. Read: the first review above, the Gemini first review, `### S5 fix round 1` of the task file (both turns).
+
+### Verdict: READY (P0 0, P1 0, P2 0, P3 2)
+
+All five first-review findings and Gemini F1 are fixed and the fixes cover their bug class. The new `stopped_resident` outcome is reachable only as specified and nothing in the worktree reads exit 5 or the state as a release. No concrete wrong outcome found; the two P3 are residuals.
+
+### Evidence (once, same bytes)
+
+| Check | Result |
+|---|---|
+| Import origin (`PYTHONPATH` = worktree `src`, `ANTHROPIC_*` cleared) | `...\r3-svcres-s5\src\image_correction\__init__.py`; scratch copy asserted before each mutant |
+| Changed test files through `test_slot`, `-n 2`: `test_service_drain`, `test_service_signal_front`, `test_vlm_backend_{config,gateway,protocol}` | `826 passed, 1 skipped` (the skip: Windows never generates SIGTERM, S2 D7) |
+| Mutant R1: `counters_stopped_resident` without `not counters.stranded` | killed (2 tests: the `stranded` row of the 7-row matrix and `test_release_proof_none_can_never_be_a_release_...`) |
+| Mutant R2: `counters_stopped_resident` with `slots_busy >= 0` instead of `== 0` | killed (same two tests, `busy_slots` row) |
+| Probe `p1.py` (field validators, `freshness_seconds` arithmetic) | see P3-1 |
+
+`not_run`: full suite (decision 111), Hypothesis `explore` (no new grammar or parser in the delta), ruff/mypy (the author ran them once; no suspicion), live vLLM/SGLang, Linux SIGTERM and exit-status execution, any S6 reader (absent in this worktree).
+
+### First-review findings
+
+| Finding | Status | Class coverage |
+|---|---|---|
+| F1 (P2) vacuous release proof | Fixed. `AttachedEndpoint.loaded` and `signal_counters(loaded=True)`; counters declare `release_proof_none`; `counters_released` is false for it; a clean drain ends `stopped_resident`, never `closed` | Every `SignalCounters(` constructor and `counters_released` consumer re-read: editor/SAM 3 proofs and DINO/embedding/OCR/gateway defaults leave the flag false and keep their own proof; the llama.cpp gateway still reads `any(replica.loaded)` from processes it stops |
+| F2 (P3) and Gemini F1 silent permanent mismatch | Fixed. Fault code `backend_identity_mismatch` on a fresh `starting` reading; keyed `/ready` reason without `Retry-After` (the public body stays `{"ready":false}`); `service_ready_fault` on the keyed `/metrics`; one WARNING per reason and episode, logging only fixed codes and profile values | The mapping is an allowlist (`STARTING_FAULT_REASONS`); an unlisted fault string, `failed`, `closed`, `draining`, `serving` never change the reason (tests). Sibling forms left: P3-2 |
+| F3 (P3) ceilings on the poll settings | Fixed for the briefed fields and, by the PM's second turn, for `request`, `startup`, `shutdown` timeouts. `gt` floors kept, `allow_inf_nan=False` added; override tests above the old ceilings and refusal tests for 0, negative, inf, nan, string, bool; the gateway cross-field rules (`config.py:1831-1836`, `:1855`) still hold (4000 s request timeout refused by the cross-field rule, not the field). A finite-but-overflowing value is P3-1 | Residual `le=` list recorded by the author as outside the brief |
+| F4 (P3) probe bounds | Fixed. `checked_at` is the cycle start; total deadline per probe in `get_from_backend` and in the poller's `_get` (so any transport is bounded) | Safe direction: a reading's age is counted from its earliest probe, so it can never look fresher than its content; an overdue metrics scrape only drops the counts. Tests kill the end-stamp and no-deadline mutants (author M6-M8) |
+| F5 (P3) stop order | Fixed. `stop()` stops the poller in a `finally`; a poller that will not stop replaces the lease error, both `AttachedPoolError`; a second `stop()` finds no thread and returns | `serve_vlm_gateway` closes only an unclosed pool; the managed pool is untouched |
+
+### Check 2: the `stopped_resident` outcome
+
+- Reachability. `_close` sets it only when `hooks.release_proof is None`, a source exists, `hooks.resident` is true (set by `create_vlm_gateway_app` only for `AttachedBackendPool`) and `counters_stopped_resident` holds (declares `release_proof_none`, `closed`, no fault, nothing stranded, no busy slot). A source that raises, a failed close (`AttachedBackendPool.stop` raising included) or any missing term ends `failed` (exit 4); `bind` refuses `resident` with a `release_proof`. The 7-row matrix covers each term; mutants R1 and R2 kill the two terms the author's own list did not touch.
+- A managed service claiming `none`: `counters_released` is false and `hooks.resident` is false, so `failed` / `drain_proof_missing` / exit 4. A resident hook whose counters do not claim `none` gets the ordinary `closed` or `failed`.
+- Ordering. The source is read after `hooks.close()` returned, and `AttachedBackendPool.stop()` sets `_closed` under its lock and joins the poller before the hook returns, so the counters are stable when read (`closed`, local leases only, no fault: a closed `_view` never carries the mismatch code). `resident` is a constructor-time constant, so it cannot race the counters. During `closing` the overlay already reads the source's `closed`, so `/health` and `/ready` stay 503 `closed` / `service_closed` through the whole transition.
+- Consumers swept. `overlay` maps it to `closed` counters; `health_failure`, `ready_reading`, `_STATE_REASON`, `DrainGate.refusing` (any state but `serving`) and the `POST /v1/drain` body (state string) need no change; `serve_listener` is the only exit-status reader in `src`, `scripts` and `tools` (grep of `DRAIN_FAILED_EXIT_STATUS`, `drain.state`, exit 4/5: no script, supervisor or evidence step reads either; `deploy/compose.example.yaml` uses `restart: "no"`). Nothing treats exit 5 or the state as a release; `contracts/README.md`, `docs/deployment.md` and the protocol note say only `0` is a proven release. Note for S6 (author already states it): a restart-on-failure supervisor would read every clean SIGTERM of an attached gateway as a failure (exit 5); that is the PM-decided contract, not a defect.
+
+### Check 3 and 4
+
+- Timeout fields: `gt=0` floors kept; `inf` and `nan` refused (probe: all five fields refuse `inf`, `nan`, `0.0`); override and refusal tests exist (names in `test_vlm_backend_config.py:339-416`). One gap: P3-1.
+- Probe-cycle deadline and start stamp cannot make a stale reading look fresh (above). The doubled window `poll + 2 x 4 x probe_timeout` is stated in both example profile comments, `configs/README.md`, the protocol note and `freshness_seconds`'s docstring; the one dependent test was updated.
+
+### Findings
+
+#### P3-1 (P3, bug class: removed ceiling without arithmetic closure) A finite huge probe timeout makes the freshness window infinite
+
+- Where: `config.py:1316-1319` (no upper bound, only `allow_inf_nan=False`), `vlm_backend.py:318-326` (`freshness_seconds`), `vlm_backend.py:408` (`fresh`).
+- Input: attached profile with `readiness_probe_timeout_seconds: 1.0e308` (finite, accepted by the field: probe confirmed `ok`).
+- Observed: `AttachedBackendSpec(..., probe_timeout_seconds=1e308, poll_interval_seconds=2.0).freshness_seconds == inf` (probe `p1.py`), so `clock() - checked_at > inf` is never true: the last ready reading stays fresh forever and the gateway keeps reporting `serving` after the backend dies. A poll interval above `threading.TIMEOUT_MAX` makes `Event.wait` raise `OverflowError` in the poller thread (probe: `wait OverflowError` at 1e308), which ends the poller silently; the window is then as long as the declared interval, so that case is only the operator's own value.
+- Expected: the refusal of `inf` is meant to keep the stale-reading guard finite; the derived window must stay finite.
+- Impact: contrived (a value above about 2.2e307 s); no committed profile is near it. Before the ceiling removal `le=60` made this impossible.
+- Minimal fix: in the attached gateway validator, require `math.isfinite(poll + 2 * 4 * probe)` (an invariant of the derived value, not a ceiling), plus the same finite check on the derived join timeout. `reproduced`.
+
+#### P3-2 (P3, bug class: mismatch classification boundary) The fault code is wider and narrower than "configuration fault"
+
+- Where: `vlm_backend.py:_probe` (`status != 200` on the version route returns `REASON_VERSION`) and `_IDENTITY_REASONS`.
+- Observed (wider): a single non-200 answer from the version route (`/version`, `/server_info`) while the backend is otherwise healthy reads `backend_version_mismatch`, so for that cycle `/ready` carries the permanent-fault reason without `Retry-After`, `/metrics` shows `service_ready_fault` and a WARNING says "fix the backend or the profile". The next good cycle clears it (and the next mismatch logs again, since the episode ended). Chat already answered `backend_identity_mismatch` for it before the round; the round makes the signal louder.
+- Observed (narrower): a backend whose models route is permanently malformed or of the wrong shape reads `backend_protocol_error`, which stays `starting` with `Retry-After` and no log: the silent form F2 targeted, for a different reason.
+- Impact: operator-facing wording only; no wrong serve decision (every form is fail-closed). `reasoned`.
+- Fix (optional): separate "version route answered but unequal" from "version route not 200", and either log `backend_protocol_error` once per episode or treat it with the identity reasons.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| 1 Findings fixed, class covered | Clean. F1-F5 and Gemini F1 fixed; sweeps re-checked (P3-2 sibling note) |
+| 2 `stopped_resident` contract | Clean. Reachability, managed refusal, failed-close exit 4, consumer sweep, ordering verified; two new mutants killed |
+| 3 Removed timeout ceilings | P3-1. Floors, inf/nan refusal, cross-field rules, override and refusal tests present |
+| 4 Deadline and start stamp | Clean. Age counted from the earliest probe; doubled window documented in profile comments and docs |
+| 5 Regression in changed lines | Clean. 826 passed, 1 skipped; no changed line affects a non-attached service (the flag defaults false, the fault code needs the attached pool) |
+| 6 Configuration, docs, secrets, cleanup | Clean. No new key; logs carry only fixed codes and profile values; contract, deployment, protocol note and configs README agree with the code; scratch removed |
+
+### Retained literals in the changed path
+
+`DRAIN_STOPPED_RESIDENT_EXIT_STATUS = 5`, the state name `stopped_resident`, `BACKEND_MISMATCH_CODE`: `protocol-bound`; `PROBES_PER_CYCLE` and the factor 2: `protocol-bound`; no `defect` left in the changed path apart from the P3-1 derived-window closure.
+
+### READY
