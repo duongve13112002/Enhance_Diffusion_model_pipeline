@@ -4,10 +4,10 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 
 ## Current state (2026-10-17)
 
-- **Phase:** R3 `TESTING` and `REVIEWING` after code freeze (2026-10-11). Batch branch `r3-batch-20261011`, head `ea1b0917`; main is at `696fc426` (CI 38268524744 green on `24caf91e`).
+- **Phase:** R3 `TESTING` and `REVIEWING` after code freeze (2026-10-11). Batch branch `r3-batch-20261011`, head `788f61e4`; main is at `696fc426` (CI 38268524744 green on `24caf91e`).
 - **Mode:** Claude Code CLI workers by difficulty (232, 233); the PM acts on decidable steps unprompted (277).
 - **Merge rule (260):** batch -> main + push once branch CI is green AND the GPU batch is done. Actions run rarely, batching fixes (277); loop fix -> push -> redispatch until green (259). Repo public only while a run must execute (270).
-- **CI:** GREEN 39026890729 on `c858ea7f`. 8 GB window (412, 419(2A), 421) STARTED: `tasks/R3_GPU_ROUND4_TASK.md`; PM choices pending user review: rights class `rnd_noncommercial` for the 16 keywords, 27 `note.txt` jobs, Haiku <= 15/day. Window defects (FLUX HTTP digest, Images Edit `signals`) fixed: R3-QUAL-SIGNALS `ea1b0917` (CI later). S6 done except SAM 3 (follow-up). Flakes: `test_add_dom_export_executes_offline` (Win), `test_vast_host_runtime` (Ubuntu, once). Sharding (269): by file size; rebalance from measured durations.
+- **CI:** GREEN 39026890729 on `c858ea7f`. 8 GB window (412, 419(2A), 421) STARTED: `tasks/R3_GPU_ROUND4_TASK.md`; user 423: rights `rnd_noncommercial`, 27 `note.txt` jobs, Haiku 60 total, 30/day. Fixed: QUAL-SIGNALS `ea1b0917`, D7/D8 `d4142a7a`, SAM 3 cold start `788f61e4`; these change hashed sources, so 06/07/07s requalify. Flakes: `test_add_dom_export_executes_offline` (Win), `test_vast_host_runtime` (Ubuntu, once). Sharding (269): by file size; rebalance from measured durations.
 
 ## Active, blocked and pending
 
