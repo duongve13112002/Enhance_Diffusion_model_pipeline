@@ -1308,11 +1308,16 @@ class VisionSettings(FrozenConfigModel):
     max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=536_870_912)
     image_min_tokens: StrictInt | None = Field(default=1_024, ge=1, le=16_384)
     image_max_tokens: StrictInt | None = Field(default=1_024, ge=1, le=16_384)
-    request_timeout_seconds: StrictFloat = Field(default=120.0, gt=0, le=3_600)
-    startup_timeout_seconds: StrictFloat | None = Field(default=180.0, gt=0, le=600)
-    shutdown_timeout_seconds: StrictFloat | None = Field(default=10.0, gt=0, le=600)
-    readiness_poll_interval_seconds: StrictFloat | None = Field(default=0.1, gt=0, le=10)
-    readiness_probe_timeout_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
+    # User timeouts: a finite positive floor, no source ceiling (decision 315).
+    request_timeout_seconds: StrictFloat = Field(default=120.0, gt=0, allow_inf_nan=False)
+    startup_timeout_seconds: StrictFloat | None = Field(default=180.0, gt=0, allow_inf_nan=False)
+    shutdown_timeout_seconds: StrictFloat | None = Field(default=10.0, gt=0, allow_inf_nan=False)
+    readiness_poll_interval_seconds: StrictFloat | None = Field(
+        default=0.1, gt=0, allow_inf_nan=False
+    )
+    readiness_probe_timeout_seconds: StrictFloat | None = Field(
+        default=2.0, gt=0, allow_inf_nan=False
+    )
     # Decision 369 (Q3): the OpenAI SDK's ``max_retries`` for every VLM request (openai 3.13.0
     # retries timeouts, connection errors, 408/409/429/5xx and ``x-should-retry``; each attempt
     # gets the full request timeout). Required; committed profiles state 0 (no retry).

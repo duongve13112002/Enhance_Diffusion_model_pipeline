@@ -29,12 +29,12 @@ Consequences:
 | Reading | State | `/ready` | Chat |
 |---|---|---|---|
 | no poll yet | `starting` | 503 `service_starting` | 503 `service_starting` |
-| fresh, all checks pass | `serving` | 200, `loaded: false`, `slots_busy = max(local, running)` capped at capacity | forwarded |
+| fresh, all checks pass | `serving` | 200, `loaded: true` (the operator's model is resident), `slots_busy = max(local, running)` capped at capacity | forwarded |
 | health not 200, unreachable, protocol error, stale | `starting` | 503 `service_starting` | 503 `upstream_unavailable` |
-| alias or version mismatch | `starting` | 503 `service_starting` | 503 `backend_identity_mismatch` |
-| pool closed (drain) | `closed` | 503 `service_closed` | refused by the drain |
+| alias or version mismatch | `starting` with fault code `backend_identity_mismatch` | keyed 503 `backend_identity_mismatch`, no `Retry-After`; `/metrics` `service_ready_fault`; one log line per episode (S5 fix round 1) | 503 `backend_identity_mismatch` |
+| pool closed (drain) | `closed`, `loaded: true`; the clean drain ends `stopped_resident`, exit status 5 (no release proof) | 503 `service_closed` | refused by the drain |
 
-An unready backend maps to `starting`, never `failed`: `failed` fails `/health`, so an orchestrator would restart a gateway whose backend, not the gateway, is wrong. A reading is trusted for `readiness_poll_interval_seconds + 4 x readiness_probe_timeout_seconds` (one poll gap plus the four probes of a cycle). The `backend` block (`kind`, `identity`, `version_declared`, `version_reported`, `ready`, `reason`, `capacity_source`, `gpu`) is merged into the keyed `/ready` and the service-info; the public `ready_public` body stays `{"ready": bool}`.
+An unready backend maps to `starting`, never `failed`: `failed` fails `/health`, so an orchestrator would restart a gateway whose backend, not the gateway, is wrong. A reading is trusted for `readiness_poll_interval_seconds + 2 x 4 x readiness_probe_timeout_seconds`, counted from the start of its cycle (one poll gap plus two cycles of four probes: the next reading is stamped one cycle and one gap later and stored when its own cycle ends); each probe is bounded by the probe timeout in total. The `backend` block (`kind`, `identity`, `version_declared`, `version_reported`, `ready`, `reason`, `capacity_source`, `gpu`) is merged into the keyed `/ready` and the service-info; the public `ready_public` body stays `{"ready": bool}`.
 
 ## 3. Configuration keys (names the S5 brief used -> keys that exist)
 

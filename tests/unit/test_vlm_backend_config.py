@@ -328,6 +328,112 @@ def test_the_attached_mode_matrix_refuses_what_the_gateway_cannot_own(
     _refused(payload, match)
 
 
+# ---- readiness timeouts: no source ceiling (decision 315, S5 fix round 1 F3) ----
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    ("key", "above_the_old_ceiling"),
+    [("readiness_poll_interval_seconds", 11.0), ("readiness_probe_timeout_seconds", 120.0)],
+)
+def test_a_readiness_timeout_above_the_old_ceiling_is_a_profile_choice(
+    project_root: Path, kind: str, key: str, above_the_old_ceiling: float
+) -> None:
+    payload = _payload(project_root, kind)
+    payload["vision"][key] = above_the_old_ceiling
+    vision = RuntimeSettings.model_validate(payload).require_vision()
+    assert getattr(vision, key) == above_the_old_ceiling
+
+
+@pytest.mark.parametrize(
+    "key", ["readiness_poll_interval_seconds", "readiness_probe_timeout_seconds"]
+)
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        (0.0, "greater than 0"),
+        (-1.0, "greater than 0"),
+        (float("inf"), "finite"),
+        (float("nan"), "finite|greater than 0"),
+        ("5.0", "valid number|float"),
+        (True, "valid number|float"),
+    ],
+)
+def test_a_readiness_timeout_must_stay_a_finite_positive_float(
+    project_root: Path, key: str, value: object, match: str
+) -> None:
+    payload = _payload(project_root)
+    payload["vision"][key] = value
+    _refused(payload, match)
+
+
+@pytest.mark.parametrize(
+    ("key", "above_the_old_ceiling"),
+    [
+        ("request_timeout_seconds", 4_000.0),
+        ("startup_timeout_seconds", 700.0),
+        ("shutdown_timeout_seconds", 700.0),
+    ],
+)
+def test_the_vision_request_startup_and_shutdown_timeouts_have_no_source_ceiling(
+    project_root: Path, key: str, above_the_old_ceiling: float
+) -> None:
+    """Old ceilings 3600 / 600 / 600 (S5 fix round 1, decision 315, same class as F3)."""
+
+    if key == "request_timeout_seconds":
+        # The field accepts it; the only remaining refusal is the gateway cross-field rule,
+        # because ``VisionServiceSettings.request_timeout_seconds`` still has ``le=3_600``
+        # (residual of the S5 fix round 1 report, not changed here).
+        payload = _payload(project_root)
+        payload["vision"][key] = above_the_old_ceiling
+        _refused(payload, "vision gateway deadline must cover one inference")
+        return
+    resolved = load_service_settings("configs/services/vlm.example.yaml", project_root, "vlm")
+    payload = resolved.settings.model_dump(mode="python")
+    payload["vision"][key] = above_the_old_ceiling
+    service = payload["vision"]["service"]
+    service["request_timeout_seconds"] = 3_000.0
+    service["graceful_shutdown_seconds"] = 1_500
+    payload["scaling"]["drain_deadline_seconds"] = 3_000
+    vision = RuntimeSettings.model_validate(payload).require_vision()
+    assert getattr(vision, key) == above_the_old_ceiling
+
+
+@pytest.mark.parametrize(
+    "key", ["request_timeout_seconds", "startup_timeout_seconds", "shutdown_timeout_seconds"]
+)
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        (0.0, "greater than 0"),
+        (-1.0, "greater than 0"),
+        (float("inf"), "finite"),
+        (float("nan"), "finite|greater than 0"),
+        ("5.0", "valid number|float"),
+        (True, "valid number|float"),
+    ],
+)
+def test_the_vision_timeouts_stay_finite_positive_floats(
+    project_root: Path, key: str, value: object, match: str
+) -> None:
+    resolved = load_service_settings("configs/services/vlm.example.yaml", project_root, "vlm")
+    payload = resolved.settings.model_dump(mode="python")
+    payload["vision"][key] = value
+    _refused(payload, match)
+
+
+@pytest.mark.parametrize(
+    "key", ["readiness_poll_interval_seconds", "readiness_probe_timeout_seconds"]
+)
+def test_the_managed_llama_cpp_profile_takes_the_same_unclamped_timeouts(
+    project_root: Path, key: str
+) -> None:
+    resolved = load_service_settings("configs/services/vlm.example.yaml", project_root, "vlm")
+    payload = resolved.settings.model_dump(mode="python")
+    payload["vision"][key] = 300.0
+    assert getattr(RuntimeSettings.model_validate(payload).require_vision(), key) == 300.0
+
+
 @pytest.mark.parametrize(
     ("path", "value", "match"),
     [

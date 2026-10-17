@@ -19,7 +19,11 @@ Fail-closed invariants:
   ``TRANSIENT_503_CODES`` (:class:`RetryAfterMiddleware`) and to a ``/ready`` 503 whose state
   is transient (``ADVISED_READY_REASONS``, set by the ready handler itself, so the public
   body-less answer carries it too); its value is the profile integer. A state that needs a
-  restart (``failed``, ``closed``, a stranded resource) carries none.
+  restart (``failed``, ``closed``, a stranded resource) carries none; neither does a
+  ``starting`` source whose ``fault_code`` is in ``STARTING_FAULT_REASONS`` (an attached
+  backend that serves another model or release: the operator must change it). That code
+  replaces ``service_starting`` as the ``/ready`` reason and shows as ``service_ready_fault``
+  on ``/metrics``.
 * With ``signals.ready_public`` the ``/ready`` body is exactly ``{"ready": bool}``; the
   capacity block stays behind the service key in ``/v1/service-info``.
 
@@ -66,6 +70,13 @@ from image_correction.service_signals import (
     ServiceState,
 )
 
+# Protocol-bound: the fault code of an attached backend that serves another model or release than
+# the profile declares (S5 fix round 1). A ``starting`` source carrying it is a configuration
+# fault that no wait clears.
+BACKEND_MISMATCH_CODE = "backend_identity_mismatch"
+# Protocol-bound: the fault codes of a ``starting`` source that replace ``service_starting`` as
+# the ``/ready`` reason (not advised: the operator must change the backend or the profile).
+STARTING_FAULT_REASONS = frozenset({BACKEND_MISMATCH_CODE})
 # Protocol-bound: the not-ready reasons of a 503 ``/ready`` body.
 READY_REASONS = frozenset(
     {
@@ -74,6 +85,7 @@ READY_REASONS = frozenset(
         "service_closed",
         "service_failed",
         "cleanup_failed",
+        *STARTING_FAULT_REASONS,
     }
 )
 _STATE_REASON: Mapping[str, str] = {
@@ -156,6 +168,9 @@ class SignalCounters:
     loading: bool = False
     stranded: bool = False
     fault_code: str | None = None
+    # The service declares release proof ``none``: it fronts a resident model it never unloads
+    # (the attached VLM backend), so its counters can never prove a release (S5 fix round 1).
+    release_proof_none: bool = False
     # Service-specific block keys (OCR image limits); ignored by the shared parser.
     extra: Mapping[str, Any] = field(default_factory=dict)
 
@@ -309,6 +324,8 @@ class SignalFront:
         reason: str | None = None
         if counters.state != "serving":
             reason = _STATE_REASON[counters.state]
+            if counters.state == "starting" and counters.fault_code in STARTING_FAULT_REASONS:
+                reason = counters.fault_code
         elif counters.stranded:
             reason = "cleanup_failed"
         return (*self._ready_wire(reason is None, reason, (snapshot, counters)), reason)
@@ -364,6 +381,12 @@ class SignalFront:
         for name, value in gauges:
             lines.append(f"# TYPE {name} gauge")
             lines.append(f'{name}{{service="{self.service}"}} {value:g}')
+        if counters.state == "starting" and counters.fault_code in STARTING_FAULT_REASONS:
+            # A fixed code from ``STARTING_FAULT_REASONS``, never a service-chosen string.
+            lines.append("# TYPE service_ready_fault gauge")
+            lines.append(
+                f'service_ready_fault{{service="{self.service}",reason="{counters.fault_code}"}} 1'
+            )
         return "\n".join(lines) + "\n"
 
 

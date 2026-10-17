@@ -127,11 +127,18 @@ starts vLLM v0.30.0 or SGLang v0.5.20 (launch flags in the example's header) on
 the same host's loopback, and `vlm-serve` only polls it: `/health`, `/v1/models`
 (exactly the configured alias), the version route and an optional `/metrics`
 scrape, then forwards inline-image chats. The gateway takes no GPU lease and
-releases nothing; a drain stops the poller and never touches the server. The
+releases nothing; a drain stops the poller and never touches the server, and it
+ends `stopped_resident` (exit status 5, never `closed`, never `failed`) because no
+release is proven: the operator's model keeps its VRAM and the counters report
+`loaded: true` and `release_proof_none`; only exit status 0 is a proven release,
+and a failed close still exits 4. The
 server's declared GPU bytes are admitted by the host file as a `resident`
-member. While the server is unreachable, unhealthy, swapped to another alias or
-version, or not yet polled, `/ready` is 503 `service_starting` (never
-`failed`: restarting the gateway would not help) and chats get 503
+member. While the server is unreachable, unhealthy or not yet polled, `/ready` is
+503 `service_starting` with `Retry-After` (never `failed`: restarting the
+gateway would not help); swapped to another alias or version, the keyed `/ready`
+reason is `backend_identity_mismatch` without `Retry-After`, the keyed
+`/metrics` carries `service_ready_fault` and the log names the reason once per
+episode. Chats get 503
 `service_starting`, `upstream_unavailable` or `backend_identity_mismatch`.
 See [configs/README.md](../configs/README.md#standalone-service-profiles-r2-wp12-a1)
 and the [protocol note](note/R3-s5-backend-protocols.md).

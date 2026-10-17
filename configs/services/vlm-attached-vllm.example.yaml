@@ -113,7 +113,8 @@ vision:
   startup_timeout_seconds: null
   shutdown_timeout_seconds: null
   # One probe cycle is /health, /v1/models, /version and /metrics, each bounded by the probe
-  # timeout; a reading is trusted for one poll gap plus four probe timeouts.
+  # timeout in total; a reading is trusted for one poll gap plus two probe cycles (eight probe
+  # timeouts) from the start of its cycle.
   readiness_poll_interval_seconds: 2.0
   readiness_probe_timeout_seconds: 5.0
   transport_retries: 0

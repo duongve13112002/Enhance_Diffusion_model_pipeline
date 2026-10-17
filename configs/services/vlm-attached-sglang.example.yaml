@@ -113,8 +113,9 @@ vision:
   startup_timeout_seconds: null
   shutdown_timeout_seconds: null
   # One probe cycle is /health, /v1/models, /server_info and /metrics, each bounded by the
-  # probe timeout; a reading is trusted for one poll gap plus four probe timeouts. SGLang's
-  # /health may generate one token, so the probe timeout exceeds its 20 s default.
+  # probe timeout in total; a reading is trusted for one poll gap plus two probe cycles (eight
+  # probe timeouts) from the start of its cycle. SGLang's /health may generate one token, so
+  # the probe timeout exceeds its 20 s default.
   readiness_poll_interval_seconds: 10.0
   readiness_probe_timeout_seconds: 25.0
   transport_retries: 0

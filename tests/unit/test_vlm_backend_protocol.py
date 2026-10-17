@@ -20,6 +20,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction.concurrency import ServiceBusyError
+from image_correction.service_drain import counters_released
 from image_correction.vlm_backend import (
     KIND_PROTOCOLS,
     PROBE_BODY_BYTES,
@@ -531,17 +532,89 @@ def test_a_swapped_backend_flips_readiness_between_polls_and_back(kind: str) -> 
     assert attached.poll_once().ready
 
 
-def test_a_reading_expires_after_one_poll_gap_plus_four_probe_timeouts() -> None:
+def test_a_reading_expires_after_one_poll_gap_plus_two_probe_cycles() -> None:
     attached, _, clock = backend("vllm")
     assert attached.fresh() is None and attached.latest() is None
     attached.poll_once()
-    window = 2.0 + 4 * 5.0
+    window = 2.0 + 2 * 4 * 5.0
     assert attached.spec.freshness_seconds == window
     clock.now += window
     assert attached.fresh() is not None
     clock.now += 0.001
     assert attached.fresh() is None
     assert attached.latest() is not None
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("ready", [True, False])
+def test_a_reading_is_stamped_with_the_start_of_its_probe_cycle(kind: str, ready: bool) -> None:
+    attached, transport, clock = backend(kind)
+    started = clock.now
+
+    def slow() -> tuple[int, bytes]:
+        clock.now += 3.0
+        return (200, b"") if ready else (503, b"")
+
+    transport.routes["/health"] = slow
+    reading = attached.poll_once()
+    assert reading.ready is ready
+    assert clock.now == started + 3.0 and reading.checked_at == started
+    assert attached.latest() == reading
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_unexpected_failure_is_stamped_with_the_cycle_start_too(kind: str) -> None:
+    attached, transport, clock = backend(kind)
+    started = clock.now
+
+    def boom() -> tuple[int, bytes]:
+        clock.now += 1.0
+        raise RuntimeError("surprise")
+
+    transport.routes["/health"] = boom
+    assert attached.poll_once().checked_at == started
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("path_of", ["health", "models", "version"])
+def test_a_probe_over_its_total_deadline_reads_unreachable_even_with_a_good_answer(
+    kind: str, path_of: str
+) -> None:
+    path = {"health": "/health", "models": "/v1/models", "version": VERSION_PATHS[kind]}[path_of]
+    good = good_routes(kind)[path]
+    attached, transport, clock = backend(kind)
+
+    def overdue(taken: float) -> Any:
+        def answer() -> tuple[int, bytes]:
+            clock.now += taken
+            return good
+
+        return answer
+
+    transport.routes[path] = overdue(5.0)  # exactly the probe timeout: still in time
+    assert attached.poll_once().ready
+    transport.routes[path] = overdue(5.001)
+    reading = attached.poll_once()
+    assert not reading.ready and reading.reason == "backend_unreachable"
+
+
+def test_a_slow_metrics_scrape_costs_only_the_counts() -> None:
+    attached, transport, clock = backend("vllm")
+    good = good_routes("vllm")["/metrics"]
+
+    def overdue() -> tuple[int, bytes]:
+        clock.now += 9.0
+        return good
+
+    transport.routes["/metrics"] = overdue
+    reading = attached.poll_once()
+    assert reading.ready and (reading.running, reading.waiting) == (None, None)
+
+
+def test_the_probe_deadline_is_the_configured_probe_timeout() -> None:
+    attached, transport, _ = backend("vllm", probe_timeout_seconds=17.5)
+    attached.poll_once()
+    assert {timeout for timeout, _ in transport.limits} == {17.5}
 
 
 def test_the_root_url_drops_the_openai_prefix_and_slashes() -> None:
@@ -687,7 +760,7 @@ def test_the_endpoint_is_the_configured_base_url_and_holds_no_gpu_lease() -> Non
     attached_pool, _, _ = pool()
     (endpoint,) = attached_pool.supervisors
     assert endpoint.base_url == "http://127.0.0.1:8000/v1"
-    assert endpoint.loaded is False and endpoint.stranded is False
+    assert endpoint.loaded is True and endpoint.stranded is False
     assert endpoint.gpu_lease_snapshot() == {"mode": "operator_owned", "held": False}
 
 
@@ -709,6 +782,23 @@ def test_stop_with_a_live_lease_closes_but_reports_the_stranded_lease() -> None:
         with pytest.raises(AttachedPoolError, match="request leases"):
             attached_pool.stop()
         assert attached_pool.closed
+    attached_pool.stop()
+
+
+def test_stop_with_a_live_lease_still_stops_the_poller() -> None:
+    attached, transport, _ = backend("vllm", poll_interval_seconds=0.01, probe_timeout_seconds=0.05)
+    attached_pool = AttachedBackendPool(attached, capacity=2, max_queue_requests=None)
+    attached_pool.start()
+    deadline = time.monotonic() + 5
+    while attached.latest() is None and time.monotonic() < deadline:
+        time.sleep(0.005)
+    with attached_pool.lease():
+        with pytest.raises(AttachedPoolError, match="request leases"):
+            attached_pool.stop()
+        calls = len(transport.calls)
+        time.sleep(0.08)
+        assert len(transport.calls) == calls  # no probe after the failed stop
+        assert [t for t in threading.enumerate() if t.name == "vlm-backend-poller"] == []
     attached_pool.stop()
 
 
@@ -754,8 +844,41 @@ def test_signal_counters_map_the_backend_reading_into_the_protocol_fields() -> N
     assert counters.slots_total == 8
     assert counters.slots_busy == 2  # the backend's own running count (two other clients)
     assert counters.queue_limit == 16 and counters.queue_depth == 1
-    assert counters.loaded is False and counters.unit == "requests"
+    assert counters.loaded is True and counters.unit == "requests"
+    assert counters.fault_code is None
     assert counters.extra["backend"]["capacity_source"] == "backend"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    ("route", "body", "mismatch"),
+    [
+        ("/v1/models", models_body("x"), True),
+        ("version", b'{"version":"0.0.1"}', True),
+        ("version", b'{"version":7}', True),
+        ("/health", (503, b""), False),
+        ("/v1/models", b"junk", False),
+    ],
+)
+def test_only_an_identity_or_version_mismatch_carries_the_fixed_fault_code(
+    kind: str, route: str, body: Any, mismatch: bool
+) -> None:
+    attached_pool, transport, clock = pool(kind)
+    path = VERSION_PATHS[kind] if route == "version" else route
+    transport.routes[path] = body if isinstance(body, tuple) else (200, body)
+    attached_pool.backend.poll_once()
+    counters = attached_pool.signal_counters(2, 0)
+    assert counters.state == "starting"
+    assert counters.fault_code == ("backend_identity_mismatch" if mismatch else None)
+    # A stale mismatch reads as a stale reading, not as a permanent fault.
+    clock.now += 1000
+    stale = attached_pool.signal_counters(2, 0)
+    assert stale.state == "starting" and stale.fault_code is None
+
+
+def test_a_serving_pool_carries_no_fault_code() -> None:
+    attached_pool, _, _ = pool()
+    assert attached_pool.signal_counters(2, 0).fault_code is None
 
 
 def test_signal_counters_fall_back_to_local_load_without_a_scrape() -> None:
@@ -778,13 +901,32 @@ def test_busy_slots_never_exceed_the_capacity() -> None:
     assert attached_pool.signal_counters(2, 0).slots_busy == 2
 
 
-def test_backend_load_does_not_hold_back_the_drain_release_proof() -> None:
+def test_backend_load_does_not_hold_the_drain_busy_check_but_the_model_stays_loaded() -> None:
     attached_pool, _, _ = pool(capacity=8)
     assert attached_pool.signal_counters(8, 0).slots_busy == 2
     attached_pool.stop()
     closed = attached_pool.signal_counters(8, 0)
-    assert closed.state == "closed" and closed.slots_busy == 0 and closed.loaded is False
-    assert closed.queue_depth == 0
+    assert closed.state == "closed" and closed.slots_busy == 0 and closed.queue_depth == 0
+    # The operator's model is still resident: a close is never a release (S5 fix round 1 F1).
+    assert closed.loaded is True
+    assert counters_released(closed) is False
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("polled", [False, True])
+def test_no_counters_of_an_attached_pool_ever_prove_a_release(
+    kind: str, closed: bool, polled: bool
+) -> None:
+    attached_pool, transport, _ = pool(kind, polled=polled)
+    if polled:
+        transport.routes["/v1/models"] = (200, models_body("some-other-model"))
+        attached_pool.backend.poll_once()
+    if closed:
+        attached_pool.stop()
+    counters = attached_pool.signal_counters(2, 0)
+    assert counters.loaded is True
+    assert counters_released(counters) is False
 
 
 @pytest.mark.parametrize("kind", KINDS)

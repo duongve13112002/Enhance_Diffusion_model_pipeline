@@ -323,7 +323,9 @@ def create_vlm_gateway_app(
         else signals.front("qwen-vlm-gateway", _GatewaySignals(pool, settings, lambda: active))
     )
     if front is not None:
-        with_signal_front(app, front, drain=DrainHooks(close=close))
+        # An attached backend is the operator's resident model: a clean stop proves no release.
+        resident = isinstance(pool, AttachedBackendPool)
+        with_signal_front(app, front, drain=DrainHooks(close=close, resident=resident))
 
     @app.get("/health", response_model=None)
     async def health() -> dict[str, str] | JSONResponse:

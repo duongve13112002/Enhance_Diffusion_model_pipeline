@@ -12,7 +12,10 @@ unchanged. :class:`DrainingServer` replaces that order for every project listene
 2. admitted work may finish until ``scaling.drain_deadline_seconds``;
 3. then the requests still running are cancelled, the service is closed unconditionally and
    its release proof is read: ``closed`` only when the close returned and the proof holds,
-   otherwise ``failed`` (``/health`` 503, non-zero exit status), never ``closed``;
+   otherwise ``failed`` (``/health`` 503, non-zero exit status), never ``closed``; a service
+   that fronts a resident model it never unloads (``DrainHooks.resident`` and counters with
+   release proof ``none``) ends ``stopped_resident`` after a clean close: no release proven,
+   its own exit status, never ``closed``;
 4. only then does uvicorn close the listener; a later signal moves step 3 earlier and never
    skips it.
 
@@ -58,11 +61,15 @@ DRAIN_FAILURE_CODES = frozenset({DRAIN_CLOSE_FAILED, DRAIN_PROOF_MISSING})
 # Protocol-bound: the exit status of a listener whose close or release proof failed (uvicorn
 # uses 3 for a refused startup; 0 stays the status of a proven drain).
 DRAIN_FAILED_EXIT_STATUS = 4
+# Protocol-bound: the exit status of a listener that stopped cleanly but proved no release because
+# its service fronts a resident model it never unloads (an attached VLM backend, S5 fix round 1).
+# Not a release (0) and not a failure (4): the next free status after uvicorn's 3 and the drain's 4.
+DRAIN_STOPPED_RESIDENT_EXIT_STATUS = 5
 # Protocol-bound scheduler tick (same order as uvicorn's 0.1 s main loop): how often the drain
 # re-reads the in-flight counts; it bounds no deadline.
 _POLL_SECONDS = 0.05
 
-DrainState = Literal["serving", "draining", "closing", "closed", "failed"]
+DrainState = Literal["serving", "draining", "closing", "closed", "stopped_resident", "failed"]
 DrainTrigger = Literal["sigterm", "sigint", "sigbreak", "http", "server"]
 _SIGNAL_TRIGGERS: dict[str, DrainTrigger] = {
     "SIGTERM": "sigterm",
@@ -85,14 +92,33 @@ def counters_released(counters: SignalCounters) -> bool:
     """The generic release proof read from a service's own counters after its close.
 
     The service says it is ``closed`` (not ``failed``), keeps no fault, no stranded resource,
-    no loaded model and no busy slot. Services whose counters cannot say this supply their own
-    proof (:class:`DrainHooks`).
+    no loaded model and no busy slot, and it does not declare release proof ``none`` (a service
+    that never unloads its model can never prove a release). Services whose counters cannot say
+    this supply their own proof (:class:`DrainHooks`).
     """
     return (
         counters.state == "closed"
         and counters.fault_code is None
         and not counters.stranded
         and not counters.loaded
+        and not counters.release_proof_none
+        and counters.slots_busy == 0
+    )
+
+
+def counters_stopped_resident(counters: SignalCounters) -> bool:
+    """A clean stop of a service that declares release proof ``none``, with no work left.
+
+    The same terms as :func:`counters_released` except the loaded model: closed, no fault,
+    nothing stranded and no busy slot (a request the drain cancelled may still be unwinding, as
+    in the generic proof; its lease, the slot, is gone before the close returns). It proves no
+    release (the resident model stays loaded), only that the service itself stopped cleanly.
+    """
+    return (
+        counters.release_proof_none
+        and counters.state == "closed"
+        and counters.fault_code is None
+        and not counters.stranded
         and counters.slots_busy == 0
     )
 
@@ -112,11 +138,15 @@ class DrainHooks:
     the service's error body (correction answers ``{"error": "<code>"}``). ``authorized`` is
     set by a service that checks its key inside its handlers (SAM 3, editor): a request it does
     not authorize is passed to the handler, which refuses it, so a drain tells nothing to an
-    unauthenticated caller.
+    unauthenticated caller. ``resident`` marks a service that fronts a model it never unloads
+    (the attached VLM backend): a clean close ends ``stopped_resident`` (no release proven,
+    :data:`DRAIN_STOPPED_RESIDENT_EXIT_STATUS`) instead of ``failed``, but only while its counters
+    also declare release proof ``none``; it cannot be combined with ``release_proof``.
     """
 
     close: Callable[[], Awaitable[None]]
     release_proof: Callable[[], bool] | None = None
+    resident: bool = False
     reads_admitted: bool = False
     admitted_while_draining: Callable[[Scope], bool] | None = None
     error_shape: Literal["object", "string"] = "object"
@@ -159,6 +189,8 @@ class DrainController:
             raise DrainError("a drain serves exactly one service")
         if not isinstance(hooks, DrainHooks):
             raise DrainError("drain hooks are invalid")
+        if hooks.resident and hooks.release_proof is not None:
+            raise DrainError("a resident service has no release proof to supply")
         self._hooks = hooks
         self._source = source
 
@@ -241,7 +273,7 @@ class DrainController:
             return replace(
                 counters, state="failed", fault_code=counters.fault_code or self._failure
             )
-        if state == "closed":
+        if state in {"closed", "stopped_resident"}:
             return replace(counters, state="closed")
         return replace(counters, state="draining") if counters.state == "serving" else counters
 
@@ -308,15 +340,22 @@ class DrainController:
         except BaseException:
             self._fail(DRAIN_CLOSE_FAILED)
             raise
+        released = stopped_resident = False
         try:
             if hooks.release_proof is not None:
                 released = hooks.release_proof() is True
-            else:
-                released = self._source is not None and counters_released(self._source.counters())
+            elif self._source is not None:
+                counters = self._source.counters()
+                released = counters_released(counters)
+                # Only a service that both declares itself resident (hook) and reports release
+                # proof ``none`` (counters) can end here; never a managed service.
+                stopped_resident = hooks.resident and counters_stopped_resident(counters)
         except Exception:
-            released = False
+            released = stopped_resident = False
         if released:
             self._state = "closed"
+        elif stopped_resident:
+            self._state = "stopped_resident"
         else:
             self._fail(DRAIN_PROOF_MISSING)
 
@@ -377,6 +416,8 @@ def serve_listener(app: Any, *, drain: DrainController, **kwargs: Any) -> None:
         sys.exit(STARTUP_FAILURE)
     if drain.state == "failed":
         sys.exit(DRAIN_FAILED_EXIT_STATUS)
+    if drain.state == "stopped_resident":
+        sys.exit(DRAIN_STOPPED_RESIDENT_EXIT_STATUS)
 
 
 def draining_runner(drain: DrainController | None) -> Callable[..., None]:
@@ -402,6 +443,7 @@ __all__ = [
     "DRAIN_FAILURE_CODES",
     "DRAIN_PATH",
     "DRAIN_PROOF_MISSING",
+    "DRAIN_STOPPED_RESIDENT_EXIT_STATUS",
     "DrainController",
     "DrainError",
     "DrainHooks",
@@ -410,6 +452,7 @@ __all__ = [
     "DrainingServer",
     "counters_busy",
     "counters_released",
+    "counters_stopped_resident",
     "drain_trigger_for_signal",
     "draining_runner",
     "serve_listener",

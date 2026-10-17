@@ -26,6 +26,7 @@ with ``vllm:`` gauges; SGLang v0.5.20 ``/health`` 200/503 (it may generate one t
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import threading
@@ -39,8 +40,10 @@ import httpx
 
 from .concurrency import ServiceBusyError
 from .json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
-from .service_signal_front import SignalCounters
+from .service_signal_front import BACKEND_MISMATCH_CODE, SignalCounters
 from .service_signals import SERVICE_STARTING_CODE, ServiceState
+
+_LOGGER = logging.getLogger(__name__)
 
 AttachedKind = Literal["vllm", "sglang"]
 
@@ -63,7 +66,7 @@ _MAX_GAUGE_COUNT = 2**53
 # Protocol-bound: the not-ready reasons a reading carries (service-info ``backend.reason``).
 REASON_UNREACHABLE = "backend_unreachable"
 REASON_UNHEALTHY = "backend_unhealthy"
-REASON_IDENTITY = "backend_identity_mismatch"
+REASON_IDENTITY = BACKEND_MISMATCH_CODE
 REASON_VERSION = "backend_version_mismatch"
 REASON_PROTOCOL = "backend_protocol_error"
 _IDENTITY_REASONS = frozenset({REASON_IDENTITY, REASON_VERSION})
@@ -232,8 +235,14 @@ class _ProbeTooLargeError(RuntimeError):
 
 
 def get_from_backend(url: str, *, timeout_seconds: float, max_bytes: int) -> tuple[int, bytes]:
-    """GET one probe route of a loopback backend: no proxy, no redirect, bounded body."""
+    """GET one probe route of a loopback backend: no proxy, no redirect, bounded body and time.
 
+    ``timeout_seconds`` is both the per-operation httpx timeout and the total deadline of the
+    probe, checked after the headers and after every body chunk (a slow-drip body can no longer
+    outlast it); an operation already in flight still ends within its own timeout.
+    """
+
+    began = time.monotonic()
     with (
         httpx.Client(
             trust_env=False, follow_redirects=False, timeout=httpx.Timeout(timeout_seconds)
@@ -247,6 +256,10 @@ def get_from_backend(url: str, *, timeout_seconds: float, max_bytes: int) -> tup
             if total > max_bytes:
                 raise _ProbeTooLargeError
             chunks.append(chunk)
+            if time.monotonic() - began > timeout_seconds:
+                raise httpx.ReadTimeout("probe exceeded its total deadline")
+        if time.monotonic() - began > timeout_seconds:
+            raise httpx.ReadTimeout("probe exceeded its total deadline")
         return response.status_code, b"".join(chunks)
 
 
@@ -305,9 +318,14 @@ class AttachedBackendSpec:
 
     @property
     def freshness_seconds(self) -> float:
-        """How long a reading is trusted: one poll gap plus the longest probe cycle."""
+        """How long a reading is trusted, counted from the start of the cycle that made it.
 
-        return self.poll_interval_seconds + PROBES_PER_CYCLE * self.probe_timeout_seconds
+        The next reading is stamped one cycle plus one poll gap later and is stored only after its
+        own cycle ends, so a healthy backend needs the poll gap plus two full cycles (each probe
+        is bounded by the probe timeout in total) to keep a fresh reading without a gap.
+        """
+
+        return self.poll_interval_seconds + 2 * PROBES_PER_CYCLE * self.probe_timeout_seconds
 
 
 class AttachedBackend:
@@ -328,59 +346,88 @@ class AttachedBackend:
         self._clock = clock
         self._lock = threading.Lock()
         self._latest: BackendReading | None = None
+        # The mismatch reason already logged in the current episode (``None`` between episodes).
+        self._announced: str | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def poll_once(self) -> BackendReading:
-        """Run one probe cycle and store the reading; never raises."""
+        """Run one probe cycle and store the reading; never raises.
 
+        The reading is stamped with the start of the cycle, so it never looks newer than the
+        earliest probe it contains.
+        """
+
+        started = self._clock()
         try:
-            reading = self._probe()
+            reading = self._probe(started)
         except Exception:
             # The poller must outlive any parser or transport surprise: it reads as not ready.
-            reading = self._unready(REASON_PROTOCOL)
+            reading = self._unready(started, REASON_PROTOCOL)
+        mismatch = reading.reason if reading.reason in _IDENTITY_REASONS else None
         with self._lock:
             self._latest = reading
+            announce = mismatch is not None and mismatch != self._announced
+            self._announced = mismatch
+        if mismatch is not None and announce:
+            # One line per mismatch reason and episode: a permanent mismatch is a configuration
+            # fault the operator must fix, and it must not hide behind ``starting``. Only fixed
+            # codes and values the profile already states are logged, never a backend body.
+            _LOGGER.warning(
+                "attached %s backend is not served: %s (declared model alias %r, release %s); "
+                "fix the backend or the profile",
+                self.spec.kind,
+                mismatch,
+                self.spec.alias,
+                self.spec.release,
+            )
         return reading
 
-    def _unready(self, reason: str, version: str | None = None) -> BackendReading:
-        return BackendReading(self._clock(), False, reason, version, None, None)
+    @staticmethod
+    def _unready(started: float, reason: str, version: str | None = None) -> BackendReading:
+        return BackendReading(started, False, reason, version, None, None)
 
     def _get(self, path: str) -> tuple[int, bytes]:
-        return self._transport.get(
+        """One probe, bounded by ``probe_timeout_seconds`` in total, not per operation only."""
+
+        began = self._clock()
+        answer = self._transport.get(
             f"{self.spec.root_url}{path}",
             timeout_seconds=self.spec.probe_timeout_seconds,
             max_bytes=PROBE_BODY_BYTES,
         )
+        if self._clock() - began > self.spec.probe_timeout_seconds:
+            raise httpx.ReadTimeout("probe exceeded its total deadline")
+        return answer
 
-    def _probe(self) -> BackendReading:
+    def _probe(self, started: float) -> BackendReading:
         spec = self.spec
         try:
             status, _ = self._get(self._protocol.health_path)
             if status != 200:
-                return self._unready(REASON_UNHEALTHY)
+                return self._unready(started, REASON_UNHEALTHY)
             status, body = self._get("/v1/models")
             if status != 200:
-                return self._unready(REASON_UNHEALTHY)
+                return self._unready(started, REASON_UNHEALTHY)
             require_listed_alias(body, spec.alias)
             status, body = self._get(self._protocol.version_path)
             if status != 200:
-                return self._unready(REASON_VERSION)
+                return self._unready(started, REASON_VERSION)
             version = parse_reported_version(body)
             if not release_matches(spec.release, version):
-                return self._unready(REASON_VERSION, version)
+                return self._unready(started, REASON_VERSION, version)
         except BackendIdentityError:
-            return self._unready(REASON_IDENTITY)
+            return self._unready(started, REASON_IDENTITY)
         except BackendVersionError:
-            return self._unready(REASON_VERSION)
+            return self._unready(started, REASON_VERSION)
         except BackendProtocolError:
-            return self._unready(REASON_PROTOCOL)
+            return self._unready(started, REASON_PROTOCOL)
         except (httpx.HTTPError, OSError):
-            return self._unready(REASON_UNREACHABLE)
+            return self._unready(started, REASON_UNREACHABLE)
         except _ProbeTooLargeError:
-            return self._unready(REASON_PROTOCOL)
+            return self._unready(started, REASON_PROTOCOL)
         running, waiting = self._scrape()
-        return BackendReading(self._clock(), True, None, version, running, waiting)
+        return BackendReading(started, True, None, version, running, waiting)
 
     def _scrape(self) -> tuple[int | None, int | None]:
         """Running and waiting counts, or ``(None, None)``; a failed scrape changes nothing else."""
@@ -448,7 +495,9 @@ class AttachedEndpoint:
 
     base_url: str
     stranded: bool = False
-    loaded: bool = False
+    # The operator's model is resident for as long as the profile declares the member (it is
+    # never this service's to unload), so the endpoint is loaded, never "released".
+    loaded: bool = True
 
     def gpu_lease_snapshot(self) -> dict[str, Any]:
         # The gateway takes no lease and releases nothing: the operator owns the backend's GPU
@@ -546,13 +595,19 @@ class AttachedBackendPool:
             raise BackendNotReadyError(code)
 
     def stop(self) -> None:
-        """Close the pool and stop the poller; the backend itself is never touched."""
+        """Close the pool and stop the poller; the backend itself is never touched.
+
+        The poller is stopped even when leases are still held (the error is raised after it).
+        """
 
         with self._lock:
             self._closed = True
-            if self._leased:
+            leased = self._leased
+        try:
+            if leased:
                 raise AttachedPoolError("attached backend pool still has request leases")
-        self.backend.stop()
+        finally:
+            self.backend.stop()
 
     def _view(self) -> tuple[ServiceState, dict[str, Any], int | None, int | None]:
         """State, the service-info ``backend`` block and the scraped running/waiting counts."""
@@ -599,13 +654,23 @@ class AttachedBackendPool:
     def signal_counters(self, requests_limit: int, requests_active: int) -> SignalCounters:
         """The ``service-signals/1`` counters: ``serving`` only on a fresh, ready reading.
 
-        A closed pool reports only its own leases as busy, so the drain's release proof does not
-        wait on the load other clients put on the shared backend.
+        A closed pool reports only its own leases as busy, so the drain does not wait on the load
+        other clients put on the shared backend. ``loaded`` is always true: the operator's model
+        stays resident whatever this service does (``unload: resident``, ``release_proof: none``),
+        and the counters declare ``release_proof_none``, so the generic drain proof
+        (``counters_released``) can never read a close as a release; a clean drain of an
+        attached gateway ends ``stopped_resident`` (the gateway stopped, nothing was released),
+        a failed close ``failed``.
+
+        A reading that is not ready because of an identity or version mismatch carries the fixed
+        fault code ``backend_identity_mismatch`` in state ``starting`` (a configuration fault no
+        wait clears: ``/ready`` gives no ``Retry-After`` and ``/metrics`` names it).
         """
 
         state, block, running, waiting = self._view()
         local = self.busy_replicas
         busy = min(self.capacity, local if running is None else max(local, running))
+        mismatch = state == "starting" and block["reason"] in _IDENTITY_REASONS
         return SignalCounters(
             state=state,
             requests_limit=requests_limit,
@@ -614,9 +679,10 @@ class AttachedBackendPool:
             queue_depth=0 if waiting is None else waiting,
             slots_total=self.capacity,
             slots_busy=busy,
-            # Nothing is loaded by this service; the resident backend is the operator's.
-            loaded=False,
+            loaded=True,
+            release_proof_none=True,
             unit="requests",
+            fault_code=REASON_IDENTITY if mismatch else None,
             extra={"backend": block},
         )
 

@@ -29,7 +29,14 @@ from image_correction.config import RuntimeSettings, load_service_settings
 from image_correction.qwen_service import QwenServiceError
 from image_correction.secrets import LoadedSecret
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
-from image_correction.service_drain import DrainController
+from image_correction.service_drain import (
+    DRAIN_CLOSE_FAILED,
+    DRAIN_FAILED_EXIT_STATUS,
+    DRAIN_STOPPED_RESIDENT_EXIT_STATUS,
+    DrainController,
+    counters_released,
+    serve_listener,
+)
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
 from image_correction.vlm_backend import (
@@ -37,6 +44,7 @@ from image_correction.vlm_backend import (
     AttachedBackend,
     AttachedBackendPool,
     AttachedBackendSpec,
+    AttachedPoolError,
     LlamaCppAdapter,
     attached_pool,
     attached_spec,
@@ -146,6 +154,8 @@ class Attached:
         drain: DrainController | None = None,
         poll_interval: float = 0.01,
         transport: ScriptedTransport | None = None,
+        metrics_enabled: bool = False,
+        ready_public: bool = False,
         **overrides: object,
     ) -> None:
         self.kind = kind
@@ -165,7 +175,9 @@ class Attached:
         self._reply: Any = upstream
         self.drain = drain
         context = SignalContext(
-            SignalPolicy(RETRY_AFTER_SECONDS, False, False), Replication(True, ()), drain
+            SignalPolicy(RETRY_AFTER_SECONDS, metrics_enabled, ready_public),
+            Replication(True, ()),
+            drain,
         )
         app = create_vlm_gateway_app(
             self.pool,
@@ -227,7 +239,7 @@ def test_the_gateway_is_not_ready_and_refuses_chats_until_the_first_good_poll(ki
             assert gateway.urls == []
             gate.set()
             ready = gateway.wait_ready(client)
-            assert ready["state"] == "serving" and ready["loaded"] is False
+            assert ready["state"] == "serving" and ready["loaded"] is True
             assert client.post(CHAT, json=chat(kind), headers=AUTH).status_code == 200
     finally:
         gate.set()
@@ -261,7 +273,7 @@ def test_service_info_and_ready_carry_the_backend_block_and_signal_mapping(kind:
     assert info["gpu_lease"] == [{"mode": "operator_owned", "held": False}]
     assert info["signals"]["protocol"] == "service-signals/1"
     assert ready["slots_total"] == 8 and ready["requests_limit"] == 8
-    assert ready["unit"] == "requests" and ready["loaded"] is False
+    assert ready["unit"] == "requests" and ready["loaded"] is True
     assert ready["backend"] == block == info["signals"]["capacity"]["backend"]
     running, waiting = (2, 1) if kind == "vllm" else (3, 0)
     assert ready["queue_limit"] == 4 and ready["queue_depth"] == waiting
@@ -292,6 +304,125 @@ def test_a_swapped_backend_is_refused_between_polls_and_recovers(kind: str) -> N
         gateway.wait_ready(client)
         assert client.post(CHAT, json=chat(kind), headers=AUTH).status_code == 200
     assert len(gateway.urls) == calls + 1  # a refused chat never reached the backend
+
+
+MISMATCHES = {
+    "identity": ("backend_identity_mismatch", "SECRET-OTHER-MODEL"),
+    "version": ("backend_version_mismatch", "SECRET-0.0.1"),
+}
+MISMATCH_CODE = "backend_identity_mismatch"
+FAULT_GAUGE = f'service_ready_fault{{service="qwen-vlm-gateway",reason="{MISMATCH_CODE}"}} 1'
+
+
+def break_backend(gateway: Attached, kind: str, mismatch: str) -> None:
+    if mismatch == "identity":
+        body = json.dumps({"data": [{"id": "SECRET-OTHER-MODEL"}]}).encode()
+        gateway.transport.routes["/v1/models"] = (200, body)
+    else:
+        gateway.transport.routes[VERSION_PATHS[kind]] = (200, b'{"version":"SECRET-0.0.1"}')
+
+
+def wait_for_reason(client: TestClient, reason: str | None) -> Any:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        answer = client.get("/ready", headers=AUTH)
+        if answer.json().get("reason") == reason:
+            return answer
+        time.sleep(0.01)
+    raise AssertionError("the ready reason did not settle")
+
+
+@pytest.mark.parametrize("kind", ATTACHED)
+@pytest.mark.parametrize("mismatch", sorted(MISMATCHES))
+def test_a_permanent_mismatch_is_named_on_ready_and_metrics_and_advises_no_retry(
+    kind: str, mismatch: str
+) -> None:
+    gateway = Attached(kind, metrics_enabled=True)
+    with TestClient(gateway.app) as client:
+        gateway.wait_ready(client)
+        assert FAULT_GAUGE not in client.get("/metrics", headers=AUTH).text
+        break_backend(gateway, kind, mismatch)
+        answer = wait_for_reason(client, MISMATCH_CODE)
+        body = answer.json()
+        assert answer.status_code == 503 and body["state"] == "starting"
+        assert body["backend"]["reason"] == MISMATCHES[mismatch][0]
+        assert "retry-after" not in answer.headers  # waiting cannot fix a wrong backend
+        metrics = client.get("/metrics", headers=AUTH).text
+        assert FAULT_GAUGE in metrics and 'service_ready{service="qwen-vlm-gateway"} 0' in metrics
+        # ``/metrics`` carries only the fixed code; the keyed block already shows the bounded
+        # reported version (S5), but never a listed model id.
+        assert "SECRET" not in metrics and "SECRET-OTHER-MODEL" not in answer.text
+        good = good_routes(kind)
+        gateway.transport.routes["/v1/models"] = good["/v1/models"]
+        gateway.transport.routes[VERSION_PATHS[kind]] = good[VERSION_PATHS[kind]]
+        gateway.wait_ready(client)
+        recovered = client.get("/metrics", headers=AUTH).text
+        assert FAULT_GAUGE not in recovered
+
+
+@pytest.mark.parametrize("kind", ATTACHED)
+def test_the_public_ready_route_advises_no_retry_for_a_mismatch_but_still_for_a_slow_start(
+    kind: str,
+) -> None:
+    gateway = Attached(kind, ready_public=True)
+    gate = threading.Event()
+    gateway.transport.routes["/health"] = lambda: (gate.wait(10), (200, b""))[1]
+    try:
+        with TestClient(gateway.app) as client:
+            starting = client.get("/ready")
+            assert starting.status_code == 503 and starting.json() == {"ready": False}
+            assert starting.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
+            gate.set()
+            deadline = time.monotonic() + 10
+            while client.get("/ready").status_code != 200 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            break_backend(gateway, kind, "identity")
+            deadline = time.monotonic() + 10
+            mismatched = client.get("/ready")
+            while mismatched.status_code == 200 and time.monotonic() < deadline:
+                time.sleep(0.01)
+                mismatched = client.get("/ready")
+            assert mismatched.status_code == 503 and mismatched.json() == {"ready": False}
+            assert "retry-after" not in mismatched.headers
+    finally:
+        gate.set()
+
+
+@pytest.mark.parametrize("kind", ATTACHED)
+@pytest.mark.parametrize("mismatch", sorted(MISMATCHES))
+def test_a_mismatch_is_logged_once_per_episode_without_backend_content(
+    kind: str, mismatch: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    gateway = Attached(kind)
+    caplog.set_level("WARNING", logger="image_correction.vlm_backend")
+    break_backend(gateway, kind, mismatch)
+    for _ in range(5):
+        gateway.backend.poll_once()
+    (record,) = [r for r in caplog.records if r.name == "image_correction.vlm_backend"]
+    text = record.getMessage()
+    assert MISMATCHES[mismatch][0] in text and kind in text and RELEASES[kind] in text
+    assert "SECRET" not in text and "127.0.0.1" not in text
+    # A recovery ends the episode; the next mismatch is announced again.
+    good = good_routes(kind)
+    gateway.transport.routes["/v1/models"] = good["/v1/models"]
+    gateway.transport.routes[VERSION_PATHS[kind]] = good[VERSION_PATHS[kind]]
+    assert gateway.backend.poll_once().ready
+    break_backend(gateway, kind, mismatch)
+    gateway.backend.poll_once()
+    assert len([r for r in caplog.records if r.name == "image_correction.vlm_backend"]) == 2
+
+
+def test_other_unready_reasons_are_not_logged_as_mismatches(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gateway = Attached("vllm")
+    caplog.set_level("WARNING", logger="image_correction.vlm_backend")
+    gateway.transport.routes["/health"] = httpx.ConnectError("refused")
+    for _ in range(3):
+        gateway.backend.poll_once()
+    gateway.transport.routes["/health"] = (503, b"")
+    gateway.backend.poll_once()
+    assert [r for r in caplog.records if r.name == "image_correction.vlm_backend"] == []
 
 
 @pytest.mark.parametrize("kind", ATTACHED)
@@ -516,12 +647,92 @@ async def test_a_drain_cancels_the_chat_closes_the_pool_and_never_touches_the_ba
     finally:
         release.set()
     assert cut.status_code == 503 and cut.json()["error"]["code"] == "drain_cancelled"
-    assert gateway.pool.closed and drain.state == "closed"
+    # The gateway stopped cleanly (pool closed, poller gone, backend untouched) but the drain
+    # does not claim a release: the operator's model still holds its VRAM (S5 fix round 1 F1),
+    # so it is ``stopped_resident``, neither ``closed`` nor ``failed``.
+    assert gateway.pool.closed and drain.state == "stopped_resident"
+    assert drain.failure_code is None
     assert gateway.pool.busy_replicas == 0
-    # The drain released what the gateway owned (a poller); the backend was never touched.
     assert len(gateway.transport.calls) == calls
     closed = gateway.pool.signal_counters(2, 0)
-    assert closed.state == "closed" and closed.slots_busy == 0
+    assert closed.state == "closed" and closed.slots_busy == 0 and closed.loaded is True
+
+
+@pytest.mark.parametrize("kind", ATTACHED)
+@pytest.mark.parametrize("trigger", ["http", "sigterm"])
+def test_an_idle_attached_gateway_never_ends_a_drain_in_the_released_outcome(
+    kind: str, trigger: str
+) -> None:
+    drain = DrainController(deadline_seconds=0)
+    gateway = Attached(kind, drain=drain)
+    with TestClient(gateway.app) as client:
+        gateway.wait_ready(client)
+        drain.request(trigger)  # type: ignore[arg-type]
+    # The lifespan close ran the drain's close once and read its proof.
+    assert gateway.pool.closed and poller_threads() == []
+    assert drain.state == "stopped_resident" and drain.failure_code is None
+    assert drain.state != "closed"
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_resident_attached_gateway_reads_closed_and_never_released() -> None:
+    drain = DrainController(deadline_seconds=0)
+    gateway = Attached("vllm", drain=drain)
+    gateway.backend.poll_once()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=gateway.app), base_url="http://gateway"
+    ) as client:
+        assert (await client.post("/v1/drain", headers=AUTH)).status_code == 202
+        await drain_finished(drain)
+        health = await client.get("/health")
+        ready = await client.get("/ready", headers=AUTH)
+    assert drain.state == "stopped_resident" and drain.finished
+    assert health.status_code == 503 and health.json()["reason"] == "closed"
+    assert ready.status_code == 503 and ready.json()["reason"] == "service_closed"
+    assert counters_released(gateway.pool.signal_counters(2, 0)) is False
+
+
+def test_the_attached_listener_exits_with_the_stopped_resident_status_not_zero_or_four() -> None:
+    drain = DrainController(deadline_seconds=0)
+    drain.request("sigterm")
+    gateway = Attached("sglang", drain=drain)
+    outcome: list[BaseException | None] = []
+
+    def run() -> None:
+        try:
+            serve_listener(gateway.app, drain=drain, host="127.0.0.1", port=0, log_level="warning")
+            outcome.append(None)
+        except BaseException as error:  # the test reads the exit
+            outcome.append(error)
+
+    thread = threading.Thread(target=run, name="attached-listener-test")
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive()
+    (result,) = outcome
+    assert isinstance(result, SystemExit) and result.code == DRAIN_STOPPED_RESIDENT_EXIT_STATUS
+    assert result.code not in {0, DRAIN_FAILED_EXIT_STATUS}
+    assert poller_threads() == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_close_of_an_attached_gateway_still_fails_the_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    drain = DrainController(deadline_seconds=0)
+    gateway = Attached("vllm", drain=drain)
+    gateway.backend.poll_once()
+
+    def refuse() -> None:
+        raise AttachedPoolError("labelled stop failure")
+
+    monkeypatch.setattr(gateway.pool, "stop", refuse)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=gateway.app), base_url="http://gateway"
+    ) as client:
+        assert (await client.post("/v1/drain", headers=AUTH)).status_code == 202
+        await drain_finished(drain)
+    assert drain.state == "failed" and drain.failure_code == DRAIN_CLOSE_FAILED
 
 
 def test_a_drained_attached_gateway_refuses_new_chats_with_retry_after() -> None:
@@ -856,3 +1067,42 @@ def test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects(
     assert not thread.is_alive()
     with pytest.raises(httpx.HTTPError):
         get_from_backend(f"{base}/ok", timeout_seconds=1, max_bytes=100)
+
+
+def test_the_real_transport_cuts_a_slow_drip_body_at_the_total_deadline() -> None:
+    """Every read returns within the per-operation timeout; only the total deadline can stop it."""
+
+    import http.server
+
+    from image_correction.vlm_backend import get_from_backend
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", "60")
+            self.end_headers()
+            try:
+                for _ in range(60):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except (BrokenPipeError, ConnectionError):
+                return
+
+        def log_message(self, *_args: object) -> None:
+            return None
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        began = time.monotonic()
+        with pytest.raises(httpx.ReadTimeout, match="total deadline"):
+            get_from_backend(f"{base}/drip", timeout_seconds=0.4, max_bytes=1_000)
+        assert time.monotonic() - began < 2.0  # the body alone would take 3 s
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+    assert not thread.is_alive()
