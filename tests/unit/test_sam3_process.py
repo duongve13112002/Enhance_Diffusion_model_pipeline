@@ -13,14 +13,16 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
+from PIL import Image
 
 import image_correction
 import image_correction.sam3_process as process_module
 import image_correction.sam3_smoke as smoke_module
 from image_correction.concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from image_correction.sam3_adapter import Sam3AdapterConfig, Sam3AdapterError
-from image_correction.sam3_contracts import SamQuery, SamRequest, SamWorkItem
+from image_correction.sam3_contracts import SamProvenance, SamQuery, SamRequest, SamWorkItem
 from image_correction.sam3_process import (
     Sam3ProcessAdapter,
     Sam3ProcessConfig,
@@ -29,7 +31,7 @@ from image_correction.sam3_process import (
     worker_package_root,
 )
 from image_correction.sam3_process_ownership import WindowsOwnedProcess
-from image_correction.sam3_service import Sam3ManagedService, Sam3ServiceConfig
+from image_correction.sam3_service import Sam3ManagedService, Sam3ServiceConfig, create_sam3_app
 from image_correction.sam3_worker_protocol import (
     WorkerProtocolError,
     batch_payload,
@@ -40,6 +42,8 @@ from image_correction.sam3_worker_protocol import (
     read_frame,
     write_frame,
 )
+from image_correction.service_signal_front import SignalContext, SignalPolicy
+from image_correction.service_signals import Replication
 from tests.support.bounded_io import bounded_readline
 from tests.support.project_venv import build_project_venv_root
 
@@ -557,6 +561,97 @@ def test_close_prevents_launch_after_slot_admission_race(venv_root: Path) -> Non
     assert failures and isinstance(failures[0], Sam3AdapterError)
     assert adapter.snapshot().generation == 0
     assert service.snapshot().worker_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_real_worker_start_reaches_the_cold_start_block_of_the_real_app(
+    venv_root: Path,
+) -> None:
+    """S6 (R-254/R-255): the first spawn of a lazily created worker is a measured cold start.
+
+    The child is the CPU fixture worker, not a model: this proves the wiring from
+    ``startups_total`` to ``signals.cold_start``, not a SAM 3 load time.
+    """
+
+    key = "TEST_ONLY_sam3_process_key"
+    adapter = FixtureAdapter(venv_root)
+    service = Sam3ManagedService(
+        Sam3ServiceConfig(
+            max_image_bytes=1024,
+            max_request_body_bytes=4096,
+            max_queries_per_request=2,
+            max_query_bytes=64,
+            max_queue_size=4,
+            max_batch_size=2,
+            max_concurrent_requests=2,
+            batch_window_seconds=0,
+            request_deadline_seconds=CI_CHILD_DEADLINE_SECONDS,
+            worker_startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
+        ),
+        lambda _: adapter,
+        counts_worker_loads=True,
+    )
+    with io.BytesIO() as output:
+        Image.new("RGB", (3, 2), "white").save(output, format="PNG")
+        data = output.getvalue()
+    metadata = SamRequest(
+        request_id="request-1",
+        image_id="image-1",
+        image_sha256=hashlib.sha256(data).hexdigest(),
+        image_width=3,
+        image_height=2,
+        queries=(SamQuery(query_id="query", text="cup"),),
+        timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
+    )
+    app = create_sam3_app(
+        service,
+        provenance=SamProvenance(
+            tf32={
+                "requested_allow_tf32": False,
+                "cuda_matmul_allow_tf32": False,
+                "cudnn_allow_tf32": False,
+                "cuda_matmul_fp32_tf32": False,
+                "cpu_mkldnn_untouched": True,
+            },
+            model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+            transformers_version="5.17.0",
+            device="cpu",
+            dtype="float32",
+        ),
+        authorization_value=key,
+        signals=SignalContext(
+            SignalPolicy(13, False, False), Replication(True, ()), None, "c" * 64
+        ),
+    )
+    auth = {"Authorization": key}
+    try:
+        assert adapter.startups_total == 0
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            posted = await client.post(
+                "/v1/segment",
+                files={
+                    "metadata": (
+                        "metadata.json",
+                        metadata.model_dump_json().encode(),
+                        "application/json",
+                    ),
+                    "image": ("source.png", data, "image/png"),
+                },
+                headers=auth,
+            )
+            info = await client.get("/v1/service-info", headers=auth)
+        assert posted.status_code == 200
+        assert adapter.startups_total == 1
+        block = info.json()["signals"]["cold_start"]
+        assert block["cold_starts_total"] == 1
+        assert isinstance(block["seconds_last"], float) and block["seconds_last"] > 0
+        assert block["load_scope"] == "worker_spawn_to_ready"
+        assert block["load_seconds_last"] == adapter.snapshot().last_startup_seconds
+    finally:
+        service.close()
+    assert_reaped(adapter)
 
 
 def test_close_kills_active_hung_child_and_joins_scheduler(venv_root: Path) -> None:

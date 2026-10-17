@@ -26,11 +26,13 @@ from image_correction.sam3_contracts import (
     SamResponse,
     SamWorkItem,
 )
+from image_correction.sam3_process import Sam3ProcessAdapter, Sam3ProcessSnapshot
 from image_correction.sam3_service import (
     Sam3ManagedService,
     Sam3ServiceConfig,
     sam3_service_from_settings,
 )
+from image_correction.service_cold_start import LoadReading
 from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
@@ -621,3 +623,202 @@ async def test_sam3_ready_public_needs_no_key_and_exposes_no_capacity() -> None:
         service.close()
     assert (ready.status_code, ready.json()) == (200, {"ready": True})
     assert info.status_code == 401  # the capacity stays keyed
+
+
+class CountingProcessAdapter(Sam3ProcessAdapter):
+    """Labelled double: a process-adapter type with a scripted start count; no process starts.
+
+    ``warm`` keeps the worker resident after ``unload`` (a persistent profile), ``fail`` raises
+    after the start was counted, so the load count rises on a request that is not answered 2xx.
+    """
+
+    def __init__(self, *, warm: bool = False, fail: bool = False) -> None:
+        self._warm = warm
+        self._fail = fail
+        self._starts = 0
+        self._resident = False
+        self._last_seconds: float | None = None
+
+    @property
+    def startups_total(self) -> int:
+        return self._starts
+
+    @property
+    def loaded(self) -> bool:
+        return self._resident
+
+    def snapshot(self) -> Sam3ProcessSnapshot:
+        return Sam3ProcessSnapshot(
+            generation=self._starts,
+            generations_reaped=self._starts - int(self._resident),
+            compute_child_alive=self._resident,
+            compute_child_exited=not self._resident,
+            compute_child_reaped=not self._resident,
+            cleanup_verified=True,
+            healthy=True,
+            ownership="test_double",
+            exit_reason=None,
+            exit_code=None,
+            termination_escalated=False,
+            io_worker_alive=False,
+            last_startup_seconds=self._last_seconds,
+            last_inference_seconds=None,
+        )
+
+    def process_batch(self, items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]:
+        if not self._resident:
+            self._resident = True
+            self._starts += 1
+            self._last_seconds = 0.25
+        if self._fail:
+            raise RuntimeError("synthetic failure")
+        return tuple(response(item) for item in items)
+
+    def unload(self) -> None:
+        self._resident = self._warm
+
+    def close(self) -> None:
+        self._resident = False
+
+
+def test_a_counting_service_reads_zero_loads_before_its_first_request() -> None:
+    """R-254/R-255: the first cold period needs a reading before any adapter exists."""
+
+    service = Sam3ManagedService(
+        config(), lambda _: CountingProcessAdapter(), counts_worker_loads=True
+    )
+    try:
+        assert service.load_reading() == LoadReading(0, None, "worker_spawn_to_ready")
+        service.segment(work_item(1))
+        assert service.load_reading() == LoadReading(1, 0.25, "worker_spawn_to_ready")
+    finally:
+        service.close()
+
+
+def test_a_counting_service_keeps_the_pool_scope_before_and_after_the_first_request() -> None:
+    pool = replace(config(), worker_count=2)
+    service = Sam3ManagedService(pool, lambda _: CountingProcessAdapter(), counts_worker_loads=True)
+    try:
+        assert service.load_reading() == LoadReading(0, None, "worker_spawn_to_ready_slowest")
+        service.segment(work_item(1))
+        # One slot started, the other has no adapter yet and counts as zero.
+        assert service.load_reading() == LoadReading(1, 0.25, "worker_spawn_to_ready_slowest")
+    finally:
+        service.close()
+
+
+def test_a_service_that_does_not_count_worker_loads_stays_unmeasured() -> None:
+    """The default pins today's rule: an injected factory is not assumed to count its loads."""
+
+    service = Sam3ManagedService(config(), lambda _: CountingProcessAdapter())
+    try:
+        assert service.load_reading() is None
+        service.segment(work_item(1))
+        assert service.load_reading() == LoadReading(1, 0.25, "worker_spawn_to_ready")
+    finally:
+        service.close()
+    in_process = Sam3ManagedService(config(), lambda _: FakeAdapter(), counts_worker_loads=True)
+    try:
+        in_process.segment(work_item(1))
+        # Even a counting service never claims a count for an adapter that is not a process.
+        assert in_process.load_reading() == LoadReading(0, None, "worker_spawn_to_ready")
+    finally:
+        in_process.close()
+
+
+def test_the_settings_factory_builds_a_counting_service_without_creating_an_adapter(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bug site: only the settings factory knows its adapters are process-backed."""
+
+    project_root = project_tmp / "counting-factory-root"
+    project_root.mkdir(exist_ok=True)
+    resolved = resolve_runtime_settings(
+        make_runtime_settings(
+            verification=verification_settings("model"),
+            profile="counting-sam3",
+            segmentation=managed_segmentation_settings(),
+        ),
+        project_root,
+    )
+    monkeypatch.setattr(service_module, "verify_sam3_snapshot", lambda _: project_root)
+    service = sam3_service_from_settings(resolved)
+    try:
+        assert service.load_reading() == LoadReading(
+            0,
+            None,
+            "worker_spawn_to_ready"
+            if service.config.worker_count == 1
+            else "worker_spawn_to_ready_slowest",
+        )
+        assert not service._adapters  # type: ignore[attr-defined]  # still lazy
+    finally:
+        service.close()
+
+
+DIGEST = "a" * 64
+
+
+async def _cold_start_block(
+    adapter: CountingProcessAdapter, posts: int
+) -> tuple[list[int], dict[str, object]]:
+    """Post ``posts`` segment requests to a counting service behind the real app and front."""
+
+    service = Sam3ManagedService(
+        replace(config(), request_deadline_seconds=20.0),
+        lambda _: adapter,
+        counts_worker_loads=True,
+    )
+    app = service_module.create_sam3_app(
+        service,
+        provenance=response(work_item(1)).provenance,
+        authorization_value=SIGNAL_KEY,
+        signals=SignalContext(SignalPolicy(13, False, False), Replication(True, ()), None, DIGEST),
+    )
+    auth = {"Authorization": SIGNAL_KEY}
+    statuses: list[int] = []
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            for index in range(posts):
+                posted = await client.post(
+                    "/v1/segment", files=_segment_files(work_item(index)), headers=auth
+                )
+                statuses.append(posted.status_code)
+            info = await client.get("/v1/service-info", headers=auth)
+    finally:
+        service.close()
+    block: dict[str, object] = info.json()["signals"]["cold_start"]
+    return statuses, block
+
+
+@pytest.mark.asyncio
+async def test_the_first_sam3_request_records_a_cold_start_and_a_cold_one_after_unload_again() -> (
+    None
+):
+    """S6 (double): the lazily created adapter's first start is measured, not lost."""
+
+    statuses, block = await _cold_start_block(CountingProcessAdapter(), 1)
+    assert statuses == [200]
+    assert block["cold_starts_total"] == 1
+    assert isinstance(block["seconds_last"], float) and block["seconds_last"] >= 0
+    assert block["load_scope"] == "worker_spawn_to_ready" and block["load_seconds_last"] == 0.25
+    # The adapter stays registered after its unload, so the next cold period records too.
+    statuses, block = await _cold_start_block(CountingProcessAdapter(), 2)
+    assert statuses == [200, 200] and block["cold_starts_total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_warm_sam3_request_adds_no_cold_start() -> None:
+    statuses, block = await _cold_start_block(CountingProcessAdapter(warm=True), 2)
+    assert statuses == [200, 200]
+    assert block["cold_starts_total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_first_sam3_request_records_no_cold_start() -> None:
+    statuses, block = await _cold_start_block(CountingProcessAdapter(fail=True), 1)
+    assert statuses == [500]
+    assert block["cold_starts_total"] == 0 and block["seconds_last"] is None

@@ -267,10 +267,14 @@ class Sam3ManagedService:
         adapter_factory: Callable[[int], Sam3BatchAdapter],
         *,
         provenance: SamProvenance | None = None,
+        counts_worker_loads: bool = False,
     ) -> None:
         self.config = config
         self.provenance = provenance
         self._adapter_factory = adapter_factory
+        # Set only by the settings factory, whose adapters are all process-backed and count
+        # their own worker starts; an injected factory stays unmeasured.
+        self._counts_worker_loads = counts_worker_loads
         self._lifecycle_lock = threading.RLock()
         self._admission = threading.BoundedSemaphore(config.max_concurrent_requests)
         self._adapters: dict[int, Sam3BatchAdapter] = {}
@@ -414,20 +418,32 @@ class Sam3ManagedService:
     def load_reading(self) -> LoadReading | None:
         """The workers' own start count and timing for the cold-start record (S6).
 
-        ``None`` when no adapter is a process-backed worker: an in-process adapter does not
-        count its loads, so its cold start stays unmeasured.
+        Adapters are created lazily inside the first request. A service built with
+        ``counts_worker_loads`` therefore reports one part per configured slot, ``(0, None)``
+        while the slot has no adapter, so the first cold period opens at the first admission and
+        the scope label does not change when the adapter appears. Otherwise ``None`` when no
+        adapter is a process-backed worker: an injected in-process adapter does not count its
+        loads, so its cold start stays unmeasured.
         """
 
         with self._lifecycle_lock:
-            adapters = [
-                adapter
-                for adapter in self._adapters.values()
-                if isinstance(adapter, Sam3ProcessAdapter)
-            ]
+            if self._counts_worker_loads:
+                slots: list[Sam3ProcessAdapter | None] = []
+                for slot in range(self.config.worker_count):
+                    adapter = self._adapters.get(slot)
+                    slots.append(adapter if isinstance(adapter, Sam3ProcessAdapter) else None)
+            else:
+                slots = [
+                    adapter
+                    for adapter in self._adapters.values()
+                    if isinstance(adapter, Sam3ProcessAdapter)
+                ]
         return combine_loads(
             (
-                (adapter.startups_total, adapter.snapshot().last_startup_seconds)
-                for adapter in adapters
+                (0, None)
+                if adapter is None
+                else (adapter.startups_total, adapter.snapshot().last_startup_seconds)
+                for adapter in slots
             ),
             scope="worker_spawn_to_ready",
         )
@@ -994,6 +1010,7 @@ def sam3_service_from_settings(resolved: object) -> Sam3ManagedService:
             dtype=settings.dtype,
             tf32=configured_tf32(settings.allow_tf32),
         ),
+        counts_worker_loads=True,
     )
 
 

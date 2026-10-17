@@ -107,4 +107,44 @@ CPU, labelled doubles, no GPU:
 
 ## Steps
 
-(none yet; Step 0 awaits PM approval)
+Step 0 approved by the PM (answers Q1-Q5 as proposed).
+
+### Attempt 1 (Sonnet implementer; no Git writes)
+
+- **Production change** (`src/image_correction/sam3_service.py`): keyword-only `counts_worker_loads: bool = False` on `Sam3ManagedService`; `load_reading()` with the flag builds one part per configured slot, `(0, None)` for a slot without an adapter, else `(startups_total, last_startup_seconds)`; flag false keeps the old list (only existing process adapters, else `None`). `sam3_service_from_settings` passes `True`. Docstring and comment updated.
+- **Tests added**, all CPU, labelled doubles except the last:
+  - `test_sam3_service.py`: zero reading then `(1, 0.25)` (test 1); pool scope `_slowest` before and after; default `False` stays `None` and a non-process adapter never counts; the settings factory builds a counting service with no adapter (pins the wiring); front: first 2xx gives `cold_starts_total` 1 with finite `seconds_last`, a cold request after unload gives 2, a warm resident one stays 1, a failed first (500 after a counted start) stays 0 (test 3).
+  - `test_sam3_process.py::test_a_real_worker_start_reaches_the_cold_start_block_of_the_real_app` (test 4): real `Sam3ProcessAdapter` subclass `FixtureAdapter` (real CPU child, fixture worker, no model) behind the real `create_sam3_app`. It proves wiring, not a SAM 3 load time.
+- **Checks run once:** `ruff format --check` on the three changed files: "3 files already formatted"; `ruff check`: "All checks passed!"; mypy (`files = src/image_correction`) win32 and linux: "Success: no issues found in 382 source files" each.
+- **pytest** (after the PM corrected the gate to "no `step.ps1`, no RAM threshold"; two waiting runners had never started it), via `test_slot`, `-n 2`, focused files: first run `6 failed, 310 passed in 33.01s` over the four files. Root cause of the 6 failures: my double `CountingProcessAdapter` inherited the real `close()`, which needs `_state_lock` (not set because the double skips `__init__`); fixed by overriding `close()` in the double (test code only). Rerun of `tests/unit/test_sam3_service.py` only (the other three files passed unchanged): `20 passed in 4.50s`; `ruff format --check`: "1 file already formatted", `ruff check`: "All checks passed!". The real-producer test in `test_sam3_process.py` passed in the first run. Logs: `.tmp/r3-sam3-coldstart/pytest-focused.log`, `pytest-service.log`.
+- **Mutants** (scratch copy, `test_sam3_service.py` only): `flag_default_true` killed (1 failed); `zero_part_dropped` killed (6 failed); `slot_range_one` (scope loses `_slowest`) killed (1 failed); `factory_flag_dropped` killed (1 failed). 4 of 4 killed, none survived.
+
+### Configuration audit (attempt 1)
+
+| Item | Result |
+| --- | --- |
+| `counts_worker_loads` | not a user value; states the factory's fact; `artifact-bound`; set only in `sam3_service_from_settings`; no profile field, no override path by design |
+| Non-default override test | the `True` tests (test 1, pool, front) |
+| Refusal/default test | default `False` returns `None` for a non-counting factory |
+| `"worker_spawn_to_ready"`, `0`, `None` | `protocol-bound` (existing label, "no load yet" reading) |
+| `0.25` in tests | `test-only` |
+| Model, provider, device/dtype, workers, geometry, retries, deadlines, paths, lifecycle | `n/a`, unchanged |
+
+### Research evidence
+
+| Question | Source | Finding |
+| --- | --- | --- |
+| Why was the first cold start lost? | code inspection: `sam3_service.py` (`_adapters` empty at construction, lazy factory), `service_cold_start.py` `combine_loads`/`ColdStartRecorder.open`, `service_signal_front.py` `ColdStartGate._open` | an empty adapter dict gives `load None`, so no ticket opens |
+| Does the process adapter count starts? | `sam3_process.py` `startups_total`, `snapshot().last_startup_seconds` | yes, once the adapter exists |
+| Live behaviour | none | `not_run`; PM re-measure after the window |
+
+### Follow-up line (Q4)
+
+- Sweep the correction/jobs API and the knowledge service for a `load_reading` that is `None` before the first request; `not_run` here.
+
+### Handoff
+
+- **Current status:** done and green: focused tests, 4/4 mutants killed, ruff and mypy clean. The live SAM 3 re-measure is the PM's (`not_run` here); the `test_sam3_process.py` test uses a CPU fixture worker, not a model.
+- **Already done:** see above. Scratch removed; only the two small pytest logs remain under `.tmp/r3-sam3-coldstart/`.
+- **Next agent must do:** PM integration (commit, docs at acceptance, live 3-cycle SAM 3 re-measure); the Q4 sweep line above.
+- **Must not be repeated:** the focused pytest set, mutants, ruff and mypy on these bytes.
