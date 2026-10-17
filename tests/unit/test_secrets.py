@@ -14,10 +14,10 @@ from image_correction.secrets import SecretLoader, SecretLoadError
 
 @pytest.mark.parametrize("length", [0, 32768, 32769])
 @pytest.mark.skipif(os.name != "nt", reason="Windows ctypes API adapter contract")
-def test_native_system_directory_api_refuses_invalid_result(
+def test_legacy_system_directory_api_refuses_invalid_result(
     monkeypatch: pytest.MonkeyPatch, length: int
 ) -> None:
-    import image_correction.windows_acl_adapter as adapter
+    from tests.unit import legacy_powershell as adapter
 
     def query(buffer: object, capacity: int) -> int:
         assert capacity == 32768
@@ -31,10 +31,10 @@ def test_native_system_directory_api_refuses_invalid_result(
 
 
 @pytest.mark.parametrize("redirect", ["resolved", "link", "junction"])
-def test_native_acl_adapter_refuses_redirected_path(
+def test_legacy_powershell_helper_refuses_redirected_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, redirect: str
 ) -> None:
-    import image_correction.windows_acl_adapter as adapter
+    from tests.unit import legacy_powershell as adapter
 
     native = tmp_path / "WindowsPowerShell/v1.0/powershell.exe"
     native.parent.mkdir(parents=True)

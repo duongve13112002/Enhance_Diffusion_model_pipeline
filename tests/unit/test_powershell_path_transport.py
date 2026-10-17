@@ -1,8 +1,10 @@
-"""Code-page-independent path transport to native PowerShell, and the DACL-only write.
+"""Code-page-independent path transport of the test-only PowerShell helpers.
 
-The CI runner decodes child input with a different code page than the developer machine,
-so these tests capture what is sent to the child and decode it with explicitly hostile
-code pages instead of relying on the code page or account model of the host.
+No production file starts PowerShell any more (the DACL writers are native); the helpers live
+in ``tests/unit/legacy_powershell.py`` for the real-OS differentials. The CI runner decodes
+child input with a different code page than the developer machine, so these tests decode what
+the helper sends with explicitly hostile code pages instead of relying on the code page or
+account model of the host.
 """
 
 from __future__ import annotations
@@ -13,7 +15,6 @@ import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from hypothesis import given
@@ -21,8 +22,8 @@ from hypothesis import strategies as st
 
 import image_correction.b3_cluster_smoke as driver
 from image_correction import secrets as secrets_module
-from image_correction import windows_acl_adapter as acl
 from image_correction.secrets import SecretLoader
+from tests.unit import legacy_powershell as acl
 
 # Test-only hostile pipe decoders: ANSI and OEM code pages a Windows child may apply to
 # redirected input, including the multibyte ones that rewrite some ASCII-range bytes.
@@ -76,17 +77,15 @@ def test_transport_property_ascii_single_line_exact_round_trip(text: str) -> Non
 
 @pytest.mark.parametrize("lone", ["\ud800", "a\udfffb", "dummy \udc80 name"])
 def test_unencodable_path_fails_closed_before_any_child_starts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lone: str
+    monkeypatch: pytest.MonkeyPatch, lone: str
 ) -> None:
     with pytest.raises(ValueError):
         acl.encode_powershell_path(lone)
     started: list[object] = []
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: started.append(a))
-    monkeypatch.setattr(driver, "trusted_powershell", lambda: Path("native-test-double"))
-    monkeypatch.setattr(driver, "trusted_powershell_environment", lambda: {})
-    monkeypatch.setattr(driver, "trusted_powershell_working_directory", lambda: tmp_path)
-    # The loader no longer starts a child: its native read refuses (or the OS reports no such
-    # file) and never reaches a process.
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: started.append(a))
+    # Neither the loader's native read nor the native writer starts a child: each refuses (or
+    # the OS reports no such file) without reaching a process.
     with pytest.raises(ValueError):
         SecretLoader._read_windows_security(Path(lone))
     with pytest.raises(ValueError):
@@ -97,42 +96,6 @@ def test_unencodable_path_fails_closed_before_any_child_starts(
 def test_non_text_path_is_refused() -> None:
     with pytest.raises(ValueError):
         acl.encode_powershell_path(b"bytes-path")  # type: ignore[arg-type]
-
-
-def _capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, module: Any) -> list[Any]:
-    calls: list[Any] = []
-
-    def run(command: list[str], **kwargs: Any) -> Any:
-        calls.append((command, kwargs))
-        return SimpleNamespace(
-            returncode=0, stdout="O:SYG:SYD:P(A;;FA;;;SY)\nS-1-5-21-1\nS-1-5-21-1\n"
-        )
-
-    monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(module, "trusted_powershell", lambda: Path("native-test-double"))
-    monkeypatch.setattr(module, "trusted_powershell_environment", lambda: {"PSModulePath": "n"})
-    monkeypatch.setattr(module, "trusted_powershell_working_directory", lambda: tmp_path)
-    return calls
-
-
-@pytest.mark.parametrize("name", _HOSTILE_NAMES)
-def test_every_powershell_call_site_sends_ascii_line_with_explicit_codec(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    path = tmp_path / name
-    apply = _capture(monkeypatch, tmp_path, driver)
-    driver._restrict_windows_file_permissions(path)
-    for command, kwargs in apply:
-        # No path on the command line, an ASCII-only script, and an ASCII stdin line.
-        assert all(str(path) not in argument for argument in command)
-        assert command[-1].isascii() and acl.POWERSHELL_READ_PATH in command[-1]
-        assert kwargs["input"] == acl.encode_powershell_path(path)
-        assert kwargs["input"].isascii()
-        assert kwargs["encoding"] == acl.POWERSHELL_PIPE_ENCODING == "ascii"
-        assert kwargs["errors"] == acl.POWERSHELL_PIPE_ERRORS
-        assert "text" not in kwargs and "universal_newlines" not in kwargs
-        assert _child_view(kwargs["input"], "cp437") == str(path)
-    assert len(apply) == 1
 
 
 def _subprocess_calls() -> list[tuple[str, ast.Call]]:
@@ -152,11 +115,10 @@ def _subprocess_calls() -> list[tuple[str, ast.Call]]:
 
 
 def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None:
-    # Sibling sweep guard (Class A). Text input to a child exists only at the reviewed
-    # PowerShell DACL write sites (the B3 smoke and the curator PIN file; the secret loader reads
-    # natively and starts no child), all through the shared ASCII encoder and codec. Any other
-    # text-mode call may only read ASCII output and must not feed a path to the child;
-    # worker pipes are binary. A new site fails here until it is reviewed.
+    # Sibling sweep guard (Class A). The DACL writers and the secret loader are native, so no
+    # production call feeds text to a child. Any text-mode call may only read ASCII output and
+    # must not feed a path to the child; worker pipes are binary. A new site fails here until it
+    # is reviewed.
     calls = _subprocess_calls()
     assert len(calls) > 10
     text_mode_readers = set()
@@ -168,11 +130,7 @@ def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None
             assert ast.unparse(keywords["input"]) == "stdin"
             assert not {"text", "universal_newlines", "encoding"} & set(keywords)
             continue
-        if "input" in keywords:
-            assert module in {"b3_cluster_smoke.py", "knowledge_curator_pin.py"}, module
-            assert ast.unparse(keywords["input"]) == "encode_powershell_path(path)"
-            assert ast.unparse(keywords["encoding"]) == "POWERSHELL_PIPE_ENCODING"
-            assert "text" not in keywords and "universal_newlines" not in keywords
+        assert "input" not in keywords, module
         for flag in ("text", "universal_newlines"):
             if flag in keywords and ast.unparse(keywords[flag]) == "True":
                 assert "encoding" not in keywords
@@ -187,22 +145,6 @@ def test_native_tool_sweep_has_no_other_text_transport_to_native_tools() -> None
         "qwen_smoke.py",
         "vast_host.py",
     }
-
-
-def test_dacl_script_writes_only_the_protected_dacl(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    calls = _capture(monkeypatch, tmp_path, driver)
-    driver._restrict_windows_file_permissions(tmp_path / "dummy")
-    script = calls[0][0][-1]
-    # Owner reassignment needs WRITE_OWNER or a privilege an elevated administrator's
-    # files do not grant to the process; the validator owns the owner policy instead.
-    assert "SetOwner" not in script and "Owner" not in script and "SetGroup" not in script
-    assert "SetAccessRuleProtection($true,$false)" in script
-    # Set-Acl needs SeSecurityPrivilege when it re-applies to an already restricted file.
-    assert "Set-Acl" not in script and "SetAuditRule" not in script
-    assert "[System.IO.File]::SetAccessControl($p,$acl)" in script
-    assert "[Security.AccessControl.FileSecurity]::new()" in script
 
 
 _CURRENT = "S-1-5-21-1000-2000-3000-1001"

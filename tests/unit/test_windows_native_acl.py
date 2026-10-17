@@ -55,6 +55,20 @@ class FakeWin32:
         self.null_sid = False
         self.token_value = 0x7001
         self.sid_buffer = ctypes.create_string_buffer(28)
+        # Writer state: what the file looks like to the open handle, what the OS reports back
+        # after a successful write, and what the last ACL held.
+        self.sid_length = 28
+        self.file_handle = 0x9001
+        self.file_attributes = 0x20
+        self.file_links = 1
+        self.after_write: str | None = f"O:{USER}G:SYD:PAI(A;;FA;;;{USER})"
+        self.acl_size = 0
+        self.ace: tuple[int, ...] = ()
+        self.set_args: tuple[Any, ...] = ()
+        self.fail_close: set[int] = set()
+        # True: an error status still leaves the expected DACL behind, so only the status
+        # check (not the read-back) can refuse it.
+        self.write_on_error = False
         self.table: dict[str, Callable[..., Any]] = {
             name: getattr(self, f"_{name}") for name in adapter._SIGNATURES
         }
@@ -141,7 +155,54 @@ class FakeWin32:
     def _CloseHandle(self, handle):  # noqa: N802
         self.calls.append(("CloseHandle", (handle,)))
         self.closed.append(handle)
+        if handle in self.fail_close:
+            return 0
         return self.override.get("CloseHandle", 1)
+
+    def _CreateFileW(  # noqa: N802
+        self, path, access, share, security, disposition, flags, template
+    ):
+        self.calls.append(("CreateFileW", (path, access, share, security, disposition, flags)))
+        handle = self.override.get("CreateFileW", self.file_handle)
+        if handle not in (None, 0, adapter._INVALID_HANDLE_VALUE):
+            self.opened.add(handle)
+        return handle
+
+    def _GetFileInformationByHandle(self, handle, information_pointer):  # noqa: N802
+        self.calls.append(("GetFileInformationByHandle", (handle,)))
+        if not self.override.get("GetFileInformationByHandle", 1):
+            return 0
+        information = information_pointer._obj
+        information.attributes = self.file_attributes
+        information.links = self.file_links
+        return 1
+
+    def _IsValidSid(self, sid):  # noqa: N802
+        self.calls.append(("IsValidSid", (sid,)))
+        return self.override.get("IsValidSid", 1)
+
+    def _GetLengthSid(self, sid):  # noqa: N802
+        self.calls.append(("GetLengthSid", (sid,)))
+        return self.override.get("GetLengthSid", self.sid_length)
+
+    def _InitializeAcl(self, buffer, size, revision):  # noqa: N802
+        self.calls.append(("InitializeAcl", (size, revision)))
+        self.acl_size = size
+        assert len(buffer) == size  # the writer allocates exactly what it declares
+        return self.override.get("InitializeAcl", 1)
+
+    def _AddAccessAllowedAceEx(self, buffer, revision, flags, mask, sid):  # noqa: N802
+        self.calls.append(("AddAccessAllowedAceEx", (revision, flags, mask, sid)))
+        self.ace = (revision, flags, mask, sid)
+        return self.override.get("AddAccessAllowedAceEx", 1)
+
+    def _SetSecurityInfo(self, handle, kind, info, owner, group, dacl, sacl):  # noqa: N802
+        self.set_args = (handle, kind, info, owner, group, dacl, sacl)
+        self.calls.append(("SetSecurityInfo", self.set_args))
+        status = self.override.get("SetSecurityInfo", 0)
+        if (status == 0 or self.write_on_error) and self.after_write is not None:
+            self.text["file"] = self.after_write
+        return status
 
     def _LocalFree(self, address):  # noqa: N802
         self.calls.append(("LocalFree", (address,)))
@@ -378,11 +439,16 @@ def test_the_win32_signature_table_uses_pointer_wide_types_only() -> None:
     assert adapter._SIGNATURES["LocalFree"][1:] == (("void_p",), "void_p")
     # DWORD error code, not a BOOL, for the one function that returns a status.
     assert adapter._SIGNATURES["GetNamedSecurityInfoW"][2] == "uint32"
-    assert all(
-        adapter._SIGNATURES[n][2] == "int"
-        for n in adapter._SIGNATURES
-        if n not in {"GetNamedSecurityInfoW", "GetCurrentProcess", "LocalFree"}
-    )
+    returns_other = {
+        "GetNamedSecurityInfoW": "uint32",
+        "SetSecurityInfo": "uint32",
+        "GetLengthSid": "uint32",
+        "GetCurrentProcess": "void_p",
+        "CreateFileW": "void_p",
+        "LocalFree": "void_p",
+    }
+    for name, (_library, _arguments, result) in adapter._SIGNATURES.items():
+        assert result == returns_other.get(name, "int"), name
     # An output string pointer is a raw address (so LocalFree gets the real one).
     assert adapter._SIGNATURES["ConvertSidToStringSidW"][1] == ("void_p", "void_pp")
     assert adapter._SIGNATURES["GetNamedSecurityInfoW"][1].count("void_pp") == 5
@@ -459,9 +525,7 @@ _CLASSIFIED = {
         "_CURRENT_IDENTITY_ALIASES": "safety-bound",
     },
     "windows_acl_adapter": {
-        "_PATH_CHARACTERS": "protocol-bound",
         "_LOAD_LIBRARY_SEARCH_SYSTEM32": "protocol-bound",
-        "POWERSHELL_DACL_WRITE_TIMEOUT_SECONDS": "safety-bound",
         "_ACL_REFUSED": "protocol-bound",
         "_ACL_UNAVAILABLE": "protocol-bound",
         "_SE_FILE_OBJECT": "protocol-bound",
@@ -477,14 +541,29 @@ _CLASSIFIED = {
         "_SECURITY_DESCRIPTOR_BYTES": "protocol-bound",
         "_TOKEN_USER_MAX_BYTES": "protocol-bound",
         "_MAX_SDDL_CHARACTERS": "protocol-bound",
+        "_PROTECTED_DACL_SECURITY_INFORMATION": "protocol-bound",
+        "_ACL_REVISION": "protocol-bound",
+        "_ACL_HEADER_BYTES": "protocol-bound",
+        "_ACE_FIXED_BYTES": "protocol-bound",
+        "_SID_MIN_BYTES": "protocol-bound",
+        "_SID_MAX_BYTES": "protocol-bound",
+        "_READ_CONTROL": "protocol-bound",
+        "_WRITE_DAC": "protocol-bound",
+        "_FILE_READ_ATTRIBUTES": "protocol-bound",
+        "_FILE_SHARE_ALL": "protocol-bound",
+        "_OPEN_EXISTING": "protocol-bound",
+        "_FILE_FLAG_OPEN_REPARSE_POINT": "protocol-bound",
+        "_FILE_ATTRIBUTE_DIRECTORY": "protocol-bound",
+        "_FILE_ATTRIBUTE_REPARSE_POINT": "protocol-bound",
+        "_INVALID_HANDLE_VALUE": "protocol-bound",
+        "_FILE_ALL_ACCESS": "safety-bound",
+        "_NO_ACE_FLAGS": "safety-bound",
+        "_WRITTEN_DACL_FLAGS": "safety-bound",
         "_KINDS": "protocol-bound",
         "_SIGNATURES": "protocol-bound",
         "_NATIVE_FAILURES": "safety-bound",
         "_BIND_LOCK": "protocol-bound",
         "_BOUND": "protocol-bound",
-        "POWERSHELL_PIPE_ENCODING": "protocol-bound",
-        "POWERSHELL_PIPE_ERRORS": "protocol-bound",
-        "POWERSHELL_READ_PATH": "protocol-bound",
     },
 }
 

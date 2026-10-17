@@ -166,6 +166,47 @@ def test_set_pin_replaces_after_the_current_pin(project_tmp: Path) -> None:
     assert not list((project_tmp / ".secrets").glob("*.new"))
 
 
+@pytest.mark.parametrize("replace", [False, True])
+@pytest.mark.parametrize("error", [OSError("private"), ValueError("private")])
+def test_a_refused_permission_write_removes_the_file_and_reports_the_fixed_error(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, replace: bool, error: Exception
+) -> None:
+    target = project_tmp / PIN_FILE
+    if replace:
+        store_test_pin(project_tmp, CURATOR)
+        before = target.read_bytes()
+        console = ScriptedConsole(TEST_PIN, "brand new pin", "brand new pin")
+    else:
+        secrets_dir(project_tmp)
+        console = ScriptedConsole(TEST_PIN, TEST_PIN)
+
+    def refuse(_path: Path) -> None:
+        raise error
+
+    monkeypatch.setattr(pin_module, "_restrict_permissions", refuse)
+    with pytest.raises(CuratorPinError, match="permissions are too broad") as raised:
+        _vault(project_tmp).set_pin(console, curator_id=CURATOR)
+    assert "private" not in str(raised.value) and raised.value.__cause__ is None
+    assert not list((project_tmp / ".secrets").glob("*.new"))
+    if replace:
+        assert target.read_bytes() == before
+    else:
+        assert not target.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="real Windows DACL")
+def test_the_stored_pin_file_carries_exactly_one_protected_current_user_ace(
+    project_tmp: Path,
+) -> None:
+    from image_correction.secrets import SecretLoader
+
+    store_test_pin(project_tmp, CURATOR)
+    sddl, sid, token = SecretLoader._read_windows_security(project_tmp / PIN_FILE)
+    assert SecretLoader._windows_sddl_is_restricted(sddl, sid, token)
+    dacl = sddl.partition("D:")[2]
+    assert dacl in {f"{flags}(A;;FA;;;{who})" for flags in ("P", "PAI") for who in (sid, token)}
+
+
 @pytest.mark.parametrize(
     "location",
     [".secrets/sub/pin", "secrets/pin", "pin", ".secrets/../pin", "/abs/.secrets/pin", ".secrets/"],

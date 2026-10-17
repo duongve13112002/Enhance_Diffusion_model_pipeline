@@ -25,7 +25,6 @@ import hmac
 import os
 import re
 import secrets as token_source
-import subprocess
 import sys
 import unicodedata
 import warnings
@@ -38,16 +37,7 @@ from pydantic import TypeAdapter, ValidationError
 from image_correction.contracts import RegistryId
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.secrets import SecretLoader, SecretLoadError
-from image_correction.windows_acl_adapter import (
-    POWERSHELL_DACL_WRITE_TIMEOUT_SECONDS,
-    POWERSHELL_PIPE_ENCODING,
-    POWERSHELL_PIPE_ERRORS,
-    POWERSHELL_READ_PATH,
-    encode_powershell_path,
-    trusted_powershell,
-    trusted_powershell_environment,
-    trusted_powershell_working_directory,
-)
+from image_correction.windows_acl_adapter import restrict_file_to_current_user
 
 # Artifact-bound: the stored line format; a different format is refused, never converted.
 PIN_FORMAT = "curator-pin-scrypt-v1"
@@ -207,30 +197,11 @@ def _restrict_windows_permissions(path: Path) -> None:
     """Replace the DACL with current-user access, as the credential provisioner does.
 
     A file created in a directory with inherited broad grants would otherwise be refused by
-    ``SecretLoader``. Only the protected DACL is written; the owner stays as assigned.
+    ``SecretLoader``. Only the protected DACL is written, in-process; the owner stays as
+    assigned.
     """
 
-    script = (
-        f"& {{ $ErrorActionPreference='Stop'; {POWERSHELL_READ_PATH}; "
-        "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User; "
-        "$acl=[Security.AccessControl.FileSecurity]::new(); "
-        "$acl.SetAccessRuleProtection($true,$false); "
-        "$rule=[Security.AccessControl.FileSystemAccessRule]::new("
-        "$sid,[Security.AccessControl.FileSystemRights]::FullControl,"
-        "[Security.AccessControl.AccessControlType]::Allow); "
-        "$acl.AddAccessRule($rule); [System.IO.File]::SetAccessControl($p,$acl) }"
-    )
-    subprocess.run(
-        [str(trusted_powershell()), "-NoProfile", "-NonInteractive", "-Command", script],
-        check=True,
-        capture_output=True,
-        encoding=POWERSHELL_PIPE_ENCODING,
-        errors=POWERSHELL_PIPE_ERRORS,
-        timeout=POWERSHELL_DACL_WRITE_TIMEOUT_SECONDS,
-        input=encode_powershell_path(path),
-        env=trusted_powershell_environment(),
-        cwd=trusted_powershell_working_directory(),
-    )
+    restrict_file_to_current_user(path)
 
 
 def _restrict_permissions(path: Path) -> None:
@@ -368,7 +339,7 @@ class PinVault:
         try:
             _restrict_permissions(destination)
             self._loader.validate_file(f".secrets/{destination.name}")
-        except (SecretLoadError, OSError, subprocess.SubprocessError):
+        except (SecretLoadError, OSError, ValueError):
             destination.unlink(missing_ok=True)
             raise CuratorPinError(
                 "the .secrets/ directory permissions are too broad for a PIN file"
