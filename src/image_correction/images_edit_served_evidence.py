@@ -207,6 +207,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "windows_acl_adapter.py",
     "candidate_coordinator.py",
     "cli.py",
+    "external_embedding_probe.py",
     "composite_transport.py",
     "config.py",
     "contracts.py",

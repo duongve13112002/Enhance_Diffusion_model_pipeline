@@ -91,7 +91,7 @@ def arm_raw(**arm: Any) -> dict[str, Any]:
     raw["escalation"]["primary_vlm_arm"] = {
         "authorizing_decision": "412",
         "arm_id": "haiku-test-arm",
-        "max_window_calls": 40,
+        "max_window_calls": 60,
         "repair_attempts": 1,
         "job_manifest_path": "./configs/evaluation/haiku-arm-jobs.example.json",
         "job_manifest_sha256": hashlib.sha256(MANIFEST.read_bytes()).hexdigest(),
@@ -114,7 +114,7 @@ def test_the_overlay_applies_to_each_committed_profile(name: str) -> None:
     assert not any(esc.allows(role) for role in ("planner", "prompt_enhancement", "verification"))
     assert not esc.triggers.per_request.enabled and not esc.triggers.failure_rate_window.enabled
     arm = esc.primary_vlm_arm
-    assert (arm.authorizing_decision, arm.max_window_calls, arm.repair_attempts) == ("412", 40, 1)
+    assert (arm.authorizing_decision, arm.max_window_calls, arm.repair_attempts) == ("412", 60, 1)
     merged_vlm = settings.merged_vlm
     assert merged_vlm is not None and merged_vlm.mode == "on"
     assert merged_vlm.local_attempts is None and merged_vlm.local_timeout_seconds is None
@@ -147,7 +147,7 @@ def test_the_arm_is_labelled_by_its_profile() -> None:
     )
 
     assert (on.arm, off.arm) == (ARM_HAIKU_PRIMARY, ARM_DEFAULT_ROUTE)
-    assert on.authorizing_decision == "412" and on.window_ceiling == 40
+    assert on.authorizing_decision == "412" and on.window_ceiling == 60
     assert off.authorizing_decision is None and off.window_ceiling is None
     providers = {role: provider for role, provider, _ in on.roles}
     assert providers["merged_vlm"] == "claude-api" and providers["verification"] != "claude-api"
@@ -264,7 +264,7 @@ def test_the_example_values_validate_at_the_settings_layer() -> None:
     configured = ClaudeSettings.model_validate(arm_raw())
 
     assert configured.escalation.allows(ARM_ROLE)
-    assert configured.escalation.primary_vlm_arm.max_window_calls == 40
+    assert configured.escalation.primary_vlm_arm.max_window_calls == 60
 
 
 # ----------------------------------------------------------------------------- the ledger pin
@@ -342,7 +342,7 @@ ARM_VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
         "haiku-other-arm",
         ("", "ab", "Haiku_Arm", "arm id", "../arm", "arm\x00id", "a" * 65, "arm/id", 7, None),
     ),
-    "max_window_calls": (7, (0, -1, 41, 1000, True, 1.5, "40", None)),
+    "max_window_calls": (7, (0, -1, 61, 1000, True, 1.5, "60", None)),
     "repair_attempts": (0, (2, -1, 1.0, True, "1", None)),
     "job_manifest_path": (
         "./configs/evaluation/other-jobs.json",
@@ -385,6 +385,27 @@ def test_the_window_may_be_smaller_than_the_decision_but_never_larger() -> None:
         assert ClaudeSettings.model_validate(arm_raw(max_window_calls=calls))
     with pytest.raises(ValidationError, match="ceiling"):
         ClaudeSettings.model_validate(arm_raw(max_window_calls=ceiling + 1))
+
+
+def test_the_overlay_day_caps_follow_decision_423_and_are_profile_values() -> None:
+    # No source ceiling caps the day shares: the overlay carries 30 and a profile may set others.
+    budget = escalation(overlaid())["budget"]
+    assert (budget["max_calls_per_day"], budget["max_calls_per_key_per_day"]) == (30, 30)
+
+    raw = arm_raw()
+    raw["escalation"]["budget"].update(max_calls_per_day=12, max_calls_per_key_per_day=20)
+    configured = ClaudeSettings.model_validate(raw).escalation.budget
+    assert (configured.max_calls_per_day, configured.max_calls_per_key_per_day) == (12, 20)
+
+    for day, key in ((0, 30), (30, 0), (31, 30)):
+        refused = arm_raw()
+        refused["escalation"]["budget"].update(max_calls_per_day=day, max_calls_per_key_per_day=key)
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(refused)
+    missing = arm_raw()
+    del missing["escalation"]["budget"]["max_calls_per_day"]
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(missing)
 
 
 @pytest.mark.parametrize("missing", sorted(NULL_ARM))
@@ -531,7 +552,8 @@ def test_the_stage_budget_has_no_local_share_under_the_arm() -> None:
 
 
 def test_changing_the_arm_id_alone_grants_no_calls(project_tmp: Path) -> None:
-    # Decision 412: the user granted 40 calls once; a profile that renames the window gets none.
+    # Decision 412 (widened to 60 by 423): the user granted the calls once; a profile that
+    # renames the window gets none.
     first = ClaudeSettings.model_validate(arm_raw(arm_id="haiku-arm-one"))
     second = ClaudeSettings.model_validate(arm_raw(arm_id="haiku-arm-two"))
     store = ledger_at(project_tmp)
@@ -541,15 +563,15 @@ def test_changing_the_arm_id_alone_grants_no_calls(project_tmp: Path) -> None:
         assert arm.authorizing_decision and arm.arm_id and arm.max_window_calls
         return ClaudeArmAdmission(arm.authorizing_decision, arm.arm_id, arm.max_window_calls)
 
-    for index in range(40):
+    for index in range(60):
         reserve(store, index, admission(first))
     with pytest.raises(ClaudeArmWindowExhaustedError):
-        reserve(store, 40, admission(first))
+        reserve(store, 60, admission(first))
     with pytest.raises(ClaudeLedgerError):
-        reserve(store, 41, admission(second))
+        reserve(store, 61, admission(second))
 
     status = store.arm_window_status("412")
-    assert status is not None and (status.arm_id, status.used) == ("haiku-arm-one", 40)
+    assert status is not None and (status.arm_id, status.used) == ("haiku-arm-one", 60)
 
 
 # ----------------------------------------------------------------------------- composition

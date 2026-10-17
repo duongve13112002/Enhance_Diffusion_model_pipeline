@@ -733,7 +733,9 @@ def test_sam_service_advertised_identity_agrees_with_preview_factory(
     )
     # Capture construction only; no worker, scheduler, or process is started.
     monkeypatch.setattr(
-        sam3_service, "Sam3ManagedService", lambda config, factory, *, provenance: provenance
+        sam3_service,
+        "Sam3ManagedService",
+        lambda config, factory, *, provenance, counts_worker_loads: provenance,
     )
     assert sam3_service.sam3_service_from_settings(resolved) == _configured_sam_provenance(
         segmentation

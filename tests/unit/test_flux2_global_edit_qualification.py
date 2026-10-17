@@ -15,7 +15,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_images_edit_qualification import ROOT, _flux_capabilities, _probe
+from test_images_edit_qualification import (
+    ROOT,
+    _flux_capabilities,
+    _plan_inputs,
+    _probe,
+    _tmp_project,
+)
 
 import image_correction.flux2_global_edit_qualification as driver
 from image_correction.config import load_runtime_settings
@@ -44,6 +50,7 @@ from image_correction.images_edit_qualification import (
     ExerciseResult,
     ImagesEditQualificationError,
     implementation_sha256,
+    plan_images_edit_qualification,
 )
 from image_correction.images_edit_served_evidence import served_runtime_identity
 from image_correction.managed_service_server import (
@@ -393,7 +400,10 @@ def test_a_refused_request_that_reached_the_scheduler_stops_the_exercise(
 
 @dataclasses.dataclass(frozen=True)
 class _Plan:
-    """Test double of the shared plan: only the fields the global wrapper reads."""
+    """Test double of the shared plan: only the fields the global wrapper reads.
+
+    It replaces the shared strength check, so ``test_the_real_plan_*`` below run the real plan.
+    """
 
     binding: Any
     local: Any
@@ -454,6 +464,63 @@ def test_the_plan_needs_the_global_binding_and_a_listener_in_qualification_mode(
     fake_plan(monkeypatch, binding, qualification_listener(local), security_report={"x": 1})
     with pytest.raises(ImagesEditQualificationError, match="loopback test security"):
         plan_global_edit_qualification(dev, **arguments)
+
+
+def real_global_project(
+    dev: Any, tmp_path: Path, fields: tuple[str, ...]
+) -> tuple[Any, dict[str, Any]]:
+    """Dev settings whose FLUX listener lists ``fields`` and is in qualification mode."""
+
+    editor = dev.settings.editor
+    local = editor.local_services["flux2-klein"]
+    local = local.model_copy(
+        update={
+            "images_edit": local.images_edit.model_copy(update={"extension_fields": fields}),
+            "flux_global_edit": local.flux_global_edit.model_copy(update={"mode": "qualification"}),
+        }
+    )
+    settings = dev.settings.model_copy(
+        update={
+            "editor": editor.model_copy(
+                update={"local_services": {**editor.local_services, "flux2-klein": local}}
+            )
+        }
+    )
+    resolved, source_sha256 = _tmp_project(dev, tmp_path, settings=settings)
+    return resolved, {
+        "route_id": FLUX_GLOBAL,
+        "source_path": Path("runs/source.png"),
+        "source_sha256": source_sha256,
+        "output_directory": Path("runs/out"),
+        "prompt": "Paint the mug cobalt blue.",
+        "seed": SEED,
+        "poll_milliseconds": 50,
+    }
+
+
+@pytest.mark.parametrize("fields", [("seed", "strength"), ("seed",)])
+def test_the_real_plan_never_demands_a_strength_for_the_global_projection(
+    dev: Any, tmp_path: Path, fields: tuple[str, ...]
+) -> None:
+    """D7: the native route needs ``strength`` on the shared listener; the projection strips it."""
+
+    resolved, arguments = real_global_project(dev, tmp_path, fields)
+    plan = plan_global_edit_qualification(resolved, **arguments)
+    assert plan.local.images_edit is not None
+    assert plan.local.images_edit.extension_fields == fields
+    assert plan.probe.strength is None
+    assert plan.probe.mask_encoding == "none" and plan.probe.concurrency == 1
+
+
+def test_the_real_plan_refuses_a_strength_for_the_global_projection(
+    dev: Any, tmp_path: Path
+) -> None:
+    resolved, arguments = real_global_project(dev, tmp_path, ("seed", "strength"))
+    with pytest.raises(ImagesEditQualificationError, match="does not accept strength"):
+        plan_images_edit_qualification(
+            resolved,
+            **_plan_inputs(arguments["source_sha256"], route_id=FLUX_GLOBAL, strength=0.37),
+        )
 
 
 def test_the_listener_evidence_is_exactly_what_the_listener_loads(
