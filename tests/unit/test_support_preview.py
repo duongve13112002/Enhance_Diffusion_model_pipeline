@@ -647,7 +647,7 @@ def test_external_identity_override_and_missing_binding_are_effective(project_ro
     raw = segmentation.model_dump(mode="python")
     raw.update(
         deployment_mode="external",
-        base_url="https://sam.example.invalid:443/v1",
+        endpoints=[{"url": "https://sam.example.invalid:443/v1"}],
         allow_remote_endpoint=True,
         service_api_key_file="./.secrets/test-owned-sam.key",
         service=None,

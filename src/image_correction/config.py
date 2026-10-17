@@ -46,6 +46,16 @@ from .embedding_families import approved_identity as approved_embedding_identity
 from .embedding_families import validate_embedding_family_contract
 from .embedding_inputs import base64_encoded_length
 from .embedding_resources import embedding_device_ids, validate_embedding_resources
+from .endpoint_settings import (
+    DispatchSettings,
+    EndpointEntry,
+    check_dispatch_block,
+    endpoint_alias_input,
+    endpoint_urls,
+    refuse_endpoint_list,
+    refuse_removed_max_attempts,
+    single_endpoint_url,
+)
 from .flux2_operations import FluxGlobalEditSettings
 from .flux_prompt_contract import FluxPromptContract
 from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
@@ -1194,7 +1204,10 @@ class VisionSettings(FrozenConfigModel):
     # Chat runtime identity; its request fields come only from the N030 adapter table.
     runtime: VlmRuntime
     deployment_mode: Literal["managed_local", "external"] = "managed_local"
-    base_url: str = "http://127.0.0.1:8080/v1"
+    # R3-SERVICE-RESOURCES S3: the replicas of the VLM service (``base_url`` is an input alias
+    # for one URL). A managed-local deployment is one process, so exactly one endpoint.
+    endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
+    dispatch: DispatchSettings
     allow_remote_endpoint: StrictBool = False
     service_api_key_file: str | None = None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
@@ -1437,19 +1450,43 @@ class VisionSettings(FrozenConfigModel):
             stop=pick("sampling_stop", self.sampling_stop),
         )
 
+    @model_validator(mode="before")
+    @classmethod
+    def accept_base_url_alias(cls, value: object) -> object:
+        return endpoint_alias_input(value, label="vision")
+
+    @property
+    def base_url(self) -> str:
+        """The one URL of a single-endpoint section; several are read from ``endpoints``."""
+        url = single_endpoint_url(self.endpoints, label="vision")
+        assert url is not None
+        return url
+
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> VisionSettings:
-        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label="vision")
+        for url in endpoint_urls(self.endpoints):
+            validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=url, label="vision")
+        return self
+
+    @model_validator(mode="after")
+    def validate_endpoint_block(self) -> VisionSettings:
+        check_dispatch_block(
+            self.endpoints,
+            self.dispatch,
+            label="vision",
+            retry_class="pure_compute",
+            max_endpoints=1 if self.deployment_mode == "managed_local" else None,
+            transport_retries=self.transport_retries,
+            canonical=canonical_service_endpoint,
+        )
         return self
 
     @model_validator(mode="after")
     def validate_deployment_and_artifacts(self) -> VisionSettings:
         from image_correction.qwen_client import validate_base_url
 
-        validate_base_url(
-            self.base_url,
-            allow_remote_endpoint=self.allow_remote_endpoint,
-        )
+        for url in endpoint_urls(self.endpoints):
+            validate_base_url(url, allow_remote_endpoint=self.allow_remote_endpoint)
         adapter = runtime_adapter(self.runtime)
         if self.runtime_release is None or self.runtime_revision is None:
             raise ValueError("vision runtime requires a pinned release and revision")
@@ -1742,7 +1779,10 @@ class SegmentationSettings(FrozenConfigModel):
     # adapter hard-wires local_files_only=True; OFFLINE_ARTIFACT_LOADING records it for digests.
     backend: Literal["transformers_sam3"]
     deployment_mode: Literal["managed_local", "external"]
-    base_url: str
+    # R3-SERVICE-RESOURCES S3: the replicas of the SAM 3 service (``base_url`` is an input alias
+    # for one URL). A managed-local deployment is one process, so exactly one endpoint.
+    endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
+    dispatch: DispatchSettings
     allow_remote_endpoint: StrictBool
     service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
@@ -1787,6 +1827,7 @@ class SegmentationSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        value = endpoint_alias_input(value, label="segmentation")
         if not isinstance(value, Mapping):
             return value
         refuse_removed_resource_keys(value, SEGMENTATION_REMOVED_RESOURCE_KEYS, "segmentation")
@@ -1794,6 +1835,13 @@ class SegmentationSettings(FrozenConfigModel):
         if missing:
             raise _undeclared_settings("segmentation profile", missing)
         return value
+
+    @property
+    def base_url(self) -> str:
+        """The one URL of a single-endpoint section; several are read from ``endpoints``."""
+        url = single_endpoint_url(self.endpoints, label="segmentation")
+        assert url is not None
+        return url
 
     @field_validator(
         "worker_shutdown_seconds",
@@ -1862,8 +1910,20 @@ class SegmentationSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> SegmentationSettings:
-        validate_ca_bundle_setting(
-            self.tls_ca_bundle_file, base_url=self.base_url, label="segmentation"
+        for url in endpoint_urls(self.endpoints):
+            validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=url, label="segmentation")
+        return self
+
+    @model_validator(mode="after")
+    def validate_endpoint_block(self) -> SegmentationSettings:
+        check_dispatch_block(
+            self.endpoints,
+            self.dispatch,
+            label="segmentation",
+            retry_class="pure_compute",
+            max_endpoints=1 if self.deployment_mode == "managed_local" else None,
+            transport_retries=None,
+            canonical=canonical_service_endpoint,
         )
         return self
 
@@ -1871,10 +1931,8 @@ class SegmentationSettings(FrozenConfigModel):
     def validate_deployment_and_limits(self) -> SegmentationSettings:
         from image_correction.qwen_client import validate_base_url
 
-        validate_base_url(
-            self.base_url,
-            allow_remote_endpoint=self.allow_remote_endpoint,
-        )
+        for url in endpoint_urls(self.endpoints):
+            validate_base_url(url, allow_remote_endpoint=self.allow_remote_endpoint)
         if self.end_to_end_deadline_seconds > SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS:
             raise ValueError(
                 "segmentation worker startup plus request deadline exceeds the 600 s "
@@ -2547,6 +2605,7 @@ class LocalEditorSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object, info: ValidationInfo) -> object:
+        value = refuse_endpoint_list(value, label="local editor")
         if not isinstance(value, Mapping):
             return value
         # Also refuses a pre-B3 recorded projection: that evidence is stale, never reinterpreted.
@@ -3604,6 +3663,7 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        value = refuse_endpoint_list(value, label="OpenAI Images Edit")
         if not isinstance(value, Mapping):
             return value
         if value.get("model_variant") == "qwen-image-2.1" and not {
@@ -3963,6 +4023,11 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     gemini_concurrency_evidence_sha256: str | None = None
     gemini_reference_evidence_path: str | None = None
     gemini_reference_evidence_sha256: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_endpoint_list_input(cls, value: object) -> object:
+        return refuse_endpoint_list(value, label="editor route")
 
     @field_validator(
         "model_id",
@@ -4898,7 +4963,10 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     protocol_revision: Literal["openai-3.13.0"] | None
     backend_revision: str | None
     endpoint_route: Literal["/embeddings"] | None
-    base_url: str | None
+    # R3-SERVICE-RESOURCES S3: the replicas of an external embedding service (``base_url`` is an
+    # input alias for one URL; ``base_url: null`` or an empty list means a managed service).
+    endpoints: tuple[EndpointEntry, ...]
+    dispatch: DispatchSettings | None
     allow_remote_endpoint: StrictBool
     service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
@@ -4922,6 +4990,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        value = endpoint_alias_input(value, label="knowledge embedding")
         if not isinstance(value, Mapping):
             return value
         refuse_removed_resource_keys(value, EMBEDDING_REMOVED_RESOURCE_KEYS, "knowledge embedding")
@@ -4929,6 +4998,11 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         if missing:
             raise ValueError("knowledge embedding profile must declare every setting explicitly")
         return value
+
+    @property
+    def base_url(self) -> str | None:
+        """The one URL of a single-endpoint section; several are read from ``endpoints``."""
+        return single_endpoint_url(self.endpoints, label="knowledge embedding")
 
     @property
     def device_ids(self) -> tuple[str, ...] | None:
@@ -4956,8 +5030,23 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> KnowledgeEmbeddingSettings:
-        validate_ca_bundle_setting(
-            self.tls_ca_bundle_file, base_url=self.base_url, label="knowledge embedding"
+        urls = endpoint_urls(self.endpoints) or (None,)
+        for url in urls:
+            validate_ca_bundle_setting(
+                self.tls_ca_bundle_file, base_url=url, label="knowledge embedding"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_endpoint_block(self) -> KnowledgeEmbeddingSettings:
+        check_dispatch_block(
+            self.endpoints,
+            self.dispatch,
+            label="knowledge embedding",
+            retry_class="pure_compute",
+            max_endpoints=None,
+            transport_retries=self.transport_retries,
+            canonical=canonical_service_endpoint,
         )
         return self
 
@@ -4983,7 +5072,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             self.protocol_revision,
             self.backend_revision,
             self.endpoint_route,
-            self.base_url,
+            self.endpoints or None,
+            self.dispatch,
             self.service_api_key_file,
             self.capability_evidence_path,
             self.capability_evidence_sha256,
@@ -5033,8 +5123,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             raise ValueError("external embedding requires every protocol setting")
         if not self.allow_remote_endpoint:
             raise ValueError("external embedding requires remote endpoint approval")
-        assert self.base_url is not None
-        validate_base_url(self.base_url, allow_remote_endpoint=True)
+        for url in endpoint_urls(self.endpoints):
+            validate_base_url(url, allow_remote_endpoint=True)
         validate_openai_model_identifier(self.model)
         assert self.backend_revision is not None
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.backend_revision):
@@ -7637,11 +7727,13 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     The metric calls only the versioned ``POST /v1/embeddings`` route with the receiver's
     service key, a direct ``.secrets`` child. A loopback IP literal may use plain HTTP;
     every other host needs HTTPS and the explicit remote approval. ``model`` is the served
-    model name the service checks. ``max_attempts`` counts transport attempts of one
-    idempotent call and ``total_deadline_seconds`` bounds all of them.
+    model name the service checks. ``endpoints`` are the replicas of the service (``base_url``
+    is an input alias for one URL); ``dispatch.max_endpoint_attempts`` counts all attempts of
+    one idempotent call across them and ``total_deadline_seconds`` bounds all of them.
     """
 
-    base_url: str = Field(min_length=1, max_length=2_048)
+    endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
+    dispatch: DispatchSettings
     allow_remote_endpoint: StrictBool
     api_key_file: str = Field(min_length=1, max_length=4_096)
     tls_ca_bundle_file: str | None
@@ -7649,7 +7741,6 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
     read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
     total_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    max_attempts: StrictInt = Field(ge=1, le=5)
     retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
     max_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
 
@@ -7658,11 +7749,20 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
+        value = refuse_removed_max_attempts(value, label=cls._label)
+        value = endpoint_alias_input(value, label=cls._label)
         if not isinstance(value, Mapping):
             return value
         if set(cls.model_fields) - set(value):
             raise ValueError(f"{cls._label} must declare every setting explicitly")
         return value
+
+    @property
+    def base_url(self) -> str:
+        """The one URL of a single-endpoint client; several are read from ``endpoints``."""
+        url = single_endpoint_url(self.endpoints, label=self._label)
+        assert url is not None
+        return url
 
     @field_validator("api_key_file")
     @classmethod
@@ -7673,12 +7773,22 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_client(self) -> Self:
         label = self._label
-        normalized = validate_knowledge_client_url(
-            self.base_url, allow_remote_endpoint=self.allow_remote_endpoint, label=label
+        for url in endpoint_urls(self.endpoints):
+            normalized = validate_knowledge_client_url(
+                url, allow_remote_endpoint=self.allow_remote_endpoint, label=label
+            )
+            if normalized != url:
+                raise ValueError(f"{label} endpoint URL must be in canonical form")
+            validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=url, label=label)
+        check_dispatch_block(
+            self.endpoints,
+            self.dispatch,
+            label=label,
+            retry_class="pure_compute",
+            max_endpoints=None,
+            transport_retries=None,
+            canonical=canonical_service_endpoint,
         )
-        if normalized != self.base_url:
-            raise ValueError(f"{label} base_url must be in canonical form")
-        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label=label)
         values = (
             self.connect_timeout_seconds,
             self.read_timeout_seconds,
@@ -7687,7 +7797,9 @@ class GenerationDinoClientSettings(FrozenConfigModel):
         )
         if any(not math.isfinite(value) for value in values):
             raise ValueError(f"{label} timeouts must be finite")
-        if self.total_deadline_seconds <= self.retry_backoff_seconds * (self.max_attempts - 1):
+        if self.total_deadline_seconds <= self.retry_backoff_seconds * (
+            self.dispatch.max_endpoint_attempts - 1
+        ):
             raise ValueError(f"{label} deadline cannot cover its retries")
         return self
 
@@ -9576,16 +9688,22 @@ class RuntimeSettings(FrozenConfigModel):
             ".secrets",
         )
         for destination in _loopback_outbound_destinations(self):
-            base_url = getattr(destination, "base_url", None)
-            if base_url is None:
-                continue
-            ca_file = getattr(destination, "tls_ca_bundle_file", None)
-            _require_loopback_test_endpoint(
-                base_url,
-                key_file=getattr(destination, "service_api_key_file", None),
-                ca_file=ca_file,
+            # A destination with an ``endpoints`` list is checked entry by entry.
+            urls = (
+                endpoint_urls(destination.endpoints)
+                if hasattr(destination, "endpoints")
+                else tuple(
+                    url for url in (getattr(destination, "base_url", None),) if url is not None
+                )
             )
-            if ca_file is not None:
+            ca_file = getattr(destination, "tls_ca_bundle_file", None)
+            for base_url in urls:
+                _require_loopback_test_endpoint(
+                    base_url,
+                    key_file=getattr(destination, "service_api_key_file", None),
+                    ca_file=ca_file,
+                )
+            if urls and ca_file is not None:
                 ca_parts = tuple(
                     part.casefold() for part in PurePosixPath(ca_file.replace("\\", "/")).parts
                 )
@@ -10406,13 +10524,11 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("automatic review cannot use non-production editor routes")
         occupied_ports: set[int] = set()
         for base_url in (
-            self.vision.base_url if self.vision is not None else None,
-            segmentation.base_url,
-            self.editor.local.base_url if self.editor.local is not None else None,
+            *(endpoint_urls(self.vision.endpoints) if self.vision is not None else ()),
+            *endpoint_urls(segmentation.endpoints),
+            *((self.editor.local.base_url,) if self.editor.local is not None else ()),
             *(local.base_url for local in self.editor.local_services.values()),
         ):
-            if base_url is None:
-                continue
             parsed = urlsplit(base_url)
             if parsed.hostname in {"127.0.0.1", "::1"} and parsed.port is not None:
                 occupied_ports.add(parsed.port)
@@ -10446,7 +10562,10 @@ class RuntimeSettings(FrozenConfigModel):
 
         bindings: list[tuple[str | None, str | None]] = []
         if self.vision is not None:
-            bindings.append((self.vision.base_url, self.vision.service_api_key_file))
+            bindings.extend(
+                (url, self.vision.service_api_key_file)
+                for url in endpoint_urls(self.vision.endpoints)
+            )
         connections = (
             {
                 name: VisionSettings.model_validate(item)
@@ -10456,11 +10575,15 @@ class RuntimeSettings(FrozenConfigModel):
             else {}
         )
         bindings.extend(
-            (connection.base_url, connection.service_api_key_file)
+            (url, connection.service_api_key_file)
             for connection in connections.values()
+            for url in endpoint_urls(connection.endpoints)
         )
         if self.segmentation is not None:
-            bindings.append((self.segmentation.base_url, self.segmentation.service_api_key_file))
+            bindings.extend(
+                (url, self.segmentation.service_api_key_file)
+                for url in endpoint_urls(self.segmentation.endpoints)
+            )
         locals_ = [self.editor.local, *self.editor.local_services.values()]
         bindings.extend(
             (local.base_url, local.service_api_key_file) for local in locals_ if local is not None
@@ -10474,7 +10597,9 @@ class RuntimeSettings(FrozenConfigModel):
         )
         if self.knowledge is not None:
             embedding = self.knowledge.embedding
-            bindings.append((embedding.base_url, embedding.service_api_key_file))
+            bindings.extend(
+                (url, embedding.service_api_key_file) for url in endpoint_urls(embedding.endpoints)
+            )
         owned: list[tuple[str | None, tuple[object, ...]]] = [
             (key_file, ("outbound", *_outbound_listener(base_url)))
             for base_url, key_file in bindings
@@ -10544,8 +10669,9 @@ class RuntimeSettings(FrozenConfigModel):
         dino_client = None if pipeline is None else pipeline.acceptance.dino
         if dino_client is not None:
             # GEN-SELECT-ACCEPT: the DINO identity client sends the DINO receiver's key.
-            owned.append(
-                (dino_client.api_key_file, ("outbound", *_outbound_listener(dino_client.base_url)))
+            owned.extend(
+                (dino_client.api_key_file, ("outbound", *_outbound_listener(url)))
+                for url in endpoint_urls(dino_client.endpoints)
             )
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
@@ -11041,8 +11167,9 @@ class RuntimeSettings(FrozenConfigModel):
         occupied_ports: set[int] = set()
         service_locations: list[tuple[str, str]] = []
         if self.segmentation is not None:
-            service_locations.append(
-                (self.segmentation.deployment_mode, self.segmentation.base_url)
+            service_locations.extend(
+                (self.segmentation.deployment_mode, url)
+                for url in endpoint_urls(self.segmentation.endpoints)
             )
         if self.editor.local is not None:
             service_locations.append(

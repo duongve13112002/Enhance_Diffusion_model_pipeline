@@ -3609,6 +3609,19 @@ Detail, audit rows and checks: `tasks/R3_SERVICE_RESOURCES_TASK.md`, `## Batch 5
 - **Hash scopes.** The root `signals` block changes `config_sha256` of all 48 profiles (nine golden digests re-pinned); source edits stale the evidence scopes listed in the S1 report.
 - **Not run.** Live HTTP behind a real load balancer, GPU, H200, Linux runs, the full suite. Metrics text is an unmeasured format assumption.
 
+## 2026-10-17 R3-SERVICE-RESOURCES S3 client endpoints and dispatch (R-254, R-255, R-261; decisions 315, 371, 373, 413; pending PM acceptance)
+
+Detail, audit rows and checks: `tasks/R3_SERVICE_RESOURCES_TASK.md`, `## Batch 10: S3 report`. Rules: `contracts/README.md` (client side).
+
+- **State machine, no I/O.** `client_dispatch.py` holds readings, cooldowns, in-flight counts and identity per endpoint and answers `send`, `probe`, `wait` or `stop`; the three HTTP clients and the two SDK dispatchers (`sdk_dispatch.py`) do the I/O themselves, so the pool starts no thread or task. Decisions stay the pure functions of S0 (`next_attempt`, `choose_endpoint`). Rejected: a background poller (a thread to stop, and a reading is only needed when a call is made).
+- **Evidence-bound sections keep one URL (PM Q1).** Editor routes and `GenerationClientSettings` hash their `base_url`; the job client binds a service identity. They take one endpoint (the first two refuse `endpoints`/`dispatch` by name). A second replica there needs an evidence re-binding task.
+- **`max_attempts` is gone (PM Q2).** `dispatch.max_endpoint_attempts` is the only total; the `le=5` ceiling went with it. Behaviour (polish round 1, PM decision pending user review): after 502/504 or a lost reply (ambiguous) an idempotent `pure_compute` call (the DINO client) is re-sent up to `dispatch.max_endpoint_attempts`, with no source cap on ambiguous re-sends (decision 315); each re-send prefers an endpoint that was not ambiguous for the call and goes back to one only when every endpoint was, so one endpoint retries itself as before S3. A `paid` or non-idempotent call still stops at its first ambiguous attempt and a job submission still goes back to its own endpoint with its own idempotency key. A connect error or connect timeout is `not_sent` in the VLM, embedding, SAM 3 and DINO clients (`client_dispatch.connect_failed` accepts the `httpx` 0.28.1 and `httpx2` 2.12.0 classes, because openai 3.13.0 raises `httpx2`; httpcore and httpcore2 raise both only while the connection opens, before any request byte is written); the generation job client keeps every transport error `ambiguous` (same endpoint, same key), and a pool timeout, write or read timeout and reset stay `ambiguous` everywhere.
+- **Default cooldown only where a choice exists.** With one endpoint or `readings: none` the profile cooldown would only delay the caller's own backoff, so it applies when the pool polls; a server `Retry-After` is honoured everywhere.
+- **Identity baseline is sticky.** The first identified endpoint in list order fixes the identity; a later endpoint that differs is excluded for the client's life (a restart re-reads). Rejected: majority vote (needs all replicas up).
+- **Embedding evidence stays bound to the first endpoint** (probe and service-info evidence name `base_url`); other replicas are used after an identity match only.
+- **Hash scopes.** `endpoints`/`dispatch` change `config_sha256` of every committed profile with a client section (nine golden digests re-pinned, old/new prefixes beside each pin); source edits stale the evidence scopes listed in the S3 report.
+- **Not run.** Live multi-replica run, GPU, H200, Linux runs, the full suite.
+
 ## 2026-10-17 R3-SERVICE-RESOURCES S2 graceful drain (R-254, R-255, R-261; decisions 315, 336, 371, 373; PM decisions on Q1-Q5 pending user review; pending PM acceptance)
 
 Detail, audit rows and checks: `tasks/R3_SERVICE_RESOURCES_TASK.md`, `## Batch 7: S2 report`. Wire: `contracts/README.md` (Drain).

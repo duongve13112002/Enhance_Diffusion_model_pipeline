@@ -1454,7 +1454,7 @@ def _replace_block_values(
     return text[:begin] + block + text[stop:]
 
 
-_VLM_BASE_URL_PATTERN = re.compile(r"^  base_url: https?://[^/:\s]+:(\d+)(?:/\S*)?$", re.MULTILINE)
+_VLM_BASE_URL_PATTERN = re.compile(r"^  - url: https?://[^/:\s]+:(\d+)(?:/\S*)?$", re.MULTILINE)
 
 
 def _vlm_port(base_text: str) -> int:
@@ -1467,7 +1467,7 @@ def _vlm_port(base_text: str) -> int:
         raise VastHostError("base profile has no vision block") from error
     matches = _VLM_BASE_URL_PATTERN.findall(block)
     if len(matches) != 1:
-        raise VastHostError("base profile vision.base_url needs exactly one explicit port")
+        raise VastHostError("base profile vision.endpoints needs exactly one explicit port")
     return int(matches[0])
 
 

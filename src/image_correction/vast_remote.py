@@ -1572,7 +1572,7 @@ def render_local_profile(
         "\nvision:\n",
         "\nsegmentation:\n",
         {
-            "base_url": _tunnel_url(vlm),
+            "- url": _tunnel_url(vlm),
             "service_api_key_file": secrets_ref,
             "model_alias": identity.model_id,
             "quantization_variant": identity.quantization,

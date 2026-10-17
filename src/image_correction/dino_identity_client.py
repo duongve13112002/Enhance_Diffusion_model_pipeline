@@ -8,13 +8,16 @@ held in memory and never appears in an error, a log line or a ``repr``. The endp
 rules (a loopback IP literal may use plain HTTP, every other host needs HTTPS and the
 explicit remote approval) are enforced by ``GenerationDinoClientSettings``.
 
-Every received byte is bounded while streaming. Retries are bounded by ``max_attempts``
-and happen only for transport errors and 429/502/503/504. The whole call (connect, send,
-every retry and the body read) is bounded by one wall-clock deadline: the earlier of
-``total_deadline_seconds`` and the caller's job deadline, enforced around each attempt
-because the httpx ``read`` timeout limits one chunk, not the body. Any failure is a fixed,
-non-sensitive error code; the caller treats the metric as unavailable and never changes a
-verdict because of it.
+Every received byte is bounded while streaming. Attempts are bounded by
+``dispatch.max_endpoint_attempts`` and follow the pool's rules (``client_dispatch``): a
+429/503 or a failed connect (including a connect timeout) may be retried; a 502/504 or a lost
+reply is ambiguous, so an idempotent call is re-sent, to an endpoint not yet ambiguous for the
+call or, with none left (a single endpoint), to one of them, until the total is used. The
+whole call (connect, send, every retry and the body read) is bounded by one wall-clock
+deadline: the earlier of ``total_deadline_seconds`` and the caller's job deadline, enforced
+around each attempt because the httpx ``read`` timeout limits one chunk, not the body. Any
+failure is a fixed, non-sensitive error code; the caller treats the metric as unavailable
+and never changes a verdict because of it.
 """
 
 from __future__ import annotations
@@ -32,6 +35,15 @@ from typing import Any
 
 import httpx
 
+from image_correction.client_dispatch import (
+    PROBE_BODY_MAX_BYTES,
+    DispatchRun,
+    DispatchStep,
+    connect_failed,
+    probe_body,
+    ready_url,
+    service_info_url,
+)
 from image_correction.config import (
     ConfigurationError,
     GenerationDinoClientSettings,
@@ -39,9 +51,12 @@ from image_correction.config import (
     outbound_ca_forbidden_secret_root,
     project_service_secret_loader,
 )
+from image_correction.endpoint_identity import dino_identity_of
+from image_correction.endpoint_settings import build_pool
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import OutboundTlsError, client_verify, resolve_ca_bundle
 from image_correction.secrets import SecretLoadError
+from image_correction.service_dispatch import AttemptOutcome
 
 # Protocol-bound: the versioned DINO route and protocol marker served by dino_server.py.
 DINO_EMBEDDINGS_ROUTE = "/v1/embeddings"
@@ -49,6 +64,8 @@ DINO_PROTOCOL_HEADER = "x-dino-protocol"
 DINO_PROTOCOL_VERSION = "dino-v1"
 # Protocol-bound: the statuses that may be retried; every other status ends the call.
 _RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
+# Protocol-bound: the statuses a DINO service answers before it started any work.
+_REFUSAL_STATUSES = frozenset({429, 503})
 # Protocol-bound: the error-code grammar of the DINO error body.
 _ERROR_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # Protocol-bound: the RFC 6750 b64token grammar the receiver accepts.
@@ -125,6 +142,15 @@ class DinoIdentityClient:
         self._transport = transport
         self._monotonic = monotonic
         self._sleep = sleep
+        # Deterministic embedding: a pure-compute call; the profile says whether a lost reply
+        # may be re-sent (``dispatch.idempotent``, up to ``dispatch.max_endpoint_attempts``).
+        self._pool = build_pool(
+            settings.endpoints,
+            settings.dispatch,
+            retry_class="pure_compute",
+            identity_of=dino_identity_of,
+            clock=monotonic,
+        )
 
     def __repr__(self) -> str:
         return "DinoIdentityClient(base_url=<configured>, authorization=<redacted>)"
@@ -151,7 +177,6 @@ class DinoIdentityClient:
         if deadline_monotonic is not None:
             deadline = min(deadline, float(deadline_monotonic))
         client_kwargs: dict[str, Any] = {
-            "base_url": settings.base_url,
             "follow_redirects": False,
             "trust_env": False,
             "timeout": httpx.Timeout(
@@ -183,48 +208,119 @@ class DinoIdentityClient:
             # Identity encoding keeps the decoded byte count equal to the wire count.
             "Accept-Encoding": "identity",
         }
+        run = self._pool.run(deadline)
         last_code = "dino_unavailable"
-        for attempt in range(settings.max_attempts):
+        failed_at: float | None = None
+        while True:
+            step = run.step()
+            if step.kind == "wait":
+                assert step.until is not None
+                await self._sleep(max(step.until - self._monotonic(), 0.0))
+                continue
+            if step.kind == "probe":
+                await self._probe(client, run, step)
+                continue
+            if step.kind == "stop":
+                if step.reason == "deadline_exceeded" or self._monotonic() >= deadline:
+                    raise DinoIdentityClientError("deadline_exceeded")
+                raise DinoIdentityClientError(last_code)
+            assert step.url is not None
+            if failed_at is not None:
+                # The profile's backoff counts from the failed attempt (a longer cooldown or
+                # ``Retry-After`` wait already elapsed inside the run).
+                pause = min(
+                    settings.retry_backoff_seconds - (self._monotonic() - failed_at),
+                    deadline - self._monotonic(),
+                )
+                if pause > 0:
+                    try:
+                        await self._sleep(pause)
+                    except BaseException:
+                        # Cancelled before anything was sent: release the reservation.
+                        run.abandon(step.url)
+                        raise
             remaining = deadline - self._monotonic()
             if remaining <= 0:
+                run.finish(step.url, "not_sent")
                 raise DinoIdentityClientError("deadline_exceeded")
-            if attempt:
-                pause = min(settings.retry_backoff_seconds, remaining)
-                if pause > 0:
-                    await self._sleep(pause)
-                remaining = deadline - self._monotonic()
-                if remaining <= 0:
-                    raise DinoIdentityClientError("deadline_exceeded")
             timeout = httpx.Timeout(
                 min(settings.read_timeout_seconds, remaining),
                 connect=min(settings.connect_timeout_seconds, remaining),
             )
+            outcome: AttemptOutcome = "ambiguous"
+            retry_after: str | None = None
             try:
                 # The httpx timeouts are per phase and per chunk; this bounds the attempt as
                 # a whole, so a peer that trickles its body cannot outlive the deadline.
                 async with asyncio.timeout(remaining) as scope:
                     async with client.stream(
                         "POST",
-                        DINO_EMBEDDINGS_ROUTE,
+                        step.url + DINO_EMBEDDINGS_ROUTE,
                         content=body,
                         headers=headers,
                         timeout=timeout,
                     ) as response:
                         if response.status_code == 200:
-                            return await _read_success(response, settings.max_response_bytes)
+                            result = await _read_success(response, settings.max_response_bytes)
+                            outcome = "completed"
+                            return result
                         code = await _read_error_code(response)
                         if response.status_code not in _RETRYABLE_STATUSES:
+                            outcome = "completed"
                             raise DinoIdentityClientError(code)
                         last_code = code
+                        failed_at = self._monotonic()
+                        # 429 and 503 are admission refusals; a 502 or 504 may follow work.
+                        if response.status_code in _REFUSAL_STATUSES:
+                            outcome = "refused_before_start"
+                            retry_after = response.headers.get("retry-after")
             except DinoIdentityClientError:
                 raise
             except TimeoutError:
                 if scope.expired():
                     raise DinoIdentityClientError("deadline_exceeded") from None
                 last_code = "dino_unavailable"
-            except (httpx.TimeoutException, httpx.TransportError):
+                failed_at = self._monotonic()
+            except (httpx.TimeoutException, httpx.TransportError) as error:
+                if connect_failed(error):
+                    outcome = "not_sent"
                 last_code = "dino_unavailable"
-        raise DinoIdentityClientError(last_code)
+                failed_at = self._monotonic()
+            finally:
+                run.finish(step.url, outcome, retry_after)
+
+    async def _probe(self, client: httpx.AsyncClient, run: DispatchRun, step: DispatchStep) -> None:
+        """One bounded ``/ready`` or service-info read; anything unreadable is unknown."""
+        assert step.url is not None and step.probe is not None and step.timeout is not None
+        target = ready_url(step.url) if step.probe == "ready" else service_info_url(step.url)
+        try:
+            async with asyncio.timeout(step.timeout):
+                async with client.stream(
+                    "GET",
+                    target,
+                    headers={
+                        "Authorization": self._authorization.decode("ascii"),
+                        "Accept": "application/json",
+                        "Accept-Encoding": "identity",
+                    },
+                    timeout=httpx.Timeout(step.timeout),
+                ) as response:
+                    raw = await _read_probe(response)
+                    run.probe_done(
+                        step.url,
+                        step.probe,
+                        response.status_code,
+                        probe_body(raw),
+                        response.headers.get("retry-after"),
+                    )
+        except (TimeoutError, httpx.TimeoutException, httpx.TransportError):
+            run.probe_failed(step.url)
+        except DinoIdentityClientError:
+            run.probe_done(step.url, step.probe, 0, None)
+        except BaseException:
+            # A cancelled caller proves nothing about the endpoint; free the probe slot.
+            run.abandon_probe(step.url)
+            raise
 
 
 def dino_identity_client_from_settings(
@@ -291,6 +387,10 @@ async def _read_bounded(response: httpx.Response, limit: int) -> bytes:
         if len(data) > limit:
             raise DinoIdentityClientError("response_too_large")
     return bytes(data)
+
+
+async def _read_probe(response: httpx.Response) -> bytes:
+    return await _read_bounded(response, PROBE_BODY_MAX_BYTES)
 
 
 async def _read_success(response: httpx.Response, limit: int) -> tuple[bytes, str]:

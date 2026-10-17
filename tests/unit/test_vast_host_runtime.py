@@ -353,7 +353,7 @@ def test_a_runtime_port_equal_to_the_vlm_port_is_refused_when_the_profile_is_der
     """Review note: the base profile's managed VLM listens on 8080; no runtime may take it."""
 
     base = (ROOT / "configs/dev.yaml").read_text(encoding="utf-8")
-    assert "base_url: http://127.0.0.1:8080/v1" in base.split("\nsegmentation:\n")[0]
+    assert "  - url: http://127.0.0.1:8080/v1" in base.split("\nsegmentation:\n")[0]
     clash = load_host_profile(_write_profile(tmp_path / "p.json", **{f"runtime_flags.{key}": 8080}))
     with pytest.raises(VastHostError, match=rf"{key}.*VLM port 8080"):
         vast_host.render_vast_profile(base, clash)

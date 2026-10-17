@@ -319,10 +319,6 @@ _PREFLIGHT = (
 )
 _WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served path imports it"
 _RETRIEVAL = "R3-CONCEPT-RETRIEVAL evaluation, driven by scripts/retrieval_eval; no served path"
-_SERVICE_RESOURCES = (
-    "R3-SERVICE-RESOURCES B0/S0 shared types and pure checks; services adopt them in later "
-    "batches (remove the row when a served path imports the module)"
-)
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
     ("concept_cards", _RETRIEVAL),
@@ -347,7 +343,6 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("sam_count_sweep_profile", _SWEEP),
     ("sam_mask_rle", _SWEEP),
     ("sam_phrase_variants", _SWEEP),
-    ("service_dispatch", _SERVICE_RESOURCES),
     (
         "store_interfaces",
         "R3-SERVICE-RESOURCES S4 structural Protocols, checked by mypy only; a shared store "
@@ -1587,10 +1582,10 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "",
         (
             "generation_http_client.GenerationHttpClientSettings.api_key_file",
-            "generation_http_client.GenerationHttpClientSettings.base_url",
             "generation_http_client.GenerationHttpClientSettings.connect_timeout_seconds",
+            "generation_http_client.GenerationHttpClientSettings.dispatch",
+            "generation_http_client.GenerationHttpClientSettings.endpoints",
             "generation_http_client.GenerationHttpClientSettings.expected_service_id",
-            "generation_http_client.GenerationHttpClientSettings.max_attempts",
             "generation_http_client.GenerationHttpClientSettings.max_image_bytes",
             "generation_http_client.GenerationHttpClientSettings.max_receipt_bytes",
             "generation_http_client.GenerationHttpClientSettings.read_timeout_seconds",

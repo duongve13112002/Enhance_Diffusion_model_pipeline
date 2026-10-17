@@ -831,16 +831,16 @@ def validate_loopback_dependencies(resolved: ResolvedRuntimeSettings, route: Rou
     # cannot launch an external profile. Never accept a second, nominal owner.
     if any(item.command is ServeCommand.VLM for item in route.owned_services):
         raise WP8DependencyError()
-    if vision.deployment_mode == "external" and _loopback_endpoint(vision.base_url):
+    if vision.deployment_mode == "external" and any(
+        _loopback_endpoint(entry.url) for entry in vision.endpoints
+    ):
         raise WP8DependencyError()
 
     knowledge = runtime.knowledge
     if knowledge is not None and knowledge.enabled:
         embedding = knowledge.embedding
-        if (
-            embedding.provider == "openai_embeddings"
-            and embedding.base_url is not None
-            and _loopback_endpoint(embedding.base_url)
+        if embedding.provider == "openai_embeddings" and any(
+            _loopback_endpoint(entry.url) for entry in embedding.endpoints
         ):
             raise WP8DependencyError()
 

@@ -20,7 +20,11 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
-from tests.config_factories import generation_acceptance_payload, generation_dino_client_payload
+from tests.config_factories import (
+    endpoint_dispatch_payload,
+    generation_acceptance_payload,
+    generation_dino_client_payload,
+)
 from tests.unit.test_generation_retrieval_config import _two_clients_payload
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,26 +67,47 @@ def test_each_acceptance_field_takes_a_non_default_value(field: str, value: obje
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("base_url", "https://dino.example.org:9443"),
         ("model", "facebook/dinov3-vits16-pretrain-lvd1689m"),
         ("connect_timeout_seconds", 5.0),
         ("read_timeout_seconds", 90.0),
         ("total_deadline_seconds", 300.0),
-        ("max_attempts", 4),
         ("retry_backoff_seconds", 2.0),
         ("max_response_bytes", 4_194_304),
         ("api_key_file", ".secrets/other-dino.key"),
     ],
 )
 def test_each_dino_client_field_takes_a_non_default_value(field: str, value: object) -> None:
-    extra: dict[str, object] = {}
-    if field == "base_url":
-        extra["allow_remote_endpoint"] = True
-    client = _dino(**{field: value}, **extra)
+    client = _dino(**{field: value})
     assert getattr(client, field) == value
-    settings = _acceptance(dino=generation_dino_client_payload(**{field: value}, **extra))
+    settings = _acceptance(dino=generation_dino_client_payload(**{field: value}))
     assert settings.dino is not None and getattr(settings.dino, field) == value
     assert settings != _acceptance()
+
+
+def test_the_dino_endpoint_and_attempt_total_take_non_default_values() -> None:
+    url = "https://dino.example.org:9443"
+    client = _dino(base_url=url, allow_remote_endpoint=True, max_attempts=9)
+    assert client.base_url == url and client.dispatch.max_endpoint_attempts == 9
+    settings = _acceptance(
+        dino=generation_dino_client_payload(base_url=url, allow_remote_endpoint=True)
+    )
+    assert settings.dino is not None and settings.dino.base_url == url
+    assert settings != _acceptance()
+
+
+def test_the_dino_client_takes_several_endpoints_and_a_removed_key_is_refused_by_name() -> None:
+    payload = generation_dino_client_payload()
+    payload["endpoints"] = [{"url": "http://127.0.0.1:8095"}, {"url": "http://127.0.0.1:8096"}]
+    payload["dispatch"] = endpoint_dispatch_payload(readings="service_signals", idempotent=True)
+    client = GenerationDinoClientSettings.model_validate(payload)
+    assert [entry.url for entry in client.endpoints] == [
+        "http://127.0.0.1:8095",
+        "http://127.0.0.1:8096",
+    ]
+    removed = generation_dino_client_payload()
+    removed["max_attempts"] = 3
+    with pytest.raises(ValidationError, match="max_attempts was removed"):
+        GenerationDinoClientSettings.model_validate(removed)
 
 
 def test_a_remote_dino_service_with_a_ca_bundle_is_accepted() -> None:
@@ -138,7 +163,8 @@ def test_every_acceptance_field_must_be_declared(field: str) -> None:
 @pytest.mark.parametrize(
     "field",
     [
-        "base_url",
+        "endpoints",
+        "dispatch",
         "allow_remote_endpoint",
         "api_key_file",
         "tls_ca_bundle_file",
@@ -146,7 +172,6 @@ def test_every_acceptance_field_must_be_declared(field: str) -> None:
         "connect_timeout_seconds",
         "read_timeout_seconds",
         "total_deadline_seconds",
-        "max_attempts",
         "retry_backoff_seconds",
         "max_response_bytes",
     ],
@@ -205,9 +230,8 @@ def test_acceptance_refuses_invalid_values(updates: dict[str, Any], message: str
         ({"total_deadline_seconds": 3_601.0}, "total_deadline_seconds"),
         ({"total_deadline_seconds": float("nan")}, "total_deadline_seconds"),
         ({"retry_backoff_seconds": -0.1}, "retry_backoff_seconds"),
-        ({"max_attempts": 0}, "max_attempts"),
-        ({"max_attempts": 6}, "max_attempts"),
-        ({"max_attempts": True}, "max_attempts"),
+        ({"max_attempts": 0}, "max_endpoint_attempts"),
+        ({"max_attempts": True}, "max_endpoint_attempts"),
         ({"max_response_bytes": 1_023}, "max_response_bytes"),
         ({"max_response_bytes": 268_435_457}, "max_response_bytes"),
         (
