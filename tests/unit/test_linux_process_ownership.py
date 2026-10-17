@@ -825,7 +825,7 @@ def test_supervisor_rewrites_parent_and_excludes_control_fd_mock(monkeypatch) ->
 class StopHarness:
     """Scripted lock, control socket and guardian under one controllable clock."""
 
-    def __init__(self, monkeypatch, replies: list[bytes]) -> None:
+    def __init__(self, monkeypatch, replies: list[bytes | BaseException]) -> None:
         self.clock = [0.0]
         self.bounds: list[tuple[str, float]] = []
         self.replies = iter(replies)
@@ -849,7 +849,10 @@ class StopHarness:
 
             def recv(self, _bound):
                 harness.clock[0] += 0.02
-                return next(harness.replies)
+                reply = next(harness.replies)
+                if isinstance(reply, BaseException):
+                    raise reply  # A scripted socket error at this point of the stream.
+                return reply
 
             def close(self):
                 pass
@@ -1013,6 +1016,84 @@ def test_a_missing_done_proof_still_latches_as_absent_mock(monkeypatch) -> None:
         harness.process.stop(timeout=0.4)
     assert harness.process._unverified_reason is not None
     assert not harness.process.cleanup_verified
+
+
+def peer_reset() -> ConnectionResetError:
+    return ConnectionResetError(errno.ECONNRESET, "Connection reset by peer")
+
+
+def call_with_deadline_room(process: ownership.LinuxOwnedProcess, method: str) -> object:
+    if method == "stop":
+        return process.stop(timeout=0.4)
+    return call_proof_method(process, method)
+
+
+# R3-CI-FIX14: the stream a healthy guardian leaves queued for each proof reader.
+CERTIFYING_STREAMS = {
+    "poll": [DONE_FRAME],
+    "wait": [DONE_FRAME],
+    "stop": [b'{"kind":"stopping"}\n', DONE_FRAME],
+}
+
+
+@pytest.mark.parametrize(
+    "method,position",
+    [
+        pytest.param(method, position, id=f"{method}-reset_before_frame_{position}")
+        for method, frames in CERTIFYING_STREAMS.items()
+        for position in range(len(frames))
+    ],
+)
+def test_a_peer_reset_before_a_queued_proof_still_certifies_mock(
+    monkeypatch, method: str, position: int
+) -> None:
+    # Linux reports ECONNRESET once on the next recv when the guardian closed its end with a
+    # command (stop, ids) still unread in its queue, ahead of the frames it had already sent.
+    # The reset says nothing about those frames: the queued terminal proof must still certify.
+    frames: list[bytes | BaseException] = list(CERTIFYING_STREAMS[method])
+    frames.insert(position, peer_reset())
+    harness = StopHarness(monkeypatch, frames)
+    call_with_deadline_room(harness.process, method)
+    assert harness.process.cleanup_verified and harness.process._unverified_reason is None
+    assert harness.process.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "method,reply",
+    [
+        ("process_ids", b'{"kind":"ids","ids":[101]}\n'),
+        ("terminate", b'{"kind":"stopping"}\n'),
+        ("kill", b'{"kind":"stopping"}\n'),
+    ],
+)
+def test_a_peer_reset_before_a_reply_is_not_a_latch_mock(monkeypatch, method, reply) -> None:
+    harness = StopHarness(monkeypatch, [peer_reset(), reply])
+    call_with_deadline_room(harness.process, method)
+    assert harness.process._unverified_reason is None
+
+
+@pytest.mark.parametrize("method", PROOF_METHODS)
+def test_a_peer_reset_followed_by_no_proof_still_latches_as_absent_mock(
+    monkeypatch, method
+) -> None:
+    # Fail closed: the reset is tolerated only so queued frames can be read. Without a done
+    # frame behind it the proof is absent, exactly as for a plain EOF.
+    harness = StopHarness(monkeypatch, [peer_reset(), b""])
+    with pytest.raises(ProcessOwnershipError, match="proof is absent"):
+        call_with_deadline_room(harness.process, method)
+    assert harness.process._unverified_reason is not None
+    assert not harness.process.cleanup_verified
+
+
+@pytest.mark.parametrize("method", PROOF_METHODS)
+def test_a_second_peer_reset_latches_the_owner_mock(monkeypatch, method) -> None:
+    harness = StopHarness(monkeypatch, [peer_reset(), peer_reset(), DONE_FRAME])
+    with pytest.raises(ProcessOwnershipError, match="reset"):
+        call_with_deadline_room(harness.process, method)
+    assert harness.process._unverified_reason is not None
+    assert not harness.process.cleanup_verified
+    with pytest.raises(ProcessOwnershipError, match="permanently unverified"):
+        call_with_deadline_room(harness.process, method)
 
 
 def test_public_wait_without_a_shorter_caller_timeout_keeps_the_ownership_error_mock(
