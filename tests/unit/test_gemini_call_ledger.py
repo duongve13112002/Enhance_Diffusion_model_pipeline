@@ -800,7 +800,9 @@ def test_legacy_wal_bootstrap_waits_only_within_configured_budget(
                 project_root,
                 path,
                 planner_limit=6,
-                busy_timeout_ms=500,
+                # The blocker is released after about 50 ms; the rest of the budget must cover
+                # the bootstrap on a slow runner (R3-CI-FIX15).
+                busy_timeout_ms=5_000,
                 sqlite_policy=TEST_SQLITE_POLICY,
                 image_edit_limit=5,
             )
@@ -1536,14 +1538,16 @@ def test_ledger_consumes_nondefault_busy_timeout(project_root, project_tmp) -> N
     ledger = GeminiCallLedger(
         project_root,
         project_tmp / "gemini-timeout.sqlite3",
-        busy_timeout_ms=321,
+        # Non-default, yet far above the first bootstrap's wall time: the bootstrap shares this
+        # one deadline (R3-CI-FIX15).
+        busy_timeout_ms=4_321,
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
     )
     with closing(ledger._connect()) as connection:
         row = connection.execute("PRAGMA busy_timeout").fetchone()
-    assert row == (321,)
+    assert row == (4_321,)
 
     with pytest.raises(ValueError, match="busy timeout"):
         GeminiCallLedger(
