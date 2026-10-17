@@ -65,6 +65,7 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 
 ## Recent entries
 
-Archived: 2026-10-16 entries (unmutated mutant runs, CI shard stall) in [entries-20261016](archive/LESSONS_LEARNED-entries-20261016.md); the CI-FIX16 entry (three batches green alone, red together) in [entries-20261017](archive/LESSONS_LEARNED-entries-20261017.md).
+Archived: 2026-10-16 entries in [entries-20261016](archive/LESSONS_LEARNED-entries-20261016.md); CI-FIX16 and CI-FIX17 (full text) in [entries-20261017](archive/LESSONS_LEARNED-entries-20261017.md).
 
-- **2026-10-17 CI-FIX17, exact float sleeps pass on Windows, fail on Ubuntu.** Symptom: 8 retry tests asserted `sleeps == [0.5]` and got `[0.49996...]` on Linux. Cause: the retry pause is the backoff minus the time since the failure, read from a real `time.monotonic()`; the Windows clock is too coarse to move between the two reads. Prevention: a test that asserts a duration computed from a clock injects a fake clock through the client's `monotonic`/`clock` seam; with no seam it uses `pytest.approx(..., abs=)` far below the smallest wrong value. Sweep: `rg "(sleeps?|slept|delays?|waits|timeouts?)\b.*== *\[?\d+\.\d"` over `tests/`.
+- **2026-10-17 CI-FIX17, exact float sleeps:** a test asserting a clock-derived duration injects a fake clock via the client's `monotonic`/`clock` seam, else `pytest.approx(abs=)` far below the smallest wrong value; sweep `rg "(sleeps?|slept|delays?|waits|timeouts?)\b.*== *\[?\d+\.\d"` over `tests/`.
+- **2026-10-17 CI-FIX18, S6 merge tests missed two files:** a hand-written `_FakePool` lacked the new `pool.load_reading()` call (11 `test_wp12_vlm` tests), and the harness-spawned `dino_server` had no origin check (`test_process_origin`). Prevention: when a merge adds a call on a collaborator, run `rg -l "<method or class>" tests` and every fake of it; a new `-m image_correction.<module>` spawn adds `test_process_origin`.

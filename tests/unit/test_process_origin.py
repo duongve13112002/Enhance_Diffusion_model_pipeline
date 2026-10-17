@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import io
 import os
 import re
@@ -164,3 +165,22 @@ def test_every_spawned_project_module_refuses_another_origin() -> None:
             assert guard in text, module
         else:
             assert "child_origin_refusal(" in text or "require_parent_origin()" in text, module
+
+
+@pytest.mark.parametrize("module", ["image_correction.dino_server", "image_correction.ocr_server"])
+def test_a_harness_spawned_server_front_refuses_another_origin_before_parsing(
+    module: str, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cold-start harness starts these fronts; another origin ends them with exit 2."""
+
+    front = importlib.import_module(module)
+    log = io.StringIO()
+    monkeypatch.setattr(origin.sys, "stderr", log)
+    monkeypatch.setenv(PARENT_PACKAGE_ROOT, str(project_tmp))
+    assert front.main([]) == 2
+    assert log.getvalue().startswith("process_origin_refused: ")
+    # Run directly by an operator (no parent named): the argument parser answers instead.
+    monkeypatch.delenv(PARENT_PACKAGE_ROOT, raising=False)
+    with pytest.raises(SystemExit) as parsed:
+        front.main([])
+    assert parsed.value.code == 2
