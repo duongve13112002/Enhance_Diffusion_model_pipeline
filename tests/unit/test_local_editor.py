@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -638,9 +638,49 @@ def test_sdxl_allocator_cap_failures_are_typed_editor_errors(project_tmp: Path) 
 
     broken = cuda_allocator_double()
     broken.get_device_properties = probe_raises
-    assert _cap_failure(project_tmp, broken).code == "setup_required"
+    probe_failure = _cap_failure(project_tmp, broken)
+    assert probe_failure.code == "setup_required"
+    # The generic setup error keeps the original failure as its cause, so a log names it.
+    assert isinstance(probe_failure.__cause__, RuntimeError)
+    assert "invalid device ordinal" in str(probe_failure.__cause__)
     # Budget 7 GiB plus reserve 0 exceeds a 4 GiB board; a retained allocation is refused.
     assert _cap_failure(project_tmp, cuda_allocator_double(total=4 << 30)).code == (
         "resource_limited"
     )
     assert _cap_failure(project_tmp, cuda_allocator_double(allocated=1)).code == "resource_limited"
+
+
+def test_sdxl_cpu_config_never_reaches_the_allocator_cap(project_tmp: Path) -> None:
+    queried: list[str] = []
+
+    def forbidden(name: str) -> Callable[..., object]:
+        def call(*_args: object) -> object:
+            queried.append(name)
+            raise AssertionError(f"a CPU config must not call torch.cuda.{name}")
+
+        return call
+
+    cuda = cuda_allocator_double()
+    for name in ("memory_allocated", "get_device_properties", "set_per_process_memory_fraction"):
+        setattr(cuda, name, forbidden(name))
+    torch = SimpleNamespace(
+        backends=fake_precision_backends(), float32="fp32", Generator=object, cuda=cuda
+    )
+    backend = SdxlDiffusersBackend(
+        backend_config(
+            project_tmp,
+            device="cpu",
+            gpu_id=None,
+            dtype="float32",
+            enable_model_cpu_offload=False,
+        ),
+        pipeline_loader=lambda *_args, **_kwargs: SimpleNamespace(
+            vae=SimpleNamespace(enable_tiling=lambda: None, enable_slicing=lambda: None),
+            to=lambda device: queried.append(f"to:{device}"),
+        ),
+        torch_loader=lambda: torch,  # type: ignore[arg-type,return-value]
+    )
+
+    backend.load()
+
+    assert queried == ["to:cpu"]

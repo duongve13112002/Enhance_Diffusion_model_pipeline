@@ -39,7 +39,7 @@ from image_correction.resources import (
     read_tf32,
     torch_tf32_scope,
 )
-from tests.support.precision import configured_cudnn, precision_backends
+from tests.support.precision import configured_cudnn, cuda_allocator_double, precision_backends
 from tests.support.resource_profiles import gpu_resource_overrides
 from tests.unit.test_editor_safetensors import _package
 from tests.unit.test_local_editor import backend_config
@@ -247,6 +247,16 @@ def test_strict_sdxl_loader_separates_dtype_variant_and_applies_flags(
         monkeypatch.setattr(
             torch.cuda, "is_bf16_supported", lambda *, including_emulation: not including_emulation
         )
+        # The B3 allocator cap queries and sets the real CUDA allocator; a CPU-only Torch
+        # raises there and a GPU host would get a real cap. Labelled double, no device touched.
+        fractions: list[tuple[float, int]] = []
+        allocator = cuda_allocator_double(fractions)
+        for name in (
+            "memory_allocated",
+            "get_device_properties",
+            "set_per_process_memory_fraction",
+        ):
+            monkeypatch.setattr(torch.cuda, name, getattr(allocator, name))
         manifest, directory = fixture_snapshot(tmp_path, variant)
         pipeline = SimpleNamespace(
             vae=SimpleNamespace(),
@@ -284,6 +294,8 @@ def test_strict_sdxl_loader_separates_dtype_variant_and_applies_flags(
         backend = SdxlDiffusersBackend(config, pipeline_loader=loader, torch_loader=lambda: torch)
         backend.load()
         assert read_tf32(torch) == before
+        # backend_config gives a CUDA config the 7 GiB budget and no reserve on an 8 GiB double.
+        assert fractions == [((7 << 30) / (8 << 30), 0)]
         backend._torch = None  # This CPU loader double owns no CUDA allocation.
         backend.unload()
 

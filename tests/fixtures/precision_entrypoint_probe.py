@@ -113,9 +113,19 @@ if entrypoint in ("embedding_server", "cli"):
         from image_correction.knowledge_runtime import assemble_embedding_service_settings
 
         _, embedding_api = assemble_embedding_service_settings(resolved)
-        # declaration=None: the double holds no gpu-lease/2 declaration to retract.
-        server.compose_managed_embedding_service = lambda *args: SimpleNamespace(
-            app=None, api_settings=embedding_api, security=security, declaration=None
+        from image_correction.service_drain import DrainController
+
+        # The real composition dataclass, so a field added to it fails here at construction
+        # instead of as an AttributeError in the entrypoint. declaration=None: the double
+        # holds no gpu-lease/2 declaration to retract. The drain is a real controller (the
+        # listener double never serves, so its deadline is never used).
+        server.compose_managed_embedding_service = lambda *args: server.ManagedEmbeddingComposition(
+            app=None,
+            service=None,  # type: ignore[arg-type]  # Never reached: the listener is a double.
+            api_settings=embedding_api,
+            security=security,  # type: ignore[arg-type]  # Only uvicorn_kwargs() is read.
+            declaration=None,
+            drain=DrainController(deadline_seconds=1),
         )
         server.run_listener = listener
 
