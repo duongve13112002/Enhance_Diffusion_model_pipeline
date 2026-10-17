@@ -471,6 +471,7 @@ IMPLEMENTATION_FILES = (
     "visual_composition.py",
     "visual_verifier.py",
     "vlm_evidence.py",
+    "vlm_backend.py",
     "vlm_gateway.py",
     "vlm_identity.py",
     "vlm_prompts.py",

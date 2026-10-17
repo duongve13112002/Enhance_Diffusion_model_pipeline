@@ -145,6 +145,9 @@ vision:
     lease_timeout_seconds: 60.0
     host_service_set: null
   resource_probe_timeout_seconds: 5.0
+  # S5: declared sizing of an attached vLLM or SGLang server; null for managed llama.cpp
+  # (sized by server_parallel_slots, context_size and resources) and for external endpoints.
+  backend: null
   service: null
 segmentation:
   backend: transformers_sam3

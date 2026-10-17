@@ -9,7 +9,7 @@ only when ``next_attempt`` allows it (a paid call is never re-sent after an ambi
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -133,11 +133,13 @@ def drive(
     pin: str | None = None,
     max_steps: int = 400,
     after_send: Callable[[str], None] | None = None,
+    exclude: Container[str] = (),
 ) -> Log:
     """Run one call to its end; waits advance the fake clock to the step's ``until``.
 
     ``after_send`` runs after each attempt is recorded, so a test can change a replica's
-    reading between two attempts of the same call.
+    reading between two attempts of the same call. An attempt on an endpoint in ``exclude`` is
+    finished with ``exclude_for_call`` (the gateway said its backend serves another model).
     """
     log = Log()
     deadline = clock.t + deadline_in
@@ -167,7 +169,7 @@ def drive(
             node.received += 1
             outcome, advice = node.sends.pop(0) if node.sends else ("completed", None)
             log.events.append(("send", step.url, outcome))
-            run.finish(step.url, outcome, advice)
+            run.finish(step.url, outcome, advice, exclude_for_call=step.url in exclude)
             if after_send is not None:
                 after_send(step.url)
             if outcome == "completed":
@@ -722,6 +724,65 @@ def test_an_abandoned_probe_frees_the_probe_slot_at_once() -> None:
     assert not pool._slots[step.url].probing
 
 
+# --- an endpoint excluded for the call (S5 integration: backend_identity_mismatch) ---------
+
+
+@pytest.mark.parametrize("outcome", ["refused_before_start", "ambiguous"])
+def test_a_lone_endpoint_excluded_for_the_call_is_never_sent_to_again(outcome: Any) -> None:
+    clock = Clock()
+    pool = make_pool((A,), clock=clock, readings="none", idempotent=True, attempts=4)
+    excluded = Node(sends=[(outcome, None)] * 4)
+    log = drive(pool, {A: excluded}, clock, exclude={A})
+    assert log.sends() == [(A, outcome)] and excluded.received == 1
+    assert log.stop() == ("unknown_outcome" if outcome == "ambiguous" else "no_endpoint")
+    # The control: the same script without the exclusion is retried up to the profile total.
+    control = Node(sends=[(outcome, None)] * 4)
+    assert len(drive(pool, {A: control}, clock).sends()) == 4
+
+
+@pytest.mark.parametrize("outcome", ["refused_before_start", "ambiguous"])
+def test_a_call_moves_on_from_an_excluded_endpoint_to_another_one(outcome: Any) -> None:
+    clock = Clock()
+    nodes = {A: Node(sends=[(outcome, None)] * 3), B: Node()}
+    pool = make_pool(clock=clock, idempotent=True, policy="ordered", attempts=4)
+    log = drive(pool, nodes, clock, exclude={A})
+    assert log.sends() == [(A, outcome), (B, "completed")]
+    assert nodes[A].received == 1
+
+
+def test_a_call_whose_every_endpoint_is_excluded_stops_instead_of_waiting() -> None:
+    clock = Clock()
+    nodes = {A: Node(sends=[("ambiguous", None)] * 3), B: Node(sends=[("ambiguous", None)] * 3)}
+    pool = make_pool(clock=clock, idempotent=True, policy="ordered", attempts=6)
+    start = clock.t
+    log = drive(pool, nodes, clock, exclude={A, B})
+    assert log.sends() == [(A, "ambiguous"), (B, "ambiguous")]
+    assert log.stop() == "unknown_outcome" and clock.t - start < COOLDOWN
+
+
+def test_the_exclusion_belongs_to_one_call_and_the_endpoint_serves_the_next() -> None:
+    clock = Clock()
+    nodes = {A: Node(sends=[("refused_before_start", None)]), B: Node(sends=[("not_sent", None)])}
+    pool = make_pool(clock=clock, policy="ordered", attempts=4)
+    log = drive(pool, nodes, clock, exclude={A, B})
+    assert log.sends() == [(A, "refused_before_start"), (B, "not_sent")]
+    assert log.stop() == "no_endpoint"
+    # The pool did not mark either endpoint excluded: after their cooldown the next call uses A.
+    assert drive(pool, nodes, clock).sends() == [(A, "completed")]
+
+
+@pytest.mark.parametrize("retry_class", ["paid", "job_submission"])
+def test_an_exclusion_never_widens_what_a_paid_call_or_a_job_may_do(retry_class: Any) -> None:
+    clock = Clock()
+    nodes = {A: Node(sends=[("not_sent", None)]), B: Node()}
+    pool = make_pool(clock=clock, retry_class=retry_class, policy="ordered", attempts=4)
+    log = drive(pool, nodes, clock, exclude={A})
+    # Both classes go back only to the endpoint that took the proven-unsent attempt; once that
+    # one is excluded nothing is left, and the other endpoint is never offered the call.
+    assert log.sends() == [(A, "not_sent")] and log.stop() == "no_endpoint"
+    assert nodes[B].received == 0
+
+
 # --- public ready (service-info carries the capacity) -----------------------------------
 
 
@@ -753,6 +814,9 @@ class Scenario:
     outcomes: tuple[tuple[AttemptOutcome, str | None], ...]
     bad_identity: tuple[bool, ...]
     pinned: bool
+    # S5 integration: a failed attempt on these endpoints is finished ``exclude_for_call`` (the
+    # gateway's ``backend_identity_mismatch``): no later send of the call goes to them.
+    mismatch: tuple[bool, ...]
 
 
 @st.composite
@@ -774,6 +838,7 @@ def scenarios(draw: st.DrawFn) -> Scenario:
         outcomes=tuple(draw(st.lists(outcome, min_size=0, max_size=6))),
         bad_identity=tuple(draw(st.booleans()) for _ in urls),
         pinned=retry_class == "job_submission" and draw(st.booleans()),
+        mismatch=tuple(draw(st.booleans()) for _ in urls),
     )
 
 
@@ -804,6 +869,7 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
     cooling: dict[str, float] = {}
     read_at: dict[str, float] = {}
     sent_since: dict[str, int] = {}
+    excluded_urls: set[str] = set()
     completed = stopped = False
     for _ in range(600):
         step = run.step()
@@ -825,6 +891,7 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
             assert url in scenario.urls
             if pin is not None:
                 assert url == pin  # a pinned run never leaves its endpoint
+            assert url not in excluded_urls, "sent to an endpoint the call excluded"
             assert clock.t >= cooling.get(url, 0.0), "sent to an endpoint that is cooling down"
             if len(scenario.urls) > 1:
                 assert url not in run.excluded()
@@ -836,7 +903,9 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
                 # when every endpoint that may still be used has been (one rule for one or
                 # many endpoints; the profile total is the only other bound).
                 tried = {u for u, o, _ in sends if o == "ambiguous"}
-                usable = [u for u in scenario.urls if u not in run.excluded()]
+                usable = [
+                    u for u in scenario.urls if u not in run.excluded() and u not in excluded_urls
+                ]
                 assert all(u in tried for u in usable), "re-sent to a tried endpoint early"
             sent_since[url] = sent_since.get(url, 0) + 1
             outcome, advice = script.pop(0) if script else ("completed", None)
@@ -850,7 +919,15 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
                 cooling[url] = clock.t + (COOLDOWN if advised is None else advised)
             if outcome != "completed":
                 read_at.pop(url, None)  # the pool drops a reading the endpoint just contradicted
-            run.finish(url, outcome, advice if outcome == "refused_before_start" else None)
+            exclude = outcome != "completed" and scenario.mismatch[scenario.urls.index(url)]
+            if exclude:
+                excluded_urls.add(url)
+            run.finish(
+                url,
+                outcome,
+                advice if outcome == "refused_before_start" else None,
+                exclude_for_call=exclude,
+            )
             if outcome == "completed":
                 completed = True
                 break
@@ -860,6 +937,7 @@ def test_property_no_run_breaks_a_dispatch_invariant(scenario: Scenario) -> None
     else:
         raise AssertionError("the run did not end")
     assert completed != stopped
+    assert set(run.excluded_for_call) == excluded_urls
     assert len(sends) <= scenario.attempts
     ambiguous_at = [i for i, (_, outcome, _) in enumerate(sends) if outcome == "ambiguous"]
     if ambiguous_at:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -31,12 +31,16 @@ from image_correction.client_dispatch import (
 from image_correction.endpoint_settings import DispatchSettings
 from image_correction.outbound_tls import client_verify
 from image_correction.service_dispatch import AttemptOutcome
+from image_correction.service_signals import BACKEND_MISMATCH_CODE
 
 _T = TypeVar("_T")
 # Protocol-bound: the service-signals/1 admission refusals, sent before any work started.
 _REFUSAL_STATUSES = frozenset({429, 503})
 # Protocol-bound: gateway and gateway-timeout answers may follow work that already ran.
 _AMBIGUOUS_STATUSES = frozenset({502, 504})
+# Protocol-bound: the statuses the attached gateway answers ``backend_identity_mismatch`` with
+# (503 before the request was forwarded, 502 on a backend answer).
+_MISMATCH_STATUSES = frozenset({502, 503})
 
 
 def classify_sdk_failure(error: BaseException) -> tuple[AttemptOutcome | None, str | None]:
@@ -47,6 +51,12 @@ def classify_sdk_failure(error: BaseException) -> tuple[AttemptOutcome | None, s
     connect or connect timeout (:func:`connect_failed`, checked first because the SDK reports
     both a connect timeout and a read timeout as ``APITimeoutError``) proves nothing was
     sent. Every other failure is a definite answer and is surfaced unchanged by the caller.
+
+    The attached VLM gateway's codes (S5) need no extra outcome: ``service_starting`` is a 503
+    with ``Retry-After``, so it is a refusal whose advice the pool honours up to the call's
+    deadline; ``backend_identity_mismatch`` is a 503 (before any work) or a 502 (on an answer)
+    without ``Retry-After``, classified like any 503 or 502 here, and
+    :func:`is_backend_mismatch` additionally excludes the endpoint for the rest of the call.
     """
 
     from openai import APIConnectionError, APIStatusError, APITimeoutError
@@ -61,6 +71,25 @@ def classify_sdk_failure(error: BaseException) -> tuple[AttemptOutcome | None, s
     if isinstance(error, (APITimeoutError, APIConnectionError, TimeoutError)):
         return "ambiguous", None
     return None, None
+
+
+def is_backend_mismatch(error: BaseException) -> bool:
+    """Whether ``error`` is the gateway saying its backend serves another model or release.
+
+    The attached VLM gateway (S5) answers 503 before any work or 502 on a chat answer with the
+    error code ``backend_identity_mismatch``. That is a configuration fault no wait clears, so
+    the endpoint is excluded for the rest of the call: it is never retried, and another
+    endpoint is used only as the call's retry class allows (``next_attempt``). The code is
+    read only from a 502 or 503 status error whose body is the gateway's ``{"error": {"code"}}``
+    shape as the SDK parses it.
+    """
+
+    from openai import APIStatusError
+
+    if not isinstance(error, APIStatusError) or error.status_code not in _MISMATCH_STATUSES:
+        return False
+    body = error.body
+    return isinstance(body, Mapping) and body.get("code") == BACKEND_MISMATCH_CODE
 
 
 def build_sdk_pool(
@@ -137,6 +166,7 @@ class SyncSdkDispatcher:
             assert step.url is not None
             outcome: AttemptOutcome = "ambiguous"
             retry_after: str | None = None
+            mismatch = False
             try:
                 result = invoke(
                     step.url, min(timeout_seconds, max(deadline - self._clock(), 0.001))
@@ -147,13 +177,14 @@ class SyncSdkDispatcher:
                     outcome = "completed"
                     raise
                 outcome, retry_after = classified, advice
+                mismatch = is_backend_mismatch(error)
                 last_error = error
                 continue
             else:
                 outcome = "completed"
                 return result
             finally:
-                run.finish(step.url, outcome, retry_after)
+                run.finish(step.url, outcome, retry_after, exclude_for_call=mismatch)
 
     def _probe(self, run: DispatchRun, step: DispatchStep) -> None:
         import httpx
@@ -231,6 +262,7 @@ class AsyncSdkDispatcher:
             assert step.url is not None
             outcome: AttemptOutcome = "ambiguous"
             retry_after: str | None = None
+            mismatch = False
             try:
                 result = await invoke(
                     step.url, min(timeout_seconds, max(deadline - self._clock(), 0.001))
@@ -241,13 +273,14 @@ class AsyncSdkDispatcher:
                     outcome = "completed"
                     raise
                 outcome, retry_after = classified, advice
+                mismatch = is_backend_mismatch(error)
                 last_error = error
                 continue
             else:
                 outcome = "completed"
                 return result
             finally:
-                run.finish(step.url, outcome, retry_after)
+                run.finish(step.url, outcome, retry_after, exclude_for_call=mismatch)
 
     async def _probe(self, run: DispatchRun, step: DispatchStep) -> None:
         import httpx
