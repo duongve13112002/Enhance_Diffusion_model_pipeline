@@ -53,7 +53,7 @@ from image_correction.local_editor import (
     sdxl_native_prompt,
 )
 from tests.config_factories import make_sdxl_backend_config
-from tests.support.precision import precision_backends
+from tests.support.precision import cuda_allocator_double, precision_backends
 
 
 @pytest.fixture(autouse=True)
@@ -307,6 +307,7 @@ def completed_result(
 
 def test_sdxl_uses_exact_loader_options_and_one_real_list_batch(project_tmp: Path) -> None:
     calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    fractions: list[tuple[float, int]] = []
     generators: list[SimpleNamespace] = []
 
     class Generator:
@@ -358,7 +359,7 @@ def test_sdxl_uses_exact_loader_options_and_one_real_list_batch(project_tmp: Pat
         backends=fake_precision_backends(),
         float16="torch.float16",
         Generator=Generator,
-        cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
+        cuda=cuda_allocator_double(fractions),
     )
     backend = SdxlDiffusersBackend(
         backend_config(project_tmp),
@@ -393,6 +394,8 @@ def test_sdxl_uses_exact_loader_options_and_one_real_list_batch(project_tmp: Pat
     assert call["height"] == 6 and call["width"] == 8
     assert call["num_inference_steps"] == 4 and call["num_images_per_prompt"] == 1
     assert pipeline.offload == (0, "cuda")
+    # B3: the caching allocator is capped to budget / device total before the pipeline loads.
+    assert fractions == [(7 / 8, 0)]
     assert pipeline.vae.tiling and pipeline.vae.slicing
     assert [generator.device for generator in generators] == ["cuda:0", "cuda:0"]
     assert generators[0].seed != generators[1].seed
@@ -418,7 +421,7 @@ def test_sdxl_source_size_preserves_landscape_and_portrait_geometry(
         backends=fake_precision_backends(),
         float16="fp16",
         Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
-        cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
+        cuda=cuda_allocator_double(),
     )
     backend = SdxlDiffusersBackend(
         backend_config(
@@ -522,7 +525,7 @@ def test_sdxl_rejects_decoded_mask_geometry_and_reports_oom(project_tmp: Path) -
         backends=fake_precision_backends(),
         float16="fp16",
         Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
-        cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
+        cuda=cuda_allocator_double(),
     )
     oom = SdxlDiffusersBackend(
         backend_config(project_tmp),
@@ -599,7 +602,7 @@ def test_sdxl_rejects_a_prompt_the_text_encoder_would_truncate(project_tmp: Path
         backends=fake_precision_backends(),
         float16="fp16",
         Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
-        cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
+        cuda=cuda_allocator_double(),
     )
     backend = SdxlDiffusersBackend(
         backend_config(project_tmp),
@@ -610,3 +613,34 @@ def test_sdxl_rejects_a_prompt_the_text_encoder_would_truncate(project_tmp: Path
         backend.edit_batch((EditorWorkItem(make_request()),))
     assert captured.value.code == "prompt_too_long"
     assert calls == []
+
+
+def _cap_failure(project_tmp: Path, cuda: SimpleNamespace) -> LocalEditorError:
+    loads: list[object] = []
+    torch = SimpleNamespace(
+        backends=fake_precision_backends(), float16="fp16", Generator=object, cuda=cuda
+    )
+    backend = SdxlDiffusersBackend(
+        backend_config(project_tmp),
+        pipeline_loader=lambda *_args, **_kwargs: loads.append("load"),
+        torch_loader=lambda: torch,  # type: ignore[arg-type,return-value]
+    )
+    with pytest.raises(LocalEditorError) as captured:
+        backend.edit_batch((EditorWorkItem(make_request()),))
+    # The cap runs before the pipeline loader: a refused cap loads nothing.
+    assert loads == []
+    return captured.value
+
+
+def test_sdxl_allocator_cap_failures_are_typed_editor_errors(project_tmp: Path) -> None:
+    def probe_raises(_index: int) -> object:
+        raise RuntimeError("CUDA error: invalid device ordinal")
+
+    broken = cuda_allocator_double()
+    broken.get_device_properties = probe_raises
+    assert _cap_failure(project_tmp, broken).code == "setup_required"
+    # Budget 7 GiB plus reserve 0 exceeds a 4 GiB board; a retained allocation is refused.
+    assert _cap_failure(project_tmp, cuda_allocator_double(total=4 << 30)).code == (
+        "resource_limited"
+    )
+    assert _cap_failure(project_tmp, cuda_allocator_double(allocated=1)).code == "resource_limited"

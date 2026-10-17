@@ -163,17 +163,29 @@ def cap_worker_allocator(torch_module: Any, config: Sam3AdapterConfig) -> None:
         raise Sam3AdapterError("setup_required", "CUDA SAM 3 has no GPU budget.")
     index = int(config.device.split(":", 1)[1])
     cuda = torch_module.cuda
-    if cuda.memory_allocated(index) != 0:
+    # The loader runs outside the inference error mapping, so a CUDA call that fails here
+    # (bad ordinal, driver error) is typed as the adapter's setup error, never a raw RuntimeError.
+    try:
+        allocated = cuda.memory_allocated(index)
+        total = cuda.get_device_properties(index).total_memory
+    except (RuntimeError, ValueError, AssertionError):
+        raise Sam3AdapterError("setup_required", "The SAM 3 GPU could not be queried.") from None
+    if allocated != 0:
         raise Sam3AdapterError("out_of_memory", "The SAM 3 GPU allocator is not empty.")
-    total = cuda.get_device_properties(index).total_memory
     try:
         fraction = allocator_fraction(budget, reserve, total, device_total_bytes=total)
     except AdmissionError:
         raise Sam3AdapterError(
             "out_of_memory", "The SAM 3 GPU budget plus reserve exceeds the device."
         ) from None
-    cuda.set_per_process_memory_fraction(fraction, index)
-    if not admit_free(budget, reserve, cuda.mem_get_info(index)[0]):
+    try:
+        cuda.set_per_process_memory_fraction(fraction, index)
+        free = cuda.mem_get_info(index)[0]
+    except (RuntimeError, ValueError, AssertionError):
+        raise Sam3AdapterError(
+            "setup_required", "The SAM 3 GPU cap could not be applied."
+        ) from None
+    if not admit_free(budget, reserve, free):
         raise Sam3AdapterError(
             "out_of_memory", "Free GPU memory is below the SAM 3 budget plus reserve."
         )

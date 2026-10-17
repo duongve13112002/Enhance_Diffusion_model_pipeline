@@ -627,7 +627,8 @@ editor:
     worker_kill_seconds: 5.0
     worker_max_frame_bytes: 134217728
     warm_pool: null
-    # B3: 7 GiB fits the >= 7,240 MiB free of the recorded 8 GB runs (docs/editors.md); allocator peak unmeasured.
+    # B3: 7 GiB fits the >= 7,240 MiB free of the recorded 8 GB runs (docs/editors.md), a 72 MiB margin: any
+    # desktop use of the GPU above it refuses SDXL here. Allocator peak unmeasured.
     resources:
       device: cuda
       gpu_ids: [0]

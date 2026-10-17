@@ -43,6 +43,7 @@ from image_correction.resource_envelope import (
     HostMemory,
     ResourceAdmissionError,
     ResourceInventory,
+    ResourceProbeError,
     evaluate_resource_envelope,
 )
 from image_correction.resources import weellm_budget_gb
@@ -487,6 +488,52 @@ def test_the_supervisor_sizes_before_spawn_and_after_readiness(
     assert not supervisor.running
     if spawned:
         # A replica refused after readiness is stopped, not left running.
+        assert fake.events == ["terminate", "wait:0.5"]
+
+
+@pytest.mark.parametrize("failing_call", [1, 2])
+def test_a_failing_resource_probe_is_a_sizing_error_and_stops_the_child(
+    project_tmp: Path, failing_call: int
+) -> None:
+    config = service_config(project_tmp)
+    fake = FakeProcess()
+    spawned: list[object] = []
+    calls: list[int] = []
+
+    def factory(*_args: object, **_kwargs: object) -> FakeProcess:
+        spawned.append(fake)
+        return fake
+
+    def probe(_timeout: float, _include_gpus: bool) -> ResourceInventory:
+        calls.append(1)
+        if len(calls) == failing_call:
+            raise ResourceProbeError("NVIDIA GPU inventory probe failed.")
+        return ResourceInventory(
+            HostMemory(16 * GIB, 8 * GIB), (DeviceMemory(0, 8 * GIB, 8 * GIB),)
+        )
+
+    sizing = QwenReplicaSizing(
+        gpu_ids=(0,),
+        vram_budget_bytes={0: 3 * GIB},
+        vram_reserve_bytes=GIB,
+        ram_budget_bytes=4 * GIB,
+        probe_timeout_seconds=2.5,
+        inventory_probe=probe,
+    )
+    supervisor = QwenServerSupervisor(
+        project_paths(config),
+        config,
+        process_factory=factory,  # type: ignore[arg-type]
+        readiness_probe=lambda *_args: True,
+        sizing=sizing,
+    )
+    # Callers map only ``QwenServiceError``; a raw ``ResourceProbeError`` would escape them.
+    with pytest.raises(QwenSizingError) as caught:
+        supervisor.start()
+    assert caught.value.reason == "resource_limited"
+    assert len(spawned) == failing_call - 1
+    assert not supervisor.running
+    if spawned:
         assert fake.events == ["terminate", "wait:0.5"]
 
 

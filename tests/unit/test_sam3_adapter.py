@@ -631,6 +631,31 @@ def test_allocator_cap_uses_the_configured_budget_and_reserve(
     assert refused.value.code == "out_of_memory"
 
 
+@pytest.mark.parametrize(
+    "failing",
+    [
+        "memory_allocated",
+        "get_device_properties",
+        "set_per_process_memory_fraction",
+        "mem_get_info",
+    ],
+)
+def test_a_cuda_failure_while_capping_the_allocator_is_a_setup_error(
+    project_tmp: Path, failing: str
+) -> None:
+    torch_double = _AllocatorTorch([], free=4 << 30)
+
+    def broken(*_args: object) -> object:
+        raise RuntimeError("CUDA error: private device detail")
+
+    setattr(torch_double.cuda, failing, staticmethod(broken))
+    # The loader runs outside the inference error mapping, so a raw RuntimeError would escape.
+    with pytest.raises(Sam3AdapterError) as refused:
+        adapter_module.cap_worker_allocator(torch_double, _cuda_sam_config(project_tmp))
+    assert refused.value.code == "setup_required"
+    assert "private" not in str(refused.value)
+
+
 def test_a_ram_refusal_loads_no_weights(project_tmp: Path) -> None:
     loads: list[str] = []
 

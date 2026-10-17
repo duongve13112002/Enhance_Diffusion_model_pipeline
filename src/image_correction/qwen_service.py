@@ -32,7 +32,12 @@ from image_correction.gpu_lease import (
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.resource_admission import admit_free
-from image_correction.resource_envelope import ResourceInventoryProbe, discover_resource_inventory
+from image_correction.resource_envelope import (
+    ResourceInventory,
+    ResourceInventoryProbe,
+    ResourceProbeError,
+    discover_resource_inventory,
+)
 from image_correction.resources import (
     ResourceFootprint,
     ResourceManager,
@@ -259,10 +264,18 @@ class QwenReplicaSizing:
     probe_timeout_seconds: float
     inventory_probe: ResourceInventoryProbe = discover_resource_inventory
 
+    def _inventory(self, include_gpus: bool) -> ResourceInventory:
+        """Probe the board; a failed probe is a sizing refusal, the family callers map."""
+
+        try:
+            return self.inventory_probe(self.probe_timeout_seconds, include_gpus)
+        except ResourceProbeError:
+            raise QwenSizingError("resource_limited") from None
+
     def admit(self) -> dict[int, int]:
         """Refuse a start without room; return each GPU's board use before spawn."""
 
-        inventory = self.inventory_probe(self.probe_timeout_seconds, bool(self.gpu_ids))
+        inventory = self._inventory(bool(self.gpu_ids))
         if inventory.host.available_bytes < self.ram_budget_bytes:
             raise QwenSizingError("resource_limited")
         by_id = {item.device_id: item for item in inventory.devices}
@@ -281,7 +294,7 @@ class QwenReplicaSizing:
 
         if not self.gpu_ids:
             return
-        inventory = self.inventory_probe(self.probe_timeout_seconds, True)
+        inventory = self._inventory(True)
         by_id = {item.device_id: item for item in inventory.devices}
         for gpu in self.gpu_ids:
             device = by_id.get(gpu)

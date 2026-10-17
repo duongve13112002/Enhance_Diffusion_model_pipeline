@@ -22,6 +22,27 @@ def labelled_owner_marker(policy: bool, entrypoint: str, generation: int = 1) ->
     }
 
 
+def cuda_allocator_double(
+    fractions: list[tuple[float, int]] | None = None,
+    *,
+    total: int = 8 << 30,
+    allocated: int = 0,
+) -> SimpleNamespace:
+    """Labelled ``torch.cuda`` double for the B3 SDXL allocator cap (no device is touched)."""
+
+    def set_fraction(value: float, index: int) -> None:
+        if fractions is not None:
+            fractions.append((value, index))
+
+    return SimpleNamespace(
+        OutOfMemoryError=MemoryError,
+        empty_cache=lambda: None,
+        memory_allocated=lambda _index: allocated,
+        get_device_properties=lambda _index: SimpleNamespace(total_memory=total),
+        set_per_process_memory_fraction=set_fraction,
+    )
+
+
 def precision_backends(enabled: bool = False) -> SimpleNamespace:
     """Model the declared selector surface without changing real Torch state."""
     return SimpleNamespace(

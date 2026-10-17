@@ -47,7 +47,7 @@ from image_correction.qwen21_editor import (
     QWEN21_MAX_REFERENCE_IMAGES,
     QWEN21_PROMPT_RESERVED_TOKEN,
 )
-from tests.support.precision import precision_backends
+from tests.support.precision import cuda_allocator_double, precision_backends
 
 
 def with_transport(request: EditRequest, **fields: object) -> EditRequest:
@@ -79,7 +79,7 @@ def sdxl_backend(root: Path) -> tuple[SdxlDiffusersBackend, RecordingSdxlPipelin
         get_float32_matmul_precision=lambda: "highest",
         float16="torch.float16",
         Generator=FakeGenerator,
-        cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
+        cuda=cuda_allocator_double(),
     )
     backend = SdxlDiffusersBackend(
         sdxl_backend_config(root),
