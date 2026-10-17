@@ -1193,7 +1193,8 @@ def _support_preview_specs(
     service = segmentation.service
     if service is None or service.tls.mode != "none" or service.inbound_api_key_file is not None:
         raise WP8EvaluationError("WP8 preview requires a plain keyless owned SAM listener")
-    origin = url_origin(segmentation.base_url)
+    # The owned listener is one managed endpoint (a managed section is single-endpoint).
+    origin = url_origin(segmentation.endpoints[0].url)
     from .wp8_evaluation import _bind_origin
 
     if origin != _bind_origin(service.bind_host, service.port):

@@ -218,7 +218,10 @@ def _client_gate(owner: Any, payload: dict[str, Any]) -> None:
 
     assert "allow_remote_endpoint" in owner.model_fields
     owner.model_validate(payload)
-    remote = payload | {"base_url": REMOTE_URL}
+    # The DINO client names its URL as ``endpoints`` (R3 S3); the other clients keep ``base_url``.
+    remote = payload | (
+        {"endpoints": [{"url": REMOTE_URL}]} if "endpoints" in payload else {"base_url": REMOTE_URL}
+    )
     with pytest.raises(ValidationError, match=r"remote|explicit") as refusal:
         owner.model_validate(remote)
     assert owner.__name__ in str(refusal.value)

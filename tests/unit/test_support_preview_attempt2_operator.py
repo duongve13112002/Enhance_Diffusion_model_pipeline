@@ -55,7 +55,7 @@ async def no_sam_child(project_tmp, project_root, monkeypatch, kind):
         segmentation = data["segmentation"]
         segmentation.update(
             deployment_mode="external",
-            base_url="https://sam.example.invalid:443/v1",
+            endpoints=[{"url": "https://sam.example.invalid:443/v1"}],
             allow_remote_endpoint=True,
             service_api_key_file="./.secrets/test-owned-sam.key",
             service=None,

@@ -59,6 +59,7 @@ from .config import (
 from .correction_jobs import CorrectionJobState
 from .correction_jobs_api import CorrectionJobReceipt, CorrectionJobSubmissionEnvelope
 from .editor_concurrency_smoke import run_sdxl_editor_service_concurrency_smoke
+from .endpoint_settings import set_section_url
 from .images_edit_endpoint import IMAGES_EDIT_PATH
 from .images_edit_qualification import (
     MAX_POLL_MILLISECONDS,
@@ -1238,8 +1239,8 @@ def build_overlays(
     results: dict[str, Overlay] = {}
 
     def client(section: dict[str, Any], target: str, *, external: bool = False) -> None:
+        set_section_url(section, _endpoint(settings.bind_host, settings.ports[target]))
         section.update(
-            base_url=_endpoint(settings.bind_host, settings.ports[target]),
             tls_ca_bundle_file=ca,
             service_api_key_file=f".secrets/{target}-outbound.api-key",
             allow_remote_endpoint=external,
@@ -1309,7 +1310,7 @@ def build_overlays(
             if max(private_ports) > 65535 or set(private_ports) & set(settings.ports.values()):
                 raise LauncherError("setup_refused")
             # The gateway alone exposes HTTPS; its owned llama child is private loopback.
-            vision["base_url"] = f"http://127.0.0.1:{settings.vlm_private_port_base}/v1"
+            set_section_url(vision, f"http://127.0.0.1:{settings.vlm_private_port_base}/v1")
             vision["reasoning_evidence"]["output_directory"] = f"runs/{identifier}/vlm-evidence"
         elif service == "sam3":
             section = raw["segmentation"]

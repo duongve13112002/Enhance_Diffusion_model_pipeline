@@ -219,7 +219,7 @@ def _bind_dummy_reports(
         protocol="openai_embeddings",
         protocol_revision=embedding["protocol_revision"],
         endpoint_route=embedding["endpoint_route"],
-        base_url=embedding["base_url"],
+        base_url=embedding["endpoints"][0]["url"],
         model=embedding["model"],
         backend_revision=embedding["backend_revision"],
         dimensions=embedding["dimensions"],

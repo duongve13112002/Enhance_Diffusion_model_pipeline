@@ -409,11 +409,11 @@ def external_with_connection(**updates: Any) -> dict[str, Any]:
 
 
 def test_connection_cannot_share_a_key_with_another_listener() -> None:
-    other = external_with_connection(base_url="https://qwen-b.internal.example:8443/v1")
+    other = external_with_connection(endpoints=[{"url": "https://qwen-b.internal.example:8443/v1"}])
     with pytest.raises(ValidationError, match="must not be shared"):
         RuntimeSettings.model_validate(other)
     distinct = external_with_connection(
-        base_url="https://qwen-b.internal.example:8443/v1",
+        endpoints=[{"url": "https://qwen-b.internal.example:8443/v1"}],
         service_api_key_file="./.secrets/qwen-service-b.api-key",
     )
     assert RuntimeSettings.model_validate(distinct).vlm is not None
@@ -425,7 +425,7 @@ def test_connection_cannot_share_a_key_with_another_listener() -> None:
 def test_connection_inbound_key_is_owned_per_connection() -> None:
     raw = profile_payload(SERVICE_VLM)
     managed = copy.deepcopy(raw["vision"])
-    managed["base_url"] = "http://127.0.0.1:8090/v1"
+    managed["endpoints"] = [{"url": "http://127.0.0.1:8090/v1"}]
     raw["vlm"]["connections"]["second"] = managed
     with pytest.raises(ValidationError, match="must not be shared"):
         RuntimeSettings.model_validate(raw)
@@ -438,7 +438,7 @@ def test_connection_inbound_key_is_owned_per_connection() -> None:
 def test_external_connections_join_the_loopback_destination_inventory() -> None:
     raw = loaded_payload("configs/dev.yaml")
     remote = loaded_payload(EXTERNAL)["vision"]
-    remote["base_url"] = "https://qwen-c.internal.example:8443/v1"
+    remote["endpoints"] = [{"url": "https://qwen-c.internal.example:8443/v1"}]
     remote["service_api_key_file"] = "./.secrets/qwen-service-c.api-key"
     raw["vlm"]["connections"]["remote"] = remote
     settings = RuntimeSettings.model_validate(raw)
@@ -446,7 +446,7 @@ def test_external_connections_join_the_loopback_destination_inventory() -> None:
     assert "https://qwen-c.internal.example:8443/v1" in urls
     # A managed connection is not an outbound destination.
     managed = loaded_payload("configs/dev.yaml")["vision"]
-    managed["base_url"] = "http://127.0.0.1:8091/v1"
+    managed["endpoints"] = [{"url": "http://127.0.0.1:8091/v1"}]
     raw["vlm"]["connections"] = {"managed": managed}
     only = RuntimeSettings.model_validate(raw)
     assert "http://127.0.0.1:8091/v1" not in {

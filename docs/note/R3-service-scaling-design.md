@@ -93,6 +93,8 @@ One shape for every service, taken from the OCR front; other services adopt it a
 
 ## 5. Client side: endpoint list, dispatch, retries (item 3)
 
+**Status (S3, implemented 2026-10-17; verification status: unit and contract tests with labelled doubles, no live multi-replica run).** The sketch below was built with these differences: an entry is `{url}` only (key, CA bundle and remote approval stay section-level); `dispatch` has seven required keys (`policy`, `readings: service_signals|none`, `idempotent`, `capacity_poll_seconds`, `capacity_ttl_seconds`, `cooldown_seconds`, `max_endpoint_attempts`; `max_attempts` and its ceiling are gone); readings are lazy (no background poller); several endpoints are used only after their keyed service-info identity equals the first identified endpoint's; the editor routes and `GenerationClientSettings` keep `base_url` and the job client accepts one endpoint because their URL is hashed evidence (a multi-endpoint form needs an evidence re-binding task, the pre-mortem's class 27 in its working definition "endpoint list outgrowing its evidence binding"; the number is not in the repository). Code and rules: `client_dispatch.py`, `sdk_dispatch.py`, [contracts/README.md](../../contracts/README.md).
+
 **Profile [P]** (every client section that has `base_url` today, `config.py:1075,1564,2196,6918`, plus the generation HTTP client):
 
 ```yaml

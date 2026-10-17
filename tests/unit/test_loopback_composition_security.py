@@ -46,6 +46,7 @@ from image_correction.config import (
     project_service_secret_loader,
     resolve_runtime_settings,
 )
+from image_correction.endpoint_settings import set_section_url
 from image_correction.secrets import SecretLoadError
 from image_correction.service_boundary import (
     ServiceBoundaryError,
@@ -1163,14 +1164,14 @@ def test_p4_outbound_destinations_are_refused(tmp_path: Path, url: str, field: s
     _root(tmp_path, "b3-one")
     raw = _profile("knowledge" if field == "knowledge" else "correction")
     if field == "vision":
-        raw["vision"]["base_url"] = url
+        set_section_url(raw["vision"], url)
     elif field == "segmentation":
-        raw["segmentation"]["base_url"] = url
+        set_section_url(raw["segmentation"], url)
     elif field == "images":
         for binding in raw["editor"]["openai_images_routes"].values():
             binding["base_url"] = url
     else:
-        raw["knowledge"]["embedding"]["base_url"] = url
+        set_section_url(raw["knowledge"]["embedding"], url)
     with pytest.raises((ValueError, ConfigurationError)):
         resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
 
@@ -1178,7 +1179,7 @@ def test_p4_outbound_destinations_are_refused(tmp_path: Path, url: str, field: s
 def test_p4_ipv6_loopback_destination_and_external_flag_semantics(tmp_path: Path) -> None:
     _root(tmp_path, "b3-one")
     raw = _profile("correction")
-    raw["vision"]["base_url"] = "https://[::1]:8443/v1"
+    set_section_url(raw["vision"], "https://[::1]:8443/v1")
     resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
     raw["vision"]["allow_remote_endpoint"] = False
     with pytest.raises(ValueError, match="remote endpoint approval"):
@@ -1238,7 +1239,7 @@ def _qwen_client_for(tmp_path: Path, base_url: str) -> Any:
     from image_correction.qwen_client import qwen_client_from_settings
 
     raw = _profile("correction")
-    raw["vision"]["base_url"] = base_url
+    set_section_url(raw["vision"], base_url)
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
     return qwen_client_from_settings(resolved, stage="base")
 
@@ -1256,6 +1257,13 @@ def qwen_material(tmp_path: Path) -> Any:
     return SimpleNamespace(authority=authority, scoped=scoped)
 
 
+def _sdk_client(transport: Any) -> Any:
+    """The OpenAI SDK client of a one-endpoint dispatching transport (sync or async)."""
+
+    (inner,) = transport._inner.values()
+    return inner._client
+
+
 def test_p5_outbound_qwen_tls_key_success_and_failures(
     tmp_path: Path, qwen_material: Any, monkeypatch: pytest.MonkeyPatch, caplog: Any
 ) -> None:
@@ -1268,7 +1276,7 @@ def test_p5_outbound_qwen_tls_key_success_and_failures(
     with loopback_server(_qwen_app(KEY, hits), **good) as base:
         client = _qwen_client_for(tmp_path, f"{base}/v1")
         try:
-            assert client._transport._client.models.list().data == []
+            assert _sdk_client(client._transport).models.list().data == []
             assert KEY not in repr(client)
         finally:
             client.close()
@@ -1279,7 +1287,7 @@ def test_p5_outbound_qwen_tls_key_success_and_failures(
         client = _qwen_client_for(tmp_path, f"{base}/v1")
         try:
             with pytest.raises(APIError) as caught:
-                client._transport._client.models.list()
+                _sdk_client(client._transport).models.list()
             assert getattr(caught.value, "status_code", None) == 401
             assert KEY not in str(caught.value) and KEY not in repr(caught.value)
         finally:
@@ -1296,7 +1304,7 @@ def test_p5_outbound_qwen_tls_key_success_and_failures(
             client = _qwen_client_for(tmp_path, f"{base}/v1")
             try:
                 with pytest.raises(APIError) as caught:
-                    client._transport._client.models.list()
+                    _sdk_client(client._transport).models.list()
                 assert "Connection" in type(caught.value).__name__, name
                 assert KEY not in str(caught.value)
             finally:
@@ -1308,7 +1316,7 @@ def test_p5_outbound_qwen_tls_key_success_and_failures(
         client = _qwen_client_for(tmp_path, base.replace("http:", "https:") + "/v1")
         try:
             with pytest.raises(APIError):
-                client._transport._client.models.list()
+                _sdk_client(client._transport).models.list()
         finally:
             client.close()
     assert plain == []
@@ -1330,7 +1338,7 @@ def test_p5_outbound_redirect_is_not_followed(tmp_path: Path, qwen_material: Any
             client = _qwen_client_for(tmp_path, f"{base}/v1")
             try:
                 with pytest.raises(APIError):
-                    client._transport._client.models.list()
+                    _sdk_client(client._transport).models.list()
             finally:
                 client.close()
     assert target_hits == []
@@ -1343,13 +1351,13 @@ def test_p5_async_qwen_uses_scoped_key(tmp_path: Path, qwen_material: Any) -> No
     good = _server_material(tmp_path, "async", qwen_material.authority)
     with loopback_server(_qwen_app(KEY, hits), **good) as base:
         raw = _profile("correction")
-        raw["vision"]["base_url"] = f"{base}/v1"
+        set_section_url(raw["vision"], f"{base}/v1")
         resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
 
         async def run() -> None:
             client = async_qwen_client_from_settings(resolved, stage="base")
             try:
-                await client._async_transport._client.models.list()
+                await _sdk_client(client._async_transport).models.list()
             finally:
                 await client.close()
 

@@ -366,8 +366,8 @@ async def test_request_is_the_dino_v1_pooled_float_contract_with_the_bearer_head
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [429, 502, 503, 504])
-async def test_retryable_statuses_are_retried_within_max_attempts(status: int) -> None:
+@pytest.mark.parametrize("status", [429, 503])
+async def test_refusals_before_start_are_retried_within_max_attempts(status: int) -> None:
     calls = {"n": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -379,6 +379,24 @@ async def test_retryable_statuses_are_retried_within_max_attempts(status: int) -
     client = _client("m", _mock(handler), max_attempts=3, retry_backoff_seconds=0.25)
     assert (await client.embed([_png("red")])).vectors == ((1.0,),)
     assert calls["n"] == 2 and client.slept == [0.25]  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [502, 504])
+async def test_a_gateway_answer_may_follow_work_and_a_lone_endpoint_is_not_retried(
+    status: int,
+) -> None:
+    # 502/504 are ambiguous: an idempotent pure-compute call may only move to ANOTHER endpoint
+    # (service_dispatch.next_attempt), and a one-entry list has none (S3 behaviour change).
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return _resp(status, json={"error": {"code": "service_busy"}})
+
+    with pytest.raises(DinoIdentityClientError) as caught:
+        await _client("m", _mock(handler), max_attempts=3).embed([_png("red")])
+    assert caught.value.code == "service_busy" and calls["n"] == 1
 
 
 @pytest.mark.asyncio

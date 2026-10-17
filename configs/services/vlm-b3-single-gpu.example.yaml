@@ -38,7 +38,16 @@ vision:
   protocol: openai_chat_completions
   runtime: llama_cpp
   deployment_mode: managed_local
-  base_url: http://127.0.0.1:8080/v1
+  endpoints:
+  - url: http://127.0.0.1:8080/v1
+  dispatch:
+    policy: least_loaded
+    readings: none
+    idempotent: false
+    capacity_poll_seconds: 5.0
+    capacity_ttl_seconds: 15.0
+    cooldown_seconds: 10.0
+    max_endpoint_attempts: 1
   tls_ca_bundle_file: null
   allow_remote_endpoint: false
   service_api_key_file: null

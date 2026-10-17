@@ -354,7 +354,11 @@ def test_correction_service_rejects_occupied_port_and_undercut_planner_deadline(
     [
         ("model", "another-embedding-model", "approved artifact"),
         ("snapshot_path", None, "requires every local setting"),
-        ("base_url", "https://embeddings.example/v1", "cannot claim an external endpoint"),
+        (
+            "endpoints",
+            [{"url": "https://embeddings.example/v1"}],
+            "cannot claim an external endpoint|need a dispatch block",
+        ),
         ("allow_download", False, "Extra inputs"),
         ("device_ids", ["CUDA0", "CUDA0"], r"no longer accepts device_ids .*resources\.gpu_ids"),
         ("worker_count", 2, r"no longer accepts worker_count .*resources\.workers_per_gpu"),
@@ -388,7 +392,7 @@ def test_embedding_aggregate_character_limit_cannot_undercut_one_input() -> None
         ("backend_revision", "invalid/revision", "revision must be explicit and bounded"),
         ("capability_evidence_sha256", "X" * 64, "SHA-256 is invalid"),
         ("allow_remote_endpoint", False, "requires remote endpoint approval"),
-        ("base_url", None, "requires every protocol setting"),
+        ("endpoints", [], "requires every protocol setting|dispatch needs endpoints"),
     ],
 )
 def test_external_embedding_profile_rejects_ambiguous_local_or_remote_identity(

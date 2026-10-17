@@ -1502,3 +1502,229 @@ Full suite (CI is canonical), Linux rows, GPU/H200/network/paid calls, a real so
 - **What was already done:** the table above; docs once (`contracts/README.md`, `implementation-notes.md`).
 - **What the next agent must do:** delta review of the changed lines only (`embedding_server.py` `_stop_owned` and cancel branch, `knowledge_api.py` cancel branch, `vlm_gateway.py` hand-off); the PM answers the editor `requests_active` question (wire change or the documented derived value) and dispatches Ubuntu CI.
 - **What must not be repeated:** the 1141-test run and the five mutants, unless the bytes change.
+
+## Batch 10: S3 Step 0
+
+Sonnet 5.5 implementer, worktree `r3-svcres-s3`, base `243939cd`; decisions 315, 371, 373, 413, 336; R-254, R-255, R-261. Read-only inspection only: nothing in `src/`, `tests/`, `configs/`, `contracts/` or `docs/` is changed; scratch `.tmp/s3/` (two tiny AST/YAML listers) is deleted at handoff. Not found in the repo: the text of pre-mortem class 27 (classes 13-17 are in the Tier 3-4 paragraph above, class 16 is named in the brief). I treat 27 as "an endpoint list that outgrows its evidence binding" (see Q1) and ask the PM to correct me.
+
+### 1. Unknowns and ranked questions (the default applies if the PM does not answer)
+
+| # | Question | Evidence | Default |
+|---|---|---|---|
+| Q1 | **Evidence-bound URLs.** Editor `local`, `local_services`, `services`, `openai_images_routes` and the generation `client` bind one URL into capability and qualification evidence and into listener planning (`images_edit_qualification.py:582-589,791-851`, `config.py:4030-4165,9217,10141-10214`, `external_openai_services.py:251-260`). A second endpoint there needs per-endpoint requalification (decision 13). May `endpoints[]` hold more than one entry in those sections now? | code inspection | **No.** Shape, `dispatch`, retry class, deadline wait and `Retry-After` apply to every in-scope section, but the loader refuses a second entry in the evidence-bound sections (editor, generation, third-party Images Edit) with a named reason. Multi-entry is allowed for VLM, SAM 3, DINO and embedding (stateless, no URL-bound evidence). The pool and the job pinning are still tested with 2 labelled-double endpoints at pool level. Lifting the refusal = a later batch with the requalification list. |
+| Q2 | **Which attempts counter wins.** DINO and generation have `max_attempts` (same-endpoint retries, `le=5` on generation, `generation_http_client.py:189`); the plan adds `dispatch.max_endpoint_attempts`. Two counters would multiply. | `dino_identity_client.py:187`, `config.py` `GenerationDinoClientSettings`, 20 profile lines `max_attempts: 4` | `dispatch.max_endpoint_attempts` is the single total (all endpoints, same endpoint included); `max_attempts` is removed in the same change from DINO and generation (no fallback, 48 profiles migrated, the `le=5` ceiling goes with it, decision 315). `transport_retries` (VLM, embedding SDK retries) is `0` in every committed profile already (grep: 39+24+23 lines `0`, 15 `null`); with 2+ endpoints a non-zero value is refused (the SDK would retry a 429 on the same endpoint before dispatch could move). |
+| Q3 | **Endpoints without `service-signals/1`.** `external-qwen/vllm/sglang` examples point at plain OpenAI-compatible servers with no `/ready`. `choose_endpoint` caps an unread endpoint at one in flight, which would throttle them to 1. | `service_dispatch.py:214-216` | New required key `dispatch.readings: service_signals \| none`. `none` = exactly one endpoint, no polling (today's behaviour, the retry class and `Retry-After` still apply). `service_signals` = the endpoint serves `/ready`; 2+ endpoints need it. A `/ready` that answers 401/403/404 or an unparsable body is `unknown`, never "ready". |
+| Q4 | **Credentials and TLS per entry.** The design example puts `service_key_file` and `ca_file` on each entry; today they are section keys (`service_api_key_file`, `tls_ca_bundle_file`, `allow_remote_endpoint`), checked pairwise with the URL (`config.py:10182-10214`). | design note section 5, `config.py` | Entries are `{url}` only; key, CA bundle and remote approval stay section-level and apply to every entry (replicas of one service share its principal key). Per-entry credentials = later, on request. Smaller diff and no key/URL cross-binding to rework. |
+| Q5 | **Identity agreement (class 16) source.** Each service names itself differently: VLM `/v1/models`, embedding and editor `service-info`, DINO `identity_sha256` in the embeddings reply, generation `ServiceIdentity.config_sha256` (`generation_http_client.py:272`). | code inspection | Per service, a small pure `identity_of(service_info) -> str` in code (artifact-bound fields only: model, family, contract, digest, never `replica_id` or load numbers). The first contact with each endpoint reads service-info (keyed) once; entries whose identity differs from the first entry's are refused before any request (`endpoint_identity_mismatch`), and a later change on a refreshed reading marks the endpoint failed with a cooldown (never used again until it agrees). A `ready_public` endpoint is read through `signals.capacity` of service-info. |
+
+Other unknowns (assumption stated, no question):
+- **No background poller.** Readings are refreshed lazily by the caller that needs a decision, at most once per `capacity_poll_seconds` per endpoint, one refresh in flight shared by concurrent callers (class 13). No thread or task is started by the pool, so there is nothing to stop at handoff and no lifecycle to leak. Assumption: the sync clients (SAM 3, editor) tolerate one extra short `/ready` GET inside their deadline.
+- **One endpoint.** With a one-entry list and `readings: none` the pool never reads `/ready`. With `readings: service_signals` and one entry it reads it (Retry-After wait and `starting` wait inside the deadline); it never refuses for lack of a fresh reading.
+- **Paid and third-party.** Gemini and Claude have no `base_url` list (SDK vendor URLs, no dispatch); they get `retry_class = paid` only through the shared decision function and the existing ledger rules. Third-party Images Edit keeps `transport_retries: 0` forced and a one-entry list.
+- **Idempotent marker.** Per Q2 of batch 1 (settled): the class is fixed in code per route; `dispatch.idempotent` (required bool) can only be `true` on a pure-compute section (`next_attempt` already refuses otherwise). Proposed committed values: DINO `true` (deterministic embedding, its retry-after-lost-reply is today's behaviour), embedding `true`, SAM 3 `false`, VLM chat `false`, editor `false`. PM decision pending user review, because `false` makes a lost reply `unknown_outcome` where DINO retried before; I keep DINO's behaviour with `true`.
+- **Time source.** Pool takes an injected monotonic clock (as `DinoIdentityClient` does), no wall clock.
+
+### 2. Research evidence (code inspection; nothing run)
+
+| Client (constructor, callers) | Transport and retry today | Class (code-fixed) | Paid / non-idempotent |
+|---|---|---|---|
+| VLM `QwenClientConfig` (`qwen_client.py:222`, built by `qwen_client_config_from_settings` `:1313`; sync `QwenClient`, async `AsyncQwenClient`; callers: correction composition, `requirement_runtime.py:791`, `ocr_vlm_reader.py`, `sprint4_evaluation.py`) | OpenAI SDK, one client per URL, `max_retries=transport_retries` (0 committed), per-call timeout; repair call is a second request | pure_compute, `idempotent: false` (sampled output) | not paid; the Claude escalation and count routes are separate paid clients |
+| SAM 3 `Sam3ExternalClientConfig` (`sam3_client.py:64`, `correction_production.py` 1 caller) | `httpx.Client`, multipart `POST /segment`, no retries, redirects off | pure_compute | no |
+| Editor `EditorExternalClientConfig` (`editor_client.py:106`, `flux2_private_http.py`, `editor_client_config_from_settings :466`) | multipart `POST /edit`, "no retries or fallback" | pure_compute (local editor); third-party Images Edit is `paid` | third-party yes |
+| DINO `DinoIdentityClient` (`dino_identity_client.py:105`, `generation_pipeline_runtime.py` 2 callers) | own loop `max_attempts`, backoff, retries `{429,502,503,504}` and transport errors including lost replies, deadline min(total, caller) | pure_compute, `idempotent: true` (proposed) | no |
+| Embedding `OpenAIEmbeddingConfig` (`openai_embeddings.py:65`, `knowledge_runtime.py` 1 caller; sync + async clients) | SDK `max_retries=transport_retries`; `service-info` probe at `/service-info` (`:459`) | pure_compute | no |
+| Generation `HttpGenerationService` (`generation_http_client.py:460`, settings `:167`) | own loop: submit with `Idempotency-Key` (`:594`), polls, downloads; retries 429/502/503/504 and transport errors; `unknown` flag after a lost attempt, later 4xx not trusted (`:722-762`) | job_submission (submit); poll and download are reads pinned to the accepting endpoint | submit is non-idempotent without the key |
+| Image generation / reference generation clients (`image_generation_client.py:41`, `reference_generation.py:508,927`) | not yet read in detail | to read at attempt 1 | to read |
+| Knowledge, concept retrieval, auto-reference, OCR-VLM, reranker clients | `base_url` section keys; knowledge is not in the brief | out of S3 scope; reported, not changed | n/a |
+
+Config models owning `base_url` (all `FrozenConfigModel`, `ast` list): `VisionSettings :1169`, `SegmentationSettings :1663`, `LocalEditorSettings :2254`, `OpenAIImagesEditorSettings :3359`, `EditorServiceSelectionSettings :3770`, `KnowledgeEmbeddingSettings :4693` (optional URL), `OcrVlmSettings :5317`, `CorrectionReferenceKnowledgeSettings :7040`, `GenerationDinoClientSettings :7473`, `MergedConceptClientSettings :8591`, plus `GenerationHttpClientSettings` (`generation_http_client.py:167`) and `GenerationClientSettings` (`image_generation_client.py:41`). 43 committed YAML files carry `base_url` (dev 26 locations, linux-h200 17). About 100 reads of `.base_url` in `config.py` (TLS pairing, listener claims, key bindings, loopback checks, port conflicts) and about 150 outside it must move to the entry list.
+
+### 3. Per-client inventory
+
+| Client section | Today | New keys | Migration |
+|---|---|---|---|
+| `vision` | `base_url`, `transport_retries`, `service_api_key_file`, `tls_ca_bundle_file` | `endpoints: [{url}]`, `dispatch: {policy, readings, idempotent, capacity_poll_seconds, capacity_ttl_seconds, cooldown_seconds, max_endpoint_attempts}` | `base_url` -> one entry (all committed profiles); `base_url` kept only as the documented alias and refused when `endpoints` is also set; absent both = refused |
+| `segmentation` (SAM 3) | `base_url` | same | same |
+| `knowledge.embedding` | `base_url` (optional, `managed_local` has none) | same, present only with `provider: openai_embeddings` | refusal when `managed_local` carries `endpoints` |
+| `generation_pipeline...dino` client | `base_url`, `max_attempts`, `retry_backoff_seconds` | same; `max_attempts` removed (Q2); `retry_backoff_seconds` stays (wait between attempts, bounded by the deadline) | as above |
+| editor `local`, `local_services.*`, `services.*`, `openai_images_routes.*` | `base_url` | same, one entry only (Q1) | as above; server-side listener planning reads the single entry |
+| generation `client` (`generation_pipeline.generators.*.client`) | `base_url`, `max_attempts`, `request_deadline_seconds` | same, one entry (Q1) | as above |
+
+`dispatch` is one shared pydantic model (`extra="forbid"`, strict types, no `le=`, positive finite floats, `max_endpoint_attempts >= 1`). Today's committed values go in every profile; the proposed first values are the illustrative ones of the design note (`least_loaded`, 2, 6, 10, 2) except DINO and generation `max_endpoint_attempts: 4` (= today's `max_attempts`, no behaviour change). `capacity_poll_seconds` is required wherever `dispatch` is, with an override and a refusal test (missing, zero, negative, NaN, bool, string, greater than `capacity_ttl_seconds`). Profile counts: the 43 `base_url` files plus ignored local profiles (listed for the PM at handoff, not edited).
+
+### 4. Design
+
+- New `client_dispatch.py`: `EndpointPool` (thread-safe; injected clock) over the existing pure `choose_endpoint`, `next_attempt`, `parse_retry_after`, `cooldown_end`, `parse_ready_reading`. API split so sync and async clients share one core: `pool.choose(deadline) -> DispatchChoice`, `pool.refresh_due(now) -> names`, `pool.record_reading(name, status, body, now)`, `pool.begin(name)` / `pool.finish(name, outcome, retry_after)`, `pool.pin(job_id, name)` / `pool.pinned(job_id)`. The clients own I/O and sleeping (`time.sleep` or `asyncio.sleep`, always `min(retry_at, deadline)`), so the pool starts nothing.
+- Endpoint identity check (Q5) and the `ready_public` read through service-info `signals.capacity` live in a small `endpoint_identity.py` (pure parsers, fixture-tested).
+- Clients keep their own error taxonomy; only the attempt loop changes. Outcome mapping per client (single table in the pool docs): connect failure or refused before the request line = `not_sent`; 429 and 503 with a parsed body before the response started = `refused_before_start`; timeout or reset after the request was written = `ambiguous`; 2xx = `completed`; 4xx other than 429 = not a dispatch event (surfaced).
+
+### 5. Fail-closed invariant (allowlist form)
+
+1. A request goes to an endpoint only when `choose` returned that name for this attempt; the pool never exposes a "next URL" by index.
+2. A second attempt exists only when `next_attempt` returned `resend_*` for the recorded outcome list; every other value ends the call (`stop_unknown_outcome` -> `unknown_outcome`, `stop_exhausted`, deadline).
+3. `paid`: after `ambiguous`, no further attempt on any endpoint; a paid call is never given `idempotent: true`.
+4. A job id is polled, downloaded and cancelled only at the endpoint recorded by `pool.pin` at acceptance; no `choose` for a pinned job; a lost submit reply is re-sent only to the same endpoint with the same `Idempotency-Key`.
+5. The loop never waits past the caller's deadline: every sleep is `min(retry_at, deadline) - now > 0`, and `deadline_exceeded` ends it.
+6. An endpoint with a mismatching identity, an unparsable or unauthorised `/ready`, or a 4xx other than 429 on a probe is never "ready"; unknown readings are used only as the one-in-flight probe.
+7. With `readings: none` or one entry, no cross-endpoint decision exists.
+
+### 6. Tracked tests (labelled doubles; no network)
+
+| Class | Tests |
+|---|---|
+| 2 paid re-send | `test_paid_dispatch_does_not_try_second_endpoint` per paid client (Gemini, Claude escalation and count, third-party Images Edit: existing tests extended), Hypothesis `test_paid_never_resends_after_ambiguous_over_endpoint_counts` (outcome sequences x endpoint counts x idempotent flag; oracle = a hand-written table, not `next_attempt`) |
+| 9 / job pinning | `test_job_submission_resend_pinned_to_endpoint` (property over endpoints and outcomes), `test_poll_and_download_use_the_accepting_endpoint_only`, `Idempotency-Key` unchanged on the re-send |
+| 13 local in-flight | `test_concurrent_callers_share_one_refresh`, `test_sent_since_reading_subtracts_before_next_choice` |
+| 14 all saturated | `test_all_saturated_waits_for_smallest_retry_after_within_deadline`, `test_all_saturated_past_deadline_is_deadline_exceeded` (injected clock; the sleep recorder sees only `min(retry_at, deadline)`) |
+| 15 cooldown slow start | `test_endpoint_after_cooldown_is_probed_with_one_in_flight` |
+| 16 identity | `test_mismatched_identity_endpoint_is_refused_before_any_request` (VLM, embedding, SAM 3, DINO), `test_identity_ignores_replica_id_and_load` |
+| 17 Retry-After | `test_retry_after_clamped_to_remaining_deadline`, malformed / negative / HTTP-date -> `cooldown_seconds` |
+| 27 (as read) | `test_second_entry_refused_in_evidence_bound_sections` (Q1) |
+| least-loaded, stale | `test_least_loaded_prefers_largest_free_share`, `test_stale_reading_is_used_only_as_a_probe`, `test_ready_public_endpoint_is_read_through_service_info_signals`, `test_knowledge_ready_uses_the_service_key` |
+| Hypothesis (dispatch choice) | `test_choice_never_names_a_cooling_non_admitting_or_stale_endpoint_when_a_fresh_admitting_one_exists`, `test_least_loaded_choice_matches_a_brute_force_maximum`, `test_every_wait_is_bounded_by_the_deadline`; `ci` profile derandomised, one `explore` run |
+| config | per client: `endpoints` override and refusal (empty, duplicate canonical URL, unknown key, both `base_url` and `endpoints`, neither), `dispatch` override and refusal per key, `capacity_poll_seconds` row, `readings: none` with 2 entries refused, `transport_retries > 0` with 2 entries refused, `idempotent: true` refused on job and paid sections; tracked-profile sweep (all committed profiles carry the keys, no `base_url`), `config_effect_allowlist` rows |
+| regression | existing client tests (`test_qwen_client`, `test_sam3_client`, `test_editor_client`, `test_dino_identity_client`, `test_openai_embeddings`, `test_generation_http_client`) pass with a one-entry list unchanged apart from fixture shape |
+
+### 7. Stale hash scopes (U11) and golden re-pins
+
+Expected, to be computed from `test_evidence_hash_scopes.py` at the end: `config_sha256` and YAML bytes of all committed profiles with a client section (about 43), hence the nine `test_auto_reference_off_golden` pins, r1 manifests, generation job `config_sha256`; implementation hashes of the manifests that list `config.py`, `qwen_client.py`, `flux2_private_http.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`, `gemini_reference_smoke.py`, plus the new modules in every entry-root closure that imports them; `tests/fixtures/r3_depth_inventory.json` for any new JSON read; `config_effect_allowlist.py`. No old evidence is reused; the requalify list is reported at handoff.
+
+### 8. Configuration impact (template)
+
+New required keys per client section: `endpoints[].url`, `dispatch.policy`, `dispatch.readings`, `dispatch.idempotent`, `dispatch.capacity_poll_seconds`, `dispatch.capacity_ttl_seconds`, `dispatch.cooldown_seconds`, `dispatch.max_endpoint_attempts`. Removed: `base_url` (alias refused when both set), `max_attempts` on DINO and generation, the `le=5` ceiling. Literals to classify at handoff: retry class per route `safety-bound`; the six outcome names, `service-signals/1` paths, `Retry-After` header name `protocol-bound`; `Retry-After` text bound 128 `protocol-bound`; committed values `configurable`; test values `test-only`.
+
+### 9. Finish line (checkable)
+
+1. Q1-Q5 answered or defaults accepted; this plan read by the PM.
+2. `client_dispatch.py` and `endpoint_identity.py` with the tests of section 6 green (focused files, `-n 2`, through `test_slot`); the six client suites unchanged apart from fixtures.
+3. Every committed profile (about 43) carries `endpoints` and `dispatch`; no `base_url` is left in a client section; sweep, loader refusal and golden re-pin green with old and new 8-hex prefixes recorded.
+4. Acceptance: labelled-double endpoints show least-loaded choice, stale handling, a paid request never re-sent, a submitted job pinned, all-saturated wait bounded by the deadline; `ready_public` read through service-info; knowledge `/ready` with the service key.
+5. `ruff check`, `ruff format --check`, `flake8`, `mypy` (win32 and linux) clean on changed files; Hypothesis `explore` once; 3-10 mutants killed; AST scan: no `le=` or numeric ceiling on `dispatch` / `endpoints`; U11 list from the test.
+6. Docs once: `contracts/README.md` (client-side rules), `configs/README.md`, `docs/note/R3-service-scaling-design.md` section 5 status, `implementation-notes.md`.
+7. `not_run` stated: Linux rows, any real network, paid or GPU call, live multi-replica run.
+
+**Handoff (Step 0):** Current status: plan written, nothing edited. Next (after approval): `dispatch` and `endpoints` models plus loader rules, then `client_dispatch.py`, then the clients one at a time (SAM 3, editor, DINO, embedding, VLM, generation), then the 43 profiles, goldens, docs. Do not repeat: the inventory above. Waiting for the PM on Q1-Q5.
+
+### S3 PM GO and progress log (PM decisions pending user review)
+
+PM approved Q1-Q5 as proposed (class 27 = "endpoint list outgrowing its evidence binding"; lazy readings, no poller). Build in one attempt.
+
+Decisions taken while building (conservative, reversible; to be repeated in the report):
+- **D1 scope narrowing (flag to PM).** The editor family (`LocalEditorSettings`, `OpenAIImagesEditorSettings`, `EditorServiceSelectionSettings`) and the Images Generations `GenerationClientSettings` bind their `base_url` into hashed evidence (`edit_evidence_projection`, `deployment()`, listener planning). Reshaping them would change recorded evidence and need 112+ profile edits. They keep `base_url`, take no `dispatch`, and a profile that writes `endpoints` or `dispatch` there is refused by name (`refuse_endpoint_list`); their clients keep one attempt to one endpoint. Multi-endpoint editor/generation needs the named evidence re-binding task. In-scope sections that get `endpoints`+`dispatch`: `vision`, `segmentation`, `knowledge.embedding`, `GenerationDinoClientSettings`, `GenerationHttpClientSettings` (the job client: exactly one endpoint).
+- **D2** single-endpoint pools never poll (polling only with 2+ endpoints and `readings: service_signals`).
+- **D3** identity baseline = the first identified endpoint in list order (sticky); a later endpoint that differs is excluded for the pool's life.
+- **D4** `base_url` is an input alias mapped to `endpoints` by a `before` validator and a read-only property for single-endpoint code; the property raises on 2+ endpoints so a missed reader fails loud.
+- **D5** profile edits are done with the Edit tool (no shell writes outside `.tmp`).
+
+Done so far: `client_dispatch.py` (EndpointPool, DispatchRun), `endpoint_settings.py` (EndpointEntry, DispatchSettings, alias, refusals, `build_pool`), `config.py` sections Vision/Segmentation/KnowledgeEmbedding/DINO + readers (ports, key bindings, loopback), `generation_http_client.py` settings. Next: generation `_exchange` loop, DINO loop, SAM 3, embedding, VLM clients; `endpoint_identity.py`; profile migration (vision 23, segmentation 27, knowledge.embedding 13, client config 1); tests; goldens; docs; checks; mutants; report.
+
+Progress update 4 (checkpoint): docs written once (contracts/README client-side bullet, configs/README row, design-note s5 status, implementation-notes S3 section); golden nine pins re-pinned (old/new prefixes in the test); `test_endpoint_identity.py` (10) green; fixed fixtures/tests (config_factories `managed_segmentation_settings` dispatch, test_config_effect_gates `_client_gate`, test_warm_pool_config, test_config_r1_edges). Narrow config suites green (228 + 571). NEXT: background regression over `.tmp/s3/files3.txt` (union of dependent test files) with `--tb=line`, triage failures; hash-scope/depth-inventory/config_effect_allowlist tests; ruff/format/flake8/mypy; Hypothesis explore; mutants; report; cleanup `.tmp/s3` (digests.py, sweep.py, probe_sections.py, imports.py are scratch).
+
+Progress update 3 (context checkpoint): ALL client code wired (generation job client, DINO, SAM 3, VLM via `sdk_dispatch.py` Sync/AsyncSdkDispatcher + `_DispatchingTransport`, embedding likewise, knowledge_runtime, `.base_url` readers in vlm_selection/requirement_runtime/wp8_evaluation/wp8_live). All committed profiles migrated by Edit (vision 23, segmentation 27, knowledge.embedding managed `endpoints: []`/`dispatch: null`, external 2, job-client example). `client_dispatch.finish`: default cooldown applies only when the pool polls (2+ endpoints with readings) or a server Retry-After exists (single-endpoint callers keep their own backoff). Behaviour change to report: DINO single-endpoint 502/504 is ambiguous and no longer retried (idempotent pure_compute re-sends only to ANOTHER endpoint, `next_attempt`). New tests green: tests/unit/test_client_dispatch.py (34, incl. Hypothesis), test_endpoint_settings.py (131), test_sdk_dispatch.py (30); fixtures updated: tests/config_factories.py (`endpoint_dispatch_payload`, DINO shorthand), test_generation_http_client.py, test_dino_identity_client.py. Existing client suites (qwen, sam3, dino, embeddings, generation_http, editor_client) pass. IN PROGRESS: wide regression run `.tmp/s3/run2.txt` (273 files, -v, background). TODO: fix failures from run2, goldens re-pin (`test_auto_reference_off_golden`), hash scopes/depth inventory/config_effect_allowlist, endpoint_identity unit tests, docs once (contracts/README, configs/README, docs/note/R3-service-scaling-design.md s5, implementation-notes.md), ruff/format/flake8/mypy win32+linux, Hypothesis explore once, 5-10 mutants on scratch copy, report `## Batch 10: S3 report`, cleanup `.tmp/s3`.
+
+Progress update 2: done also `generation_http_client.py` `_exchange` loop (job_submission, 1 endpoint), `dino_identity_client.py` loop, `sam3_client.py` (get/probe/dispatch), `endpoint_identity.py`, `correction_production._sam_client`. In progress: VLM (`qwen_client.py` `_DispatchingTransport` / `_AsyncDispatchingTransport` added; config field and constructor wiring pending), then embedding. Nothing has been run yet (imports, tests, lint unverified). Still to do: profile migration, tests, goldens, docs, checks, mutants, report.
+
+## Batch 10: S3 report
+
+Sonnet 5.5 implementer, worktree `r3-svcres-s3` (base `243939cd`), uncommitted, one attempt; decisions 315, 371, 373, 413, 336; R-254, R-255, R-261. PM answers Q1-Q5 and lazy readings applied as approved (PM decisions pending user review). No Git writes, no network, GPU or paid call, `.secrets/` untouched.
+
+### Result
+
+Five client sections now take `endpoints: [{url}]` plus a required `dispatch` block and choose an endpoint per call through one shared pool; every retry follows `next_attempt`.
+
+| Section | Shape | Retry class | Several endpoints |
+|---|---|---|---|
+| `vision` (VLM chat, sync and async SDK) | `endpoints`, `dispatch` | pure_compute | yes |
+| `segmentation` (SAM 3) | same | pure_compute | yes |
+| `knowledge.embedding` (`openai_embeddings`; `managed_local` carries `endpoints: []`, `dispatch: null`) | same | pure_compute | yes |
+| generation DINO client | same, `max_attempts` removed | pure_compute, `idempotent: true` committed | yes |
+| generation job client (`GenerationHttpClientSettings`) | same | job_submission | **exactly one** (a job is pinned to the service that accepted it) |
+| editor `local`, `local_services`, `services`, `openai_images_routes`, Images Generations `client` | unchanged `base_url` | n/a | refused by name (`endpoints` or `dispatch` written there) |
+
+New modules: `client_dispatch.py` (pool and run state machine; `send|probe|wait|stop`, no thread, no poller), `endpoint_settings.py`, `endpoint_identity.py`, `sdk_dispatch.py`. PM answers as built:
+- **Q1** evidence-bound sections refuse the list by name. **Named limitation:** multi-endpoint editor or generation needs an evidence re-binding task first (their URL is inside hashed capability and listener evidence).
+- **Q2** `dispatch.max_endpoint_attempts` is the single total; `max_attempts` and its `le=5` are gone and refused by name. Non-zero `transport_retries` with 2+ endpoints is refused at load. A paid or non-idempotent request is never re-sent to another endpoint (`stop_unknown_outcome`).
+- **Q3** required `dispatch.readings: service_signals | none`; `none` means one endpoint and no polling.
+- **Q4** entries are `{url}`; key, CA bundle and remote approval stay section-level.
+- **Q5** per-service pure identity (`dino|embedding|sam3|vlm_identity_of`: sha256 of artifact fields, never `replica_id` or load); a mismatching endpoint is excluded before any request. The first identified endpoint is the sticky baseline.
+- **Lazy readings:** refreshed by the caller that needs a choice, at most once per `dispatch.capacity_poll_seconds`; staleness is a profile value.
+- **Class 27** is not in the repo; I used "an endpoint list outgrowing its evidence binding" (Q1 refusals and their tests). Please correct if it meant something else.
+- **Dict-level helper** `set_section_url` (endpoint_settings) so profile-deriving tools (`b3_cluster_smoke`, `vast_remote`/`vast_host` text templates) write the shape a section already uses.
+
+Behaviour changes to know about: DINO on one endpoint no longer retries a 502/504 or a lost reply (ambiguous; an idempotent call re-sends only to another endpoint). A server `Retry-After` is honoured on a lone endpoint; the profile default cooldown applies only when the pool polls. Dispatch attempts and SDK retries multiply on one endpoint if `transport_retries > 0` (allowed with one endpoint, committed value is 0).
+
+### Checks (Windows 11, project `.venv`, via `test_slot`, `-n 2`, worktree `src` first on `PYTHONPATH` for subprocess tests; each on the final bytes unless stated)
+
+| Check | Result |
+|---|---|
+| New suites: `test_client_dispatch` (36, incl. Hypothesis property `ci` and `explore` x2), `test_endpoint_settings` (132), `test_sdk_dispatch` (30), `test_endpoint_identity` (10) | green |
+| Final batch (all changed test files plus evidence hash scopes, config key effect, JSON depth, B3 cluster/best-effort/TLS/setup, Vast, golden, qwen/sam3/embedding/editor clients) | `2950 passed, 11 skipped, 2 errors`; the 2 errors (`test_b3_correction_setup` fixture `KeyError: 'base_url'`) were fixed and that file re-run: `493 passed` with four neighbouring files |
+| Wide regression before triage (390 dependent files, no `PYTHONPATH`) | `480 failed, 26688 passed, 111 skipped, 4 errors`; every failure triaged below, fixed, and its file re-run green |
+| `ruff check`, `ruff format --check`, `flake8` on the 50 changed `.py` | `All checks passed!` / `50 files already formatted` / no output |
+| `mypy --platform win32` and `--platform linux` (project config, all `src`) | `Success: no issues found in 375 source files` (both) |
+| `eol_check.py` | `clean` |
+| AST scan, `dispatch` and `endpoints` | only lower bounds (`gt=0.0`, `ge=1`); no `le=`, no numeric ceiling, no single-value `Literal` on a deployment choice |
+
+Triage of the 480 (root cause, not instance): (a) tests and tools that set `base_url` on a dumped vision/segmentation/embedding payload (alias refused beside `endpoints`): `_profile` helpers, loopback, B3, Vast, WP8, VLM-selection, support-preview, WP12 tests, `b3_cluster_smoke.client()`, `vast_remote` (`- url` template line), `vast_host` port pattern; (b) tests reaching into the SDK client of the old transport (`_transport._client`) now via `_inner`; (c) `model_copy(update={"base_url": ...})` on typed settings, which the read-only property silently ignored (`DID NOT RAISE`) now `endpoints=[EndpointEntry(...)]`; (d) removed `max_attempts` ceiling cases and one no-op `replace`; (e) tracked inventories: `config_effect_allowlist` (two stale rows removed, `endpoints` and `dispatch` rows added, `service_dispatch` no longer unreachable), `r3_depth_inventory.json` (one `loads_bounded` row for `probe_body`), four implementation-file manifests (five modules each); (f) three subprocess tests that only pass with the worktree `src` on the path (environment, not a defect).
+
+Hypothesis `explore` found one failure on its first run: the property's own model kept a reading the pool had just dropped after a non-`completed` outcome. The pool was right; the test model now drops it too. Two further `explore` runs and one `ci` run pass.
+
+### Mutants (decision 110; scratch copy `.tmp/s3/mut`, focused tests, 1 worker)
+
+| # | Mutant | Result |
+|---|---|---|
+| M1 | cooldown on `polling and advice` instead of `or` | killed |
+| M2 | identity compare inverted | killed |
+| M3 | idempotent re-send keeps the ambiguous endpoint | killed |
+| M4 | refusal also drops the verified identity | survived, then killed by `test_a_refusal_keeps_the_verified_identity_but_a_failed_connect_drops_it` |
+| M5 | re-send goes to any endpoint (`resend_same` ignored) | killed |
+| M6 | 503 not a refusal | killed |
+| M7 | 504 not ambiguous | killed |
+| M8 | failed connect classified ambiguous | killed |
+| M9 | identity ignores the service name | killed |
+| M10 | deadline stop reason swapped | survived, then killed by `test_the_stop_reason_after_the_deadline_depends_on_whether_a_request_may_have_run` |
+| M11 | `in_flight` may go negative | equivalent: `finish` raises unless exactly one attempt is open, so the clamp is unreachable; not killable |
+
+### Configuration audit
+
+| Item | Keys | Validated config | Profile value (all committed profiles) | Override test | Refusal test | Class |
+|---|---|---|---|---|---|---|
+| vision, segmentation, knowledge.embedding, DINO client, job client | `endpoints[].url` | `EndpointEntry`, canonical-URL uniqueness, scheme and loopback rules unchanged | `- url:` | `test_endpoint_settings` (per section, several URLs where allowed) | empty, duplicate, unknown key, `base_url` beside `endpoints`, neither, 2 entries in the job client | configurable |
+| same | `dispatch.policy` | `least_loaded \| ordered` | `least_loaded` | per section | unknown value | configurable |
+| same | `dispatch.readings` | `service_signals \| none` | `none` (one endpoint) | `service_signals` with 2 endpoints | `none` with 2 endpoints | configurable |
+| same | `dispatch.idempotent` | bool, pure_compute only | DINO `true`, others `false` | `true` on a pure_compute section | `true` on job/paid class | configurable (class itself `safety-bound`) |
+| same | `dispatch.capacity_poll_seconds`, `capacity_ttl_seconds`, `cooldown_seconds` | positive finite floats, poll not above ttl | 5.0, 15.0, 10.0 | per key | zero, negative, NaN, bool, string, poll above ttl | configurable |
+| same | `dispatch.max_endpoint_attempts` | int, `ge=1`, no ceiling | 1 (DINO and job client keep today's totals) | non-default per section; 9 accepted | zero, bool, float; removed `max_attempts` refused by name | configurable |
+| vision, embedding | `transport_retries` | unchanged | 0 | unchanged | non-zero with 2+ endpoints | configurable |
+| editor routes, Images Generations client | `endpoints`, `dispatch` | `refuse_endpoint_list` | absent | n/a | named refusal per section | n/a |
+| tracked profiles | all of the above | loader | 36 YAML files migrated by Edit; sweep test over committed profiles | sweep | missing key refused (`require_explicit_profile`) | configurable |
+
+Retained literals in the changed path: retry class per route `safety-bound`; outcome names, `/ready`, `/v1/service-info`, `Retry-After` header, status sets {429, 503} (refused) and {502, 504} (ambiguous) `protocol-bound`; `PROBE_BODY_MAX_BYTES` 65536 and the `Retry-After` text bound `safety-bound`; `MAX_ENDPOINT_URL_CHARS` 2048 `protocol-bound`; service names in `endpoint_identity` (`dino-v1`, `managed-embedding`, `sam3-segmentation`, `qwen-vlm-gateway`) `protocol-bound`; test deadlines and fake clocks `test-only`. No `defect`.
+
+### Stale hash scopes (U11) and golden re-pins
+
+- `config_sha256` and YAML bytes of the 36 migrated profiles (so every generation job `config_sha256` and r1 manifest bound to them); `test_auto_reference_off_golden` nine pins re-pinned (old and new 8-hex prefixes are in the test comment).
+- Implementation hashes of the five top scopes (`gemini-reference`, `flux-http`, `qwen-http`, `served`, `capacity-one`, hence `GLOBAL_EDIT`): they hash `config.py`, `qwen_client.py`, `sam3_client.py`, `openai_embeddings.py`, `knowledge_runtime.py` and now the five new modules (`client_dispatch`, `endpoint_identity`, `endpoint_settings`, `sdk_dispatch`, `service_dispatch`). **Requalify list:** every recorded qualification or served-evidence report bound to those scopes (Images Edit capacity-one and micro-batch, Qwen HTTP, FLUX HTTP, Gemini reference smoke). No old evidence is reused.
+- `tests/fixtures/r3_depth_inventory.json` (one row), `tests/support/config_effect_allowlist.py` (rows above).
+- **Ignored local profiles needing migration (listed, not edited; for the PM patch):** `configs/claude-vlm.local.yaml` (segmentation `base_url` at line 25), `configs/evaluation/r3-concept-eval-gemma2-gpu-wt.local.yaml` and `...-wt2.local.yaml` (managed `knowledge.embedding`: `base_url:` becomes `endpoints: []` and `dispatch: null`). `r3-ocr-o4-vlm.local.yaml` carries an OCR-VLM `base_url` that is out of scope.
+
+### not_run
+
+Full suite (Ubuntu CI is canonical); Linux rows (mypy linux ran, tests did not); any live multi-replica run, real socket against two servers, GPU, H200, paid or Haiku call; `explore` beyond three runs; mutants beyond the 11 above; the ignored local profiles (not edited).
+
+### Named limitations
+
+1. Editor and Images Generations stay on one endpoint with no dispatch until an evidence re-binding task exists (Q1).
+2. The job client accepts exactly one endpoint; poll, download and cancel go to the accepting service by construction.
+3. A single-endpoint pool never polls; the sticky baseline means the first identified endpoint decides identity for the pool's life.
+4. Embedding capability evidence stays bound to the first endpoint.
+5. DINO on one endpoint no longer retries 502/504 or a lost reply.
+6. SDK retries compound with dispatch attempts when one endpoint has `transport_retries > 0`.
+7. Class 27 was read as in Result; nothing else is claimed for it.
+
+### Handoff
+
+- **Current status:** S3 built and verified on Windows, uncommitted in the worktree; `.tmp/s3` and `.tmp/pytest` removed, no process left running, no Git writes.
+- **What was already done:** everything above; docs once (`contracts/README.md`, `configs/README.md`, `docs/note/R3-service-scaling-design.md` section 5, `implementation-notes.md`).
+- **What the next agent must do:** review the delta (`client_dispatch.py` state machine, `sdk_dispatch.py` classification, the config validators, the migrated profiles); the PM migrates the three ignored local profiles, dispatches Ubuntu CI, decides on the requalify list and on the evidence re-binding task for editor/generation.
+- **What must not be repeated:** the 390-file regression, the 11 mutants and the `explore` runs, unless the bytes of the dispatch, identity or settings modules change.

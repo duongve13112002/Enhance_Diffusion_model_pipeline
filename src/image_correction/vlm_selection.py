@@ -367,7 +367,10 @@ def role_settings(resolved: Any, stage: str) -> Any:
     if vision.deployment_mode == "external":
         from urllib.parse import urlsplit
 
-        if urlsplit(vision.base_url).scheme != "https" or vision.service_api_key_file is None:
+        if (
+            any(urlsplit(entry.url).scheme != "https" for entry in vision.endpoints)
+            or vision.service_api_key_file is None
+        ):
             raise UnsupportedVlmSetupError("external_role_requires_https_and_project_credential")
     if stage == "prompt_enhancer":
         from dataclasses import replace as replace_parameters

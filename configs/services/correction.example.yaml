@@ -39,7 +39,16 @@ vision:
   protocol: openai_chat_completions
   runtime: llama_cpp
   deployment_mode: external
-  base_url: https://qwen.internal.example:8443/v1
+  endpoints:
+  - url: https://qwen.internal.example:8443/v1
+  dispatch:
+    policy: least_loaded
+    readings: none
+    idempotent: false
+    capacity_poll_seconds: 5.0
+    capacity_ttl_seconds: 15.0
+    cooldown_seconds: 10.0
+    max_endpoint_attempts: 1
   tls_ca_bundle_file: ./tls/internal-ca.pem
   allow_remote_endpoint: true
   service_api_key_file: ./.secrets/qwen-service.api-key
@@ -204,7 +213,16 @@ placement_semantic_guard:
 segmentation:
   backend: transformers_sam3
   deployment_mode: external
-  base_url: https://sam3.internal.example:8443/v1
+  endpoints:
+  - url: https://sam3.internal.example:8443/v1
+  dispatch:
+    policy: least_loaded
+    readings: none
+    idempotent: false
+    capacity_poll_seconds: 5.0
+    capacity_ttl_seconds: 15.0
+    cooldown_seconds: 10.0
+    max_endpoint_attempts: 1
   tls_ca_bundle_file: ./tls/internal-ca.pem
   allow_remote_endpoint: true
   service_api_key_file: ./.secrets/sam3-service.api-key

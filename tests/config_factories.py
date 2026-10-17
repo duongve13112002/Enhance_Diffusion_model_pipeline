@@ -418,7 +418,8 @@ def generation_dino_client_payload(**overrides: object) -> dict[str, object]:
     """Return an explicit test-owned DINO identity client block (a dummy key path)."""
 
     block: dict[str, object] = {
-        "base_url": "http://127.0.0.1:8095",
+        "endpoints": [{"url": "http://127.0.0.1:8095"}],
+        "dispatch": endpoint_dispatch_payload(idempotent=True, max_endpoint_attempts=2),
         "allow_remote_endpoint": False,
         "api_key_file": ".secrets/dino-identity-test.key",
         "tls_ca_bundle_file": None,
@@ -426,9 +427,32 @@ def generation_dino_client_payload(**overrides: object) -> dict[str, object]:
         "connect_timeout_seconds": 2.0,
         "read_timeout_seconds": 10.0,
         "total_deadline_seconds": 30.0,
-        "max_attempts": 2,
         "retry_backoff_seconds": 0.5,
         "max_response_bytes": 1_048_576,
+    }
+    # Test shorthand for the two moved keys: ``base_url`` names the one endpoint and
+    # ``max_attempts`` the dispatch total; every other override is a section key as written.
+    if "base_url" in overrides:
+        block["endpoints"] = [{"url": overrides.pop("base_url")}]
+    if "max_attempts" in overrides:
+        block["dispatch"] = endpoint_dispatch_payload(
+            idempotent=True, max_endpoint_attempts=overrides.pop("max_attempts")
+        )
+    block.update(overrides)
+    return block
+
+
+def endpoint_dispatch_payload(**overrides: object) -> dict[str, object]:
+    """Return an explicit single-endpoint ``dispatch`` block (``readings: none``, no polling)."""
+
+    block: dict[str, object] = {
+        "policy": "least_loaded",
+        "readings": "none",
+        "idempotent": False,
+        "capacity_poll_seconds": 5.0,
+        "capacity_ttl_seconds": 15.0,
+        "cooldown_seconds": 10.0,
+        "max_endpoint_attempts": 1,
     }
     block.update(overrides)
     return block
@@ -521,6 +545,7 @@ def managed_segmentation_settings() -> SegmentationSettings:
         backend="transformers_sam3",
         deployment_mode="managed_local",
         base_url="http://127.0.0.1:8090/v1",
+        dispatch=endpoint_dispatch_payload(),
         allow_remote_endpoint=False,
         service_api_key_file=None,
         artifact_repository=SAM3_REPOSITORY,

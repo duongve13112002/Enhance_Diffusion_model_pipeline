@@ -3584,6 +3584,19 @@ Detail, audit rows and checks: `tasks/R3_SERVICE_RESOURCES_TASK.md`, `## Batch 5
 - **Hash scopes.** The root `signals` block changes `config_sha256` of all 48 profiles (nine golden digests re-pinned); source edits stale the evidence scopes listed in the S1 report.
 - **Not run.** Live HTTP behind a real load balancer, GPU, H200, Linux runs, the full suite. Metrics text is an unmeasured format assumption.
 
+## 2026-10-17 R3-SERVICE-RESOURCES S3 client endpoints and dispatch (R-254, R-255, R-261; decisions 315, 371, 373, 413; pending PM acceptance)
+
+Detail, audit rows and checks: `tasks/R3_SERVICE_RESOURCES_TASK.md`, `## Batch 10: S3 report`. Rules: `contracts/README.md` (client side).
+
+- **State machine, no I/O.** `client_dispatch.py` holds readings, cooldowns, in-flight counts and identity per endpoint and answers `send`, `probe`, `wait` or `stop`; the three HTTP clients and the two SDK dispatchers (`sdk_dispatch.py`) do the I/O themselves, so the pool starts no thread or task. Decisions stay the pure functions of S0 (`next_attempt`, `choose_endpoint`). Rejected: a background poller (a thread to stop, and a reading is only needed when a call is made).
+- **Evidence-bound sections keep one URL (PM Q1).** Editor routes and `GenerationClientSettings` hash their `base_url`; the job client binds a service identity. They take one endpoint (the first two refuse `endpoints`/`dispatch` by name). A second replica there needs an evidence re-binding task.
+- **`max_attempts` is gone (PM Q2).** `dispatch.max_endpoint_attempts` is the only total; the `le=5` ceiling went with it. Behaviour change: the DINO client no longer retries a single endpoint after 502/504 (ambiguous; an idempotent re-send may only go to another endpoint, `next_attempt`); 429/503 and failed connects are still retried.
+- **Default cooldown only where a choice exists.** With one endpoint or `readings: none` the profile cooldown would only delay the caller's own backoff, so it applies when the pool polls; a server `Retry-After` is honoured everywhere.
+- **Identity baseline is sticky.** The first identified endpoint in list order fixes the identity; a later endpoint that differs is excluded for the client's life (a restart re-reads). Rejected: majority vote (needs all replicas up).
+- **Embedding evidence stays bound to the first endpoint** (probe and service-info evidence name `base_url`); other replicas are used after an identity match only.
+- **Hash scopes.** `endpoints`/`dispatch` change `config_sha256` of every committed profile with a client section (nine golden digests re-pinned, old/new prefixes beside each pin); source edits stale the evidence scopes listed in the S3 report.
+- **Not run.** Live multi-replica run, GPU, H200, Linux runs, the full suite.
+
 ## 2026-10-17 R3-CONFIG-EFFECT-FOLLOWUP Batch 6 (R-254, R-261; decisions 315, 354, 364(3), 411; Step 0 choices approved in decision 413)
 
 - **Retired.** The legacy top-level `retrieval:` block (`RetrievalSettings`) had no runtime reader; it and the dead embedding client factories (`embedding_client_from_settings` and siblings) are removed, and a profile that still declares the block is refused ("Extra inputs"). One reader the first grep missed (`wp8_evaluation.validate_loopback_dependencies`, found by mypy) is removed too; the knowledge embedding loopback check stays.

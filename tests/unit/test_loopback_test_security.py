@@ -34,6 +34,7 @@ from image_correction.config import (
     project_service_secret_loader,
     resolve_runtime_settings,
 )
+from image_correction.endpoint_settings import set_section_url
 from image_correction.secrets import SecretLoadError
 from image_correction.service_boundary import load_inbound_security, wrap_inbound_app
 
@@ -71,11 +72,11 @@ def _profile(kind: str, run_id: str = "b3-one") -> dict:
     else:
         listener = raw["correction"]["service"]
         for binding in (raw["vision"], raw["segmentation"]):
-            binding["base_url"] = "https://127.0.0.1:8443/v1"
+            set_section_url(binding, "https://127.0.0.1:8443/v1")
         for binding in raw["editor"]["openai_images_routes"].values():
             binding["base_url"] = "https://127.0.0.1:8443/v1"
     if kind == "knowledge":
-        raw["knowledge"]["embedding"]["base_url"] = "https://127.0.0.1:8443/v1"
+        set_section_url(raw["knowledge"]["embedding"], "https://127.0.0.1:8443/v1")
     listener["bind_host"] = "127.0.0.1"
     listener["allow_remote_bind"] = False
     listener["proxy_headers_enabled"] = False
@@ -351,7 +352,7 @@ def test_correction_rejects_non_loopback_or_plaintext_downstream(
 ) -> None:
     _root(tmp_path, "b3-one")
     raw = _profile("correction")
-    raw["vision"]["base_url"] = bad_url
+    set_section_url(raw["vision"], bad_url)
     with pytest.raises((ValueError, ConfigurationError)):
         resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
 

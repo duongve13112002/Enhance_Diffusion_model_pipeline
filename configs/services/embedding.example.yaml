@@ -70,7 +70,8 @@ embedding:
     protocol_revision: null
     backend_revision: null
     endpoint_route: null
-    base_url: null
+    endpoints: []
+    dispatch: null
     tls_ca_bundle_file: null
     allow_remote_endpoint: false
     service_api_key_file: null

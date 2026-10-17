@@ -49,6 +49,7 @@ from image_correction.generation_pipeline import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import LoadedSecret
+from tests.config_factories import endpoint_dispatch_payload
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import make_service
 from tests.unit.test_generation_correction_stage import StubCorrector, corrected, failing_stages
@@ -85,17 +86,19 @@ class CorrectedStub(StubCorrector):
 
 
 def client_settings(**updates: Any) -> GenerationHttpClientSettings:
+    # ``base_url`` and ``max_attempts`` are test shorthand for ``endpoints[0].url`` and
+    # ``dispatch.max_endpoint_attempts``; every other key is written as in a profile.
     values: dict[str, Any] = {
         "contract": "generation-jobs/2",
         "expected_service_id": "correction",
-        "base_url": "http://127.0.0.1:8070",
+        "endpoints": [{"url": updates.pop("base_url", "http://127.0.0.1:8070")}],
+        "dispatch": endpoint_dispatch_payload(max_endpoint_attempts=updates.pop("max_attempts", 3)),
         "allow_remote_endpoint": False,
         "api_key_file": ".secrets/generation-client.key",
         "tls_ca_bundle_file": None,
         "connect_timeout_seconds": 1.0,
         "read_timeout_seconds": 5.0,
         "request_deadline_seconds": 10.0,
-        "max_attempts": 3,
         "retry_backoff_seconds": 0.0,
         "max_receipt_bytes": 1_000_000,
         "max_image_bytes": 1_000_000,
@@ -218,7 +221,7 @@ def test_non_default_values_are_accepted_for_a_remote_https_endpoint() -> None:
         max_image_bytes=2_048,
     )
     assert chosen.base_url == "https://gpu-host.example.test:9443"
-    assert (chosen.max_attempts, chosen.max_image_bytes) == (5, 2_048)
+    assert (chosen.dispatch.max_endpoint_attempts, chosen.max_image_bytes) == (5, 2_048)
 
 
 @pytest.mark.parametrize(
@@ -238,7 +241,6 @@ def test_non_default_values_are_accepted_for_a_remote_https_endpoint() -> None:
         {"base_url": "http://127.0.0.1"},
         {"tls_ca_bundle_file": "certs/ca.pem"},
         {"max_attempts": 0},
-        {"max_attempts": 6},
         {"request_deadline_seconds": 3.0, "retry_backoff_seconds": 2.0},
         {"connect_timeout_seconds": float("inf")},
         {"read_timeout_seconds": 0.0},

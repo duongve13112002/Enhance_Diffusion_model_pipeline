@@ -256,6 +256,13 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "resource_settings.py",
     "service_signals.py",
     "service_signal_front.py",
+    # R3-SERVICE-RESOURCES S3: the client endpoint pool and the config models and SDK
+    # dispatcher that import it.
+    "client_dispatch.py",
+    "endpoint_identity.py",
+    "endpoint_settings.py",
+    "sdk_dispatch.py",
+    "service_dispatch.py",
     "store_instance.py",
     "resources.py",
     "runtime_pins.py",

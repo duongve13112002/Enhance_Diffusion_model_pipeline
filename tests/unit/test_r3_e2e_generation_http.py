@@ -288,7 +288,12 @@ def test_a_service_that_is_not_the_expected_one_is_refused_and_the_client_closed
         CLIENT_YAML.replace("generation-jobs/2", "generation-jobs/1"),
         "not: [valid\n",
         "- a list\n",
-        CLIENT_YAML.replace("max_attempts: 3", "max_attempts: 9"),
+        CLIENT_YAML.replace("max_endpoint_attempts: 3", "max_endpoint_attempts: 0"),
+        CLIENT_YAML + "max_attempts: 3\n",
+        CLIENT_YAML.replace(
+            "- url: http://127.0.0.1:8070",
+            "- url: http://127.0.0.1:8070\n- url: http://127.0.0.1:8071",
+        ),
         CLIENT_YAML.replace("http://127.0.0.1:8070", "http://10.0.0.5:8070"),
     ],
 )
