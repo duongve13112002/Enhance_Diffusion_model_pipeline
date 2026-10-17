@@ -9015,10 +9015,46 @@ class ScalingSettings(FrozenConfigModel):
     longest request or job-step timeout the profile serves (:meth:`RuntimeSettings.drain_floor`)
     and has no upper bound (decision 315); it must stay below the orchestrator's stop timeout,
     which no profile can see.
+
+    ``workload_class``, ``min_replicas`` and ``idle_period_seconds`` (S6, decisions 371, 418) are
+    the scale-to-zero choice, and every one is the user's: ``latency_gated`` keeps at least one
+    process running because a request must not wait for a process start; ``batch`` may set
+    ``min_replicas: 0``, which needs a positive ``idle_period_seconds`` (a zero period would stop
+    the process between two requests). ``min_replicas`` counts running service processes (the
+    listener fronts), never resident model weights: weights still load on demand and unload when
+    the owned queue drains, so a model-level cold start can follow every idle period, and a warm
+    model needs its own user-approved warm-pool profile. For an attached VLM the backend server is
+    resident and external; ``min_replicas`` counts the gateway process only.
+    ``idle_period_seconds`` is unmeasured and has no effect while ``min_replicas == max_replicas``.
+    ``load_runtime_settings`` requires all three in every YAML profile; ``None`` exists only in
+    memory (test factories), all three together. No value has a ceiling (decision 315).
     """
 
     max_replicas: StrictInt = Field(ge=1)
     drain_deadline_seconds: StrictInt | None = Field(default=None, ge=0)
+    workload_class: Literal["latency_gated", "batch"] | None = None
+    min_replicas: StrictInt | None = Field(default=None, ge=0)
+    idle_period_seconds: StrictInt | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_scale_to_zero_choice(self) -> Self:
+        declared = (self.workload_class, self.min_replicas, self.idle_period_seconds)
+        if all(value is None for value in declared):
+            return self
+        keys = "scaling.workload_class, scaling.min_replicas and scaling.idle_period_seconds"
+        if any(value is None for value in declared):
+            raise ValueError(f"{keys} must be declared together")
+        assert self.min_replicas is not None and self.idle_period_seconds is not None
+        if self.workload_class == "latency_gated" and self.min_replicas < 1:
+            raise ValueError(
+                f"a latency_gated profile needs scaling.min_replicas >= 1 ({keys}); "
+                "scale-to-zero is a batch choice"
+            )
+        if self.min_replicas > self.max_replicas:
+            raise ValueError("scaling.min_replicas cannot exceed scaling.max_replicas")
+        if self.min_replicas == 0 and self.idle_period_seconds < 1:
+            raise ValueError("scaling.min_replicas 0 needs scaling.idle_period_seconds >= 1")
+        return self
 
 
 class SignalsSettings(FrozenConfigModel):
@@ -12222,6 +12258,14 @@ def load_runtime_settings(
     if scaling_profile.get("drain_deadline_seconds") is None:
         raise ConfigurationError(
             "configuration must declare scaling.drain_deadline_seconds explicitly"
+        )
+    # S6 (decisions 371, 418): scale-to-zero is a user choice, never selected by omission or by a
+    # service name; a null is refused like an omission.
+    scale_keys = ("workload_class", "min_replicas", "idle_period_seconds")
+    if any(scaling_profile.get(key) is None for key in scale_keys):
+        raise ConfigurationError(
+            "configuration must declare scaling.workload_class, scaling.min_replicas and "
+            "scaling.idle_period_seconds explicitly"
         )
     # S1 (decisions 371, 373): the signal behaviour is a deployment choice, never selected by
     # omission.

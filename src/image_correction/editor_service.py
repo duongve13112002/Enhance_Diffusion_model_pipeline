@@ -155,6 +155,7 @@ from .resource_envelope import (
 )
 from .resources import run_non_abandonable_thread
 from .sam3_worker_protocol import WorkerResidencyReport
+from .service_cold_start import LoadReading, combine_loads
 from .service_drain import DrainHooks, counters_released
 from .service_signal_front import (
     SignalContext,
@@ -717,6 +718,27 @@ class EditorManagedService:
                 getattr(registry.resolve(self.capabilities.backend_id), "loaded", False)
                 for registry in self._registries.values()
             )
+
+    def load_reading(self) -> LoadReading | None:
+        """The compute children's own start count and timing for the cold-start record (S6).
+
+        ``None`` when no backend is a process adapter: a backend that is not one does not count
+        its loads, so its cold start stays unmeasured.
+        """
+
+        with self._lock:
+            backends = [
+                registry.resolve(self.capabilities.backend_id)
+                for registry in self._registries.values()
+            ]
+        return combine_loads(
+            (
+                (backend.startups_total, backend.snapshot().last_startup_seconds)
+                for backend in backends
+                if isinstance(backend, EditorProcessAdapter)
+            ),
+            scope="worker_spawn_to_ready",
+        )
 
     def lifecycle_snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -1868,6 +1890,7 @@ class _EditorSignals:
             slots_busy=snapshot.active_batches,
             loaded=service.model_resident,
             unit="requests",
+            load=service.load_reading(),
         )
 
 

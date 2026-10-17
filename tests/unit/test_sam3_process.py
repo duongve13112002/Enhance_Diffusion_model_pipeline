@@ -266,10 +266,13 @@ def test_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped(
         assert snapshot.exit_reason == "startup_timed_out"
         assert snapshot.termination_escalated
         assert snapshot.last_startup_seconds is None and snapshot.last_inference_seconds is None
+        # A worker that never became ready is not a load (cold-start evidence, S6).
+        assert adapter.startups_total == 0
         assert_reaped(adapter)
         adapter.mode = "normal"
         adapter.config = replace(adapter.config, startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
         adapter.process_batch((item(2, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert adapter.startups_total == 1
         assert_reaped(adapter)
     finally:
         adapter.unload()
@@ -337,6 +340,11 @@ def test_completed_batch_records_separate_startup_and_inference_durations(
         assert snapshot.last_startup_seconds is not None and snapshot.last_startup_seconds > 0
         assert snapshot.last_inference_seconds is not None
         assert snapshot.last_inference_seconds >= 0
+        assert adapter.startups_total == 1
+        assert_reaped(adapter)
+        # An unload and a second batch is a second load: the count is per ready worker.
+        adapter.process_batch((item(2, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert adapter.startups_total == 2
         assert_reaped(adapter)
     finally:
         adapter.unload()

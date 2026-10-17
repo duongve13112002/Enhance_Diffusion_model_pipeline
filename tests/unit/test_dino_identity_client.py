@@ -158,19 +158,25 @@ def _png(color: str) -> DinoImage:
 
 
 def _client(
-    model: str, transport: httpx.AsyncBaseTransport, **overrides: object
+    model: str,
+    transport: httpx.AsyncBaseTransport,
+    *,
+    monotonic: Callable[[], float] | None = None,
+    **overrides: object,
 ) -> DinoIdentityClient:
     slept: list[float] = []
 
     async def sleep(seconds: float) -> None:
         slept.append(seconds)
 
+    clock = {} if monotonic is None else {"monotonic": monotonic}
     client = DinoIdentityClient(
         _client_settings(model, **overrides),
         authorization=dino_bearer_authorization(KEY),
         ca_bundle=None,
         transport=transport,
         sleep=sleep,
+        **clock,
     )
     client.slept = slept  # type: ignore[attr-defined]
     return client
@@ -380,7 +386,15 @@ async def test_refusals_before_start_are_retried_within_max_attempts(status: int
             return _resp(status, json={"error": {"code": "service_busy"}})
         return _ok("m", [[1.0]])
 
-    client = _client("m", _mock(handler), max_attempts=3, retry_backoff_seconds=0.25)
+    # A frozen clock keeps the pause (backoff minus time since the failure) exact; a real
+    # monotonic clock moves by microseconds on Linux.
+    client = _client(
+        "m",
+        _mock(handler),
+        monotonic=lambda: 1000.0,
+        max_attempts=3,
+        retry_backoff_seconds=0.25,
+    )
     assert (await client.embed([_png("red")])).vectors == ((1.0,),)
     assert calls["n"] == 2 and client.slept == [0.25]  # type: ignore[attr-defined]
 
@@ -411,7 +425,13 @@ async def test_a_gateway_answer_is_retried_on_a_lone_endpoint_up_to_the_profile_
             return _resp(status, json={"error": {"code": "service_busy"}})
         return _ok("m", [[1.0]])
 
-    client = _client("m", _mock(flaky), max_attempts=4, retry_backoff_seconds=0.25)
+    client = _client(
+        "m",
+        _mock(flaky),
+        monotonic=lambda: 1000.0,
+        max_attempts=4,
+        retry_backoff_seconds=0.25,
+    )
     assert (await client.embed([_png("red")])).vectors == ((1.0,),)
     assert recovered["n"] == 4 and client.slept == [0.25] * 3  # type: ignore[attr-defined]
 

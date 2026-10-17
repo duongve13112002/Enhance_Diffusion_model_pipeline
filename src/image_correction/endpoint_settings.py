@@ -29,6 +29,7 @@ from pydantic import (
 )
 
 from .client_dispatch import EndpointPool, IdentityOf, ReadingsMode
+from .service_demand import DemandService
 from .service_dispatch import DispatchPolicy, RetryClass
 
 # The migration alias for a single URL (refused beside ``endpoints``).
@@ -112,8 +113,12 @@ def build_pool(
     retry_class: RetryClass,
     identity_of: IdentityOf | None = None,
     clock: Callable[[], float] = time.monotonic,
+    service: DemandService | None = None,
 ) -> EndpointPool:
-    """The runtime pool of a client section; every value comes from the validated profile."""
+    """The runtime pool of a client section; every value comes from the validated profile.
+
+    ``service`` names the pool in the ``service_demand_waiting`` gauge (S6); ``None`` keeps it out.
+    """
     return EndpointPool(
         endpoint_urls(endpoints),
         retry_class=retry_class,
@@ -126,6 +131,7 @@ def build_pool(
         max_endpoint_attempts=dispatch.max_endpoint_attempts,
         identity_of=identity_of,
         clock=clock,
+        service=service,
     )
 
 

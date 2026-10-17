@@ -206,6 +206,7 @@ class _EmbeddingSignals:
             unit="requests",
             stranded=not self._healthy(),
             fault_code=lifecycle.cleanup_error_code,
+            load=self._service.load_reading(),
         )
 
 

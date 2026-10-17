@@ -150,6 +150,7 @@ class DinoIdentityClient:
             retry_class="pure_compute",
             identity_of=dino_identity_of,
             clock=monotonic,
+            service="dino",
         )
 
     def __repr__(self) -> str:
@@ -215,7 +216,11 @@ class DinoIdentityClient:
             step = run.step()
             if step.kind == "wait":
                 assert step.until is not None
-                await self._sleep(max(step.until - self._monotonic(), 0.0))
+                try:
+                    await self._sleep(max(step.until - self._monotonic(), 0.0))
+                except BaseException:
+                    run.close()
+                    raise
                 continue
             if step.kind == "probe":
                 await self._probe(client, run, step)

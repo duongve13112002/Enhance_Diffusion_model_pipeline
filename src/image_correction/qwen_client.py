@@ -639,7 +639,11 @@ def _probe_headers(credential_provider: CredentialProvider | None) -> Callable[[
 def _qwen_pool(config: QwenClientConfig, clock: Callable[[], float]) -> EndpointPool:
     assert config.dispatch is not None
     return build_sdk_pool(
-        config.endpoints or (config.base_url,), config.dispatch, vlm_identity_of, clock
+        config.endpoints or (config.base_url,),
+        config.dispatch,
+        vlm_identity_of,
+        clock,
+        service="qwen-vlm-gateway",
     )
 
 

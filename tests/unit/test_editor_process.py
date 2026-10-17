@@ -565,6 +565,8 @@ def test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_rea
         snapshot = adapter.snapshot()
         assert snapshot.exit_reason == "resource_limited"
         assert snapshot.last_startup_seconds is None
+        # A child that never became ready is not a load (cold-start evidence, S6).
+        assert adapter.startups_total == 0
         assert_reaped(adapter)
     finally:
         monkeypatch.undo()
@@ -655,6 +657,7 @@ def test_editor_completed_batch_records_startup_and_inference_durations(
         assert snapshot.last_startup_seconds is not None and snapshot.last_startup_seconds > 0
         assert snapshot.last_inference_seconds is not None
         assert snapshot.last_inference_seconds >= 0
+        assert adapter.startups_total == 1
         assert_reaped(adapter)
     finally:
         adapter.unload()

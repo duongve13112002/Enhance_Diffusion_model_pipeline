@@ -131,6 +131,7 @@ class Service:
         self.events: list[str] = []
         self.close_error = close_error
         self.close_hold: asyncio.Event | None = None
+        self.state_at_close: str | None = None
         context = SignalContext(
             SignalPolicy(RETRY_AFTER_SECONDS, False, False), Replication(True, ()), drain
         )
@@ -181,6 +182,7 @@ class Service:
 
     async def close(self) -> None:
         self.events.append("close")
+        self.state_at_close = None if self.drain is None else self.drain.state
         if self.close_hold is not None:
             await self.close_hold.wait()
         if self.close_error is not None:
@@ -479,6 +481,40 @@ async def test_the_deadline_cancels_the_stuck_request_then_closes_then_proves() 
     assert response.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
     assert service.events == ["work_cancelled", "close"]
     assert drain.state == "closed" and drain.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_the_state_is_closing_from_the_deadline_cancel_until_the_close_hook_runs() -> None:
+    # S2 review N2: the drain must stop admitting reads and stop requests the moment it cancels
+    # the stuck work, not one loop tick later when the close hook begins.
+    clock = [0.0]
+    drain = DrainController(deadline_seconds=30, clock=lambda: clock[0])
+    service = Service(drain, reads=True)
+    seen: dict[str, str] = {}
+
+    @service.app.post("/probe")
+    async def probe() -> dict[str, bool]:
+        service.entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            seen["at_cancel"] = drain.state
+            raise
+        return {"never": True}
+
+    async with _client(service.app) as client:
+        stuck = asyncio.create_task(client.post("/probe"))
+        await asyncio.wait_for(service.entered.wait(), WAIT_SECONDS)
+        drain.request("sigterm")
+        drain.ensure_running()
+        await asyncio.sleep(0.2)
+        assert drain.state == "draining"
+        clock[0] = 30.0
+        await asyncio.wait_for(stuck, WAIT_SECONDS)
+    await _until(lambda: drain.finished)
+    assert seen == {"at_cancel": "closing"}
+    assert service.state_at_close == "closing"
+    assert drain.state == "closed"
 
 
 @pytest.mark.asyncio

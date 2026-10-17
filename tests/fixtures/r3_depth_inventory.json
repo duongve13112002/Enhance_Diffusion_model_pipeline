@@ -462,6 +462,26 @@
     "reason": "R3-SERVICE-RESOURCES S3: the relative .json_depth import is the project-owned bounded decoder at depth MAX_REQUEST_JSON_DEPTH; the answer of a /ready or service-info probe is refused above PROBE_BODY_MAX_BYTES (65536) before decoding and any decode failure is an unknown reading. The static resolver records the relative spelling without claiming bounded=True."
   },
   {
+    "file": "cold_start_harness.py",
+    "function": "get",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(bytes(received).decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "R3-SERVICE-RESOURCES S6: the service-info answer is requested with Accept-Encoding: identity, refused unread if it carries any other Content-Encoding, streamed, and the read stops at the first chunk that passes _MAX_INFO_BYTES (262144), so the bound counts decoded bytes; the identity body is then decoded at depth MAX_REQUEST_JSON_DEPTH; a larger or unreadable answer is no document and the cycle fails closed."
+  },
+  {
+    "file": "cold_start_probe.py",
+    "function": "read_probe",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw.decode('utf-8'), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "R3-SERVICE-RESOURCES S6: the probe file is a project-local committed document refused above MAX_PROBE_DOCUMENT_BYTES (262144) before decoding, at depth MAX_REQUEST_JSON_DEPTH; any failure is a ProbeError."
+  },
+  {
     "file": "concept_model_pool.py",
     "function": "_member_caps",
     "parser": "yaml.load",

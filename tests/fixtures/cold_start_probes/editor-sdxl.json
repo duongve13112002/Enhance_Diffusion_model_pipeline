@@ -1,0 +1,22 @@
+{
+  "label": "editor-sdxl-first-request-synthetic-512",
+  "synthetic": true,
+  "path": "/v1/images/edits",
+  "images": {
+    "source": {"kind": "uniform_png", "width": 512, "height": 512},
+    "mask": {"kind": "alpha_mask_png", "width": 512, "height": 512, "box": [128, 128, 384, 384]}
+  },
+  "parts": [
+    {"name": "model", "text": "sdxl-inpaint-0.1"},
+    {"name": "prompt", "text": "a plain grey square"},
+    {"name": "n", "text": "1"},
+    {"name": "size", "text": "512x512"},
+    {"name": "output_format", "text": "png"},
+    {"name": "response_format", "text": "b64_json"},
+    {"name": "stream", "text": "false"},
+    {"name": "seed", "text": "1"},
+    {"name": "strength", "text": "0.75"},
+    {"name": "image[]", "filename": "source.png", "content_type": "image/png", "image": "source"},
+    {"name": "mask", "filename": "mask.png", "content_type": "image/png", "image": "mask"}
+  ]
+}

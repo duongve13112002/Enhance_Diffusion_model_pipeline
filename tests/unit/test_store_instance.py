@@ -952,8 +952,15 @@ def test_every_tracked_runtime_profile_declares_one_replica() -> None:
             continue
         swept += 1
         # S2 added the drain deadline beside the bound; its values are swept in
-        # ``test_service_drain.py``.
-        assert set(raw.get("scaling")) == {"max_replicas", "drain_deadline_seconds"}, path.name
+        # ``test_service_drain.py``. S6 added the scale-to-zero choice (decision 418); its values
+        # are swept in ``test_scaling_scale_to_zero_choice.py``.
+        assert set(raw.get("scaling")) == {
+            "max_replicas",
+            "drain_deadline_seconds",
+            "workload_class",
+            "min_replicas",
+            "idle_period_seconds",
+        }, path.name
         assert raw["scaling"]["max_replicas"] == 1, path.name
     assert swept >= 41
 

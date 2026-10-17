@@ -535,7 +535,11 @@ def _embedding_endpoint_config(config: OpenAIEmbeddingConfig, url: str) -> OpenA
 def _embedding_pool(config: OpenAIEmbeddingConfig, clock: Callable[[], float]) -> EndpointPool:
     assert config.dispatch is not None
     return build_sdk_pool(
-        config.endpoints or (config.base_url,), config.dispatch, embedding_identity_of, clock
+        config.endpoints or (config.base_url,),
+        config.dispatch,
+        embedding_identity_of,
+        clock,
+        service="managed-embedding",
     )
 
 

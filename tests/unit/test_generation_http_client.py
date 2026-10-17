@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -134,18 +135,21 @@ def adapter(
     *,
     key: str | None = KEY,
     sleeps: list[float] | None = None,
+    monotonic: Callable[[], float] | None = None,
     **updates: Any,
 ) -> HttpGenerationService:
     async def sleep(seconds: float) -> None:
         if sleeps is not None:
             sleeps.append(seconds)
 
+    clock = {} if monotonic is None else {"monotonic": monotonic}
     return HttpGenerationService(
         client_settings(**({"api_key_file": None} if key is None else {}), **updates),
         authorization=None if key is None else bearer_authorization(LoadedSecret(key)),
         ca_bundle=None,
         transport=transport,
         sleep=sleep,
+        **clock,
     )
 
 
@@ -639,9 +643,12 @@ JOB = "gen-" + "a" * 24
 async def test_a_transient_status_is_retried_within_the_bound_then_succeeds(status: int) -> None:
     seen: list[httpx.Request] = []
     sleeps: list[float] = []
+    # A frozen clock makes the pause (backoff minus the time since the failure) exact: a real
+    # monotonic clock moves by microseconds between the failure and the pause on Linux.
     http = adapter(
         scripted([json_reply(status, {"error": "busy"}), json_reply(200, receipt_body())], seen),
         sleeps=sleeps,
+        monotonic=lambda: 1000.0,
         retry_backoff_seconds=0.5,
     )
     http._client = httpx.AsyncClient(base_url="http://127.0.0.1:8070", transport=http._transport)

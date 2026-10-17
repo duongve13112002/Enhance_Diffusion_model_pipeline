@@ -45,6 +45,7 @@ from .sam3_client import validate_sam_response
 from .sam3_contracts import SamProvenance, SamRequest, SamResponse, SamWorkItem
 from .sam3_process import Sam3ProcessAdapter, Sam3ProcessConfig
 from .sam3_worker_protocol import WorkerResidencyReport, failure_diagnostic
+from .service_cold_start import LoadReading, combine_loads
 from .service_drain import DrainHooks, counters_released
 from .service_signal_front import (
     SignalContext,
@@ -409,6 +410,27 @@ class Sam3ManagedService:
             return any(
                 getattr(adapter, "loaded", False) is True for adapter in self._adapters.values()
             )
+
+    def load_reading(self) -> LoadReading | None:
+        """The workers' own start count and timing for the cold-start record (S6).
+
+        ``None`` when no adapter is a process-backed worker: an in-process adapter does not
+        count its loads, so its cold start stays unmeasured.
+        """
+
+        with self._lifecycle_lock:
+            adapters = [
+                adapter
+                for adapter in self._adapters.values()
+                if isinstance(adapter, Sam3ProcessAdapter)
+            ]
+        return combine_loads(
+            (
+                (adapter.startups_total, adapter.snapshot().last_startup_seconds)
+                for adapter in adapters
+            ),
+            scope="worker_spawn_to_ready",
+        )
 
     def close(self, *, timeout_seconds: float | None = None) -> None:
         """Attempt every teardown phase before reporting aggregate cleanup failure."""
@@ -1002,6 +1024,7 @@ class _Sam3Signals:
             slots_busy=snapshot.active_batches,
             loaded=service.model_resident,
             unit="requests",
+            load=service.load_reading(),
         )
 
 
