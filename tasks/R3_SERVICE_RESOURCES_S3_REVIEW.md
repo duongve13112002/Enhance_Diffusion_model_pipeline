@@ -100,3 +100,63 @@ No wrong outcome was found in the re-send, job-pinning, dispatch-choice or merge
 ## Cleanup
 
 Scratch `.tmp/s3-review/` (probes, scratch mutant tree, basetemp) deleted with `Remove-Item -LiteralPath` after the reparse-point check; this file is the only artifact. No process left running.
+
+## Delta review (polish round 1)
+
+Sonnet 5.5, fresh reviewer, read-only, `git diff 96226b0c 02d9fe62` (18 paths), decisions 112(4), 130, 315, 416(4). Step 0 (read-only role): unknowns were the SDK exception family (F8) and whether the untried-endpoint preference is guarded by the default suite; both probed below.
+
+### Verdict: RETURN (one P2: F8 is not in effect for the real SDK). F9, F4, F5, F1/F3, F7 are right. Four P3.
+
+### Evidence
+
+- Changed tests, once, through `test_slot`, worktree `src` on the path (`image_correction.__file__` asserted under the worktree), `ANTHROPIC_*` cleared, `-n 2`: `test_client_dispatch`, `test_service_dispatch`, `test_sdk_dispatch`, `test_sam3_client_dispatch`, `test_dino_identity_client`, `test_generation_http_client` -> `356 passed in 13.65s`. (My first launch passed the worktree as an extra positional and began collecting the whole suite; I stopped that tree by its recorded PID and reran. No result of it is used.)
+- One `--hypothesis-profile=explore` hunt: `test_property_no_run_breaks_a_dispatch_invariant` 2000 passing, 0 failing; `test_next_attempt_invariants` 2000 passing, 0 failing (`--hypothesis-show-statistics`). The decorator no longer pins `max_examples` and `deadline` comes from the profiles (`tests/conftest.py:41-42`), so F7's settings are fixed; the oracle (`:747-753`) now checks the preference at every send and `len(sends) <= attempts`.
+- Probe `.tmp/s3-drev/probe_httpx2.py` (real `openai` 3.13.0 client, `max_retries=0`, `DefaultHttpxClient` over an in-process `httpx2.MockTransport`, no network): see D1.
+- Mutants (scratch copy `.tmp/s3-drev/mut`, origin asserted under it, five dispatch test files): B1 F9 bound one attempt early for an ambiguous history -> **killed** (`test_job_submission_resends_only_to_the_same_endpoint`; the idempotent examples sit behind `-x` and were not reached first); B2 `others or slots` -> `slots` (preference removed) -> **survived 229 tests**, killed only by one `explore` run of the property; B3 SAM 3 `_probe` without `abandon_probe` -> **survived 229 tests**.
+- httpcore 1.0.9 citations re-read: `_async/connection.py:78` (`_connect` before `AsyncHTTP11Connection` at `:94`), `:105-156`; `_backends/anyio.py:62,109,134` and `sync.py:151,203,232` map the timeout to `ConnectTimeout`, `anyio.py:44` and `sync.py:88,134` to `WriteTimeout`. Correct for httpx 0.28.1 + httpcore 1.0.9.
+
+### Findings
+
+#### D1 (P2, bug class: sibling library family; evidence `reproduced`) `client_dispatch.py:73-87`, `sdk_dispatch.py:59`, `tests/unit/test_sdk_dispatch.py:80,92,194`
+- The installed `openai` 3.13.0 imports **`httpx2`** (`_base_client.py:37`, `_exceptions.py:6`), not `httpx`. The SDK's `__cause__` is therefore an `httpx2.*` exception, which is not an instance of any `httpx.*` class (separate packages, `httpx is httpx2` is `False`; `alias_httpx()` is called nowhere). `connect_failed` tests `httpx.HTTPError`/`httpx.ConnectError`/`httpx.ConnectTimeout`, so it is `False` for every real SDK error.
+- Probe output, each case a real `openai.OpenAI(...).chat.completions.create` through a scripted transport: `ConnectError -> APIConnectionError, cause module httpx2, connect_failed False, ('ambiguous', None)`; `ConnectTimeout -> APITimeoutError, httpx2, False, ('ambiguous', None)`; `ReadTimeout` and `WriteTimeout` the same. Expected for the first two: `('not_sent', None)`.
+- Impact: the VLM (`qwen_client`) and embedding clients still classify a refused or black-holed replica as `ambiguous`. A non-idempotent call then stops with `unknown_outcome` instead of moving to the next endpoint; an idempotent one spends an ambiguous attempt. The round reports F8 as fixed ("SDK classifier case `APITimeoutError <- ConnectTimeout`", mutants M4-M6 killed, research row "openai ... the httpx error is `__cause__`") but the tests build the cause with `httpx.ConnectTimeout` (`:92`, `:194`), a class the SDK never raises, so they prove the helper, not the SDK. The behaviour equals the one before the round (the old code tested `httpx.ConnectError` the same way), so this is no regression and the direction is safe (no unsafe re-send), but the stated fix and its evidence are wrong for two of the three client families.
+- Fix: in `connect_failed` accept the `httpx2` classes as well (import both lazily; `httpx2` is a hard dependency of `openai`), and give `test_sdk_dispatch` causes made from `httpx2` (the existing `httpx` ones stay for SAM 3 and DINO). Correct the research row: the SDK wraps an `httpx2` error. Sibling forms: `generation_http_client` and `claude_client` also touch the families (the latter uses `httpx2` on purpose); no other `isinstance(..., httpx.` on an SDK error found in the changed files.
+
+#### D2 (P3, test gap; F6 class again; `reproduced`) the untried-endpoint preference is not in the default suite
+- Mutant B2 (`return others or slots` -> `return slots`) survives all 229 focused tests. No example sets a state where the ambiguous endpoint is usable while an untried one is not (in the polling pool the ambiguous endpoint is unverified and cooling after `finish`, so the examples at `:535-568` pass either way). One `explore` run finds it: 2 endpoints, `idempotent`, `attempts=2`, `frees=(0, 1)` (A saturated, B free), outcomes `[ambiguous]` -> the real code waits for A (untried, saturated) and the mutant re-sends to B. The `ci` profile is derandomized and does not reach it.
+- Observation for the PM (not a defect, it is the decided rule): because the rule is "untried first, tried only when every endpoint was", an idempotent re-send waits for a saturated or cooling untried replica up to the call's deadline, even while the ambiguous replica is free; the pre-round code did the same with 2+ endpoints.
+- Fix: promote the scenario above to an example test (A saturated, B free, B ambiguous once: sends `[B]`, then waits and ends `unknown_outcome` at the deadline; an untried replica that frees up takes the re-send). Also drop `assert len(sends) <= scenario.attempts` at `:790`, a duplicate of `:776`.
+
+#### D3 (P3, test gap; `reproduced`) cancel release in the DINO and SAM 3 `_probe`
+- Mutant B3 (`abandon_probe` removed from `sam3_client._probe`) survives 229 tests. `grep` shows probe-cancel tests only for the sync and async SDK dispatchers (`test_sdk_dispatch.py:300-319,414-429`); the DINO `_probe` handler (`dino_identity_client.py:320-323`) and the SAM 3 one (`sam3_client.py:450-452`) have none (the DINO cancel test at `test_dino_identity_client.py:464` is the backoff sleep). Code is right (read); nothing would catch a regression. Fix: two 8-line tests with a cancelling transport and `slot.probing is False` afterwards.
+
+#### D4 (P3, docs overclaim) `contracts/README.md:49`, `docs/note/R3-service-scaling-design.md` section 5 row
+- "A connect error or connect timeout ... proves nothing was sent and moves any call on" and "A connect error or connect timeout is always `not_sent`" are false for the generation job client (every httpx error is `ambiguous`; listed as residual in the task file only) and, until D1 is fixed, for the VLM and embedding clients. Fix: after D1, say "in the VLM, embedding, SAM 3 and DINO clients (the job client keeps `ambiguous`, same-endpoint re-send)".
+
+### Checks answered
+
+1. **F9: clean.** Only `pure_compute` with `idempotent=True` can reach `resend_other_endpoint` (`service_dispatch.py:89-90` stops every paid or non-idempotent history with an ambiguous attempt first; `:95` returns `resend_same_endpoint` for the rest, unchanged). Paid and job histories do not enter the changed branch of `_allowed`; the large-total example (`:596`) shows paid stops at one send and a job stays on its endpoint. The bound is exact: a stop at `len(outcomes) >= max_endpoint_attempts` (`:91`), `len > max` raises (`:81`), so an idempotent call makes exactly `max_endpoint_attempts` sends (examples with totals 4, 5, 9; B1 killed). `abandon` appends no outcome, so a cancelled pause does not use an attempt. A deadline still ends the run (`_stop_reason`, `_wait_until`: `unknown_outcome` after an ambiguous attempt). Preference: `others or slots` over non-excluded slots; an identity-excluded replica is never re-sent to (example `:554`); D2 is only the test depth.
+2. **F4: clean in all five loops.** DINO and generation guard the backoff sleep with `abandon`; the `remaining <= 0` path calls `finish(..., "not_sent")`; SDK sync/async and SAM 3 have nothing between `step()` and the `try` whose `finally` calls `finish`; a cancel in the send is `ambiguous` by design; every probe path ends in `probe_done`, `probe_failed` or `abandon_probe`. Wait steps hold no reservation. Gap: D3 tests only. Nit: a probe client whose creation raises (`client_verify`) in the SDK dispatchers leaves `probing` set for one ttl; the call fails with that setup error anyway, nothing wrong is returned.
+3. **F8: wrong for the SDK (D1)**; correct for httpx 0.28.1 clients (SAM 3 transport and DINO use `httpx`) and for the cited httpcore 1.0.9 lines; the timeout split (connect vs write vs read) is right.
+4. **F5: clean.** `_pinned` verifies the endpoint's identity, then goes to `_direct` whatever the reading says; an excluded or mismatching endpoint ends `no_endpoint` with no send (`test_a_pinned_run_verifies_...`). It only changes pools where `pool.polling` is true (2+ endpoints, `service_signals`); the job client has one endpoint and `readings: none`, so job polling takes `_direct` as before and gains no failure mode. For a future multi-endpoint job client a pinned cancel would wait for a successful identity probe (and until the deadline when probes keep failing); worth one sentence when that client is built.
+5. **F1/F3: clean apart from D4.** The contract sentence, both profile comments (`endpoints`/`dispatch`, `base_url` and `max_attempts` refused) and the notes bullet match the code; no remaining "one re-send", "moves once" or "lone endpoint is not retried" text (grep over `src docs contracts configs tests implementation-notes.md`). The implementation lists that name the round's six modules are the four the report names (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`; grep); the two extra `config.py` lists from F3 are in the completed list.
+6. **F7: fixed.** Settings come from the profile (`explore` ran 2000 examples), the oracle no longer asserts `len(later) <= 1`, and the two properties pass the hunt. The property still cannot see D2 at `ci` size.
+7. **No regression** in the changed lines beyond D1-D4; the 356-test run is green.
+
+### Coverage table (delta)
+
+| Dimension | Result |
+|---|---|
+| Re-send safety (paid, job, non-idempotent, bound, deadline) | clean |
+| Cancellation / in_flight release (5 loops) | clean; D3 test gap |
+| Classification (connect vs write vs read) | **D1 (P2)**, D4 |
+| Pinned identity | clean |
+| Docs and stale scopes | D4 only |
+| Hypothesis settings and oracle | clean; D2 depth |
+| Configuration audit (315) | clean: no new key, `max_endpoint_attempts` alone bounds idempotent re-sends, class rules marked `safety-bound` |
+| Security / secrets | clean; `.secrets/` not touched |
+
+### Cleanup (delta)
+
+`.tmp/s3-drev/` (probe, mutant runner, scratch copy, basetemps) removed with `Remove-Item -LiteralPath`; no process left running; no Git write.
