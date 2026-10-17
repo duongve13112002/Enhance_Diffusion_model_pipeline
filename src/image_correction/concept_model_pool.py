@@ -64,7 +64,7 @@ from .config import (
     _validate_warm_residency,
     _validate_worker_warm_pool,
 )
-from .gpu_lease import cuda_index_of
+from .gpu_lease import CONCEPT_POOL_LEASE_LABEL, cuda_index_of
 from .resource_settings import ResourceSettings
 from .resources import (
     AsyncResourceLease,
@@ -75,11 +75,10 @@ from .resources import (
     WarmBudgets,
 )
 
-# Protocol-bound: the profile's single top-level key, the member names and the host-lease
-# label the pool writes into the lease markers (gpu_ledger label grammar).
+# Protocol-bound: the profile's single top-level key and the member names. The host-lease label
+# the pool writes into the lease markers lives in ``gpu_lease`` (peers resolve it from a host file).
 PROFILE_KEY: Final = "concept_model_pool"
 MEMBERS: Final = ("restorer", "reranker", "embedder")
-CONCEPT_POOL_LEASE_LABEL: Final = "concept-models"
 # Wire-bound: the pool profile is a small YAML file.
 _MAX_PROFILE_BYTES: Final = 65_536
 # Safety-bound: ``events`` is an in-process diagnostic log kept for the life of the process, so
@@ -530,18 +529,13 @@ class ConceptModelPool:
 
     def _starter(self, name: str) -> Callable[[], Awaitable[None]]:
         async def start() -> None:
-            lease = None
             index = self._settings.gpu_index
             if self._lease_manager is not None and index is not None:
-                lease = await self._lease_manager.acquire_async((index,))
-            try:
-                self._backends[name] = await self._loaders[name]()
-            except BaseException:
-                if lease is not None:
-                    lease.release()
-                raise
-            if lease is not None:
-                self._held[name] = lease
+                # Held from the moment it is taken: a load that fails (or is cancelled or times
+                # out) may have put bytes on the GPU, so the manager's cleanup stop proves the
+                # allocator before this lease goes back to a peer.
+                self._held[name] = await self._lease_manager.acquire_async((index,))
+            self._backends[name] = await self._loaders[name]()
 
         return start
 
@@ -572,15 +566,23 @@ class ConceptModelPool:
         """The members' ``allocator_zero_on_drain`` release proof (``pool_member_resources``).
 
         Two members share this process, so zero is provable only once the last model is closed
-        and no load is in flight (a warm load holds a reservation from admission on; an
-        on-demand load is serialized behind the host lease this stop still holds). A probe that
-        answers anything but an integer zero keeps the member's lease: a peer must not take a
-        GPU whose release is unproven. The check runs on every stop, so a retry repeats it.
+        and no other member's load is in flight (a warm load holds a reservation from admission
+        on; an on-demand load is serialized behind the host lease this stop still holds). The
+        stopping member's own reservation does not count: when its load failed, the reservation
+        lasts until the load task ends and the bytes it left are what the proof is about. A probe
+        that answers anything but an integer zero keeps the member's lease: a peer must not take
+        a GPU whose release is unproven. The check runs on every stop, including the cleanup
+        after a failed, timed-out or cancelled load, so a retry repeats it. An on-demand member
+        that never took its lease (the wait timed out) has nothing to release and is not probed.
         """
 
         index = self._settings.gpu_index
         probe = self._allocator_probe
-        if index is None or probe is None or self._backends or self._reserved:
+        if index is None or probe is None or self._backends:
+            return
+        if any(member != name for member in self._reserved):
+            return
+        if self._lease_manager is not None and name not in self._held:
             return
         allocated = probe(index)
         if type(allocated) is not int or allocated != 0:
@@ -620,6 +622,7 @@ class ConceptModelPool:
         """
 
         if not self._settings.warm:
+            await self._refuse_stranded_peer(name)
             return await self._manager.acquire(name)
         lease = await self._manager.acquire_running(name)
         if lease is not None:
@@ -650,6 +653,24 @@ class ConceptModelPool:
         if lease is None:
             raise ConceptModelPoolError(f"pool member {name!r} was unloaded before it was used")
         return lease
+
+    async def _refuse_stranded_peer(self, name: str) -> None:
+        """Refuse ``name`` at once, by name, while another member's stop failed.
+
+        A member whose stop failed (its close raised or its release proof was unproven) keeps its
+        host GPU lease by design, so on demand ``name`` could only wait out the lease timeout
+        and fail anonymously. The stranded member is reaped, and its proof repeated, by its own
+        next use or by ``aclose``; ``name`` is not allowed to take the GPU before that (fail
+        closed). A warm pool names such a blocker through its admission instead.
+        """
+
+        for other, (state, _) in (await self._manager.snapshot()).items():
+            if other != name and state is ResourceState.STOP_FAILED:
+                raise ConceptModelPoolError(
+                    f"pool member {other!r} did not close and keeps its GPU lease; "
+                    f"member {name!r} is refused until {other!r} is used again "
+                    "or the pool is closed"
+                )
 
     def _require_open(self) -> None:
         if self._closed:

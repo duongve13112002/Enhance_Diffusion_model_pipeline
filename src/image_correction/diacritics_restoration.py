@@ -71,6 +71,7 @@ from .pool_member_resources import (
     MEMBER_REMOVED_RESOURCE_KEYS,
     pool_member_device_ids,
     pool_member_vram_budget_bytes,
+    validate_pool_member_host_set,
     validate_pool_member_resources,
 )
 from .resource_settings import ResourceSettings
@@ -249,8 +250,12 @@ class RestorerSettings(_Model):
         if any(not math.isfinite(value) for value in timeouts):
             raise ValueError("restorer timeouts must be finite")
         validate_pool_member_resources(self.resources)
-        # The lease is awaited while the pool loads the member, so its wait must end before
-        # the load deadline.
+        validate_pool_member_host_set(
+            None if self.gpu_lease is None else self.gpu_lease.host_service_set
+        )
+        # The member's own lease wait (the standalone evaluation harness) must end before the
+        # load deadline; the pool takes the same wait from its gpu_sharing (load_pool_profiles
+        # refuses a difference).
         validate_resource_lease(
             self.resources,
             self.gpu_lease,

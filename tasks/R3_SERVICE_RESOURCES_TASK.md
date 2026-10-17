@@ -1277,3 +1277,87 @@ Each row names its override (non-default) test and its refusal test. "both" is t
 - **What was already done:** everything above; docs updated once.
 - **What the next agent must do:** review the high-risk surface (`concept_model_pool._prove_allocator_zero` and the stop path, `host_service_set.validate_pool_host_members`, the removed `RerankerClient`); the PM runs the Ubuntu CI and decides the combined 8 GB host question.
 - **What must not be repeated:** the batch runs above (record them `not_run`, superseded) and the mutant runs unless the target changed.
+
+## Batch 9: B4 fix round 1 report (Sonnet 5.5 implementer; head `8338bc6c`, work uncommitted; decisions 112, 130, 315, 336, 411, 414; R-254, R-261; Step 0 `trivial`)
+
+Input: `tasks/R3_SERVICE_RESOURCES_B4_REVIEW.md` (Sonnet, RETURN: F1-F7) and Gemini's review (READY, P3 1-3). The full deduplicated list is fixed in this one attempt. Every P2 has a test that failed first: red baseline = `HEAD` sources in a scratch copy with the new tests on top. No GPU, network, paid call, install or Git write.
+
+### Findings
+
+| Id | Sev | Fix | Test |
+|---|---|---|---|
+| F1 | P2 | `peer_lease_labels` maps the host kinds `reranker`/`restorer` to the one label the pool publishes (`CONCEPT_POOL_LEASE_LABEL`, moved to `gpu_lease.py` beside the other protocol labels), then subtracts the caller's own label. The pool has no peer from its members; sam3, editor and the execution manager see one peer, `concept-models`, not two labels nobody publishes | `test_pool_members_listed_by_a_host_are_not_lease_peers`, `test_a_warm_pool_stays_warm_on_a_host_that_lists_its_members` (real file lease; the pool stays `running` after a use) |
+| F2 | P2 | On demand, `_starter` keeps its lease in `_held` from acquisition and no longer releases it in an `except`; the manager's cleanup `stop` after a failed, timed-out or cancelled start probes first and releases only on integer 0. `_prove_allocator_zero` ignores the stopping member's own reservation (other members' reservations still skip the probe), and an on-demand member that never took its lease is not probed. A non-zero, non-int, `False`, `True`, `None`, string, negative or raising probe keeps the lease; the retry (next use or `aclose`) repeats the probe | on demand: `test_a_failed_on_demand_load_keeps_the_lease_until_the_allocator_reads_zero` (6 answers x error/timeout), `..._that_left_nothing_releases_the_lease`, `test_a_cancelled_on_demand_load_keeps_the_lease_while_bytes_remain`, `test_a_lease_that_was_never_taken_is_not_probed_or_blamed`; warm: `test_a_failed_warm_load_keeps_the_host_lease_until_the_allocator_reads_zero` (6 answers), `..._that_left_nothing_releases_the_host_lease`, `..._beside_a_peer_that_is_loading_is_not_probed`; property `test_property_the_host_lease_goes_back_only_on_an_integer_zero_after_a_failed_load` |
+| F3 | P2 | **One source of truth: the pool's `gpu_sharing`** takes the lease for every member. A member's `gpu_lease.host_service_set` must be `null` (refused by name, saying the host file is the pool's `gpu_sharing.host_service_set`; `validate_pool_member_host_set`), and its `lease_directory`/`lease_timeout_seconds` must equal the pool's: `load_pool_profiles` and `rerank_pool.py` share one `lease_terms` (mode, directory, timeout) and refuse a difference naming both. Removal of the member keys was rejected: `restore_prompts.py` takes the restorer's own lease from `settings.gpu_sharing` (no pool there), so its timeout is effective on that path, and one member profile serves both the 8 GB and the H200 pool | `test_a_member_host_service_set_is_refused_with_where_the_value_lives` (both members), `test_a_member_lease_timeout_other_than_the_pools_is_refused_naming_both` (59.0, 61.0), the existing directory-mismatch tests |
+| F4 | P3 | Explicit, not unblocked: on demand a member whose stop failed keeps the lease (fail-closed), so its peer is refused at once by name (`_refuse_stranded_peer`) instead of waiting out the lease timeout anonymously; the stranded member is reaped, and its proof repeated, by its own next use or `aclose`. Unblocking the peer was rejected because the stranded member's bytes are unproven. A warm pool already names the blocker through admission | `test_a_member_stranded_by_an_unproven_release_blocks_its_peer_by_name` |
+| F5 | P3 | `False` added to the parametrized probe answers (the code was right; the test gap let the review's mutant M3 survive) | `test_an_allocator_that_is_not_an_integer_zero_keeps_the_lease[False]`; mutant M2 below |
+| F6 | P3 | `configs/README.md` lines 313-314 reworded: pool members carry `host_service_set: null`; the proof reads "before the lease is handed back", not "every release" | docs |
+| F7 / G2 | P3 | **Labelled residual, no fix:** the H200 warm 12 GiB residency is checked against the GPU total but not summed with peers in host admission (the H200 has the margin, the 8 GB board lists no member). Recorded in `implementation-notes.md` | n/a |
+| G1 | P3 | Removed the two unreachable `len(device_ids) != 1` checks (`rerank_pool.py`, `restore_prompts.py`): the member profile refuses two GPU ids and a CUDA block has one, so `device_ids[0]` is the only device. A one-line comment says so; no test referenced the messages | n/a |
+| G3 | P3 | **Kept, no change:** `identity.family != QWEN3_RERANKER_FAMILY` (and the restorer twin) is the artifact pin's reader beside the model, revision and manifest compares in one chain, and the config-effect detector registers it (`config_effect_allowlist.py`, row `qwen_reranker_artifacts.py|verify_qwen3_reranker_snapshot`). Already a PM decision pending review | n/a |
+
+**Residuals, labelled.** (1) H200 warm 12 GiB not summed with peers (F7). (2) A warm peer whose load is reserved but whose record is not yet `STARTING` makes the stopping member skip its probe for a few event-loop steps, so the manager can drop the lease unproven in that window; closing it needs an async state check in the stopper (not done: nothing is allocated in that window, so no concrete wrong result). (3) In a warm pool a start whose shared-lease wait itself fails settles `STOPPED` without a probe (this member loaded nothing). (4) The real `torch.cuda.memory_allocated` probe is still `not_run`.
+
+### Class sweep (decision 130)
+
+- **F1, host-file vocabulary versus lease-protocol labels.** Every reader of `host.members`/`HostMember` in `src` (grep): `peer_lease_labels` (fixed once; its callers are the pool, `editor_service`, `sam3_service` and the execution manager in `resources.py`, all fixed through it), `_member_claims`, `_load_member_claim`, `validate_pool_host_members` (all already branch on `POOL_MEMBER_KINDS`), `_member_claim` (refuses pool kinds as a serving process), `_label` (a ledger label, not a lease protocol label). No other reader assumes a serving process.
+- **F2, release without proof.** Every site that gives a GPU lease back in the pool: `_starter` except (removed), `_stopper` (proof first, release last), the manager's `_drop_gpu_lease` (only after a stop settled `STOPPED`, which in the pool means the proof passed; the exception is residual 3), `_close` (reaps `STOP_FAILED` through the stopper). `AsyncResourceLease.release` in `use`/`_load` returns the manager lease, not the GPU. Paths now tested: clean stop, failed close, failed load, timeout, cancellation, eviction (existing `_make_room` stop), reap on retry, probe error, every non-int form.
+- **F3, a key that governs nothing on the path it names.** Member lease keys: `lease_directory` (compared with the pool's and the host file's: effective), `lease_timeout_seconds` (effective alone in the standalone harness, equal to the pool's everywhere else), `host_service_set` (nothing reads it: must be `null`). The other member keys were classified in the B4 audit and are unchanged.
+
+### Checks (Windows 11, project `.venv`, `test_slot`, `ANTHROPIC_*` cleared, `PYTHONNOUSERSITE=1`, once each)
+
+| Check | Result |
+|---|---|
+| Red baseline (`HEAD` sources, new tests) | `29 failed, 155 passed, 1 warning, 1 error`; 11 tests red: `test_a_cancelled_on_demand_load_keeps_the_lease_while_bytes_remain`, `test_a_failed_on_demand_load_keeps_the_lease_until_the_allocator_reads_zero`, `test_a_failed_warm_load_keeps_the_host_lease_until_the_allocator_reads_zero`, `test_a_failed_warm_load_that_left_nothing_releases_the_host_lease`, `test_a_lease_that_was_never_taken_is_not_probed_or_blamed`, `test_a_member_host_service_set_is_refused_with_where_the_value_lives`, `test_a_member_lease_timeout_other_than_the_pools_is_refused_naming_both`, `test_a_member_stranded_by_an_unproven_release_blocks_its_peer_by_name`, `test_a_warm_pool_stays_warm_on_a_host_that_lists_its_members`, `test_pool_members_listed_by_a_host_are_not_lease_peers`, the property test. The `False` row passes on `HEAD` (test gap only) |
+| `test_pool_member_resources.py` (final) | `171 passed`; both new files together were `183 passed` before the property test was added |
+| Neighbours (pool, owned load, host set b2, reranker, restorer, retrieval eval cli, editor and SAM warm pools, shared-GPU warm resources, gpu lease, resource admission, concept wiring, knowledge composition, reranker backend) | `977 passed, 1 skipped, 2 warnings` |
+| Config effect, key effect, off golden, concept stack parity, non-runtime profiles, served evidence, h200 profile, embedding resources, ocr settings | `530 passed` |
+| Reader inventory, evidence hash scopes, r1 manifests, json inventory indirection | `337 passed` (no re-pin: scope hashes are computed, and `gpu_lease.py` and `host_service_set.py` were already inside the stale scopes) |
+| `--hypothesis-profile=explore` (pool, restorer, owned load, resource admission) | `321 passed`; the new property alone under `explore`: `1 passed` |
+| `ruff check` (11 changed Python files) | `All checks passed!` (first run: E501 x2 and I001 in `host_service_set.py`; fixed) |
+| `ruff format --check` | `11 files already formatted` (first run reformatted one test file) |
+| `flake8` | exit 0 (first run: two E501; fixed) |
+| `mypy` strict `src/image_correction`, `--platform win32` and `--platform linux` | both `Success: no issues found in 371 source files` |
+| `eol_check.py` | `clean` (my first edit script wrote CRLF into `reranker.py` and `diacritics_restoration.py`; fixed with `--fix`) |
+
+### Mutants (decision 110; scratch copy `.tmp/b4-fix1/mut`, import origin checked under the scratch `src`; the two focused test files, `-x`)
+
+| Id | Mutation | Result |
+|---|---|---|
+| M1 | own reservation counts again (`if self._reserved`) | killed (`test_a_failed_warm_load_keeps_the_host_lease...[123456]`) |
+| M2 | `type(allocated) is not int` to `not isinstance(allocated, int)` (the review's M3) | killed (`[False]`) |
+| M3 | probe even without a taken lease (guard removed) | killed (`..._never_taken_is_not_probed_or_blamed`) |
+| M4 | starter releases its lease in an `except` before the proof (the F2 defect) | killed (`..._failed_on_demand_load_keeps_the_lease...[error-123456]`) |
+| M5 | pool kinds stay raw peer labels (the F1 defect) | killed (`..._are_not_lease_peers`) |
+| M6 | stranded-peer refusal never fires | killed (`..._stranded_by_an_unproven_release...`) |
+| M7 | `lease_terms` drops the timeout | killed (`..._lease_timeout_other_than_the_pools...[59.0]`) |
+| M8 | member host-set rule inverted | killed (first by the committed-profile test, because of `-x`; the dedicated refusal test is red on `HEAD` too) |
+
+### Configuration audit: rows changed
+
+| Row | Before | After |
+|---|---|---|
+| Lease placement (`gpu_lease.*`) | timeout shorter than the load deadline; `host_service_set` `null` by convention; the pool's own `gpu_sharing` set the wait, so the member timeout was validated only | `lease_directory` and `lease_timeout_seconds` must **equal the pool's `gpu_sharing`** (`load_pool_profiles`, `rerank_pool.py`; the refusal names both values; test rows `59.0`, `61.0`, directory); `host_service_set` **must be `null`** (the refusal says where the value lives; both members). Override test: the PMR override (other directory, 299.0 s) is still a valid member profile, and the pool-side equality is the second half. Class: configurable (one value, two profiles that must agree); effective alone only in `restore_prompts.py` |
+| Release proof | after the last close, no load reserved | before every lease release: after the last close **and after a failed, timed-out or cancelled load**; own reservation excluded; a member without a taken lease is not probed. Tests as in F2. Class: safety-bound |
+| Host kinds / peer labels | `reranker`, `restorer` listed as raw peer kinds | resolved to `concept-models` for every reader (peer-label tests). Class: protocol-bound (vocabulary) |
+| New behaviour: stranded member | silent lease timeout for the peer | peer refused by name; reaped on the stranded member's next use or `aclose`. Class: safety-bound |
+| Retained literal | `CONCEPT_POOL_LEASE_LABEL "concept-models"` in `concept_model_pool.py` | moved to `gpu_lease.py` (protocol-bound, a lease marker label), re-exported by `concept_model_pool` |
+
+No `defect` literal remains in the changed path.
+
+### Changed files (this round)
+
+Source: `concept_model_pool.py`, `gpu_lease.py`, `host_service_set.py`, `pool_member_resources.py`, `reranker.py`, `diacritics_restoration.py`, `concept_pool_loaders.py`, `scripts/retrieval_eval/rerank_pool.py`, `scripts/retrieval_eval/restore_prompts.py`. Tests: `test_pool_member_resources.py`, `test_concept_pool_loaders.py`. Docs: `configs/README.md` (lines 313-314), `docs/gpu-execution.md` (pool-member bullet), `implementation-notes.md` (B4 section), this report. `tasks/R3_SERVICE_RESOURCES_B4_REVIEW.md` is the untracked reviewer file, kept unchanged.
+
+### `not_run`
+
+GPU, H200, a real `torch.cuda.memory_allocated` probe, Linux (Ubuntu CI), the full suite, any network or paid call. The earlier batch runs on unchanged bytes were not repeated (superseded by the delta runs above).
+
+**Process disclosures.** Two commands were blocked by the tool guard before they ran (an inline `python -` and a shell append to this file); I used Grep/Read and the Edit tool instead. Scratch under `.tmp/b4-fix1/` is deleted at the end. No `.secrets/`, ignored profile or canonical-root file was opened.
+
+### B4 fix round 1 handoff
+
+- **Current status:** F1-F7 and Gemini 1-3 addressed; uncommitted in the worktree; re-review the delta only.
+- **What was already done:** everything above; docs updated once.
+- **What the next agent must do:** review the delta (`concept_model_pool._starter/_stopper/_prove_allocator_zero/_refuse_stranded_peer`, `host_service_set.peer_lease_labels`, `concept_pool_loaders.lease_terms`); the PM runs the Ubuntu CI and decides the pending items (member lease timeout equal to the pool's, residual 2).
+- **What must not be repeated:** the broad runs above on unchanged bytes, and the mutant runs unless the target changed.

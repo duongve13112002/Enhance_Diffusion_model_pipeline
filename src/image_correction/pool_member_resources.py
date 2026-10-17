@@ -69,6 +69,17 @@ def pool_member_vram_budget_bytes(resources: ResourceSettings, device_id: str) -
     return resources.gpu_vram_budget_bytes[int(matched.group(1))]
 
 
+def validate_pool_member_host_set(host_service_set: str | None) -> None:
+    """A member's ``gpu_lease.host_service_set`` stays ``null``: one member profile serves every
+    pool profile, so the host file is the pool's ``gpu_sharing.host_service_set`` and a member
+    value would be read by nothing."""
+    if host_service_set is not None:
+        raise ValueError(
+            "a pool member's gpu_lease.host_service_set must be null: the host file is named "
+            "by the concept model pool's gpu_sharing.host_service_set"
+        )
+
+
 def validate_pool_member_resources(resources: ResourceSettings) -> None:
     """Profile admission: the runtime shape plus the capability table of a pool member."""
     if resources.workers_per_gpu != 1:

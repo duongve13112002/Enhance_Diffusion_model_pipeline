@@ -39,6 +39,7 @@ from .config import (
     RuntimeSettings,
     load_service_settings,
 )
+from .gpu_lease import CONCEPT_POOL_LEASE_LABEL
 from .gpu_ledger import BudgetedClaim, GpuCapacity
 from .paths import ProjectPathError
 from .resource_admission import (
@@ -191,7 +192,9 @@ def peer_lease_labels(
     """Return the lease labels of the other members of the declared host service set.
 
     ``None`` means the peers are unknown (no declared set, or it cannot be loaded), which
-    a warm holder must treat as a refusal rather than a promise of no contention.
+    a warm holder must treat as a refusal rather than a promise of no contention. The pool
+    members (``reranker``, ``restorer``) are no serving processes and publish no protocol of their
+    own: they appear as the one lease participant the pool publishes, which is no peer of itself.
     """
 
     if sharing is None or sharing.host_service_set is None:
@@ -200,7 +203,11 @@ def peer_lease_labels(
         host = load_host_service_set(project_root, sharing.host_service_set)
     except HostServiceSetError:
         return None
-    return tuple(sorted({member.kind for member in host.members} - {own_label}))
+    labels = {
+        CONCEPT_POOL_LEASE_LABEL if member.kind in POOL_MEMBER_KINDS else member.kind
+        for member in host.members
+    }
+    return tuple(sorted(labels - {own_label}))
 
 
 def validate_host_service_set(

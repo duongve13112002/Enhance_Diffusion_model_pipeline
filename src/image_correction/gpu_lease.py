@@ -71,6 +71,9 @@ VLM_LEASE_LABEL = "vlm"
 EMBEDDING_LEASE_LABEL = "embedding"
 DINO_LEASE_LABEL = "dino"
 OCR_LEASE_LABEL = "ocr"
+# Protocol-bound: the knowledge host's concept model pool is one lease participant for all its
+# in-process members (the host-file kinds ``reranker`` and ``restorer`` map to this label).
+CONCEPT_POOL_LEASE_LABEL = "concept-models"
 # Protocol-bound: the in-process resource manager of a correction or evaluation run. It
 # is a lease holder, not a standalone service, so it is no host-service-set member kind.
 EXECUTION_LEASE_LABEL = "execution"
@@ -817,6 +820,7 @@ def slot_gpu_leases_from_settings(
 
 
 __all__ = [
+    "CONCEPT_POOL_LEASE_LABEL",
     "DEFAULT_LEASE_LABEL",
     "DINO_LEASE_LABEL",
     "EMBEDDING_LEASE_LABEL",

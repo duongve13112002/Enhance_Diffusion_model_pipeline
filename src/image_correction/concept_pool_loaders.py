@@ -56,6 +56,29 @@ class BoundedBackend:
         await asyncio.wait_for(self.backend.aclose(), timeout=self._close_timeout)
 
 
+def lease_terms(sharing: Any) -> tuple[str, str, float | None] | None:
+    """What a GPU lease is taken with: mode, directory and wait (``None`` without a lease).
+
+    The pool takes the lease for its members with its own ``gpu_sharing``; a member's
+    ``gpu_lease`` drives only the standalone evaluation harness. The two must agree, so no
+    deployment value is tuned to no effect (``host_service_set`` is the pool's alone).
+    """
+
+    if sharing is None:
+        return None
+    return (sharing.mode, sharing.lease_directory, sharing.lease_timeout_seconds)
+
+
+def lease_mismatch_message(member: str, pool_terms: Any, member_sharing: Any) -> str:
+    """The refusal for a member whose lease terms differ from the pool's, naming both."""
+
+    return (
+        f"the model pool and its {member} use different GPU leases: pool {pool_terms} against "
+        f"member {lease_terms(member_sharing)} (mode, lease_directory, lease_timeout_seconds); "
+        "the pool's gpu_sharing takes the lease, so the member's gpu_lease must equal it"
+    )
+
+
 def load_pool_profiles(
     code_root: Path,
     pool: ConceptModelPoolSettings,
@@ -88,17 +111,10 @@ def load_pool_profiles(
                 f"the {name} runs on another device than the model pool"
             )
 
-    def lease_terms(sharing: Any) -> Any:
-        return None if sharing is None else (sharing.mode, sharing.lease_directory)
-
     expected = lease_terms(pool.gpu_sharing)
-    if (
-        lease_terms(service.gpu_sharing) != expected
-        or lease_terms(restorer.gpu_sharing) != expected
-    ):
-        raise ConceptPoolConfigurationError(
-            "the model pool and its members use different GPU leases"
-        )
+    for name, sharing in (("reranker", service.gpu_sharing), ("restorer", restorer.gpu_sharing)):
+        if lease_terms(sharing) != expected:
+            raise ConceptPoolConfigurationError(lease_mismatch_message(name, expected, sharing))
     if service.identity.allow_tf32 != restorer.identity.allow_tf32:
         raise ConceptPoolConfigurationError("the pool members disagree on the TF32 policy")
     return PoolProfiles(pool=pool, reranker=reranker, restorer=restorer)
