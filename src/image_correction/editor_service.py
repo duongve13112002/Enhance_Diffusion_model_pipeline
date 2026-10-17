@@ -155,6 +155,7 @@ from .resource_envelope import (
 )
 from .resources import run_non_abandonable_thread
 from .sam3_worker_protocol import WorkerResidencyReport
+from .service_signal_front import SignalContext, SignalCounters, with_signal_front
 
 # Protocol-bound: pause before the warm monitor retries an eviction deferred because a finishing
 # batch still owns the slot (an internal hand-off window, as in the SAM 3 service).
@@ -198,6 +199,7 @@ class _EndpointAdmission:
     """Non-blocking admission held across upload, validation, and compute."""
 
     def __init__(self, capacity: int) -> None:
+        self.capacity = capacity
         self._semaphore = threading.BoundedSemaphore(capacity)
         self._lock = threading.Lock()
         self._active = 0
@@ -1816,10 +1818,58 @@ def _registry_factory_from_settings(
     return registry_factory
 
 
+class _EditorSignals:
+    """The editor service's counters for ``service-signals/1`` (every unit is one request)."""
+
+    def __init__(
+        self,
+        service: EditorManagedService,
+        admission: _EndpointAdmission,
+        global_admission: _EndpointAdmission | None = None,
+    ) -> None:
+        self._service = service
+        self._admission = admission
+        # The capacity-one mask-free projection: a global edit needs both slots (decision 300).
+        self._global_admission = global_admission
+
+    def counters(self) -> SignalCounters:
+        service = self._service
+        config = service.config
+        state: Literal["serving", "closed", "failed"] = "serving"
+        if service.closed:
+            state = "closed"
+        elif not service.lifecycle_snapshot()["healthy"]:
+            # A scheduler or worker that could not start refuses work until a restart.
+            state = "failed"
+        snapshot = service.snapshot()
+        # ``requests_free`` is what the next request is sure to find. While the global
+        # projection's own slot is taken, a mask-free edit is refused although the endpoint still
+        # has room, so no room is promised: the endpoint count alone would overstate it.
+        limit = config.max_concurrent_requests
+        free = limit - self._admission.active
+        if (
+            self._global_admission is not None
+            and self._global_admission.active >= self._global_admission.capacity
+        ):
+            free = 0
+        return SignalCounters(
+            state=state,
+            requests_limit=limit,
+            requests_active=limit - max(free, 0),
+            queue_limit=config.max_queue_size,
+            queue_depth=snapshot.queue_depth,
+            slots_total=config.worker_count,
+            slots_busy=snapshot.active_batches,
+            loaded=service.model_resident,
+            unit="requests",
+        )
+
+
 def create_editor_app(
     service: EditorManagedService,
     *,
     authorization_value: str | None = None,
+    signals: SignalContext | None = None,
     images_edit: ManagedImagesEditSettings | None = None,
     images_generations: GenerationSettings | None = None,
     generation_root: Path | None = None,
@@ -1965,8 +2015,29 @@ def create_editor_app(
         else _EndpointAdmission(service.global_capabilities.max_concurrent_requests)
     )
 
-    @app.get("/health")
-    async def health() -> dict[str, str]:
+    front = (
+        None
+        if signals is None
+        else signals.front(
+            "local-editor", _EditorSignals(service, endpoint_admission, global_admission)
+        )
+    )
+    if front is not None:
+        with_signal_front(app, front, authorize=authorize)
+
+    @app.get("/health", response_model=None)
+    async def health() -> dict[str, str] | JSONResponse:
+        reason = None if front is None else front.health_failure()
+        if reason is not None:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "unhealthy",
+                    "service": "local-editor",
+                    "protocol_version": "0.1",
+                    "reason": reason,
+                },
+            )
         return {"status": "alive", "service": "local-editor", "protocol_version": "0.1"}
 
     @app.get("/v1/service-info")
@@ -1978,6 +2049,7 @@ def create_editor_app(
         except (ValueError, GenerationError):
             global_evidence_valid = False
         result: dict[str, Any] = {
+            **({} if front is None else {"signals": front.info_block()}),
             "schema_version": "0.1",
             "request_schema_versions": (
                 ["0.1", "0.2"] if service.config.reference_evaluation_enabled else ["0.1"]

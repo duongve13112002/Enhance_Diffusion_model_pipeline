@@ -1,7 +1,7 @@
 """CPU tests of the capacity-one served Images Edit qualification (R2 WP12-B2b decision 56).
 
 The endpoint under test is the real ``create_editor_app`` route served by uvicorn on a
-loopback port with the managed listener's reserved slots, and a gated recording test
+loopback port with no listener connection cap (S1), and a gated recording test
 double in place of the Qwen-Image-2.1 backend. No GPU, model or ``editor-serve`` process
 is used; the live runs are reported separately.
 """
@@ -17,9 +17,9 @@ import sys
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, ClassVar
 
+import httpx
 import pytest
 import uvicorn
 from test_images_edit_endpoint import RecordingBackend, Settings, _qwen_capabilities, _record
@@ -27,13 +27,11 @@ from test_images_edit_qualification import (
     _BOARD,
     ROOT,
     _load_with_binding,
-    _managed_service,
     _probe,
     _qwen_source,
     _qwen_without_references,
     _tmp_project,
 )
-from test_local_editor import capabilities as sdxl_capabilities
 from wp12_tls_material import free_port, loopback_server
 
 import image_correction.images_edit_capacity_one_qualification as capacity
@@ -70,11 +68,6 @@ from image_correction.images_edit_qualification import (
     implementation_sha256,
 )
 from image_correction.local_editor import EditorBackendRegistry
-from image_correction.managed_service_server import (
-    CAPACITY_ONE_LISTENER_RESERVED_SLOTS,
-    LISTENER_RESERVED_SLOTS,
-    _reserved_slots,
-)
 from image_correction.openai_images_editor import managed_listener_budget
 from image_correction.qwen21_editor import QWEN21_MODEL_ID
 from tests.config_factories import make_editor_service_config
@@ -88,7 +81,6 @@ HOLD_SECONDS = 10.0
 # Each status read closes its connection; the driver waits one poll before the second
 # request, so a slower CPU host still sees that slot released.
 POLL_SECONDS = 0.2
-CAPACITY_ONE_LIMIT = 1 + CAPACITY_ONE_LISTENER_RESERVED_SLOTS
 
 
 @pytest.fixture(scope="module")
@@ -227,14 +219,18 @@ def _capacity_probe(base_url: str, **changes: Any) -> Any:
 
 
 def _exercise(
-    tmp_path: Path, monkeypatch, *, limit: int = CAPACITY_ONE_LIMIT, fetch_hook: Any = None
+    tmp_path: Path, monkeypatch, *, idle_connections: int = 0, fetch_hook: Any = None
 ) -> tuple[ExerciseResult, dict[str, Any]]:
     record = _gated_record()
     _release_on_refusal(monkeypatch, record)
     app, managed = _capacity_one_app(record)
     calls = [0]
+    idle = [httpx.Client(timeout=5.0) for _ in range(idle_connections)]
     try:
-        with loopback_server(app, limit_concurrency=limit) as base:
+        # S1: the listener has no connection cap; the application's one admission is the cap.
+        with loopback_server(app) as base:
+            for connection in idle:  # each keeps its connection open after the answer
+                connection.get(f"{base}/health")
 
             def fetch() -> dict[str, Any]:
                 info = fetch_service_info(f"{base}/v1", 5.0)
@@ -249,6 +245,8 @@ def _exercise(
             finally:
                 record["release"].set()
     finally:
+        for connection in idle:
+            connection.close()
         managed.close()
     return result, record
 
@@ -302,17 +300,20 @@ def test_capacity_one_exercise_observes_a_real_429_and_derives_evidence(
         )
 
 
-def test_without_the_second_reserved_slot_uvicorn_refuses_the_held_status_read(
+def test_idle_connections_do_not_consume_the_one_admission_of_a_capacity_one_endpoint(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Uvicorn counts the arriving connection, so one reserved slot serves only the edit.
+    """S1: more open keep-alive connections than the retired reserved slots change nothing.
 
-    The status read that must observe the held edit then receives uvicorn's 503 (a real
-    loopback server), and nothing qualifies.
+    Capacity one is the application's admission: the status read and the refused second
+    request reach it and get its answers (the 429), never a listener-level 503.
     """
 
-    with pytest.raises(ImagesEditQualificationError, match="could not be read while the edit"):
-        _exercise(tmp_path, monkeypatch, limit=1 + LISTENER_RESERVED_SLOTS)
+    result, record = _exercise(tmp_path, monkeypatch, idle_connections=6)
+    rejection = result.cases[4]
+    assert (rejection["status"], rejection["code"]) == (429, "overloaded")
+    assert result.capacity_rejection_observed is True
+    assert [len(batch) for batch in record["batches"]] == [1]
 
 
 def test_a_rejection_case_is_kept_when_the_refusal_is_wrong(tmp_path: Path, monkeypatch) -> None:
@@ -333,7 +334,7 @@ def test_a_rejection_case_is_kept_when_the_refusal_is_wrong(tmp_path: Path, monk
     result = ExerciseResult()
     try:
         with (
-            loopback_server(app, limit_concurrency=CAPACITY_ONE_LIMIT) as base,
+            loopback_server(app) as base,
             pytest.raises(ImagesEditQualificationError, match="not refused as overloaded"),
         ):
             try:
@@ -654,18 +655,21 @@ def test_capacity_one_scope_binds_both_drivers() -> None:
     assert CAPACITY_ONE_MODE.implementation_files == IMPLEMENTATION_FILES
 
 
-def test_capacity_one_listener_reserves_a_second_uvicorn_slot() -> None:
-    record = _gated_record()
-    single = _capacity_one_service(record)
-    micro = _managed_service(record, sdxl_capabilities(), window=0.0)
-    try:
-        assert _reserved_slots(single) == CAPACITY_ONE_LISTENER_RESERVED_SLOTS == 2
-        assert _reserved_slots(micro) == LISTENER_RESERVED_SLOTS == 1
-        other: Any = SimpleNamespace()
-        assert _reserved_slots(other) == LISTENER_RESERVED_SLOTS
-    finally:
-        single.close()
-        micro.close()
+def test_the_managed_listener_no_longer_reserves_or_passes_a_uvicorn_connection_limit() -> None:
+    import inspect
+
+    import image_correction.managed_service_server as server_module
+
+    for name in (
+        "LISTENER_RESERVED_SLOTS",
+        "CAPACITY_ONE_LISTENER_RESERVED_SLOTS",
+        "_reserved_slots",
+    ):
+        assert not hasattr(server_module, name), name
+    assert (
+        "limit_concurrency"
+        not in inspect.signature(server_module.ManagedServiceRunner.__call__).parameters
+    )
 
 
 def _capacity_job(port: int, record: dict[str, Any]) -> type:
@@ -706,7 +710,6 @@ def _capacity_job(port: int, record: dict[str, Any]) -> type:
                     log_level="warning",
                     lifespan="off",
                     ws="none",
-                    limit_concurrency=CAPACITY_ONE_LIMIT,
                 )
             )
             thread = threading.Thread(target=self._server.run, daemon=True)

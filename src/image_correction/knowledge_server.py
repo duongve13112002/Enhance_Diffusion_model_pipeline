@@ -18,6 +18,7 @@ from image_correction.concept_model_pool import ConceptModelPool, load_concept_m
 from image_correction.concept_pool_loaders import (
     BackendFactory,
     PoolModelLender,
+    cuda_allocated_bytes,
     default_factories,
     load_pool_profiles,
     pool_loaders,
@@ -72,8 +73,9 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from image_correction.service_signal_front import SignalContext
 
-from .owned_service_events import run_listener
+from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
 # Decision 364(3): the curator never loads an embedding model; production binds the external
 # embed-serve service through ``knowledge.embedding`` (provider openai_embeddings).
@@ -102,7 +104,6 @@ class KnowledgeServerRunner(Protocol):
         port: int,
         workers: int,
         backlog: int,
-        limit_concurrency: int,
         timeout_keep_alive: int,
         timeout_graceful_shutdown: int,
         access_log: bool,
@@ -287,6 +288,7 @@ def compose_curator_service(
         or public_runtime.features.conflicts != api.enable_conflicts
     ):
         raise ValueError("public curation features must match API capability configuration")
+    signals = SignalContext.from_runtime(resolved.settings)
     app = create_knowledge_app(
         store=store,
         import_limits=runtime.import_limits,
@@ -300,8 +302,15 @@ def compose_curator_service(
         health_reason=lambda: production_embedding_health_reason(owned_embeddings),
         auto_bundle_service=auto_bundle_service,
         concept_retrieval_service=concept_retrieval_service,
+        signals=signals,
     )
-    curator_app = wrap_inbound_app(app, security, bearer=True, actor_id=api.gateway_actor_id)
+    curator_app = wrap_inbound_app(
+        app,
+        security,
+        bearer=True,
+        actor_id=api.gateway_actor_id,
+        public_paths=signals.policy.public_paths,
+    )
     served_app = curator_app
     for principal_id, service_authorization in service_authorizations.items():
         # One identity layer per principal. Each layer checks its own key first, so a
@@ -352,8 +361,12 @@ def compose_concept_retrieval_service(
     )
     if factories is None:
         restorer_factory, reranker_factory = default_factories(root, root)
+        # Real Transformers members: the pool proves the allocator is back to zero once the
+        # last one closes. Injected test factories load nothing, so there is nothing to probe.
+        allocator_probe = cuda_allocated_bytes
     else:
         restorer_factory, reranker_factory = factories.restorer, factories.reranker
+        allocator_probe = None
 
     def initialize_precision(allow_tf32: bool) -> None:
         from image_correction.resources import initialize_owned_torch_precision
@@ -366,7 +379,13 @@ def compose_concept_retrieval_service(
         reranker_factory=reranker_factory,
         initialize_precision=initialize_precision,
     )
-    pool = ConceptModelPool(pool_settings, resolved.project_paths, loaders, code_root=root)
+    pool = ConceptModelPool(
+        pool_settings,
+        resolved.project_paths,
+        loaders,
+        code_root=root,
+        allocator_probe=allocator_probe,
+    )
     managed = runtime.managed_embedding
     external = runtime.external_embedding
     if managed is not None:
@@ -498,12 +517,10 @@ def serve_curator_service(
             composition.app,
             host=api.bind_host,
             port=api.port,
-            workers=api.server_workers,
+            workers=LISTENER_SERVER_WORKERS,
             backlog=api.server_backlog,
-            # Uvicorn 0.52 rejects when protocol bookkeeping is already equal to
-            # the limit. Reserve its one bookkeeping slot while the application
-            # admission guard remains the authoritative configured capacity.
-            limit_concurrency=api.max_concurrent_requests + 1,
+            # No uvicorn ``limit_concurrency``: it counts every open connection, signal polls
+            # included, and answers a plain-text 503. The in-app admission guard is the cap.
             timeout_keep_alive=api.keep_alive_timeout_seconds,
             timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
             access_log=api.access_log_enabled,

@@ -38,6 +38,7 @@ from .diacritics_restoration import (
 )
 from .paths import ProjectPaths
 from .qwen_embedding_backend import _join_owned_future, _release_host_working_set
+from .resource_admission import admit_free
 from .resource_envelope import (
     ResourceInventory,
     ResourceInventoryProbe,
@@ -525,10 +526,12 @@ def _admit_resources(
     if selection.inventory_id is None:
         return
     device = {item.device_id: item for item in inventory.devices}.get(selection.inventory_id)
+    budget = settings.vram_budget_bytes(selection.torch_device)
+    # A new worker needs its budget plus the reserve free (decision 366(3)).
     if (
         device is None
-        or settings.max_vram_bytes_per_worker < weight_bytes
-        or device.available_bytes < settings.max_vram_bytes_per_worker
+        or budget < weight_bytes
+        or not admit_free(budget, settings.resources.gpu_reserve_bytes, device.available_bytes)
     ):
         raise RestorerBackendError(
             "restorer_vram_unavailable", "Restorer VRAM budget is unavailable or insufficient."
@@ -539,7 +542,7 @@ def _max_memory(settings: RestorerSettings, selection: _DeviceSelection) -> dict
     if selection.inventory_id is None:
         return {"cpu": settings.max_ram_bytes}
     return {
-        selection.inventory_id: settings.max_vram_bytes_per_worker,
+        selection.inventory_id: settings.vram_budget_bytes(selection.torch_device),
         "cpu": settings.max_ram_bytes,
     }
 

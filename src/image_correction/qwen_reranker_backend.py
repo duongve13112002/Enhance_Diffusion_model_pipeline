@@ -29,6 +29,7 @@ from .qwen_embedding_backend import (
 )
 from .qwen_reranker_artifacts import QwenRerankerArtifactError, verify_qwen3_reranker_snapshot
 from .reranker import RerankerServiceSettings
+from .resource_admission import admit_free
 from .resource_envelope import (
     ResourceInventory,
     ResourceInventoryProbe,
@@ -557,10 +558,12 @@ def _admit_resources(
     if selection.inventory_id is None:
         return
     device = {item.device_id: item for item in inventory.devices}.get(selection.inventory_id)
+    budget = settings.vram_budget_bytes(selection.torch_device)
+    # A new worker needs its budget plus the reserve free (decision 366(3)).
     if (
         device is None
-        or settings.max_vram_bytes_per_worker < weight_bytes
-        or device.available_bytes < settings.max_vram_bytes_per_worker
+        or budget < weight_bytes
+        or not admit_free(budget, settings.resources.gpu_reserve_bytes, device.available_bytes)
     ):
         raise QwenRerankerBackendError(
             "reranker_vram_unavailable", "Reranker VRAM budget is unavailable or insufficient."
@@ -573,7 +576,7 @@ def _max_memory(
     if selection.inventory_id is None:
         return {"cpu": settings.max_ram_bytes}
     return {
-        selection.inventory_id: settings.max_vram_bytes_per_worker,
+        selection.inventory_id: settings.vram_budget_bytes(selection.torch_device),
         "cpu": settings.max_ram_bytes,
     }
 

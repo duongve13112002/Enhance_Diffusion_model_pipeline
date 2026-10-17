@@ -53,6 +53,8 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.secrets import LoadedSecret
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
+from image_correction.service_signal_front import SignalContext, SignalPolicy
+from image_correction.service_signals import Replication
 from image_correction.visual_verifier import VisualVerifierSettings
 from image_correction.vlm_gateway import (
     GatewayRequestPolicy,
@@ -193,6 +195,9 @@ def test_managed_pool_binds_each_replica_to_its_device_group(
 
 class _FakeReplica:
     base_url = "http://127.0.0.1:18080/v1"
+    # The lock-free readiness reads of ``QwenServerSupervisor`` (S1).
+    stranded = False
+    loaded = True
 
     def gpu_lease_snapshot(self) -> dict[str, Any]:
         return {"mode": "host_lease", "gpu_ids": [0], "replica_holds_lease": False}
@@ -203,8 +208,13 @@ class _FakePool:
         self.supervisors = (_FakeReplica(),)
         self.error = error
         self.leases = 0
+        self.in_flight = 0
         self.closed = False
         self.stops = 0
+
+    @property
+    def busy_replicas(self) -> int:
+        return min(self.in_flight, len(self.supervisors))
 
     def lease(self, **_kwargs: object) -> Any:
         pool = self
@@ -214,10 +224,11 @@ class _FakePool:
                 if pool.error is not None:
                     raise pool.error
                 pool.leases += 1
+                pool.in_flight += 1
                 return pool.supervisors[0]
 
             def __exit__(self, *_: object) -> None:
-                return None
+                pool.in_flight -= 1
 
         return _Context()
 
@@ -444,6 +455,267 @@ async def test_gateway_overlaps_admitted_requests_and_rejects_beyond_admission()
     finally:
         release.set()
     assert [item.status_code for item in results] == [200, 200]
+
+
+RETRY_AFTER_SECONDS = 7
+
+
+def signalled_gateway(
+    pool: Any, upstream: Any, *, ready_public: bool = False, **overrides: object
+) -> Any:
+    """The gateway composed as ``serve_vlm_gateway`` does: signals plus the key middleware."""
+
+    context = SignalContext(
+        SignalPolicy(RETRY_AFTER_SECONDS, False, ready_public), Replication(True, ())
+    )
+    app = create_vlm_gateway_app(
+        pool,
+        gateway_settings(**overrides),
+        policy=request_policy(),
+        upstream_post=upstream,
+        signals=context,
+    )
+    security = InboundSecurity(tls_mode="none", api_key=LoadedSecret(DUMMY_KEY))
+    return wrap_inbound_app(app, security, bearer=True, public_paths=context.policy.public_paths)
+
+
+@pytest.mark.asyncio
+async def test_signals_stay_outside_the_admission_cap_and_refusals_carry_retry_after() -> None:
+    lock = threading.Lock()
+    entered: list[int] = []
+    release = threading.Event()
+
+    def held(*_args: Any, **_kwargs: Any) -> tuple[int, bytes]:
+        with lock:
+            entered.append(1)
+        release.wait(timeout=5)
+        return 200, reply()
+
+    pool = _FakePool()
+    app = signalled_gateway(pool, held, request_timeout_seconds=10.0)
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://gateway") as client:
+            idle = (await client.get("/ready", headers=AUTH)).json()
+            assert idle["ready"] is True and idle["saturated"] is False
+            assert idle["requests_limit"] == 2 and idle["unit"] == "requests"
+            posts = [
+                asyncio.create_task(client.post("/v1/chat/completions", json=chat(), headers=AUTH))
+                for _ in range(2)
+            ]
+            for _ in range(250):
+                with lock:
+                    if len(entered) == 2:
+                        break
+                await asyncio.sleep(0.02)
+            assert len(entered) == 2
+            refused = await client.post("/v1/chat/completions", json=chat(), headers=AUTH)
+            assert refused.status_code == 429
+            assert refused.json() == {"error": {"code": "overloaded"}}
+            assert refused.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
+            # Signals are answered while the cap is full: ready, saturated, not counted.
+            for _ in range(5):
+                full = await client.get("/ready", headers=AUTH)
+                assert full.status_code == 200
+                body = full.json()
+                assert body["ready"] is True and body["saturated"] is True
+                assert body["requests_active"] == 2 and body["requests_free"] == 0
+                assert body["slots_total"] == 1 and body["slots_busy"] == 1
+                assert body["queue_limit"] == 0 and body["loaded"] is True
+                assert (await client.get("/health")).status_code == 200
+            info = (await client.get("/v1/service-info", headers=AUTH)).json()
+            assert info["signals"]["protocol"] == "service-signals/1"
+            assert info["signals"]["replicable"] is True
+            assert info["signals"]["capacity"]["requests_active"] == 2
+            assert info["capacity"]["max_concurrent_requests"] == 2
+            release.set()
+            results = await asyncio.gather(*posts)
+            after = (await client.get("/ready", headers=AUTH)).json()
+    finally:
+        release.set()
+    assert [item.status_code for item in results] == [200, 200]
+    assert after["saturated"] is False and after["requests_active"] == 0
+
+
+def test_gateway_admission_is_returned_by_every_ending_of_a_chat_request() -> None:
+    """S1 fix round 1 (class 13): a refusal, a success, an upstream fault and a deadline."""
+
+    modes = ["ok", "fault", "slow"]
+    release = threading.Event()
+
+    def upstream(*_args: Any, **_kwargs: Any) -> tuple[int, bytes]:
+        mode = modes.pop(0)
+        if mode == "fault":
+            raise QwenServiceError("replica failed")
+        if mode == "slow":
+            release.wait(timeout=5)
+        return 200, reply()
+
+    app = signalled_gateway(_FakePool(), upstream, request_timeout_seconds=0.3)
+    try:
+        with TestClient(app) as client:
+
+            def active() -> int:
+                return int(client.get("/ready", headers=AUTH).json()["requests_active"])
+
+            def post(**kwargs: Any) -> int:
+                return client.post("/v1/chat/completions", headers=AUTH, **kwargs).status_code
+
+            assert post(content=b"{") == 400 and active() == 0
+            assert post(json=chat()) == 200 and active() == 0
+            assert post(json=chat()) == 503 and active() == 0
+            # The upstream thread cannot be interrupted: it keeps the slot until it ends.
+            assert post(json=chat()) == 504 and active() == 1
+            release.set()
+            for _ in range(100):
+                if active() == 0:
+                    break
+                time.sleep(0.02)
+            assert active() == 0
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_does_not_free_the_slot_of_a_running_upstream_call() -> None:
+    """S1 fix round 2 (class 13): the cap counts running work, not waiting handlers."""
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def held(*_args: Any, **_kwargs: Any) -> tuple[int, bytes]:
+        entered.set()
+        release.wait(timeout=5)
+        return 200, reply()
+
+    app = signalled_gateway(_FakePool(), held, request_timeout_seconds=10.0)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gateway"
+        ) as client:
+            post = asyncio.create_task(
+                client.post("/v1/chat/completions", json=chat(), headers=AUTH)
+            )
+            for _ in range(250):
+                if entered.is_set():
+                    break
+                await asyncio.sleep(0.02)
+            assert entered.is_set()
+            post.cancel()
+            await asyncio.gather(post, return_exceptions=True)
+            held_ready = (await client.get("/ready", headers=AUTH)).json()
+            assert held_ready["requests_active"] == 1
+            release.set()
+            for _ in range(250):
+                ready = (await client.get("/ready", headers=AUTH)).json()
+                if ready["requests_active"] == 0:
+                    break
+                await asyncio.sleep(0.02)
+            assert ready["requests_active"] == 0
+    finally:
+        release.set()
+
+
+def test_gateway_admission_is_not_taken_before_the_deadline_is_computed() -> None:
+    """A clock that fails must not leave the count raised: the slot is taken last."""
+
+    def broken_clock() -> float:
+        raise RuntimeError("clock failed")
+
+    context = SignalContext(SignalPolicy(RETRY_AFTER_SECONDS, False, False), Replication(True, ()))
+    app = create_vlm_gateway_app(
+        _FakePool(),
+        gateway_settings(),
+        policy=request_policy(),
+        upstream_post=lambda *_a, **_k: (200, reply()),
+        clock=broken_clock,
+        signals=context,
+    )
+    security = InboundSecurity(tls_mode="none", api_key=LoadedSecret(DUMMY_KEY))
+    keyed = wrap_inbound_app(app, security, bearer=True, public_paths=context.policy.public_paths)
+    with TestClient(keyed, raise_server_exceptions=False) as client:
+        failed = client.post("/v1/chat/completions", json=chat(), headers=AUTH)
+        assert failed.status_code == 500
+        assert client.get("/ready", headers=AUTH).json()["requests_active"] == 0
+
+
+def test_gateway_ready_is_keyed_and_health_stays_public() -> None:
+    with TestClient(signalled_gateway(_FakePool(), lambda *_a, **_k: (200, reply()))) as client:
+        assert client.get("/health").status_code == 200
+        for headers in ({}, {"Authorization": "Bearer wrong"}):
+            denied = client.get("/ready", headers=headers)
+            assert denied.status_code == 401
+            assert denied.json() == {"error": {"code": "unauthorized"}}
+        assert client.get("/ready", headers=AUTH).json()["ready"] is True
+
+
+def test_gateway_public_ready_answers_only_the_boolean() -> None:
+    pool = _FakePool()
+    with TestClient(
+        signalled_gateway(pool, lambda *_a, **_k: (200, reply()), ready_public=True)
+    ) as client:
+        ready = client.get("/ready")
+        assert ready.status_code == 200 and ready.json() == {"ready": True}
+        # The capacity stays behind the key.
+        assert client.get("/v1/service-info").status_code == 401
+        pool.closed = True
+        closed = client.get("/ready")
+        assert closed.status_code == 503 and closed.json() == {"ready": False}
+
+
+def test_gateway_closed_pool_is_not_ready_and_not_healthy() -> None:
+    pool = _FakePool()
+    with TestClient(signalled_gateway(pool, lambda *_a, **_k: (200, reply()))) as client:
+        pool.closed = True
+        ready = client.get("/ready", headers=AUTH)
+        assert ready.status_code == 503
+        assert ready.json()["ready"] is False and ready.json()["reason"] == "service_closed"
+        health = client.get("/health")
+        assert health.status_code == 503
+        assert health.json()["status"] == "unhealthy" and health.json()["reason"] == "closed"
+        pool.closed = False
+
+
+def test_gateway_stranded_replica_is_failed_not_ready_and_unhealthy() -> None:
+    pool = _FakePool()
+    with TestClient(signalled_gateway(pool, lambda *_a, **_k: (200, reply()))) as client:
+        pool.supervisors[0].stranded = True
+        try:
+            ready = client.get("/ready", headers=AUTH)
+            assert ready.status_code == 503 and ready.json()["reason"] == "service_failed"
+            health = client.get("/health")
+            assert health.status_code == 503 and health.json()["reason"] == "gpu_lease_stranded"
+            # A stranded lease is not transient: the lease refusal carries no retry advice.
+            pool.error = QwenLeaseStrandedError("gpu_lease_stranded")
+            refused = client.post("/v1/chat/completions", json=chat(), headers=AUTH)
+            assert refused.status_code == 503 and "retry-after" not in refused.headers
+        finally:
+            pool.supervisors[0].stranded = False
+
+
+def test_gateway_without_a_loaded_replica_stays_ready_and_healthy() -> None:
+    pool = _FakePool()
+    pool.supervisors[0].loaded = False
+    try:
+        with TestClient(signalled_gateway(pool, lambda *_a, **_k: (200, reply()))) as client:
+            body = client.get("/ready", headers=AUTH).json()
+            assert body["ready"] is True and body["loaded"] is False
+            assert client.get("/health").status_code == 200
+    finally:
+        pool.supervisors[0].loaded = True
+
+
+def test_gateway_transient_lease_refusals_advise_retry_after() -> None:
+    for error in (
+        GpuLeaseConflictError("dedicated GPU held"),
+        QwenServiceError("replica failed"),
+        GpuLeaseTimeoutError("lease wait exceeded"),
+    ):
+        pool = _FakePool(error)
+        with TestClient(signalled_gateway(pool, lambda *_a, **_k: (200, b""))) as client:
+            response = client.post("/v1/chat/completions", json=chat(), headers=AUTH)
+            assert response.status_code in {429, 503}
+            assert response.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
 
 
 def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(

@@ -145,12 +145,13 @@ ROOT = Path(__file__).resolve().parents[2]
 # by B1), klein-9b 08450b40 -> 0b36f8c9, klein 659e1e1a -> 3031c7f2, r1-c06 8c447ff6 ->
 # 4218adb0, r1-gemini e4d169d3 -> 1f4493ad, r1-private d7ab44dc -> 7bebeeda, r1-white-mug
 # 4c831e6a -> bc928ae8.
-# R3-SERVICE-RESOURCES B3 (decisions 364, 366, 371, 373): SAM 3, VLM and editor sections move to
-# ``resources`` + ``gpu_lease`` (editor GB floats to bytes), so all nine pins are recomputed
-# with this test's own procedure. Old -> new in entry order: dev f492e35f -> e0ad528b,
-# linux-h200 436add65 -> e8a1f681, correction.example e2cc7800 -> fa458d47, klein-9b
-# 0e0ccfa1 -> e7c95d4e, klein 9f52bb94 -> b8d3cef6, r1-c06 79a31162 -> 9726d12c, r1-gemini
-# dbcca42c -> 508da146, r1-private d988bb46 -> 7567e4a1, r1-white-mug 070334d9 -> 41ef6ee4.
+# R3-CONFIG-EFFECT-FOLLOWUP Batch 6 (decisions 315, 354, 364(3)): the legacy ``retrieval`` block
+# (with its source defaults) leaves the settings dump, and ``knowledge.api.server_workers``,
+# ``knowledge.embedding_service.server_workers``, ``knowledge.embedding.allow_download`` and
+# ``knowledge.store.failed_import_blob_policy`` leave the knowledge block, so all nine pins are
+# recomputed with this test's own procedure. Pre-change digests in entry order: f492e35f (dev),
+# 436add65 (linux-h200), e2cc7800 (correction.example), 0e0ccfa1 (klein-9b), 9f52bb94 (klein),
+# 79a31162 (r1-c06), dbcca42c (r1-gemini), d988bb46 (r1-private), 070334d9 (r1-white-mug).
 EXPECTED_PROFILE_DIGESTS = {
     # Re-pinned for 9eef356c (R3 GPU batch run 2: SDXL evidence paths and hashes rebound in
     # dev.yaml, no other change); the previous digest 15de59d2... is the pre-rebind file.
@@ -218,7 +219,21 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-MERGED-VLM M4: claude.escalation.roles.merged_vlm (off) added to dev and linux-h200;
     # only those two pins change (175e6559... and 99fc429f... are the M3c digests) and the
     # other seven pinned profiles are unchanged.
-    "configs/dev.yaml": "e0ad528becd8d60e5976eff8417b5d33e01db5fa60f4ea06b97f53dcf81110a5",
+    # R3-HAIKU-ARM (decision 412): roles.merged_vlm_primary (off) and the all-null
+    # claude.primary_vlm_arm block added to dev and linux-h200 only (f492e35f... and 436add65...
+    # are the M4 digests); the other seven pinned profiles are unchanged.
+    # Merge of r3-batch-20261011 (HAIKU-ARM) into CONFIG Batch 6: dev and linux-h200 carry both
+    # changes (Batch 6-only pins b34018f1... and 076c88ab...; HAIKU-ARM-only 055ef832... and
+    # df0bba42...); both pins recomputed from the merged settings with this test's procedure.
+    # Merge of r3-batch-20261011 (CONFIG Batch 6) into R3-SERVICE-RESOURCES S1: all nine pins
+    # carry the S1 root `signals` block on top of the batch keys; recomputed from the merged
+    # settings (the batch-only pins are 9833ebeb..., 1e61967b..., fa5c75d6..., 8b52f3f4...,
+    # 8c1a0563..., 43106be9..., b6d4c94c..., 630446b5..., 0a8f1b48... in entry order).
+    # Merge of r3-batch-20261011 (S1, B4) into R3-SERVICE-RESOURCES B3: all nine pins carry the
+    # B3 resource keys on top of the batch; recomputed from the merged settings (the batch-only
+    # pins are df5a5a0b..., d3398aa0..., ec851f47..., 081186f5..., b9f44700..., fbe4ca2d...,
+    # e56590b4..., e54be201..., 59be0b4f... in entry order).
+    "configs/dev.yaml": "bd9fc58d95393ad05a40867ab474a3dc531bd0a2809c73e81333b8975dafa05f",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -240,7 +255,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # Batch sync: the same union of batch and branch keys (c55633fb... is the branch-only digest).
     # Concept-retrieval sync: roles.concept_card (off) on top of the batch digest (a4b71c54... is
     # the batch-only digest; 3fad574a... the concept-branch digest before the sync).
-    "configs/linux-h200.yaml": "e8a1f681a98878f303e071d60d69f2b8925714fc9a0596030ebbb655840dd61f",
+    "configs/linux-h200.yaml": "ff95218207c933505a4e0605b37437408ad6979153fbb1685f5e5971e68c6262",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -250,7 +265,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (f6aa1c97... is the
     # pre-change digest).
     "configs/services/correction.example.yaml": (
-        "fa458d47d076c873b5e5eebd0e31040392c38441d2d9703a35ef471dc7ab73d5"
+        "19a4dbf553c2312e473fffc2a35f1b76f8e6fca9a1f2b650dc6c98f179cc308c"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
@@ -260,7 +275,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (41621404... is the
     # pre-change digest).
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "e7c95d4e603a1a2cb7c43c19e894e5432e46124a587221ebdcc9a9e780c24e69"
+        "e50c2064bc1e36eb6e339871d783ce96a7c01cb011dd7738d2ed4dc6177e80d4"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
@@ -270,7 +285,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (05c5d616... is the
     # pre-change digest).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "b8d3cef6fc6d8e4168781a3e10ce9c5c81cb5f1f65c79ac5fc6bdf4ca17bfdac"
+        "337c8ed5fdc786c1267b545971fd3f41e0e0d72881107fa2156e2d0012525d04"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
@@ -280,7 +295,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (67d06f2b... is the
     # pre-change digest).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "9726d12c31e00721a407cc1582edec5bfde6cdde4e55ad62ce5854ecb805f25d"
+        "a92704a1a75ca2399b35724bb0ab22797a16d7ec64db0a866345af55602c8146"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
@@ -291,7 +306,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (6f35ee97... is the
     # pre-change digest).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "508da14662e9288bc55621bae7961053f1e8146ffaa638fd6fabc7c79ae16db4"
+        "7512256fb9206abacd4a7ff43f6f5a6706b6ca0170a1ec15c08baf48a69b81df"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
@@ -301,7 +316,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (6f071bf9... is the
     # pre-change digest).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "7567e4a127fe9e0c43cd7df599d500ba06431a8bca7394495fd2fd483e3eb0af"
+        "547ba7d5685c9d04b78d7a48b9cfbfbaf5a7e689f7d454fbe7b8e269e5364482"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
@@ -312,7 +327,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-METHOD-METRICS (decision 304): review.relative_count_method (fd6c85f7... is the
     # pre-change digest).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "41ef6ee43a01902889f2e70163fb32e4bbfb4508d51dd3f99110156f61853ca5"
+        "c33b9c602e1be4b0ad021258e6ce6a08ae6aab9cc5e2f77000e586c968b00b87"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

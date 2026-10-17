@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal, NoReturn
+from typing import NoReturn
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -122,7 +122,8 @@ class KnowledgeStoreLimits(BaseModel):
     max_read_records: StrictInt = Field(gt=0)
     max_read_connections: StrictInt = Field(gt=0)
     max_write_connections: StrictInt = Field(gt=0)
-    failed_import_blob_policy: Literal["retain_content_addressed"]
+    # safety-bound: the store only removes its own temporary blob files; a committed
+    # content-addressed blob is retained after a failed import (evidence names it by hash).
 
 
 @dataclass(frozen=True, slots=True)

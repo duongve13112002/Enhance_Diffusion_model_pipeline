@@ -32,6 +32,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningInvocation,
 )
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+from image_correction.vlm_arm import vlm_arm_from_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 HELDOUT_SHA256 = "2813e95fd95e2974b2e01b88220e32fd7f9ab5120e17a4fd03ecaa891cd05aef"
@@ -440,6 +441,8 @@ def command_run(args: argparse.Namespace) -> int:
         "revision": PLANNER_PROMPT_REVISION,
         "case_sha256": _sha(cases_path.read_bytes()),
         "profile_sha256": _sha(config.read_bytes()),
+        # Decision 412: the VLM arm and role-to-provider table of the profile that ran.
+        "vlm_arm": vlm_arm_from_settings(settings).as_record(),
         "planner_source_sha256": _sha(
             (ROOT / "src/image_correction/requirement_planner.py").read_bytes()
         ),

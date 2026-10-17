@@ -23,7 +23,8 @@ admit one that cannot. The budget is allocator-level and the reserve is separate
 
 Idle residency (review S4 F4; the CUDA-context premise is reasoned, a GPU round measures
 it): a member that unloads with ``release_proof: process_exit`` keeps nothing; one that
-unloads to ``allocator_zero`` keeps its processes and so their CUDA contexts, charged as
+unloads to ``allocator_zero`` (or ``allocator_zero_on_drain``, the in-process concept-pool
+members) keeps its processes and so their CUDA contexts, charged as
 ``workers_per_gpu * reserve``; a ``warm`` member keeps its model until its idle timeout,
 charged as its full need. Static admission thereby agrees with :func:`admit_free`, which
 sees those bytes as used.
@@ -50,7 +51,9 @@ HOST_RESOURCES_SCHEMA = "host-resources/1"
 _MAX_HOST_GPU_ID = 99
 
 # Service kinds a host profile can list (protocol vocabulary, audit section 4).
-HostServiceKind = Literal["sam3", "editor", "vlm", "embedding", "dino", "reranker", "ocr"]
+HostServiceKind = Literal[
+    "sam3", "editor", "vlm", "embedding", "dino", "reranker", "restorer", "ocr"
+]
 # What a member keeps on its GPUs while another phase uses them (module docstring).
 IdleResidency = Literal["none", "context", "model"]
 
@@ -185,7 +188,7 @@ def claim_from_resources(member: str, resources: ResourceSettings) -> GpuBudgetC
     idle: IdleResidency
     if lifecycle.unload == "warm":
         idle = "model"
-    elif lifecycle.release_proof == "allocator_zero":
+    elif lifecycle.release_proof in ("allocator_zero", "allocator_zero_on_drain"):
         idle = "context"
     else:
         idle = "none"

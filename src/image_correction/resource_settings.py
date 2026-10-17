@@ -32,7 +32,10 @@ ResourceDevice = Literal["cpu", "cuda"]
 ResourceShare = Literal["exclusive", "time_shared", "budgeted"]
 ResourceCap = Literal["allocator_fraction", "library_budget", "watcher", "none"]
 ResourceUnload = Literal["on_drain", "warm"]
-ResourceReleaseProof = Literal["allocator_zero", "process_exit"]
+# ``allocator_zero_on_drain``: models of several members live in one process, so no member can
+# prove zero for itself; the in-process owner proves ``memory_allocated == 0`` on the device
+# after the last model has closed (``ConceptModelPool``). A CPU block has no device to probe.
+ResourceReleaseProof = Literal["allocator_zero", "allocator_zero_on_drain", "process_exit"]
 
 
 class _ResourceModel(BaseModel):

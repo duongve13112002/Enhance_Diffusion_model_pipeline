@@ -40,12 +40,15 @@ from .ocr_vlm_reader import vlm_backend_from_settings
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 from .process_origin import child_origin_refusal
 from .service_boundary import InboundSecurity, load_inbound_security, wrap_inbound_app
+from .service_signal_front import (
+    ActiveRequests,
+    SignalContext,
+    SignalCounters,
+    is_signal_request,
+    with_signal_front,
+)
 
 logger = logging.getLogger(__name__)
-
-# Read-only signal routes (protocol-bound): a saturated service must still report that it is
-# saturated, so these never count against the request limit.
-SIGNAL_PATHS = frozenset({"/health", "/ready", "/v1/service-info"})
 
 
 def error_response(code: str) -> JSONResponse:
@@ -63,13 +66,6 @@ class _MalformedBodyError(RuntimeError):
 
 class _ResponseTooLargeError(RuntimeError):
     pass
-
-
-class ActiveRequests:
-    """The one count of admitted requests: the boundary writes it, ``capacity()`` reads it."""
-
-    def __init__(self) -> None:
-        self.count = 0
 
 
 class OcrBoundary:
@@ -168,7 +164,7 @@ class OcrBoundary:
         if self._declared_length(scope) > api.max_request_bytes:
             await self._send_error(send, "request_too_large", request_id)
             return
-        counted = scope.get("path") not in SIGNAL_PATHS
+        counted = not is_signal_request(scope)
         if counted and self._active.count >= api.max_concurrent_requests:
             await self._send_error(send, "service_busy", request_id)
             return
@@ -210,7 +206,35 @@ def line_features(settings: OcrSettings) -> dict[str, Any]:
     }
 
 
-def create_ocr_app(service: OcrService) -> FastAPI:
+class _OcrSignals:
+    """The OCR service's counters for ``service-signals/1`` (queue and slots count images)."""
+
+    def __init__(self, service: OcrService) -> None:
+        self._service = service
+
+    def counters(self) -> SignalCounters:
+        capacity = self._service.capacity()
+        return SignalCounters(
+            state=capacity["state"],
+            requests_limit=capacity["requests_limit"],
+            requests_active=capacity["requests_active"],
+            queue_limit=capacity["queue_limit"],
+            queue_depth=capacity["queue_depth"],
+            slots_total=capacity["slots_total"],
+            slots_busy=capacity["slots_busy"],
+            loaded=capacity["loaded"],
+            loading=capacity["loading"],
+            unit="images",
+            stranded=self._service.stranded,
+            fault_code=self._service.fault_code,
+            extra={
+                key: capacity[key]
+                for key in ("images_per_request_limit", "batch_images_limit", "batches_in_flight")
+            },
+        )
+
+
+def create_ocr_app(service: OcrService, *, signals: SignalContext) -> FastAPI:
     settings, api = service.settings, service.settings.api
 
     @asynccontextmanager
@@ -233,6 +257,8 @@ def create_ocr_app(service: OcrService) -> FastAPI:
     active = ActiveRequests()
     service.bind_boundary_load(lambda: active.count)
     app.add_middleware(OcrBoundary, settings=settings, active=active)
+    front = signals.front("ocr", _OcrSignals(service))
+    with_signal_front(app, front)
 
     @app.get("/health")
     async def health() -> JSONResponse:
@@ -248,11 +274,6 @@ def create_ocr_app(service: OcrService) -> FastAPI:
             return JSONResponse({"status": "unavailable", "reason": reason}, status_code=503)
         return JSONResponse({"status": "ok", "service": "ocr", "protocol_version": WIRE_VERSION})
 
-    @app.get("/ready")
-    async def ready() -> JSONResponse:
-        ok = service.ready
-        return JSONResponse({"ready": ok, **service.capacity()}, status_code=200 if ok else 503)
-
     @app.get("/v1/service-info")
     async def info() -> dict[str, Any]:
         identity = None if settings.vlm is not None else reader_identity(settings.reader)
@@ -263,7 +284,8 @@ def create_ocr_app(service: OcrService) -> FastAPI:
             "revision": settings.revision,
             "identity_sha256": service.identity_sha256,
             "task": settings.paddle.task if settings.paddle is not None else None,
-            "replicable": True,
+            "replicable": front.replication.replicable,
+            "signals": front.info_block(),
             "live_qualified": False,
             "licence_name": None if identity is None else identity.licence_name,
             "licence_source": None if identity is None else identity.licence_source,
@@ -348,7 +370,14 @@ def compose_ocr(
     service = OcrService(
         settings, build_backend(resolved, settings) if backend is None else backend
     )
-    return wrap_inbound_app(create_ocr_app(service), security, bearer=True), service, security
+    signals = SignalContext.from_runtime(resolved.settings)
+    app = wrap_inbound_app(
+        create_ocr_app(service, signals=signals),
+        security,
+        bearer=True,
+        public_paths=signals.policy.public_paths,
+    )
+    return app, service, security
 
 
 def serve(resolved: ResolvedRuntimeSettings) -> None:

@@ -73,6 +73,20 @@ def test_members_under_other_gpu_lease_terms_than_the_pool_are_refused() -> None
         load_pool_profiles(ROOT, other, documents_per_call=75, max_prompt_characters=2000)
 
 
+@pytest.mark.parametrize("timeout", [59.0, 61.0])
+def test_a_member_lease_timeout_other_than_the_pools_is_refused_naming_both(
+    timeout: float,
+) -> None:
+    # The pool takes the lease for its members with its own ``gpu_sharing`` wait, so a member
+    # value that differs would be tuned to no effect: both values are named, never ignored.
+    pool, _ = load_concept_model_pool(ROOT, POOL)
+    assert pool.gpu_sharing is not None and pool.gpu_sharing.lease_timeout_seconds == 60.0
+    sharing = pool.gpu_sharing.model_copy(update={"lease_timeout_seconds": timeout})
+    other = pool.model_copy(update={"gpu_sharing": sharing})
+    with pytest.raises(ConceptPoolConfigurationError, match=rf"{timeout}.*60\.0|60\.0.*{timeout}"):
+        load_pool_profiles(ROOT, other, documents_per_call=75, max_prompt_characters=2000)
+
+
 def test_members_that_disagree_on_tf32_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     pool, _ = load_concept_model_pool(ROOT, POOL)
     real = concept_pool_loaders.load_restorer_profile(ROOT, Path(pool.members.restorer.profile))

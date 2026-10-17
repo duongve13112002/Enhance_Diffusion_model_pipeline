@@ -81,6 +81,8 @@ EXTRA_ROOTS: tuple[tuple[str, str, str], ...] = (
     ("launcher", "image_correction.b3_cluster_smoke", "LauncherSettings"),
     ("sam_count_sweep", "image_correction.sam_count_sweep_profile", "SweepProfile"),
     ("wp8_evaluation", "image_correction.wp8_contracts", "WP8Settings"),
+    ("reranker", "image_correction.reranker", "RerankerProfile"),
+    ("diacritics_restorer", "image_correction.diacritics_restoration", "RestorerSettings"),
 )
 
 # Roots that were evaluated and are not scanned (F3). ``discover_validated_classes`` finds every
@@ -261,18 +263,6 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     *((module, _RECORD) for module in _RECORD_TOOL_MODULES),
     *((name, _RECORD) for name in _RECORD_CLASSES),
     (
-        "reranker.RerankerProfile",
-        "reranker member profile of the concept pool, a separate file named by the pool profile "
-        "that knowledge.concept_retrieval.model_pool_profile selects (concept_pool_loaders reads "
-        "it); tests/unit/test_reranker.py covers its override and refusal rows",
-    ),
-    (
-        "diacritics_restoration.RestorerSettings",
-        "diacritics-restorer member profile of the concept pool, a separate file named by the "
-        "pool profile (concept_pool_loaders reads it); tests/unit/test_diacritics_restoration.py "
-        "covers its override and refusal rows",
-    ),
-    (
         "concept_model_pool.ConceptModelPoolSettings",
         "concept model pool profile, a separate file named by the scanned key "
         "knowledge.concept_retrieval.model_pool_profile; every key is read by ConceptModelPool "
@@ -365,6 +355,10 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ),
     ("sprint4_evaluation", "evaluation scoring helper imported only by the WP8 live driver"),
     ("verifier_switch", "verifier comparison helper imported only by method_comparison"),
+    (
+        "vlm_arm",
+        "decision 412 evidence label of a run, imported only by scripts/r3_e2e (driver, unblinder)",
+    ),
     ("vlm_diagnostic", "driven by scripts/wp9_gemini_diagnostic.py; constructed only in tests"),
     ("wp8_evaluation", _WP8),
     ("wp8_grounding", _WP8),
@@ -501,6 +495,16 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "image_correction.config.LocalEditorSettings.gpu_sharing",
         "lease placement of a managed editor listener (editor_service lease manager; B3)",
     ),
+    Derivation(
+        "image_correction.reranker.RerankerServiceSettings.gpu_sharing",
+        "lease placement of the reranker pool member (host_service_set reads it for the pool's "
+        "host admission; B4)",
+    ),
+    Derivation(
+        "image_correction.diacritics_restoration.RestorerSettings.gpu_sharing",
+        "lease placement of the restorer pool member (host_service_set reads it for the pool's "
+        "host admission; B4)",
+    ),
 )
 
 # Reviewed consumer rows: (key identifier, consumer file relative to src, function qualname,
@@ -549,6 +553,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "claude_settings.ClaudeEscalationRoles.concept_card",
             "claude_settings.ClaudeEscalationRoles.count",
             "claude_settings.ClaudeEscalationRoles.merged_vlm",
+            "claude_settings.ClaudeEscalationRoles.merged_vlm_primary",
             "claude_settings.ClaudeEscalationRoles.planner",
             "claude_settings.ClaudeEscalationRoles.prompt_enhancement",
             "claude_settings.ClaudeEscalationRoles.verification",
@@ -920,9 +925,6 @@ KNOWLEDGE_EMBEDDING_TEST = (
     + "test_config_r1_edges.py::"
     + "test_external_embedding_profile_rejects_ambiguous_local_or_remote_identity"
 )
-RETRIEVAL_TEST = (
-    _TESTS + "test_external_openai_services.py::test_external_embedding_schema_fails_closed"
-)
 GENERATION_CLIENT_TEST = _TESTS + "test_image_generation.py::test_client_configuration_refusals"
 _GEMINI_TESTS = _TESTS + "test_gemini_model_identities.py::"
 GEMINI_APPROVAL_TEST = _GEMINI_TESTS + "test_gemini_model_id_must_be_both_approved_and_reviewed"
@@ -1087,17 +1089,17 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
     ),
     *_exempt(
-        DEFAULT_DEFECT,
+        SCHEMA_PINNED,
         (
-            "single-value Literal pin of a deployment choice, and nothing in src reads it "
-            "(decision 315: source never pins a choice; R-255)"
+            "format identity of the knowledge index: the snapshot digest, the persisted manifest "
+            "and the threshold-set digest bind these names, and a new value needs a new index "
+            "implementation, not a profile edit (artifact-bound, decision 315)"
         ),
-        "",
+        "315|knowledge_runtime.py|assemble_knowledge_runtime_settings",
         (
             "config.KnowledgeIndexSettings.dense_backend",
             "config.KnowledgeIndexSettings.fusion_algorithm",
             "config.KnowledgeIndexSettings.lexical_backend",
-            "config.KnowledgeStoreSettings.failed_import_blob_policy",
         ),
     ),
     # Section 10 pixel integrity (safety-bound): false is the only admitted value.
@@ -1168,11 +1170,9 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "config.KnowledgeEmbeddingSettings.allow_download",
             # Decision 364(3): the managed listener is the standalone ``embedding`` section; the
             # knowledge copy is validated (limits, ports, keys) and no served path reads it.
             "config.KnowledgeSettings.embedding_service",
-            "config.RetrievalSettings.device",
         ),
     ),
     # Decision 369: the runtime reads batch.seconds_per_call and parallel_calls; these keys
@@ -1416,6 +1416,14 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "config.py|KnowledgeEmbeddingSettings.validate_provider",
         KNOWLEDGE_EMBEDDING_TEST,
     ),
+    # R3-SERVICE-RESOURCES B4: the restorer pins one verified snapshot, so a download is refused
+    # (the reranker honours allow_download; its backend reads it).
+    *_gates(
+        "diacritics_restoration.RestorerSettings",
+        "allow_download",
+        "diacritics_restoration.py|RestorerSettings.consistent",
+        _TESTS + "test_diacritics_restoration.py::test_a_restorer_that_downloads_is_refused",
+    ),
     *_gates(
         "config.LocalEditorSettings",
         "allow_remote_endpoint",
@@ -1429,12 +1437,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         _TESTS
         + "test_r1_local_routes.py::"
         + "test_named_local_route_refuses_a_ca_bundle_the_client_would_ignore",
-    ),
-    *_gates(
-        "config.RetrievalSettings",
-        "allow_remote_endpoint",
-        "config.py|RetrievalSettings.validate_backend",
-        RETRIEVAL_TEST,
     ),
     *_gates(
         "image_generation_client.GenerationClientSettings",
@@ -1915,18 +1917,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "315|generation_http_client.py|HttpGenerationService.start",
     ),
     *_exempt(
-        DEFAULT_DEFECT,
-        (
-            "no runtime module reads the value: a validator, a resolver output or a tool-free "
-            "copy is all that touches it (F2, F3)"
-        ),
-        "",
-        (
-            "config.RetrievalSettings.embedding_model_path",
-            "config.RetrievalSettings.knowledge_path",
-        ),
-    ),
-    *_exempt(
         "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
         (
             "read only by the diagnostic script (it builds the profile and the ledger from it); "
@@ -1987,17 +1977,6 @@ PINS: tuple[Exemption, ...] = (
     *_exempt(
         SCHEMA_PINNED,
         MARKER_REASON,
-        "315|external_openai_services.py|embedding_config_from_settings",
-        (
-            "config.RetrievalSettings.encoding_format",
-            "config.RetrievalSettings.endpoint_route",
-            "config.RetrievalSettings.external_protocol",
-            "config.RetrievalSettings.protocol_revision",
-        ),
-    ),
-    *_exempt(
-        SCHEMA_PINNED,
-        MARKER_REASON,
         "315|editor_client.py|editor_client_config_from_settings",
         ("config.LocalEditorSettings.external_protocol",),
     ),
@@ -2045,20 +2024,24 @@ PINS: tuple[Exemption, ...] = (
         ("config.SegmentationSettings.backend",),
     ),
     *_exempt(
-        DEFAULT_DEFECT,
+        SCHEMA_PINNED,
         (
-            "single-value Literal pin of a user or deployment choice (worker count, retry count, "
-            "model, provider, geometry, offline mode, policy); runtime reads the one value, so "
-            "it cannot be changed (decision 315; R-255)"
+            "model family of a pinned snapshot (artifact-bound, like its model and revision): the "
+            "family names the scoring implementation that the verified snapshot belongs to, and "
+            "the snapshot check refuses a profile written for another family"
         ),
-        "",
+        "315|qwen_reranker_artifacts.py|verify_qwen3_reranker_snapshot",
+        ("reranker.RerankerIdentity.family",),
+    ),
+    *_exempt(
+        SCHEMA_PINNED,
         (
-            "config.KnowledgeApiSettings.server_workers",
-            "config.KnowledgeEmbeddingSettings.transport_retries",
-            "config.ManagedEmbeddingApiSettings.server_workers",
-            "config.RetrievalSettings.backend_extension_policy",
-            "config.RetrievalSettings.transport_retries",
+            "model family of a pinned snapshot (artifact-bound, like its model and revision): the "
+            "family names the restoration implementation that the verified snapshot belongs to, "
+            "and the snapshot check refuses a profile written for another family"
         ),
+        "315|diacritics_restoration.py|verify_restorer_snapshot",
+        ("diacritics_restoration.RestorerIdentity.family",),
     ),
 )
 

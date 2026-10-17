@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from image_correction.auto_reference_artifacts import (
     purge_and_report,
@@ -58,6 +58,11 @@ from image_correction.correction_runtime import (
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, require_json_depth
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+from image_correction.service_signal_front import (
+    SignalContext,
+    SignalCounters,
+    with_signal_front,
+)
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
 from image_correction.support_preview import SupportPreviewError
 from image_correction.user_mask import (
@@ -352,6 +357,8 @@ class DurableCorrectionDispatcher:
         self._runtime = runtime
         self._planning_factory = planning_factory
         self._execution_slots = asyncio.Semaphore(max_concurrent_jobs)
+        self._max_concurrent_jobs = max_concurrent_jobs
+        self._max_queue_jobs = max_queue_jobs
         self._capacity = max_concurrent_jobs + max_queue_jobs
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._lock = asyncio.Lock()
@@ -629,6 +636,27 @@ class DurableCorrectionDispatcher:
                         job.job_id,
                     )
 
+    def counters(self) -> SignalCounters:
+        """The ``SignalSource`` reading for ``service-signals/1``: owned jobs, run and wait.
+
+        Every owned job holds a task from admission, so ``len(_tasks)`` is the admitted load and
+        its excess over the execution slots is the queue. Worst case the read is one job stale.
+        """
+
+        owned = len(self._tasks)
+        running = min(owned, self._max_concurrent_jobs)
+        return SignalCounters(
+            state="draining" if self._closing or self._close_task is not None else "serving",
+            requests_limit=self._capacity,
+            requests_active=owned,
+            queue_limit=self._max_queue_jobs,
+            queue_depth=owned - running,
+            slots_total=self._max_concurrent_jobs,
+            slots_busy=running,
+            loaded=True,
+            unit="requests",
+        )
+
     async def close(self) -> None:
         if self._close_task is None:
             self._close_task = asyncio.create_task(
@@ -892,8 +920,13 @@ def create_correction_jobs_app(
     authorize_request: RequestAuthorizer,
     support_preview: Callable[[bytes, str, str], dict[str, object]] | None = None,
     auto_reference_retention_interval_seconds: float | None = None,
+    signals: SignalContext | None = None,
 ) -> FastAPI:
-    """Create the bounded API without starting models or reading credentials."""
+    """Create the bounded API without starting models or reading credentials.
+
+    ``signals`` (from the loaded profile) adds the ``service-signals/1`` routes and the public
+    ``/health``; the production composition always passes it.
+    """
 
     if not isinstance(runtime, DurableCorrectionRuntime):
         raise TypeError("correction jobs API runtime is invalid")
@@ -991,6 +1024,22 @@ def create_correction_jobs_app(
     @app.get("/health/live")
     async def live() -> dict[str, str]:
         return {"status": "live"}
+
+    if signals is not None:
+        # The dispatcher is the one source of the load; the service is not replicable.
+        front = signals.front("correction", dispatcher)
+        with_signal_front(app, front)
+
+        @app.get("/health")
+        async def health() -> JSONResponse:
+            reason = front.health_failure()
+            if reason is not None:
+                return JSONResponse({"status": "unavailable", "reason": reason}, status_code=503)
+            return JSONResponse({"status": "live"})
+
+        @app.get("/v1/service-info")
+        async def service_info() -> dict[str, Any]:
+            return {"service": "correction", "signals": front.info_block()}
 
     @app.post("/v1/correction/jobs")
     async def submit(request: Request) -> Response:
@@ -1483,7 +1532,10 @@ def correction_jobs_app_from_runtime(
     trusted_gateway_authorizer: RequestAuthorizer | None = None,
     support_preview: Callable[[bytes, str, str], dict[str, object]] | None = None,
 ) -> FastAPI:
-    """Create the configured app and fail closed when gateway auth is absent."""
+    """Create the configured app and fail closed when gateway auth is absent.
+
+    The ``service-signals/1`` routes always come from the loaded profile's ``signals`` block.
+    """
 
     limits = correction_api_limits_from_runtime(resolved)
     from image_correction.config import ResolvedRuntimeSettings
@@ -1500,6 +1552,7 @@ def correction_jobs_app_from_runtime(
         review_importer=review_importer,
         authorize_request=authorizer,
         support_preview=support_preview,
+        signals=SignalContext.from_runtime(resolved.settings),
         auto_reference_retention_interval_seconds=(
             correction.service.auto_reference_retention_interval_seconds
             if correction is not None

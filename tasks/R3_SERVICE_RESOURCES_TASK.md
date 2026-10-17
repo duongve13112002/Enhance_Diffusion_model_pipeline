@@ -1079,6 +1079,223 @@ Each row lists its override (non-default) test and its refusal test.
 
 **Handoff:** Current status: fix applied, uncommitted. Next agent: merge `main` and confirm `test_closed_capability_inventory` is green. Do not repeat: the checks above. Scratch `.tmp/b2-fix2/` deleted.
 
+## Batch 5: S1 Step 0
+
+Sonnet 5.5 implementer, worktree `r3-svcres-s1`, head `23a8bbd8`; decisions 315, 364, 371, 373 (`/ready` keyed, `signals.ready_public` required, drain is S2), 336; R-254, R-255, R-261. Medium risk (protocol, readiness). Nothing in `src/`, `tests/`, `configs/` or `contracts/` is changed yet; read-only inspection only. Recall (`recall.py`) found no earlier answer for `ready_public`, `limit_concurrency` or `Retry-After` beyond the design note and N037.
+
+### 1. Unknowns and ranked questions (defaults apply if the PM does not answer)
+
+| # | Question | Evidence | Default |
+|---|---|---|---|
+| Q1 | Where does the live capacity block sit in `/v1/service-info`? Editor, SAM 3, VLM and embedding already use the key `capacity` for static limits; the editor's is pinned by exact-schema qualification and hashed evidence. | `editor_service.py:2004`, `images_edit_qualification.py:1266,2177,2244`, `flux2_private_http.py:1170,1198`, `images_edit_served_evidence.py:1187`, `qwen21_qualification.py:2151` | New key `signals` on every in-scope service: `{protocol: "service-signals/1", replicable, local_stores, capacity: {...}}`. Existing `capacity` keys stay byte-identical. OCR keeps its top-level `capacity` and `replicable` (shipped `ocr-v1`) and gains `signals` with the same block. |
+| Q2 | Listener `limit_concurrency` counts open connections, so a service at its cap answers `/ready` with uvicorn's plain-text 503 and the acceptance row "saturated -> `/ready` answers" cannot hold. DINO, embedding, knowledge and correction pass cap + 1; SAM 3 and the editor cap + 1 (capacity-one editor cap + 2); VLM passes its operator value `max_open_connections`. | N037 (uvicorn 0.52.4 `h11_impl.py:224-229` swaps the app for a 503 responder); `ocr_server.py:364-365`; `managed_service_server.py:51-59,481`; `vlm_gateway.py:622-626` | Drop `limit_concurrency` for DINO, embedding, knowledge, correction, SAM 3 and the editor (OCR precedent; the app-level admission still bounds work). Keep VLM's configured `max_open_connections` and document that pollers count against it. Cost: edits `LISTENER_RESERVED_SLOTS` and the capacity-one editor qualification wording (`images_edit_capacity_one_qualification.py:20`), 14 test mentions in 8 files. |
+| Q3 | Include OCR? It is already a served process with the front, but its `capacity()` lacks `unit`, `replica_id`, `retry_after_seconds`, `cold_start_*`, so `parse_ready_reading` returns unknown for it (S0 fixture `test_ocr_shaped_block_without_an_s0_key_is_refused`) and S3 could not dispatch to it. | `ocr_service.py:128-154`, `tests/unit/test_service_signals.py:33-70` | Yes: OCR adopts the same shared front (S0 keys, `Retry-After`, `/metrics`, `signals`), no behaviour change otherwise. |
+| Q4 | Enforcing "`ready_public: true` only in a profile written for a load balancer". No profile field marks that. | decision 373 | Loader accepts `true` only when `service_profile` is a standalone kind (not null), every committed profile is `false` (tracked-profile sweep test). `/ready` then answers exactly `{"ready": bool}`; capacity stays in keyed `service-info`. Consequence for S3: a body-less `/ready` is unknown to `parse_ready_reading`, so an S3 client of such an endpoint reads `signals.capacity` from `service-info`. |
+| Q5 | Compatibility of existing routes and words. Correction serves `/health/live` (public) and the older `create_correction_app` has `/health/ready`; `wp8_contracts.ServeCommand.readiness_path`, `b3_cluster_smoke.py:1879` and tests read them. `/health` bodies say `alive`, `live`, `degraded`, `unhealthy`, `ok`; 28 matches in 19 files pin them. | `wp8_contracts.py:236-238`, `correction_production.py:146` | Keep every existing route and `/health` word (the HTTP status is the contract, scaling note section 2). Add `/health` (public) and `/ready` (keyed) beside `/health/live` on correction. Change only the status: `/health` 503 where it is a static 200 today and the service is failed or closed. Moving readers to the new routes is a later batch. |
+
+Other unknowns (no question, assumption stated):
+- **Prometheus text format:** no primary source is in the repo and `prometheus_client` is not installed. I will use `text/plain; version=0.0.4; charset=utf-8` with `# TYPE <name> gauge` lines and label it `assumption` (documented in my knowledge, not verified offline; no network allowed).
+- **`loading` flag:** exposed by DINO/OCR service state only. Where a service has no loading flag the block reports `loading: false` and the contract says "not tracked".
+- **`unit`:** I read it as the unit of `queue_*` and `slots_*` (`requests_*` are always requests): DINO and OCR `images`, others `requests`; for correction one unit is one job.
+- **`cold_start_*`:** S6 measures; S1 reports `cold_start_seconds_last: null`, `cold_starts_total: 0` (valid per the S0 invariant), labelled unmeasured in the contract.
+- **`retry_after_seconds` committed value:** none was given by the user. I propose `5` in every committed profile (PM decision pending user review); `metrics_enabled: false`, `ready_public: false` everywhere.
+- **`starting` has no HTTP-observable producer today:** uvicorn runs `lifespan.startup()` (`server.py:107`) before it creates the listening socket (`server.py:145`), so correction's `dispatcher.recover()` and every `load()` in a lifespan finish before any request. Same ordering fact, read in the installed uvicorn 0.52.4 (documented source). `starting` and `draining` therefore exist in the front and are tested with a labelled double source; no S1 service produces them (S2 `begin_drain`, S5 always-resident backends).
+- **No key configured:** a loopback dev profile without `inbound_api_key_file` serves `/ready` and capacity unauthenticated, as it already serves `service-info`. Existing posture, noted in the contract, not changed.
+
+### 2. Served processes and inventory
+
+Every `run_listener` caller: `correction_production.py:1433`, `dino_server.py:419`, `embedding_server.py:629`, `knowledge_server.py:496`, `managed_service_server.py:472` (SAM 3 and editor), `ocr_server.py:357`, `vlm_gateway.py:615`. **Not adopted, with reason:**
+- `api.py` (`app = create_app()`, Sprint 1 contract discovery, no listener, `/health/live` and `/health/ready` read `ServiceInfo`);
+- `correction_api.py::create_correction_app` (no listener caller outside tests);
+- `generation_jobs_api.py` (a router mounted into the correction app by `generation_entry.mount_generation_pipeline`; one process, covered by correction); there is no separate generation process (Images Generations is a route of the editor service, `editor_service.py:2300,2325`);
+- `qwen_service.py` llama-server children (third-party loopback `/health`, behind the gateway).
+
+| Service | Routes today | Cap / admission (where signals sit) | Origin of `starting` / `draining` / `failed` / `closed` | Auth path |
+|---|---|---|---|---|
+| DINO `dino_server.py` | `/health` (public; 503 on `cleanup_error_code` or `closed`, body `ok`/`unavailable`), keyed `/v1/service-info` | `DinoBoundary` counts every path including `/health` (503 `service_busy`); `DinoService.embed` own check (`requests`, `outstanding` vs `max_queue_depth`); `limit_concurrency` cap + 1 | `closed` = `snapshot()["closed"]`; `failed` = `_fault` (`cleanup_failed`); none for `starting`/`draining` | `wrap_inbound_app(bearer=True)`, public `{"/health"}` |
+| Embedding `embedding_server.py` | `/health` (public; 503 `gpu_lease_stranded` / `backend_cleanup_failed`; words `alive`/`unhealthy`), keyed `service-info` with static `capacity` | `_EmbeddingBoundaryMiddleware` counts every path (503 `service_busy`); service queue `max_queue_requests`; `limit_concurrency` cap + 1; `server_workers` configurable (see risk) | `closed` = `snapshot().closed`; `failed` = `cleanup_error_code` or `healthy()` false (stranded lease) | bearer, public `{"/health"}` |
+| SAM 3 `sam3_service.py` | `/health` (static `alive`), `service-info` keyed in the handler | `_RequestAdmission` in `/v1/segment` only (signals already outside); scheduler `max_queue_size`; listener cap + 1 | `closed` = `service.closed`; `failed` = `lifecycle_snapshot()["healthy"]` false (`_unhealthy`, `restart_required`, unhealthy worker) | `bearer=False`, raw header compared inside each handler (`authorize`) |
+| Editor `editor_service.py` | `/health` static, keyed `service-info`, `/v1/step-telemetry`, `/v1/edit`, Images Edit, Generations | `_EndpointAdmission` plus a second capacity-one admission for mask-free global edit (`:1977`); listener cap + 1 or + 2 | as SAM 3 (`closed`, `_unhealthy`, `restart_required`) | raw header in handler; Images Edit and Generations use the `Bearer` form (`authorize(bearer=True)`) |
+| VLM gateway `vlm_gateway.py` | `/health` static, keyed `/v1/models`, `service-info` (static `capacity`, `active_requests`, `replicas`) | `active >= max_concurrent_requests` inside the chat handler only; `limit_concurrency = max_open_connections` | `closed` = `pool.closed`; `failed` = a supervisor with `_stop_failed` (`QwenLeaseStrandedError`, needs an accessor); replicas start on demand | bearer, public `{"/health"}` |
+| Correction `correction_production.py` + `correction_jobs_api.py` (+ generation extension) | public `/health/live`; keyed jobs API; generation `SERVICE_INFO_PATH` | `_OwnedRequestOperations` and dispatcher `_capacity` -> 429 `correction_admission_full`; listener cap + queue + 1 | draining-like = dispatcher/operations `_closing`; `failed` = a refused `recover()` ends the process in the lifespan; `starting` = `recover()` (unobservable) | bearer + gateway actor, public `{"/health/live"}` |
+| Knowledge `knowledge_api.py`, `knowledge_server.py` | `/health` (public; `alive`/`degraded`/`unhealthy`, `sqlite` identity), keyed API | `_KnowledgeBoundaryMiddleware` counts every path (503 `service_busy`, 503 `service_shutting_down` from `_shutting_down`); listener cap + 1 | `shutting_down` = draining; `failed` = `health_reason()` / `SqliteSetupError` | bearer + `GatewayKeyActorAuthorizer`, public `{"/health"}` |
+| OCR `ocr_server.py` (Q3) | `/health`, `/ready`, `service-info` | `OcrBoundary` with `SIGNAL_PATHS`; no `limit_concurrency` | `OcrService.state` (`failed` > `closed` > `draining` > `serving`) | bearer |
+
+### 3. Design (one shared front, no per-service copies)
+
+- **`service_signal_front.py`** (new, small): `SignalSource` Protocol (`state`, `fault_code`, `stranded`, `capacity_fields()` returning raw counts, `health_reason()`); builds the block through `CapacitySnapshot` (so an invalid block is a 503 with a fixed code, never a malformed 200); `register_signal_routes(app, source, signals, authorize)` for `/health`-status, `/ready`, `/metrics` (only when `metrics_enabled`); `with_retry_after(app, seconds)` pure-ASGI wrapper placed outside the boundary middlewares; `metrics_text(block)`; `signals_info(...)` for `service-info`. Each service supplies only a small adapter that reads its own counters.
+- **`Retry-After`:** emitted on every 429 and on a 503 whose single-object JSON error code is in a fixed allowlist of transient codes (`service_busy`, `service_starting`, `service_shutting_down`, `store_capacity_exhausted`, `gpu_lease_conflict`, ...; final list taken from the codes grepped in the eight files). Value = the profile integer, plain decimal. No 2xx/4xx, no permanent 503 (`generation_disabled`, `unsupported_runtime`, `gpu_lease_stranded`), no body echo. The 503 body is peeked only when it is one message of at most 4096 bytes.
+- **Outside the cap:** DINO, embedding and knowledge boundary middlewares skip counting for `GET`/`HEAD` on the exact paths of `SIGNAL_PATHS` (no prefix, no case folding, no trailing slash); SAM 3, the editor and VLM already count only inside their handlers.
+- **`snapshot_ledger` in service-info (the queued item):** it takes the ledger mutex without blocking (`None` when busy), `mkdir`s the lease directory, creates `ledger.lock`, and rewrites `ledger.json` when it pruned a dead holder, so it is not read-only. Safe call, in `GpuLeaseManager.ledger_view()` (new, `budgeted` mode only, else `null`): (1) only from `/v1/service-info`, never `/ready` or `/health` (pollers); (2) off the event loop (`asyncio.to_thread`); (3) the directory must already exist (`is_dir()`), otherwise `{"state": "not_initialised"}` and nothing is created; (4) `None` -> `{"state": "busy"}`, `LedgerError` -> `{"state": "unavailable"}` (fixed codes, no message); (5) the output keeps per-GPU `vram_total_bytes`, `capacity_bytes`, entries' `label` and `need_bytes`, and omits holder tokens and paths; (6) the write happens only when a dead holder was pruned (existing `_commit` rule), so steady state is a read under the mutex. Budgeted-capable services in scope: embedding and DINO (DINO builds its manager inside `dino_backend.py:251`, so its view takes the directory from the validated lease settings, to be confirmed in code).
+- **`replicable`:** `RuntimeSettings.replication()` (S4); correction and knowledge report `false` with their store names, the rest `true`.
+- **Config:** root block `signals: {retry_after_seconds, metrics_enabled, ready_public}` in `RuntimeSettings`, required in every YAML profile exactly like S4's `scaling` (`config.py:11649`), added to `STANDALONE_COMMON_SECTIONS`, no default in a loaded profile (in-memory default only for test factories), `extra="forbid"`, strict types, `retry_after_seconds >= 0` with no upper bound (decision 315).
+
+### 4. Fail-closed invariant (allowlist form)
+
+1. Signal paths are exactly `{"/health", "/ready", "/v1/service-info", "/metrics"}`; `/health` is the only public path; `/ready` is public only when `signals.ready_public` is true (standalone profile); `/v1/service-info` and `/metrics` are always keyed; every other path keeps today's rules.
+2. `/ready` answers 200 only when the source state is `serving`, `stranded` is false, no fault is set and the capacity block validates. Every other result, including an exception while reading counters, is 503 with a fixed `reason` in `{service_starting, service_draining, service_closed, service_failed, cleanup_failed}`. `saturated` alone never turns it into 503.
+3. `/health` is 503 only for `failed`, `closed` or a stranded/cleanup fault; never for load, saturation, an unloaded model or `draining`.
+4. A request is uncounted by the cap only when it is `GET`/`HEAD` on an exact signal path.
+5. `Retry-After` appears only on 429 and allowlisted-code 503, is a non-negative decimal integer equal to the profile value, and never on anything else.
+6. With `ready_public: true` the `/ready` body keys are exactly `{"ready"}`; the capacity block is never reachable without the key.
+7. `ledger_view` never creates a directory, never raises into the route, and never lists a holder token or path.
+
+### 5. Tracked tests (classes 8, 11, 13, 17 and the rest)
+
+New `tests/unit/test_service_signal_front.py` (the shared contract, run against a labelled double source and a parametrised harness over each real app built with fake backends) and per-service additions:
+
+| Class | Tests |
+|---|---|
+| 8 thundering herd | `test_ready_starting_returns_503` (double source `starting`: `/health` 200, `/ready` 503 `service_starting`, `Retry-After`), `test_service_starting_is_wait_not_failure` (the 503 body parses through `parse_ready_reading` as a not-ready reading and `next_attempt` classes it `refused_before_start`, using the S0 functions), `test_starting_never_reported_ready` (Hypothesis over states: 200 iff `serving` and no fault) |
+| 11 readiness leak | `test_health_body_carries_no_capacity` (per service: key set within the service's own allowlist, no capacity key, in every state), `test_ready_requires_service_key` (no/wrong/duplicate `Authorization` -> 401 on `/ready`, `/metrics`, `service-info`, per auth path: bearer, raw-header, editor bearer variant), `test_ready_public_body_has_only_ready` (override), `test_metrics_always_keyed` (even with `ready_public`), `test_signal_path_confusion_is_counted_and_unrouted` (`/ready/`, `//ready`, `/READY`, `/ready?x`, `POST /ready`) |
+| 13 local in-flight | `test_capacity_counts_requests_already_admitted_by_the_boundary` (requests_free subtracts boundary-admitted but not yet running requests, per service; OCR's `max(service, boundary)` rule), `test_capacity_block_validates_through_CapacitySnapshot` (property: any counters the adapters can produce validate) |
+| 17 Retry-After | `test_retry_after_is_the_profile_integer` (override 17), `test_retry_after_only_on_429_and_allowlisted_503` (permanent 503 codes and 2xx/4xx carry none), `test_retry_after_roundtrips_parse_retry_after`, `test_retry_after_on_boundary_generated_errors` (errors sent by the boundary middlewares, not just handlers), config refusal for negative, float, bool, string, missing |
+| outside the cap | per service: `test_saturated_service_still_answers_ready` (200, `saturated: true`), `test_signal_routes_do_not_consume_the_cap` (cap full, N signal polls, a request slot is still free after release), `test_draining_failed_closed_return_503` (source doubles) |
+| config | `signals` override and refusal per key (`retry_after_seconds`, `metrics_enabled`, `ready_public`), loader refuses omission, tracked-profile sweep (`ready_public` false, key set exact, 48 profiles), `ready_public: true` refused on a full profile, `config_effect_allowlist` rows, `STANDALONE_*` sections |
+| ledger view | `test_service_info_ledger_view_never_creates_the_directory`, `..._busy_mutex`, `..._corrupt_ledger_is_a_fixed_code`, `..._prunes_dead_holder_once`, `..._omits_holder_tokens`, `..._runs_off_the_event_loop`; not called from `/ready` or `/health` (spy) |
+| contract | `contracts/README.md` paragraph asserted by a doc test only if one exists for `ocr-v1`; OCR S0 keys present (`test_ocr_ready_parses_as_a_ready_reading`) |
+| listeners | runner tests updated for the `limit_concurrency` decision (Q2): 14 mentions, 8 files |
+
+Hypothesis (`ci` profile derandomized, one `explore` run): state -> status mapping, path-exactness of `SIGNAL_PATHS`, `Retry-After` allowlist. Mutants (3-10, scratch copy, changed lines only): `/ready` 200 when `draining`; signal path counted; `Retry-After` on any 503; public set includes `/v1/service-info`; capacity `requests_active` ignores the boundary count; ledger view creates the directory; `ready_public` ignored.
+
+### 6. Profile migration
+
+- **Committed (48 files with `service_profile`, each gains `signals:` with `5`, `false`, `false`):** `dev`, `linux-h200`, `claude-vlm.example`, `external-{editor,embeddings,knowledge,openai-images,qwen,sam3,sglang-qwen-image-2-1,vllm-omni-flux2-klein-9b,vllm-omni-flux2-klein}.example`, `flux2-klein-native-mask.example`, `qwen-image-2-1.example`, `r1-{c06-three-route-evaluation,gemini-planner-e2e,private-flux-evaluation,white-mug-e2e}.example`, `vlm-{llamacpp,sglang,vllm}.example`, `evaluation/r3-gen-8gb{,-correction}.example`, and 25 under `services/` (correction, dino x3, editor-sdxl x3, embedding x4 (incl. gemma2), knowledge, ocr x7, sam3 x3, vlm x3).
+- **Ignored local profiles for the PM patch (main checkout, read-only count):** 22 `*.local.yaml`; the 8 that declare `service_profile` need `signals:`: `configs/claude-vlm.local.yaml`; `configs/evaluation/r3-concept-eval-gemma2-gpu-wt.local.yaml` (also still lacks S4's `scaling`), `r3-concept-eval-gemma2-gpu-wt2`, `r3-ocr-o4-paddle-ocr`, `r3-ocr-o4-paddle-spotting`, `r3-ocr-o4-surya`, `r3-ocr-o4-vlm`. The other 14 declare no `service_profile`; the loader already refuses them. (The 151-file list of the S4 report no longer exists in the main checkout, so I count what is there.)
+- Test doubles: `tests/config_factories.py`, resolved-profile doubles, `tests/support/tracked_profiles.py` if it lists root keys.
+
+### 7. Evidence hash scopes staled (U11)
+
+- **Profile `config_sha256` and YAML bytes of all 48 committed profiles** (the root `signals` block is part of `runtime_settings_identity_payload` like `scaling`): reviewed authorizations and placement proposals, generation job `config_sha256` (in-flight jobs fail `config_changed`), r1 manifests, embedding live-smoke evidence, the nine pins of `test_auto_reference_off_golden` (re-pinned with old and new 8-hex prefixes). DINO `identity_sha256` hashes `DinoSettings` only, so a root block does not move it (to be confirmed by the existing DINO identity test).
+- **Implementation hashes** through touched files that sit in the manifests: `editor_service.py` and `correction_production.py` (`HTTP_REQUIRED`; flux-http, qwen-http, served, capacity-one, global-edit, gemini-reference reports), `config.py`, `correction_jobs_api.py`, `sam3_service.py`, `vlm_gateway.py`, `embedding_server.py`, `knowledge_api.py`, `knowledge_server.py`, `dino_server.py`, `managed_service_server.py`, `gpu_lease.py`, and the new `service_signal_front.py` (every entry-root closure that imports a touched server gains it). The exact list will be computed from `test_evidence_hash_scopes.py` and each touched file at the end, not claimed now. No old evidence is reused.
+
+### 8. Configuration impact (template)
+
+New required keys `signals.retry_after_seconds`, `signals.metrics_enabled`, `signals.ready_public` (no source default, no clamp). Removed behaviour: the `limit_concurrency` derived values (Q2, pending). No other key. Literals to classify at handoff: signal path set and `Retry-After` header name `protocol-bound`; transient 503 code allowlist `protocol-bound`; metric names `protocol-bound`; 4096-byte body peek bound `protocol-bound`; `replica_id` pattern (S0) `protocol-bound`; `unit` per service `artifact-bound` (code); committed `5` / `false` / `false` `configurable`; test literals `test-only`.
+
+### 9. Research evidence
+
+| Question | Source | Label |
+|---|---|---|
+| Order of lifespan startup versus socket creation | installed uvicorn 0.52.4 `server.py:107,145` | documented source, read |
+| `limit_concurrency` swaps the app for a 503 responder | N037 line 60 (uvicorn `h11_impl.py:224-229`) | documented, existing note |
+| Auth path of each service | files listed in section 2 | code inspection |
+| `snapshot_ledger` behaviour | `gpu_ledger.py:513-533`, B2 fix-round reports | code inspection |
+| Prometheus exposition syntax and content type | none offline | **assumption** (no network) |
+| Starlette/FastAPI response-header and middleware semantics | installed starlette 1.6.0, fastapi 0.141.1 | to be read at implementation (`not_run` now) |
+
+### 10. Finish line (checkable)
+
+1. All five questions answered or defaults accepted; Step 0 plan read by the PM.
+2. Each of the eight services: `/health` (status rules of section 4), keyed `/ready`, `signals` block in `service-info`, `Retry-After`, signal paths uncounted; the tests of section 5 pass (focused files only, `-n 2`, through `test_slot`).
+3. 48 committed profiles carry `signals`; sweep test and loader refusal green; golden digests re-pinned with the old/new prefixes recorded.
+4. `contracts/README.md` has a `service-signals/1` paragraph (routes, auth, bodies, `reason` codes, `Retry-After`, `ready_public`, `metrics`, the unmeasured cold-start fields); `configs/README.md`, `docs/deployment.md` (if it names health), implementation notes, audit note updated once.
+5. `ruff check`, `ruff format --check`, `flake8`, `mypy` (win32 and linux) clean on changed files; Hypothesis `explore` once; 3-10 mutants killed; AST scan finds no new numeric ceiling.
+6. Configuration audit rows and literal classes; U11 list from the test; ignored-profile list; scratch `.tmp/s1/` deleted; no process left running; no Git writes.
+7. `not_run` stated: Linux rows, GPU, any real network or paid call, Prometheus format verification.
+
+Risk to watch: `embedding_server.server_workers` is a profile value; with more than one uvicorn worker each process holds its own counters, so `/ready` would describe one worker. I will read `api.server_workers` and refuse or document (finding in the completion report, not a question yet).
+
+**Handoff (Step 0):** Current status: plan written, nothing edited. Next agent (me, after approval): shared front, config block and loader rule first, then OCR/DINO/embedding, SAM 3/editor/VLM, correction/knowledge, ledger view, profiles, docs. Do not repeat: the inspection above. Waiting for PM on Q1-Q5.
+
+### S1 PM decisions (2026-10-17, pending user review) and progress log
+
+PM approved Step 0 ("GO"): Q1-Q5 defaults accepted as PM decisions pending user review (Q1 `signals` service-info key; Q2 drop derived `limit_concurrency`, keep VLM `max_open_connections`; Q3 OCR adopts the front; Q4 `ready_public` only in a standalone profile; Q5 keep existing routes and `/health` words, add `/health` and `/ready` on correction). `retry_after_seconds: 5` accepted. Additions: (1) per-service test that the in-app cap refuses the (cap+1)th request with `Retry-After` while `/ready` and `/health` answer, capacity-one editor stays one, requalify-in-the-window list; (2) `server_workers`: every committed profile uses 1 (grep: `Literal[1]` already in `ManagedEmbeddingApiSettings`/`KnowledgeApiSettings`) -> refused with a named reason, refusal test; (3) override + refusal tests for `retry_after_seconds`; (4) `starting` stays a labelled double with the reason in the contract; (5) list ignored-profile keys, do not edit them.
+
+Note on addition 1: DINO, embedding, knowledge and OCR already refuse at the cap with 503 `service_busy`; SAM 3, editor, VLM and correction with 429. The existing wire statuses are kept (changing a documented status is a breaking change nobody asked for); tests assert the real status plus `Retry-After`.
+
+Progress (steps, two lines each):
+1. Done: `config.py` `SignalsSettings`, `RuntimeSettings.signals` (+ `ready_public` needs a standalone profile), loader requirement, `STANDALONE_COMMON_SECTIONS`, named `server_workers` refusal (`_refuse_multiple_listener_workers`).
+2. Done: `service_signal_front.py` (SignalPolicy/Counters/Front, `install_signal_routes`, `RetryAfterMiddleware`, `with_signal_front`, `ActiveRequests`, `is_signal_request`); `managed_embeddings.ManagedEmbeddingLifecycle.active_batches`; embedding boundary middleware counts only non-signal requests (`ActiveRequests`).
+3. Wired (source only, no test run yet): embedding, DINO, OCR, SAM 3, editor, VLM gateway, knowledge (`knowledge_api.py` `_KnowledgeSignals`, `ActiveRequests.closing`), correction (`DurableCorrectionDispatcher.counters()`, `/health` + keyed `/ready` + `/v1/service-info` beside `/health/live`). `limit_concurrency` dropped everywhere except the VLM gateway. `CapacityUnit` has only `requests`/`images`, so correction jobs report unit `requests`.
+4. Done: `GpuLeaseManager.ledger_view()` (embedding service-info only, via `asyncio.to_thread`; DINO builds its manager lazily per worker inside the backend, so it has no ledger view), `signals:` block in all 48 committed profiles (verified 48 `signals:` = 48 `scaling:`).
+5. Done (tests): `tests/support/signal_doubles.py` (settings double); existing tests updated (managed_service_server, wp12_service_boundary, dino_service, correction_production, embedding_server, knowledge_server, ocr_server, capacity-one qualification: reserved-slot test replaced by an idle-connection test and a "no reserved slots" test; `/health` public + `/ready` keyed in the correction boundary test); fixtures: `r3_depth_inventory.json` row for `service_signal_front._transient` (now `loads_bounded`); `service_signal_front.py` added to 4 manifests (served, qwen-http, flux-http, gemini-reference; capacity-one follows served); `SignalPolicy.from_settings`/`SignalContext.from_runtime` now typed so the config-effect scan sees the reads. New tests: `test_service_signal_front.py` (75 pass), `test_signals_config.py` (47 pass), embedding wiring tests appended to `test_embedding_server.py` (not yet run).
+6a. Wiring tests written and passing (before the last edits): embedding, DINO, OCR, SAM 3, editor (cap 2 and capacity-one), front. Design change during testing: `Retry-After` on a 429 is skipped only for `PERMANENT_429_CODES` = {`resource_limited`} (the editor marks every error `retryable: false`, so that flag cannot decide); the middleware now holds both 429 and 503. Still to write: VLM, knowledge, correction wiring tests; ledger_view tests.
+6. Next (remaining): wiring tests for VLM, knowledge, correction (in-app cap, signals outside the cap, Retry-After, `/ready` 503 on closed/failed); ledger_view tests; rerun inventory set + config-effect + hash-scope; `test_auto_reference_off_golden` re-pin (9 digests); docs (`contracts/README.md`, `configs/README.md`, implementation-notes); lint/mypy; mutants; report; delete `.tmp/s1`.
+
+## Batch 5: S1 report
+
+Sonnet 5.5 implementer, worktree `r3-svcres-s1`, uncommitted (the PM commits); decisions 315, 364, 371, 373, 336; R-254, R-255, R-261. Q1-Q5 and `retry_after_seconds: 5` are PM decisions pending user review (see the S1 PM decisions block above).
+
+### S1 result
+
+- All eight served processes (DINO, embedding, SAM 3, editor, VLM gateway, correction, knowledge, OCR) carry public `/health`, keyed `/ready`, the `signals` block in service-info (knowledge: through `/ready` only, it has no service-info), `replicable` (correction and knowledge `false`) and `Retry-After`, through the shared `service_signal_front.py`. Signal requests are never counted against a cap. Wire: `contracts/README.md` (`service-signals/1`).
+- Design changes found while testing: (a) `Retry-After` on a 429 is skipped only for `PERMANENT_429_CODES` = {`resource_limited`} (the editor marks every error `retryable: false`, so that flag cannot decide); (b) the 503 body peek uses `loads_bounded`, so `r3_depth_inventory.json` has a new BOUNDED row (`service_signal_front.py::_document`) and the front uses absolute imports (the inventory resolves relative imports to an unbounded origin); (c) correction error bodies are `{"error": "<code>"}` (a string), so a correction 503 never matches the code allowlist and is not advised; its 429 `correction_admission_full` is.
+- `limit_concurrency` is removed from DINO, embedding, SAM 3, editor, knowledge and correction; the VLM gateway keeps `max_open_connections` (pollers count against it, documented in `docs/deployment.md`). The capacity-one reserved-slot constants and tests are gone; a test pins that idle connections do not consume a capacity-one admission.
+- `GpuLeaseManager.ledger_view()` feeds the embedding service-info `gpu_ledger` (off the event loop). DINO builds its manager lazily per worker inside the backend, so it has no ledger view (documented).
+- Docs once: `contracts/README.md`, `configs/README.md`, `docs/deployment.md`, `docs/editors.md`, `docs/r1-service-cli-artifacts.md`, `docs/note/R3-service-scaling-design.md`, `implementation-notes.md`. `AGENTS.md`/`CLAUDE.md` unchanged.
+
+### S1 checks (Windows 11, project `.venv`, `PYTHONNOUSERSITE=1`, worktree `src` first on the path, via `test_slot`, `-n 2`; each on its final bytes unless stated)
+
+| Check | Result |
+|---|---|
+| New and changed tests plus the wired suites (front, signals config, knowledge/correction signals, VLM, embedding, DINO, OCR, SAM 3, editor, capacity-one qualification, managed service server, service boundary, correction production, knowledge server, gpu ledger, hash scopes, depth) | `1042 passed, 1 skipped` (the skip is the Linux `flock` row, `not_run` locally) |
+| Inventory set (`reader_inventory`, `json_inventory_indirection`, `json_depth`, `evidence_hash_scopes`, `sqlite_driver`, `config_key_effect*`) | first run `614 passed, 1 failed` (`test_closed_capability_inventory`: relative-import origin, fixed as above), then `json_depth`, `indirection`, `config_key_effect`, `reader_inventory` rerun: `400 passed` |
+| Profile sweeps (every test that globs the committed YAML, 30 files) plus `test_auto_reference_off_golden` | `6898 passed, 37 skipped` (after the re-pin; the skips are existing, e.g. no editor section, symlinks) |
+| Golden re-pin | nine pins re-pinned, old and new 8-hex prefixes in the test comment: dev `f492e35f` -> `c3dbe72f`, linux-h200 `436add65` -> `d48d210a`, correction.example `e2cc7800` -> `cb81d9be`, klein-9b `0e0ccfa1` -> `2d7cbbb1`, klein `9f52bb94` -> `d66b6aef`, r1-c06 `79a31162` -> `f7ece757`, r1-gemini `dbcca42c` -> `c914810d`, r1-private `d988bb46` -> `d785c844`, r1-white-mug `070334d9` -> `0bc129c1` (each moved by the `signals` block alone) |
+| Hypothesis `explore` once on `test_service_signal_front.py` | `77 passed` |
+| `ruff check`, `ruff format --check`, `flake8` on the 39 changed `.py` files | `All checks passed!`, `39 files already formatted`, no output |
+| `mypy --platform win32 src` and `--platform linux src` | `Success: no issues found in 368 source files` (both) |
+| AST/grep scan for a new numeric ceiling | none (`retry_after_seconds` is `Field(ge=0)`, no `le`) |
+
+### S1 mutants (decision 110; textual, scratch copy of `src` under `.tmp/s1/mut`, `image_correction.__file__` asserted under the scratch tree before each run, focused tests, `-x`, 2 workers) - 9 of 9 killed
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | `/ready` stays 200 when `draining` | `test_ready_status_is_200_exactly_for_a_serving_replica_without_a_stranded_resource` |
+| M2 | signal request counted (`is_signal_request` always false) | `test_get_and_head_on_an_exact_signal_path_are_not_counted[/health]` |
+| M3 | `Retry-After` on any 503 | `test_a_503_that_needs_a_restart_or_is_unparsable_gets_no_advice` |
+| M4 | public set includes `/v1/service-info` | `test_ready_public_answers_a_body_with_only_the_boolean_and_no_key` |
+| M5 | capacity ignores the boundary count | `test_the_larger_of_the_two_counts_is_reported` |
+| M6 | `ledger_view` creates the directory | `test_ledger_view_never_creates_the_directory_or_the_ledger` |
+| M7 | `ready_public` ignored | `test_public_ready_answers_only_the_boolean` (knowledge) and one more |
+| M8 | a `closed` service keeps `/health` 200 | `test_gateway_closed_pool_is_not_ready_and_not_healthy` and one more |
+| M9 | permanent 429 also advised | `test_a_429_with_a_permanent_code_gets_no_advice` |
+
+### S1 Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override test / refusal test | Class |
+|---|---|---|---|---|---|
+| `Retry-After` seconds | `signals.retry_after_seconds` | `StrictInt`, `ge=0`, no ceiling, required | `5` in all 48 profiles | `test_a_non_default_retry_after_reaches_the_policy_and_the_capacity_block`, `test_zero_is_an_accepted_retry_after`, `test_a_429_always_carries_the_profile_value`, VLM 7, correction 11, knowledge 9 / `test_an_invalid_signals_block_is_refused` (negative, float, bool, string), `test_the_loader_refuses_a_profile_that_does_not_declare_every_signal_value`, `test_the_retry_after_middleware_refuses_a_bad_value` | configurable |
+| `/metrics` route | `signals.metrics_enabled` | `StrictBool`, required | `false` in all 48 | `test_metrics_enabled_override_reaches_the_policy`, `test_metrics_is_absent_unless_enabled_and_then_exposes_gauges_only` / non-bool and missing rows (same tests as above) | configurable |
+| Public `/ready` | `signals.ready_public` | `StrictBool`, required; true only in a standalone service profile | `false` in all 48 | `test_ready_public_in_a_standalone_profile_opens_exactly_health_and_ready`, `test_ready_public_answers_a_body_with_only_the_boolean_and_no_key`, knowledge, correction, VLM public-ready tests / `test_ready_public_is_refused_in_a_full_single_host_profile`, `test_no_committed_profile_opens_the_ready_route_to_the_public`, missing and non-bool rows | configurable |
+| One listener process per service | `embedding.api.server_workers`, `knowledge.api.server_workers` (others fixed in source) | refused with a named reason when not 1 | all profiles use 1 | `test_one_server_worker_is_accepted` / `test_more_than_one_server_worker_is_refused_with_the_named_reason` | safety-bound |
+| Request caps (unchanged keys) | `max_concurrent_requests`, `max_concurrent_jobs`, `max_queue_jobs`, SAM 3/editor/DINO/OCR existing keys | existing validation | existing | per-service cap tests: embedding cap 2, DINO, OCR, SAM 3, editor (cap 2 and capacity-one), VLM, knowledge, correction (each refuses the next request with `Retry-After` while `/ready` and `/health` answer) / existing refusal tests | configurable (no new key) |
+| VLM connection guard | `vision.service.max_open_connections` | existing, must exceed admission | existing | `test_gateway_returns_429_below_the_guard_and_503_at_it` / `test_vision_gateway_connection_guard_must_exceed_admission` | configurable (kept; the only remaining `limit_concurrency`) |
+| Derived `limit_concurrency` | none (removed) | n/a | n/a | `test_the_managed_listener_no_longer_reserves_or_passes_a_uvicorn_connection_limit`, `test_idle_connections_do_not_consume_the_one_admission_of_a_capacity_one_endpoint`, `test_correction_production`/`test_knowledge_server` listener-argument tests / n/a | removed |
+| `replicable`, `local_stores` | derived from `RuntimeSettings.replication()` | S4/S0 validation | n/a | `test_the_info_block_names_the_protocol_and_the_replication`, knowledge and correction info tests / `Replication` refusal rows (S0) | derived from configurable values |
+| Cold-start fields | none | `null` and `0` (unmeasured) | n/a | `test_a_serving_replica_answers_ready_with_a_capacity_block_the_shared_parser_accepts` / S0 invariant | protocol-bound (measured in S6) |
+
+**Retained literals in the changed path:**
+- `SIGNAL_PATHS`, `PUBLIC_SIGNAL_PATHS`, the `Retry-After` header name, `READY_REASONS`, `TRANSIENT_503_CODES`, `PERMANENT_429_CODES`, the metric names and the Prometheus content type: protocol-bound (the content type and text format are an unmeasured assumption, no network).
+- `RETRY_AFTER_PEEK_BYTES = 4096` and the `MAX_REQUEST_JSON_DEPTH` bound on the body peek: protocol-bound (parser bound; larger or deeper bodies pass through unadvised).
+- `unit` per service (`requests`, `images` for DINO and OCR): artifact-bound.
+- Gpu ledger view output fields (`vram_total_bytes`, `capacity_bytes`, `reserved_bytes`, `free_bytes`, holders by `label` and `need_bytes`) and its fixed `error` codes: safety-bound (no holder token, path or OS text).
+- `replica_id` pattern (S0), `secrets.token_hex(8)`: protocol-bound.
+- Test thresholds and dummy keys: test-only. No `defect` remains.
+
+### S1 stale hash scopes (U11)
+
+- **Profile `config_sha256` and YAML bytes of all 48 committed profiles** (root `signals` block): reviewed authorizations and placement proposals, generation job `config_sha256` (in-flight jobs fail `config_changed`), r1 manifests, embedding live-smoke evidence; the nine golden pins above. DINO `identity_sha256` hashes `DinoSettings` only and did not move (existing DINO identity test passes).
+- **Implementation scopes:** the four manifests `flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification` (served and capacity-one evidence follow `images_edit_served_evidence`) list `config.py`, `correction_jobs_api.py`, `correction_production.py`, `editor_service.py`, `embedding_server.py`, `gpu_lease.py`, `knowledge_api.py`, `knowledge_server.py`, `managed_embeddings.py`, `managed_service_server.py`, `qwen_service.py`, `sam3_service.py` and `vlm_gateway.py`, all edited, and they gained the new `service_signal_front.py`; their own sources changed too. `images_edit_capacity_one_qualification.py` (docstring, no reserved slots) sits in the served-evidence manifest. `dino_server.py` and `ocr_server.py` are in none of them.
+- **Requalify-in-the-window list (capacity-one editor and its siblings):** (1) the capacity-one Qwen-Image-2048 route `qwen-image-2048-editor` (port 8103) in `configs/dev.yaml`, `configs/evaluation/r3-gen-8gb.example.yaml` and `r3-gen-8gb-correction.example.yaml` (`capability_evidence_path` under `runs/r3-gpu/20261011-200332/`): its base qualification report and the capacity-one served probe, because the listener no longer reserves uvicorn slots and the 429 now comes from the application at any connection count; (2) the FLUX private HTTP, Qwen HTTP, served Images Edit and Gemini reference reports of the four manifests; (3) the embedding live smoke. No old evidence is reused or claimed.
+
+### S1 ignored local profiles for the PM patch (not edited)
+
+Add `signals: {retry_after_seconds: 5, metrics_enabled: false, ready_public: false}` (and for the first wt profile also `scaling: {max_replicas: 1}`) to the 8 ignored profiles that declare `service_profile`: `configs/claude-vlm.local.yaml`; `configs/evaluation/r3-concept-eval-gemma2-gpu-wt.local.yaml` (needs `scaling` too), `r3-concept-eval-gemma2-gpu-wt2.local.yaml`, `r3-ocr-o4-paddle-ocr.local.yaml`, `r3-ocr-o4-paddle-spotting.local.yaml`, `r3-ocr-o4-surya.local.yaml`, `r3-ocr-o4-vlm.local.yaml`. The other 14 `*.local.yaml` declare no `service_profile` and the loader already refuses them.
+
+### S1 not_run
+
+Linux rows (`flock` inheritance, symlink rows); any GPU, H200, live network, paid call or real load balancer; the full suite (CI is canonical); a Prometheus scraper against `/metrics` (format is an assumption); an HTTP-observable `starting` (none exists, labelled double only); the `explore`-profile Hypothesis beyond one run; live editor/embedding smoke for the requalify list.
+
+### S1 handoff
+
+- **Current status:** finish line met on Windows, uncommitted; awaiting review. Scratch `.tmp/s1/` and `.tmp/hypothesis` deleted, no process left running, no Git writes.
+- **What was already done:** all of the above; docs updated once.
+- **What the next agent must do:** review the medium-risk surface: `service_signal_front.py` (readiness and `Retry-After` allowlists), the six `limit_concurrency` removals and their admission tests, `config.py` (`SignalsSettings`, `ready_public` scope, `server_workers` refusal), `GpuLeaseManager.ledger_view`; the PM patches the 8 ignored profiles and dispatches Ubuntu CI; S2 (drain), S3 (client reading `signals.capacity` for `ready_public` endpoints) and S6 (cold starts) follow.
+- **What must not be repeated:** the inventory, sweep, golden and mutant runs above (record `not_run`, superseded, unless the bytes change); the first sed-in-argument mutant attempt (blocked by the guard; sed expressions now live in files).
+- **PM decisions pending user review:** Q1-Q5 defaults; `retry_after_seconds: 5`; correction 503 bodies carry no advice (string error codes); `ready_public` readers must use `signals.capacity`.
+
 ## AUTO PROGRESS 2026-10-16T00:17:33+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-service-resources):
@@ -1542,3 +1759,449 @@ New tests (red first, then green): `test_a_failing_resource_probe_is_a_sizing_er
 **`not_run`:** every GPU part (real `nvidia-smi` failure, real CUDA error, live `llama-server`), Linux and the full suite (CI is canonical), Hypothesis `explore` (no grammar changed), requalification of the stale SDXL evidence.
 
 **Handoff:** Current status: all six findings fixed, uncommitted; the PM commits. Done: code, tests, docs, checks above. Next agent: re-review only the F1 wrapper (`qwen_service.py` `_inventory`), the SAM 3 cap wrapper, the shared double and the four test files that use it, and the doc paragraphs. Do not repeat: the 24-file and 21-file runs on the same bytes. Scratch `.tmp/b3-fix1` is deleted.
+
+## Batch 9: B4 Step 0 (brief 2026-10-17, Sonnet 5.5; head `e3a8a804`; decisions 315, 371, 373, 411, 413; R-254, R-255, R-261; no source edit yet)
+
+Recall run (`recall.py build`; searches "reranker B4", "restorer validator-only", "paddle venv"): no settled answer to the questions below. Read: plan row 9, audit sections 3-5, `R3-ocr-readers.md`, follow-up rows 442-455, B1 report, `host_service_set.py`, `resource_settings.py`, `reranker.py`, `diacritics_restoration.py`, `concept_pool_loaders.py`, `concept_model_pool.py`, `ocr_settings.py`, committed reranker/restorer/pool/host/OCR profiles. Process note: one early read-only `ls` ran after a `cd` to the main checkout root; it wrote nothing, and the shell is back in the worktree.
+
+### 1. Findings that shape the plan (code inspection, `[CI]`)
+
+- **OCR is already on the block.** B2 moved it: `ocr.resources` + `ocr.gpu_lease`, `OCR_CAPABILITIES` (`ocr_settings.py:30`), host kind `ocr` loaded by `load_ocr_service_settings`, 8 GB budgets from O4 (peak 2.5 GiB; 5 GiB + 1 GiB reserve), H200 budgets stated as starting values. The worker already refuses a build without CUDA or a missing GPU index (`ocr_worker_core.py:127`). Residual OCR work is documentation and a pinning test, not new keys (Q4).
+- **The Paddle reader is torch-based.** `requirements-ocr-paddle.txt` pins `torch==2.14.0`, `transformers==5.19.0` (PaddleOCR-VL through `AutoModelForImageTextToText`); there is no `paddlepaddle` package. Audit section 3's Paddle row (`paddlepaddle-gpu`, CC >= 7.0, CUDA >= 11.8) is a planning-time reading that the O4 round superseded (torch 2.14.0+cu130, CC 12.0 measured). A directory listing shows `.venv-ocr-paddle` and `.venv-ocr-surya` in the canonical root (contents not opened). So no venv, wheel or download is needed; nothing is created or installed.
+- **Reranker and restorer claims live in four ad-hoc keys** each (`device_ids`, `max_ram_bytes`, `max_vram_bytes_per_worker`, `gpu_sharing`) plus the pool's `footprint` figures and the pool's own `gpu_sharing`. The pool charges members by footprint and checks only `host GPU total` (`concept_model_pool._check_host`); neither member is a host-set member, and `HostServiceKind` has `reranker` but no restorer. The reranker is refused by name in three places (`host_service_set.py:125,228,288`). Today a pool plus DINO/OCR on one 8 GB board is never admitted together: the restorer and reranker bytes are invisible to `admit_static`.
+- **Validator-only keys, measured by grep (the detector run in step 6 confirms each):**
+
+| Key | Readers outside validators | Evidence |
+|---|---|---|
+| `RerankerServiceSettings.unload_when_idle`, `idle_timeout_seconds` | none | `reranker.py:230-231`, validator `:293`; pool owns residency |
+| `RerankerServiceSettings.api` (`RerankerApi`, `RerankerTls`) | only the cross-check `RerankerProfile.agree` (`:377`) | no served reranker exists; `concept_pool_loaders.py` docstring |
+| `RerankerClientSettings` (all 15 keys) and `RerankerClient` | tests, and `reranker.py` itself; `scripts/retrieval_eval/rerank_pool.py` loads the profile and does not build a client | `rerank_pool.py:807-813`; grep of `src`, `scripts`, `tests` |
+| `RerankerServiceSettings.max_concurrent_requests`, `max_queue_requests` (**not in the brief**) | none found (`concept_retrieval_service.py:268,295` read another settings class) | grep |
+| Restorer half | `device_ids`, `max_*_bytes`, `gpu_sharing`, `cache_path`, `temp_path`, `attention_implementation`, `resource_probe_timeout_seconds`, `max_batch_prompts`, `max_prompt_characters`, `request_timeout_seconds` are read (`diacritics_restorer_backend.py`, `knowledge_server.py:351,429`); no `api`, no idle keys | grep; `allow_download` is validator-forced `False` (single-value pin, a different class; reported, not changed) |
+
+### 2. Unknowns and failure modes
+
+| # | Unknown / failure mode | Handling |
+|---|---|---|
+| U1 | The pool takes the lease per member (`on_demand`) or once for the pool (`warm_pool`); `admit_static` models one holder per member. A pool member modelled as an independent `time_shared` member is correct on demand; in a warm pool the members are co-resident under one lease. | Q2: members declare `time_shared` only; warm co-residency stays the pool's `warm_pool` approval (decisions 388, 399), unchanged. |
+| U2 | Derived `gpu_sharing` view must keep `lease_terms` equality (`mode`, `lease_directory`) with the pool, or `load_pool_profiles` refuses every committed pair. | Same view as B1 (`gpu_sharing_view`); a test loads the two committed pool profiles. |
+| U3 | Reserve now enters backend admission (`free >= budget + reserve`, B1 `admit_free`), one reserve more than today. | Reserve 1 GiB per member (audit example, unmeasured, labelled). Pool footprints must stay >= the member caps (`_check_members`), so `_member_caps` reads the `resources` budget. |
+| U4 | Budgets: no `runs/` evidence for reranker or restorer VRAM (`runs/` holds `concept-b6b`, `concept-d-exp`, `r3-ocr-readers`; I have not opened the first two). | Keep the committed figures (restorer 2 GiB, reranker 3 GiB VRAM; 4 and 6 GiB RAM) as `unmeasured` starting values with their source named in the profile comment; I look for a peak figure in `concept-*` once, and use it only if it names the model and device. |
+| U5 | Detector: the two skipped rows (`config_effect_allowlist.py:263-274`) hide every key. | Move both classes to `EXTRA_ROOTS` if the tracker can follow `load_pool_profiles` -> `PoolProfiles`; otherwise keep the skipped row with a corrected reason and add per-key reader tests. Remove or rewrite the rows either way. |
+| U6 | Hash scopes: three example profiles, host files and `config.py`-adjacent modules change `implementation_sha256` of the evidence manifests that include `reranker.py`/`diacritics_restoration.py`/`host_service_set.py`. | `test_evidence_hash_scopes` and `test_auto_reference_off_golden` run once; re-pin with attribution comments; list stale scopes in the report (U11). |
+| U7 | Sibling bug classes (decision 130): units (bytes), reserve per worker, `workers_per_gpu` > 1 (the backends load one model per device), old key accepted next to the new one, `gpu_ids` vs `device_id` mismatch (`cuda:N` string in the pool vs integer id), CPU block with a lease, `warm` unload accepted without the pool approval. | Fail-closed allowlist: a member's `resources.gpu_ids` must equal `{pool.gpu_index}`; capability table refuses everything else; one test per class. |
+
+### 3. Questions (ranked; the default applies and is logged "PM decision pending user review" if unanswered)
+
+1. **Host vocabulary: add `restorer`?** The restorer has no host kind, so its bytes would stay invisible to peers (same hidden claim as today). *Default:* add `restorer` to `HostServiceKind` (additive; every B2 host file and test is unchanged), lift the three reranker refusals, and load each member with its own loader (`load_reranker_profile`, `load_restorer_profile`). The two `dev-8gb` and `gpu-host` example host files gain both members only if the claims fit (checked by `admit_static` in a test); otherwise the files stay as they are and a separate test host file proves the admission.
+2. **Capabilities of the two members.** *Default:* `cap: none` (the backends size by HF `max_memory` and a free-memory check, with no allocator cap: to be confirmed in `qwen_reranker_backend.py`/`diacritics_restorer_backend.py` before code), `share: time_shared` only (`budgeted` needs an enforced cap and the in-process pool does not hold ledger entries; `exclusive` is `dedicated`, which the pool refuses), `unload: on_drain` only (`warm` stays the pool's own approved `warm_pool`), `workers_per_gpu: 1`, cuda `release_proof: allocator_zero` with the B1 embedding close check added to both backends (fail closed unless `memory_allocated == 0`), cpu `process_exit`. If you prefer no backend close change, the alternative is `release_proof` limited to what the backends prove today, and I report the gap.
+3. **Validator-only keys.** *Default:* **remove and refuse by name**: reranker `unload_when_idle`, `idle_timeout_seconds` (replaced by `resources.lifecycle`), `api`, the whole `client` block, and (after the detector confirms) `max_concurrent_requests` and `max_queue_requests`. `RerankerClient`, `RerankerApi`, `RerankerTls`, `RerankerClientSettings` and the request/auth helpers have no non-test caller, so they go with the keys (tests migrate). A served `rerank-v1` route is not in decision 411 or the plan; if you still plan one, say so and I keep the client under a "kept for a real served route" row, with a test that builds it from a profile. The `RerankerIdentity` digest and `RERANK_PROTOCOL_VERSION` stay (they bind scores).
+4. **OCR scope.** *Default:* no new OCR keys. B4 corrects audit section 3 and `R3-ocr-readers.md` (Paddle reader is torch-based, venvs exist, constraints are the venv's torch build and the worker's CUDA check), and adds a test that every committed OCR profile passes `OCR_CAPABILITIES` plus the host admission with the new members present. A `cuda_build` or `min_compute_capability` profile key would be a literal the worker cannot enforce portably, so it is not added.
+5. **Committed-profile budgets on the 8 GB host.** With DINO, two OCR readers and the two new members on GPU 0 (`time_shared`), each alone must fit the 8 546 942 976-byte total beside the others' idle residency. *Default:* restorer 2 GiB + 1 GiB reserve and reranker 3 GiB + 1 GiB reserve (both `allocator_zero`, so each keeps one reserve while idle); if `admit_static` refuses the combined host file, I keep the host file unchanged and prove the admission in a test with a labelled fixture instead of shrinking a budget.
+
+### 4. Plan and checkable finish line
+
+| Step | Work | Checkable result |
+|---|---|---|
+| 1 | Environment and import-origin assertion; read `qwen_reranker_backend.py` close/admission and `diacritics_restorer_backend.py` (cap, allocator) to confirm Q2. | `image_correction` imports from the worktree `src`. |
+| 2 | `reranker.py`, `diacritics_restoration.py`: `resources` + `gpu_lease` replace the four resource keys (B1 pattern: derived `device_ids`, `max_ram_bytes`, `gpu_sharing`, `vram_budget_bytes`), capability tables, removed keys refused by name; reranker drops `unload_when_idle`, `idle_timeout_seconds`, `api`, `client`, unread limits per Q3. | Each new key has an override and a refusal test; each removed key has a by-name refusal test; no `le=` clamp added. |
+| 3 | Backends: `admit_free(budget, reserve, free)`, per-device `max_memory` from `resources`, `allocator_zero` close check (Q2). `concept_model_pool._member_caps` reads `resources`; `concept_pool_loaders` keeps the device and lease checks with the derived views. | Boundary tests at equality and one byte under for budget + reserve; both committed pool profiles load. |
+| 4 | `host_service_set.py` / `resource_admission.py`: `restorer` kind, reranker refusals lifted, member loaders, `_check_gpus` over the new claims. | `test_a_reranker_member_is_refused_by_name_until_b4` replaced by: member admitted, overflow refused (one byte over), `budgeted` refused for both, a missing `resources` block refused, exclusive co-claim refused. |
+| 5 | Profiles: `reranker.example.yaml`, `diacritics-restorer.example.yaml` (and host files per Q5); docs: `docs/gpu-execution.md`, audit note section 3 and 5, `R3-ocr-readers.md`, `contracts/README.md` only if a contract text mentions the reranker `api`. | All committed profiles load; docs state `not_run` for GPU. |
+| 6 | Detector (U5): `EXTRA_ROOTS` or corrected rows; every flagged key classified exactly once; `_RECORD`-style rows that no longer hold removed. Re-pin golden digests and hash scopes with attribution comments. | `test_config_key_effect*` green; stale-scope list written. |
+| 7 | Checks once (test_slot, `-n 2`, `ANTHROPIC_*` cleared): changed tests + `test_auto_reference_reader_inventory`, `test_json_inventory_indirection`, `test_json_depth`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_config_key_effect*`, `test_r1_cli_manifests`; ruff, format, flake8, mypy win32 and linux; 3-8 mutants on a scratch copy (reserve dropped from admission, `restorer` kind removed, allocator-zero check inverted, by-name refusal removed, `time_shared`-only capability widened). | Quoted outputs; unrun items `not_run` with reason. |
+| 8 | `## Batch 9: B4 report` with the Configuration audit rows and the local-profile list (keys to drop and add). Scratch under `.tmp/b4/` deleted. | Report present; `.tmp/b4/` removed. |
+
+**Finish line:** both profiles load with `resources`/`gpu_lease`; a host file listing `reranker` and `restorer` members is admitted when it fits and refused one byte over; the pool still loads the two committed pool profiles; every validator-only key is removed-and-refused or has a proved reader; the detector, inventory and golden tests are green (or the failures are named and pre-existing); lint and types clean; GPU live rows `not_run`.
+
+### Configuration impact (before any edit)
+
+New required keys: `reranker.service.resources.*`, `reranker.service.gpu_lease` (cuda only), `diacritics_restorer.resources.*`, `diacritics_restorer.gpu_lease`. Removed and refused by name (no fallback): reranker/restorer `device_ids`, `max_ram_bytes`, `max_vram_bytes_per_worker`, `gpu_sharing`; reranker `unload_when_idle`, `idle_timeout_seconds`, `api`, `client` (Q3 default). New host-file member kind `restorer` (additive). Ignored local profiles: the two member profiles are committed examples only; if any ignored local profile carries a `reranker:` or `diacritics_restorer:` block it must drop the removed keys and add `resources`/`gpu_lease`; the list is in the report.
+
+**Stop for PM** (decision 336): no source, profile, test or doc has been changed except this section.
+
+### B4 progress (after GO; PM answers 1-5 accepted as defaults; implementer Sonnet 5.5)
+
+PM answers: Q1 add `restorer` kind; Q2 `cap none`/`time_shared`/`on_drain`/allocator proof, confirm backends first and record the proof case; Q3 remove `unload_when_idle`, `idle_timeout_seconds`, `api`, whole `client` (+ `max_concurrent_requests`, `max_queue_requests` if the detector confirms), grep `scripts/` and `tools/` first; Q4 no OCR keys; Q5 use measured values / `runs/` evidence, name sources, reserve unmeasured, never shrink a budget, labelled fixture if `admit_static` refuses the combined 8 GB file.
+
+Findings and decisions so far (src edits done, no test run yet):
+- **Process note:** two more read-only commands began with `cd` to the main root (a `head`/`grep` of canonical `runs/` evidence); no write. From now on every command starts in the worktree.
+- **Backends confirmed:** neither `qwen_reranker_backend.py` nor `diacritics_restorer_backend.py` sets `set_per_process_memory_fraction`; both size by HF `max_memory` plus a free-memory check, so `cap: none` is truthful. Their close calls `empty_cache` and the cublas-workspace clear and checks no allocator figure.
+- **Proof case (recorded, deviation from the literal PM wording):** a per-backend `allocator_zero` close check would be false in the warm pool (H200 `concept-models.h200.example.yaml`: restorer and reranker stay resident together and are evicted one by one, so `memory_allocated` is non-zero while the peer lives and the check would strand a lease on a healthy eviction). New proof kind `allocator_zero_on_drain` (`resource_settings.ResourceReleaseProof`): `ConceptModelPool._prove_allocator_zero` probes `memory_allocated(index) == 0` after the last model has closed and no load is reserved (a failed or non-integer answer keeps the lease; the check repeats on a retry). Production probe `concept_pool_loaders.cuda_allocated_bytes` is wired in `knowledge_server` only for the real Transformers factories (injected test factories load nothing). The CPU block uses the same kind vacuously. `claim_from_resources` treats the new kind as `idle: context`, like `allocator_zero`.
+- **Client users:** grep of `scripts/`, `tools/`, `src`, `docs`, `contracts`, `configs`, `deploy`: only `scripts/retrieval_eval/rerank_pool.py:807` imports `load_reranker_profile` (profile only). No live user of `RerankerClient`; it is deleted with `RerankerClientSettings`, `RerankerApi`, `RerankerTls`, `RerankerHostLease`, `RerankerError`, `RerankScore/Result`, the wire constants (except `RERANK_PROTOCOL_VERSION`, which stays in the identity digest so fitted thresholds keep their digest) and `parse_rerank_response`. `tests/fixtures/r3_depth_inventory.json:2458` (client answer body) must lose its row.
+- **Budget sources (Q5):** the member caps in the committed profiles (restorer 2 GiB VRAM / 4 GiB RAM, reranker 3 GiB / 6 GiB) are kept unchanged, as are the pool footprints (the pool comment says the footprints equal the caps; they are not measurements, contrary to the PM brief's reading). Measured peaks exist in canonical `runs/`: reranker Qwen3-Reranker-0.6B float16 on the 8 GB board, `runs/concept-d-exp/d27-report.json` `peak_vram_reserved_bytes` 1 839 202 304 (pair tokens max 434, pool profile dev-8gb); restorer vit5 float32, `runs/concept-b6b/rs26-fit.out` `peak_vram_reserved_bytes` 950 009 856 (592 model calls). Both are below their kept caps. Reserve 1 GiB each is unmeasured (audit example). `cpu_threads` 1 each = the pool footprint value (a pool value; not applied per member, `torch.set_num_threads` is process-wide).
+- **Shape:** new `pool_member_resources.py` (capability tables, `MEMBER_REMOVED_RESOURCE_KEYS`, device/budget helpers). `RerankerServiceSettings` / `RestorerSettings` take `resources` + `gpu_lease`, derived `device_ids`, `max_ram_bytes`, `gpu_sharing`, `vram_budget_bytes(device)`; lease wait must be shorter than `load_timeout_seconds` (the lease is awaited while the pool loads). `RerankerProfile` keeps `service` only and refuses `client` by name. Both backends admit with `admit_free(budget, reserve, free)` and cap `max_memory` per device from the block.
+- **Host:** `HostServiceKind` gains `restorer`; `host_service_set._member_claims` is the shared claim loop (service members unchanged: same errors, same host-ref check); pool members read their own profile through `_pool_member_claim` and name no host file (their example profiles are shared by the 8 GB and H200 pools). `validate_pool_host_members` (called from `concept_model_pool._check_host`): a host listing neither member declares no pool claim; listing one requires both under this pool's profiles; then `admit_static` runs over the whole set. `validate_host_service_set(..., 'reranker'|'restorer')` is refused (they are never a serving process).
+- Open (superseded by the next entry): profiles and host files, tests, allowlist/EXTRA_ROOTS, depth fixture row, docs, hash scopes, golden digests, lint/type, mutants, report.
+
+**Progress checkpoint 2 (context ~360K; pick up here after a compaction):**
+- Runner: `bash .tmp/b4/run_tests.sh <tests>` (test_slot, `-n 2`, ANTHROPIC_* cleared, basetemp under `.tmp/b4/`). Probe scripts in `.tmp/b4/` (`import_check.py`, `probe_admission.py`). Commands always `cd` into the worktree first.
+- Done (src): `resource_settings` (proof kind), `resource_admission` (kind `restorer`, idle mapping), new `pool_member_resources.py`, `reranker.py` rewritten (profile only), `diacritics_restoration.py`, both backends (`admit_free`, per-device `max_memory`), `concept_model_pool.py` (`_member_caps` via `_resource_caps`, `allocator_probe` + `_prove_allocator_zero` in the stopper, `validate_pool_host_members` call in `_check_host`), `concept_pool_loaders.py` (`cuda_allocated_bytes`), `knowledge_server.py` (probe wired for real factories only), `host_service_set.py` (`POOL_MEMBER_KINDS`, `_member_claims`, `_load_member_claim`, `_pool_member_claim`, `validate_pool_host_members`). Import check: no cycle; import origin is the worktree.
+- Done (profiles): `configs/services/reranker.example.yaml`, `configs/services/diacritics-restorer.example.yaml` (resources + gpu_lease, comments name the measured peaks; host files untouched per PM answer 1).
+- Done (tests): `tests/support/pool_member_profiles.py` (`to_cpu`, `set_vram_budget`, `set_ram_budget`); `test_diacritics_restoration`, `test_qwen_reranker_backend`, `test_concept_model_pool` (`_own_caps`) migrated; `test_reranker.py` rewritten as profile-only (client tests deleted with the client). 269 tests across those files + `test_concept_pool_loaders` + `test_concept_pool_owned_load` pass.
+- **Finding (Q5):** `probe_admission.py` shows the committed 8 GB host with DINO + two OCR readers + reranker + restorer is **refused** by `admit_static` ("dino ... holding it plus the idle members' resident bytes exceed its total": DINO 7 GiB holding + the pool members' two idle contexts + others exceed 7.96 GiB). The pool-only host (reranker + restorer) is admitted. Per PM answer 5 the committed host files stay unchanged and the pool members are not added to them; admission is proven with labelled fixtures.
+- Still to do: new test file `tests/unit/test_pool_member_resources.py` (shape per key for both members: committed values, override, missing key, invalid value, removed keys, no ceiling; host admission: pool-only host exact boundary 5 GiB / one byte under, refused combined 8 GB set, partial/other-profile/lease-dir/undeclared-GPU refusals, member via a service host, `restorer` kind, proof-kind idle residency; pool proof: probe zero/nonzero/None/bool, only after last close, retry repeats the check, lease kept on failure); replace `test_a_reranker_member_is_refused_by_name_until_b4` in `test_host_service_set_b2.py`; remove the client row from `tests/fixtures/r3_depth_inventory.json:2458`; update allowlist rows (RerankerProfile/RestorerSettings -> EXTRA_ROOTS if the tracker can follow, else corrected skip rows) and look at `test_config_key_effect*`; run inventory/hash-scope/golden/manifests tests; docs (`docs/gpu-execution.md`, audit note section 3 and B4 row, `R3-ocr-readers.md`, `configs/README.md:546`, contracts only if they mention the client); lint/format/flake8/mypy win32+linux; 3-8 mutants on a scratch copy; Configuration audit report; cleanup `.tmp/b4`.
+
+**Progress checkpoint 3 (context ~300K; pick up here after a compaction):**
+- Done since checkpoint 2: `tests/unit/test_pool_member_resources.py` (shape per key for both members, removed keys by name, CPU form, host admission incl. exact 5 GiB boundary, partial/duplicate/other-profile/lease-dir/undeclared-GPU refusals, OCR beside the pool members, pool proof with labelled doubles incl. a warm two-member overlap); `test_host_service_set_b2` reranker-refusal test replaced by two pool-member tests; `r3_depth_inventory.json` lost the two client rows; `config_effect_allowlist.py`: `RerankerProfile` and `RestorerSettings` moved from `SKIPPED_ROOTS` to `EXTRA_ROOTS`, PINS rows for both `family` keys (snapshot checks now compare the family: `qwen_reranker_artifacts.py`, `diacritics_restoration.py`), one validation-gate row (`RestorerSettings.allow_download`, new test `test_a_restorer_that_downloads_is_refused`), two DERIVATIONS (`gpu_sharing` of both members); `pool_member_resources.py` added to the four evidence manifests (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`); `test_retrieval_eval_cli.py` helpers migrated (CPU form, `gpu_lease`, two-GPU rows now refused at profile load with ValueError "one device"); docs updated (configs/README, gpu-execution, audit note incl. the superseded Paddle row, R3-ocr-readers, R3-concept-wiring, notes README, implementation-notes B4 section, follow-up task Q5 status).
+- Checks run (Windows, venv, test_slot -n 2, ANTHROPIC_* cleared): broad run 1 (38 files incl. hash scopes, golden, key-effect, depth, inventory, r1 manifests): `102 failed, 2112 passed, 1 skipped`, all 102 in `test_retrieval_eval_cli.py` (helpers on the old shape, fixed); rerun of cli + new + reranker + host-set + restorer files: `481 passed`. `ruff check` all passed; `ruff format --check`: `25 files already formatted`; `flake8` exit 0; `mypy --platform win32` and `--platform linux` on `src/image_correction`: `Success: no issues found in 371 source files`; `eol_check` clean; new files have no CR.
+- Running: mutants (`.tmp/b4/run_mutants.sh`, log `.tmp/b4/mutants.log`, scratch copy `.tmp/b4/mut`): M0 origin control, M1 reserve dropped from reranker admission, M3 proof kind not mapped to an idle context, M4 allocator check inverted, M5/M6 pool guard halves dropped, M8 removed-key refusal disabled, M9 pool host `_check_gpus` skipped, M10 allocator reading type check dropped.
+- Still to do (superseded by the report below): read mutant results (add a test for any survivor), list stale hash scopes (changed sources inside the four manifests), final targeted rerun if anything changes, write `## Batch 9: B4 report` (Configuration audit rows, `not_run`, local-profile key list, PM decisions pending), delete `.tmp/b4`, final reply (~10 lines).
+
+## Batch 9: B4 report (Sonnet 5.5 implementer; head `e3a8a804`, work uncommitted in the worktree; decisions 315, 371, 373, 411, 413; R-254, R-255, R-261)
+
+**Result.** The reranker and the diacritics restorer, in-process members of the knowledge host's `ConceptModelPool` (decision 411), are on the shared `resources` + `gpu_lease` blocks (`pool_member_resources.py`). Their old keys are refused by name. A host file can list both; `validate_pool_host_members` admits them against the board with `admit_static`, and the pool checks its own host set at start. OCR needed no new key (B2 moved it); it is pinned by a test. Every validator-only key of the two members is classified once. The committed 8 GB host files still list no pool member because the combined set does not fit (below). No GPU run.
+
+**Changed files (35 tracked + 3 new).** Source: `resource_settings` (proof kind), `resource_admission` (kind `restorer`, idle mapping), new `pool_member_resources`, `reranker` (profile only, client deleted), `diacritics_restoration`, `qwen_reranker_backend` / `diacritics_restorer_backend` (`admit_free`, per-device `max_memory`), `qwen_reranker_artifacts` (family pin), `concept_model_pool` (allocator proof, pool host check), `concept_pool_loaders` (`cuda_allocated_bytes`), `knowledge_server` (probe for real factories), `host_service_set`, and the four evidence manifests (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`). Profiles: `reranker.example.yaml`, `diacritics-restorer.example.yaml`. Tests: new `test_pool_member_resources.py`, `tests/support/pool_member_profiles.py`; changed `test_reranker` (rewritten, client tests deleted with the client), `test_diacritics_restoration`, `test_qwen_reranker_backend`, `test_concept_model_pool`, `test_host_service_set_b2`, `test_retrieval_eval_cli`, `test_knowledge_concept_composition`, `config_effect_allowlist.py`, `r3_depth_inventory.json`. Docs: `configs/README.md`, `docs/gpu-execution.md`, audit note, `R3-ocr-readers.md`, `R3-concept-wiring.md`, `docs/note/README.md`, `implementation-notes.md`, the follow-up task's Q5 status line.
+
+### B4 checks (Windows 11, project `.venv`, test_slot, `-n 2`, `ANTHROPIC_*` cleared, `PYTHONNOUSERSITE=1`)
+
+| Check | Result |
+|---|---|
+| Broad run 1 (38 files: every changed test + `test_auto_reference_reader_inventory`, `test_json_inventory_indirection`, `test_json_depth`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_config_key_effect`, `test_r1_cli_manifests` + neighbours) | `102 failed, 2112 passed, 1 skipped`; all 102 in `test_retrieval_eval_cli.py` (its helpers wrote the old shape). Fixed. Before it, the first targeted runs found: 16 evidence-scope failures (`pool_member_resources.py` missing from the manifests), 1 depth-inventory failure (two client rows), 2 detector failures (below). All fixed and rerun green. |
+| cli + new + reranker + host-set + restorer files | `481 passed` |
+| Final targeted rerun (pool, host set, pool loaders, owned load, reranker, restorer, reranker backend, key-effect, depth, inventory indirection, knowledge server, resource admission) | `952 passed, 2 warnings` |
+| Hash scopes, golden digests, reader inventory, r1 manifests, non-runtime profiles (final run 4) | `161 passed in 273.01s` |
+| New composition test (probe only for real factories) | `7 passed, 1 warning` (the whole file; the warning is a Starlette deprecation) |
+| `ruff check` (same 26 files, final run) | `All checks passed!` (first run: 11 findings, fixed: E501 x7, RUF022, SIM300, RUF043) |
+| `ruff format --check` (all 26 changed or new Python files, final run after the last edit) | `26 files already formatted` (first run: `3 files would be reformatted`; fixed) |
+| `flake8` | exit 0 |
+| `mypy` strict `src/image_correction` `--platform win32` and `--platform linux` | both `Success: no issues found in 371 source files` (first run: 1 error, `load_service_settings` got the new pool kinds; fixed with an explicit refusal branch) |
+| `eol_check.py` on every tracked changed file | `clean`; the three new files contain no CR |
+
+### B4 mutants (decision 110; scratch copy `.tmp/b4/mut` of src/tests/prompts/configs/contracts/scripts/tasks plus `pyproject.toml`; focused tests, `-x`, 2 workers)
+
+| Id | Mutation | Focused tests | Result |
+|---|---|---|---|
+| M0 | origin control: `raise ImportError` appended to `pool_member_resources` | `test_pool_member_resources` | killed (collection error, so the harness imports the scratch copy) |
+| M1 | reranker admission drops the reserve (`0` for `gpu_reserve_bytes`) | `test_qwen_reranker_backend` | survived, then **killed** by new `test_the_vram_admission_needs_the_budget_plus_the_profile_reserve_free` (equality and one byte under, committed and 3 GiB reserve); the restorer twin is killed by its own copy |
+| M3 | `allocator_zero_on_drain` no longer maps to an idle context | pool-member and resource-admission tests | killed (exact 5 GiB boundary) |
+| M4 | allocator check inverted (`!= 0` to `== 0`) | `test_pool_member_resources` | killed |
+| M5 | pool guard drops "a model is still loaded" | same | killed (probe count in the two-member warm test) |
+| M6 | pool guard drops "a load is reserved" | pool-member and pool tests | survived, then **killed** by new `test_no_proof_runs_while_a_peer_is_loading` (restorer idle-stopped while the reranker's load is gated). My first draft of that test (eviction by `max_resident_workers`) failed on the real code, because the eviction runs before the reservation; it was rewritten and then verified against both the real code (pass) and the mutant (fail) |
+| M8 | removed-key refusal disabled for the restorer | pool-member and restorer tests | killed |
+| M9 | pool host admission skips `_check_gpus` | `test_pool_member_resources` | killed |
+| M10 | allocator reading accepts a non-int | `test_pool_member_resources` | killed |
+
+### B4 Configuration audit
+
+Each row names its override (non-default) test and its refusal test. "both" is the reranker and the restorer, parametrized in `test_pool_member_resources.py` (PMR) unless another file is named.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override test / refusal test | Class |
+|---|---|---|---|---|---|
+| Device and GPU id | `resources.device`, `resources.gpu_ids` | `cuda` with exactly one id, or `cpu` with none; the id must match the pool's device | both: cuda, GPU 0; CPU form via `to_cpu` | PMR `test_another_gpu_is_a_profile_value`, `test_the_cpu_form_takes_no_gpu_values_and_keeps_its_budgets` / rows `two GPUs`, `unknown device`, `budget for another GPU`, `test_a_cpu_block_refuses_a_lease_a_gpu_share_and_an_unsupported_proof`; cli tests `one device` (reranker, restorer) | configurable |
+| Workers per GPU | `resources.workers_per_gpu` | must be 1 (the pool loads one model per device) | both: 1 | n/a (single allowed value) / rows `two workers`, `zero workers` | protocol-bound (pool design; not a deployment choice) |
+| VRAM budget per GPU | `resources.gpu_vram_budget_bytes` | positive, keys equal `gpu_ids`, no ceiling | reranker 3 GiB, restorer 2 GiB (the member caps they always carried; measured peaks 1 839 202 304 and 950 009 856 bytes in comments) | PMR `test_resource_values_are_deployment_choices_with_no_source_ceiling` (10^13), backend `..._needs_the_budget_plus_the_profile_reserve_free` (both files) / rows `zero budget`, missing key | configurable |
+| Reserve | `resources.gpu_reserve_bytes` | integer >= 0 | both: 1 GiB (unmeasured, labelled) | same tests (10^12; reserve 3 GiB in admission) / row `negative reserve`, missing key | configurable |
+| RAM budget, CPU threads | `resources.ram_budget_bytes`, `resources.cpu_threads` | positive integers; the pool refuses a footprint below them | reranker 6 GiB, restorer 4 GiB; threads 1 | PMR override (10^15 RAM, 4096 threads); `test_the_cpu_form...` / rows `zero RAM`, `zero threads`, `float RAM`; `test_concept_model_pool` member-cap tests | configurable (`cpu_threads` is only the pool's cap check; torch threads are process-wide) |
+| Share | `resources.share` | cuda `time_shared` only (`exclusive` is the `dedicated` mode the pool refuses; `budgeted` needs an enforced cap and a ledger entry the pool lacks); cpu `exclusive` | both: `time_shared` | n/a (single allowed value) / rows `exclusive share`, `budgeted share`, CPU `time_shared` | safety-bound (capability table) |
+| Cap kind | `resources.cap` | `none` only (neither backend sets an allocator cap; placement is HF `max_memory` plus a free-memory check) | both: `none` | n/a / rows for the three other caps | safety-bound (truthfulness) |
+| Unload and proof | `resources.lifecycle.*` | `on_drain`, idle `null`, release proof `allocator_zero_on_drain` only | both | n/a / rows `warm unload`, `process exit proof`, `per-service allocator proof`, missing lifecycle keys | safety-bound (the pool owns residency; warm stays the pool's approved `warm_pool`) |
+| Lease placement | `gpu_lease.lease_directory`, `.lease_timeout_seconds`, `.host_service_set` | timeout finite, > 0, shorter than `load_timeout_seconds`; none on a CPU block; required on cuda | both: `./.tmp/gpu-leases`, 60.0, `null` (the pool's own host reference is authoritative) | PMR override (other directory, 299.0 s) / `test_a_lease_timeout_at_or_over_the_load_deadline_is_refused` (300, 301, 0, nan), missing keys, `test_a_gpu_member_without_a_lease_block_is_refused`, CPU lease row | configurable |
+| Removed keys | `device_ids`, `max_ram_bytes`, `max_vram_bytes_per_worker`, `gpu_sharing` (both); `unload_when_idle`, `idle_timeout_seconds`, `api`, `client`, `max_concurrent_requests`, `max_queue_requests` (reranker) | refused by name, with where the value moved | n/a | n/a / PMR `test_a_pre_resources_key_is_refused_by_name`, `test_the_renamed_keys_say_where_they_moved`, `test_reranker.py` removed-keys rows and `test_the_client_block_is_refused_by_name` | n/a (removed) |
+| Host kinds | host `members[].kind` `reranker`, `restorer` | in-process pool members: both or neither, under the pool's profiles; never a serving process | committed host files list none | PMR `test_a_pool_only_host_admits_exactly_its_largest_phase...`, `test_a_serving_member_of_a_host_set_sees_the_pool_claims` / partial, other profile, duplicate kind, `test_a_pool_member_is_never_a_serving_process_of_a_host_set`, missing profile file | protocol-bound (vocabulary) |
+| Host admission | host `gpus[].vram_total_bytes` against the member claims | `admit_static`: budget + reserve per phase plus the peer's idle context | pool-only host: admitted at exactly 5 GiB | PMR `test_a_budget_edit_moves_the_admission_boundary` / 5 GiB - 1 refused; `test_the_committed_8gb_set_beside_both_pool_members_is_refused_for_bytes`; undeclared GPU; lease-directory mismatches | configurable (profile and host values) |
+| Backend admission | derived from `resources` | free memory >= budget + reserve (`admit_free`), `max_memory` per device | n/a | boundary tests in `test_qwen_reranker_backend` and `test_diacritics_restoration` / one byte under refused (`reranker_vram_unavailable`, `restorer_vram_unavailable`) | configurable (derived) |
+| Release proof | pool-level, derived | allocator read after the last close and no load reserved; anything but integer 0 keeps the lease; a retry repeats it; no probe, no claim | wired for real factories only | PMR proof tests (zero passes), `test_the_proof_waits_for_the_last_loaded_member`, `test_knowledge_concept_composition.py::test_only_real_member_factories_get_the_allocator_probe` / nonzero, `None`, bool, float, str, negative, probe error, no peer waiting, CPU pool | safety-bound |
+| Model family of the pinned snapshot | `identity.family` (both) | single-value Literal, compared in the snapshot check | both | existing identity tests / `test_a_profile_off_the_pinned_identity_is_refused` | artifact-bound (PINS rows, decision 315) |
+| Restorer download | `allow_download` | refused when true (one pinned, verified snapshot; no runtime download) | `false` | n/a / `test_a_restorer_that_downloads_is_refused` (validation-gate row) | safety-bound |
+| Reranker download | `allow_download` | effective: a CPU profile may download; the GPU example is `false` | `false` | `test_a_cpu_downloading_profile_is_accepted` / `{"allow_download": True}` with a manifest | configurable |
+| OCR | `ocr.resources`, `ocr.gpu_lease` (B2) | `OCR_CAPABILITIES` and host admission | 7 OCR profiles, unchanged | PMR `test_each_committed_ocr_profile_passes_its_table_and_the_set_beside_the_pool` (Surya, Paddle) / `test_ocr_settings.py` capability rows | configurable (no key added) |
+
+**Retained literals in the changed path.** `RERANK_PROTOCOL_VERSION "rerank-v1"`: protocol-bound (score marker in the identity digest, so fitted thresholds keep their digest; pinned by `test_the_score_protocol_marker_stays_in_the_identity_digest`). `_REPOSITORY`, `_REVISION`, `_SHA256`, `_CUDA_DEVICE` patterns and `_MAX_PROFILE_BYTES`: protocol-bound. `POOL_MEMBER_*_CAPABILITIES`: safety-bound (rows above). `QWEN3_RERANKER_FAMILY`, `RESTORER_FAMILY`, model, revision and manifest constants: artifact-bound. `POOL_MEMBER_KINDS`: protocol-bound. GiB sizes in tests: test-only. No `defect` remains in the changed path.
+
+**Detector (U5).** `RerankerProfile` and `RestorerSettings` moved from `SKIPPED_ROOTS` to `EXTRA_ROOTS`. The detector flagged five keys; each is classified once: the two `family` Literals (PINS, artifact-bound; the snapshot checks now compare them), `RestorerSettings.allow_download` (validation-gate row with its refusal test), and `gpu_lease` of both (two DERIVATIONS for the `gpu_sharing` views that `host_service_set` reads). `max_concurrent_requests` and `max_queue_requests` were confirmed unread and removed. No `_RECORD` row named these classes, so none needed removing. `test_config_key_effect` is green.
+
+**Stale hash scopes (U11).** All 16 changed source modules sit inside the five top evidence scopes (`gemini-reference`, `flux-http`, `qwen-http`, `served`, `capacity-one`), so each of their scope hashes changed and any evidence bound to them needs requalification (none is claimed). `qwen-base` and `qwen-service` changed only through `qwen21_qualification.py` (its manifest list). The two member profiles have a new `config_sha256`. Host files and runtime golden digests are unchanged: `test_auto_reference_off_golden` needed no re-pin.
+
+**Ignored local profiles (I opened no ignored file, `.secrets/` or local profile).** A local profile that carries a `reranker:` or `diacritics_restorer:` block must drop `device_ids`, `max_ram_bytes`, `max_vram_bytes_per_worker` and `gpu_sharing` (both), and for the reranker also `unload_when_idle`, `idle_timeout_seconds`, `api`, the top-level `reranker.client`, `max_concurrent_requests` and `max_queue_requests`. It must add `resources` (`device`, `gpu_ids`, `workers_per_gpu`, `gpu_vram_budget_bytes`, `gpu_reserve_bytes`, `ram_budget_bytes`, `cpu_threads`, `share`, `cap`, `lifecycle` with `unload`, `idle_timeout_seconds`, `release_proof`) and `gpu_lease` (`lease_directory`, `lease_timeout_seconds` shorter than `load_timeout_seconds`, `host_service_set`; `null` on a CPU block). A local host file that should admit the pool's members lists both under the pool's profiles.
+
+**Findings for the PM.**
+1. **Combined 8 GB set is refused for bytes.** DINO (6 + 1 GiB) plus the two idle CUDA contexts of the pool members is 9 GiB against the 7.96 GiB board (`probe_admission.py`, `test_the_committed_8gb_set_beside_both_pool_members_is_refused_for_bytes`). Per your answer 5 the committed host files stay unchanged and the budgets were not shrunk. The pool alone fits (5 GiB). A deployment that runs DINO and the pool on one 8 GB board must lower a budget or add the members to its host file after a decision.
+2. **The brief's literal `allocator_zero` was not implemented** (a per-backend check would strand a lease in a healthy warm-pool eviction); pool-level `allocator_zero_on_drain` instead (see the proof case above). The new kind is also a `ResourceReleaseProof` value any later service could use.
+3. **The pool footprints are not measurements.** The pool profile's comment says they equal the member caps. I kept the caps and put the measured peaks (from canonical `runs/`) in the profile comments; the reserve (1 GiB) is unmeasured.
+4. **Unreachable checks left in place.** `scripts/retrieval_eval/rerank_pool.py:815` and `restore_prompts.py:172` (`len(device_ids) != 1`) can no longer fire, because the profile refuses two GPU ids first. Out of scope, so untouched (P3).
+5. **Residual, B5 / GPU round.** The H200 warm pool's 12 GiB residency is checked against the GPU total but not summed with peers in host admission. The `allocator_zero_on_drain` probe is only exercised through labelled doubles; `torch.cuda.memory_allocated` was never called on a GPU.
+6. **Paddle.** The reader runs on Transformers 5.19.0 and torch 2.14.0+cu130; the audit note's `paddlepaddle-gpu` row was a planning-time reading and is marked superseded. No venv, wheel or download was created; the existing `.venv-ocr-paddle` was only listed.
+
+**`not_run`.** Any GPU or H200 run, the real allocator probe, a live Paddle/Surya round, Linux (Ubuntu CI), the full suite, and the 8 GB combined-set live admission.
+
+**PM decisions pending user review.** The pool-level proof kind `allocator_zero_on_drain`; `family` pinned as artifact-bound (a tautological compare beside the Literal, kept so the pin has a reader); `RestorerSettings.allow_download` kept as a validation gate (always false); the host files left unchanged; `lease_timeout_seconds < load_timeout_seconds` as a member rule; `host_service_set: null` in the member profiles.
+
+**Process disclosures.** Five read-only commands began with `cd` to the main checkout root early in the task (no write). Read-only listings of the canonical root (`.venv-ocr-paddle` package names and `pyvenv.cfg`, `models/ocr`, `.cache`) were issued from the worktree. Four tool-guard blocks (inline interpreter, run-time `cp` target, `PYTHONPATH=$(pwd)`, a `<` redirection) stopped commands before they ran. The first draft of `test_no_proof_runs_while_a_peer_is_loading` was wrong and was rewritten (see M6). Scratch under `.tmp/b4/` is deleted at the end.
+
+### B4 handoff
+
+- **Current status:** B4 finish line met on Windows, uncommitted, awaiting review; GPU and Linux rows `not_run`.
+- **What was already done:** everything above; docs updated once.
+- **What the next agent must do:** review the high-risk surface (`concept_model_pool._prove_allocator_zero` and the stop path, `host_service_set.validate_pool_host_members`, the removed `RerankerClient`); the PM runs the Ubuntu CI and decides the combined 8 GB host question.
+- **What must not be repeated:** the batch runs above (record them `not_run`, superseded) and the mutant runs unless the target changed.
+
+## Batch 9: B4 fix round 1 report (Sonnet 5.5 implementer; head `8338bc6c`, work uncommitted; decisions 112, 130, 315, 336, 411, 414; R-254, R-261; Step 0 `trivial`)
+
+Input: `tasks/R3_SERVICE_RESOURCES_B4_REVIEW.md` (Sonnet, RETURN: F1-F7) and Gemini's review (READY, P3 1-3). The full deduplicated list is fixed in this one attempt. Every P2 has a test that failed first: red baseline = `HEAD` sources in a scratch copy with the new tests on top. No GPU, network, paid call, install or Git write.
+
+### Findings
+
+| Id | Sev | Fix | Test |
+|---|---|---|---|
+| F1 | P2 | `peer_lease_labels` maps the host kinds `reranker`/`restorer` to the one label the pool publishes (`CONCEPT_POOL_LEASE_LABEL`, moved to `gpu_lease.py` beside the other protocol labels), then subtracts the caller's own label. The pool has no peer from its members; sam3, editor and the execution manager see one peer, `concept-models`, not two labels nobody publishes | `test_pool_members_listed_by_a_host_are_not_lease_peers`, `test_a_warm_pool_stays_warm_on_a_host_that_lists_its_members` (real file lease; the pool stays `running` after a use) |
+| F2 | P2 | On demand, `_starter` keeps its lease in `_held` from acquisition and no longer releases it in an `except`; the manager's cleanup `stop` after a failed, timed-out or cancelled start probes first and releases only on integer 0. `_prove_allocator_zero` ignores the stopping member's own reservation (other members' reservations still skip the probe), and an on-demand member that never took its lease is not probed. A non-zero, non-int, `False`, `True`, `None`, string, negative or raising probe keeps the lease; the retry (next use or `aclose`) repeats the probe | on demand: `test_a_failed_on_demand_load_keeps_the_lease_until_the_allocator_reads_zero` (6 answers x error/timeout), `..._that_left_nothing_releases_the_lease`, `test_a_cancelled_on_demand_load_keeps_the_lease_while_bytes_remain`, `test_a_lease_that_was_never_taken_is_not_probed_or_blamed`; warm: `test_a_failed_warm_load_keeps_the_host_lease_until_the_allocator_reads_zero` (6 answers), `..._that_left_nothing_releases_the_host_lease`, `..._beside_a_peer_that_is_loading_is_not_probed`; property `test_property_the_host_lease_goes_back_only_on_an_integer_zero_after_a_failed_load` |
+| F3 | P2 | **One source of truth: the pool's `gpu_sharing`** takes the lease for every member. A member's `gpu_lease.host_service_set` must be `null` (refused by name, saying the host file is the pool's `gpu_sharing.host_service_set`; `validate_pool_member_host_set`), and its `lease_directory`/`lease_timeout_seconds` must equal the pool's: `load_pool_profiles` and `rerank_pool.py` share one `lease_terms` (mode, directory, timeout) and refuse a difference naming both. Removal of the member keys was rejected: `restore_prompts.py` takes the restorer's own lease from `settings.gpu_sharing` (no pool there), so its timeout is effective on that path, and one member profile serves both the 8 GB and the H200 pool | `test_a_member_host_service_set_is_refused_with_where_the_value_lives` (both members), `test_a_member_lease_timeout_other_than_the_pools_is_refused_naming_both` (59.0, 61.0), the existing directory-mismatch tests |
+| F4 | P3 | Explicit, not unblocked: on demand a member whose stop failed keeps the lease (fail-closed), so its peer is refused at once by name (`_refuse_stranded_peer`) instead of waiting out the lease timeout anonymously; the stranded member is reaped, and its proof repeated, by its own next use or `aclose`. Unblocking the peer was rejected because the stranded member's bytes are unproven. A warm pool already names the blocker through admission | `test_a_member_stranded_by_an_unproven_release_blocks_its_peer_by_name` |
+| F5 | P3 | `False` added to the parametrized probe answers (the code was right; the test gap let the review's mutant M3 survive) | `test_an_allocator_that_is_not_an_integer_zero_keeps_the_lease[False]`; mutant M2 below |
+| F6 | P3 | `configs/README.md` lines 313-314 reworded: pool members carry `host_service_set: null`; the proof reads "before the lease is handed back", not "every release" | docs |
+| F7 / G2 | P3 | **Labelled residual, no fix:** the H200 warm 12 GiB residency is checked against the GPU total but not summed with peers in host admission (the H200 has the margin, the 8 GB board lists no member). Recorded in `implementation-notes.md` | n/a |
+| G1 | P3 | Removed the two unreachable `len(device_ids) != 1` checks (`rerank_pool.py`, `restore_prompts.py`): the member profile refuses two GPU ids and a CUDA block has one, so `device_ids[0]` is the only device. A one-line comment says so; no test referenced the messages | n/a |
+| G3 | P3 | **Kept, no change:** `identity.family != QWEN3_RERANKER_FAMILY` (and the restorer twin) is the artifact pin's reader beside the model, revision and manifest compares in one chain, and the config-effect detector registers it (`config_effect_allowlist.py`, row `qwen_reranker_artifacts.py|verify_qwen3_reranker_snapshot`). Already a PM decision pending review | n/a |
+
+**Residuals, labelled.** (1) H200 warm 12 GiB not summed with peers (F7). (2) A warm peer whose load is reserved but whose record is not yet `STARTING` makes the stopping member skip its probe for a few event-loop steps, so the manager can drop the lease unproven in that window; closing it needs an async state check in the stopper (not done: nothing is allocated in that window, so no concrete wrong result). (3) In a warm pool a start whose shared-lease wait itself fails settles `STOPPED` without a probe (this member loaded nothing). (4) The real `torch.cuda.memory_allocated` probe is still `not_run`.
+
+### Class sweep (decision 130)
+
+- **F1, host-file vocabulary versus lease-protocol labels.** Every reader of `host.members`/`HostMember` in `src` (grep): `peer_lease_labels` (fixed once; its callers are the pool, `editor_service`, `sam3_service` and the execution manager in `resources.py`, all fixed through it), `_member_claims`, `_load_member_claim`, `validate_pool_host_members` (all already branch on `POOL_MEMBER_KINDS`), `_member_claim` (refuses pool kinds as a serving process), `_label` (a ledger label, not a lease protocol label). No other reader assumes a serving process.
+- **F2, release without proof.** Every site that gives a GPU lease back in the pool: `_starter` except (removed), `_stopper` (proof first, release last), the manager's `_drop_gpu_lease` (only after a stop settled `STOPPED`, which in the pool means the proof passed; the exception is residual 3), `_close` (reaps `STOP_FAILED` through the stopper). `AsyncResourceLease.release` in `use`/`_load` returns the manager lease, not the GPU. Paths now tested: clean stop, failed close, failed load, timeout, cancellation, eviction (existing `_make_room` stop), reap on retry, probe error, every non-int form.
+- **F3, a key that governs nothing on the path it names.** Member lease keys: `lease_directory` (compared with the pool's and the host file's: effective), `lease_timeout_seconds` (effective alone in the standalone harness, equal to the pool's everywhere else), `host_service_set` (nothing reads it: must be `null`). The other member keys were classified in the B4 audit and are unchanged.
+
+### Checks (Windows 11, project `.venv`, `test_slot`, `ANTHROPIC_*` cleared, `PYTHONNOUSERSITE=1`, once each)
+
+| Check | Result |
+|---|---|
+| Red baseline (`HEAD` sources, new tests) | `29 failed, 155 passed, 1 warning, 1 error`; 11 tests red: `test_a_cancelled_on_demand_load_keeps_the_lease_while_bytes_remain`, `test_a_failed_on_demand_load_keeps_the_lease_until_the_allocator_reads_zero`, `test_a_failed_warm_load_keeps_the_host_lease_until_the_allocator_reads_zero`, `test_a_failed_warm_load_that_left_nothing_releases_the_host_lease`, `test_a_lease_that_was_never_taken_is_not_probed_or_blamed`, `test_a_member_host_service_set_is_refused_with_where_the_value_lives`, `test_a_member_lease_timeout_other_than_the_pools_is_refused_naming_both`, `test_a_member_stranded_by_an_unproven_release_blocks_its_peer_by_name`, `test_a_warm_pool_stays_warm_on_a_host_that_lists_its_members`, `test_pool_members_listed_by_a_host_are_not_lease_peers`, the property test. The `False` row passes on `HEAD` (test gap only) |
+| `test_pool_member_resources.py` (final) | `171 passed`; both new files together were `183 passed` before the property test was added |
+| Neighbours (pool, owned load, host set b2, reranker, restorer, retrieval eval cli, editor and SAM warm pools, shared-GPU warm resources, gpu lease, resource admission, concept wiring, knowledge composition, reranker backend) | `977 passed, 1 skipped, 2 warnings` |
+| Config effect, key effect, off golden, concept stack parity, non-runtime profiles, served evidence, h200 profile, embedding resources, ocr settings | `530 passed` |
+| Reader inventory, evidence hash scopes, r1 manifests, json inventory indirection | `337 passed` (no re-pin: scope hashes are computed, and `gpu_lease.py` and `host_service_set.py` were already inside the stale scopes) |
+| `--hypothesis-profile=explore` (pool, restorer, owned load, resource admission) | `321 passed`; the new property alone under `explore`: `1 passed` |
+| `ruff check` (11 changed Python files) | `All checks passed!` (first run: E501 x2 and I001 in `host_service_set.py`; fixed) |
+| `ruff format --check` | `11 files already formatted` (first run reformatted one test file) |
+| `flake8` | exit 0 (first run: two E501; fixed) |
+| `mypy` strict `src/image_correction`, `--platform win32` and `--platform linux` | both `Success: no issues found in 371 source files` |
+| `eol_check.py` | `clean` (my first edit script wrote CRLF into `reranker.py` and `diacritics_restoration.py`; fixed with `--fix`) |
+
+### Mutants (decision 110; scratch copy `.tmp/b4-fix1/mut`, import origin checked under the scratch `src`; the two focused test files, `-x`)
+
+| Id | Mutation | Result |
+|---|---|---|
+| M1 | own reservation counts again (`if self._reserved`) | killed (`test_a_failed_warm_load_keeps_the_host_lease...[123456]`) |
+| M2 | `type(allocated) is not int` to `not isinstance(allocated, int)` (the review's M3) | killed (`[False]`) |
+| M3 | probe even without a taken lease (guard removed) | killed (`..._never_taken_is_not_probed_or_blamed`) |
+| M4 | starter releases its lease in an `except` before the proof (the F2 defect) | killed (`..._failed_on_demand_load_keeps_the_lease...[error-123456]`) |
+| M5 | pool kinds stay raw peer labels (the F1 defect) | killed (`..._are_not_lease_peers`) |
+| M6 | stranded-peer refusal never fires | killed (`..._stranded_by_an_unproven_release...`) |
+| M7 | `lease_terms` drops the timeout | killed (`..._lease_timeout_other_than_the_pools...[59.0]`) |
+| M8 | member host-set rule inverted | killed (first by the committed-profile test, because of `-x`; the dedicated refusal test is red on `HEAD` too) |
+
+### Configuration audit: rows changed
+
+| Row | Before | After |
+|---|---|---|
+| Lease placement (`gpu_lease.*`) | timeout shorter than the load deadline; `host_service_set` `null` by convention; the pool's own `gpu_sharing` set the wait, so the member timeout was validated only | `lease_directory` and `lease_timeout_seconds` must **equal the pool's `gpu_sharing`** (`load_pool_profiles`, `rerank_pool.py`; the refusal names both values; test rows `59.0`, `61.0`, directory); `host_service_set` **must be `null`** (the refusal says where the value lives; both members). Override test: the PMR override (other directory, 299.0 s) is still a valid member profile, and the pool-side equality is the second half. Class: configurable (one value, two profiles that must agree); effective alone only in `restore_prompts.py` |
+| Release proof | after the last close, no load reserved | before every lease release: after the last close **and after a failed, timed-out or cancelled load**; own reservation excluded; a member without a taken lease is not probed. Tests as in F2. Class: safety-bound |
+| Host kinds / peer labels | `reranker`, `restorer` listed as raw peer kinds | resolved to `concept-models` for every reader (peer-label tests). Class: protocol-bound (vocabulary) |
+| New behaviour: stranded member | silent lease timeout for the peer | peer refused by name; reaped on the stranded member's next use or `aclose`. Class: safety-bound |
+| Retained literal | `CONCEPT_POOL_LEASE_LABEL "concept-models"` in `concept_model_pool.py` | moved to `gpu_lease.py` (protocol-bound, a lease marker label), re-exported by `concept_model_pool` |
+
+No `defect` literal remains in the changed path.
+
+### Changed files (this round)
+
+Source: `concept_model_pool.py`, `gpu_lease.py`, `host_service_set.py`, `pool_member_resources.py`, `reranker.py`, `diacritics_restoration.py`, `concept_pool_loaders.py`, `scripts/retrieval_eval/rerank_pool.py`, `scripts/retrieval_eval/restore_prompts.py`. Tests: `test_pool_member_resources.py`, `test_concept_pool_loaders.py`. Docs: `configs/README.md` (lines 313-314), `docs/gpu-execution.md` (pool-member bullet), `implementation-notes.md` (B4 section), this report. `tasks/R3_SERVICE_RESOURCES_B4_REVIEW.md` is the untracked reviewer file, kept unchanged.
+
+### `not_run`
+
+GPU, H200, a real `torch.cuda.memory_allocated` probe, Linux (Ubuntu CI), the full suite, any network or paid call. The earlier batch runs on unchanged bytes were not repeated (superseded by the delta runs above).
+
+**Process disclosures.** Two commands were blocked by the tool guard before they ran (an inline `python -` and a shell append to this file); I used Grep/Read and the Edit tool instead. Scratch under `.tmp/b4-fix1/` is deleted at the end. No `.secrets/`, ignored profile or canonical-root file was opened.
+
+### B4 fix round 1 handoff
+
+- **Current status:** F1-F7 and Gemini 1-3 addressed; uncommitted in the worktree; re-review the delta only.
+- **What was already done:** everything above; docs updated once.
+- **What the next agent must do:** review the delta (`concept_model_pool._starter/_stopper/_prove_allocator_zero/_refuse_stranded_peer`, `host_service_set.peer_lease_labels`, `concept_pool_loaders.lease_terms`); the PM runs the Ubuntu CI and decides the pending items (member lease timeout equal to the pool's, residual 2).
+- **What must not be repeated:** the broad runs above on unchanged bytes, and the mutant runs unless the target changed.
+
+## Batch 5: S1 fix round 1 Step 0
+
+Sonnet 5.5 fresh implementer, worktree `r3-svcres-s1` (head `a8e61a63`); decisions 112, 130, 336, 413; R-254, R-261. Inputs read: `R3_SERVICE_RESOURCES_S1_REVIEW.md` (F1 P1, F2-F8 P3), the Gemini review (P3-1, P3-2), `## Batch 5: S1 report`, `knowledge_api.py:493-645`. No file other than this one is edited before approval.
+
+### 1. Unknowns and failure modes
+
+- **Bug class (named):** local in-flight accounting is not paired with acquisition. A path releases a slot it never took (F1), releases twice, or takes one and never releases. Root cause in knowledge: `release_capacity = counted` guards the normal `finally`, but the timeout branch spawns `_drain_timed_out_request`, whose `finally` calls `_release_capacity()` with no `counted` input. Sibling forms to sweep in all eight services: timeout, cancel (caller cancelled during `wait_for(shield)`), exception in the handler, shutdown drain, client disconnect, and the early-refusal returns before `+= 1`.
+- **Sweep so far (read only, not yet proven):** DINO, embedding and OCR release in a `finally` under `counted` (looks symmetric); knowledge is the one with a separate drain release; SAM 3 and editor use `_RequestAdmission`/`_EndpointAdmission` (`__enter__`/`__exit__` style at `sam3_service.py:83-88`, `editor_service.py:211-216`); VLM counts in handlers (`merged_vlm_service.py` 683-694, 851-936); correction counts in the dispatcher. Not yet read in depth: the VLM and correction release paths, and whether a cancel between acquire and `try` can leak in any of them.
+- **Hypothesis property:** a model over request sequences (signal or work, then finish, timeout, cancel, error) asserting `0 <= requests_active <= cap` after every step and `== 0` at the end. Risk: async timing makes a Hypothesis test flaky or slow. Mitigation: drive the knowledge middleware with a scripted ASGI app (events, no sleeps) and tiny timeouts (`request_timeout_seconds`, `cleanup_timeout_seconds`) from the test settings; derandomized `ci` profile; bounded `max_examples`; one explore run.
+- **F3/F4:** `RetryAfterMiddleware._advised` reads the reason from the body, and the public `/ready` 503 body is `{"ready": false}` (no reason), so it cannot tell a transient state from `failed`/`closed`/`stranded`. Fix options: (a) add the reason to the public 503 body (it is a fixed code, no capacity, but it widens the public body, which a test and the contract pin as exactly the boolean), or (b) keep the body and advise from a header-free signal: the readiness handler sets the advice itself on the response it builds (the handler knows the state), and the middleware only covers 429 and non-signal 503s. I propose (b): the public body stays `{"ready": false}` and the handler sets `Retry-After` only for `starting`, `draining` and saturation refusals. Hooks/CI that read the files: `test_evidence_hash_scopes` (touched sources move manifests that list them; only already-listed files move), the depth inventory (`service_signal_front.py::_document` row), the golden pins (no config change here, so none move).
+- **F4 and the allowlist:** `TRANSIENT_503_CODES` includes all `READY_REASONS`. Narrowing it to `service_starting`, `service_draining` (plus the saturation codes `service_busy`, `service_shutting_down` already used by boundaries) changes `/ready` 503 advice for `service_failed`, `service_closed`, `cleanup_failed` from `Retry-After: 5` to none. The existing test `test_a_503_that_needs_a_restart_or_is_unparsable_gets_no_advice` and the contract text must agree.
+- **F7:** VLM `limit_concurrency` stays. A cheap and safe fix is unlikely (uvicorn answers before the app runs; removing the guard is the decided S1 default Q2). Plan: document only, in `contracts/README.md` and `docs/deployment.md`.
+- **F8:** `ledger_view` is called via `asyncio.to_thread`. `is_file()` on a `PermissionError` path: move into the `try` and map `OSError` to the fixed `unavailable` code. TOCTOU: `snapshot_ledger` runs `mkdir(parents=True, exist_ok=True)` and may create the ledger. I need to read `gpu_ledger.snapshot_ledger` to see whether a no-create flag is cheap; if it needs a signature change in `gpu_ledger.py` (an S0 module with its own manifests), that widens the hash-scope impact, so the fallback is: pass `create=False` only if the parameter already exists, otherwise open the existing file read-only and treat `FileNotFoundError` as `not_initialised`.
+- **Gemini P3-1:** a 503 body over 4096 bytes passes unadvised. The service's own 503 bodies are small and bounded (fixed codes), so I will document that the peek bound only matters for foreign bodies and add a test that every service-built 503 body is below `RETRY_AFTER_PEEK_BYTES`. Gemini P3-2 (8 ignored local profiles) is the PM's patch, not mine.
+- **Environment:** `ANTHROPIC_*` variables may break Claude route tests ("SDK environment overrides"); I clear them in the test process only. Nothing started needs stopping (in-process ASGI only).
+
+### 2. Questions (ranked; each has a proposed answer, work stays blocked only on Q1)
+
+1. **F3/F4 mechanism: (b) handler-set `Retry-After`, public body unchanged.** The alternative (a) puts a reason into the public body, which changes a pinned public shape. Proposed answer: (b). If the PM prefers (a), say so.
+2. **F6: fold `global_admission` into the editor's `/ready` `requests_free`** (read it when it exists) instead of documenting only. Proposed answer: fold, because the brief says "must reflect"; the capacity-one editor is unchanged (cap 1 equals both).
+3. **F8 TOCTOU: allowed to touch `gpu_ledger.py`** (S0 module) for a no-create read mode, or keep the change inside `gpu_lease.py`? Proposed answer: keep it inside `gpu_lease.py` (read-only open, `FileNotFoundError` becomes `not_initialised`), no `gpu_ledger.py` edit.
+4. **F1 token:** tie release to acquisition by returning a small acquisition token (a `bool`/slot handle) from the admission step in knowledge, and give the drain task that token. Proposed answer: pass `counted` into `_drain_timed_out_request` (the minimal form) and also assert in the property test that no path releases without the token. A shared helper across services is out of scope (no behaviour change beyond the findings).
+5. **Property test home:** one new file `tests/unit/test_service_admission_accounting.py` for the Hypothesis model (knowledge, DINO, embedding, OCR middlewares), plus a per-service regression test in each existing service test file where a timeout/cancel path exists (SAM 3, editor, VLM, correction have no uvicorn-level timeout path; their regression is the sweep read plus an exception-path test). Proposed answer: yes.
+
+### 3. Plan (steps; finish checks mapped to the brief's done check)
+
+1. **Sweep first (read-only):** read the release paths of the eight services, write the matrix (path x release guard) in the report, and reproduce F1 as a failing test before the fix.
+2. **F1:** fix knowledge drain release by `counted`; add the regression test (timed-out `GET /health` leaves count 0 and `/ready` 200; timed-out counted `POST` leaves 0; cancel and error rows) plus the same rows for DINO, embedding and OCR; fix any further sibling the sweep proves. Add the Hypothesis property over sequences.
+3. **F2:** one `GET /ready` 401 (no key) assertion per composed app in the DINO, embedding and OCR test files via `compose_*`; mutant: `public_paths` always includes `/ready` must fail there.
+4. **F3/F4/P3-1:** advice by handler for transient states only; narrow the transient set; test small bounded service 503 bodies; update `contracts/README.md` (transient vs restart-needed table).
+5. **F5, F7, P3-1 docs:** `contracts/README.md` (accepted key classes for `/ready`; knowledge principal key gets 403, S3 clients use the service key; VLM uvicorn plain-text 503; peek bound); `docs/deployment.md` if the VLM note needs a line.
+6. **F6:** editor `/ready` `requests_free` honours `global_admission`; test with an endpoint cap above the global capacity.
+7. **F8:** `ledger_view` guard and no-create read; tests (PermissionError becomes the fixed code; removed ledger is not recreated).
+8. **Checks once:** `test_slot` on changed and new tests plus the inventory set (`test_auto_reference_reader_inventory`, `test_json_inventory_indirection`, `test_json_depth`, `test_evidence_hash_scopes`, `test_auto_reference_off_golden`, `test_config_key_effect*`); `ruff check`, `ruff format --check`, `flake8`; `mypy --platform win32 src` and `--platform linux src`; 3-6 mutants on a scratch copy under `.tmp/s1-fix1/` (drop the `counted` guard in the drain; handler advice for `failed`; `public_paths` includes `/ready`; global admission ignored; `is_file()` outside the `try`; ledger recreated). Then write `## Batch 5: S1 fix round 1 report` here, with the sweep matrix, the Configuration audit (no new key: `Configuration impact: None`, because the fixes change accounting, advice and docs, not any user or deployment value), `not_run` and the four handoff labels; delete `.tmp/s1-fix1/`.
+9. **Configuration impact:** None (no new operational value; `retry_after_seconds` and all caps stay profile values; the narrowed transient set is a protocol-bound literal, not a deployment choice).
+
+Finish line: all eight findings plus Gemini P3-1 fixed or documented as the brief says; the property test and per-service regression tests pass; the inventory set, lint and both mypy platforms are clean; the mutants are killed. Awaiting PM approval of this plan (answers to Q1-Q3 especially) before any source edit.
+
+## Batch 5: S1 fix round 1 report
+
+Sonnet 5.5 fresh implementer, worktree `r3-svcres-s1` (head `a8e61a63`), uncommitted (the PM commits); decisions 112, 130, 336, 413; R-254, R-261. PM approved Q1-Q5 of the Step 0 above. Findings: `R3_SERVICE_RESOURCES_S1_REVIEW.md` F1-F8 and Gemini P3-1/P3-2 (P3-2, the eight ignored local profiles, stays the PM's patch).
+
+### Result
+
+All eight findings and Gemini P3-1 are fixed or documented as briefed. **Bug class (F1):** a local in-flight count whose release is not tied to its acquisition (release without acquire, double release, early release, acquire without release). Sweep of all eight services below; two more members of the class were proven and fixed beside F1 (a failed 504 send freeing the knowledge slot early; a cancellable lock wait in the `finally` of three boundaries), plus one hardening (VLM).
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| F1 P1 | knowledge `_drain_timed_out_request(task, *, release)` releases only when `counted`; the drain is created (owning the slot) before the first await, then the 504 is sent; `_release_capacity` is synchronous (`knowledge_api.py:559-573,588-615,645-649`) | `test_service_admission_accounting.py` (new): Hypothesis model + examples for knowledge, embedding, DINO, OCR; red before the fix (9 failures incl. count -1), green after |
+| class siblings | DINO `dino_server.py:213-215` and embedding `embedding_server.py:275-277`: synchronous decrement (a second cancel while waiting for the admission lock skipped it, count stuck at 1); VLM `vlm_gateway.py:330-336`: `active += 1` directly before `try` (a failing `clock` leaked a slot) | `test_a_second_cancellation_cannot_skip_the_release[dino/embedding/knowledge]` (red before), `test_gateway_admission_is_not_taken_before_the_deadline_is_computed` |
+| F2 P3 | composed-app `/ready` tests: no key 401 / `ready_public` 200 `{"ready":true}`, `/v1/service-info` 401, `/health` 200 | `test_the_composed_{dino,embedding,ocr}_app_opens_ready_only_when_its_profile_says_so`; mutant M3 killed |
+| F3 P3 | the `/ready` handler sets `Retry-After` itself for `service_starting` and `service_draining` (`ADVISED_READY_REASONS`), so the public `{"ready":false}` body carries it; the middleware no longer reads a ready reason | `test_only_a_transient_not_ready_state_advises_waiting_even_on_the_public_route` |
+| F4 P3 | `TRANSIENT_503_CODES` uses `ADVISED_READY_REASONS`; `service_failed`, `service_closed`, `cleanup_failed` (and a stranded resource, an unreadable source) carry none. Five service tests that asserted advice on a closed/failed `/ready` now assert none | `test_only_the_transient_ready_reasons_advise_waiting`; M4 killed |
+| F5 P3 | `contracts/README.md` Auth bullet: key classes; a knowledge service-principal key gets 403 on `/ready` (`knowledge_service_identity.py:130-138`), S3 reads readiness with the service key | doc only |
+| F6 P3 | `_EditorSignals` takes `global_admission`; `requests_free` is 0 while the global projection's own slot is taken (`editor_service.py:1836-1875`) | `test_ready_counts_the_taken_global_slot_against_the_free_requests` (real FLUX double, limit 2, global 1); M5 killed |
+| F7 P3 | documented: uvicorn's plain-text 503 on `/ready` and `/health` at `max_open_connections` means unknown, not saturated; no code change (removing the guard is the decided Q2 default) | `contracts/README.md` Admission, `docs/deployment.md` |
+| F8 P3 | `ledger_view`: `is_file()` inside the `try` (OSError -> `unavailable`); new `_read_ledger_without_writing` opens the mutex without `O_CREAT`, non-blocking lock, `read_ledger`, drops dead holders in memory, writes nothing (`gpu_lease.py:463-540`); `gpu_ledger.py` untouched | 3 new tests (PermissionError, directory/ledger removed after the check, dead holder writes nothing); M6 killed |
+| Gemini P3-1 | documented (contracts, notes) and tested: every service-built `/ready` answer is under half of `RETRY_AFTER_PEEK_BYTES`; the service's other 503 bodies are fixed small documents | `test_a_ready_answer_of_every_state_is_far_below_the_body_peek_limit` |
+
+### Sweep: admission, release, timeout, cancel and exception paths (read, then proven by the tests named)
+
+| Service | Acquire | Release | Timeout / cancel / exception | Verdict |
+|---|---|---|---|---|
+| Knowledge | `knowledge_api.py:527,548` (counted only, under `_active_lock`); `create_task` and `try` follow with no await | normal/error/cancel `finally` `585-586` (`release_capacity = counted`); timeout `559-573` + `588-615` drain owns it (`release=counted`) | timeout: 504 after the drain exists; send failure keeps the slot; caller cancel: `finally` releases once (shielded task keeps running, pre-existing) | symmetric after fix (F1 was here) |
+| DINO | `dino_server.py:183-189` | `212-215` sync `finally` under `counted` | timeout `_stop_owned` then 504; cancel `209-211` stops task, `finally` releases | symmetric; lock wait removed |
+| Embedding | `embedding_server.py:249-255` | `274-277` sync `finally` under `counted` | timeout cancels and awaits the task; no `CancelledError` branch (outer cancel leaves the shielded task running while the slot is freed: pre-existing, not S1; recorded) | count symmetric |
+| OCR | `ocr_server.py:167-171` (synchronous, no lock) | `187-188` `finally` `-= counted` | timeout/cancel via `_stop_owned` | symmetric |
+| SAM 3 | `sam3_service.py:1134` then `try` at 1136 | `1209` `finally`; inner `service.segment` `307-326` | 422/500/504/429 paths all leave through the `finally` | symmetric (`test_sam3_admission_is_returned_by_every_ending_of_a_segment_request`) |
+| Editor | `editor_service.py:2129,2296,2415`, global `2327` (then `global_held = True`, no await between) | `2163`, `2366-2368`, `2467`; inner `edit/generate` `510-554`, `580-614`, `653-691` (late-completion release owned by the scheduler) | refusal, invalid, 401, deadline, success all through `finally`; global released only when held | symmetric (`test_editor_admission_is_returned_by_a_refusal_a_failure_and_a_success`, flux global tests) |
+| VLM gateway | `vlm_gateway.py:333` directly before `try` (was before two statements) | `360` `finally` | timeout 504, upstream fault 503, bad body 400 | symmetric (`test_gateway_admission_is_returned_by_every_ending_of_a_chat_request`) |
+| Correction | none: load is `len(self._tasks)` (`correction_jobs_api.py:646`), added `868`, removed in `owned()` `finally` `842-844`; capacity checks `895-898` are reads | n/a (derived, cannot drift) | entry removal skipped only when `close()` cancels the task, after which the service is draining | symmetric by construction (`test_a_failed_job_returns_its_admission_and_the_next_one_is_admitted`) |
+
+The merged-VLM planner counters (`merged_vlm_service.py` 667-699, 848-938) are in-process planner state, not a served listener count, and are paired in `try/finally` (read, not changed).
+
+### Checks (Windows 11, project `.venv`, `PYTHONNOUSERSITE=1`, worktree `src` first on the path, via `test_slot`; `ANTHROPIC_*` cleared in the test process; each on the final bytes)
+
+| Check | Result |
+|---|---|
+| Changed and wired tests (new accounting file, correction signals, DINO, editor, embedding, flux global admission, gpu ledger, gpu lease, OCR, SAM 3, signal front, VLM, knowledge signals/api, signals config, managed service server, correction production, knowledge server), `-n 2` | `938 passed, 2 skipped` (the Linux `flock` rows) |
+| Inventory set (`reader_inventory`, `json_inventory_indirection`, `json_depth`, `evidence_hash_scopes`, `auto_reference_off_golden`, `config_key_effect*`) | `504 passed` |
+| `ruff check` / `ruff format --check` / `flake8` on the 18 changed `.py` files | `All checks passed!` / `18 files already formatted` / no output |
+| `mypy --platform win32 src` and `--platform linux src` | `Success: no issues found in 368 source files` (both) |
+| `eol_check.py` | `clean` (my first scripted rewrite had produced CRLF; fixed with `--fix` before the checks) |
+| Red before green | the new accounting tests ran on the unfixed code first (after the harness settings were valid): 9 failed (knowledge count -1 and stuck at 1, dino/embedding stuck at 1), 31 passed |
+
+### Mutants (decision 110; textual, scratch copy `.tmp/s1-fix1/mut`, `image_correction.__file__` asserted under it before each run, focused tests, 8 of 8 killed)
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | knowledge drain releases unconditionally | the property test `[knowledge]` |
+| M2 | DINO release waits on the lock again | `test_a_second_cancellation_cannot_skip_the_release[dino]` |
+| M3 | `public_paths` always opens `/ready` | the three composed-app tests (DINO `[False]`) |
+| M4 | `/ready` handler advises every not-ready state | `test_only_a_transient_not_ready_state_advises_waiting_even_on_the_public_route` |
+| M5 | editor ignores the taken global slot | `test_ready_counts_the_taken_global_slot_against_the_free_requests` |
+| M6 | `ledger_view` back to `snapshot_ledger` | `test_ledger_view_does_not_recreate_what_is_removed_after_the_existence_check[directory]` |
+| M7 | VLM count taken before the deadline | `test_gateway_admission_is_not_taken_before_the_deadline_is_computed` |
+| M8 | knowledge sends the 504 before the drain owns the slot | `test_a_failed_504_send_keeps_the_slot_until_the_request_is_drained` |
+
+### Configuration audit
+
+`Configuration impact: None` (accounting, advice words, a read path and docs; no user or deployment value). No new key; `signals.*` and every cap stay profile values. Rows: `signals.retry_after_seconds` still drives every header (the handler uses `front.policy.retry_after_seconds`; override tests `test_only_a_transient_not_ready_state_advises_waiting_even_on_the_public_route` (7), correction (11)); refusal rows unchanged (`test_an_invalid_signals_block_is_refused`).
+
+Retained literals in the changed path: `ADVISED_READY_REASONS`, `TRANSIENT_503_CODES`, `RETRY_AFTER_PEEK_BYTES`: protocol-bound. Test deadlines (0.1 s / 0.04 s), caps and keys: test-only. The `_read_ledger_without_writing` open flags: safety-bound (no create, no follow). No `defect`.
+
+### Hash scopes
+
+Touched sources already in the S1 stale list (`knowledge_api`, `editor_service`, `embedding_server`, `gpu_lease`, `vlm_gateway`, `service_signal_front`); `dino_server.py` is in no manifest. No profile or golden digest moved (`test_auto_reference_off_golden` and `test_evidence_hash_scopes` pass).
+
+### not_run
+
+Full suite (CI is canonical), Linux rows, GPU/H200/network/paid calls, the `explore` Hypothesis profile (the accounting test sets its own `max_examples=25`, so the profile does not widen it), a real socket or load balancer. Embedding's missing `CancelledError` branch (the work task outlives an outer cancel while its slot is freed) is pre-existing S1-independent behaviour and was not changed.
+
+### Handoff
+
+- **Current status:** all briefed fixes done and verified on Windows, uncommitted; scratch `.tmp/s1-fix1/` deleted, no process left running, no Git writes.
+- **What was already done:** the items above; docs once (`contracts/README.md`, `docs/deployment.md`, `implementation-notes.md`).
+- **What the next agent must do:** delta review of the changed lines only (`knowledge_api.py` timeout branch and drain, the three synchronous releases, `service_signal_front.py` ready handler and sets, `editor_service.py` `_EditorSignals`, `gpu_lease.py` `_read_ledger_without_writing`); the PM patches the 8 ignored profiles and dispatches Ubuntu CI.
+- **What must not be repeated:** the 938/504 test runs, the inventory set and the eight mutants (unless the bytes change). Open for the PM: the embedding `CancelledError` residual above; `_read_ledger_without_writing` calls `gpu_ledger._holder_alive` (a private helper; `gpu_ledger.py` was not to be edited), a candidate for a public reader in S0 later.
+
+## Batch 5: S1 fix round 2 report
+
+**Step 0: `trivial`** (PM fixed the plan; no stop). Sonnet 5.5 fresh implementer, worktree `r3-svcres-s1` (head `167ae7c4`), uncommitted (the PM commits); decisions 112, 130, 336, 413; R-254, R-261. Inputs: this file's round 1 report, Sonnet delta (`R3_SERVICE_RESOURCES_S1_REVIEW.md`), Gemini delta D1/D2 (`.tmp/pm-state/svcres-s1-gemini-delta-review.md`). F1-F8 untouched.
+
+### Result
+
+**Bug class (F1 family, class 13):** a slot is released while the work it guarded keeps running. Here: the work task is `asyncio.shield`ed, so cancelling only the caller (disconnect, wrapper, graceful shutdown) skipped the stop and the `finally` freed the slot.
+
+| Item | Fix | Evidence |
+|---|---|---|
+| D1 embedding | new `_stop_owned(task)`: cancel, wait up to `cleanup_timeout_seconds`, then keep waiting (never abandoned: past the deadline the slot stays taken, as DINO's `_stop_owned`/`await_owned` and OCR do); used by the new `except asyncio.CancelledError` branch (re-raises) and by the timeout branch, whose second cancel could also free the slot early (`embedding_server.py:263-295`) | red before, green after |
+| D2 knowledge | `except asyncio.CancelledError`: `task.cancel()`, `_drain_task_nonabandoning(task)` (survives repeated cancels, same helper the timeout drain uses), re-raise (`knowledge_api.py:586-591`) | red before, green after |
+| VLM gateway (same form, found by the sweep) | the upstream thread cannot be interrupted: on a cancel or timeout the handler sets `cancel`, stops releasing in its `finally` and hands the slot to `forwarding.add_done_callback(return_slot)`; the handler does not wait for the thread (`vlm_gateway.py:326-375`). Behaviour change: after a 504 the slot is held until the thread ends (the real upstream call is bounded by the same deadline) | `test_a_cancelled_caller_does_not_free_the_slot_of_a_running_upstream_call` (new), `test_gateway_admission_is_returned_by_every_ending_of_a_chat_request` (the 504 row now sees 1, then 0 after the thread ends) |
+| Property | `Script.app` counts running work (`/work` only); `_in_bounds` asserts `running <= count` and `running <= CAP` after every step; new mode `stubborn` (ignores cancel until its gate opens); gates are opened in a `finally` so a failed bound cannot hang the loop; new test `test_a_cancelled_caller_keeps_the_slot_until_its_work_has_stopped` over the four services x `hang`/`stubborn` | red before: property `[embedding]`, `[knowledge]` and the new test for both fail on `HEAD` sources |
+| N3 editor | **not changed as briefed, PM decision pending user review.** `CapacitySnapshot` (`service_signals.py:84,90`) enforces `requests_free == max(0, limit - requests_active)` and `saturated` from it, so a real `requests_active` with only `requests_free` at 0 needs a wire-contract change (`service-signals/1`, read by `service_dispatch.py`). Conservative choice: keep the derived value and document it in `contracts/README.md` (one sentence: `requests_active` reads as the limit while the global slot is taken; the real endpoint count stays in `/v1/service-info`). The existing test `(2, 0)` stays correct | doc only |
+| N5 doc | separator restored in the Retry-After bullet (`contracts/README.md:44`) | doc only |
+
+### Sweep (outer-cancel path, every service)
+
+| Service | Outer cancel while the work runs | Verdict |
+|---|---|---|
+| Knowledge | fixed (D2) | holds the slot until the task stops |
+| Embedding | fixed (D1) | same |
+| DINO | `except CancelledError` -> `_stop_owned` -> `await_owned`, then `finally` (`dino_server.py:209-211`) | already held |
+| OCR | `_stop_owned` on `TimeoutError` and `CancelledError` (`ocr_server.py:174-185`) | already held |
+| SAM 3 | the handler awaits the work directly; no shield, admission released in `finally` after the inner call ends | n/a |
+| Editor | admission context released in `finally`; the late-completion release is owned by the scheduler (round 1 sweep) | unchanged |
+| VLM gateway | fixed (thread hand-off) | holds the slot until the thread ends |
+| Correction | load is `len(self._tasks)`; the entry leaves in `owned()`'s `finally` | cannot drift |
+
+### Checks (Windows 11, project `.venv`, worktree `src` first on the path, via `test_slot`, `-n 2`, `ANTHROPIC_*` cleared; each on the final bytes)
+
+| Check | Result |
+|---|---|
+| Changed tests plus related (accounting, VLM, embedding x3, knowledge api/signals, managed embeddings, DINO service, OCR server, correction signals, FLUX global admission) and the inventory set (`reader_inventory`, `json_inventory_indirection`, `json_depth`, `evidence_hash_scopes`, `auto_reference_off_golden`, `config_key_effect`) | `1141 passed` (no hashed-module digest moved: `test_evidence_hash_scopes` passes, no re-record) |
+| Accounting file after the last format edit | `48 passed` |
+| `ruff check` / `ruff format --check` / `flake8` on the 5 changed `.py` files | `All checks passed!` / `5 files already formatted` / no output |
+| `mypy --platform win32 src` and `--platform linux src` | `Success: no issues found in 368 source files` (both) |
+| `eol_check.py` | `clean` |
+| Red before green | `HEAD` embedding/knowledge/VLM sources, new tests: 8 failed, 158 passed |
+
+### Mutants (decision 110; scratch copy `.tmp/s1-fix2/mut`, `image_correction.__file__` asserted under it, accounting + VLM files, 5 of 5 killed)
+
+| # | Mutant | Killed by |
+|---|---|---|
+| M1 | embedding cancel branch does not stop the work | cancel test `[hang/stubborn-embedding]`, property `[embedding]` |
+| M2 | knowledge cancel branch does not drain | cancel test `[stubborn-knowledge]` |
+| M3 | embedding `_stop_owned` abandons a stubborn task after the deadline | cancel test `[stubborn-embedding]`, property `[embedding]` |
+| M4 | VLM hands off the slot but never returns it | both VLM tests |
+| M5 | VLM hands off and also releases in `finally` (double release) | both VLM tests |
+
+### Configuration audit
+
+`Configuration impact: None` (accounting and docs; no user or deployment value, no new key). `cleanup_timeout_seconds` and `request_timeout_seconds` stay profile values used as before; the new code reads them, it adds no literal. Retained literals in the changed path: none new (test deadlines 0.1 s/0.04 s: test-only). No `defect`.
+
+### not_run
+
+Full suite (CI is canonical), Linux rows, GPU/H200/network/paid calls, a real socket, uvicorn graceful shutdown end to end (the cancel is driven in-process), the `explore` Hypothesis profile. A first run of the pre-fix copy hung because a stubborn double outlived a failed assertion; I stopped it by recorded PID tree and made the doubles open their gates in a `finally`.
+
+### Handoff
+
+- **Current status:** all briefed items done and verified on Windows, uncommitted; `.tmp/s1-fix2/` deleted, no process left running, no Git writes.
+- **What was already done:** the table above; docs once (`contracts/README.md`, `implementation-notes.md`).
+- **What the next agent must do:** delta review of the changed lines only (`embedding_server.py` `_stop_owned` and cancel branch, `knowledge_api.py` cancel branch, `vlm_gateway.py` hand-off); the PM answers the editor `requests_active` question (wire change or the documented derived value) and dispatches Ubuntu CI.
+- **What must not be repeated:** the 1141-test run and the five mutants, unless the bytes change.

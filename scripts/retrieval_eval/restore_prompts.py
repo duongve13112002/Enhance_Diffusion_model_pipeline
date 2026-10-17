@@ -169,8 +169,7 @@ def run(
     code_root = resolve_root(arguments.code_root) if arguments.code_root else root
     profile_path = _under_configs(code_root, arguments.restorer_profile)
     settings = load_restorer_profile(code_root, profile_path)
-    if len(settings.device_ids) != 1:
-        raise EvaluationError("the evaluation runs one restorer worker on exactly one device")
+    # The member profile admits exactly one device, so ``device_ids[0]`` below is the only one.
     if settings.device_ids != ("cpu",) and settings.gpu_sharing is None:
         raise EvaluationError("a GPU restorer runs under the host lease")
     report_dir = restorations_dir(root, arguments.run_id)

@@ -26,7 +26,6 @@ from image_correction.config import (
     LocalEditorSettings,
     ModelSetupSettings,
     PathSettings,
-    RetrievalSettings,
     RuntimeSettings,
     VisionSettings,
     load_runtime_settings,
@@ -1046,15 +1045,38 @@ def test_sam_admission_batching_keys_are_required_and_overridable(
         override_path.unlink(missing_ok=True)
 
 
-def test_full_profile_must_declare_active_retrieval_section(
-    project_root: Path, project_tmp: Path
+# The legacy ``retrieval:`` block (R3 Batch 6, decision 315): every key had a source default and
+# no runtime reader, so a profile that still carries the block is refused by name.
+REMOVED_RETRIEVAL_BLOCK = {
+    "backend": "local_semantic_index",
+    "device": "cpu",
+    "knowledge_path": "./data/knowledge.jsonl",
+    "embedding_model_path": None,
+    "transport_retries": None,
+    "backend_extension_policy": None,
+}
+
+
+@pytest.mark.parametrize("block", [REMOVED_RETRIEVAL_BLOCK, {}, None])
+def test_a_profile_that_still_declares_the_removed_retrieval_block_is_refused(
+    project_root: Path, project_tmp: Path, block: dict[str, object] | None
 ) -> None:
+    assert "retrieval" not in RuntimeSettings.model_fields
     payload = yaml.safe_load((project_root / "configs/dev.yaml").read_text(encoding="utf-8"))
-    del payload["retrieval"]
+    assert "retrieval" not in payload
+    # The schema refuses the key by name (the loader wraps this in a redacted ConfigurationError).
+    dumped = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    with pytest.raises(ValueError, match="Extra inputs") as refusal:
+        RuntimeSettings.model_validate(dumped | {"retrieval": block})
+    assert "retrieval" in str(refusal.value)
     config_dir = project_tmp / "configs"
     config_dir.mkdir()
-    (config_dir / "candidate.yaml").write_text(yaml.safe_dump(payload), encoding="utf-8")
-    with pytest.raises(ConfigurationError, match="must declare retrieval explicitly"):
+    (config_dir / "candidate.yaml").write_text(
+        yaml.safe_dump(payload | {"retrieval": block}), encoding="utf-8"
+    )
+    with pytest.raises(ConfigurationError):
         load_runtime_settings("configs/candidate.yaml", project_tmp)
 
 
@@ -1070,7 +1092,6 @@ def test_null_required_profile_declarations_name_the_explicit_key(
         (f"segmentation.{key}", f"segmentation must declare {key} explicitly")
         for key in config_module.SAM3_ADMISSION_BATCHING_FIELDS
     )
-    cases.append(("retrieval", "configuration must declare retrieval explicitly"))
     for field, expected_message in cases:
         raw = copy.deepcopy(payload)
         if "." in field:
@@ -1117,40 +1138,11 @@ def test_profiles_added_with_source_defaults_keep_their_former_effective_values(
         "batch_window_milliseconds": 10,
         "request_deadline_seconds": 120.0,
     }
-    retrieval_profiles = (
-        "configs/dev.yaml",
-        "configs/external-editor.example.yaml",
-        "configs/external-knowledge.example.yaml",
-        "configs/external-openai-images.example.yaml",
-        "configs/external-qwen.example.yaml",
-        "configs/external-sam3.example.yaml",
-        "configs/external-sglang-qwen-image-2-1.example.yaml",
-        "configs/external-vllm-omni-flux2-klein-9b.example.yaml",
-        "configs/external-vllm-omni-flux2-klein.example.yaml",
-        "configs/flux2-klein-native-mask.example.yaml",
-        "configs/linux-h200.yaml",
-        "configs/qwen-image-2-1.example.yaml",
-        "configs/r1-c06-three-route-evaluation.example.yaml",
-        "configs/r1-gemini-planner-e2e.example.yaml",
-        "configs/r1-private-flux-evaluation.example.yaml",
-        "configs/r1-white-mug-e2e.example.yaml",
-        "configs/vlm-llamacpp.example.yaml",
-        "configs/vlm-sglang.example.yaml",
-        "configs/vlm-vllm.example.yaml",
-    )
-    former_retrieval_defaults = RetrievalSettings().model_dump(mode="python")
     for config_name in sam_profiles:
         settings = load_runtime_settings(config_name, project_root).settings
         assert {key: getattr(settings.segmentation, key) for key in former_sam_defaults} == (
             former_sam_defaults
         )
-    for config_name in retrieval_profiles:
-        if config_name in NONCOMPOSABLE_TRACKED_PROFILES:
-            raw = yaml.safe_load((project_root / config_name).read_text(encoding="utf-8"))
-            assert raw["retrieval"] == former_retrieval_defaults
-            continue
-        settings = load_runtime_settings(config_name, project_root).settings
-        assert settings.retrieval.model_dump(mode="python") == former_retrieval_defaults
 
 
 def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> None:

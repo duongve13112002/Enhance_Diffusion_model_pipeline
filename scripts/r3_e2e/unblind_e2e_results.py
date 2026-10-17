@@ -25,6 +25,17 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from image_correction.vlm_arm import (
+    ARM_HAIKU_BANNER,
+    ARM_HAIKU_PRIMARY,
+    ARM_UNLABELLED,
+    RunArmError,
+    arm_of,
+    arm_roles_of,
+    bound_identity,
+    run_arm_identity,
+)
+
 if TYPE_CHECKING or __package__:
     from .tool_config import reserved_component
 else:
@@ -649,12 +660,160 @@ def compute_protocol_metrics(
     return metrics
 
 
+def verify_arm_bindings(hidden_identities: Any, root: Path) -> None:
+    """Re-read every case's run record and refuse a key that disagrees with it (decision 412).
+
+    The key states each case's arm, role table and ``run_directory``; the run directory's
+    ``vlm-arm.json`` and ``run-summary.json`` are the authority. A key that omits the label of a
+    run that recorded one, that contradicts it, or that labels a case with no run behind it is
+    refused, so a labelled run is never reported as the single legacy result.
+    """
+
+    if not isinstance(hidden_identities, dict):
+        return
+    for cid, identity in hidden_identities.items():
+        if not isinstance(identity, dict):
+            continue
+        try:
+            label = arm_of(identity)
+        except ValueError:
+            raise ValidationError(
+                f"Case '{cid}': hidden_arm_identity.vlm_arm is not a known arm."
+            ) from None
+        declared = identity.get("run_directory")
+        if declared is None and label != ARM_UNLABELLED:
+            raise ValidationError(f"Case '{cid}': a labelled case needs its run_directory.")
+        if declared is not None and (not isinstance(declared, str) or not declared.strip()):
+            raise ValidationError(f"Case '{cid}': run_directory must be text.")
+        try:
+            run_arm = (
+                None
+                if declared is None
+                else run_arm_identity(validate_path_containment(root / declared, root), cid)
+            )
+            bound_identity(identity, run_arm, require_claim=True)
+        except RunArmError as error:
+            raise ValidationError(f"Case '{cid}': {error}.") from None
+        except PathContainmentError:
+            raise ValidationError(f"Case '{cid}': run_directory is refused.") from None
+
+
+def partition_cases_by_arm(
+    unblinded_cases: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Split the unblinded cases by the VLM arm their private key names (decision 412).
+
+    A case without a label is ``unlabelled_legacy``, never inferred as any arm; an unknown label
+    is refused. The partitions are evaluated one by one and never pooled.
+    """
+
+    partitions: dict[str, list[dict[str, Any]]] = {}
+    for case in unblinded_cases:
+        try:
+            arm = arm_of(case.get("hidden_arm_identity", {}))
+        except ValueError:
+            raise ValidationError(
+                f"Case '{case.get('case_id')}': hidden_arm_identity.vlm_arm is not a known arm."
+            ) from None
+        partitions.setdefault(arm, []).append(case)
+    return dict(sorted(partitions.items()))
+
+
+def arm_role_table(arm_cases: list[dict[str, Any]]) -> list[dict[str, str | None]] | None:
+    """The role-to-provider table of one arm, identical across its cases, else ``None``.
+
+    The report prints it so a Haiku result is never read as an all-cloud pipeline: only the
+    merged VLM role moves, and the table names who answered each role.
+    """
+
+    tables = set()
+    for case in arm_cases:
+        try:
+            tables.add(arm_roles_of(case.get("hidden_arm_identity", {})))
+        except ValueError:
+            raise ValidationError(
+                f"Case '{case.get('case_id')}': hidden_arm_identity.vlm_roles is not a role table."
+            ) from None
+    if len(tables) > 1:
+        raise ValidationError("The cases of one VLM arm record different role tables.")
+    table = next(iter(tables), None)
+    if table is None:
+        return None
+    return [{"role": role, "provider": provider, "model": model} for role, provider, model in table]
+
+
+def _role_table_lines(roles: list[dict[str, str | None]] | None, *, required: bool) -> list[str]:
+    if roles is None:
+        if not required:
+            return []
+        return ["- **Role-to-provider table**: not recorded in the case identities."]
+    lines = ["", "| VLM role | Provider | Model |", "|---|---|---|"]
+    lines.extend(
+        f"| {row['role']} | {row['provider']} | {row['model'] or 'n/a'} |" for row in roles
+    )
+    return lines
+
+
+def generate_arm_report(
+    arms: dict[str, dict[str, Any]],
+    rater_id: str,
+    seed: int,
+    page_version: str,
+    timestamp: str,
+) -> str:
+    """One section per VLM arm, each with its own metrics; there is no pooled result.
+
+    The Haiku arm carries its fixed banner and an exploratory notice: its sample is the
+    pre-registered window of at most the granted calls, so its gate statuses are information
+    and assert no qualification.
+    """
+
+    lines = [
+        "# R3-E2E Quality Acceptance Audit Report by VLM arm",
+        "",
+        "Each arm below is evaluated on its own cases; no pooled rate is computed.",
+        "",
+    ]
+    for arm, data in arms.items():
+        preface: list[str] = [f"- **Cases in this arm**: {data['n_cases']}"]
+        if arm == ARM_HAIKU_PRIMARY:
+            preface = [
+                f"**{ARM_HAIKU_BANNER}**",
+                "",
+                *preface,
+                (
+                    "- **Exploratory sample**: the cases of a pre-registered window of at most "
+                    "the granted calls; every gate status below is information only and no "
+                    "R-261 qualification is asserted. Failed arm jobs stay in the run "
+                    "summary's `cases_total`."
+                ),
+            ]
+        elif arm == ARM_UNLABELLED:
+            preface.append("- **Unlabelled legacy evidence**: it carries no VLM arm label.")
+        preface.extend(_role_table_lines(data.get("roles"), required=arm == ARM_HAIKU_PRIMARY))
+        lines.append(
+            generate_markdown_report(
+                data["metrics"],
+                rater_id,
+                seed,
+                page_version,
+                timestamp,
+                heading=f"# Arm: {arm}",
+                preface=preface,
+            )
+        )
+        lines.append("")
+    return "\n".join(lines)
+
+
 def generate_markdown_report(
     metrics: dict[str, dict[str, Any]],
     rater_id: str,
     seed: int,
     page_version: str,
     timestamp: str,
+    heading: str = "# R3-E2E Quality Acceptance Audit Report",
+    preface: list[str] | None = None,
 ) -> str:
     """Format evaluation metrics into an audit-ready Markdown report.
 
@@ -672,8 +831,9 @@ def generate_markdown_report(
         Formatted markdown string.
     """
     lines = [
-        "# R3-E2E Quality Acceptance Audit Report",
+        heading,
         "",
+        *([*preface, ""] if preface else []),
         f"- **Evaluator**: {rater_id}",
         f"- **Randomization Seed**: {seed}",
         f"- **Page Version**: {page_version}",
@@ -827,6 +987,9 @@ def unblind_and_evaluate(
         with open(res_prompts, encoding="utf-8") as f:
             prompts_data = json.load(f)
 
+    # Decision 412: the arm of every case is re-read from its run directory before any report.
+    verify_arm_bindings(blinding_key.get("hidden_arm_identity", {}), effective_root)
+
     # Stages 1, 2, 3 Verifications
     verify_evaluation_integrity(
         rater_data=rater_data,
@@ -840,27 +1003,46 @@ def unblind_and_evaluate(
         blinding_key=blinding_key,
     )
 
-    # Stage 5: Metric Computations
-    metrics = compute_protocol_metrics(unblinded_cases, prompts_data)
-
-    report_markdown = generate_markdown_report(
-        metrics=metrics,
-        rater_id=rater_data.get("rater_id", "user"),
-        seed=blinding_key["seed"],
-        page_version=blinding_key["page_version"],
-        timestamp=rater_data.get("timestamp", ""),
-    )
-
-    unblinded_payload = {
-        "metadata": {
-            "page_version": blinding_key["page_version"],
-            "seed": blinding_key.get("seed"),
-            "timestamp": rater_data.get("timestamp"),
-            "rater_id": rater_data.get("rater_id"),
-        },
-        "metrics": metrics,
-        "cases": unblinded_cases,
+    # Stage 5: Metric Computations, one VLM arm at a time (decision 412): never pooled.
+    partitions = partition_cases_by_arm(unblinded_cases)
+    metadata = {
+        "page_version": blinding_key["page_version"],
+        "seed": blinding_key.get("seed"),
+        "timestamp": rater_data.get("timestamp"),
+        "rater_id": rater_data.get("rater_id"),
     }
+    unblinded_payload: dict[str, Any]
+    if set(partitions) <= {ARM_UNLABELLED}:
+        metrics = compute_protocol_metrics(unblinded_cases, prompts_data)
+        report_markdown = generate_markdown_report(
+            metrics=metrics,
+            rater_id=rater_data.get("rater_id", "user"),
+            seed=blinding_key["seed"],
+            page_version=blinding_key["page_version"],
+            timestamp=rater_data.get("timestamp", ""),
+        )
+        unblinded_payload = {"metadata": metadata, "metrics": metrics, "cases": unblinded_cases}
+    else:
+        arm_results: dict[str, dict[str, Any]] = {}
+        for arm, arm_cases in partitions.items():
+            case_ids = {case["case_id"] for case in arm_cases}
+            arm_results[arm] = {
+                "n_cases": len(arm_cases),
+                "exploratory": arm == ARM_HAIKU_PRIMARY,
+                "roles": arm_role_table(arm_cases),
+                "metrics": compute_protocol_metrics(
+                    arm_cases, [item for item in prompts_data if item.get("id") in case_ids]
+                ),
+            }
+        report_markdown = generate_arm_report(
+            arm_results,
+            rater_id=rater_data.get("rater_id", "user"),
+            seed=blinding_key["seed"],
+            page_version=blinding_key["page_version"],
+            timestamp=rater_data.get("timestamp", ""),
+        )
+        # No top-level "metrics": a pooled result across arms does not exist.
+        unblinded_payload = {"metadata": metadata, "arms": arm_results, "cases": unblinded_cases}
 
     if include_add_review:
         if evaluation_config is None:

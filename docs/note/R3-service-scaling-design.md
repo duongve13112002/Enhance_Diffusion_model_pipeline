@@ -47,6 +47,8 @@ One shape for every service, taken from the OCR front; other services adopt it a
 | DINO | 503 on cleanup fault/closed | none | `lifecycle` snapshot | no | no | `dino_server.py:230-260` |
 | Knowledge | 503 + SQLite identity | none | none | no | no | `knowledge_api.py:811-844` |
 
+**Closed by S1 (2026-10-17, code inspection and CPU tests only):** all eight services now carry public `/health`, keyed `/ready`, the `signals` block (`replicable`, capacity) and `Retry-After`, with signal routes outside the cap. The table above is the pre-S1 gap. Wire and reasons: [contracts/README.md](../../contracts/README.md) (`service-signals/1`). Knowledge still has no service-info route (block through `/ready`); `starting`, drain and measured cold starts remain S2/S6.
+
 ## 3. Per-service lifecycle, resources, concurrency (item 1)
 
 "Resources today" is the audit note's finding; the new `resources` block (decision 366) is not yet in code.

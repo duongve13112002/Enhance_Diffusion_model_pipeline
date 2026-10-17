@@ -26,7 +26,9 @@ from .model_artifacts import (
 from .paths import ProjectPaths
 from .reranker import RerankerServiceSettings
 
-# Artifact-bound: the approved immutable snapshot identity.
+# Artifact-bound: the approved immutable snapshot identity; the family names the scoring
+# implementation (the Qwen3 yes/no logit protocol) that this snapshot belongs to.
+QWEN3_RERANKER_FAMILY = "qwen3_reranker"
 QWEN3_RERANKER_MODEL = "Qwen/Qwen3-Reranker-0.6B"
 QWEN3_RERANKER_REVISION = "e61197ed45024b0ed8a2d74b80b4d909f1255473"
 QWEN3_RERANKER_MANIFEST_PATH = (
@@ -83,7 +85,8 @@ def verify_qwen3_reranker_snapshot(
     try:
         identity = settings.identity
         if (
-            identity.model != QWEN3_RERANKER_MODEL
+            identity.family != QWEN3_RERANKER_FAMILY
+            or identity.model != QWEN3_RERANKER_MODEL
             or identity.revision != QWEN3_RERANKER_REVISION
             or settings.allow_download is not False
             or settings.manifest_sha256 != QWEN3_RERANKER_MANIFEST_SHA256

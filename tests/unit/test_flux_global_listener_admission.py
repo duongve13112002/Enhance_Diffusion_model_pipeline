@@ -29,6 +29,8 @@ from test_local_editor import png
 
 from image_correction.editor_client import _request_metadata
 from image_correction.editor_service import create_editor_app
+from image_correction.service_signal_front import SignalContext, SignalPolicy
+from image_correction.service_signals import Replication
 
 OVERLOADED = "overloaded"
 
@@ -43,11 +45,14 @@ def _alpha_mask(size: int = 16) -> bytes:
     return buffer.getvalue()
 
 
-def _app(project_tmp: Path, pipe: RegularPipeline) -> tuple[Any, Any]:
+def _app(
+    project_tmp: Path, pipe: RegularPipeline, signals: SignalContext | None = None
+) -> tuple[Any, Any]:
     core = backend(project_tmp, pipe)
     managed = service(core)
     app = create_editor_app(
         managed,
+        signals=signals,
         images_edit=SimpleNamespace(
             mask_encoding="openai_alpha", extension_fields=("seed", "strength")
         ),
@@ -178,6 +183,40 @@ def test_a_global_edit_is_not_refused_by_native_mask_traffic(project_tmp: Path) 
                 pipe.release.set()
                 results = await asyncio.gather(native, glob)
                 assert all(item.status_code != 429 for item in results)
+        finally:
+            pipe.release.set()
+            managed.close(timeout_seconds=30)
+
+    asyncio.run(run())
+
+
+def test_ready_counts_the_taken_global_slot_against_the_free_requests(project_tmp: Path) -> None:
+    """S1 fix round 1 (F6): the capacity-one projection narrows ``requests_free`` of ``/ready``."""
+
+    async def run() -> None:
+        pipe = RegularPipeline()
+        pipe.entered, pipe.release = threading.Event(), threading.Event()
+        signals = SignalContext(SignalPolicy(7, False, False), Replication(True, ()))
+        app, managed = _app(project_tmp, pipe, signals)
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                idle = (await client.get("/ready")).json()
+                assert (idle["requests_limit"], idle["requests_free"]) == (2, 2)
+                held = asyncio.create_task(
+                    client.post("/v1/images/edits", **_global_form(managed, "held"))
+                )
+                assert await asyncio.to_thread(pipe.entered.wait, 30)
+                # The endpoint still has a slot, but a global edit would be refused: no room.
+                full = (await client.get("/ready")).json()
+                assert _active((await client.get("/v1/service-info")).json()) == 1
+                assert (full["requests_active"], full["requests_free"]) == (2, 0)
+                assert full["saturated"] is True and full["ready"] is True
+                pipe.release.set()
+                assert (await held).status_code == 200
+                after = (await client.get("/ready")).json()
+                assert (after["requests_active"], after["requests_free"]) == (0, 2)
         finally:
             pipe.release.set()
             managed.close(timeout_seconds=30)

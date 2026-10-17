@@ -81,7 +81,6 @@ def make_store(
             max_read_records=2_000,
             max_read_connections=3,
             max_write_connections=2,
-            failed_import_blob_policy="retain_content_addressed",
             sqlite_policy=TEST_SQLITE_POLICY,
         ),
     )
