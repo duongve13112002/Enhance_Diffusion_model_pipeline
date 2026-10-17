@@ -386,8 +386,9 @@ class ClaudeUsdBudget(ClaudeConfigModel):
 class ClaudeEscalationBudget(ClaudeConfigModel):
     max_calls_per_job: StrictInt = Field(ge=1)
     # The user's limit of escalation calls per API key in a rolling 24 h (decision 296a, 312c).
-    # Hosts sharing one key (8 GB 15, H200 10) split it, so their shares must sum to at most
-    # this value; the ledger of one host counts only its own rows. The USD guard is separate.
+    # Hosts sharing one key split it, so their shares should sum to at most this value (an
+    # operator rule, not enforced: the ledger of one host counts only its own rows; profiles name
+    # the shares, decision 423 gives the 8 GB host the whole key for its run). USD is separate.
     max_calls_per_key_per_day: StrictInt = Field(ge=1)
     # This host's share of the per-key ceiling.
     max_calls_per_day: StrictInt = Field(ge=1)
