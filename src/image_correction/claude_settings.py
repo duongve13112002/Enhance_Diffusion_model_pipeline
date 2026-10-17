@@ -302,7 +302,10 @@ def _usd_amount(value: object) -> float:
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("Claude USD amounts must be numbers")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError("Claude USD amounts must be finite and not negative") from None
     if not math.isfinite(number) or number < 0:
         raise ValueError("Claude USD amounts must be finite and not negative")
     return number

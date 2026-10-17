@@ -279,6 +279,26 @@ Every changed row is a validated profile value whose schema is the pydantic mode
 | SDXL setup error | n/a | message names the class | n/a | `test_sdxl_allocator_cap_failures_are_typed_editor_errors` | none |
 | Evidence scopes | n/a | `wait_limits.py` in six scope lists | n/a | `test_evidence_hash_scopes` | none |
 
+## Fix round 2 (review 2, Sonnet RETURN; uncommitted on `f96a317b`)
+
+Class (130): a now-unbounded int or float reaches a Python or C sink with a narrower domain. Sink cap by mechanism, never a profile ceiling.
+
+| Finding | Fix | Test (fails without it) |
+|---|---|---|
+| F1 P2 `islice` stop at `managed_embeddings` (texts, images), `openai_embeddings`; P3 `knowledge_infor_import` x2 | `wait_limits.bounded_ssize` (`sys.maxsize`) around every `limit + 1` stop; `rg "islice\(" src` swept: 5 sites, all fixed | `test_sink_caps_round2` behavioural at `2**63 - 1`, `2**63`, `10**400` plus an AST ledger over `src` (M1, M2, M8 killed) |
+| P3 `ZipExtFile.read(max_asset_bytes + 1)` | same helper; sweep of `.read(x + 1)`: the other four are `vast_host` module constants (`MAX_*`, ledger-exempt, not profile values) | the `knowledge_import.py` ledger exemption in `test_int_ceilings` is removed (M3 killed by the ledger); zip test at `2**63`, `10**400` |
+| P3 huge int in a float field -> raw `OverflowError` | root cause is `float(value)` in `claude_settings._usd_amount` (12 USD price and credit fields in `dev.yaml`, reproduced by a load fuzz of `dev.yaml`/`linux-h200.yaml` float leaves); pydantic float fields already give `ValidationError`. Fixed there and in `load_runtime_settings` (`OverflowError` joins `ValueError`, `TypeError`) | `_usd_amount(10**400)`, a `dev.yaml` copy with `10**400` price -> `ConfigurationError`, loader mapping test (M4, M5 killed) |
+| P3 DINO `rgb_mean`/`rgb_std` accept inf and NaN | `config._FiniteFloat` (`allow_inf_nan=False`) | nan, inf, -inf at each position (M6 killed) |
+| P3 `cpu_threads` into `torch.set_num_threads` | `bounded_int32` at 11 call sites in `dino_backend`, `editor_worker` (3x2), `sam3_worker` (2), both embedding backends; `ocr_worker_core` inline `min(..., 2**31 - 1)` (no package imports); the review named 1 site, the sweep found 8 files | AST ledger over `src` (M7 killed) |
+| P3 wait-style `inf` | documented as `configurable` (`bounded_wait` caps it): `wait_limits.bounded_wait` docstring and the note table | n/a |
+| Stale test found while running focused files | `test_openai_embeddings` still asserted the `65_536` dimension ceiling that the sweep removed; it now asserts a 65,537 vector passes within `max_response_bytes` | itself |
+| `preservation_mode` failure on `configs/evaluation/*.yaml` | pre-existing, not a sweep regression: the gate in `load_runtime_settings` (`"policy" in raw or service_profile in {None, "correction"}`) is byte-identical at `13673972`, no `configs/evaluation` file changed, and those files are experiment descriptions, not runtime profiles. The base load itself is `not_run` (`git archive` is denied for workers) | n/a |
+
+Checks: new file 29 tests; focused set (`test_sink_caps_round2`, `test_int_ceilings`, `test_float_ceilings`, `test_claude_config`, `test_config`, DINO, editor/SAM/OCR worker, embedding backends, knowledge import/infor, managed and OpenAI embeddings) 1894 passed after the stale-test fix, then the 4 touched files re-run 1002 passed. Ruff check and format: clean; mypy on the 13 changed `src` files plus the new test: no issues. Mutants 8 of 8 killed (M5 only by the loader-mapping test: the `claude_settings` fix covers the price path on its own).
+
+Changed `src` (requalification list): `wait_limits.py`, `knowledge_infor_import.py`, `managed_embeddings.py`, `openai_embeddings.py`, `knowledge_import.py`, `claude_settings.py`, `config.py`, `dino_backend.py`, `editor_worker.py`, `sam3_worker.py`, `ocr_worker_core.py`, `embedding_gemma2_backend.py`, `qwen_embedding_backend.py`. Tests: new `tests/unit/test_sink_caps_round2.py`; edited `test_int_ceilings.py`, `test_openai_embeddings.py`. Docs: `docs/note/R3-CEILING-SWEEP.md` table.
+
+Configuration audit delta: no new profile field; the sink caps are `protocol-bound` (`sys.maxsize`, C `int`), the `_FiniteFloat` refusal is a validation tightening with a refusal test, wait-style `inf` is `configurable`.
 
 ## Handoff
 

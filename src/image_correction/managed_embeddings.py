@@ -36,6 +36,7 @@ from image_correction.openai_embeddings import EmbeddingBatchResult
 from image_correction.resource_settings import ResourceSettings
 from image_correction.resources import validate_inprocess_embedding_precision
 from image_correction.service_cold_start import LoadReading
+from image_correction.wait_limits import bounded_ssize
 
 QWEN3_EMBEDDING_MODEL: Literal["Qwen/Qwen3-Embedding-0.6B"] = "Qwen/Qwen3-Embedding-0.6B"
 QWEN3_EMBEDDING_REVISION: Literal["97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"] = (
@@ -431,7 +432,7 @@ class ManagedEmbeddingService:
                 "Embedding input must be a sequence of strings.",
             )
         try:
-            texts = tuple(islice(input_texts, self._settings.max_batch_inputs + 1))
+            texts = tuple(islice(input_texts, bounded_ssize(self._settings.max_batch_inputs + 1)))
         except Exception:
             raise ManagedEmbeddingError(
                 "managed_embedding_invalid_input",
@@ -471,7 +472,7 @@ class ManagedEmbeddingService:
                 "Embedding images must be a sequence of decoded images.",
             )
         try:
-            values = tuple(islice(images, self._settings.max_batch_inputs + 1))
+            values = tuple(islice(images, bounded_ssize(self._settings.max_batch_inputs + 1)))
         except Exception:
             raise ManagedEmbeddingError(
                 "managed_embedding_invalid_input",

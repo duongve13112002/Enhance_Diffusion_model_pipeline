@@ -201,8 +201,9 @@ def test_read_at_most_reads_in_bounded_chunks() -> None:
 
 
 def test_a_zip_member_read_does_not_preallocate_the_requested_size(tmp_path: Path) -> None:
-    # ``knowledge_import`` reads ``archive.open(member).read(limit + 1)``: ZipExtFile reads in
-    # chunks bounded by the member's compressed size, so it needs no ``read_at_most``.
+    # ``knowledge_import`` reads ``archive.open(member).read(bounded_ssize(limit + 1))``:
+    # ZipExtFile reads in chunks bounded by the member's compressed size, so it needs no
+    # ``read_at_most``, but ``read`` itself refuses a size above ``sys.maxsize`` (round 2).
     archive_path = tmp_path / "bundle.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:
         archive.writestr("a", b"z" * 100)
@@ -213,7 +214,6 @@ def test_a_zip_member_read_does_not_preallocate_the_requested_size(tmp_path: Pat
 _SRC = Path(importlib.import_module("image_correction").__file__ or "").resolve().parent
 _READ_EXEMPT = {
     "vast_host.py": "rental-host module with its own validators (ledger-exempt, Sweep-2 candidate)",
-    "knowledge_import.py": "ZipExtFile.read is bounded by the member size (test above)",
 }
 
 

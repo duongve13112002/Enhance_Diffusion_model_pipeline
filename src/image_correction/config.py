@@ -487,6 +487,10 @@ class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
         return result
 
 
+# A float that refuses NaN and infinity, for tuple elements that cannot carry ``Field`` directly.
+_FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
+
+
 class ConfigurationError(ValueError):
     """Raised when configuration cannot be loaded without changing its meaning."""
 
@@ -5566,8 +5570,8 @@ class DinoSettings(FrozenConfigModel):
     norm_epsilon: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     output_format: Literal["pooled", "patch_tokens"]
     preprocessing_mode: Literal["processor", "native"]
-    rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
-    rgb_std: tuple[StrictFloat, StrictFloat, StrictFloat]
+    rgb_mean: tuple[_FiniteFloat, _FiniteFloat, _FiniteFloat]
+    rgb_std: tuple[_FiniteFloat, _FiniteFloat, _FiniteFloat]
     # Devices, workers, CPU threads, RAM and per-GPU VRAM budgets live in ``resources``; the
     # shape enforces the DINO capability tables above (one worker per device slot,
     # allocator-fraction cap, unload on drain with an allocator-zero proof).
@@ -12307,7 +12311,9 @@ def load_runtime_settings(
     try:
         settings = RuntimeSettings.model_validate(raw)
         resolved = resolve_runtime_settings(settings, project_paths.root)
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, OverflowError) as error:
+        # OverflowError: an int beyond the float range met a custom ``float()`` or float
+        # comparison in a validator; it is a refused value like any other.
         raise ConfigurationError("configuration did not pass validation") from error
     return replace(resolved, config_path=resolved_config)
 

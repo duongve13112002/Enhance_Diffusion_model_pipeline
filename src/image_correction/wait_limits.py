@@ -15,6 +15,7 @@ into a SQLite statement.
 
 from __future__ import annotations
 
+import sys
 import threading
 from typing import Final, overload
 
@@ -38,7 +39,9 @@ def bounded_wait(seconds: float | None) -> float | None:
     """The wait that the platform can honour: ``seconds`` capped at ``WAIT_PLATFORM_MAX_SECONDS``.
 
     ``None`` (wait without a limit) is returned unchanged. A NaN passes through (``min`` keeps its
-    first argument) so the sink reports it; the settings models already refuse NaN and infinity.
+    first argument) so the sink reports it; the settings models refuse NaN. A few wait-style
+    fields (DINO and OCR batch windows and timeouts, the OCR GPU lease timeout) still admit
+    infinity on purpose: it means "wait as long as the platform allows" and is capped here.
     """
 
     if seconds is None:
@@ -74,6 +77,17 @@ def bounded_int32(value: int) -> int:
     """``value`` capped at the largest C ``int`` (a limit, backlog or millisecond count)."""
 
     return min(value, INT32_MAX)
+
+
+def bounded_ssize(value: int) -> int:
+    """``value`` capped at ``sys.maxsize``, the largest count ``islice`` and ``read`` accept.
+
+    ``islice(..., stop)`` raises ``ValueError`` and ``IO.read(size)`` raises ``OverflowError`` above
+    it (measured on CPython 3.12). No sequence or stream holds more items or bytes than that, so the
+    cap never changes a result: a capped ``limit + 1`` probe can only mean "read everything".
+    """
+
+    return min(value, sys.maxsize)
 
 
 def milliseconds_to_seconds(milliseconds: int) -> float:

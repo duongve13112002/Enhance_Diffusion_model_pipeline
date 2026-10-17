@@ -12,6 +12,7 @@ from typing import BinaryIO
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .sam3_process_ownership import establish_linux_parent_death
+from .wait_limits import bounded_int32
 
 
 class WorkerSetupError(RuntimeError):
@@ -111,8 +112,8 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         initialize_owned_torch_precision((config.adapter.allow_tf32,), "sam3_worker")
         import torch
 
-        torch.set_num_threads(config.cpu_threads)
-        torch.set_num_interop_threads(config.cpu_threads)
+        torch.set_num_threads(bounded_int32(config.cpu_threads))
+        torch.set_num_interop_threads(bounded_int32(config.cpu_threads))
         adapter = Sam3Adapter(config.adapter)
         # Import, weight load and device placement are complete: the parent's startup
         # deadline ends here and its inference deadline begins.

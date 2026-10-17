@@ -36,7 +36,7 @@ from image_correction.openai_transport_safety import (
 from image_correction.outbound_tls import client_verify, require_https_for_bundle
 from image_correction.qwen_client import CredentialProvider, validate_base_url
 from image_correction.sdk_dispatch import AsyncSdkDispatcher, SyncSdkDispatcher, build_sdk_pool
-from image_correction.wait_limits import bounded_wait
+from image_correction.wait_limits import bounded_ssize, bounded_wait
 
 OPENAI_EMBEDDINGS_PROTOCOL: Literal["openai_embeddings"] = "openai_embeddings"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
@@ -1184,7 +1184,7 @@ def _validate_embedding_inputs(
     if isinstance(input_texts, (str, bytes)) or not isinstance(input_texts, Sequence):
         raise TypeError("input_texts must be a sequence of strings")
     try:
-        texts = tuple(islice(iter(input_texts), config.max_batch_size + 1))
+        texts = tuple(islice(iter(input_texts), bounded_ssize(config.max_batch_size + 1)))
     except Exception:
         raise OpenAIEmbeddingError(
             "embedding_input_invalid",
