@@ -123,3 +123,45 @@ Platform: Windows, CPU only. All GPU behaviour (allocator caps against a real de
 ## READY or RETURN
 
 **RETURN.** F1 and F2 are reproduced P2 defects with a concrete wrong outcome (unstructured crash on a probe failure; red CI). Re-review only the delta: the F1 wrapping with its two tests, the F2 doubles with the fraction assertion, and the F4 paragraphs. F3, F5 and F6 are residual or report edits.
+
+## Delta review (fix round 1)
+
+Reviewer: Sonnet 5.5, fresh, single pass, decision 112 step 4. Scope: `git diff b9f81091 HEAD` (20 paths). Platform Windows, CPU only; every GPU or real-driver behaviour is `not_run`.
+
+**Verdict: READY.** No new finding at any severity.
+
+| ID | Verdict | Evidence |
+|---|---|---|
+| F1 | fixed | `qwen_service.py:267-273` `_inventory` turns `ResourceProbeError` into `QwenSizingError("resource_limited")` (`QwenSizingError` derives from `QwenServiceError`, `:241`); `admit()` (`:278`) and `verify()` (`:297`) both call it, so the callers that catch the family (`vlm_gateway`, `qwen_requirement_provider`, `merged_vlm_service`) see one type. In `start()` the `except BaseException` block (`:631`) overwrites `startup_reason` from `error.reason`, so a probe failure after readiness reads `resource_limited`, not `vlm_budget_exceeded`; `_stop_locked` runs before the re-raise. New test `test_a_failing_resource_probe_is_a_sizing_error_and_stops_the_child[1,2]` asserts type, reason, spawn count 0 or 1, `running` false and events `["terminate", "wait:0.5"]`. |
+| F2 | fixed | `tests/support/precision.py` `cuda_allocator_double` is a labelled test double with the three methods the cap calls (`memory_allocated`, `get_device_properties(...).total_memory`, `set_per_process_memory_fraction`) in the torch signatures. It is used in all four `test_local_editor.py` doubles and in the three files the author found (`test_r3a1_prompt_settings`, `test_images_edit_transport`, `test_editor_step_telemetry`). `test_sprint4_failure_contracts.py` payload now carries the two budget keys. New assertion `fractions == [(7 / 8, 0)]` pins the cap before the pipeline loads. |
+| F3 | fixed | wording in `implementation-notes.md`, `configs/README.md` (editors bullet) and the task file; H200 FLUX named a new, unmeasured admission. |
+| F4 | fixed | `docs/editors.md:117` and `configs/README.md:183` now describe refuse-only admission (RAM budget x workers, per-GPU budget + reserve, no minimum, fraction or clamp) and agree with the removed-keys bullet (`configs/README.md:244`). |
+| F5 | fixed | SDXL qualification (`sdxl-base`) and concurrency (`sdxl-service`) scopes added to the U11 list and to `implementation-notes.md` (list edit only; fail-closed behaviour unchanged). |
+| F6 | fixed | 72 MiB margin labelled in `dev.yaml` (value unchanged), `configs/README.md` and `implementation-notes.md`. |
+
+**F1 class sweep (every B3 admission or probe path raises the domain error its callers catch): holds.**
+
+- VLM `admit` and `verify`: typed (above). `discover_resource_inventory` raises only `ResourceProbeError` for runtime failures (`probe_nvidia_gpu_memory` wraps `OSError`, `SubprocessError` and `Exception`; host probe wraps `Exception`). The remaining `ValueError` and `TypeError` come from a non-positive or non-numeric timeout or a non-bool selector, which the profile validator already refuses (programming errors, not runtime states).
+- SAM 3 RAM admission (`admit_worker_ram`): `ResourceProbeError` was already typed `setup_required`. SAM 3 cap (`sam3_adapter.py:152-190`): the query pair and the set-fraction plus `mem_get_info` pair are wrapped for `RuntimeError`, `ValueError` and `AssertionError` into `Sam3AdapterError("setup_required")` with fixed text (test asserts the driver text is absent). The `AdmissionError` branch still maps to `out_of_memory`. `torch.cuda.OutOfMemoryError` and `AcceleratorError` are `RuntimeError` subclasses, so they are covered. Loader order is unchanged (`validate_device_dtype`, RAM, cap, `from_pretrained`).
+- SDXL `_cap_allocator`: any CUDA query error reaches the loader's `except Exception` and becomes `LocalEditorError("setup_required")` after `unload()`; an `AdmissionError` or a non-empty allocator is `resource_limited`. New test `test_sdxl_allocator_cap_failures_are_typed_editor_errors` covers all three and asserts the pipeline loader is never called.
+- Count dump: a budget-less GPU is `DumpRunError` (existing test); CUDA failures arrive as `Sam3AdapterError` through the same loader.
+- Editor envelope (`editor_service.py:1481`): startup path with its own handling (unchanged from round one).
+
+**Shared double.** `cuda_allocator_double` is labelled as a test double, lives under `tests/support`, touches no device, and does not hide a real-path defect: the cap's three calls are exercised with the real torch names; the failure paths (query error, 4 GiB board, retained allocation) are covered by separate tests that override single members; the recorded fraction is asserted. It is never reported as GPU evidence.
+
+**Mutants (scratch copy `.tmp/b3-drev/mut`, `image_correction.__file__` verified under the copy's `src`, focused test `test_a_failing_resource_probe_...`):**
+
+| # | Mutant | Result |
+|---|---|---|
+| A | `verify` calls `self.inventory_probe(...)` directly (bypasses the wrapper) | killed (`[2]` fails with the raw `ResourceProbeError`) |
+| B | `_inventory` catches `ValueError` instead of `ResourceProbeError` | killed (`[1]` and `[2]` fail) |
+
+**Checks run once:** the seven changed test files (`test_b3_service_resources`, `test_sam3_adapter`, `test_local_editor`, `test_r3a1_prompt_settings`, `test_images_edit_transport`, `test_editor_step_telemetry`, `test_sprint4_failure_contracts`), `-n 2`, `test_slot`, worktree `src` on `pythonpath`, `ANTHROPIC_*` cleared: `337 passed in 19.42s`. A first launch of the same command produced no output and was killed at the 10-minute background limit (it waited in the slot queue; nothing had run, and no pytest process remained); the single rerun above is the evidence. The five F2 tests from round one are inside this run and pass.
+
+**Not run:** ruff, mypy, flake8 (author's checks), Hypothesis `explore` (no grammar changed), any GPU, network or `llama-server` behaviour, the full suite (CI is canonical), requalification of the stale SDXL evidence (GPU round).
+
+**Coverage (delta):** correctness of the wrappers, clean; failure-path typing across B3 paths, clean; lifecycle (child stopped on probe failure), clean; tests and double, clean; docs and wording, clean; configuration audit, unchanged (no new key, default or literal; reasons and codes reused).
+
+## READY or RETURN (fix round 1)
+
+**READY.** F1 and F2 (P2) are fixed and pinned by tests that two reviewer mutants kill; F3-F6 (P3) are fixed as described. No P0-P2 defect remains in the delta.
