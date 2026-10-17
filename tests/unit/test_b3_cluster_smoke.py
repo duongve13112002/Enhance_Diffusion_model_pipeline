@@ -3405,6 +3405,9 @@ def test_b3_effective_server_budget_field_overrides(
     for part in parts[:-1]:
         section = section[part]
     section[parts[-1]] = value
+    # A longer served deadline needs a drain at least as long (S2).
+    scaling = raw["scaling"]
+    scaling["drain_deadline_seconds"] = max(scaling["drain_deadline_seconds"], int(value))
     if service == "editor":
         raw["editor"]["local_services"]["sdxl"][parts[-1]] = value
     if field == "embedding.api.cleanup_timeout_seconds":
@@ -3943,6 +3946,7 @@ def test_b3_service_deadline_overrides_preserve_coupled_budgets(root: Path) -> N
         embedding = overlays["embedding"].raw
         embedding["embedding"]["engine"]["request_timeout_seconds"] = 620.0
         embedding["embedding"]["api"]["request_timeout_seconds"] = 625.0
+        embedding["scaling"]["drain_deadline_seconds"] = 625
         service = RuntimeSettings.model_validate(embedding).embedding
         assert service is not None
         assert service.engine.request_timeout_seconds == 620.0

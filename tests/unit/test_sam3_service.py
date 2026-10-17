@@ -31,6 +31,7 @@ from image_correction.sam3_service import (
     Sam3ServiceConfig,
     sam3_service_from_settings,
 )
+from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
 from tests.config_factories import (
@@ -38,6 +39,7 @@ from tests.config_factories import (
     managed_segmentation_settings,
     verification_settings,
 )
+from tests.support.drain_checks import assert_draining_refusal, drain_finished
 
 
 def work_item(index: int) -> SamWorkItem:
@@ -469,6 +471,54 @@ async def test_sam3_signals_are_keyed_outside_the_cap_and_refusals_advise_retry(
     assert info.json()["signals"]["capacity"]["requests_limit"] == 2
     # The existing capacity key keeps its shape next to the new signals block.
     assert info.json()["capacity"]["max_concurrent_requests"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_drained_sam3_service_keeps_the_key_finishes_held_work_and_closes_proven() -> None:
+    """S2: the drain is keyed; an unkeyed caller learns nothing; the close is proven."""
+
+    gate = threading.Event()
+
+    class HeldAdapter(FakeAdapter):
+        def process_batch(self, items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]:
+            assert gate.wait(timeout=10)
+            return super().process_batch(items)
+
+    service = Sam3ManagedService(
+        replace(config(), request_deadline_seconds=20.0), lambda _: HeldAdapter()
+    )
+    drain = DrainController(deadline_seconds=30)
+    app = service_module.create_sam3_app(
+        service,
+        provenance=response(work_item(1)).provenance,
+        authorization_value=SIGNAL_KEY,
+        signals=SignalContext(SignalPolicy(13, False, False), Replication(True, ()), drain),
+    )
+    auth = {"Authorization": SIGNAL_KEY}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            held = asyncio.create_task(
+                client.post("/v1/segment", files=_segment_files(work_item(1)), headers=auth)
+            )
+            deadline = time.monotonic() + 10
+            while (await client.get("/ready", headers=auth)).json()["requests_active"] < 1:
+                assert time.monotonic() < deadline, "held request was never admitted"
+                await asyncio.sleep(0.01)
+            assert (await client.post("/v1/drain")).status_code == 401
+            assert (await client.post("/v1/drain", headers=auth)).status_code == 202
+            files = _segment_files(work_item(2))
+            assert_draining_refusal(await client.post("/v1/segment", files=files, headers=auth), 13)
+            unkeyed = await client.post("/v1/segment", files=_segment_files(work_item(3)))
+            assert unkeyed.status_code == 401
+            gate.set()
+            assert (await held).status_code == 200
+            await drain_finished(drain)
+    finally:
+        gate.set()
+        service.close()
+    assert drain.state == "closed"
 
 
 @pytest.mark.asyncio

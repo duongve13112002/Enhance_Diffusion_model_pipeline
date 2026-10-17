@@ -20,16 +20,21 @@ Fail-closed invariants:
 * With ``signals.ready_public`` the ``/ready`` body is exactly ``{"ready": bool}``; the
   capacity block stays behind the service key in ``/v1/service-info``.
 
-``starting`` and ``draining`` are states of the block, but uvicorn runs the lifespan startup
-before it binds the socket (``uvicorn/server.py`` ``startup``), so no HTTP-observable
-``starting`` exists in this batch; drain is batch S2. The cold-start fields are reported as
-unmeasured (``null`` and ``0``) until batch S6.
+* Drain (S2, :mod:`image_correction.service_drain`): once a drain is requested the source state
+  reads ``draining`` (then ``closed`` or ``failed``), every counted request is refused with 503
+  ``service_draining`` (:class:`DrainGate`), and the keyed ``POST /v1/drain`` starts it.
+
+``starting`` is a state of the block, but uvicorn runs the lifespan startup before it binds the
+socket (``uvicorn/server.py`` ``startup``), so no HTTP-observable ``starting`` exists yet. The
+cold-start fields are reported as unmeasured (``null`` and ``0``) until batch S6.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -40,6 +45,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from image_correction.config import RuntimeSettings, SignalsSettings
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.service_drain import (
+    DRAIN_CANCELLED_CODE,
+    DRAIN_PATH,
+    DRAINING_CODE,
+    DrainController,
+    DrainError,
+    DrainHooks,
+)
 from image_correction.service_signals import (
     SERVICE_SIGNALS_PROTOCOL,
     SERVICE_STARTING_CODE,
@@ -54,7 +67,7 @@ from image_correction.service_signals import (
 READY_REASONS = frozenset(
     {
         SERVICE_STARTING_CODE,
-        "service_draining",
+        DRAINING_CODE,
         "service_closed",
         "service_failed",
         "cleanup_failed",
@@ -71,6 +84,8 @@ _STATE_REASON: Mapping[str, str] = {
 TRANSIENT_503_CODES = frozenset(
     {
         *READY_REASONS,
+        # A request the drain cancelled at its deadline: another replica can take it.
+        DRAIN_CANCELLED_CODE,
         "service_busy",
         "service_shutting_down",
         "store_capacity_exhausted",
@@ -145,19 +160,35 @@ class SignalSource(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class SignalContext:
-    """What a composition hands an app factory: the profile policy and the replication."""
+    """What a composition hands an app factory: the profile policy, the replication and drain.
+
+    ``drain`` is the listener's :class:`DrainController`, built from
+    ``scaling.drain_deadline_seconds``. It is ``None`` only for an in-memory profile without the
+    key (test factories); such a composition cannot serve, because its default runner refuses
+    a listener without a drain (:func:`~image_correction.service_drain.draining_runner`).
+    """
 
     policy: SignalPolicy
     replication: Replication
+    drain: DrainController | None = None
 
     @classmethod
     def from_runtime(cls, settings: RuntimeSettings) -> SignalContext:
-        """From validated ``RuntimeSettings`` (its ``signals`` block and ``replication()``)."""
-        return cls(SignalPolicy.from_settings(settings.signals), settings.replication())
+        """From validated ``RuntimeSettings`` (``signals``, ``replication()``, ``scaling``)."""
+        deadline = settings.scaling.drain_deadline_seconds
+        return cls(
+            SignalPolicy.from_settings(settings.signals),
+            settings.replication(),
+            None if deadline is None else DrainController(deadline_seconds=deadline),
+        )
 
     def front(self, service: str, source: SignalSource) -> SignalFront:
         return SignalFront(
-            service=service, source=source, policy=self.policy, replication=self.replication
+            service=service,
+            source=source,
+            policy=self.policy,
+            replication=self.replication,
+            drain=self.drain,
         )
 
 
@@ -173,8 +204,15 @@ class ActiveRequests:
 
 
 def is_signal_request(scope: Scope) -> bool:
-    """A ``GET``/``HEAD`` on an exact signal path: never counted, never case-folded."""
-    return scope.get("method") in {"GET", "HEAD"} and scope.get("path") in SIGNAL_PATHS
+    """A ``GET``/``HEAD`` on an exact signal path, or the exact ``POST /v1/drain``.
+
+    Never counted against a cap and never case-folded: a saturated service still answers its
+    signals and can still be drained (pre-mortem class 20).
+    """
+    method, path = scope.get("method"), scope.get("path")
+    return (method in {"GET", "HEAD"} and path in SIGNAL_PATHS) or (
+        method == "POST" and path == DRAIN_PATH
+    )
 
 
 def merged_active(service_active: int, boundary: ActiveRequests | None) -> int:
@@ -197,15 +235,22 @@ class SignalFront:
         policy: SignalPolicy,
         replication: Replication,
         replica_id: str | None = None,
+        drain: DrainController | None = None,
     ) -> None:
         self.service = service
         self.source = source
         self.policy = policy
         self.replication = replication
         self.replica_id = secrets.token_hex(8) if replica_id is None else replica_id
+        self.drain = drain
+
+    def counters(self) -> SignalCounters:
+        """The source reading with the drain's state laid over it."""
+        counters = self.source.counters()
+        return counters if self.drain is None else self.drain.overlay(counters)
 
     def capacity(self) -> tuple[CapacitySnapshot, SignalCounters]:
-        counters = self.source.counters()
+        counters = self.counters()
         requests_free = max(0, counters.requests_limit - counters.requests_active)
         queue_free = max(0, counters.queue_limit - counters.queue_depth)
         snapshot = CapacitySnapshot(
@@ -237,7 +282,7 @@ class SignalFront:
     def health_failure(self) -> str | None:
         """Why liveness fails (a restart helps), or ``None``; a broken source fails it too."""
         try:
-            counters = self.source.counters()
+            counters = self.counters()
         except Exception:
             return "service_failed"
         if counters.state in {"failed", "closed"}:
@@ -344,6 +389,98 @@ def install_signal_routes(
                 return PlainTextResponse("", status_code=503)
             return PlainTextResponse(text, media_type=_METRICS_CONTENT_TYPE)
 
+    drain = front.drain
+    if drain is not None:
+
+        @app.post(DRAIN_PATH)
+        async def begin_drain(request: Request) -> JSONResponse:
+            # Always keyed (never in a public set); idempotent; the process ends after the
+            # drain like after SIGTERM (PM decision on S2 Q1).
+            check(request)
+            drain.request("http")
+            drain.ensure_running()
+            return JSONResponse(
+                {"state": drain.state, "deadline_seconds": drain.deadline_seconds},
+                status_code=202,
+            )
+
+
+class DrainGate:
+    """Refuse new work once a drain is requested; track and, at the deadline, cancel the rest.
+
+    Installed inside :class:`RetryAfterMiddleware` (so a refusal carries ``Retry-After``) and
+    outside the service's own boundary (so a refused request is never counted). Signal requests
+    and ``POST /v1/drain`` always pass. Every other request admitted here is an in-flight task
+    the drain waits for; one it cancels at the deadline is answered 503 ``drain_cancelled``
+    when no response has started.
+    """
+
+    def __init__(self, app: ASGIApp, *, drain: DrainController, hooks: DrainHooks) -> None:
+        self._app = app
+        self._drain = drain
+        self._hooks = hooks
+
+    def _admitted_while_draining(self, scope: Scope) -> bool:
+        # Reads (Q2) only until the close begins: a closed store cannot answer them.
+        return (
+            self._hooks.reads_admitted
+            and self._drain.state == "draining"
+            and scope.get("method") in {"GET", "HEAD"}
+        )
+
+    async def _refuse(self, send: Send, code: str) -> None:
+        error: object = (
+            code
+            if self._hooks.error_shape == "string"
+            else {"code": code, "message": "The service is draining."}
+        )
+        body = json.dumps({"error": error}, separators=(",", ":")).encode("ascii")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 503,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or is_signal_request(scope):
+            await self._app(scope, receive, send)
+            return
+        drain = self._drain
+        read = False
+        if drain.refusing:
+            read = self._admitted_while_draining(scope)
+            authorized = self._hooks.authorized
+            if not read and (authorized is None or authorized(scope)):
+                await self._refuse(send, DRAINING_CODE)
+                return
+        task = asyncio.current_task()
+        started = False
+
+        async def tracked(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        if task is not None:
+            drain.admit(task, read=read)
+        try:
+            await self._app(scope, receive, tracked)
+        except asyncio.CancelledError:
+            if task is None or started or not drain.cancelled_by_drain(task):
+                raise
+            task.uncancel()
+            await self._refuse(send, DRAIN_CANCELLED_CODE)
+        finally:
+            if task is not None:
+                drain.release(task)
+
 
 class RetryAfterMiddleware:
     """Add ``Retry-After`` to a 429 and to a 503 with a transient error code (ASGI).
@@ -385,7 +522,8 @@ class RetryAfterMiddleware:
             return not (isinstance(error, dict) and error.get("code") in PERMANENT_429_CODES)
         if document is None:
             return False
-        code = error.get("code") if isinstance(error, dict) else None
+        # Correction answers ``{"error": "<code>"}``; the same allowlist decides.
+        code = error.get("code") if isinstance(error, dict) else error
         if code is None and "ready" in document:
             code = document.get("reason")
         return isinstance(code, str) and code in TRANSIENT_503_CODES
@@ -427,11 +565,32 @@ def with_signal_front(
     app: FastAPI,
     front: SignalFront,
     *,
+    drain: DrainHooks | None,
     authorize: Authorize | None = None,
 ) -> None:
-    """Install the routes and the outermost ``Retry-After`` middleware on a FastAPI app."""
+    """Install the routes, the drain gate and the outermost ``Retry-After`` middleware.
+
+    ``drain`` is required from every service whose context carries a drain (every served
+    profile); a context without one (test factories) installs no drain and ignores it.
+    """
+    controller = front.drain
+    if controller is not None:
+        if drain is None:
+            raise DrainError("a served signal front needs the service's drain hooks")
+        controller.bind(drain, front.source)
     install_signal_routes(app, front, authorize=authorize)
+    if controller is not None and drain is not None:
+        # Added before the Retry-After middleware, so it sits inside it.
+        app.add_middleware(DrainGate, drain=controller, hooks=drain)
     app.add_middleware(RetryAfterMiddleware, seconds=front.policy.retry_after_seconds)
+
+
+async def close_service(front: SignalFront | None, close: Callable[[], Awaitable[None]]) -> None:
+    """The lifespan close: once through the drain when there is one, else the plain close."""
+    if front is not None and front.drain is not None:
+        await front.drain.close_once()
+    else:
+        await close()
 
 
 __all__ = [
@@ -440,12 +599,14 @@ __all__ = [
     "RETRY_AFTER_PEEK_BYTES",
     "TRANSIENT_503_CODES",
     "ActiveRequests",
+    "DrainGate",
     "RetryAfterMiddleware",
     "SignalContext",
     "SignalCounters",
     "SignalFront",
     "SignalPolicy",
     "SignalSource",
+    "close_service",
     "install_signal_routes",
     "is_signal_request",
     "merged_active",

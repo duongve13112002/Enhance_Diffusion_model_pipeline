@@ -58,9 +58,12 @@ from image_correction.correction_runtime import (
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, require_json_depth
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+from image_correction.service_drain import DrainHooks
 from image_correction.service_signal_front import (
     SignalContext,
     SignalCounters,
+    SignalFront,
+    close_service,
     with_signal_front,
 )
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
@@ -340,6 +343,12 @@ class _OwnedRequestOperations:
         self._tasks.discard(task)
         if not task.cancelled():
             task.exception()
+
+    @property
+    def released(self) -> bool:
+        """The close ran to its end and no request operation is left (drain proof)."""
+        close = self._close_task
+        return close is not None and close.done() and not close.cancelled() and not self._tasks
 
 
 class DurableCorrectionDispatcher:
@@ -665,6 +674,23 @@ class DurableCorrectionDispatcher:
             )
         await wait_non_abandonable_task(self._close_task)
 
+    @property
+    def released(self) -> bool:
+        """The drain's release proof: the close succeeded, no job task is owned and the store's
+        instance lock is no longer held. A job cancelled by the close keeps its durable
+        non-terminal state, which the next recovery fails closed (``recover_interrupted``).
+        """
+        close = self._close_task
+        return (
+            close is not None
+            and close.done()
+            and not close.cancelled()
+            and close.exception() is None
+            and not self._tasks
+            and not self._interrupts
+            and (self._instance is None or not self._instance.held)
+        )
+
     async def _settle_resting_automatic_locked(self, *, allow_work: bool = True) -> None:
         """Settle every resting automatic job, one bounded store batch at a time.
 
@@ -958,9 +984,27 @@ def create_correction_jobs_app(
         capacity=limits.max_concurrent_jobs + limits.max_queue_jobs,
         shutdown_timeout_seconds=limits.shutdown_timeout_seconds,
     )
+    front: SignalFront | None = None
+    stop_retention: asyncio.Event | None = None
+    retention_task: asyncio.Task[None] | None = None
+
+    async def close() -> None:
+        # The retention sweep, then the request operations, then the dispatcher, whose job
+        # tasks still running are cancelled and left for ``recover_interrupted``.
+        if stop_retention is not None:
+            stop_retention.set()
+        try:
+            if retention_task is not None:
+                await wait_non_abandonable_task(retention_task)
+        finally:
+            try:
+                await operations.close()
+            finally:
+                await dispatcher.close()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        nonlocal stop_retention, retention_task
         if auto_reference_retention_interval_seconds is None:
             # Recovery alone cannot maintain future expiry for paused jobs. Refuse
             # before starting workers if retained state has no configured cadence.
@@ -988,15 +1032,7 @@ def create_correction_jobs_app(
         try:
             yield
         finally:
-            stop_retention.set()
-            try:
-                if retention_task is not None:
-                    await wait_non_abandonable_task(retention_task)
-            finally:
-                try:
-                    await operations.close()
-                finally:
-                    await dispatcher.close()
+            await close_service(front, close)
 
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(
@@ -1011,6 +1047,8 @@ def create_correction_jobs_app(
     # through the same dispatcher and reads the same store; nothing else uses these handles.
     app.state.correction_dispatcher = dispatcher
     app.state.correction_runtime = runtime
+    # The listener's drain (S2), for the production runner; None without a served profile.
+    app.state.correction_drain = None if signals is None else signals.drain
 
     app.add_middleware(
         CORSMiddleware,
@@ -1028,18 +1066,29 @@ def create_correction_jobs_app(
     if signals is not None:
         # The dispatcher is the one source of the load; the service is not replicable.
         front = signals.front("correction", dispatcher)
-        with_signal_front(app, front)
+        served = front
+        with_signal_front(
+            app,
+            front,
+            drain=DrainHooks(
+                close=close,
+                release_proof=lambda: dispatcher.released and operations.released,
+                # Job and result reads stay served during a drain (PM decision on S2 Q2).
+                reads_admitted=True,
+                error_shape="string",
+            ),
+        )
 
         @app.get("/health")
         async def health() -> JSONResponse:
-            reason = front.health_failure()
+            reason = served.health_failure()
             if reason is not None:
                 return JSONResponse({"status": "unavailable", "reason": reason}, status_code=503)
             return JSONResponse({"status": "live"})
 
         @app.get("/v1/service-info")
         async def service_info() -> dict[str, Any]:
-            return {"service": "correction", "signals": front.info_block()}
+            return {"service": "correction", "signals": served.info_block()}
 
     @app.post("/v1/correction/jobs")
     async def submit(request: Request) -> Response:

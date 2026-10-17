@@ -27,8 +27,10 @@ from image_correction.knowledge_api import (
 )
 from image_correction.secrets import LoadedSecret
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
+from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import ActiveRequests, SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
+from tests.support.drain_checks import assert_draining_refusal, drain_finished
 
 DUMMY_KEY = "test-owned-dummy-key-" + "k" * 24
 AUTH = {"Authorization": f"Bearer {DUMMY_KEY}"}
@@ -50,10 +52,11 @@ class GatedService(IndexOnlyService):
         return await super().get_index_status()
 
 
-def _context(*, ready_public: bool = False) -> SignalContext:
+def _context(*, ready_public: bool = False, drain: DrainController | None = None) -> SignalContext:
     return SignalContext(
         SignalPolicy(RETRY_AFTER_SECONDS, False, ready_public),
         Replication(False, ("KnowledgeStore",)),
+        drain,
     )
 
 
@@ -65,10 +68,11 @@ def _app(
     ready_public: bool = False,
     health_reason: Any = lambda: None,
     keyed: bool = True,
+    drain: DrainController | None = None,
     **settings: object,
 ) -> Any:
     api_settings = _api_settings(**settings)
-    context = _context(ready_public=ready_public)
+    context = _context(ready_public=ready_public, drain=drain)
     app = create_knowledge_app(
         store=_store(project_root, project_tmp),
         import_limits=_import_limits(),
@@ -128,6 +132,35 @@ async def test_signals_stay_outside_the_cap_and_busy_refusals_carry_retry_after(
             await asyncio.gather(*posts, return_exceptions=True)
     assert [item.status_code for item in results] == [200, 200]
     assert after["saturated"] is False and after["requests_active"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_knowledge_drain_serves_reads_refuses_writes_and_closes_proven(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """S2 Q2: record reads stay served while the held request drains; writes are refused."""
+    service = GatedService()
+    drain = DrainController(deadline_seconds=30)
+    app = _app(project_root, project_tmp, service=service, drain=drain)
+    try:
+        async with _client(app) as client:
+            held = asyncio.create_task(client.get(STATUS_PATH, headers=AUTH))
+            for _ in range(250):
+                if service.entered == 1:
+                    break
+                await asyncio.sleep(0.02)
+            assert service.entered == 1
+            assert (await client.post("/v1/drain", headers=AUTH)).status_code == 202
+            assert (await client.get("/knowledge-v1/records", headers=AUTH)).status_code == 200
+            write = await client.post("/knowledge-v1/imports/validate", headers=AUTH, content=b"{}")
+            assert_draining_refusal(write, RETRY_AFTER_SECONDS)
+            assert drain.state == "draining"
+            service.gate.set()
+            assert (await held).status_code == 200
+            await drain_finished(drain)
+    finally:
+        service.gate.set()
+    assert drain.state == "closed"
 
 
 @pytest.mark.asyncio

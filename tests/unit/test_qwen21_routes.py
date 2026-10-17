@@ -756,6 +756,8 @@ def test_two_qwen_edit_rounds_need_their_own_candidate_floor(
     payload["execution"]["max_edit_rounds"] = 2
     service = payload["correction"]["service"]
     service.update(candidate_timeout_seconds=seconds, job_timeout_seconds=240.0 + 3 * 2480.0)
+    # S2: the drain covers the longer candidate stage, so the round floor decides.
+    payload["scaling"]["drain_deadline_seconds"] = int(seconds)
     if error is not None:
         with pytest.raises(ValueError, match=error):
             RuntimeSettings.model_validate(payload)
@@ -769,6 +771,7 @@ def test_dev_non_default_candidate_and_job_deadlines_are_preserved(project_root:
     payload["correction"]["service"].update(
         candidate_timeout_seconds=1500.0, job_timeout_seconds=4800.0
     )
+    payload["scaling"]["drain_deadline_seconds"] = 1500
     settings = RuntimeSettings.model_validate(payload)
     assert settings.correction is not None
     assert settings.correction.service.candidate_timeout_seconds == 1500.0

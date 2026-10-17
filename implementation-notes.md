@@ -3580,3 +3580,17 @@ Detail, audit rows and checks: `tasks/R3_SERVICE_RESOURCES_TASK.md`, `## Batch 5
 - **Ledger view.** `GpuLeaseManager.ledger_view()` wraps `snapshot_ledger` for the keyed embedding service-info, called off the event loop. It never creates the directory, never waits for the mutex, and returns a fixed `error` code instead of paths or OS text. The reader may prune dead holders (the ledger's own rule).
 - **Hash scopes.** The root `signals` block changes `config_sha256` of all 48 profiles (nine golden digests re-pinned); source edits stale the evidence scopes listed in the S1 report.
 - **Not run.** Live HTTP behind a real load balancer, GPU, H200, Linux runs, the full suite. Metrics text is an unmeasured format assumption.
+
+## 2026-10-17 R3-SERVICE-RESOURCES S2 graceful drain (R-254, R-255, R-261; decisions 315, 336, 371, 373; PM decisions on Q1-Q5 pending user review; pending PM acceptance)
+
+Detail, audit rows and checks: `tasks/R3_SERVICE_RESOURCES_TASK.md`, `## Batch 7: S2 report`. Wire: `contracts/README.md` (Drain).
+
+- **Own server subclass, not stock uvicorn.** Installed uvicorn 0.52.4 sets `should_exit` on the first signal, closes the listener before the lifespan shutdown and lets a second Ctrl+C set `force_exit`, which skips the shutdown (D4); a failed shutdown still exits 0 (D5). `DrainingServer` holds `should_exit` until `DrainController` has closed the service, ignores `force_exit` and exits 4 on a failed close or missing release proof. Rejected: a lifespan-only drain (listener already closed, `/ready` never observable as `draining`).
+- **One controller per process.** SIGTERM, SIGINT, SIGBREAK and keyed `POST /v1/drain` call `DrainController.request`; the deadline counts from the first trigger; a repeated POST is idempotent, a later signal only expedites. The close runs once (cached) and must return a release proof (generic `counters_released`, or worker `cleanup_verified` for SAM 3 and the editor).
+- **Reads during drain.** Correction and knowledge serve `GET`/`HEAD` while draining (Q2); reads are tracked but not waited for, cancelled before the close. SAM 3 and the editor pass unkeyed work through to the handler (`authorized` hook) so it gets 401, not the drain state.
+- **Deadline floor (Q3).** `scaling.drain_deadline_seconds` is required in every profile and refused when shorter than the longest served request or job-step timeout (`RuntimeSettings.drain_floor`); each committed profile cites the key it covers. A correction job running at the deadline is cancelled in process and settles `needs_review` (planning) or `failed`/`candidate_outcome_ambiguous` (candidate), never `passed`; `recover_interrupted` remains the hard-stop path only.
+- **No Windows console-close handler (Q4).** Windows allows about 5 s after `CTRL_CLOSE_EVENT`, too short for an unload with proof; `CTRL_BREAK` and `POST /v1/drain` are the graceful paths.
+- **Ceilings removed (Q5).** Seven shutdown keys lost their `le=600`/`le=3_600` source ceilings; lower bounds stay.
+- **Retry-After.** `drain_cancelled` joins `TRANSIENT_503_CODES`; string-shaped errors (`{"error":"<code>"}`, correction) are now advised.
+- **Risk.** ECS Fargate documents a 120 s `stopTimeout` maximum, below the 1400 s correction deadline (docs/deployment.md section 6).
+- **Not run.** Linux SIGTERM child test (skipped on Windows; Ubuntu CI runs it), GPU, live load balancer, the full suite.

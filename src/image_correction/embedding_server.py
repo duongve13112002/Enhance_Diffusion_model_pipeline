@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Protocol, cast
 from uuid import uuid4
 
-import uvicorn
 from fastapi import FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -83,10 +82,12 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from image_correction.service_drain import DrainController, DrainHooks, draining_runner
 from image_correction.service_signal_front import (
     ActiveRequests,
     SignalContext,
     SignalCounters,
+    close_service,
     is_signal_request,
     merged_active,
     with_signal_front,
@@ -217,6 +218,8 @@ class ManagedEmbeddingComposition:
     security: InboundSecurity
     # The ``gpu-lease/2`` declaration to withdraw when the listener stops (None: no lease).
     declaration: GpuLeaseManager | None = None
+    # The listener's drain (S2); None only for an in-memory profile without the deadline.
+    drain: DrainController | None = None
 
 
 class _EmbeddingBoundaryMiddleware:
@@ -357,7 +360,7 @@ def create_managed_embedding_app(
         try:
             yield
         finally:
-            await service.close()
+            await close_service(front, service.close)
 
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(
@@ -378,7 +381,9 @@ def create_managed_embedding_app(
         )
     )
     if front is not None:
-        with_signal_front(app, front)
+        # Release proof: the counters say closed, no live worker (each released its lease
+        # after its unload), no cleanup fault and no stranded lease.
+        with_signal_front(app, front, drain=DrainHooks(close=service.close))
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
@@ -689,15 +694,19 @@ def compose_managed_embedding_service(
         api_settings=api,
         security=security,
         declaration=lease_manager,
+        drain=signals.drain,
     )
 
 
 def serve_managed_embedding_service(
     resolved: ResolvedRuntimeSettings,
     *,
-    run_server: EmbeddingServerRunner = uvicorn.run,
+    run_server: EmbeddingServerRunner | None = None,
 ) -> None:
-    """Run one async process that owns the configured per-device scheduler."""
+    """Run one async process that owns the configured per-device scheduler.
+
+    ``run_server`` is a test seam; the default is the draining listener (S2).
+    """
 
     from image_correction.host_service_set import HostServiceSetError, validate_host_service_set
 
@@ -716,7 +725,7 @@ def serve_managed_embedding_service(
     api = composition.api_settings
     try:
         run_listener(
-            run_server,
+            draining_runner(composition.drain) if run_server is None else run_server,
             composition.app,
             host=_required(api.bind_host),
             port=_required(api.port),

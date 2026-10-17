@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from test_automatic_dispatch import automatic_runtime
+from test_candidate_coordinator import passed_result
 from test_correction_jobs_api import api_limits, authorize, multipart
 from test_correction_runtime import composed_runtime, gate_invocation, png_bytes
 
+from image_correction.correction_jobs import CorrectionJobState
 from image_correction.correction_jobs_api import create_correction_jobs_app
 from image_correction.correction_production import CORRECTION_PUBLIC_PATHS
 from image_correction.secrets import LoadedSecret
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
+from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
 
@@ -23,9 +28,11 @@ KEY = {"Authorization": f"Bearer {DUMMY_KEY}", "x-actor": "actor-1"}
 RETRY_AFTER_SECONDS = 11
 
 
-def _context(*, ready_public: bool = False) -> SignalContext:
+def _context(*, ready_public: bool = False, drain: DrainController | None = None) -> SignalContext:
     return SignalContext(
-        SignalPolicy(RETRY_AFTER_SECONDS, False, ready_public), Replication(False, ("JobStore",))
+        SignalPolicy(RETRY_AFTER_SECONDS, False, ready_public),
+        Replication(False, ("JobStore",)),
+        drain,
     )
 
 
@@ -36,8 +43,9 @@ def _app(
     concurrent: int = 2,
     queued: int = 1,
     ready_public: bool = False,
+    drain: DrainController | None = None,
 ) -> Any:
-    context = _context(ready_public=ready_public)
+    context = _context(ready_public=ready_public, drain=drain)
     app = create_correction_jobs_app(
         runtime=runtime,
         limits=api_limits(concurrent=concurrent, queued=queued),
@@ -155,6 +163,137 @@ async def test_ready_is_keyed_and_health_and_health_live_stay_public(project_tmp
             assert (await client.get("/ready", headers=headers)).status_code == 401
             assert (await client.get("/v1/service-info", headers=headers)).status_code == 401
         assert (await client.get("/ready", headers=KEY)).json()["ready"] is True
+
+
+async def _finished(drain: DrainController) -> None:
+    while not drain.finished:
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_a_drain_at_its_deadline_leaves_a_running_job_to_recovery_never_completed(
+    project_tmp: Path,
+) -> None:
+    """S2 Q3: a job still running at the deadline is cancelled into the interrupted path."""
+    runtime = composed_runtime(project_tmp)
+    entered = asyncio.Event()
+
+    async def block(_invocation: object) -> object:
+        entered.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    runtime._requirements.coordinator.run = block  # type: ignore[method-assign]
+    drain = DrainController(deadline_seconds=0)
+    app, context = _app(project_tmp, runtime, drain=drain)
+    keyed = _keyed(app, context)
+    async with app.router.lifespan_context(app), _client(keyed) as client:
+        accepted = await client.post(
+            "/v1/correction/jobs", files=multipart(png_bytes(), "drain-1"), headers=KEY
+        )
+        assert accepted.status_code == 202
+        await asyncio.wait_for(entered.wait(), 10)
+        for headers in ({}, {"Authorization": "Bearer wrong"}):
+            assert (await client.post("/v1/drain", headers=headers)).status_code == 401
+        assert drain.state == "serving"
+        started = await client.post("/v1/drain", headers=KEY)
+        assert started.status_code == 202 and started.json()["deadline_seconds"] == 0
+        # New work is refused in correction's string shape, with the profile's Retry-After.
+        refused = await client.post(
+            "/v1/correction/jobs", files=multipart(png_bytes(), "drain-2"), headers=KEY
+        )
+        assert refused.status_code == 503
+        assert refused.json() == {"error": "service_draining"}
+        assert refused.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
+        await asyncio.wait_for(_finished(drain), 10)
+        # The dispatcher closed, released its tasks and the store lock: a proven drain.
+        assert drain.state == "closed" and drain.failure_code is None
+        assert (await client.get("/ready", headers=KEY)).json()["reason"] == "service_closed"
+    # A planning step cancelled by the drain is settled by the cancelled-planning path at once.
+    settled = runtime.store.get_job("drain-1")
+    assert settled is not None and settled.state is CorrectionJobState.NEEDS_REVIEW
+    assert runtime.store.get_job("drain-2") is None
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_step_cut_by_the_drain_deadline_fails_closed_never_completed(
+    project_tmp: Path,
+) -> None:
+    """S2 Q3: the editor result arriving after the drain cancelled the job is discarded and the
+    cancellation settles the job as an ambiguous outcome, in process; a restart's
+    ``recover_interrupted`` (the hard-stop path) finds nothing left to recover."""
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def held(context: Any) -> Any:
+        calls.append(context.authorization_id)
+        entered.set()
+        release.wait(10)
+        return passed_result(context.job_id)
+
+    runtime = automatic_runtime(project_tmp, calls, execute=held)
+    drain = DrainController(deadline_seconds=0)
+    app, context = _app(project_tmp, runtime, drain=drain)
+    async with app.router.lifespan_context(app), _client(_keyed(app, context)) as client:
+        try:
+            accepted = await client.post(
+                "/v1/correction/jobs", files=multipart(png_bytes(), "cut-1"), headers=KEY
+            )
+            assert accepted.status_code == 202
+            assert await asyncio.to_thread(entered.wait, 10)
+            assert (await client.post("/v1/drain", headers=KEY)).status_code == 202
+            # The dispatcher marks itself closing and cancels its job tasks in one step.
+            dispatcher = app.state.correction_dispatcher
+            for _ in range(1000):
+                if dispatcher._closing:
+                    break
+                await asyncio.sleep(0.01)
+            assert dispatcher._closing
+        finally:
+            # The editor thread is non-abandonable: it ends, then the cancellation lands.
+            release.set()
+        await asyncio.wait_for(_finished(drain), 10)
+        assert drain.state == "closed"
+    assert calls == ["route-authorization-cut-1"]
+    settled = runtime.store.get_job("cut-1")
+    assert settled is not None and settled.state is CorrectionJobState.FAILED
+    assert settled.reason_code == "candidate_outcome_ambiguous"
+    assert all(item.job_id != "cut-1" for item in runtime.store.recover_interrupted())
+
+
+@pytest.mark.asyncio
+async def test_reads_stay_served_while_a_correction_drain_waits(project_tmp: Path) -> None:
+    """S2 Q2: job reads are admitted during the drain; only work-creating requests refused."""
+    runtime = composed_runtime(project_tmp)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def block(_invocation: object) -> object:
+        entered.set()
+        await release.wait()
+        raise RuntimeError("test release")
+
+    runtime._requirements.coordinator.run = block  # type: ignore[method-assign]
+    drain = DrainController(deadline_seconds=60)
+    app, context = _app(project_tmp, runtime, drain=drain)
+    async with app.router.lifespan_context(app), _client(_keyed(app, context)) as client:
+        try:
+            await client.post(
+                "/v1/correction/jobs", files=multipart(png_bytes(), "read-1"), headers=KEY
+            )
+            await asyncio.wait_for(entered.wait(), 10)
+            assert (await client.post("/v1/drain", headers=KEY)).status_code == 202
+            # The running job keeps the drain waiting: reads answer, writes are refused.
+            read = await client.get("/v1/correction/jobs/read-1", headers=KEY)
+            assert read.status_code == 200 and read.json()["job_id"] == "read-1"
+            cancel = await client.post("/v1/correction/jobs/read-1/cancel", headers=KEY)
+            assert cancel.status_code == 503 and cancel.json() == {"error": "service_draining"}
+            assert drain.state == "draining"
+        finally:
+            release.set()
+        await asyncio.wait_for(_finished(drain), 10)
+    assert drain.state == "closed"
 
 
 @pytest.mark.asyncio

@@ -86,7 +86,7 @@ def app_for(source: Source, **policy_changes: Any) -> tuple[FastAPI, SignalPolic
     chosen = policy(**policy_changes)
     context = SignalContext(chosen, Replication(True, ()))
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    with_signal_front(app, context.front("test-service", source))
+    with_signal_front(app, context.front("test-service", source), drain=None)
     return app, chosen
 
 
@@ -279,7 +279,9 @@ def test_a_503_with_a_transient_code_carries_the_profile_value(code: str) -> Non
         {"error": {"code": "unsupported_runtime"}},
         {"error": {"code": ""}},
         {"error": {"code": 5}},
-        {"error": "service_busy"},
+        # Correction's string shape is read by the same allowlist (S2): a restart code is not.
+        {"error": "gpu_lease_stranded"},
+        {"error": ""},
         {"detail": "service_busy"},
         {"status": "unavailable", "reason": "gpu_lease_stranded"},
         ["service_busy"],
@@ -289,6 +291,12 @@ def test_a_503_with_a_transient_code_carries_the_profile_value(code: str) -> Non
 )
 def test_a_503_that_needs_a_restart_or_is_unparsable_gets_no_advice(content: object) -> None:
     assert "retry-after" not in retry_app(503, content).get("/probe").headers
+
+
+@pytest.mark.parametrize("code", ["service_draining", "drain_cancelled", "service_busy"])
+def test_a_503_with_a_transient_string_code_is_advised(code: str) -> None:
+    """S2: correction answers ``{"error": "<code>"}``; a transient code advises waiting."""
+    assert retry_app(503, {"error": code}).get("/probe").headers["retry-after"] == "9"
 
 
 def test_a_503_not_ready_body_is_advised_by_its_reason() -> None:

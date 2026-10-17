@@ -899,7 +899,7 @@ class ManagedServiceApiSettings(FrozenConfigModel):
     tls: ServiceTlsSettings
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
-    graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
+    graceful_shutdown_seconds: StrictInt = Field(ge=1)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
@@ -1113,7 +1113,7 @@ class VisionServiceSettings(FrozenConfigModel):
     tls: ServiceTlsSettings
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
-    graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
+    graceful_shutdown_seconds: StrictInt = Field(ge=1)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
@@ -4715,7 +4715,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     max_input_characters: StrictInt = Field(ge=1, le=16_777_216)
     max_total_characters: StrictInt = Field(ge=1, le=67_108_864)
     request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0)
     revision: str | None
     snapshot_path: str | None
     allow_download: StrictBool | None
@@ -4981,7 +4981,7 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
     server_workers: Literal[1] | None
     server_backlog: StrictInt | None = Field(default=None, ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt | None = Field(default=None, ge=1, le=300)
-    server_graceful_shutdown_seconds: StrictInt | None = Field(default=None, ge=1, le=600)
+    server_graceful_shutdown_seconds: StrictInt | None = Field(default=None, ge=1)
     access_log_enabled: StrictBool | None
     proxy_headers_enabled: StrictBool | None
     server_header_enabled: StrictBool | None
@@ -5105,7 +5105,7 @@ class DinoApiSettings(FrozenConfigModel):
     cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
-    server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
+    server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
@@ -5489,7 +5489,7 @@ class KnowledgeApiSettings(FrozenConfigModel):
     server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
-    server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
+    server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
@@ -6206,7 +6206,7 @@ class CorrectionServiceSettings(FrozenConfigModel):
     gateway_actor_id: str | None = Field(min_length=1, max_length=128)
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
-    graceful_shutdown_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    graceful_shutdown_seconds: StrictFloat = Field(gt=0.0)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
@@ -8646,9 +8646,18 @@ class ScalingSettings(FrozenConfigModel):
 
     A deployment orchestrator reads ``max_replicas``; the profile refuses a value above one
     when the process keeps a local store (:meth:`RuntimeSettings.replication`).
+
+    ``drain_deadline_seconds`` (S2) bounds how long a stopping listener lets admitted work
+    finish before it cancels, closes and proves the release. ``load_runtime_settings`` requires
+    it in every YAML profile; ``None`` exists only in memory (test factories) and such a
+    profile cannot serve (:meth:`SignalContext.from_runtime` refuses it). It must cover the
+    longest request or job-step timeout the profile serves (:meth:`RuntimeSettings.drain_floor`)
+    and has no upper bound (decision 315); it must stay below the orchestrator's stop timeout,
+    which no profile can see.
     """
 
     max_replicas: StrictInt = Field(ge=1)
+    drain_deadline_seconds: StrictInt | None = Field(default=None, ge=0)
 
 
 class SignalsSettings(FrozenConfigModel):
@@ -8929,6 +8938,79 @@ class RuntimeSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_replicas_against_local_stores(self) -> RuntimeSettings:
         check_replicas(self.replication(), self.scaling.max_replicas)
+        return self
+
+    def drain_floor(self) -> tuple[str, float] | None:
+        """The longest request or job-step timeout of a listener this profile serves.
+
+        A drain shorter than it would cancel work that is still running inside its own
+        deadline (S2, PM decision on Q3). Only served sections count: a managed-local VLM
+        gateway, SAM 3 or editor, the standalone embedding, DINO and OCR services, an enabled
+        knowledge API and the correction service (its request and per-step timeouts; the whole
+        job deadline is not a step: a job still running at the drain deadline is cancelled in
+        process and settled fail-closed, never ``passed``). Client-only
+        sections (external endpoints) are timed by their callers, not by this drain.
+        """
+
+        candidates: list[tuple[str, float]] = []
+        vision = self.vision
+        if vision is not None and vision.deployment_mode == "managed_local" and vision.service:
+            candidates.append(
+                ("vision.service.request_timeout_seconds", vision.service.request_timeout_seconds)
+            )
+        segmentation = self.segmentation
+        if segmentation is not None and segmentation.deployment_mode == "managed_local":
+            candidates.append(
+                ("segmentation.request_deadline_seconds", segmentation.request_deadline_seconds)
+            )
+        editors = {"editor.local": self.editor.local} | {
+            f"editor.local_services.{name}": local
+            for name, local in self.editor.local_services.items()
+        }
+        for key, local in editors.items():
+            if local is not None and local.deployment_mode == "managed_local" and local.service:
+                candidates.append(
+                    (f"{key}.request_deadline_seconds", local.request_deadline_seconds)
+                )
+        embedding = self.embedding
+        if embedding is not None and embedding.api.request_timeout_seconds is not None:
+            candidates.append(
+                ("embedding.api.request_timeout_seconds", embedding.api.request_timeout_seconds)
+            )
+        if self.dino is not None:
+            candidates.append(("dino.request_timeout_seconds", self.dino.request_timeout_seconds))
+        if self.ocr is not None:
+            candidates.append(("ocr.request_timeout_seconds", self.ocr.request_timeout_seconds))
+        knowledge = self.knowledge
+        if knowledge is not None and knowledge.enabled:
+            candidates.append(
+                ("knowledge.api.request_timeout_seconds", knowledge.api.request_timeout_seconds)
+            )
+        if self.correction is not None:
+            service = self.correction.service
+            for name in (
+                "request_timeout_seconds",
+                "planning_timeout_seconds",
+                "reference_timeout_seconds",
+                "support_timeout_seconds",
+                "candidate_timeout_seconds",
+            ):
+                candidates.append((f"correction.service.{name}", getattr(service, name)))
+        if not candidates:
+            return None
+        # The first key wins a tie, so the refusal names a stable key.
+        return max(candidates, key=lambda item: item[1])
+
+    @model_validator(mode="after")
+    def validate_drain_deadline_covers_served_timeouts(self) -> RuntimeSettings:
+        deadline = self.scaling.drain_deadline_seconds
+        floor = self.drain_floor()
+        if deadline is not None and floor is not None and deadline < floor[1]:
+            key, seconds = floor
+            raise ValueError(
+                f"scaling.drain_deadline_seconds ({deadline}) is shorter than {key} "
+                f"({seconds:g}); a drain would cancel work inside its own deadline"
+            )
         return self
 
     def enabled_generation_clients(self) -> list[GenerationClientSettings]:
@@ -11701,6 +11783,12 @@ def load_runtime_settings(
     scaling_profile = raw.get("scaling")
     if not isinstance(scaling_profile, dict) or "max_replicas" not in scaling_profile:
         raise ConfigurationError("configuration must declare scaling.max_replicas explicitly")
+    # S2 (decision 371): how long a stop lets owned work finish is a deployment choice; a null
+    # value would leave the listener without a drain, so it is refused like an omission.
+    if scaling_profile.get("drain_deadline_seconds") is None:
+        raise ConfigurationError(
+            "configuration must declare scaling.drain_deadline_seconds explicitly"
+        )
     # S1 (decisions 371, 373): the signal behaviour is a deployment choice, never selected by
     # omission.
     signals_profile = raw.get("signals")

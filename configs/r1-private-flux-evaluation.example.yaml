@@ -9,6 +9,8 @@ verification:
 service_profile: null
 scaling:
   max_replicas: 1
+  # S2: >= correction.service.candidate_timeout_seconds (1400), the longest served step timeout.
+  drain_deadline_seconds: 1400
 signals:
   retry_after_seconds: 5
   metrics_enabled: false

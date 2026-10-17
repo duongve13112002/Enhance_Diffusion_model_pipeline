@@ -1503,13 +1503,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         SERVICE_PROFILE_TEST,
     ),
     # S4: no launcher starts replicas yet; the bound's effect is refusing a stateful
-    # profile that declares more than one (replicas are deployed outside this project).
-    *_gates(
-        "config.RuntimeSettings",
-        "scaling",
-        "config.py|RuntimeSettings.validate_replicas_against_local_stores",
-        _TESTS + "test_store_instance.py::test_more_replicas_are_refused_naming_the_local_stores",
-    ),
+    # profile that declares more than one (replicas are deployed outside this project). The
+    # ``scaling`` block itself reaches the runtime since S2 (``drain_deadline_seconds``).
     *_gates(
         "config.ScalingSettings",
         "max_replicas",

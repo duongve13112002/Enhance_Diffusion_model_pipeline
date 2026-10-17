@@ -45,7 +45,13 @@ from .sam3_client import validate_sam_response
 from .sam3_contracts import SamProvenance, SamRequest, SamResponse, SamWorkItem
 from .sam3_process import Sam3ProcessAdapter, Sam3ProcessConfig
 from .sam3_worker_protocol import WorkerResidencyReport, failure_diagnostic
-from .service_signal_front import SignalContext, SignalCounters, with_signal_front
+from .service_drain import DrainHooks, counters_released
+from .service_signal_front import (
+    SignalContext,
+    SignalCounters,
+    close_service,
+    with_signal_front,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1029,37 +1035,49 @@ def create_sam3_app(
         raise ValueError("SAM 3 ASGI authorization value is invalid")
     expected = None if authorization_value is None else authorization_value.encode("utf-8")
 
-    def authorize(request: Request) -> None:
+    def key_matches(scope: Any) -> bool:
         # QA P3-1: compare raw header bytes; ``compare_digest`` rejects non-ASCII str
         # with a TypeError, which would surface as a 500 instead of a 401.
-        values = [
-            value for name, value in request.scope.get("headers", ()) if name == b"authorization"
-        ]
-        if expected is not None and (
-            len(values) != 1 or not hmac.compare_digest(values[0], expected)
-        ):
+        values = [value for name, value in scope.get("headers", ()) if name == b"authorization"]
+        return expected is None or (len(values) == 1 and hmac.compare_digest(values[0], expected))
+
+    def authorize(request: Request) -> None:
+        if not key_matches(request.scope):
             raise HTTPException(
                 status_code=401,
                 detail={"code": "unauthorized", "message": "Authorization failed."},
             )
+
+    async def close() -> None:
+        await run_in_threadpool(service.close)
 
     @asynccontextmanager
     async def lifespan(_: Any) -> Any:
         try:
             yield
         finally:
-            await run_in_threadpool(service.close)
+            await close_service(front, close)
 
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     request_admission = _RequestAdmission(service.config.max_concurrent_requests)
-    front = (
-        None
-        if signals is None
-        else signals.front("sam3-segmentation", _Sam3Signals(service, request_admission))
-    )
+    source = _Sam3Signals(service, request_admission)
+    front = None if signals is None else signals.front("sam3-segmentation", source)
+
+    def released() -> bool:
+        # The generic release plus, for worker processes, their verified teardown.
+        lifecycle = service.lifecycle_snapshot()
+        return counters_released(source.counters()) and (
+            not lifecycle["process_backed"] or lifecycle["cleanup_verified"] is True
+        )
+
     if front is not None:
-        with_signal_front(app, front, authorize=authorize)
+        with_signal_front(
+            app,
+            front,
+            drain=DrainHooks(close=close, release_proof=released, authorized=key_matches),
+            authorize=authorize,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_: Any, __: Any) -> Any:

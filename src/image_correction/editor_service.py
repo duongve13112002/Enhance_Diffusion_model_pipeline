@@ -156,7 +156,13 @@ from .resource_envelope import (
 )
 from .resources import run_non_abandonable_thread
 from .sam3_worker_protocol import WorkerResidencyReport
-from .service_signal_front import SignalContext, SignalCounters, with_signal_front
+from .service_drain import DrainHooks, counters_released
+from .service_signal_front import (
+    SignalContext,
+    SignalCounters,
+    close_service,
+    with_signal_front,
+)
 
 # Protocol-bound: pause before the warm monitor retries an eviction deferred because a finishing
 # batch still owns the slot (an internal hand-off window, as in the SAM 3 service).
@@ -1984,22 +1990,29 @@ def create_editor_app(
     # sends the key itself as the whole header value (protocol-bound schemes).
     expected_bearer = None if expected is None else b"Bearer " + expected
 
-    def authorize(request: Request, *, bearer: bool = False) -> None:
+    def key_matches(scope: Any, wanted: bytes | None) -> bool:
         # QA P3-1: compare raw header bytes; ``compare_digest`` rejects non-ASCII str
         # with a TypeError, which would surface as a 500 instead of a 401.
-        wanted = expected_bearer if bearer else expected
-        values = [
-            value for name, value in request.scope.get("headers", ()) if name == b"authorization"
-        ]
-        if wanted is not None and (len(values) != 1 or not hmac.compare_digest(values[0], wanted)):
+        values = [value for name, value in scope.get("headers", ()) if name == b"authorization"]
+        return wanted is None or (len(values) == 1 and hmac.compare_digest(values[0], wanted))
+
+    def authorize(request: Request, *, bearer: bool = False) -> None:
+        if not key_matches(request.scope, expected_bearer if bearer else expected):
             raise HTTPException(status_code=401, detail="unauthorized")
+
+    def drain_authorized(scope: Any) -> bool:
+        # Either accepted scheme: a draining refusal is shown only to a keyed caller.
+        return key_matches(scope, expected) or key_matches(scope, expected_bearer)
+
+    async def close() -> None:
+        await run_in_threadpool(service.close)
 
     @asynccontextmanager
     async def lifespan(_: Any) -> Any:
         try:
             yield
         finally:
-            await run_in_threadpool(service.close)
+            await close_service(front, close)
 
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -2012,13 +2025,23 @@ def create_editor_app(
         else _EndpointAdmission(service.global_capabilities.max_concurrent_requests)
     )
 
-    front = (
-        None
-        if signals is None
-        else signals.front("local-editor", _EditorSignals(service, endpoint_admission))
-    )
+    source = _EditorSignals(service, endpoint_admission)
+    front = None if signals is None else signals.front("local-editor", source)
+
+    def released() -> bool:
+        # The generic release plus, for worker processes, their verified teardown.
+        lifecycle = service.lifecycle_snapshot()
+        return counters_released(source.counters()) and (
+            not lifecycle["workers"] or lifecycle["cleanup_verified"] is True
+        )
+
     if front is not None:
-        with_signal_front(app, front, authorize=authorize)
+        with_signal_front(
+            app,
+            front,
+            drain=DrainHooks(close=close, release_proof=released, authorized=drain_authorized),
+            authorize=authorize,
+        )
 
     @app.get("/health", response_model=None)
     async def health() -> dict[str, str] | JSONResponse:

@@ -46,6 +46,7 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingSettings,
 )
 from image_correction.service_signal_front import SignalContext
+from tests.support.drain_checks import assert_draining_refusal
 from tests.support.embedding_service_profile import (
     embedding_service_payload,
     embedding_service_resolved,
@@ -98,8 +99,14 @@ class RecordingFactory:
         )
 
 
-def _resolved(project_root: Path, runtime_root: Path, **api: Any) -> ResolvedRuntimeSettings:
-    return embedding_service_resolved(project_root, runtime_root, api=api)
+def _resolved(
+    project_root: Path,
+    runtime_root: Path,
+    *,
+    scaling: dict[str, Any] | None = None,
+    **api: Any,
+) -> ResolvedRuntimeSettings:
+    return embedding_service_resolved(project_root, runtime_root, api=api, scaling=scaling)
 
 
 def test_embedding_body_depth_is_422_before_jiter_or_backend(
@@ -373,6 +380,8 @@ def test_non_default_server_values_reach_runner(
         server_graceful_shutdown_seconds=12,
         access_log_enabled=False,
         server_header_enabled=True,
+        # S2: the drain covers the longer request timeout, or the profile is refused.
+        scaling={"drain_deadline_seconds": 70},
     )
     calls: list[dict[str, Any]] = []
 
@@ -731,6 +740,27 @@ def embedding_settings_for_tests(project_tmp: Path) -> ManagedEmbeddingSettings:
     from test_managed_embeddings import settings as embedding_settings
 
     return embedding_settings(project_tmp)
+
+
+def test_a_drained_embedding_service_refuses_new_work_and_closes_proven(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """S2: the composition's drain is the profile's; a drained service closes with a proof."""
+    resolved = _resolved(project_root, project_tmp)
+    composition = compose_managed_embedding_service(resolved, backend_factory=RecordingFactory())
+    drain = composition.drain
+    assert drain is not None
+    assert drain.deadline_seconds == resolved.settings.scaling.drain_deadline_seconds
+    with TestClient(composition.app) as client:
+        assert client.post("/v1/drain").status_code == 202
+        refused = client.post("/v1/embeddings", json={"model": "m", "input": "text"})
+        deadline = time.monotonic() + 20
+        while not drain.finished:
+            assert time.monotonic() < deadline, "drain did not finish"
+            time.sleep(0.01)
+        assert client.get("/ready").json()["reason"] == "service_closed"
+    assert_draining_refusal(refused, resolved.settings.signals.retry_after_seconds)
+    assert drain.state == "closed"
 
 
 def test_a_non_default_retry_after_and_public_ready_reach_the_embedding_service(

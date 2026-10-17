@@ -114,10 +114,12 @@ from image_correction.references import (
     RightsPolicy,
 )
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.service_drain import DrainHooks
 from image_correction.service_signal_front import (
     ActiveRequests,
     SignalContext,
     SignalCounters,
+    close_service,
     is_signal_request,
     with_signal_front,
 )
@@ -785,6 +787,17 @@ def create_knowledge_app(
     curation_lock = asyncio.Lock()
     limits = api_settings.curation_limits
 
+    async def close_services() -> None:
+        try:
+            # The concept service reads the production embedding runtime, so it closes first.
+            if concept_retrieval_service is not None:
+                await concept_retrieval_service.close()
+        finally:
+            if production_service is not None:
+                close = getattr(production_service, "close", None)
+                if close is not None:
+                    await close()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         try:
@@ -792,15 +805,7 @@ def create_knowledge_app(
                 await concept_retrieval_service.start()
             yield
         finally:
-            try:
-                # The concept service reads the production embedding runtime, so it closes first.
-                if concept_retrieval_service is not None:
-                    await concept_retrieval_service.close()
-            finally:
-                if production_service is not None:
-                    close = getattr(production_service, "close", None)
-                    if close is not None:
-                        await close()
+            await close_service(front, close_services)
 
     # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(
@@ -829,7 +834,18 @@ def create_knowledge_app(
         )
     )
     if front is not None:
-        with_signal_front(app, front)
+        with_signal_front(
+            app,
+            front,
+            drain=DrainHooks(
+                close=close_services,
+                # No model in a standalone knowledge profile (364(3)): released when the
+                # services closed and no admitted request (or timed-out remainder) holds work.
+                release_proof=lambda: active.count == 0,
+                # Record, review, bundle and audit reads stay served (PM decision on S2 Q2).
+                reads_admitted=True,
+            ),
+        )
 
     @app.exception_handler(KnowledgeApiError)
     async def knowledge_api_error(_: Request, error: KnowledgeApiError) -> JSONResponse:

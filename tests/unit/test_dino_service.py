@@ -32,9 +32,11 @@ from image_correction.dino_server import DinoRequest, create_dino_app
 from image_correction.dino_service import DinoService
 from image_correction.dino_settings import DinoSettings, load_dino_service_settings
 from image_correction.embedding_inputs import EmbeddingImage
+from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
 from tests.config_factories import make_runtime_settings, verification_settings
+from tests.support.drain_checks import assert_draining_refusal, drain_finished
 from tests.support.module_view import ModuleView
 from tests.support.resource_profiles import gpu_resource_overrides, lease_block, resource_block
 from tests.support.signal_doubles import signal_settings
@@ -1015,7 +1017,7 @@ def test_dimensions_property(value: Any) -> None:
             DinoRequest.model_validate({"model": "test", "input": "test", "dimensions": value})
 
 
-def _signals(**changes: Any) -> SignalContext:
+def _signals(drain: DrainController | None = None, **changes: Any) -> SignalContext:
     return SignalContext(
         SignalPolicy(
             **{
@@ -1026,7 +1028,37 @@ def _signals(**changes: Any) -> SignalContext:
             }
         ),
         Replication(True, ()),
+        drain,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_drained_dino_service_finishes_held_work_then_closes_proven(
+    tmp_path: Path,
+) -> None:
+    """S2: new work is refused with Retry-After, the held request ends, the close is proven."""
+    gate = asyncio.Event()
+    service, _backends = service_with(profile(), tmp_path, gate=gate)
+    drain = DrainController(deadline_seconds=30)
+    app = create_dino_app(service, signals=_signals(drain))
+    body = {"model": service.settings.model, "input": uri()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        held = asyncio.create_task(client.post("/v1/embeddings", json=body))
+        deadline = asyncio.get_running_loop().time() + 10
+        while (await client.get("/ready")).json()["requests_active"] < 1:
+            assert asyncio.get_running_loop().time() < deadline, "held request not admitted"
+            await asyncio.sleep(0.01)
+        assert (await client.post("/v1/drain")).status_code == 202
+        assert_draining_refusal(await client.post("/v1/embeddings", json=body), 11)
+        assert (await client.get("/ready")).json()["reason"] == "service_draining"
+        assert (await client.get("/health")).status_code == 200
+        gate.set()
+        assert (await held).status_code == 200
+        await drain_finished(drain)
+        assert (await client.get("/health")).status_code == 503
+    assert drain.state == "closed"
 
 
 @pytest.mark.asyncio

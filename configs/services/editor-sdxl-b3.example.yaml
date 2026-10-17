@@ -19,6 +19,8 @@ verification:
 service_profile: editor
 scaling:
   max_replicas: 1
+  # S2: >= editor.local.request_deadline_seconds (300), the longest served request timeout.
+  drain_deadline_seconds: 300
 signals:
   retry_after_seconds: 5
   metrics_enabled: false

@@ -25,8 +25,10 @@ from image_correction.ocr_supervisor import OcrSupervisor
 from image_correction.ocr_vlm_reader import VlmReaderBackend
 from image_correction.secrets import LoadedSecret
 from image_correction.service_boundary import InboundSecurity, wrap_inbound_app
+from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication, parse_ready_reading
+from tests.support.drain_checks import assert_draining_refusal, drain_finished
 from tests.support.fake_ocr_backend import (
     ROOT,
     VLM,
@@ -42,6 +44,29 @@ from tests.support.fake_ocr_backend import (
 
 KEY = "TEST_ONLY_" * 8
 SIGNALS = SignalContext(SignalPolicy(5, False, False), Replication(True, ()))
+
+
+async def test_a_drained_ocr_service_finishes_held_work_then_closes_proven() -> None:
+    """S2: the drain refuses new reads with Retry-After, waits for the held batch, closes."""
+    settings = settings_for(VLM)
+    backend = FakeBackend(settings, vlm_answer)
+    backend.gate = asyncio.Event()
+    service = OcrService(settings, backend)
+    drain = DrainController(deadline_seconds=30)
+    app = create_ocr_app(
+        service, signals=SignalContext(SignalPolicy(5, False, False), Replication(True, ()), drain)
+    )
+    async with client(app) as http:
+        held = asyncio.create_task(http.post("/v1/ocr", json=payload(settings, uri())))
+        await until(lambda: backend.active == 1)
+        assert (await http.post("/v1/drain")).status_code == 202
+        assert_draining_refusal(await http.post("/v1/ocr", json=payload(settings, uri())), 5)
+        assert (await http.get("/ready")).json()["reason"] == "service_draining"
+        assert (await http.get("/health")).status_code == 200
+        backend.gate.set()
+        assert (await held).status_code == 200
+        await drain_finished(drain)
+    assert drain.state == "closed" and backend.stops == 1
 
 
 def build(
