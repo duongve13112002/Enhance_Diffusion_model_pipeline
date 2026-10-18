@@ -778,7 +778,7 @@ def validate_loopback_dependencies(resolved: ResolvedRuntimeSettings, route: Rou
     """Own every loopback dependency before dispatch, without probing ambient servers.
 
     Managed Qwen is owned by the correction child's leased supervisor pool. Knowledge
-    bundles are read locally; external embeddings have no owned launcher in WP8.
+    bundles are read locally; the knowledge embedding binding is read by no owned child.
     Remote HTTPS bindings retain their configured transport and credential policy.
     """
 
@@ -835,14 +835,8 @@ def validate_loopback_dependencies(resolved: ResolvedRuntimeSettings, route: Rou
         _loopback_endpoint(entry.url) for entry in vision.endpoints
     ):
         raise WP8DependencyError()
-
-    knowledge = runtime.knowledge
-    if knowledge is not None and knowledge.enabled:
-        embedding = knowledge.embedding
-        if embedding.provider == "openai_embeddings" and any(
-            _loopback_endpoint(entry.url) for entry in embedding.endpoints
-        ):
-            raise WP8DependencyError()
+    # ``knowledge.embedding`` is not a dependency of any owned child: only knowledge-serve, the
+    # curator CLI and the embedding probe read it, and WP8 launches none of them.
 
 
 def validate_route_profile(

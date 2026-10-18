@@ -32,6 +32,7 @@ from image_correction.config import (
     load_runtime_settings,
 )
 from image_correction.endpoint_settings import EndpointEntry, set_section_url
+from image_correction.qwen_client import endpoint_is_loopback
 from image_correction.wp8_contracts import OwnedServiceSettings, RouteSettings, ServeCommand
 from image_correction.wp8_evaluation import (
     WP8DependencyError,
@@ -271,11 +272,25 @@ def test_external_sibling_loopback_refuses_and_remote_https_is_allowed(
         )
     bound = synthetic_settings(resolved, **{dependency: changed})
     route = load_frozen_settings(wp8_root).route(SDXL)
-    if host == "remote.example":
+    # The vision endpoint is read by the correction child, so an unowned loopback one is refused;
+    # the knowledge embedding is read by no owned child (decision 426), so it never is.
+    if host == "remote.example" or dependency == "knowledge":
         validate_loopback_dependencies(bound, route)
     else:
         with pytest.raises(WP8DependencyError):
             validate_loopback_dependencies(bound, route)
+
+
+def test_the_shipped_external_loopback_embedding_is_not_a_wp8_dependency(wp8_root: Path) -> None:
+    """The route profile derived from ``configs/dev.yaml`` keeps its external loopback embedding."""
+
+    resolved = load_runtime_settings(ROUTE_PROFILES[SDXL], wp8_root)
+    knowledge = resolved.settings.knowledge
+    assert knowledge is not None and knowledge.enabled
+    assert knowledge.embedding.provider == "openai_embeddings"
+    assert knowledge.embedding.allow_remote_endpoint is False
+    assert all(endpoint_is_loopback(x.url) for x in knowledge.embedding.endpoints)
+    validate_loopback_dependencies(resolved, load_frozen_settings(wp8_root).route(SDXL))
 
 
 def test_managed_vlm_has_one_correction_owned_pool(wp8_root: Path) -> None:

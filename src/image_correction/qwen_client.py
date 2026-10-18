@@ -1928,6 +1928,8 @@ class CancelledError(Exception):
 def endpoint_is_loopback(base_url: str) -> bool:
     """True only when the URL host is a literal loopback IP address.
 
+    This judges the host alone; it is not URL validation (scheme, userinfo, query, port and
+    path are ``validate_base_url``'s job, and every admission gate calls both).
     A DNS name (``localhost`` included), ``0.0.0.0``, an IPv4-mapped IPv6 address and a
     scoped IPv6 address are never loopback here: a name can be re-pointed and a mapped or
     scoped spelling is not the canonical loopback literal. Python 3.12 reports

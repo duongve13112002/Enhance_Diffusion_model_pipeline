@@ -76,7 +76,13 @@ from .images_edit_qualification import (
 from .knowledge_runtime import assemble_knowledge_runtime_settings
 from .linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
 from .managed_service_server import managed_runtime_environment
-from .openai_embeddings import OpenAIEmbeddingClient, OpenAIEmbeddingConfig, OpenAIEmbeddingError
+from .openai_embeddings import (
+    EMBEDDING_INPUT_KIND_HEADER,
+    EmbeddingRoleReply,
+    OpenAIEmbeddingClient,
+    OpenAIEmbeddingConfig,
+    OpenAIEmbeddingError,
+)
 from .outbound_tls import client_verify
 from .owned_service_diagnostics import (
     CREDENTIALS_REFUSED,
@@ -212,6 +218,7 @@ EMBEDDING_PROBE_REASONS: dict[str, ProbeReason] = {
     "embedding_http_refused": "service_http_refused",
     "embedding_request_failed": "request_transport_refused",
     "embedding_response_invalid": "response_invalid",
+    "embedding_role_not_acknowledged": "response_invalid",
     "embedding_overloaded": "request_budget_refused",
     "embedding_client_closed": "settings_refused",
     "embedding_close_failed": "unexpected_failure",
@@ -1387,6 +1394,8 @@ class Runtime(Protocol):
         wrong_key: bool = False,
         data: bytes | None = None,
         content_type: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+        response_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]: ...
     def plaintext_refused(self, service: str, timeout: float) -> bool: ...
     def port_free(self, port: int, host: str) -> bool: ...
@@ -1494,7 +1503,11 @@ class SystemRuntime:
         wrong_key: bool = False,
         data: bytes | None = None,
         content_type: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+        response_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]:
+        # ``extra_headers`` ride the request; ``response_headers`` (an out-parameter, so the
+        # return shape every runtime shares stays unchanged) receives the response headers.
         token = (
             "B3-deliberately-wrong-dummy-token-000000000000"
             if wrong_key
@@ -1506,6 +1519,8 @@ class SystemRuntime:
         }
         if content_type:
             headers["Content-Type"] = content_type
+        if extra_headers:
+            headers.update(extra_headers)
         secret_values = (*self.owned.tokens.values(), token)
         transport = _boundary_transport(
             httpx,
@@ -1529,6 +1544,8 @@ class SystemRuntime:
                     headers=headers,
                     content=data,
                 )
+                if response_headers is not None:
+                    response_headers.update(response.headers)
                 if response.status_code >= 400:
                     return response.status_code, {}
                 document = response.json()
@@ -1731,6 +1748,7 @@ def qualify_embedding(
             dimensions: int | None,
             encoding_format: Literal["float"],
             timeout_seconds: float,
+            extra_headers: Mapping[str, str] | None = None,
         ) -> Any:
             if abort_flag.is_set():
                 raise concurrent.futures.CancelledError
@@ -1742,6 +1760,7 @@ def qualify_embedding(
                     "encoding_format": encoding_format,
                 }
             ).encode()
+            response_headers: dict[str, str] = {}
             try:
                 status, document = runtime.request(
                     "embedding",
@@ -1750,6 +1769,8 @@ def qualify_embedding(
                     timeout=timeout_seconds,
                     data=payload,
                     content_type="application/json",
+                    extra_headers=extra_headers,
+                    response_headers=response_headers,
                 )
             except LauncherError as error:
                 # The embedding client preserves its typed transport vocabulary.
@@ -1761,7 +1782,14 @@ def qualify_embedding(
                 raise OpenAIEmbeddingError(code, "B3 embedding exchange refused") from None
             if status != 200:
                 raise OpenAIEmbeddingError("embedding_http_refused", "B3 embedding HTTP refused")
-            return document
+            if extra_headers is None:
+                return document
+            # Role policy: the client refuses a reply that does not echo the requested role.
+            echoed = {name.lower(): value for name, value in response_headers.items()}
+            return EmbeddingRoleReply(
+                response=document,
+                acknowledged_input_kind=echoed.get(EMBEDDING_INPUT_KIND_HEADER.lower()),
+            )
 
         def close(self) -> None:
             pass  # Every Runtime.request exchange already owns and closes its transport.
@@ -1772,9 +1800,18 @@ def qualify_embedding(
         try:
             if abort_flag.is_set():
                 raise concurrent.futures.CancelledError
-            return client.probe(
-                ("B3 lease observation",), backend_revision=external.backend_revision
-            )
+            # The profile's policy selects the only probe that can qualify it (as in
+            # external_embedding_probe); an unknown policy is refused, never defaulted.
+            policy = config.backend_extension_policy
+            if policy == "forbid":
+                return client.probe(
+                    ("B3 lease observation",), backend_revision=external.backend_revision
+                )
+            if policy == "input_kind_header_v1":
+                return client.probe_roles(
+                    ("B3 lease observation",), backend_revision=external.backend_revision
+                )
+            raise ProbeRefusedError("settings_refused")
         finally:
             client.close()
 

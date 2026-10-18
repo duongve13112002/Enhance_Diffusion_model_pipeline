@@ -23,6 +23,10 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
     resolve_runtime_settings,
+    validate_knowledge_client_url,
+)
+from image_correction.generation_http_client import (
+    loopback_endpoint as generation_loopback_endpoint,
 )
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
@@ -233,6 +237,39 @@ def test_endpoint_is_loopback_table(url: str, loopback: bool) -> None:
 def test_validate_base_url_refuses_port_zero() -> None:
     with pytest.raises(ValueError, match="between 1 and 65535"):
         validate_base_url("http://127.0.0.1:0/v1", allow_remote_endpoint=True)
+
+
+# Sibling gates that share ``endpoint_is_loopback`` (the sweep is recorded in the task file).
+SIBLING_HOSTS = [
+    ("127.0.0.1", True),
+    ("[::1]", True),
+    ("[::ffff:127.0.0.1]", False),
+    ("[::ffff:7f00:1]", False),
+    ("[::1%25lo]", False),
+    ("localhost", False),
+    ("10.0.0.5", False),
+]
+
+
+@pytest.mark.parametrize(("host", "loopback"), SIBLING_HOSTS)
+def test_the_knowledge_client_url_is_flagless_only_for_a_canonical_loopback(
+    host: str, loopback: bool
+) -> None:
+    url = f"http://{host}:8095"
+    if loopback:
+        assert validate_knowledge_client_url(url, allow_remote_endpoint=False).startswith("http://")
+        return
+    with pytest.raises(ValueError, match="explicit approval"):
+        validate_knowledge_client_url(url, allow_remote_endpoint=False)
+    with pytest.raises(ValueError, match="must use HTTPS"):
+        validate_knowledge_client_url(url, allow_remote_endpoint=True)
+
+
+@pytest.mark.parametrize(("host", "loopback"), SIBLING_HOSTS)
+def test_the_generation_client_key_exemption_follows_the_shared_judge(
+    host: str, loopback: bool
+) -> None:
+    assert generation_loopback_endpoint(f"http://{host}:1") is loopback
 
 
 _IPV4 = st.integers(min_value=0, max_value=2**32 - 1).map(ipaddress.IPv4Address)

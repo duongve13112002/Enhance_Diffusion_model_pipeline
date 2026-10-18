@@ -36,7 +36,11 @@ from image_correction.correction_production import (
     CorrectionProductionError,
     correction_production_from_settings,
 )
-from image_correction.openai_embeddings import EmbeddingProbeEvidence
+from image_correction.openai_embeddings import (
+    EmbeddingProbeEvidence,
+    EmbeddingRoleObservation,
+    EmbeddingRoleProbeEvidence,
+)
 from image_correction.secrets import LoadedSecret, SecretLoader
 from image_correction.service_boundary import InboundSecurity
 from image_correction.vlm_prompts import VlmPromptRenderer
@@ -214,35 +218,56 @@ def _bind_dummy_reports(
         _reload(overlay, owned.root)
     knowledge = overlays["knowledge"]
     embedding = knowledge.raw["knowledge"]["embedding"]
-    # The B3 driver binds the plain ``probe_v2`` evidence (``OpenAIEmbeddingClient.probe``), which
-    # only the client-owned ``forbid`` policy accepts; the shipped example is server-owned since
-    # decision 426 (open item in the task file: the live B3 smoke needs the role probe).
-    embedding.update(
-        backend_extension_policy="forbid",
-        prompt_owner="client",
-        instruction="Given an image-correction requirement, retrieve applicable authoritative "
-        "reference evidence.",
-    )
-    embedded = EmbeddingProbeEvidence(
-        probe_revision="openai_embeddings_probe_v2",
-        protocol="openai_embeddings",
-        protocol_revision=embedding["protocol_revision"],
-        endpoint_route=embedding["endpoint_route"],
-        base_url=embedding["endpoints"][0]["url"],
-        model=embedding["model"],
-        backend_revision=embedding["backend_revision"],
-        dimensions=embedding["dimensions"],
-        encoding_format=embedding["encoding_format"],
-        observed_batch_size=embedding["max_batch_inputs"],
-        response_sha256="b" * 64,
-    )
     path = directory / "embedding.json"
-    path.write_text(embedded.model_dump_json(), encoding="utf-8")
+    path.write_text(embedding_evidence(embedding).model_dump_json(), encoding="utf-8")
     embedding.update(
         capability_evidence_path=path.relative_to(owned.root).as_posix(),
         capability_evidence_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
     )
     _reload(knowledge, owned.root)
+
+
+def embedding_evidence(
+    embedding: dict[str, Any],
+) -> EmbeddingProbeEvidence | EmbeddingRoleProbeEvidence:
+    """The probe evidence the B3 driver binds for the block's policy (labelled dummy hashes)."""
+    common: dict[str, Any] = {
+        "protocol": "openai_embeddings",
+        "protocol_revision": embedding["protocol_revision"],
+        "endpoint_route": embedding["endpoint_route"],
+        "base_url": embedding["endpoints"][0]["url"],
+        "model": embedding["model"],
+        "backend_revision": embedding["backend_revision"],
+        "dimensions": embedding["dimensions"],
+        "observed_batch_size": embedding["max_batch_inputs"],
+    }
+    if embedding["backend_extension_policy"] == "input_kind_header_v1":
+        return EmbeddingRoleProbeEvidence(
+            probe_revision="openai_embeddings_role_probe_v1",
+            encoding_format=embedding["encoding_format"],
+            backend_extension_policy="input_kind_header_v1",
+            roles=tuple(
+                EmbeddingRoleObservation(
+                    input_kind=kind,
+                    header_value=value,
+                    acknowledged_value=value,
+                    response_sha256=digit * 64,
+                    vectors_sha256=digit * 64,
+                )
+                for kind, value, digit in (
+                    ("query", "query-v1", "c"),
+                    ("document", "document-v1", "d"),
+                )
+            ),
+            **common,
+        )
+    assert embedding["backend_extension_policy"] == "forbid"
+    return EmbeddingProbeEvidence(
+        probe_revision="openai_embeddings_probe_v2",
+        encoding_format=embedding["encoding_format"],
+        response_sha256="b" * 64,
+        **common,
+    )
 
 
 def _reload(overlay: driver.Overlay, root: Path) -> None:
@@ -332,6 +357,27 @@ def test_all_six_overlay_loaders_and_real_compositions(composed_inputs: Any) -> 
             assert overlay.resolved.service_credential_root == owned.run
     finally:
         asyncio.run(correction.runtime.close())
+
+
+def test_the_forbid_policy_still_composes_with_its_plain_probe_evidence(
+    composed_inputs: Any,
+) -> None:
+    """The shipped example is ``input_kind_header_v1`` (above); ``forbid`` keeps working."""
+    overlays, owned = composed_inputs
+    knowledge = overlays["knowledge"]
+    embedding = knowledge.raw["knowledge"]["embedding"]
+    assert embedding["backend_extension_policy"] == "input_kind_header_v1"
+    embedding.update(
+        backend_extension_policy="forbid",
+        prompt_owner="client",
+        instruction="Given an image-correction requirement, retrieve applicable authoritative "
+        "reference evidence.",
+    )
+    path = owned.root / embedding["capability_evidence_path"]
+    path.write_text(embedding_evidence(embedding).model_dump_json(), encoding="utf-8")
+    embedding["capability_evidence_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    _reload(knowledge, owned.root)
+    assert knowledge_server.compose_curator_service(knowledge.resolved).app is not None
 
 
 def test_binding_mismatch_still_refuses_before_store(composed_inputs: Any) -> None:

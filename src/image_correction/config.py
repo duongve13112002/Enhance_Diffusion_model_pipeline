@@ -5786,12 +5786,9 @@ class OcrVlmSettings(FrozenConfigModel):
             raise ValueError("OCR VLM numeric values must be finite")
         if self.connect_timeout_seconds > self.call_timeout_seconds:
             raise ValueError("OCR VLM connect timeout cannot exceed the call timeout")
-        host = urlsplit(self.base_url).hostname or ""
-        try:
-            loopback = ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            loopback = False
-        if self.api_key_file is None and not loopback:
+        from image_correction.qwen_client import endpoint_is_loopback
+
+        if self.api_key_file is None and not endpoint_is_loopback(self.base_url):
             raise ValueError("a non-loopback OCR VLM endpoint requires its service key file")
         return self
 
@@ -7443,7 +7440,9 @@ def validate_knowledge_client_url(
         )
     except ValueError:
         address = None
-    loopback = address is not None and address.is_loopback
+    from image_correction.qwen_client import endpoint_is_loopback
+
+    loopback = endpoint_is_loopback(base_url)
     if not loopback and not allow_remote_endpoint:
         raise ValueError(f"a non-loopback {label} endpoint requires explicit approval")
     if not loopback and scheme != "https":

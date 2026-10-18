@@ -41,6 +41,11 @@ from image_correction.images_edit_endpoint import (
     read_images_edit_upload,
 )
 from image_correction.linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
+from image_correction.openai_embeddings import (
+    EMBEDDING_INPUT_KIND_HEADER,
+    EmbeddingProbeEvidence,
+    EmbeddingRoleProbeEvidence,
+)
 from image_correction.sam3_process_ownership import WindowsJob, WindowsOwnedProcess
 from image_correction.secrets import SecretLoader
 from image_correction.service_boundary import load_inbound_security, wrap_inbound_app
@@ -69,6 +74,20 @@ CLIENT_INSTRUCTION = (
 )
 
 
+def make_client_owned(root: Path) -> None:
+    """Switch the copied knowledge example to the client-owned plain-probe (``forbid``) shape."""
+    knowledge = root / "configs/services/knowledge.example.yaml"
+    text = knowledge.read_text(encoding="utf-8")
+    for old, new in (
+        ("    instruction: null\n", f"    instruction: {CLIENT_INSTRUCTION}\n"),
+        ("backend_extension_policy: input_kind_header_v1", "backend_extension_policy: forbid"),
+        ("prompt_owner: server", "prompt_owner: client"),
+    ):
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    knowledge.write_text(text, encoding="utf-8")
+
+
 @pytest.fixture
 def root(tmp_path: Path, project_root: Path) -> Path:
     for directory in ("configs/services", "scripts"):
@@ -93,19 +112,6 @@ def root(tmp_path: Path, project_root: Path) -> Path:
             project_root / "configs/services" / f"{name}.example.yaml",
             tmp_path / "configs/services" / f"{name}.example.yaml",
         )
-    # The B3 smoke qualifies the embedding with the plain ``probe_v2`` probe, which only a
-    # client-owned (``forbid``) block admits; the shipped knowledge example is server-owned since
-    # decision 426 (open follow-up in tasks/R3_EMBED_LOOPBACK_TASK.md), so the copy is reverted.
-    knowledge = tmp_path / "configs/services/knowledge.example.yaml"
-    text = knowledge.read_text(encoding="utf-8")
-    for old, new in (
-        ("    instruction: null\n", f"    instruction: {CLIENT_INSTRUCTION}\n"),
-        ("backend_extension_policy: input_kind_header_v1", "backend_extension_policy: forbid"),
-        ("prompt_owner: server", "prompt_owner: client"),
-    ):
-        assert text.count(old) == 1
-        text = text.replace(old, new)
-    knowledge.write_text(text, encoding="utf-8")
     shutil.copyfile(
         project_root / "scripts/b3-launcher.example.json",
         tmp_path / "scripts/b3-launcher.example.json",
@@ -264,6 +270,7 @@ class RuntimeDouble:
         self.inject: BaseException | None = None
         self.busy_port = False
         self.gpu_leak = False
+        self.withhold_role_echo = False
         self.readbacks = 0
         self.posts = 0
         self.overlap = threading.Barrier(settings.concurrency)
@@ -298,6 +305,8 @@ class RuntimeDouble:
         wrong_key: Any = False,
         data: Any = None,
         content_type: Any = None,
+        extra_headers: Any = None,
+        response_headers: Any = None,
     ) -> Any:
         if self.inject:
             raise self.inject
@@ -334,16 +343,18 @@ class RuntimeDouble:
             self.hold("embedding")
             self.active_requests["embedding"] -= 1
             embedding = self.overlays[service].raw["embedding"]["engine"]
+            vector = [0.5] * embedding["dimensions"]
+            if extra_headers is not None:
+                # Role policy: echo the requested role like the real service, and make the two
+                # roles yield different vectors (the probe refuses an endpoint that ignores it).
+                role = extra_headers[EMBEDDING_INPUT_KIND_HEADER]
+                vector[0] = 0.25 if role == "query-v1" else 0.75
+                if not self.withhold_role_echo:
+                    response_headers[EMBEDDING_INPUT_KIND_HEADER.lower()] = role
             return 200, {
                 "object": "list",
                 "model": embedding["model"],
-                "data": [
-                    {
-                        "index": 0,
-                        "object": "embedding",
-                        "embedding": [0.5] * embedding["dimensions"],
-                    }
-                ],
+                "data": [{"index": 0, "object": "embedding", "embedding": vector}],
                 "usage": {"prompt_tokens": 3, "total_tokens": 3},
             }
         if method == "POST" and service in {"sam3", "editor"}:
@@ -3808,6 +3819,64 @@ def test_embedding_qualification_keeps_failure_provenance(
         assert diagnostics.snapshot()[0].reason == expected
     finally:
         owned.remove()
+
+
+def qualify_embedding_with(
+    root: Path, settings: Any, *, client_owned: bool, withhold_role_echo: bool = False
+) -> tuple[bool, Any, Any]:
+    """Run the real ``qualify_embedding`` against the double: (written, evidence JSON, error)."""
+    if client_owned:
+        make_client_owned(root)
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        runtime = RuntimeDouble(settings, owned)
+        runtime.overlays = overlays
+        runtime.withhold_role_echo = withhold_role_echo
+        checks = {name: driver.ServiceCheck() for name in driver.SERVICES}
+        error = None
+        try:
+            driver.qualify_embedding(runtime, settings, owned, overlays, checks)
+        except driver.OpenAIEmbeddingError as caught:
+            error = caught
+        evidence = owned.root / "configs" / owned.run.name / "embedding-probe.json"
+        written = evidence.exists()
+        return written, json.loads(evidence.read_bytes()) if written else {}, error
+    finally:
+        owned.remove()
+
+
+def test_embedding_qualification_runs_the_role_probe_for_the_shipped_example(
+    root: Path, settings: Any
+) -> None:
+    """The shipped knowledge example is server-owned (``input_kind_header_v1``): role probe."""
+    _, document, error = qualify_embedding_with(root, settings, client_owned=False)
+    assert error is None
+    evidence = EmbeddingRoleProbeEvidence.model_validate(document)
+    assert [role.header_value for role in evidence.roles] == ["query-v1", "document-v1"]
+    assert evidence.backend_extension_policy == "input_kind_header_v1"
+
+
+def test_embedding_qualification_runs_the_plain_probe_for_the_forbid_policy(
+    root: Path, settings: Any
+) -> None:
+    _, document, error = qualify_embedding_with(root, settings, client_owned=True)
+    assert error is None
+    evidence = EmbeddingProbeEvidence.model_validate(document)
+    assert evidence.probe_revision == "openai_embeddings_probe_v2"
+
+
+def test_embedding_qualification_refuses_a_role_the_service_did_not_echo(
+    root: Path, settings: Any
+) -> None:
+    written, _, error = qualify_embedding_with(
+        root, settings, client_owned=False, withhold_role_echo=True
+    )
+    assert isinstance(error, driver.OpenAIEmbeddingError)
+    assert error.code == "embedding_role_not_acknowledged"
+    assert driver.probe_failure_reason(error) == "response_invalid"
+    assert not written
 
 
 @pytest.mark.parametrize(
