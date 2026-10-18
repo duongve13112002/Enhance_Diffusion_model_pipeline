@@ -59,13 +59,18 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 ### Environment, storage and cleanup
 
 - Scratch cleanup (109, section 6): the PM purges integrated worktrees (`purge_tmp.py`) after green CI and checks space; delete each branch and worktree once merged or dropped, else list it with its state in `.tmp/pm-state/branches.md`, and check `git branch --no-merged` at session start; never delete a path a frozen `candidate-manifest*.json` lists; reviewers delete only directories they created; never change ACLs.
-- Check encoding before parsing Windows review artifacts (BOM: `utf-8-sig`), preserve archived bytes, keep create-only archive operations idempotent. Bundle verification, stale-evidence inventories and PowerShell Python snippets go in script files.
 - One owner per shared resource: parallel agents and runs use separate checkouts, basetemps and TEMP roots (recurred 2026-10-15); never run another agent's test file during a live run. Worktrees call the canonical `.venv` interpreter by absolute path, never via a junction; no `cd` chains. Before archiving rows of a live record, make its test and tool readers read the archive too.
-- Archived bullets: [digest-to-20261016](archive/LESSONS_LEARNED-digest-to-20261016.md).
+- Archived bullets: [digest-to-20261016](archive/LESSONS_LEARNED-digest-to-20261016.md), [entries-20261018](archive/LESSONS_LEARNED-entries-20261018.md) (encoding).
 
 ## Recent entries
 
-Archived: 2026-10-16 entries in [entries-20261016](archive/LESSONS_LEARNED-entries-20261016.md); CI-FIX16, CI-FIX17 and CI-FIX18 (full text) in [entries-20261017](archive/LESSONS_LEARNED-entries-20261017.md).
+Archived: 2026-10-16 entries in [entries-20261016](archive/LESSONS_LEARNED-entries-20261016.md); CI-FIX16, CI-FIX17 and CI-FIX18 (full text) in [entries-20261017](archive/LESSONS_LEARNED-entries-20261017.md); D7D8 hash scopes and agy ACL in [entries-20261018](archive/LESSONS_LEARNED-entries-20261018.md).
 
-- **2026-10-18 D7D8 and SAM 3 merges, hash scopes and doubles missed again (recurs):** `cli.py` imported a new module, so 15 `test_evidence_hash_scopes` tests failed at merge; a construction double in `test_r3_precision_fix1` lacked the new `counts_worker_loads` kwarg; neither implementer, reviewer nor Step 0 flagged that bound 06/07/07s evidence goes stale. Prevention: every brief touching a hashed file (`rg -l '"<file>.py"' src`) names `test_evidence_hash_scopes.py` and the requalification it causes; for a new constructor kwarg run `rg -l "<Class>" tests`.
-- **2026-10-17 agy update, unreadable tool files:** grant `(OI)(CI)` on the folder only, `icacls <dir>\* /reset` for files (full text archived).
+- **2026-10-18 8 GB window wasted; PM claimed from stale memory** (user: "bạn hay tự quyết định sau đó nó lại fail"):
+  - **Symptom:** 40 jobs, 46 Haiku calls; FLUX got the plain prompt and 0 references in 13/13 despite approved VN references in the store. The PM then denied they existed and overrode the 236 rule ("2B not OK -> Haiku").
+  - **Root cause:** no one-job preflight; memory used instead of the store; outcome-deciding PM defaults were not shown to the user.
+  - **Prevention:**
+    - Before a multi-job or paid run, smoke one job and assert from its record that the references, the enhanced prompt and the verifier route reached the model.
+    - Data facts come from the store or record.
+    - Show outcome-deciding defaults to the user before the run.
+    - Grep user rules first.
