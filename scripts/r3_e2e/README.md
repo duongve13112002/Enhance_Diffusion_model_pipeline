@@ -482,7 +482,16 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
   each final report's `stage_timings` (editor, `visual_verify`, `identity_verify`, ...). A
   `completed` job is a pass only with its stored automatic disposition and the delivered image
   written as `deliverable.<ext>`; otherwise the case is `evidence_incomplete`. A job paused for a
-  person (plan or candidate review) is recorded, never waited on.
+  person (plan or candidate review) is recorded, never waited on. An edit plan may carry
+  `policy.allow_cloud: true` only on a profile that runs the decision-412 Haiku primary arm
+  (`claude.escalation.roles.merged_vlm_primary` with its declared window, merged step on,
+  `policy.allow_cloud` true) and enables no hosted surface but ledgered Claude ones: no Gemini or
+  third-party editor route, no `editor.gemini` (set `enabled: false`), no Gemini planner member or
+  fallback, no VLM diagnostic; the verifier is `qwen` or `claude-api`. Anything else, or a field the
+  gate cannot read, is refused before a service starts (`plan_cloud_edit_unsupported`); the plan
+  readers (`register_arm_jobs`, the preflight) check form only. The flag opens no cloud editor and no
+  fallback, and `gemini_success_budget` stays 0. A plan with `allow_cloud: false` on the arm profile
+  runs as before (the merged step then refuses `claude_setup_refused`, so the arm makes no call).
 
 ## Count-set generation (`generate_count_sets.py`)
 

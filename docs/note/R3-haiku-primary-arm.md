@@ -28,6 +28,10 @@ Decision 412 granted 40 calls; decision 423 widened the window to 60 for this ru
 
 The PM pre-registers the jobs: `scripts/r3_e2e/register_arm_jobs.py --plan <plan.json> --decision 412 --output configs/evaluation/<name>.json` writes a create-only manifest (`mode`, SHA-256 of the original prompt as the merged step sees it) and prints its digest. The profile pins path and digest (`primary_vlm_arm.job_manifest_path`, `job_manifest_sha256`); the runtime refuses a manifest that does not match or lists more jobs than the window, and the step refuses any job not in it before the ledger is touched. The example manifest is a placeholder.
 
+## Edit jobs (decision 429)
+
+The edit driver (`scripts/r3_e2e/run_generation_e2e.py`) accepts an edit plan with `allow_cloud: true` only on an arm profile whose other hosted surfaces are ledgered Claude ones (`edit_cloud_permitted`; the allowlist is in [the driver README](../../scripts/r3_e2e/README.md)). The shared `editor.gemini` adapter must be off in that profile; the committed `dev` profile keeps it on and is refused. Tests: `tests/unit/test_r3_e2e_edit_driver.py` (CPU, doubles plus the real `dev` + overlay settings).
+
 ## Verification status
 
 CPU tests with labelled doubles only (`tests/unit/test_claude_arm_*.py`; a `no_network` guard fails any socket). No live Claude call, key read, GPU run or paid run has happened; Haiku plan quality is `not_run`. Any paid run needs the user's per-run go (decision 365).
