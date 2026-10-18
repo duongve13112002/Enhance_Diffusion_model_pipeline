@@ -5,6 +5,16 @@ starts a model, reads a store, calls a provider or touches a GPU. ``MethodEditSe
 each job with the real relative-count reading (``relative_attested``) of its method, so a run of
 method A and a run of method B on one edit prompt set prove that the driver records and
 classifies the two methods' outcomes, not any live edit, latency or image quality.
+
+Fail-closed allowlist invariant (decisions 429, 412, 236): an edit plan's ``allow_cloud: true``
+is accepted by ``require_edit_cloud_permission`` only when the loaded profile (a) runs the
+decision-412 primary Haiku arm (Claude and its escalation enabled, role ``merged_vlm_primary``
+on with a declared window, merged step on), (b) has ``policy.allow_cloud`` true, and (c) enables
+no hosted surface but ledgered Claude ones: no Gemini or third-party editor route, no
+``editor.gemini``, no Gemini planner member or fallback, no VLM diagnostic, no generation
+pipeline, and a verifier of ``qwen`` or ``claude-api``. Every other combination, and every field
+that is missing, unreadable or unknown, refuses with ``plan_cloud_edit_unsupported`` before any
+service is built. The flag never opens a cloud editor, a fallback or another provider.
 """
 
 from __future__ import annotations
@@ -22,10 +32,12 @@ from typing import Any
 
 import pytest
 from count_qualification_doubles import bound_block
+from hypothesis import given
+from hypothesis import strategies as st
 from PIL import Image
 from test_r3_e2e_generation_driver import FakeClock, FakeCounter, _completed_service, drv
 
-from image_correction.config import load_runtime_settings
+from image_correction.config import ConfigurationError, RuntimeSettings, load_runtime_settings
 from image_correction.correction_jobs import CorrectionJobState
 from image_correction.count_observation import CountBound, observe_count
 from image_correction.count_removal import CountBinding
@@ -351,7 +363,11 @@ def _mutated(path: tuple[Any, ...], value: Any) -> dict[str, Any]:
         (("policy", "allow_pose_change"), "yes", "plan_policy_invalid"),
         (("policy", "max_extra_vlm_calls"), -1, "plan_policy_invalid"),
         (("policy", "placement_approval"), "auto", "plan_policy_invalid"),
-        (("policy", "allow_cloud"), True, "plan_cloud_edit_unsupported"),
+        # A plan reader holds no profile: ``allow_cloud: true`` is form-valid here and is
+        # authorized (or refused as ``plan_cloud_edit_unsupported``) by the profile gate below.
+        (("policy", "allow_cloud"), "true", "plan_policy_invalid"),
+        (("policy", "allow_cloud"), 1, "plan_policy_invalid"),
+        (("policy", "allow_cloud"), None, "plan_policy_invalid"),
     ],
 )
 def test_a_malformed_edit_plan_is_refused(path: tuple[Any, ...], value: Any, code: str) -> None:
@@ -878,3 +894,264 @@ def test_run_live_maps_a_refused_correction_composition(
             _run_live(tmp_path)
         assert caught.value.code == code and "secret" not in str(caught.value)
     assert not (tmp_path / "runs").exists()
+
+
+# ------------------------------------------------------------------ allow_cloud (decision 429)
+
+CLOUD_POLICY = {**POLICY, "allow_cloud": True}
+REFUSED = "plan_cloud_edit_unsupported"
+
+
+def _ok_profile() -> SimpleNamespace:
+    """A labelled double of a profile that passes every rung: the Haiku arm on, a project-operated
+    editor route, a local planner and verifier."""
+
+    return SimpleNamespace(
+        policy=SimpleNamespace(allow_cloud=True),
+        claude=SimpleNamespace(
+            enabled=True,
+            ledger=object(),
+            escalation=SimpleNamespace(
+                enabled=True,
+                allows=lambda role: role == "merged_vlm_primary",
+                primary_vlm_arm=SimpleNamespace(declared=True),
+            ),
+        ),
+        merged_vlm=SimpleNamespace(mode="on"),
+        vlm_diagnostic=None,
+        generation_pipeline=None,
+        editor=SimpleNamespace(
+            gemini=None,
+            services={
+                "local": SimpleNamespace(
+                    enabled=True, protocol="project_editor_v1", backend="sdxl_inpainting"
+                )
+            },
+            route_data_boundary=lambda _route_id: "project_operated",
+        ),
+        requirement_planner=SimpleNamespace(
+            gemini_fallback=SimpleNamespace(enabled=False),
+            chain=(SimpleNamespace(member="local_vlm"),),
+        ),
+        verification=SimpleNamespace(provider_id="qwen"),
+    )
+
+
+def _boundary_error(_route_id: str) -> str:
+    raise ConfigurationError("editor route is not configured")
+
+
+def _set(profile: SimpleNamespace, path: str, value: Any) -> SimpleNamespace:
+    target: Any = profile
+    *parents, leaf = path.split(".")
+    for name in parents:
+        target = target[name] if isinstance(target, dict) else getattr(target, name, None)
+        if target is None:
+            return profile  # an earlier break already removed this branch
+    if isinstance(target, dict):
+        target[leaf] = value
+    elif value is KeyError:
+        if hasattr(target, leaf):
+            delattr(target, leaf)
+    else:
+        setattr(target, leaf, value)
+    return profile
+
+
+def _route(**fields: Any) -> SimpleNamespace:
+    return SimpleNamespace(
+        **{"enabled": True, "protocol": "project_editor_v1", "backend": "sdxl_inpainting", **fields}
+    )
+
+
+# One mutation per rung of the invariant: each breaks exactly one rung of ``_ok_profile``.
+BREAKS: dict[str, tuple[str, Any]] = {
+    "deployment policy off": ("policy.allow_cloud", False),
+    "deployment policy not a bool": ("policy.allow_cloud", "true"),
+    "claude absent": ("claude", None),
+    "claude disabled": ("claude.enabled", False),
+    "claude without a ledger": ("claude.ledger", None),
+    "escalation disabled": ("claude.escalation.enabled", False),
+    "arm role off": ("claude.escalation.allows", lambda _role: False),
+    "other role only": ("claude.escalation.allows", lambda role: role == "merged_vlm"),
+    "arm window undeclared": ("claude.escalation.primary_vlm_arm.declared", False),
+    "merged step off": ("merged_vlm.mode", "off"),
+    "merged step absent": ("merged_vlm", None),
+    "vlm diagnostic on": ("vlm_diagnostic", SimpleNamespace(enabled=True)),
+    "generation pipeline on": ("generation_pipeline", SimpleNamespace(enabled=True)),
+    "gemini editor on": ("editor.gemini", SimpleNamespace(enabled=True)),
+    "gemini route": ("editor.services.local", _route(protocol="gemini_interactions")),
+    "gemini backend": ("editor.services.local", _route(backend="gemini")),
+    "third-party route": ("editor.route_data_boundary", lambda _id: "third_party"),
+    "unknown boundary": ("editor.route_data_boundary", lambda _id: "elsewhere"),
+    "unreadable boundary": ("editor.route_data_boundary", _boundary_error),
+    "gemini planner fallback": (
+        "requirement_planner.gemini_fallback",
+        SimpleNamespace(enabled=True),
+    ),
+    "gemini planner member": (
+        "requirement_planner.chain",
+        (SimpleNamespace(member="local_vlm"), SimpleNamespace(member="gemini")),
+    ),
+    "unknown planner member": ("requirement_planner.chain", (SimpleNamespace(member="other"),)),
+    "foreign verifier": ("verification.provider_id", "gemini"),
+    "editor missing": ("editor", KeyError),
+    "escalation missing": ("claude.escalation", KeyError),
+    "verification missing": ("verification", KeyError),
+}
+
+
+def _broken(*names: str) -> SimpleNamespace:
+    profile = _ok_profile()
+    for name in names:
+        _set(profile, *BREAKS[name])
+    return profile
+
+
+def test_the_double_profile_passes_and_a_disabled_hosted_surface_is_ignored() -> None:
+    assert drv.edit_cloud_permitted(_ok_profile())
+    for path, value in (
+        ("editor.services.local", _route(enabled=False, protocol="gemini_interactions")),
+        ("editor.gemini", SimpleNamespace(enabled=False)),
+        ("vlm_diagnostic", SimpleNamespace(enabled=False)),
+        ("verification.provider_id", "claude-api"),
+        ("editor.route_data_boundary", lambda _id: "self_hosted"),
+        (
+            "requirement_planner.chain",
+            (SimpleNamespace(member="local_vlm"), SimpleNamespace(member="claude_escalation")),
+        ),
+        ("requirement_planner", None),
+    ):
+        assert drv.edit_cloud_permitted(_set(_ok_profile(), path, value)), path
+
+
+@pytest.mark.parametrize("name", sorted(BREAKS))
+def test_every_broken_rung_refuses_the_cloud_permission(name: str) -> None:
+    profile = _broken(name)
+    assert drv.edit_cloud_permitted(profile) is False
+    with pytest.raises(drv.E2EError) as caught:
+        drv.require_edit_cloud_permission(profile, drv.parse_plan(_edit_plan(policy=CLOUD_POLICY)))
+    assert caught.value.code == REFUSED
+
+
+def test_a_plan_without_cloud_permission_never_reads_the_profile() -> None:
+    plan = drv.parse_plan(_edit_plan())
+    assert plan.edit is not None and not plan.edit.policy.allow_cloud
+    # The false path is unchanged: even a profile with every rung broken is not consulted.
+    drv.require_edit_cloud_permission(_broken(*BREAKS), plan)
+    drv.require_edit_cloud_permission(SimpleNamespace(), plan)
+
+
+def test_a_cloud_plan_parses_with_no_profile_and_keeps_its_zero_hosted_image_budget() -> None:
+    plan = drv.parse_plan(_edit_plan(policy=CLOUD_POLICY))
+    assert plan.edit is not None and plan.edit.policy.allow_cloud is True
+    assert plan.gemini_success_budget == 0
+    assert set(_edit_plan(policy=CLOUD_POLICY)) == set(_edit_plan())
+
+
+@given(st.sets(st.sampled_from(sorted(BREAKS))))
+def test_property_the_permission_holds_exactly_when_no_rung_is_broken(broken: set[str]) -> None:
+    assert drv.edit_cloud_permitted(_broken(*sorted(broken))) is (not broken)
+
+
+def _real_arm_raw() -> dict[str, Any]:
+    """The committed dev profile plus the labelled Haiku arm overlays, as a raw mapping."""
+
+    from tests.unit.test_claude_arm_config import overlaid
+
+    return overlaid("dev")
+
+
+def test_the_real_haiku_arm_profile_is_permitted_without_a_gemini_adapter() -> None:
+    raw = _real_arm_raw()
+    # The committed dev profile keeps the shared Gemini adapter on; an arm window profile for the
+    # edit jobs must not (no Gemini surface behind the flag), so the gate refuses it as committed.
+    assert RuntimeSettings.model_validate(raw).editor.gemini is not None
+    assert drv.edit_cloud_permitted(RuntimeSettings.model_validate(raw)) is False
+    raw["editor"]["gemini"]["enabled"] = False
+    assert drv.edit_cloud_permitted(RuntimeSettings.model_validate(raw)) is True
+
+
+def test_the_real_profile_without_the_arm_is_refused_with_its_gemini_adapter_off() -> None:
+    import yaml
+
+    raw = yaml.safe_load((_REPOSITORY / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    raw["editor"]["gemini"]["enabled"] = False
+    off = RuntimeSettings.model_validate(raw)
+    assert off.claude is None or not off.claude.escalation.allows("merged_vlm_primary")
+    assert drv.edit_cloud_permitted(off) is False
+
+
+def test_the_runtime_refuses_a_request_that_asks_for_more_cloud_than_the_deployment() -> None:
+    from image_correction.contracts import CorrectionPolicy
+    from image_correction.correction_runtime import (
+        CorrectionRuntimeError,
+        DurableCorrectionRuntime,
+    )
+
+    deployment = SimpleNamespace(
+        max_edit_rounds=1,
+        max_extra_vlm_calls=0,
+        allow_cloud=False,
+        allow_pose_change=False,
+        allow_layout_change=False,
+        allow_global_edit=False,
+        allow_partial_result=False,
+        allow_approved_placement=False,
+        require_same_size=True,
+    )
+    validate = DurableCorrectionRuntime._validate_request_policy
+    request = SimpleNamespace(policy=CorrectionPolicy(allow_cloud=True, max_extra_vlm_calls=0))
+    with pytest.raises(CorrectionRuntimeError, match="cloud permission exceeds deployment"):
+        validate(SimpleNamespace(_settings=deployment), request)  # type: ignore[arg-type]
+    deployment.allow_cloud = True
+    validate(SimpleNamespace(_settings=deployment), request)  # type: ignore[arg-type]
+
+
+def _cloud_live(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, profile: SimpleNamespace, service: Any
+) -> list[Any]:
+    settings = _settings()
+    for name, value in vars(profile).items():
+        setattr(settings, name, value)
+    built = _wire(monkeypatch, tmp_path, settings=settings, service=service)
+    _write_plan(tmp_path, _edit_plan(cases=[_edit_case("edit-a")], policy=CLOUD_POLICY))
+    # The ledger counter and the arm label read a real Claude block; the double has none.
+    monkeypatch.setattr(drv, "_claude_counter", lambda _resolved: None)
+    monkeypatch.setattr(drv, "vlm_arm_from_settings", lambda _settings: None)
+    return built
+
+
+def test_run_live_runs_a_cloud_edit_plan_only_on_the_arm_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = _LiveService()
+    built = _cloud_live(monkeypatch, tmp_path, _ok_profile(), service)
+    code, summary = _run_live(tmp_path)
+    assert (code, summary["cases_completed"]) == (0, 1) and len(built) == 1
+    assert service.started and service.closed
+    assert [item.settings.policy.allow_cloud for item in service.submissions] == [True]
+    assert service.submissions[0].settings.provider_profile_id == "local-sdxl-inpaint"
+
+
+@pytest.mark.parametrize("name", ["arm role off", "gemini route", "vlm diagnostic on"])
+def test_run_live_refuses_a_cloud_plan_before_any_service_is_built(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    service = _LiveService()
+    built = _cloud_live(monkeypatch, tmp_path, _broken(name), service)
+    with pytest.raises(drv.E2EError) as caught:
+        _run_live(tmp_path)
+    assert caught.value.code == REFUSED
+    assert built == [] and not service.started and not (tmp_path / "runs").exists()
+
+
+def test_run_live_keeps_the_false_plan_unchanged_on_the_arm_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = _LiveService()
+    _cloud_live(monkeypatch, tmp_path, _ok_profile(), service)
+    _write_plan(tmp_path, _edit_plan(cases=[_edit_case("edit-a")]))
+    code, _summary = _run_live(tmp_path)
+    assert code == 0
+    assert [item.settings.policy.allow_cloud for item in service.submissions] == [False]
