@@ -164,3 +164,37 @@ acceptance (override test: arm profile + true accepted; refusal tests: every ref
   so the flag does not open it; the gate does not look at it.
 - The preflight and `register_arm_jobs` read the plan without a profile, so a refusal for a bad profile shows at
   `run_live`, before any service starts, not at the preflight.
+
+## Sonnet review (fresh reviewer, read-only, single pass, decision 112; diff `2d9d0059..7f579e0c`)
+
+**Step 0 (read-only role).** Unknown: whether any surface outside the gate's list reaches a non-Claude hosted
+call under `allow_cloud`; whether the window edit profile passes. Questions: none open. Plan: enumerate surfaces
+from code, check check/use binding, read the window profile keys, reason about tests and mutants.
+**Execution limit:** a `step.ps1` run was active (PID 18436, `40-haiku-verify-gen`), so by the brief **no pytest,
+mutant, ruff or settings-load probe was run**. Everything below is `reasoned` from code and profile keys.
+
+**Verdict: no P0-P2. READY** (P3 notes below; the window profiles need one profile edit before use).
+
+### Findings
+
+| # | Sev | Where | Observed vs expected | Fix | Evidence |
+|---|---|---|---|---|---|
+| 1 | P3 (operational, not a code defect) | `configs/evaluation/r3-gen-8gb-w4-edit-haiku.local.yaml:534-535` (same in `...-haiku-global.local.yaml`) | `editor.gemini.enabled: true` (model, key file, 5 calls) with no Gemini route: the gate refuses the profile as committed, so the first edit run fails `plan_cloud_edit_unsupported`. Every other rung holds (keys: `verification qwen`, `vlm_diagnostic null`, `generation_pipeline.enabled false`, planner chain `local_vlm` with fallback off, no `gemini_interactions` route, six `openai_images_edit` routes `data_boundary: self_hosted`, `policy.allow_cloud true`, `merged_vlm.mode on`, role `merged_vlm_primary` on, arm declared with manifest). | Set `editor.gemini.enabled: false` in both local profiles. Safe by code: with no enabled Gemini route and fallback off, the adapter only supplies `transport_retries` (`candidate_coordinator.py:3601`), `max_calls_per_run` for the ledger (`requirement_runtime.py:194`) and the key for a Gemini planner (`:324`); `config.py:10611` demands it only for an enabled Gemini route. The edit changes the profile and runtime-config hashes: check that no preflight binding or evidence pins them. Keeping the gate fail closed (PM choice) blocks nothing else legitimate. | reasoned (settings load not run) |
+| 2 | P3 | `run_generation_e2e.py:1840-1842` vs task audit row | Code comment classes `_EDIT_CLOUD_PLANNER_MEMBERS`/`_EDIT_CLOUD_ROUTE_BOUNDARIES` as protocol-bound; the audit table says safety-bound. The inline `{"qwen","claude-api"}` (`:1881`) equals `VerificationSettings.provider_id`'s `Literal` (`config.py:8586`), so it never refuses, and it has no class. | One class per literal (section 5): pick `safety-bound` for both allowlists, class the verifier set or drop it. | reasoned |
+| 3 | P3 | `_enabled`, `:1845-1848` | The documented "a missing `enabled` field counts as on" is pinned by no row (every `BREAKS` block sets `enabled`). Mutant `getattr(block, "enabled", False)` would survive. Real models all carry `enabled`, so no reachable wrong result. | Add one row with `SimpleNamespace()` as `editor.gemini` (must refuse). | reasoned |
+| 4 | P3 (doc) | `scripts/r3_e2e/README.md` edit-flow paragraph | "enables no hosted surface but ledgered Claude ones" is wider than the gate: operator-declared project services (VLM, SAM, `self_hosted` Images routes, the `openai_embeddings` knowledge service) are not inspected; none of them reads `allow_cloud`, and the route boundary is the operator's declaration (`route_data_boundary`, no address inference). | Say "no hosted surface that `allow_cloud` can open". | reasoned |
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| 1 Surfaces (`rg allow_cloud src`, client modules, `config.py` provider literals) | Clean. Gemini editor route / `editor.gemini` / planner member and fallback / `vlm_diagnostic` / Gemini generator (`generation_pipeline`): refused. Third-party Images route (`data_boundary third_party`) and unknown boundary: refused; `route_data_boundary` error: refused (ConfigurationError is a ValueError). Claude roles (planner, count, verification `claude-api`, audit, merged): each call reserves price and count in the Claude ledger before network I/O (`claude_client.py:746-769`); `ClaudeSettings.ledger` is required; `base_url` must be HTTPS (`claude_settings.py:616-633`). Not reached by `allow_cloud` and not inspected: VLM, SAM, DINO, OCR, `openai_embeddings` (Qwen3 embedding served by the project, service key), project editor routes. Correction composition has no OCR, knowledge, embedding or reference-generation client; those sit in generation or in their own services. No profile found that passes the gate and reaches a non-Claude hosted call. |
+| 2 Check vs use | Clean. `_require_edit_profile(resolved, ...)` and `CorrectionEditService.from_resolved(resolved)` take one frozen `resolved`; no reload between (`:2011`, `:1964`). The `service_client` refusal runs first. Plan policy is capped by the runtime check `correction_runtime.py:2063-2074`. |
+| 3 False plan, readers | Clean. The gate returns before reading the profile when `allow_cloud` is false; `read_plan` in `register_arm_jobs` and `_preflight_refusal` admit a true plan but only `run_live` composes a service, and it calls the gate first. `gemini_success_budget=0` kept. |
+| 4 Window profile | Passes every rung except `editor.gemini.enabled` (finding 1). Arm validators already force fallback off, `allow_cloud` true and the manifest (all-or-none, `claude_settings.py:429-466`). |
+| 5 Tests fail without the change | Reasoned: without the gate hunk `edit_cloud_permitted`/`require_edit_cloud_permission` do not exist and the parse test for a true plan fails; removing only the call fails `..._refuses_a_cloud_plan_before_any_service_is_built`. Not run. |
+| 5 My mutants (all `not_run`, expected outcome from the rows) | M-a add `third_party` to the boundary set: killed by `third-party route`. M-b planner `<=` to `&`: killed by `gemini planner member`. M-c drop the pipeline rung: killed by `generation pipeline on`. M-d `_enabled` missing field off: survives (finding 3). |
+| 5 Literals, docs | Findings 2 and 4; other docs (README, arm note, task audit) match the code. |
+| Lifecycle, secrets | Clean: the gate runs before any service, key read or process; no new file, key or field. |
+
+Cleaned: no scratch created; no process started.
