@@ -22,9 +22,14 @@ from image_correction.knowledge_runtime import (
 )
 from image_correction.openai_embeddings import EmbeddingProbeEvidence, OpenAIEmbeddingConfig
 from image_correction.paths import ProjectPathError
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 
 
-def _payload(project_root: Path, profile: str = "configs/dev.yaml") -> dict[str, object]:
+def _payload(project_root: Path, profile: str | None = None) -> dict[str, object]:
+    """The named profile, or ``configs/dev.yaml`` with its managed knowledge embedding."""
+
+    if profile is None:
+        return managed_knowledge_dev_payload(project_root)
     return load_runtime_settings(profile, project_root).settings.model_dump(mode="python")
 
 
@@ -32,7 +37,9 @@ def test_managed_profile_consumes_store_embedding_index_bundle_and_api_settings(
     project_root: Path,
 ) -> None:
     runtime = assemble_knowledge_runtime_settings(
-        load_runtime_settings("configs/dev.yaml", project_root)
+        resolve_runtime_settings(
+            RuntimeSettings.model_validate(_payload(project_root)), project_root
+        )
     )
 
     assert runtime.database_path.is_relative_to(project_root)

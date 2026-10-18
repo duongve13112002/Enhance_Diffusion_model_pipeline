@@ -54,6 +54,7 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from tests.support.embedding_service_profile import swap_in_managed_knowledge_embedding
 from tests.support.signal_doubles import signal_settings
 
 DUMMY_KEY = "test-owned-dummy-inbound-key-" + "a" * 16
@@ -558,6 +559,11 @@ def profile_payload(project_root: Path, profile: str) -> dict[str, Any]:
     from image_correction.config import load_runtime_settings
 
     payload = load_runtime_settings(profile, project_root).settings.model_dump(mode="python")
+    if profile == KNOWLEDGE_PROFILE:
+        # The injected never-loaded backend factory (decision 364(3) seam) belongs to the managed
+        # embedding dev carried before decision 426; the tracked dev profile now binds the
+        # external loopback service, whose evidence these key-only tests do not provide.
+        swap_in_managed_knowledge_embedding(payload, project_root)
     if profile == EMBEDDING_PROFILE:
         # The example serves HTTPS with service certificates; these tests probe the key only,
         # so the listener is a plain loopback one.

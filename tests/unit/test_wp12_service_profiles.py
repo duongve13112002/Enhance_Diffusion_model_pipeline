@@ -24,6 +24,7 @@ from image_correction.config import (
     resolve_runtime_settings,
     validate_service_listener,
 )
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 
 EXAMPLES = {
     "dino": "configs/services/dino.example.yaml",
@@ -351,7 +352,9 @@ def test_gpu_sharing_settings_fail_closed() -> None:
 def test_every_gpu_service_requires_sharing_below_its_deadline(
     project_root: Path, section: str
 ) -> None:
-    payload = _payload(project_root, "configs/dev.yaml")
+    # The managed knowledge embedding binds a lease; the tracked dev profile uses the loopback
+    # service.
+    payload = managed_knowledge_dev_payload(project_root)
 
     def targets(data: dict[str, Any]) -> list[dict[str, Any]]:
         if section == "editor":

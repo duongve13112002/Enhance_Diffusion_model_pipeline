@@ -43,6 +43,7 @@ from image_correction.openai_embeddings import (
     EmbeddingRoleProbeEvidence,
 )
 from image_correction.secrets import SecretLoader
+from tests.support.embedding_service_profile import ENGINE_SOURCE_PROFILE
 
 KEY = "test-owned-dummy-embedding-key-" + "k" * 16
 QUERY_KIND, DOCUMENT_KIND = "query-v1", "document-v1"
@@ -51,6 +52,15 @@ SERVER_POLICY = {
     "backend_extension_policy": "input_kind_header_v1",
     "prompt_owner": "server",
     "instruction": None,
+}
+# The plain client-owned policy the shipped example had before decision 426 made it server-owned.
+CLIENT_POLICY = {
+    "backend_extension_policy": "forbid",
+    "prompt_owner": "client",
+    "instruction": (
+        "Given an image-correction requirement, retrieve applicable authoritative reference "
+        "evidence."
+    ),
 }
 OUTPUT = "runs/probe-evidence"
 
@@ -152,12 +162,20 @@ class Project:
     double: Double
 
     def profile(self, name: str = "probe.yaml", /, **embedding: Any) -> str:
-        """Write the external example with a loopback endpoint; ``embedding`` overrides it."""
+        """Write the external example with a loopback endpoint; ``embedding`` overrides it.
+
+        The default policy is the plain client-owned one (``CLIENT_POLICY``); pass
+        ``**SERVER_POLICY`` for the role-header policy.
+        """
 
         source = Path(__file__).resolve().parents[2] / "configs" / "external-knowledge.example.yaml"
         raw = yaml.safe_load(source.read_text(encoding="utf-8"))
         raw["knowledge"]["embedding"].update(
-            {"endpoints": [{"url": f"http://127.0.0.1:{self.port}/v1"}], **embedding}
+            {
+                "endpoints": [{"url": f"http://127.0.0.1:{self.port}/v1"}],
+                **CLIENT_POLICY,
+                **embedding,
+            }
         )
         relative = f"configs/{name}"
         (self.root / relative).write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
@@ -335,7 +353,8 @@ def test_a_managed_local_profile_is_not_probed(
     project_tmp: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with project(project_tmp, "managed") as work:
-        assert work.run("configs/dev.yaml", "--confirm-live") == 2
+        # Dev binds the external loopback service since decision 426; this profile stays managed.
+        assert work.run(ENGINE_SOURCE_PROFILE, "--confirm-live") == 2
         assert json.loads(capsys.readouterr().out)["reason"] == "probe_not_external"
         assert work.double.requests == []
 

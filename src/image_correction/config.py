@@ -5287,10 +5287,11 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             raise ValueError("external embedding cannot claim managed model resources")
         if any(value is None for value in external):
             raise ValueError("external embedding requires every protocol setting")
-        if not self.allow_remote_endpoint:
-            raise ValueError("external embedding requires remote endpoint approval")
+        # Decision 426: a literal loopback IP needs no approval; every other host needs
+        # ``allow_remote_endpoint`` plus HTTPS. The service key stays required either way
+        # (decision 265), through the ``external`` tuple above.
         for url in endpoint_urls(self.endpoints):
-            validate_base_url(url, allow_remote_endpoint=True)
+            validate_base_url(url, allow_remote_endpoint=self.allow_remote_endpoint)
         validate_openai_model_identifier(self.model)
         assert self.backend_revision is not None
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.backend_revision):

@@ -29,6 +29,7 @@ from image_correction.config import (
 )
 from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from tests.config_factories import make_execution_settings
+from tests.support.embedding_service_profile import swap_in_managed_knowledge_embedding
 
 PROFILE = "configs/linux-h200.yaml"
 KLEIN_ROUTE = "flux2-klein-4b-images-edit"
@@ -61,6 +62,10 @@ def _select_embedding_gpus(payload: dict[str, Any], ids: tuple[int, ...]) -> Non
     selection is sorted and each selected GPU reuses the profile's budget.
     """
 
+    if payload["knowledge"]["embedding"]["resources"] is None:
+        # The tracked H200 profile binds the external loopback service (decision 426); the
+        # host-GPU check covers a managed binding, so one is swapped in from a managed profile.
+        swap_in_managed_knowledge_embedding(payload, Path(__file__).resolve().parents[2])
     resources = payload["knowledge"]["embedding"]["resources"]
     budget = next(iter(resources["gpu_vram_budget_bytes"].values()))
     ordered = tuple(sorted(ids))

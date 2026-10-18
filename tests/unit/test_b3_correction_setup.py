@@ -214,6 +214,15 @@ def _bind_dummy_reports(
         _reload(overlay, owned.root)
     knowledge = overlays["knowledge"]
     embedding = knowledge.raw["knowledge"]["embedding"]
+    # The B3 driver binds the plain ``probe_v2`` evidence (``OpenAIEmbeddingClient.probe``), which
+    # only the client-owned ``forbid`` policy accepts; the shipped example is server-owned since
+    # decision 426 (open item in the task file: the live B3 smoke needs the role probe).
+    embedding.update(
+        backend_extension_policy="forbid",
+        prompt_owner="client",
+        instruction="Given an image-correction requirement, retrieve applicable authoritative "
+        "reference evidence.",
+    )
     embedded = EmbeddingProbeEvidence(
         probe_revision="openai_embeddings_probe_v2",
         protocol="openai_embeddings",

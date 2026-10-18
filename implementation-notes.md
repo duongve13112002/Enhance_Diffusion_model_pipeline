@@ -18,6 +18,10 @@ PM decisions pending user review (Q1-Q5 of [the task](tasks/R3_CONCEPT_BUDGET_TA
 
 P3 fix round (PM GO, 2026-10-17): lifecycle tests are bounded (20 s per scenario, 10 s per `aclose`), so a regression fails instead of hanging; `aclose` with a stuck loader stops every other member through the new `AsyncResourceManager.close_settled` (the manager's `aclose` has no timeout and would wait for the stuck start), names the stuck member and keeps `_closed`; a `use` whose member `aclose` stopped under its lease raises `ConceptModelPoolError` (no use-after-stop); `events` keeps the newest 256 (safety-bound memory limit); a joiner of a load that unloads under GPU contention still fails closed with no reload (decision 383; residual); the 60 s limit stays a measured gate, no cap enforces it. Details: [task](tasks/R3_CONCEPT_BUDGET_TASK.md).
 
+## R3-EMBED-LOOPBACK (2026-10-18)
+
+Decision 426 ("Option A"): a literal loopback `knowledge.embedding` endpoint loads without `allow_remote_endpoint`; a non-loopback one still needs the flag, HTTPS and the service key (265). One predicate, `qwen_client.endpoint_is_loopback` (the existing `ipaddress...is_loopback` test), now backs `validate_base_url`; it additionally refuses IPv4-mapped and scoped IPv6 because Python 3.12 reports `::ffff:127.0.0.1` as loopback (PM-accepted, stricter for every `validate_base_url` caller). `validate_base_url` also refuses port 0. `validate_knowledge_client_url` keeps its own inline test (not changed). Profiles: `dev`, `linux-h200`, `evaluation/r3-gen-8gb*` and the two knowledge examples moved to the server-owned external block with an unqualified evidence placeholder; `embedding_service.enabled` is `false` there (the validator forbids both). PM decision pending user review: `services/embedding.example.yaml` stays the remote TLS receiver (it is already key-checked, deploy files use it); the loopback pairing is an override documented in `configs/README.md` and validated by test, not a new profile. Details and audit: [task](tasks/R3_EMBED_LOOPBACK_TASK.md). CPU tests only; no live evidence.
+
 ## Decision Log
 
 ## 2026-10-09 R3-PREC A2 bounded follow-up

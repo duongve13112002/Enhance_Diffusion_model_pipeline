@@ -255,7 +255,11 @@ EXPECTED_PROFILE_DIGESTS = {
     # 46e2ef89 (dev), cf9aaf80 (linux-h200), feb70d7b (correction.example), c06ad55f (klein-9b),
     # ee14c0d9 (klein), 0d275998 (r1-c06), d74eb060 (r1-gemini), afb6db58 (r1-private),
     # 1617b7ce (r1-white-mug).
-    "configs/dev.yaml": "9affdec17721ef12b4ff40463522a276f142dc8b45896f0a3ee9b2cd311fc392",
+    # R3-EMBED-LOOPBACK (decision 426): the knowledge embedding moves to the external server-owned
+    # loopback block (dev and linux-h200 only among the pinned profiles); the other seven pins are
+    # unchanged. Recomputed with this test's own procedure; the pre-change digests are 9affdec1...
+    # (dev) and fc07dad8... (linux-h200).
+    "configs/dev.yaml": "329a1560748df55a34f0ce53cee867ea3d1e50cd9e72b9f16ce21c8db8e87913",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -277,7 +281,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # Batch sync: the same union of batch and branch keys (c55633fb... is the branch-only digest).
     # Concept-retrieval sync: roles.concept_card (off) on top of the batch digest (a4b71c54... is
     # the batch-only digest; 3fad574a... the concept-branch digest before the sync).
-    "configs/linux-h200.yaml": "fc07dad8d04a650547a3e379cf1edcaa2080ec3c1b7e8af9e4ff483641951bc6",
+    "configs/linux-h200.yaml": "3820a9dec0886d4dfcc95e1330ca795ff8e949ace3a14d1339ba3b6d99aa2241",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

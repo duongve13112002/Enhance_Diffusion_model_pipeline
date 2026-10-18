@@ -21,13 +21,14 @@ from hypothesis import strategies as st
 from PIL import Image
 from pydantic import ValidationError
 
-from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.config import RuntimeSettings
 from image_correction.knowledge_import import KnowledgeImportError, validate_raster_image
 from image_correction.knowledge_store import (
     KnowledgeBlobTooLargeError,
     KnowledgeBlobUnavailableError,
     KnowledgeStore,
 )
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 from tests.unit import test_knowledge_auto_bundle_service as service_fixture
 from tests.unit import test_knowledge_index as index_fixture
 
@@ -35,9 +36,8 @@ ALL_SCOPES = ["auto_bundles:create", "auto_bundles:read", "auto_bundles:blobs:re
 
 
 def _payload(project_root: Path) -> dict[str, Any]:
-    return load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    # The managed knowledge embedding the dev profile carried before decision 426.
+    return managed_knowledge_dev_payload(project_root)
 
 
 def _enabled(payload: dict[str, Any]) -> dict[str, Any]:

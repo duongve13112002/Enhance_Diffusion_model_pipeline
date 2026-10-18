@@ -141,8 +141,8 @@ def test_knowledge_serve_truthfully_refuses_uninjected_trusted_gateway_profile(
     async def never_loaded(_settings: object, *, device_id: int) -> object:
         raise AssertionError("the refused listener must not load a model")
 
-    # The listener refuses an in-process managed embedding first (decision 364(3)); the test
-    # injects the labelled backend factory so the trusted-gateway refusal is the one under test.
+    # The H200 profile binds an external embedding (decision 426), so the listener reaches the
+    # trusted-gateway refusal; the labelled factory is kept in case a managed profile returns.
     monkeypatch.setattr(
         cli_module,
         "serve_curator_service",
@@ -174,13 +174,15 @@ def test_knowledge_serve_refuses_an_in_process_managed_embedding(
 ) -> None:
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
 
+    # The tracked dev and H200 profiles bind the external embedding service (decision 426); this
+    # example still carries the managed in-process knowledge embedding the listener refuses.
     result = main(
         [
             "knowledge-serve",
             "--project-root",
             str(project_root),
             "--config",
-            "configs/linux-h200.yaml",
+            "configs/r1-white-mug-e2e.example.yaml",
         ]
     )
 

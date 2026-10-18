@@ -119,6 +119,7 @@ from image_correction.wp8_evaluation import (
     write_review_request,
     write_unit_plan,
 )
+from tests.support.embedding_service_profile import ENGINE_SOURCE_PROFILE
 
 WORKTREE = Path(__file__).resolve().parents[2]
 SETTINGS_PATH = "configs/evaluation/wp8.test.yaml"
@@ -172,6 +173,11 @@ def _dump(value: object) -> bytes:
 def dev_payload(root: Path) -> dict[str, Any]:
     loaded = yaml.safe_load((root / "configs/dev.yaml").read_text(encoding="utf-8"))
     assert isinstance(loaded, dict)
+    # Since decision 426 dev binds the external loopback embedding, which WP8 refuses (it has no
+    # owned launcher for it); the route profiles keep the managed binding dev carried before.
+    engine = yaml.safe_load((root / ENGINE_SOURCE_PROFILE).read_text(encoding="utf-8"))
+    loaded["knowledge"]["embedding"] = engine["knowledge"]["embedding"]
+    loaded["knowledge"]["embedding_service"] = engine["knowledge"]["embedding_service"]
     return loaded
 
 

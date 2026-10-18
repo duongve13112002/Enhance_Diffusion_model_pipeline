@@ -1925,6 +1925,29 @@ class CancelledError(Exception):
     """Transport-neutral cancellation marker for injected transports."""
 
 
+def endpoint_is_loopback(base_url: str) -> bool:
+    """True only when the URL host is a literal loopback IP address.
+
+    A DNS name (``localhost`` included), ``0.0.0.0``, an IPv4-mapped IPv6 address and a
+    scoped IPv6 address are never loopback here: a name can be re-pointed and a mapped or
+    scoped spelling is not the canonical loopback literal. Python 3.12 reports
+    ``::ffff:127.0.0.1`` as loopback, so the mapped form is refused explicitly.
+    """
+
+    try:
+        hostname = urlsplit(base_url).hostname
+        address = ipaddress.ip_address(hostname) if hostname is not None else None
+    except ValueError:
+        return False
+    if address is None:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and (
+        address.ipv4_mapped is not None or address.scope_id is not None
+    ):
+        return False
+    return address.is_loopback
+
+
 def validate_base_url(base_url: str, *, allow_remote_endpoint: bool = False) -> str:
     """Validate an explicit endpoint, defaulting to loopback-only authority."""
 
@@ -1945,11 +1968,14 @@ def validate_base_url(base_url: str, *, allow_remote_endpoint: bool = False) -> 
         raise ValueError("base_url port is invalid") from error
     if parsed.hostname is None or port is None:
         raise ValueError("base_url must include an explicit host and port")
+    if port == 0:
+        # Port 0 is not a connectable destination.
+        raise ValueError("base_url port must be between 1 and 65535")
     try:
         address = ipaddress.ip_address(parsed.hostname)
     except ValueError:
         address = None
-    is_loopback = address is not None and address.is_loopback
+    is_loopback = endpoint_is_loopback(base_url)
     if not is_loopback and not allow_remote_endpoint:
         raise ValueError("non-loopback base_url requires explicit authorization")
     if not is_loopback and parsed.scheme != "https":
@@ -1971,13 +1997,7 @@ def validate_loopback_base_url(base_url: str) -> str:
 
 
 def _is_remote_base_url(base_url: str) -> bool:
-    hostname = urlsplit(base_url).hostname
-    if hostname is None:
-        return True
-    try:
-        return not ipaddress.ip_address(hostname).is_loopback
-    except ValueError:
-        return True
+    return not endpoint_is_loopback(base_url)
 
 
 def parse_single_json_object(content: str, max_response_bytes: int) -> dict[str, Any]:

@@ -64,6 +64,11 @@ def labelled_windows_acl_double(
         )
 
 
+CLIENT_INSTRUCTION = (
+    "Given an image-correction requirement, retrieve applicable authoritative reference evidence."
+)
+
+
 @pytest.fixture
 def root(tmp_path: Path, project_root: Path) -> Path:
     for directory in ("configs/services", "scripts"):
@@ -88,6 +93,19 @@ def root(tmp_path: Path, project_root: Path) -> Path:
             project_root / "configs/services" / f"{name}.example.yaml",
             tmp_path / "configs/services" / f"{name}.example.yaml",
         )
+    # The B3 smoke qualifies the embedding with the plain ``probe_v2`` probe, which only a
+    # client-owned (``forbid``) block admits; the shipped knowledge example is server-owned since
+    # decision 426 (open follow-up in tasks/R3_EMBED_LOOPBACK_TASK.md), so the copy is reverted.
+    knowledge = tmp_path / "configs/services/knowledge.example.yaml"
+    text = knowledge.read_text(encoding="utf-8")
+    for old, new in (
+        ("    instruction: null\n", f"    instruction: {CLIENT_INSTRUCTION}\n"),
+        ("backend_extension_policy: input_kind_header_v1", "backend_extension_policy: forbid"),
+        ("prompt_owner: server", "prompt_owner: client"),
+    ):
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    knowledge.write_text(text, encoding="utf-8")
     shutil.copyfile(
         project_root / "scripts/b3-launcher.example.json",
         tmp_path / "scripts/b3-launcher.example.json",

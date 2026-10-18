@@ -62,6 +62,7 @@ from tests.knowledge_curator_support import (
     store_test_pin,
     write_folder,
 )
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 
 NOW = datetime(2026, 10, 11, 9, 0, tzinfo=UTC)
 CURATOR = "local-curator"
@@ -164,7 +165,8 @@ def _rebase(value: Any, prefix: str) -> Any:
 def curator_project(project_root: Path, project_tmp: Path) -> Path:
     """A project root below the test directory whose knowledge profile is the dev profile."""
 
-    settings = load_runtime_settings("configs/dev.yaml", project_root).settings
+    # The managed knowledge embedding the dev profile carried before decision 426.
+    settings = RuntimeSettings.model_validate(managed_knowledge_dev_payload(project_root))
     payload = settings.model_dump(mode="json")
     payload["knowledge"]["embedding"]["dimensions"] = 3
     RuntimeSettings.model_validate(payload)
