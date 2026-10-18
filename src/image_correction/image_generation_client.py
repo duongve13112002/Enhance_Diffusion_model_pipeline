@@ -36,6 +36,7 @@ from .openai_transport_safety import (
 )
 from .outbound_tls import client_verify, resolve_ca_bundle, validate_ca_bundle_setting
 from .prompts import PromptFormat
+from .qwen_client import endpoint_is_loopback
 from .reference_generation import ReferenceGenerationClientSettings
 
 
@@ -73,7 +74,9 @@ class GenerationClientSettings(GenerationModel):
     def endpoint(self) -> Self:
         url = urlsplit(self.base_url)
         _ = url.port  # Validate the configured port before any SDK/network work.
-        loopback = url.hostname in {"127.0.0.1", "localhost", "::1"}
+        # The project-wide judge: a canonical loopback IP literal only (``localhost`` is a DNS
+        # name, mapped and scoped IPv6 are not canonical).
+        loopback = endpoint_is_loopback(self.base_url)
         if (
             url.scheme not in {"http", "https"}
             or not url.hostname
