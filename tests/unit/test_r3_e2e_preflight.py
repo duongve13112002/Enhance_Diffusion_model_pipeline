@@ -80,6 +80,7 @@ arm_file_search_depth: 3
 max_record_bytes: 1048576
 job_verifier_path: [record, verifier]
 route_a_accepted_outcomes: [picked, picked_none, pick_ambiguous, pool_empty]
+route_a_min_bound_keywords: 0
 store_copy_retries: 2
 expected_concepts: []
 scratch_dir: .tmp/r3-run-preflight

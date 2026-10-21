@@ -154,3 +154,44 @@ No retained literal is a `defect`.
 - **Done:** sections 8 and 9.
 - **Next (PM):** review the delta (4 files, one new, plus this task file); commit; add `route_a_accepted_outcomes` to any local copy of the preflight config (the field is required; the shipped example has it); re-merge the W2 fix round and send the short re-run; `expected_concepts` per window as before.
 - **Do not repeat:** the Step 0 probes, the mutant runs, the phase 1 audit.
+
+## 10. Fix round 1 (PM, after the Sonnet and Gemini reviews; done, uncommitted on `8df13fb3`)
+
+Findings and fixes (code in `preflight_check.py`):
+- S-F1 contract identity: `_route_a_profile_differences` also compares `parser_version` (`PARSER_VERSION` from `concept_selection_prompts`) and `pool_contract` (`CONCEPT_POOL_CONTRACT_VERSION` from `concept_pool_contracts`), imported, never copied -> `route_a_profile_mismatch`. Sweep of identity fields: every `ConceptSelectionRecord` field is now bound or typed by the schema (`evidence_class`, `qwen_2b_evidence`, `route` are `Literal`; `label`..`max_calls_per_job` and the two new ones are compared; `arm_id`/`window_decision` against the arm). Verifier block: all nine keys were already read in phase 1 and are in its oracle. Unbound by design (residual): per-row `query`, `restoration`, `bound_records`, `reference_outcomes`, `keyword_id` text (the gate has no second source for the job's keywords); duplicate `keyword_id`/`requirement_id` rows now FAIL `field_inconsistent`.
+- S-F2/G-F2 relations proof: `_check_route_a_relations`. Relations-kind profile (non-empty `pick_relations`): every label in `RELATIONS` (imported), keys inside the pool, and on a called row `set(relations) == pool`, outcome derived from the labels in the pick set (picked: exactly one and it is the pick; ambiguous: two or more; none: zero). Picks-kind (empty `pick_relations`): relations must be `{}`. Else `pick_relation_mismatch` (reasons `relations_incomplete`, `relation_label_unknown`, `relations_on_a_picks_prompt`, `relation_outside_pool`).
+- G-F1/S-F3 crash: raw scan accepts only a list of mappings and string concept ids; `reference_trim.sent` items must be strings (`field_invalid`); `evaluate` turns a `TypeError`/`ValueError` of a check runner into FAIL `record_unreadable` (detail: error class name only); a `ToolError` still ends the run with exit 2. Module docstring says so.
+- S-F4: `calls_ok >= called rows` and `calls_ok <= ledger_calls` (`field_inconsistent`: `calls_ok_below_replies`, `calls_ok_above_ledger`).
+- S-F5 (PM decision pending user review): required `route_a_min_bound_keywords` (StrictInt >= 0; example 1, tests' `CONFIG_TEXT` 0); fewer bound keywords -> `route_a_vacuous`; each row's `detail` is in the verdict.
+- G-F3: `verifier_identity_unrecorded` names the file that is actually missing (arm file, then environment file).
+- S-F7: stays a listed residual (`terminal.json` job-level escalation count is not used); not added.
+- Test side: labels `different` -> `unrelated` (the prompt's closed `RELATIONS`); call-count cases updated; oracle rewritten (knobs: relations incl. unknown/missing label, `calls_ok`, parser and contract, reply digest, min-bound, picks-kind; mostly-good base so passes are reached).
+
+Tests added for each finding (all in `test_r3_e2e_preflight_route_a.py`): parser/contract, relations (10 shapes), picks-kind both ways, reply digest forms (S-F6 mutant A), ambiguous with one label (S-F6 mutant C, in the relations cases), duplicate rows, 7 malformed raw shapes, non-string `sent`, structured FAIL for `TypeError`/`ValueError` and `ToolError` still raised, named missing file, vacuous floor (override, 0/1/2, `detail` surfaced), floor config refusal, call-count cases for `calls_ok`.
+
+### Checks (this tree, uncommitted)
+
+- `ruff format --check`: `3 files already formatted`; `ruff check`: `All checks passed!`; `flake8`: no output; `mypy --explicit-package-bases --follow-imports=silent` on the script and both test files: `Success: no issues found in 3 source files`.
+- Focused tests (`test_r3_e2e_preflight_route_a.py` + `test_r3_e2e_preflight.py` + `test_vlm_diagnostic_config.py`, `-n 2`, `test_slot.py`): `357 passed`; the same with `--hypothesis-profile=explore` once: `357 passed`.
+- Hypothesis oracle (600 examples, both directions) now moves up to four knobs off a good case (so passes are reached) or draws all knobs: relations with unknown or missing labels, picks-kind profile, `calls_ok`, parser and contract, reply digest `x`, min-bound floor, outcome, pick, assets, calls, ledger, window, refusal, policy, sent set. `test_the_oracle_knows_a_passing_and_a_failing_case` checks 13 single-knob breaks and the picks-kind pass.
+- Mutants on the changed lines (`.tmp/r3-preflight-wire/mutate3.py`, baseline Q0 `287 passed`): 11 of 11 killed: Q1 pool contract unbound, Q2 relations completeness, Q3 ambiguous `>= 1`, Q4 `calls_ok` above ledger, Q5 `calls_ok` below replies, Q6 vacuous floor, Q7 `TypeError`/`ValueError` not caught, Q8 reply digest only non-None, Q9 label vocabulary, Q10 picks-kind rule, Q11 wrong file named.
+- `not_run`: full suite (worktree rule); `main()` against a real profile with route A on; live run.
+
+### Configuration audit (fix round 1)
+
+| Value | Config / source | Validation | Example | Override test | Refusal test | Class |
+|---|---|---|---|---|---|---|
+| bound-keyword floor | `route_a_min_bound_keywords` in `PreflightConfig` (PM decision pending user review) | `StrictInt >= 0` | `r3-preflight.example.yaml` (1) | `test_a_pass_that_bound_too_few_keywords_is_vacuous_and_the_floor_is_a_profile_value` | `test_the_bound_floor_config_is_required_and_validated` (missing, -1, float, string, bool, null) | configurable |
+| parser version, pool contract | imported writer constants | exact match | - | `test_the_block_must_come_from_this_builds_parser_and_pool_contract` | same | artifact-bound (the build) |
+| relation vocabulary | imported `RELATIONS` | membership | - | relation cases | `relation_label_unknown` | protocol-bound |
+| pick set | profile `pick_relations` (read) | existing | overlay | relation and picks-kind tests | `pick_relation_mismatch` | configurable (profile) |
+| `calls_ok` bounds, duplicate rows | derived from the record | - | - | call-count cases, duplicate test | `field_inconsistent` | protocol-bound |
+
+No retained literal is a `defect`. Residual (listed, not added): S-F7 terminal escalation count; per-row `query`, `restoration`, `bound_records`, `reference_outcomes` unbound.
+
+### Handoff labels (fix round 1)
+
+- **Current status:** fix round 1 done, uncommitted on `8df13fb3`.
+- **Done:** sections 9 and 10.
+- **Next (PM):** review the delta; commit; add `route_a_min_bound_keywords` to any local preflight config (required); decide S-F5 with the user; merge the W2 fix and ask for the short re-run (`resumed_job`, `stage_overrun` are new closed outcomes that FAIL under the Q3 policy).
+- **Do not repeat:** the mutant runs, the oracle design.

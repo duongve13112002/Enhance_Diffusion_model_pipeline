@@ -26,10 +26,15 @@ Checks (R-261, R-225, decisions 420, 430, 236):
   (edit jobs are not run under the 439 window and fail closed unless configured not applicable).
 - route_a: when the profile declares `retrieval.concept_selection`, `record.concept_selection`
   exists, parses against the W2 schema (`concept_selection_schema.parse_record`), equals the
-  profile, sits in the arm's window, counts no more calls than its rows and the ledger show, carries
-  only the configured accepted outcomes, picks inside its pool, and binds only assets of the pick
-  that were sent. With the stage off the block must be absent and the check is `not_applicable`;
-  so is an edit job (route A is a generation retrieval stage).
+  profile and this build's parser and pool contract, sits in the arm's window, counts no fewer
+  calls than its rows and the ledger show (and `calls_ok` between its replies and the ledger),
+  carries only the configured accepted outcomes, proves each outcome by its relations under the
+  profile's pick set, picks inside its pool, binds only assets of the pick that were sent, and
+  binds at least `route_a_min_bound_keywords` keywords. With the stage off the block must be
+  absent and the check is `not_applicable`; so is an edit job (route A is a generation stage).
+
+A check that meets a record shape it did not anticipate (a `TypeError` or `ValueError`) is a FAIL
+`record_unreadable` for that check, never a traceback; only a `ToolError` ends the run (exit 2).
 """
 
 from __future__ import annotations
@@ -54,6 +59,8 @@ from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, f
 
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.concept_pool_contracts import CONCEPT_POOL_CONTRACT_VERSION
+from image_correction.concept_selection_prompts import PARSER_VERSION, RELATIONS
 from image_correction.concept_selection_schema import (
     OUTCOMES,
     PICK_AMBIGUOUS,
@@ -61,6 +68,7 @@ from image_correction.concept_selection_schema import (
     PICKED_NONE,
     POOL_EMPTY,
     ConceptSelectionRecord,
+    KeywordRecord,
     StageFailureRecord,
     assets_outside_pick,
     parse_record,
@@ -214,6 +222,8 @@ class PreflightConfig(StrictModel):
     # Keyword outcomes of the route-A block that may pass (`concept_selection_schema.OUTCOMES`);
     # any other outcome (service down, timeout, refusal, cap, stage failure) FAILs the run.
     route_a_accepted_outcomes: tuple[StrictStr, ...]
+    # Route A on: at least this many keywords must carry bound assets (0 disables the floor).
+    route_a_min_bound_keywords: StrictInt = Field(ge=0)
     # Relative to the repository root, and must stay below `.tmp/`.
     scratch_dir: StrictStr
 
@@ -774,8 +784,10 @@ def _recorded_identity(
             raise _CheckError("verifier_identity_unrecorded", missing=config.environment_file_name)
         _bind_run_profile(env_file, config, profile)
         return {"provider": block["provider_id"], "model": block["model_id"]}, block, "job_record"
-    if arm_file is None or env_file is None:
+    if arm_file is None:
         raise _CheckError("verifier_identity_unrecorded", missing=config.arm_file_name)
+    if env_file is None:
+        raise _CheckError("verifier_identity_unrecorded", missing=config.environment_file_name)
     arm = _read_json(arm_file, config.max_record_bytes)
     _bind_run_profile(env_file, config, profile)
     roles = [
@@ -910,7 +922,10 @@ def _scan_route_a_rows(block: Mapping[str, Any]) -> None:
     Reads the raw rows defensively (anything malformed is left to `parse_record`): an outcome
     outside `OUTCOMES`, then a pick that is not a concept of the keyword's own pool."""
 
-    rows = [row for row in block.get("keywords", ()) if isinstance(row, Mapping)]
+    keywords = block.get("keywords")
+    rows = (
+        [row for row in keywords if isinstance(row, Mapping)] if isinstance(keywords, list) else []
+    )
     for row in rows:
         outcome = row.get("outcome")
         if isinstance(outcome, str) and outcome not in OUTCOMES:
@@ -920,7 +935,11 @@ def _scan_route_a_rows(block: Mapping[str, Any]) -> None:
     for row in rows:
         pick, candidates = row.get("pick"), row.get("candidates")
         if isinstance(pick, str) and isinstance(candidates, list):
-            pool = {item.get("concept_id") for item in candidates if isinstance(item, Mapping)}
+            pool = {
+                item.get("concept_id")
+                for item in candidates
+                if isinstance(item, Mapping) and isinstance(item.get("concept_id"), str)
+            }
             if pick not in pool:
                 raise _CheckError(
                     "pick_outside_pool", requirement_id=row.get("requirement_id"), pick=pick
@@ -947,6 +966,13 @@ def _route_a_profile_differences(block: ConceptSelectionRecord, route: RouteAPro
         "max_calls_per_job": block.max_calls_per_job,
     }
     configured = {name: getattr(route, name) for name in recorded}
+    # The parser and the pool wire contract of this build: the writer's own constants, so a job
+    # run on another build never passes for the one a paid run would use.
+    recorded |= {"parser_version": block.parser_version, "pool_contract": block.pool_contract}
+    configured |= {
+        "parser_version": PARSER_VERSION,
+        "pool_contract": CONCEPT_POOL_CONTRACT_VERSION,
+    }
     return sorted(name for name in recorded if recorded[name] != configured[name])
 
 
@@ -972,11 +998,21 @@ def _check_route_a_calls(
     # id the ledger refused, a deadline that passed before the reservation), never the reverse.
     if dispatched < max(by_keyword, ledger):
         raise _CheckError("calls_undercounted", **detail)
+    # Every called row exists only after a parsed reply, and a parsed reply was reserved.
+    replies = sum(1 for row in block.keywords if row.outcome in CALLED_OUTCOMES)
+    if block.calls_ok < replies:
+        raise _CheckError("field_inconsistent", reason="calls_ok_below_replies", **detail)
+    if block.calls_ok > ledger:
+        raise _CheckError("field_inconsistent", reason="calls_ok_above_ledger", **detail)
 
 
 def _check_route_a_rows(
     block: ConceptSelectionRecord, route: RouteAProfile, detail: dict[str, Any]
 ) -> None:
+    for field_name in ("keyword_id", "requirement_id"):
+        ids = [getattr(row, field_name) for row in block.keywords]
+        if len(set(ids)) != len(ids):
+            raise _CheckError("field_inconsistent", reason=f"duplicate_{field_name}", **detail)
     for row in block.keywords:
         where = {"requirement_id": row.requirement_id, "outcome": row.outcome}
         if row.outcome in CALLED_OUTCOMES and (row.calls < 1 or not _is_hash(row.reply_sha256)):
@@ -987,19 +1023,45 @@ def _check_route_a_rows(
             raise _CheckError("field_inconsistent", reason="empty_pool_was_called", **where)
         if row.outcome == PICKED and not _is_hash(row.pool_sha256):
             raise _CheckError("field_inconsistent", reason="pick_without_pool_digest", **where)
-        if not row.relations:
-            continue  # a picks-kind prompt records no relations; the pick is the reply itself
-        pool = {item.concept_id for item in row.candidates}
-        if not set(row.relations) <= pool:
-            raise _CheckError("pick_relation_mismatch", reason="relation_outside_pool", **where)
-        chosen = sorted(c for c, rel in row.relations.items() if rel in route.pick_relations)
-        expected = {
-            PICKED: chosen == [row.pick],
-            PICKED_NONE: not chosen,
-            PICK_AMBIGUOUS: len(chosen) >= 2,
-        }
-        if not expected.get(row.outcome, True):
-            raise _CheckError("pick_relation_mismatch", chosen=chosen, pick=row.pick, **where)
+        _check_route_a_relations(row, route, where)
+
+
+def _check_route_a_relations(
+    row: KeywordRecord, route: RouteAProfile, where: dict[str, Any]
+) -> None:
+    """The relations of a row prove its outcome: the pick set of the profile decides it.
+
+    A relations-kind profile (non-empty `pick_relations`) records one known label per pooled
+    concept on every called row, and the outcome follows from the labels in the pick set: exactly
+    one is `picked`, two or more `pick_ambiguous`, none `picked_none`. A picks-kind profile (empty
+    `pick_relations`) records no relations at all."""
+
+    pool = {item.concept_id for item in row.candidates}
+    if not route.pick_relations:
+        if row.relations:
+            raise _CheckError(
+                "pick_relation_mismatch", reason="relations_on_a_picks_prompt", **where
+            )
+        return
+    if not set(row.relations) <= pool:
+        raise _CheckError("pick_relation_mismatch", reason="relation_outside_pool", **where)
+    unknown = sorted({label for label in row.relations.values() if label not in RELATIONS})
+    if unknown:
+        raise _CheckError(
+            "pick_relation_mismatch", reason="relation_label_unknown", labels=unknown, **where
+        )
+    if row.outcome not in CALLED_OUTCOMES:
+        return
+    if set(row.relations) != pool:
+        raise _CheckError("pick_relation_mismatch", reason="relations_incomplete", **where)
+    chosen = sorted(c for c, label in row.relations.items() if label in route.pick_relations)
+    expected = {
+        PICKED: chosen == [row.pick],
+        PICKED_NONE: not chosen,
+        PICK_AMBIGUOUS: len(chosen) >= 2,
+    }
+    if not expected[row.outcome]:
+        raise _CheckError("pick_relation_mismatch", chosen=chosen, pick=row.pick, **where)
 
 
 def _is_hash(value: object) -> bool:
@@ -1063,7 +1125,7 @@ def check_route_a(
     if failed:
         raise _CheckError("route_a_keyword_failed", failed=failed, **detail)
     _check_route_a_calls(block, route, detail)
-    _check_route_a_rows(block, route, detail)
+    _check_route_a_rows(block, route, detail)  # also names the pick-set proof of each row
     outside = assets_outside_pick(block)
     if outside:
         raise _CheckError(
@@ -1074,7 +1136,10 @@ def check_route_a(
     bound = {asset for row in block.keywords for asset in row.bound_assets}
     if bound:
         retrieval = _need_type(record, dict, "retrieval")
-        sent = set(_need_type(retrieval, list, "reference_trim", "sent"))
+        listed = _need_type(retrieval, list, "reference_trim", "sent")
+        if not all(isinstance(item, str) for item in listed):
+            raise _CheckError("field_invalid", field="retrieval.reference_trim.sent")
+        sent = set(listed)
         if not bound <= sent:
             raise _CheckError("bound_asset_not_sent", missing=sorted(bound - sent), **detail)
     detail["keywords"] = [
@@ -1083,9 +1148,16 @@ def check_route_a(
             "outcome": row.outcome,
             "pick": row.pick,
             "bound_assets": list(row.bound_assets),
+            "detail": row.detail,
         }
         for row in block.keywords
     ]
+    # A pass with route A on must show the arm reached the generator: enough keywords whose pick
+    # governs a sent reference (a pool_empty-only or a no_reference_bound run proves nothing).
+    bound_keywords = sum(1 for row in block.keywords if row.bound_assets)
+    detail["bound_keywords"] = bound_keywords
+    if bound_keywords < config.route_a_min_bound_keywords:
+        raise _CheckError("route_a_vacuous", minimum=config.route_a_min_bound_keywords, **detail)
     return detail
 
 
@@ -1157,6 +1229,13 @@ def evaluate(
         except _CheckError as failure:
             findings.append(Finding(name, failure.code, failure.detail))
             checks[name] = {"status": "fail", "code": failure.code, "detail": failure.detail}
+        except ToolError:
+            raise  # the gate cannot run: main() answers it with the unusable exit code
+        except (TypeError, ValueError) as error:
+            # A record shape no check anticipated is still a verdict, never a traceback.
+            detail = {"error": type(error).__name__}
+            findings.append(Finding(name, "record_unreadable", detail))
+            checks[name] = {"status": "fail", "code": "record_unreadable", "detail": detail}
     return _verdict(job_dir, resolved_kind, checks, findings)
 
 

@@ -18,6 +18,8 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction.concept_pool_contracts import CONCEPT_POOL_CONTRACT_VERSION
+from image_correction.concept_selection_prompts import PARSER_VERSION
 from image_correction.concept_selection_schema import (
     JOB_CAP,
     LEDGER_REFUSED,
@@ -37,6 +39,7 @@ from image_correction.generation_concept_selection import (
     KeywordSelectionRecord,
 )
 from scripts.r3_e2e import preflight_check as pf
+from scripts.r3_e2e.tool_config import ToolError
 from tests.unit.route_a_doubles import selection_settings
 from tests.unit.test_r3_e2e_preflight import (
     ARM,
@@ -104,7 +107,7 @@ def picked_row() -> KeywordSelectionRecord:
         outcome=PICKED,
         pool_sha256=POOL_SHA,
         candidates=candidate_rows(POOL, "concept-1"),
-        relations={"concept-1": "same", "concept-2": "different"},
+        relations={"concept-1": "same", "concept-2": "unrelated"},
         reading="the first concept is the lantern",
         pick="concept-1",
         reply_sha256=REPLY_SHA,
@@ -123,7 +126,7 @@ def none_row() -> KeywordSelectionRecord:
         outcome=PICKED_NONE,
         pool_sha256=POOL_SHA,
         candidates=candidate_rows(POOL),
-        relations={"concept-1": "different", "concept-2": "different"},
+        relations={"concept-1": "unrelated", "concept-2": "unrelated"},
         reading="neither concept is the bridge",
         reply_sha256=REPLY_SHA,
         calls=1,
@@ -347,8 +350,6 @@ def test_a_dispatched_call_without_a_ledger_row_is_legitimate() -> None:
     block["keywords"][1]["outcome"] = REPLY_INVALID
     cfg = config(route_a_accepted_outcomes=[*ACCEPTED, REPLY_INVALID])
     assert direct(block, cfg=cfg) == "pass"
-    block["ledger_calls"] = 0
-    assert direct(block, cfg=cfg) == "pass"
     block["ledger_calls"] = 3  # the ledger counts a call the block never claimed
     assert direct(block, cfg=cfg) == "calls_undercounted"
 
@@ -363,8 +364,11 @@ def test_a_dispatched_call_without_a_ledger_row_is_legitimate() -> None:
         ),
         (lambda block: block.update(ledger_calls=3), "calls_undercounted"),
         (lambda block: block.update(ledger_calls=2), "pass"),
-        (lambda block: block.update(ledger_calls=1), "pass"),
-        (lambda block: block.update(ledger_calls=0), "pass"),
+        # calls_ok (parsed replies) sits between the called rows and the ledger's count.
+        (lambda block: block.update(ledger_calls=1), "field_inconsistent"),
+        (lambda block: block.update(calls_ok=1), "field_inconsistent"),
+        (lambda block: block.update(calls_ok=0), "field_inconsistent"),
+        (lambda block: block.update(calls_dispatched=3, calls_ok=3, ledger_calls=3), "pass"),
         (lambda block: block.update(calls_dispatched=3, ledger_calls=3), "pass"),
         (lambda block: block.update(calls_dispatched=3, ledger_calls=2), "pass"),
         (
@@ -423,7 +427,7 @@ def test_the_block_must_equal_the_profile_it_ran_under(field: str) -> None:
             "pick_relation_mismatch",
         ),
         (
-            lambda block: block["keywords"][0]["relations"].update({"concept-1": "different"}),
+            lambda block: block["keywords"][0]["relations"].update({"concept-1": "unrelated"}),
             "pick_relation_mismatch",
         ),
         (lambda block: block["keywords"][1].update(reply_sha256=None), "field_inconsistent"),
@@ -450,6 +454,188 @@ def test_a_pick_relation_decides_the_outcome_whatever_the_other_labels_are() -> 
     record = real_record([row], calls_dispatched=1, calls_ok=1, ledger_calls=1)
     record.pick_relations = ("same", "narrower")
     assert direct(record.as_record(), profile=profile) == "pick_relation_mismatch"
+
+
+@pytest.mark.parametrize("field", ["parser_version", "pool_contract"])
+def test_the_block_must_come_from_this_builds_parser_and_pool_contract(field: str) -> None:
+    assert good_block()[field] in (PARSER_VERSION, CONCEPT_POOL_CONTRACT_VERSION)
+    block = mutated(lambda item: item.update({field: "older-build-0"}))
+    assert direct(block) == "route_a_profile_mismatch"
+
+
+def with_relations(index: int, relations: dict[str, str], outcome: str | None = None) -> Any:
+    def edit(block: dict[str, Any]) -> None:
+        row = block["keywords"][index]
+        row["relations"] = relations
+        if outcome is not None:
+            row["outcome"] = outcome
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        (with_relations(1, {}), "relations_incomplete"),
+        (with_relations(1, {}, PICK_AMBIGUOUS), "relations_incomplete"),
+        (with_relations(0, {}), "relations_incomplete"),
+        (with_relations(0, {"concept-1": "same"}), "relations_incomplete"),
+        (with_relations(1, {"concept-1": "unrelated"}), "relations_incomplete"),
+        (
+            with_relations(0, {"concept-1": "banana", "concept-2": "unrelated"}),
+            "relation_label_unknown",
+        ),
+        (
+            with_relations(1, {"concept-1": "different", "concept-2": "unrelated"}),
+            "relation_label_unknown",
+        ),
+        (with_relations(0, {"concept-9": "same"}), "relation_outside_pool"),
+        # An "ambiguous" row with one pick-set label is a picked row; a picked row with two is not.
+        (with_relations(1, {"concept-1": "same", "concept-2": "unrelated"}, PICK_AMBIGUOUS), None),
+        (
+            with_relations(1, {"concept-1": "unrelated", "concept-2": "unrelated"}, PICK_AMBIGUOUS),
+            None,
+        ),
+    ],
+)
+def test_a_called_row_must_prove_its_outcome_with_a_complete_set_of_known_relations(
+    edit: Any, reason: str | None
+) -> None:
+    block = mutated(edit)
+    with pytest.raises(pf._CheckError) as caught:
+        pf.check_route_a(
+            {"record": {"concept_selection": block}}, pf.KIND_GENERATION, PROFILE_ON, config()
+        )
+    assert caught.value.code == "pick_relation_mismatch"
+    if reason is not None:
+        assert caught.value.detail["reason"] == reason
+
+
+def test_a_picks_prompt_records_no_relations_and_a_relations_prompt_always_does() -> None:
+    picks = dataclasses.replace(ROUTE_A, pick_relations=())
+    profile = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", ARM, picks)
+
+    def as_picks(block: dict[str, Any], *, relations: bool) -> dict[str, Any]:
+        block["pick_relations"] = []
+        for row in block["keywords"]:
+            row["relations"] = {} if not relations else row["relations"]
+        return block
+
+    assert direct(as_picks(good_block(), relations=False), profile=profile) == "pass"
+    assert (
+        direct(as_picks(good_block(), relations=True), profile=profile) == "pick_relation_mismatch"
+    )
+    assert direct(as_picks(good_block(), relations=False)) == "route_a_profile_mismatch"
+
+
+def test_a_reply_digest_must_be_a_sha256_not_just_present() -> None:
+    for digest in ("x", "E" * 64, "e" * 63):
+        block = mutated(lambda item, d=digest: item["keywords"][0].update(reply_sha256=d))
+        assert direct(block) == "field_inconsistent"
+
+
+def test_a_repeated_keyword_row_is_inconsistent() -> None:
+    twice = real_record(
+        [picked_row(), picked_row()], calls_dispatched=2, calls_ok=2, ledger_calls=2
+    )
+    assert direct(twice.as_record()) == "field_inconsistent"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda block: block.update(keywords=None),
+        lambda block: block.update(keywords=5),
+        lambda block: block.update(keywords={"a": 1}),
+        lambda block: block["keywords"][0]["candidates"][1].update(concept_id=["x"]),
+        lambda block: block["keywords"][0].update(candidates=7),
+        lambda block: block["keywords"][0].update(pick=["concept-1"]),
+        lambda block: block["keywords"][0].update(outcome=["picked"]),
+    ],
+)
+def test_malformed_raw_rows_are_a_finding_not_a_crash(edit: Any) -> None:
+    assert direct(mutated(edit)) == "route_a_record_invalid"
+
+
+def test_a_sent_list_with_a_non_string_is_a_finding_not_a_crash() -> None:
+    record = {
+        "concept_selection": good_block(),
+        "retrieval": {"reference_trim": {"sent": [ASSET_A, [1]]}},
+    }
+    with pytest.raises(pf._CheckError) as caught:
+        pf.check_route_a({"record": record}, pf.KIND_GENERATION, PROFILE_ON, config())
+    assert caught.value.code == "field_invalid"
+
+
+@pytest.mark.parametrize("raised", [TypeError("boom"), ValueError("boom")])
+def test_an_unanticipated_shape_in_any_check_is_a_structured_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raised: Exception
+) -> None:
+    def explode(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise raised
+
+    monkeypatch.setattr(pf, "check_route_a", explode)
+    verdict = verdict_for(tmp_path, good_block())
+    assert verdict["verdict"] == "FAIL"
+    assert codes(verdict) == [("route_a", "record_unreadable")]
+    assert verdict["checks"]["route_a"]["detail"] == {"error": type(raised).__name__}
+    assert verdict["checks"]["references"]["status"] == "pass"
+
+
+def test_a_tool_error_still_ends_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def unusable(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise ToolError("gate cannot run")
+
+    monkeypatch.setattr(pf, "check_route_a", unusable)
+    with pytest.raises(ToolError):
+        verdict_for(tmp_path, good_block())
+
+
+def test_a_missing_identity_file_is_named_by_its_own_name(tmp_path: Path) -> None:
+    job = good_job()
+    job_dir = make_tree(tmp_path, job, good_terminal(job))
+    env_file = tmp_path / "arms" / "haiku-gen" / "environment.json"
+    env_file.unlink()
+    verdict = run(job_dir)
+    assert verdict["checks"]["verifier"]["detail"]["missing"] == "environment.json"
+    (tmp_path / "arms" / "haiku-gen" / "vlm-arm.json").unlink()
+    verdict = run(job_dir)
+    assert verdict["checks"]["verifier"]["detail"]["missing"] == "vlm-arm.json"
+
+
+def test_a_pass_that_bound_too_few_keywords_is_vacuous_and_the_floor_is_a_profile_value(
+    tmp_path: Path,
+) -> None:
+    empty_only = real_record(
+        [empty_row()], calls_dispatched=0, calls_ok=0, ledger_calls=0
+    ).as_record()
+    assert direct(empty_only) == "pass"  # the shipped floor of the tests is 0
+    floor = config(route_a_min_bound_keywords=1)
+    assert direct(empty_only, cfg=floor) == "route_a_vacuous"
+    assert direct(good_block(), cfg=floor) == "pass"
+    assert direct(good_block(), cfg=config(route_a_min_bound_keywords=2)) == "route_a_vacuous"
+    unbound = mutated(
+        lambda block: block["keywords"][0].update(bound_assets=[], detail="no_reference_bound")
+    )
+    assert direct(unbound, cfg=floor) == "route_a_vacuous"
+    verdict = verdict_for(tmp_path, unbound, cfg=floor)
+    assert codes(verdict) == [("route_a", "route_a_vacuous")]
+    rows = verdict["failures"][0]["detail"]["keywords"]
+    assert rows[0]["detail"] == "no_reference_bound"
+
+
+def test_the_bound_floor_config_is_required_and_validated() -> None:
+    import yaml
+
+    base = yaml.safe_load(CONFIG_TEXT)
+    del base["route_a_min_bound_keywords"]
+    with pytest.raises(ValidationError):
+        pf.PreflightConfig.model_validate(base)
+    for bad in (-1, 1.5, "1", True, None):
+        with pytest.raises(ValidationError):
+            pf.PreflightConfig.model_validate({**base, "route_a_min_bound_keywords": bad})
+    ok = pf.PreflightConfig.model_validate({**base, "route_a_min_bound_keywords": 3})
+    assert ok.route_a_min_bound_keywords == 3
 
 
 def test_a_bound_asset_must_be_in_the_pick_and_in_the_sent_bundle() -> None:
@@ -562,6 +748,7 @@ def test_the_repo_example_config_carries_the_q3_policy() -> None:
     root = Path(__file__).resolve().parents[2]
     loaded = pf.load_config(root / "configs/evaluation/r3-preflight.example.yaml")
     assert set(loaded.route_a_accepted_outcomes) == set(ACCEPTED)
+    assert loaded.route_a_min_bound_keywords == 1
 
 
 CASE_OUTCOMES = (
@@ -581,24 +768,71 @@ CONFIGS = {
 SENT_CASES = ((ASSET_A,), (ASSET_A, ASSET_B), ())
 
 
+GOOD_CASE: dict[str, Any] = {
+    "outcome": PICKED,
+    "pick": "concept-1",
+    "carrier": "concept-1",
+    "rel1": "same",
+    "rel2": "unrelated",
+    "calls": 1,
+    "reply": REPLY_SHA,
+    "bound": [ASSET_A],
+    "dispatched": 2,
+    "ledger": 2,
+    "ok": 2,
+    "arm_id": ARM.arm_id,
+    "refusal": None,
+    "config": "default",
+    "sent": (ASSET_A,),
+    "parser": PARSER_VERSION,
+    "contract": CONCEPT_POOL_CONTRACT_VERSION,
+    "min_bound": 0,
+    "kind": "relations",
+}
+# Edge values per knob, valid and not; `None` as a relation means the concept is not listed.
+VALUES: dict[str, list[Any]] = {
+    "outcome": list(CASE_OUTCOMES),
+    "pick": ["concept-1", "concept-2", None, "concept-9"],
+    "carrier": ["concept-1", "concept-2", None],
+    "rel1": ["same", "unrelated", "banana", None],
+    "rel2": ["same", "unrelated", "banana", None],
+    "calls": [0, 1, 2],
+    "reply": [REPLY_SHA, "x", None],
+    "bound": [[], [ASSET_A], [ASSET_B], [ASSET_A, ASSET_B]],
+    "dispatched": [0, 1, 2, 3, 4],
+    "ledger": [None, 0, 1, 2, 3, 4],
+    "ok": [0, 1, 2, 3],
+    "arm_id": [ARM.arm_id, "other-arm"],
+    "refusal": [None, JOB_CAP],
+    "config": sorted(CONFIGS),
+    "sent": list(SENT_CASES),
+    "parser": [PARSER_VERSION, "relations_v0"],
+    "contract": [CONCEPT_POOL_CONTRACT_VERSION, "concept-pool-v0"],
+    "min_bound": [0, 1],
+    "kind": ["relations", "picks"],
+}
+
+
 @st.composite
 def cases(draw: st.DrawFn) -> dict[str, Any]:
-    return {
-        "outcome": draw(st.sampled_from(CASE_OUTCOMES)),
-        "pick": draw(st.sampled_from(["concept-1", "concept-2", None, "concept-9"])),
-        "carrier": draw(st.sampled_from(["concept-1", "concept-2", None])),
-        "rel1": draw(st.sampled_from(["same", "different"])),
-        "rel2": draw(st.sampled_from(["same", "different"])),
-        "calls": draw(st.integers(0, 2)),
-        "reply": draw(st.sampled_from([REPLY_SHA, None])),
-        "bound": draw(st.sampled_from([[], [ASSET_A], [ASSET_B], [ASSET_A, ASSET_B]])),
-        "dispatched": draw(st.integers(0, 4)),
-        "ledger": draw(st.sampled_from([None, 0, 1, 2, 3, 4])),
-        "arm_id": draw(st.sampled_from([ARM.arm_id, "other-arm"])),
-        "refusal": draw(st.sampled_from([None, JOB_CAP])),
-        "config": draw(st.sampled_from(sorted(CONFIGS))),
-        "sent": draw(st.sampled_from(SENT_CASES)),
-    }
+    """Mostly a good block with up to four knobs moved (so passes are reached), else all random."""
+
+    if draw(st.booleans()):
+        return {key: draw(st.sampled_from(values)) for key, values in VALUES.items()}
+    moved = draw(st.lists(st.sampled_from(sorted(VALUES)), max_size=4))
+    return GOOD_CASE | {key: draw(st.sampled_from(VALUES[key])) for key in moved}
+
+
+def case_profile(case: dict[str, Any]) -> pf.ProfileView:
+    if case["kind"] == "relations":
+        return PROFILE_ON
+    picks = dataclasses.replace(ROUTE_A, pick_relations=())
+    return pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", ARM, picks)
+
+
+def case_relations(case: dict[str, Any]) -> dict[str, str]:
+    listed = (("concept-1", case["rel1"]), ("concept-2", case["rel2"]))
+    return {concept: label for concept, label in listed if label is not None}
 
 
 def case_block(case: dict[str, Any]) -> dict[str, Any]:
@@ -610,15 +844,20 @@ def case_block(case: dict[str, Any]) -> dict[str, Any]:
         calls=case["calls"],
         reply_sha256=case["reply"],
         bound_assets=list(case["bound"]),
-        relations={"concept-1": case["rel1"], "concept-2": case["rel2"]},
+        relations=case_relations(case),
         candidates=candidate_rows(POOL, case["carrier"]),
     )
     block.update(
         calls_dispatched=case["dispatched"],
-        calls_ok=0,
+        calls_ok=case["ok"],
         ledger_calls=case["ledger"],
         arm_id=case["arm_id"],
+        parser_version=case["parser"],
+        pool_contract=case["contract"],
     )
+    if case["kind"] == "picks":
+        block["pick_relations"] = []
+        block["keywords"][1]["relations"] = {}
     if case["refusal"] is not None:
         block["refusal"] = case["refusal"]
     return block
@@ -646,28 +885,41 @@ def oracle(case: dict[str, Any]) -> bool:
         return False
     if (pick is not None) != (outcome == PICKED):
         return False
-    if outcome in (PICKED, PICKED_NONE, PICK_AMBIGUOUS) and (
-        case["calls"] < 1 or case["reply"] is None
-    ):
+    called = outcome in (PICKED, PICKED_NONE, PICK_AMBIGUOUS)
+    if called and (case["calls"] < 1 or case["reply"] != REPLY_SHA):
         return False
     if outcome == POOL_EMPTY and case["calls"] != 0:
         return False
-    same = [
-        name
-        for name, rel in (("concept-1", case["rel1"]), ("concept-2", case["rel2"]))
-        if rel == "same"
-    ]
-    if outcome == PICKED and same != [pick]:
+    if case["parser"] != PARSER_VERSION or case["contract"] != CONCEPT_POOL_CONTRACT_VERSION:
         return False
-    if outcome == PICKED_NONE and same:
-        return False
-    if outcome == PICK_AMBIGUOUS and len(same) < 2:
-        return False
+    labels = {"concept-1": case["rel1"], "concept-2": case["rel2"]}
+    listed = {name: label for name, label in labels.items() if label is not None}
+    if case["kind"] == "picks":
+        if listed:  # a picks prompt records no relations
+            return False
+    else:
+        if any(label not in ("same", "unrelated") for label in listed.values()):
+            return False
+        if called:
+            if set(listed) != set(POOL):
+                return False
+            same = [name for name, label in listed.items() if label == "same"]
+            if outcome == PICKED and same != [pick]:
+                return False
+            if outcome == PICKED_NONE and same:
+                return False
+            if outcome == PICK_AMBIGUOUS and len(same) < 2:
+                return False
     rows = case["calls"] + 1  # row 2 holds one call, row 3 none
-    ledger, dispatched = case["ledger"], case["dispatched"]
+    ledger, dispatched, ok = case["ledger"], case["dispatched"], case["ok"]
     if dispatched > SELECTION.max_calls_per_job or ledger is None:
         return False
     if dispatched < max(rows, ledger):  # only an undercount is a defect
+        return False
+    replies = 1 + int(called)  # row 2 is a parsed reply
+    if not replies <= ok <= min(ledger, dispatched):
+        return False
+    if int(bool(bound)) < case["min_bound"]:  # row 1 is the only row that can bind
         return False
     return bound <= set(case["sent"])
 
@@ -679,35 +931,37 @@ def test_route_a_passes_exactly_when_an_independent_oracle_proves_the_block(
 ) -> None:
     block = case_block(case)
     # The first row's outcome is rewritten, so a schema-invalid combination is a legal input too.
-    cfg = config(route_a_accepted_outcomes=list(CONFIGS[case["config"]]))
-    answer = direct(block, cfg=cfg, sent=case["sent"])
+    cfg = config(
+        route_a_accepted_outcomes=list(CONFIGS[case["config"]]),
+        route_a_min_bound_keywords=case["min_bound"],
+    )
+    answer = direct(block, cfg=cfg, sent=case["sent"], profile=case_profile(case))
     assert (answer == "pass") == oracle(case), (case, answer)
 
 
 def test_the_oracle_knows_a_passing_and_a_failing_case() -> None:
-    base: dict[str, Any] = {
-        "outcome": PICKED,
-        "pick": "concept-1",
-        "carrier": "concept-1",
-        "rel1": "same",
-        "rel2": "different",
-        "calls": 1,
-        "reply": REPLY_SHA,
-        "bound": [ASSET_A],
-        "dispatched": 2,
-        "ledger": 2,
-        "arm_id": ARM.arm_id,
-        "refusal": None,
-        "config": "default",
-        "sent": (ASSET_A,),
-    }
-    assert oracle(base) and direct(case_block(base)) == "pass"
+    assert oracle(GOOD_CASE) and direct(case_block(GOOD_CASE)) == "pass"
     for key, value in (
         ("ledger", 3),
         ("dispatched", 1),
         ("bound", [ASSET_B]),
         ("sent", ()),
         ("rel2", "same"),
+        ("rel2", None),
+        ("rel1", "banana"),
+        ("ok", 0),
+        ("ok", 3),
+        ("parser", "relations_v0"),
+        ("contract", "concept-pool-v0"),
+        ("reply", "x"),
+        ("kind", "picks"),
     ):
-        broken = base | {key: value}
-        assert not oracle(broken) and direct(case_block(broken), sent=broken["sent"]) != "pass"
+        broken = GOOD_CASE | {key: value}
+        cfg = config()
+        answer = direct(
+            case_block(broken), cfg=cfg, sent=broken["sent"], profile=case_profile(broken)
+        )
+        assert not oracle(broken) and answer != "pass", (key, value, answer)
+    picks = GOOD_CASE | {"kind": "picks", "rel1": None, "rel2": None}
+    answer = direct(case_block(picks), profile=case_profile(picks))
+    assert oracle(picks) and answer == "pass"

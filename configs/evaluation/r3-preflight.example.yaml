@@ -46,6 +46,10 @@ route_a_accepted_outcomes:
   - picked_none
   - pick_ambiguous
   - pool_empty
+# Route A on: the least number of keywords whose pick governed a sent reference (non-empty
+# bound_assets). Fewer FAILs route_a_vacuous (an all-pool_empty run, or a pick that bound nothing,
+# proves nothing about the arm). 0 disables the floor.
+route_a_min_bound_keywords: 1
 # Extra copy attempts when the knowledge store's database, WAL or shm files change while they are
 # copied (a concurrent knowledge job); still unstable after these attempts FAILs
 # store_copy_unstable. The live store is never opened.
