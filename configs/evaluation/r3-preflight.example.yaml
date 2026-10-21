@@ -1,0 +1,22 @@
+# One-job preflight gate (scripts/r3_e2e/preflight_check.py). Every field is required.
+# Prompt reasons that may leave the generator prompt equal to the original (lineage.reason of an
+# accepted, proven-identical rewrite). Anything else, such as candidate_ledger_structured_incomplete,
+# fails the prompt check.
+allowed_prompt_reasons:
+  - preservation_proven
+# false skips the prompt check (enhancement deliberately off in the profile under test).
+require_enhancement: true
+# Checks declared not applicable on edit records (edit jobs carry no reference trim or prompt
+# lineage in the 2026-10-17 shape). The verifier check always runs.
+edit_not_applicable_checks:
+  - references
+  - prompt
+# Arm files that record the verifier identity and the run profile digest, searched in the job
+# directory and this many parent levels above it.
+arm_file_name: vlm-arm.json
+environment_file_name: environment.json
+arm_file_search_depth: 3
+max_record_bytes: 4194304
+# The only place the gate writes (a scratch copy of the knowledge database, deleted on exit);
+# must stay below .tmp/ of the repository that holds the tool.
+scratch_dir: .tmp/r3-run-preflight
