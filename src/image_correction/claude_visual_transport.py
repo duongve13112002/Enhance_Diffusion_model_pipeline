@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 _ESCALATION_CALL_PREFIXES: Final = {
     "verification": "claude-escalation-verify",
     "count": "claude-count",
+    "verification_primary": "claude-primary-verify",
 }
 
 
@@ -41,16 +42,18 @@ _ESCALATION_CALL_PREFIXES: Final = {
 class ClaudeVisualEscalationBinding:
     """Routes a transport's calls through the escalation ledger budget.
 
-    ``role`` is ``verification`` for a decision-236 escalation and ``count`` for the primary
-    Claude count route (R-256, trigger ``primary_count_route``); the client refuses any
-    other pairing of role and trigger. ``role_cap`` caps the job's calls of that role
-    inside the ledger reservation (the count route's per-job cap, decision 318(1)).
+    ``role`` is ``verification`` for a decision-236 escalation, ``count`` for the primary
+    Claude count route (R-256, trigger ``primary_count_route``) and ``verification_primary``
+    for the primary Haiku arm's generation verification (decision 412, trigger
+    ``primary_vlm_route``); the client refuses any other pairing of role and trigger.
+    ``role_cap`` caps the job's calls of that role inside the ledger reservation (the count
+    route's per-job cap, decision 318(1)).
     """
 
     controller: ClaudeEscalationController
     job_id: str
     trigger: ClaudeEscalationTrigger
-    role: Literal["verification", "count"]
+    role: Literal["verification", "count", "verification_primary"]
     role_cap: int | None = None
 
 

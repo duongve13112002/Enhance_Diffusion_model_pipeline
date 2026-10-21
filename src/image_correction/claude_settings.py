@@ -76,6 +76,7 @@ ClaudeCallRole = Literal[
     "concept_card",
     "merged_vlm",
     "merged_vlm_primary",
+    "verification_primary",
 ]
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
@@ -85,6 +86,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "concept_card",
     "merged_vlm",
     "merged_vlm_primary",
+    "verification_primary",
 )
 ClaudeEscalationTrigger = Literal[
     "per_request", "failure_rate_window", "primary_count_route", "primary_vlm_route"
@@ -106,6 +108,11 @@ CLAUDE_COUNT_ROLE: Final = "count"
 CLAUDE_COUNT_TRIGGER: Final = "primary_count_route"
 CLAUDE_PRIMARY_VLM_ROLE: Final = "merged_vlm_primary"
 CLAUDE_PRIMARY_VLM_TRIGGER: Final = "primary_vlm_route"
+# R3-GEN-VERIFIER-SELECT: the arm's generation verification calls. An internal ledger role, not a
+# profile switch: it is enabled exactly when the arm switch (``merged_vlm_primary``) is on, and it
+# takes the arm's label and window, so every arm call (merged or verification) is counted once.
+CLAUDE_PRIMARY_VERIFY_ROLE: Final = "verification_primary"
+CLAUDE_ARM_ROLES: Final = (CLAUDE_PRIMARY_VLM_ROLE, CLAUDE_PRIMARY_VERIFY_ROLE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,8 +134,21 @@ class ArmAuthorization:
 # recorded in tasks/DECISIONS_INDEX.md and added here. Read-only at runtime (a mapping proxy).
 # Decision 412 granted 40 calls; decision 423 widened that window to 60 before it was opened (the
 # ledger keeps the key 412 and refuses a ceiling that differs from the one stored at opening).
+# Decision 429 (user "Mình nghĩ C nha 60 ngân sách ok nha" to option C, about 60 more calls) is a
+# separate window of 60 in the same ledger, because the opened 412 window cannot be widened; the 14
+# calls left in 412 stay unused, so the run holds 60 + 60 = 120 (PM reading of 429, pending user
+# review). Each window counts its own calls: the merged call and the generation verification.
+# Decision 439 (user "Tui tăng hạn mức cho cái này là 300 call cho tất cả nha", "I raise the
+# limit for this to 300 calls for all") is a third window of 300 in the same ledger, again a new
+# key because an opened window cannot be widened; a profile sets its max_window_calls at run time
+# (at most 300), to what remains after the other paid calls.
+_ARM_LEDGER_PATH: Final = "runs/claude-provider/call-ledger.sqlite3"
 AUTHORIZED_ARM_WINDOWS: Final[Mapping[str, ArmAuthorization]] = MappingProxyType(
-    {"412": ArmAuthorization(ceiling=60, ledger_path="runs/claude-provider/call-ledger.sqlite3")}
+    {
+        "412": ArmAuthorization(ceiling=60, ledger_path=_ARM_LEDGER_PATH),
+        "429": ArmAuthorization(ceiling=60, ledger_path=_ARM_LEDGER_PATH),
+        "439": ArmAuthorization(ceiling=300, ledger_path=_ARM_LEDGER_PATH),
+    }
 )
 AUTHORIZED_ARM_CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
     {decision: grant.ceiling for decision, grant in AUTHORIZED_ARM_WINDOWS.items()}
@@ -141,15 +161,15 @@ CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
 def escalation_label_admitted(role: str, trigger: str) -> bool:
     """Whether ``trigger`` may label an escalation call of ``role`` (the CR6 pairings).
 
-    A closed table: the two primary roles each take their own label and no other; every other
-    role takes only the two decision-236 fallback labels.
+    A closed table: the count role takes its own label and the two arm roles the arm's label,
+    none any other; every other role takes only the two decision-236 fallback labels.
     """
 
     if role not in CLAUDE_ESCALATION_CALL_ROLES or trigger not in CLAUDE_ESCALATION_TRIGGERS:
         return False
     if role == CLAUDE_COUNT_ROLE:
         return trigger == CLAUDE_COUNT_TRIGGER
-    if role == CLAUDE_PRIMARY_VLM_ROLE:
+    if role in CLAUDE_ARM_ROLES:
         return trigger == CLAUDE_PRIMARY_VLM_TRIGGER
     return trigger in {"per_request", "failure_rate_window"}
 
@@ -528,7 +548,9 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
 
         if role not in CLAUDE_ESCALATION_CALL_ROLES:
             return False
-        return self.enabled and bool(getattr(self.roles, role).enabled)
+        # The arm's verification role has no switch of its own: it is the arm switch.
+        switch = CLAUDE_PRIMARY_VLM_ROLE if role == CLAUDE_PRIMARY_VERIFY_ROLE else role
+        return self.enabled and bool(getattr(self.roles, switch).enabled)
 
 
 def arm_ledger_path_pinned(authorizing_decision: str, path: str) -> bool:

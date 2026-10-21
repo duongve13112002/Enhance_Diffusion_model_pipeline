@@ -35,6 +35,7 @@ import hashlib
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -44,6 +45,7 @@ from pydantic import ValidationError
 from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_settings import CLAUDE_PROVIDER_ID
 from image_correction.config import (
     GenerationPipelineSettings,
     RequirementPlannerSettings,
@@ -121,6 +123,15 @@ from image_correction.generation_retrieval import (
     original_prompt_envelope,
     plan_caller_enhanced_keywords,
     retrieve_generation_references,
+)
+from image_correction.generation_verifier_route import (
+    VERIFIER_ROUTE_PRIMARY_CLOUD,
+    GenerationVerifier,
+    GenerationVerifierSource,
+    LocalGenerationVerifierSource,
+    RefusedGenerationVerifier,
+    VerifierJobRecord,
+    claude_arm_verifier_source_from_settings,
 )
 from image_correction.image_generation import (
     FluxGenerationSettings,
@@ -263,7 +274,7 @@ class ProductionGenerationStages:
         enhancer: PromptEnhancer | None,
         clients: Callable[[str], GeneratorClients],
         retrieval_client_factory: Callable[[], Any],
-        verifier: VisualVerifier,
+        verifier: GenerationVerifier,
         judge: JudgeCallable | None,
         dino_factory: Callable[[], DinoIdentityClient | None],
         prompt_budgets: Callable[[str], PromptBudget],
@@ -273,6 +284,7 @@ class ProductionGenerationStages:
         reference_verifier: ReferenceVerifyCallable | None = None,
         count_gate: GenerationCountGate | None = None,
         merged: MergedGenerationStep | None = None,
+        verifier_source: GenerationVerifierSource | None = None,
     ) -> None:
         self._settings = settings
         # R3-MERGED-VLM: the merged call replaces the planner call and the enhancer rewrite.
@@ -289,6 +301,11 @@ class ProductionGenerationStages:
         self._clients_factory = clients
         self._retrieval_client_factory = retrieval_client_factory
         self._verifier = verifier
+        # R3-GEN-VERIFIER-SELECT: the route that serves each job's verification and what it
+        # recorded (memory only, dropped in ``release``). Without a source the single ``verifier``
+        # serves every job and no verifier record exists.
+        self._verifier_source = verifier_source
+        self._verifier_records: dict[str, VerifierJobRecord] = {}
         # Decision 248: the profile's Claude verification escalation, composed per job.
         self._escalation_factory = escalation
         self._judge = judge
@@ -1024,30 +1041,60 @@ class ProductionGenerationStages:
             dino = FailedDinoClient(error.code)
         except Exception:
             dino = FailedDinoClient("client_setup_failed")
-        return await accept_generation_candidates(
-            job_id=context.job_id,
-            ledger=plan.ledger,
-            original_prompt=context.submission.prompt,
-            candidates=candidates,
-            references=references,
-            cap_reasons=cap_reasons,
-            settings=acceptance,
-            verifier=self._verifier,
-            judge=self._judge,
-            dino_client=dino,
-            planner_provider_id=plan.planner_provider_id,
-            planner_model_id=plan.planner_model_id,
-            max_identity_references_per_call=acceptance.max_identity_references_per_call,
-            max_identity_extra_calls=acceptance.max_identity_extra_calls,
-            allow_cloud=context.submission.allow_cloud,
-            deadline_monotonic=context.deadline_monotonic,
-            count_gate=self._count_gate,
-            escalation=(
-                self._escalation_factory()
-                if self._escalation_factory is not None and context.may_escalate
-                else None
-            ),
+        source = self._verifier_source
+        record = (
+            None
+            if source is None
+            else self._verifier_records.setdefault(context.job_id, source.new_record())
         )
+        # The primary Claude arm has no local verdict to escalate from (decision 412): its call
+        # is the verification, and nothing here may add a second cloud call to the job.
+        escalating = (
+            self._escalation_factory is not None
+            and context.may_escalate
+            and not (record is not None and record.route == VERIFIER_ROUTE_PRIMARY_CLOUD)
+        )
+        session = (
+            nullcontext(self._verifier)
+            if source is None or record is None
+            else source.session(
+                job_id=context.job_id,
+                allow_cloud=context.submission.allow_cloud,
+                original_prompt_sha256=plan.ledger.original_prompt_sha256,
+                record=record,
+            )
+        )
+        async with session as verifier:
+            return await accept_generation_candidates(
+                job_id=context.job_id,
+                ledger=plan.ledger,
+                original_prompt=context.submission.prompt,
+                candidates=candidates,
+                references=references,
+                cap_reasons=cap_reasons,
+                settings=acceptance,
+                verifier=verifier,
+                judge=self._judge,
+                dino_client=dino,
+                planner_provider_id=plan.planner_provider_id,
+                planner_model_id=plan.planner_model_id,
+                max_identity_references_per_call=acceptance.max_identity_references_per_call,
+                max_identity_extra_calls=acceptance.max_identity_extra_calls,
+                allow_cloud=context.submission.allow_cloud,
+                deadline_monotonic=context.deadline_monotonic,
+                count_gate=self._count_gate,
+                escalation=(
+                    self._escalation_factory()
+                    if self._escalation_factory is not None and escalating
+                    else None
+                ),
+            )
+
+    def verifier_record(self, job_id: str) -> Mapping[str, Any] | None:
+        """The verifier identity and call counts of the job so far (``job.json`` evidence)."""
+
+        record = self._verifier_records.get(job_id)
+        return None if record is None else record.as_record()
 
     async def resume_job(self, job_id: str) -> None:
         """A restart resumes ``job_id`` (decision 246 b): the Claude calls the crash left in
@@ -1065,6 +1112,7 @@ class ProductionGenerationStages:
             self._rights.pop(job_id, None)
             self._cloud_references.pop(job_id, None)
             self._enhancement_timing.pop(job_id, None)
+            self._verifier_records.pop(job_id, None)
         if self._enhancer is not None:
             await self._enhancer.close()
 
@@ -1156,7 +1204,9 @@ def build_production_stages(
     )
     merged_step = merged_generation_step(settings, requirement_runtime, enhancer)
     vision = settings.require_vision()
-    qwen_settings = visual_verifier_settings_from_runtime(settings)
+    # R3-GEN-VERIFIER-SELECT: the profile's ``verification.provider_id`` picks the one route;
+    # there is no implicit selection and no fallback to the other.
+    cloud_verifier = settings.verification.provider_id == CLAUDE_PROVIDER_ID
     if vision.deployment_mode == "managed_local":
         if managed is None:
             raise StageFailureError("managed_pool_missing")
@@ -1170,10 +1220,27 @@ def build_production_stages(
         def audit_context() -> Any:
             return qwen_client_from_settings(resolved, stage="audit")
 
-    transport = QwenVisualVerifierTransport(
-        client_context=verification_context, expected_model_id=qwen_settings.verifier_model_id
-    )
-    verifier = VisualVerifier(resolved.project_paths.root, qwen_settings, transport)
+    verifier: GenerationVerifier
+    verifier_source: GenerationVerifierSource
+    transport: QwenVisualVerifierTransport | None = None
+    if cloud_verifier:
+        verifier = RefusedGenerationVerifier(
+            "generation_verifier_not_local", "The arm verifier has no local verifier."
+        )
+        verifier_source = claude_arm_verifier_source_from_settings(
+            resolved, ledger=getattr(requirement_runtime, "claude_call_ledger", None)
+        )
+    else:
+        qwen_settings = visual_verifier_settings_from_runtime(settings)
+        transport = QwenVisualVerifierTransport(
+            client_context=verification_context, expected_model_id=qwen_settings.verifier_model_id
+        )
+        verifier = VisualVerifier(resolved.project_paths.root, qwen_settings, transport)
+        verifier_source = LocalGenerationVerifierSource(
+            verifier,
+            provider_id=qwen_settings.verifier_provider_id,
+            model_id=qwen_settings.verifier_model_id,
+        )
     retrieval = pipeline.retrieval
 
     def retrieval_client() -> Any:
@@ -1231,7 +1298,14 @@ def build_production_stages(
         gemini=lambda generator_id: GeminiGenerator.from_resolved(
             resolved, generator_id=generator_id
         ),
-        escalation=lambda: generation_escalation_from_settings(resolved, transport.evidence_store),
+        # The Qwen-first escalation (decision 248) exists only on the local route; the arm's
+        # Claude verification is primary and has no second cloud call.
+        escalation=(
+            None
+            if transport is None
+            else lambda: generation_escalation_from_settings(resolved, transport.evidence_store)
+        ),
+        verifier_source=verifier_source,
         resume_job=_claude_resume_hook(resolved),
         reference_verifier=qwen_reference_verifier(
             verification_context
@@ -1264,6 +1338,8 @@ def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountG
         enforcement=block.enforcement.generation,
         route=block.route,
         qualification=qualification,
+        # Decision 309: the primary Claude arm's verification never attests a count on its own.
+        verifier_may_attest=resolved.settings.verification.provider_id != CLAUDE_PROVIDER_ID,
     )
 
 

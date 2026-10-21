@@ -70,7 +70,6 @@ from image_correction.visual_verifier import (
     GenerationVerificationRequest,
     VerificationReference,
     VerificationRequirementInput,
-    VisualVerifier,
     VisualVerifierError,
     generation_prompt_sha256,
     generation_references_sha256,
@@ -79,6 +78,7 @@ from image_correction.visual_verifier import (
 
 if TYPE_CHECKING:
     from image_correction.count_qualification import QualifiedCountRoute
+    from image_correction.generation_verifier_route import GenerationVerifier
 
 # Protocol-bound: the identity judgement vocabulary of ``auto_reference_audit``.
 _IDENTITY_VERDICTS = frozenset({"match", "mismatch", "unknown"})
@@ -183,10 +183,28 @@ def _is_digest(value: object) -> bool:
     return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
 
 
-def _unlabelled_claude(provenance: GenerationVerificationProvenance) -> bool:
-    """Claude evidence exists only as the labelled decision 236 escalation (fail closed)."""
-
+def _unescalated_claude(provenance: GenerationVerificationProvenance) -> bool:
     return provenance.verifier_provider_id == "claude-api" and provenance.escalation is None
+
+
+def _unlabelled_claude(
+    provenance: GenerationVerificationProvenance, *, primary: bool = False
+) -> bool:
+    """Claude evidence exists only as the labelled decision 236 escalation or, when the job's
+    verifier is the profile-selected primary arm (decision 412/429), as that primary report
+    (fail closed)."""
+
+    return _unescalated_claude(provenance) and not primary
+
+
+def _primary_claude_report(
+    provenance: GenerationVerificationProvenance, gate: GenerationCountGate
+) -> bool:
+    """Whether this report is the primary arm's: it says so itself (an unescalated Claude report)
+    and the job's gate is the primary-arm gate. The gate alone never marks a report, so a local
+    report under that gate is not a primary one."""
+
+    return _unescalated_claude(provenance) and not gate.verifier_may_attest
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,14 +217,23 @@ class GenerationCountGate:
     ``verifier_status``: the verifier's own status decides and the verdict records
     ``count_basis: verifier_status_unqualified``. ``judge_candidate`` without a gate uses
     ``CLOSED_COUNT_GATE`` (qualified route, none bound: nothing attests).
+    ``verifier_may_attest`` is false when the job's verifier is the primary Claude arm (decision
+    309, R3-GEN-VERIFIER-SELECT): its report is never a count attestation, whatever a route's
+    qualification says, so a COUNT row stays unverifiable instead of passing on Claude alone.
     """
 
     enforcement: Literal["qualified_route", "verifier_status"]
     route: str
     qualification: QualifiedCountRoute | None = None
+    verifier_may_attest: bool = True
 
     def __post_init__(self) -> None:
         if self.enforcement not in ("qualified_route", "verifier_status"):
+            raise GenerationAcceptanceError("count_gate_invalid")
+        if type(self.verifier_may_attest) is not bool or (
+            not self.verifier_may_attest and self.enforcement != "qualified_route"
+        ):
+            # A verifier that may not attest cannot decide a COUNT row by its own status either.
             raise GenerationAcceptanceError("count_gate_invalid")
         if self.route not in ("vlm", "claude", "sam", "agreement", "none"):
             raise GenerationAcceptanceError("count_gate_invalid")
@@ -219,7 +246,7 @@ class GenerationCountGate:
     def unattested_reasons(self) -> tuple[str, ...]:
         if self.route == "none":
             return (COUNT_ROUTE_NOT_ATTESTED, COUNT_ROUTE_NONE)
-        if self.qualification is None:
+        if self.qualification is None or not self.verifier_may_attest:
             return (COUNT_ROUTE_NOT_ATTESTED, COUNT_ROUTE_UNQUALIFIED)
         return (COUNT_ROUTE_NOT_ATTESTED,)
 
@@ -249,7 +276,11 @@ def _count_row_attested(
     from image_correction.count_qualification import CountReading
 
     qualification = gate.qualification
-    if qualification is None or qualification.route_kind != gate.route:
+    if (
+        not gate.verifier_may_attest
+        or qualification is None
+        or qualification.route_kind != gate.route
+    ):
         return False
     items = {item.id: item for item in ledger.requirements}
     requirement = items.get(requirement_id)
@@ -413,8 +444,18 @@ class CandidateVerdict:
     # attested (counted in ``unverifiable_count``, never satisfied).
     count_basis: CountBasis = "qualified_route"
     count_unattested: int = 0
+    # True when the profile-selected primary Claude arm verified this candidate; only then may an
+    # unescalated ``claude-api`` report be bound, and its COUNT rows are never attested. It
+    # describes the bound report, so it needs one (and only a Claude one): a local or absent
+    # report is never marked primary.
+    primary_verifier: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.primary_verifier) is not bool or (
+            self.primary_verifier
+            and (self.verification is None or not _unescalated_claude(self.verification.provenance))
+        ):
+            raise GenerationAcceptanceError("verdict_identity_invalid")
         if self.status not in _TIERS:
             raise GenerationAcceptanceError("verdict_status_invalid")
         if self.count_basis not in _COUNT_BASES or (
@@ -486,7 +527,7 @@ class CandidateVerdict:
                 or provenance.requirements_sha256 != self.requirements_sha256
                 or provenance.original_prompt_sha256 != self.original_prompt_sha256
                 or provenance.references_sha256 != self.references_sha256
-                or _unlabelled_claude(provenance)
+                or _unlabelled_claude(provenance, primary=self.primary_verifier)
             ):
                 raise GenerationAcceptanceError("verdict_binding_invalid")
             checks = report.payload.checks
@@ -1076,6 +1117,7 @@ def judge_candidate(
     absent: list[str] = []  # evidence that was never obtained
     satisfied = violated = 0
     unverifiable = total
+    primary_verifier = False
     trusted = is_trusted_generation_ledger(ledger) and ledger.enhanced_prompt_id is None
     if not trusted:
         absent.append("ledger_not_trusted_original")
@@ -1095,7 +1137,8 @@ def judge_candidate(
             or provenance.ledger_sha256 != ledger.sha256
         ):
             raise GenerationAcceptanceError("verification_binding_mismatch")
-        if _unlabelled_claude(provenance):
+        primary_verifier = _primary_claude_report(provenance, gate)
+        if _unlabelled_claude(provenance, primary=primary_verifier):
             raise GenerationAcceptanceError("verification_claude_unlabelled")
         # The report must have judged the rows and prompt this ledger yields, as computed
         # here; a declared ledger digest alone binds nothing.
@@ -1216,6 +1259,7 @@ def judge_candidate(
         identity=identity,
         count_basis=count_basis,
         count_unattested=count_unattested,
+        primary_verifier=primary_verifier,
     )
 
 
@@ -1455,7 +1499,7 @@ class _LocalResult:
 async def _verify_locally(
     local: _LocalResult,
     *,
-    verifier: VisualVerifier,
+    verifier: GenerationVerifier,
     deadline_monotonic: float | None,
 ) -> None:
     request = local.request
@@ -1656,7 +1700,7 @@ async def accept_generation_candidates(
     references: Sequence[GenerationReferenceItem],
     cap_reasons: Collection[str],
     settings: GenerationAcceptanceSettings,
-    verifier: VisualVerifier,
+    verifier: GenerationVerifier,
     judge: JudgeCallable | None,
     dino_client: DinoIdentityClient | None,
     planner_provider_id: str,

@@ -148,6 +148,8 @@ class ScriptedStages:
         self.escalation_factory: Callable[[], Any] | None = None
         # R-256: the acceptance count gate; None is the closed default (no route attests).
         self.count_gate: GenerationCountGate | None = None
+        # Labelled double: the verifier record a real route would give each job.
+        self.verifier_records: dict[str, Mapping[str, Any]] = {}
         self.calls: dict[str, list[Any]] = {}
 
     def _log(self, name: str, context: StageContext | None = None) -> None:
@@ -385,6 +387,11 @@ class ScriptedStages:
     async def resume_job(self, job_id: str) -> None:
         self.resumed.append(job_id)
         self.events.append(("resume", job_id, time.monotonic()))
+
+    def verifier_record(self, job_id: str) -> Mapping[str, Any] | None:
+        # A labelled double: tests script the record a real route would have produced ("*"
+        # answers every job; a job id answers that job only).
+        return self.verifier_records.get(job_id) or self.verifier_records.get("*")
 
     async def release(self, job_id: str) -> None:
         self.released.append(job_id)

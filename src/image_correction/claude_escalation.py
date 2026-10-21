@@ -31,6 +31,7 @@ from image_correction.claude_client import (
     ClaudeStageRequest,
 )
 from image_correction.claude_settings import (
+    CLAUDE_ARM_ROLES,
     CLAUDE_COUNT_ROLE,
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_PRIMARY_VLM_ROLE,
@@ -102,7 +103,8 @@ class ClaudeEscalationController:
         """Trigger (a) applies to this role (never to a primary role: count or the VLM arm)."""
 
         return (
-            role not in {CLAUDE_COUNT_ROLE, CLAUDE_PRIMARY_VLM_ROLE}
+            role != CLAUDE_COUNT_ROLE
+            and role not in CLAUDE_ARM_ROLES
             and self.allows(role)
             and self._settings.triggers.per_request.enabled
         )
@@ -117,6 +119,9 @@ class ClaudeEscalationController:
         if role == CLAUDE_PRIMARY_VLM_ROLE:
             repairs = self._settings.primary_vlm_arm.repair_attempts
             return repairs if self.allows(role) and repairs is not None else 0
+        if role in CLAUDE_ARM_ROLES:
+            # The arm's verification has no repair path (R3-GEN-VERIFIER-SELECT, Q3).
+            return 0
         return self._settings.triggers.per_request.repair_attempts if self.per_request(role) else 0
 
     def arm_admission(self) -> ClaudeArmAdmission:
@@ -143,7 +148,8 @@ class ClaudeEscalationController:
 
         window = self._settings.triggers.failure_rate_window
         if (
-            role in {CLAUDE_COUNT_ROLE, CLAUDE_PRIMARY_VLM_ROLE}
+            role == CLAUDE_COUNT_ROLE
+            or role in CLAUDE_ARM_ROLES
             or not self.allows(role)
             or not window.enabled
         ):
@@ -169,7 +175,8 @@ class ClaudeEscalationController:
     async def record_local(self, job_id: str, role: ClaudeCallRole, *, failed: bool) -> None:
         """Record one bounded local outcome; a refusal only weakens trigger (b)."""
 
-        if not self.allows(role):
+        if not self.allows(role) or role in CLAUDE_ARM_ROLES:
+            # An arm call has no local attempt before it, so no local outcome exists to record.
             return
         try:
             await self._ledger.arecord_local_outcome(job_id, role, failed)
