@@ -1,0 +1,173 @@
+query_id,query,normalized_query,language,class,expected_concept_id,expected_label,source_field
+cc001,Cầu Vàng,cầu vàng,vi,pos_exact,concept-1321bfc6ce2d84f6,Cầu Vàng,concept.preferred_label
+cc002,cau vang,cau vang,vi,pos_fold,concept-1321bfc6ce2d84f6,Cầu Vàng,derived:fold_lexical_text(preferred_label)
+cc003,Phở bò,phở bò,vi,pos_exact,concept-1602263ff9ab036d,Phở bò,concept.preferred_label
+cc004,pho bo,pho bo,vi,pos_fold,concept-1602263ff9ab036d,Phở bò,derived:fold_lexical_text(preferred_label)
+cc005,Áo ngũ thân nữ,áo ngũ thân nữ,vi,pos_exact,concept-1817b1a35077e219,Áo ngũ thân nữ,concept.preferred_label
+cc006,ao ngu than nu,ao ngu than nu,vi,pos_fold,concept-1817b1a35077e219,Áo ngũ thân nữ,derived:fold_lexical_text(preferred_label)
+cc007,Áo tứ thân,áo tứ thân,vi,pos_exact,concept-18a78f36a87bb5ba,Áo tứ thân,concept.preferred_label
+cc008,ao tu than,ao tu than,vi,pos_fold,concept-18a78f36a87bb5ba,Áo tứ thân,derived:fold_lexical_text(preferred_label)
+cc009,Trang phục lục quân xuân hè nữ,trang phục lục quân xuân hè nữ,vi,pos_exact,concept-265a78d7b44c06c9,Trang phục lục quân xuân hè nữ,concept.preferred_label
+cc010,trang phuc luc quan xuan he nu,trang phuc luc quan xuan he nu,vi,pos_fold,concept-265a78d7b44c06c9,Trang phục lục quân xuân hè nữ,derived:fold_lexical_text(preferred_label)
+cc011,Quân hiệu lục quân,quân hiệu lục quân,vi,pos_exact,concept-3c5ceeafa0e62e8e,Quân hiệu lục quân,concept.preferred_label
+cc012,quan hieu luc quan,quan hieu luc quan,vi,pos_fold,concept-3c5ceeafa0e62e8e,Quân hiệu lục quân,derived:fold_lexical_text(preferred_label)
+cc013,Hầu đồng,hầu đồng,vi,pos_exact,concept-6975ebcb66ea937c,Hầu đồng,concept.preferred_label
+cc014,hau dong,hau dong,vi,pos_fold,concept-6975ebcb66ea937c,Hầu đồng,derived:fold_lexical_text(preferred_label)
+cc015,Vịnh Hạ Long,vịnh hạ long,vi,pos_exact,concept-80e90d48b1b38718,Vịnh Hạ Long,concept.preferred_label
+cc016,vinh ha long,vinh ha long,vi,pos_fold,concept-80e90d48b1b38718,Vịnh Hạ Long,derived:fold_lexical_text(preferred_label)
+cc017,Hòn Trống Mái,hòn trống mái,vi,pos_exact,concept-92ad3d71ca6fa86d,Hòn Trống Mái,concept.preferred_label
+cc018,hon trong mai,hon trong mai,vi,pos_fold,concept-92ad3d71ca6fa86d,Hòn Trống Mái,derived:fold_lexical_text(preferred_label)
+cc019,Landmark 81,landmark 81,vi,pos_exact,concept-a6e8360354010f2a,Landmark 81,concept.preferred_label
+cc020,Trang phục lục quân xuân hè nam,trang phục lục quân xuân hè nam,vi,pos_exact,concept-acb2b9a5febb0f07,Trang phục lục quân xuân hè nam,concept.preferred_label
+cc021,trang phuc luc quan xuan he nam,trang phuc luc quan xuan he nam,vi,pos_fold,concept-acb2b9a5febb0f07,Trang phục lục quân xuân hè nam,derived:fold_lexical_text(preferred_label)
+cc022,Áo ngũ thân nam,áo ngũ thân nam,vi,pos_exact,concept-ad76ba1042979c74,Áo ngũ thân nam,concept.preferred_label
+cc023,ao ngu than nam,ao ngu than nam,vi,pos_fold,concept-ad76ba1042979c74,Áo ngũ thân nam,derived:fold_lexical_text(preferred_label)
+cc024,Trang phục lục quân dã chiến cho nữ,trang phục lục quân dã chiến cho nữ,vi,pos_exact,concept-b619cafd52cca50f,Trang phục lục quân dã chiến cho nữ,concept.preferred_label
+cc025,trang phuc luc quan da chien cho nu,trang phuc luc quan da chien cho nu,vi,pos_fold,concept-b619cafd52cca50f,Trang phục lục quân dã chiến cho nữ,derived:fold_lexical_text(preferred_label)
+cc026,Khăn đóng,khăn đóng,vi,pos_exact,concept-d95d4c740cbf99a6,Khăn đóng,concept.preferred_label
+cc027,khan dong,khan dong,vi,pos_fold,concept-d95d4c740cbf99a6,Khăn đóng,derived:fold_lexical_text(preferred_label)
+cc028,Basenji dog,basenji dog,en,pos_exact,concept-e2e-041,Basenji dog,concept.preferred_label
+cc029,Basenji side profile,basenji side profile,en,pos_alias,concept-e2e-041,Basenji dog,concept.labels[query-2]
+cc030,Basenji wrinkled forehead,basenji wrinkled forehead,en,pos_alias,concept-e2e-041,Basenji dog,concept.labels[query-3]
+cc031,Upupa epops,upupa epops,la,pos_exact,concept-e2e-042,Upupa epops,concept.preferred_label
+cc032,Eurasian hoopoe bird,eurasian hoopoe bird,en,pos_alias,concept-e2e-042,Upupa epops,concept.labels[query-2]
+cc033,Hoopoe crest fanned,hoopoe crest fanned,en,pos_alias,concept-e2e-042,Upupa epops,concept.labels[query-3]
+cc034,Fritillaria imperialis,fritillaria imperialis,la,pos_exact,concept-e2e-043,Fritillaria imperialis,concept.preferred_label
+cc035,Crown imperial flower,crown imperial flower,en,pos_alias,concept-e2e-043,Fritillaria imperialis,concept.labels[query-2]
+cc036,Fritillaria imperialis orange blossom,fritillaria imperialis orange blossom,en,pos_alias,concept-e2e-043,Fritillaria imperialis,concept.labels[query-3]
+cc037,Nyckelharpa instrument,nyckelharpa instrument,en,pos_exact,concept-e2e-044,Nyckelharpa instrument,concept.preferred_label
+cc038,Swedish Nyckelharpa,swedish nyckelharpa,en,pos_alias,concept-e2e-044,Nyckelharpa instrument,concept.labels[query-2]
+cc039,Nyckelharpa wooden keys mechanism,nyckelharpa wooden keys mechanism,en,pos_alias,concept-e2e-044,Nyckelharpa instrument,concept.labels[query-3]
+cc040,Penny-farthing bicycle,penny-farthing bicycle,en,pos_exact,concept-e2e-045,Penny-farthing bicycle,concept.preferred_label
+cc041,Riding high-wheel bicycle,riding high-wheel bicycle,en,pos_alias,concept-e2e-045,Penny-farthing bicycle,concept.labels[query-2]
+cc042,Ordinary bicycle antique,ordinary bicycle antique,en,pos_alias,concept-e2e-045,Penny-farthing bicycle,concept.labels[query-3]
+cc043,Korean Hanbok women,korean hanbok women,en,pos_exact,concept-e2e-046,Korean Hanbok women,concept.preferred_label
+cc044,Hanbok jeogori chima,hanbok jeogori chima,en,pos_alias,concept-e2e-046,Korean Hanbok women,concept.labels[query-2]
+cc045,Traditional Korean dress Hanbok,traditional korean dress hanbok,en,pos_alias,concept-e2e-046,Korean Hanbok women,concept.labels[query-3]
+cc046,Auto rickshaw three-wheeler,auto rickshaw three-wheeler,en,pos_exact,concept-e2e-048,Auto rickshaw three-wheeler,concept.preferred_label
+cc047,Tuk-tuk vehicle,tuk-tuk vehicle,en,pos_alias,concept-e2e-048,Auto rickshaw three-wheeler,concept.labels[query-2]
+cc048,Hurdy-gurdy instrument,hurdy-gurdy instrument,en,pos_exact,concept-e2e-049,Hurdy-gurdy instrument,concept.preferred_label
+cc049,Vielle a roue,vielle a roue,en,pos_alias,concept-e2e-049,Hurdy-gurdy instrument,concept.labels[query-2]
+cc050,Hurdy-gurdy crank keybox,hurdy-gurdy crank keybox,en,pos_alias,concept-e2e-049,Hurdy-gurdy instrument,concept.labels[query-3]
+cc051,Bombycilla garrulus,bombycilla garrulus,la,pos_exact,concept-e2e-050,Bombycilla garrulus,concept.preferred_label
+cc052,Bohemian waxwing bird,bohemian waxwing bird,en,pos_alias,concept-e2e-050,Bombycilla garrulus,concept.labels[query-2]
+cc053,Bohemian waxwing rowan berries,bohemian waxwing rowan berries,en,pos_alias,concept-e2e-050,Bombycilla garrulus,concept.labels[query-3]
+cc054,Balaeniceps rex,balaeniceps rex,la,pos_exact,concept-e2e-057,Balaeniceps rex,concept.preferred_label
+cc055,Shoebill stork bill hook,shoebill stork bill hook,en,pos_alias,concept-e2e-057,Balaeniceps rex,concept.labels[query-2]
+cc056,Shoebill bird feeding,shoebill bird feeding,en,pos_alias,concept-e2e-057,Balaeniceps rex,concept.labels[query-3]
+cc057,Armillary sphere,armillary sphere,en,pos_exact,concept-e2e-058,Armillary sphere,concept.preferred_label
+cc058,Antique brass armillary sphere,antique brass armillary sphere,en,pos_alias,concept-e2e-058,Armillary sphere,concept.labels[query-2]
+cc059,Armillary sphere rings mechanism,armillary sphere rings mechanism,en,pos_alias,concept-e2e-058,Armillary sphere,concept.labels[query-3]
+cc060,Bánh bột lọc,bánh bột lọc,vi,pos_exact,concept-eaa4fe7fe981e9a2,Bánh bột lọc,concept.preferred_label
+cc061,banh bot loc,banh bot loc,vi,pos_fold,concept-eaa4fe7fe981e9a2,Bánh bột lọc,derived:fold_lexical_text(preferred_label)
+cc062,Trang phục lục quân dã chiến cho nam,trang phục lục quân dã chiến cho nam,vi,pos_exact,concept-ebdaf933342d2ce5,Trang phục lục quân dã chiến cho nam,concept.preferred_label
+cc063,trang phuc luc quan da chien cho nam,trang phuc luc quan da chien cho nam,vi,pos_fold,concept-ebdaf933342d2ce5,Trang phục lục quân dã chiến cho nam,derived:fold_lexical_text(preferred_label)
+cc064,áo ngũ thân,áo ngũ thân,vi,amb_sibling,concept-ad76ba1042979c74|concept-1817b1a35077e219,Áo ngũ thân nam|Áo ngũ thân nữ,probe:truncated label
+cc065,trang phục lục quân xuân hè,trang phục lục quân xuân hè,vi,amb_sibling,concept-acb2b9a5febb0f07|concept-265a78d7b44c06c9,Trang phục lục quân xuân hè nam|Trang phục lục quân xuân hè nữ,probe:truncated label
+cc066,trang phục lục quân dã chiến,trang phục lục quân dã chiến,vi,amb_sibling,concept-ebdaf933342d2ce5|concept-b619cafd52cca50f,Trang phục lục quân dã chiến cho nam|Trang phục lục quân dã chiến cho nữ,probe:truncated label
+cc067,quân hiệu,quân hiệu,vi,neg_truncated,,,probe:truncated label (decision 434 item 3)
+cc068,phở,phở,vi,neg_truncated,,,probe:truncated label (decision 434 item 3)
+cc069,áo dài,áo dài,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc070,áo bà ba,áo bà ba,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc071,áo yếm,áo yếm,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc072,nón lá,nón lá,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc073,nón quai thao,nón quai thao,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc074,khăn mỏ quạ,khăn mỏ quạ,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc075,mũ cối,mũ cối,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc076,quân hiệu hải quân,quân hiệu hải quân,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc077,quân hiệu không quân,quân hiệu không quân,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc078,trang phục lục quân thu đông nam,trang phục lục quân thu đông nam,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc079,trang phục hải quân nam,trang phục hải quân nam,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc080,trang phục không quân nữ,trang phục không quân nữ,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc081,cầu rồng,cầu rồng,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc082,cầu hàn,cầu hàn,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc083,vịnh lan hạ,vịnh lan hạ,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc084,vịnh nha trang,vịnh nha trang,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc085,hòn chồng,hòn chồng,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc086,hòn vọng phu,hòn vọng phu,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc087,bitexco financial tower,bitexco financial tower,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc088,landmark 72,landmark 72,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc089,phở gà,phở gà,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc090,bún bò huế,bún bò huế,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc091,bánh bèo,bánh bèo,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc092,bánh nậm,bánh nậm,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc093,bánh xèo,bánh xèo,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc094,múa rối nước,múa rối nước,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc095,hát ca trù,hát ca trù,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc096,lễ hội chùa hương,lễ hội chùa hương,vi,neg_hard_sibling,,,probe:out-of-store sibling
+cc097,japanese kimono,japanese kimono,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc098,chinese hanfu,chinese hanfu,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc099,shiba inu,shiba inu,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc100,european roller bird,european roller bird,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc101,hammered dulcimer,hammered dulcimer,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc102,cyclo pedicab,cyclo pedicab,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc103,unicycle,unicycle,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc104,astrolabe,astrolabe,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc105,tulip,tulip,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc106,marabou stork,marabou stork,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc107,cedar waxwing,cedar waxwing,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc108,viola da gamba,viola da gamba,en,neg_hard_sibling,,,probe:out-of-store sibling
+cc109,con chó,con chó,vi,neg_hard_hypernym,,,probe:generic category word
+cc110,con chim,con chim,vi,neg_hard_hypernym,,,probe:generic category word
+cc111,bông hoa,bông hoa,vi,neg_hard_hypernym,,,probe:generic category word
+cc112,xe đạp,xe đạp,vi,neg_hard_hypernym,,,probe:generic category word
+cc113,nhạc cụ,nhạc cụ,vi,neg_hard_hypernym,,,probe:generic category word
+cc114,trang phục truyền thống,trang phục truyền thống,vi,neg_hard_hypernym,,,probe:generic category word
+cc115,cây cầu,cây cầu,vi,neg_hard_hypernym,,,probe:generic category word
+cc116,vịnh biển,vịnh biển,vi,neg_hard_hypernym,,,probe:generic category word
+cc117,tòa nhà chọc trời,tòa nhà chọc trời,vi,neg_hard_hypernym,,,probe:generic category word
+cc118,quân phục,quân phục,vi,neg_hard_hypernym,,,probe:generic category word
+cc119,món ăn,món ăn,vi,neg_hard_hypernym,,,probe:generic category word
+cc120,nghi lễ,nghi lễ,vi,neg_hard_hypernym,,,probe:generic category word
+cc121,dog,dog,en,neg_hard_hypernym,,,probe:generic category word
+cc122,bird,bird,en,neg_hard_hypernym,,,probe:generic category word
+cc123,flower,flower,en,neg_hard_hypernym,,,probe:generic category word
+cc124,bicycle,bicycle,en,neg_hard_hypernym,,,probe:generic category word
+cc125,musical instrument,musical instrument,en,neg_hard_hypernym,,,probe:generic category word
+cc126,traditional dress,traditional dress,en,neg_hard_hypernym,,,probe:generic category word
+cc127,bridge,bridge,en,neg_hard_hypernym,,,probe:generic category word
+cc128,bay,bay,en,neg_hard_hypernym,,,probe:generic category word
+cc129,noodle soup,noodle soup,en,neg_hard_hypernym,,,probe:generic category word
+cc130,military uniform,military uniform,en,neg_hard_hypernym,,,probe:generic category word
+cc131,skyscraper,skyscraper,en,neg_hard_hypernym,,,probe:generic category word
+cc132,building,building,en,neg_hard_hypernym,,,probe:generic category word
+cc133,người đàn ông,người đàn ông,vi,neg_easy,,,probe:unrelated or generic phrase
+cc134,cô gái,cô gái,vi,neg_easy,,,probe:unrelated or generic phrase
+cc135,cái áo,cái áo,vi,neg_easy,,,probe:unrelated or generic phrase
+cc136,bộ đồ,bộ đồ,vi,neg_easy,,,probe:unrelated or generic phrase
+cc137,bãi biển,bãi biển,vi,neg_easy,,,probe:unrelated or generic phrase
+cc138,xe máy,xe máy,vi,neg_easy,,,probe:unrelated or generic phrase
+cc139,con mèo,con mèo,vi,neg_easy,,,probe:unrelated or generic phrase
+cc140,ly cà phê,ly cà phê,vi,neg_easy,,,probe:unrelated or generic phrase
+cc141,bầu trời,bầu trời,vi,neg_easy,,,probe:unrelated or generic phrase
+cc142,cái bàn,cái bàn,vi,neg_easy,,,probe:unrelated or generic phrase
+cc143,a man,a man,en,neg_easy,,,probe:unrelated or generic phrase
+cc144,a woman,a woman,en,neg_easy,,,probe:unrelated or generic phrase
+cc145,shirt,shirt,en,neg_easy,,,probe:unrelated or generic phrase
+cc146,outfit,outfit,en,neg_easy,,,probe:unrelated or generic phrase
+cc147,the beach,the beach,en,neg_easy,,,probe:unrelated or generic phrase
+cc148,a red car,a red car,en,neg_easy,,,probe:unrelated or generic phrase
+cc149,a laptop on a desk,a laptop on a desk,en,neg_easy,,,probe:unrelated or generic phrase
+cc150,a cup of coffee,a cup of coffee,en,neg_easy,,,probe:unrelated or generic phrase
+cc151,a sunset sky,a sunset sky,en,neg_easy,,,probe:unrelated or generic phrase
+cc152,a wooden table,a wooden table,en,neg_easy,,,probe:unrelated or generic phrase
+px001,golden bridge,golden bridge,en,pos_xling,concept-1321bfc6ce2d84f6,Cầu Vàng,approved:decision-434 item 1
+px002,ha long bay,ha long bay,en,pos_xling,concept-80e90d48b1b38718,Vịnh Hạ Long,approved:decision-434 item 1
+px003,beef pho,beef pho,en,pos_xling,concept-1602263ff9ab036d,Phở bò,approved:decision-434 item 1
+px004,ba na hills golden bridge,ba na hills golden bridge,en,pos_xling,concept-1321bfc6ce2d84f6,Cầu Vàng,approved:decision-434 item 1
+px005,vịnh hạ lon,vịnh hạ lon,vi,pos_typo,concept-80e90d48b1b38718,Vịnh Hạ Long,approved:decision-434 item 1
+px006,landmark81,landmark81,en,pos_typo,concept-a6e8360354010f2a,Landmark 81,approved:decision-434 item 1
+px007,khăn đong,khăn đong,vi,pos_typo,concept-d95d4c740cbf99a6,Khăn đóng,approved:decision-434 item 1
+px008,banh bot loc hue,banh bot loc hue,vi,pos_typo,concept-eaa4fe7fe981e9a2,Bánh bột lọc,approved:decision-434 item 1
+px009,cau vang da nang,cau vang da nang,vi,pos_typo,concept-1321bfc6ce2d84f6,Cầu Vàng,approved:decision-434 item 1
+px010,áo tứ thân màu đỏ,áo tứ thân màu đỏ,vi,pos_span,concept-18a78f36a87bb5ba,Áo tứ thân,approved:decision-434 item 1
+px011,áo ngũ thân nam màu xanh,áo ngũ thân nam màu xanh,vi,pos_span,concept-ad76ba1042979c74,Áo ngũ thân nam,approved:decision-434 item 1
+px012,phở bò nóng,phở bò nóng,vi,pos_span,concept-1602263ff9ab036d,Phở bò,approved:decision-434 item 1
+px013,cầu vàng ở đà nẵng,cầu vàng ở đà nẵng,vi,pos_span,concept-1321bfc6ce2d84f6,Cầu Vàng,approved:decision-434 item 1
+px014,vịnh hạ long lúc hoàng hôn,vịnh hạ long lúc hoàng hôn,vi,pos_span,concept-80e90d48b1b38718,Vịnh Hạ Long,approved:decision-434 item 1
+px015,khăn đóng màu đen,khăn đóng màu đen,vi,pos_span,concept-d95d4c740cbf99a6,Khăn đóng,approved:decision-434 item 1
+px016,landmark 81 về đêm,landmark 81 về đêm,vi,pos_span,concept-a6e8360354010f2a,Landmark 81,approved:decision-434 item 1
+px017,một chiếc áo tứ thân,một chiếc áo tứ thân,vi,pos_article,concept-18a78f36a87bb5ba,Áo tứ thân,approved:decision-434 item 1
+px018,một tô phở bò,một tô phở bò,vi,pos_article,concept-1602263ff9ab036d,Phở bò,approved:decision-434 item 1
+px019,the golden bridge,the golden bridge,en,pos_article,concept-1321bfc6ce2d84f6,Cầu Vàng,approved:decision-434 item 1
+px020,a basenji dog,a basenji dog,en,pos_article,concept-e2e-041,Basenji dog,approved:decision-434 item 1
