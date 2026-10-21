@@ -1,0 +1,102 @@
+# R3-ROUTE-A-W2 local overlay example (decisions 439, 440, 441, 442): the generation-side route-A
+# concept pick as a LABELLED EXPERIMENTAL Haiku arm.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply it
+# AFTER configs/overlays/claude-haiku-primary-arm.example.yaml, configs/overlays/merged-concepts.
+# example.yaml and configs/overlays/claude-haiku-primary-verifier.example.yaml, to an untracked
+# copy of configs/dev.yaml (8 GB); the knowledge service needs configs/overlays/
+# concept-pool-route-a.example.yaml. Every committed profile keeps
+# generation_pipeline.retrieval.concept_selection absent, so nothing here runs, reserves a call
+# or changes a record or digest until an operator applies it.
+#
+# What it is: before the one idempotent knowledge freeze of a job, each requested keyword (in rank
+# order) asks the knowledge service for its concept pool (concept-pool-v1), asks Claude Haiku 5.5
+# to pick one pooled concept or none (the measured guard prompt, the parser derives the pick from
+# pick_relations) and freezes the pick on request v3 (concept_id + pool_sha256). The pick is the
+# concept verdict for its own references; a merged-call verdict of the same concept (excluded or
+# unclear) overrides it, a merged verdict of ANOTHER concept that also owns the record makes it
+# ambiguous (dropped), and reference verification stays the last gate. A keyword with no pick, a
+# refusal, a timeout, a malformed reply, an exhausted window or cap, a stale pool or a pool service
+# that is down keeps the unchanged cosine path with a closed code in job.json
+# concept_selection. Route A never silently produces a reference.
+#
+# Evidence class: experimental_claude_route_a (job.json concept_selection.label). Its component
+# result stays a FAIL on record (v1: 1 false match of 86; set2 with the guard: 2 of 70, both
+# truncated names, hypernym 0 of 30); the user chose to try it anyway ("Tui nghĩ chọn B nha … nếu
+# cải tiến tránh fail thì ok nha", decision 440). It is reported as its own arm, never as Qwen 2B
+# evidence.
+#
+# The window: every call is booked through the arm ledger under the internal role
+# concept_select_primary in the decision-439 window (ceiling 300, the same ledger and arm_id as
+# the verifier overlay; a new arm_id grants nothing). Worst case per generation job with the
+# numbers below: 3 route-A calls + 1 merged call + 1 merged repair + 2 candidate verifications
+# + 1 count-reseed verification = 8, so 13 jobs are at most 13 * 8 = 104 calls (the PM's table
+# 13 * (3 + merged + verifier) <= 104). budget.max_calls_per_job below must hold that per-job
+# total; the day caps (decision 423: 30 a day per host and per key) still set the pacing. There
+# are no SDK retries (claude.sdk_max_retries 0 is required) and no route-A repair. Any paid run
+# needs the user's per-run go (decision 365).
+#
+# Decision 442: prompt v01 stays switchable by this profile alone: set prompt_id
+# concept_select_harness_v01, prompt_sha256 3b697673f589f55470ea6aa71751fe710b87a0361ef774884a8a65a42cf400ec
+# and pick_relations [] (its reply carries the picks itself); the other approved ids are
+# concept_select_guard_pa_r1 (11b3a3061174d70709c34df9eaf457cf6c65b838409a15e6caae658a4fa064c4,
+# pick_relations [] too) and concept_select_guard_pb_r1
+# (d6ec5644a07e0f9e61b76700da98a83f2569e0fb9424e7fe06f76d6419d722be, pick_relations [same] or
+# [same, narrower] like pc_r1). A digest that does not match the id, or relations that do not fit
+# the prompt's reply kind, are refused at load.
+#
+# The deadlines and the pool size are unmeasured proposals for the 8 GB host that the GPU round
+# replaces. concept_selection.stage_seconds must cover max_keywords pool requests plus
+# max_calls_per_job Claude calls (4 * 90 + 3 * 60 = 540 <= 600) and counts against
+# deadlines.job_seconds with the other stages (300 + 600 + 300 + 300 + 600 + 3600 + 1800 = 7500 <=
+# 8000).
+claude:
+  escalation:
+    budget:
+      max_calls_per_job: 8
+generation_pipeline:
+  deadlines:
+    job_seconds: 8000
+  retrieval:
+    mode: auto
+    # The generation_retrieval principal of the knowledge service (the same key freezes the
+    # request-v3 bundle and reads the concept pool: it holds auto_bundles:create and concepts:pool).
+    # The knowledge service runs on its own host (services reach each other only over the network
+    # protocol): the loopback port below is the local end of the SSH tunnel to that host, which is
+    # the encrypted channel; keep it different from this profile's own knowledge.api port.
+    knowledge:
+      base_url: http://127.0.0.1:18092
+      allow_remote_endpoint: false
+      api_key_file: .secrets/knowledge-generation.api-key
+      tls_ca_bundle_file: null
+      connect_timeout_seconds: 3.0
+      read_timeout_seconds: 60.0
+      total_deadline_seconds: 180.0
+      max_attempts: 1
+      retry_backoff_seconds: 0.0
+      cancel_poll_interval_seconds: 0.05
+      max_bundle_bytes: 1048576
+      max_blob_bytes: 8388608
+      max_total_blob_bytes: 33554432
+      allowed_media_types: [image/png, image/jpeg, image/webp]
+    concept_selection:
+      label: experimental_claude_route_a
+      provider_id: claude-api
+      model_id: claude-haiku-5-5
+      # Must equal the stage's internal arm role and the arm's authorizing decision.
+      arm_role: concept_select_primary
+      window_key: '439'
+      # The measured guard prompt (decision 441): pc_r1 with only `same` as a pick.
+      prompt_id: concept_select_guard_pc_r1
+      prompt_sha256: f9e0d77664933467b515e638baf7ba630520274bcabc11f734bde644c2ee6f0c
+      pick_relations: [same]
+      # One call per keyword; the ledger enforces the cap again as a per-job role cap.
+      max_calls_per_job: 3
+      # The stage has no repair call (capability-bound): only 0 is accepted.
+      repair_attempts: 0
+      max_reason_characters: 200
+      max_pool_candidates: 32
+      call_timeout_seconds: 60.0
+      pool_timeout_seconds: 90.0
+      stage_seconds: 600
+      max_pool_response_bytes: 1048576

@@ -105,6 +105,16 @@ from image_correction.generation_acceptance import (
     resolve_selection,
     verdict_measurement_flags,
 )
+from image_correction.generation_concept_selection import (
+    EVIDENCE_CLASS as CONCEPT_EVIDENCE_CLASS,
+)
+from image_correction.generation_concept_selection import (
+    STAGE_ERROR as CONCEPT_STAGE_ERROR,
+)
+from image_correction.generation_concept_selection import (
+    STAGE_TIMEOUT as CONCEPT_STAGE_TIMEOUT,
+)
+from image_correction.generation_concept_selection import ConceptSelection
 from image_correction.generation_correction_skip import (
     REASON_CORRECTION_SKIPPED_CAPPED,
     correction_limits,
@@ -736,6 +746,9 @@ class PlanOutcome:
     # R3-MERGED-VLM: the merged call of this run (None in mode off and for a resumed plan, whose
     # stored bundle and prompt already hold the applied results).
     merged: MergedGenerationPlan | None = None
+    # R3-ROUTE-A-W2: the experimental concept picks of this run (None while route A is off and
+    # for a resumed plan, whose retrieval is never re-run).
+    concept_selection: ConceptSelection | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -880,6 +893,16 @@ class GenerationStages(Protocol):
     ) -> tuple[GenerationCall, ...]: ...
 
     async def plan(self, context: StageContext) -> PlanOutcome: ...
+
+    async def select_concepts(self, context: StageContext, plan: PlanOutcome) -> ConceptSelection:
+        """R3-ROUTE-A-W2: the experimental concept picks of the requested keywords. Called only
+        when the profile carries ``retrieval.concept_selection``; never raises for a route-A
+        failure (a keyword without a pick keeps the cosine path) and leaves its own record."""
+        ...
+
+    def concept_selection_record(self, job_id: str) -> Mapping[str, Any] | None:
+        """The job's route-A evidence so far (``record["concept_selection"]``), or ``None``."""
+        ...
 
     def retrieve(
         self,
@@ -3098,7 +3121,7 @@ class GenerationPipelineService:
             elif settings.retrieval.mode == "off" or plan.keyword_set is None:
                 run.record["retrieval"] = {"status": "off"}
             else:
-                bundle, images = await self._retrieve(run, plan, limits)
+                bundle, images = await self._retrieve_with_route_a(run, plan, limits, context)
 
         references: tuple[GenerationReferenceRecord, ...] = (
             () if bundle is None else bundle.references
@@ -3473,6 +3496,62 @@ class GenerationPipelineService:
                 lineage={"skipped": "ledger_untrusted"},
             )
         return prompt
+
+    async def _retrieve_with_route_a(
+        self, run: _Run, plan: PlanOutcome, limits: GeneratorLimits, context: StageContext
+    ) -> tuple[GenerationReferenceBundle | None, Mapping[str, bytes]]:
+        """Retrieval, preceded by the experimental route-A pick when the profile carries it.
+
+        Without ``retrieval.concept_selection`` this is exactly ``_retrieve``: no stage, no call,
+        no record key. With it, the pick runs first under its own stage timer (the one freeze per
+        job cannot be repeated, so the picks must exist before it); any route-A failure leaves the
+        keyword on the unchanged cosine path and the record always lands in ``job.json``.
+        """
+
+        selection = self._settings.retrieval.concept_selection
+        if selection is None:
+            return await self._retrieve(run, plan, limits)
+        stage_code: str | None = None
+        chosen: ConceptSelection | None
+        try:
+            try:
+                chosen = await self._stage(
+                    run,
+                    "concept_selection",
+                    selection.stage_seconds,
+                    lambda: self._stages.select_concepts(context, plan),
+                    heavy=False,
+                )
+            except (_DeadlineExceededError, asyncio.CancelledError):
+                raise
+            except _StageOverrunError:
+                chosen, stage_code = None, CONCEPT_STAGE_TIMEOUT
+            except StageFailureError:
+                raise
+            except Exception:
+                chosen, stage_code = None, CONCEPT_STAGE_ERROR
+            if chosen is not None and chosen.picks:
+                plan = replace(plan, concept_selection=chosen)
+            return await self._retrieve(run, plan, limits)
+        finally:
+            document = self._stages.concept_selection_record(run.job_id)
+            if document is not None or stage_code is not None:
+                # A stage that failed before it left a record still names its code, its label
+                # and the arm it would have booked into.
+                run.record["concept_selection"] = {
+                    **(
+                        {
+                            "label": selection.label,
+                            "evidence_class": CONCEPT_EVIDENCE_CLASS,
+                            "qwen_2b_evidence": False,
+                            "arm_role": selection.arm_role,
+                            "window_decision": selection.window_key,
+                        }
+                        if document is None
+                        else document
+                    ),
+                    **({} if stage_code is None else {"stage_outcome": stage_code}),
+                }
 
     async def _retrieve(
         self, run: _Run, plan: PlanOutcome, limits: GeneratorLimits

@@ -33,7 +33,12 @@ from pydantic import (
 )
 
 from .claude_capabilities import load_capabilities, resolve_claude_storage
-from .claude_settings import ClaudeSettings
+from .claude_settings import (
+    ARM_ROLE_WINDOWS,
+    CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_PROVIDER_ID,
+    ClaudeSettings,
+)
 from .contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, Sha256Digest
 from .deterministic_composite import (
     MAX_INNER_FEATHER_PX,
@@ -7940,6 +7945,68 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
         return value
 
 
+class GenerationConceptSelectionSettings(FrozenConfigModel):
+    """The experimental route-A stage of generation retrieval (R3-ROUTE-A-W2, decisions 439-442).
+
+    Declared (not null) only in the labelled experimental overlay: for a requested keyword the
+    stage asks the knowledge service's ``concept-pool-v1`` route for a small concept pool, asks
+    the configured Claude arm model to classify the keyword against each pooled concept
+    (``prompt_id`` with its pinned ``prompt_sha256``; the parser derives the pick from
+    ``pick_relations``) and freezes the pick on the auto-bundle request (v3 ``concept_id``).
+    Every value is a profile value: a missing field is refused, and nothing here is clamped in
+    source except what the stage physically implements (``repair_attempts``: no repair path).
+
+    ``label`` names the evidence class written to the job record and the report; the arm is a
+    labelled Claude arm and is never Qwen evidence. ``provider_id``, ``model_id``, ``arm_role``
+    and ``window_key`` must equal the Claude profile's escalation model, the arm role of the
+    stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
+    (``RuntimeSettings.validate_claude_boundary``). ``max_calls_per_job`` bounds the route-A calls
+    of one job (the ledger enforces it again as a role cap). ``max_pool_candidates`` is the
+    largest pool the stage accepts; ``stage_seconds`` bounds the whole stage per job, and
+    ``call_timeout_seconds`` / ``pool_timeout_seconds`` one Claude call / one pool request.
+    """
+
+    # Protocol-bound prefix: the evidence label always says "experimental" (never a Qwen label).
+    label: str = Field(min_length=14, max_length=64, pattern=r"^experimental_[a-z0-9_]+$")
+    provider_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
+    model_id: str = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
+    arm_role: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
+    window_key: str = Field(pattern=r"^[0-9]{1,6}$")
+    prompt_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    pick_relations: tuple[str, ...] = Field(max_length=2)
+    max_calls_per_job: StrictInt = Field(ge=1)
+    # Capability-bound: the stage implements no repair call, so a value above 0 would be ignored.
+    repair_attempts: StrictInt = Field(ge=0, le=0)
+    max_reason_characters: StrictInt = Field(ge=1, le=65_536)
+    # Protocol-bound ceiling: the pool wire carries at most 256 concepts.
+    max_pool_candidates: StrictInt = Field(ge=1, le=256)
+    call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    pool_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    stage_seconds: StrictInt = Field(ge=1, le=86_400)
+    max_pool_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
+            raise ValueError("generation concept_selection must declare every setting")
+        return value
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> Self:
+        from image_correction.concept_selection_prompts import (
+            SelectionPromptError,
+            resolve_prompt,
+        )
+
+        try:
+            resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
+        except SelectionPromptError as error:
+            raise ValueError(f"generation concept_selection: {error}") from None
+        return self
+
+
 class GenerationRetrievalSettings(FrozenConfigModel):
     """Automatic reference retrieval for generation (GEN-RETRIEVAL, R-219, R-225, R-227).
 
@@ -8012,13 +8079,19 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     knowledge: GenerationRetrievalKnowledgeSettings | None
     # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
     reference_verification: GenerationReferenceVerificationSettings
+    # R3-ROUTE-A-W2: the experimental route-A stage (null: no stage), omitted from dumps while
+    # null, so the digest of every profile that keeps it null is unchanged and a dumped profile
+    # still validates. Every tracked profile declares it.
+    concept_selection: GenerationConceptSelectionSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value):
+        if set(cls.model_fields) - {"concept_selection"} - set(value):
             raise ValueError("generation retrieval must declare every setting explicitly")
         return value
 
@@ -8036,8 +8109,23 @@ class GenerationRetrievalSettings(FrozenConfigModel):
         if self.mode == "off":
             if self.knowledge is not None:
                 raise ValueError("generation retrieval mode off cannot claim a knowledge client")
+            if self.concept_selection is not None:
+                raise ValueError("generation retrieval mode off cannot claim concept_selection")
         elif self.knowledge is None:
             raise ValueError("generation retrieval mode auto requires the knowledge client block")
+        selection = self.concept_selection
+        if selection is not None:
+            # The stage never cuts its own worst case short: one pool request per keyword and
+            # every call the job cap allows.
+            worst = (
+                self.max_keywords * selection.pool_timeout_seconds
+                + selection.max_calls_per_job * selection.call_timeout_seconds
+            )
+            if selection.stage_seconds < worst:
+                raise ValueError(
+                    "generation concept_selection.stage_seconds cannot hold max_keywords pool "
+                    "requests and max_calls_per_job calls"
+                )
         return self
 
 
@@ -9157,6 +9245,31 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def concept_selection_fits_in_job(self) -> Self:
+        """R3-ROUTE-A-W2: the route-A stage runs before retrieval and counts against the job."""
+
+        selection = self.retrieval.concept_selection
+        if selection is None:
+            return self
+        deadlines = self.deadlines
+        verification = self.retrieval.reference_verification
+        stages = (
+            deadlines.planning_seconds
+            + selection.stage_seconds
+            + deadlines.retrieval_seconds
+            + (0 if verification.mode == "off" else verification.timeout_seconds)
+            + deadlines.enhancement_seconds
+            + deadlines.generation_seconds
+            + deadlines.verification_seconds
+        )
+        if stages > deadlines.job_seconds:
+            raise ValueError(
+                "generation stage deadlines with concept_selection.stage_seconds cannot exceed "
+                "generation_pipeline job_seconds"
+            )
+        return self
+
 
 class ScalingSettings(FrozenConfigModel):
     """How many processes may serve this profile (decision 371, S4).
@@ -9721,6 +9834,67 @@ class RuntimeSettings(FrozenConfigModel):
             )
             if gemini_editor is not None and what == "editor.gemini.model":
                 require_output_resolution(reviewed, gemini_editor.output_resolution, what)
+        return self
+
+    @model_validator(mode="after")
+    def validate_concept_selection(self) -> RuntimeSettings:
+        """R3-ROUTE-A-W2: the experimental route-A stage rides the primary Haiku arm's window.
+
+        It needs the merged step (whose ``excluded`` verdict vetoes a pick), the arm (whose window
+        books every call), the cloud policy and an SDK without retries behind the ledger; each of
+        its identity values must equal the Claude profile's, so no value is read from two places.
+        """
+
+        pipeline = self.generation_pipeline
+        selection = None if pipeline is None else pipeline.retrieval.concept_selection
+        if selection is None:
+            return self
+        claude = self.claude
+        if (
+            claude is None
+            or not claude.enabled
+            or not claude.escalation.allows(CLAUDE_CONCEPT_SELECT_ROLE)
+        ):
+            raise ValueError(
+                "generation concept_selection needs claude.enabled and the primary Haiku VLM arm "
+                "(claude.escalation.roles.merged_vlm_primary)"
+            )
+        if self.policy.allow_cloud is not True:
+            raise ValueError("generation concept_selection requires policy.allow_cloud")
+        if self.merged_vlm is None or self.merged_vlm.mode != "on":
+            raise ValueError(
+                "generation concept_selection requires merged_vlm.mode on (its excluded verdict "
+                "vetoes a pick)"
+            )
+        arm = claude.escalation.primary_vlm_arm
+        if (
+            selection.provider_id != CLAUDE_PROVIDER_ID
+            or selection.model_id != claude.escalation.model_id
+            or selection.arm_role != CLAUDE_CONCEPT_SELECT_ROLE
+            or selection.window_key != arm.authorizing_decision
+        ):
+            raise ValueError(
+                "generation concept_selection provider_id, model_id, arm_role and window_key "
+                "must equal the Claude arm's provider, escalation model, the stage's arm role "
+                "and claude.escalation.primary_vlm_arm.authorizing_decision"
+            )
+        if claude.sdk_max_retries != 0:
+            raise ValueError(
+                "generation concept_selection books calls in the arm window, which counts calls "
+                "and not SDK attempts: claude.sdk_max_retries must be 0"
+            )
+        if selection.window_key not in ARM_ROLE_WINDOWS[CLAUDE_CONCEPT_SELECT_ROLE]:
+            raise ValueError(
+                "generation concept_selection may be booked only in the window the user granted "
+                "to route A (decision 439): window_key and "
+                "claude.escalation.primary_vlm_arm.authorizing_decision are not that window"
+            )
+        merged_calls = 1 + (arm.repair_attempts or 0)
+        if claude.escalation.budget.max_calls_per_job < merged_calls + selection.max_calls_per_job:
+            raise ValueError(
+                "claude.escalation.budget.max_calls_per_job cannot hold the merged call, its "
+                "repair and generation concept_selection.max_calls_per_job"
+            )
         return self
 
     @model_validator(mode="after")

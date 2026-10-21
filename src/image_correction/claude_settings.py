@@ -77,6 +77,7 @@ ClaudeCallRole = Literal[
     "merged_vlm",
     "merged_vlm_primary",
     "verification_primary",
+    "concept_select_primary",
 ]
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
@@ -87,6 +88,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "merged_vlm",
     "merged_vlm_primary",
     "verification_primary",
+    "concept_select_primary",
 )
 ClaudeEscalationTrigger = Literal[
     "per_request", "failure_rate_window", "primary_count_route", "primary_vlm_route"
@@ -112,7 +114,15 @@ CLAUDE_PRIMARY_VLM_TRIGGER: Final = "primary_vlm_route"
 # profile switch: it is enabled exactly when the arm switch (``merged_vlm_primary``) is on, and it
 # takes the arm's label and window, so every arm call (merged or verification) is counted once.
 CLAUDE_PRIMARY_VERIFY_ROLE: Final = "verification_primary"
-CLAUDE_ARM_ROLES: Final = (CLAUDE_PRIMARY_VLM_ROLE, CLAUDE_PRIMARY_VERIFY_ROLE)
+# R3-ROUTE-A-W2 (decisions 439, 440): the experimental route-A concept pick. Like the verification
+# role it has no profile switch of its own (the arm switch enables it) and takes the arm's label
+# and window; the generation profile's ``concept_selection`` block decides whether it is ever used.
+CLAUDE_CONCEPT_SELECT_ROLE: Final = "concept_select_primary"
+CLAUDE_ARM_ROLES: Final = (
+    CLAUDE_PRIMARY_VLM_ROLE,
+    CLAUDE_PRIMARY_VERIFY_ROLE,
+    CLAUDE_CONCEPT_SELECT_ROLE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +163,19 @@ AUTHORIZED_ARM_WINDOWS: Final[Mapping[str, ArmAuthorization]] = MappingProxyType
 AUTHORIZED_ARM_CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
     {decision: grant.ceiling for decision, grant in AUTHORIZED_ARM_WINDOWS.items()}
 )
+# Safety-bound spend authorization (user grants, not a deployment choice): which windows each arm
+# role may be booked into. The merged call and the generation verification were granted windows
+# 412, 429 and 439; the experimental route-A concept pick only decision 439 (decisions 440-442),
+# so a profile or a caller cannot spend it out of a window the user did not grant to it. A role
+# absent here, or a window absent for it, is refused at profile validation and at ledger
+# admission; a new pairing needs a new user decision and an edit here.
+ARM_ROLE_WINDOWS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        CLAUDE_PRIMARY_VLM_ROLE: frozenset({"412", "429", "439"}),
+        CLAUDE_PRIMARY_VERIFY_ROLE: frozenset({"412", "429", "439"}),
+        CLAUDE_CONCEPT_SELECT_ROLE: frozenset({"439"}),
+    }
+)
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
 CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
@@ -161,7 +184,7 @@ CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
 def escalation_label_admitted(role: str, trigger: str) -> bool:
     """Whether ``trigger`` may label an escalation call of ``role`` (the CR6 pairings).
 
-    A closed table: the count role takes its own label and the two arm roles the arm's label,
+    A closed table: the count role takes its own label and the three arm roles the arm's label,
     none any other; every other role takes only the two decision-236 fallback labels.
     """
 
@@ -548,8 +571,13 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
 
         if role not in CLAUDE_ESCALATION_CALL_ROLES:
             return False
-        # The arm's verification role has no switch of its own: it is the arm switch.
-        switch = CLAUDE_PRIMARY_VLM_ROLE if role == CLAUDE_PRIMARY_VERIFY_ROLE else role
+        # The arm's verification and concept-pick roles have no switch of their own: it is the
+        # arm switch.
+        switch = (
+            CLAUDE_PRIMARY_VLM_ROLE
+            if role in {CLAUDE_PRIMARY_VERIFY_ROLE, CLAUDE_CONCEPT_SELECT_ROLE}
+            else role
+        )
         return self.enabled and bool(getattr(self.roles, switch).enabled)
 
 

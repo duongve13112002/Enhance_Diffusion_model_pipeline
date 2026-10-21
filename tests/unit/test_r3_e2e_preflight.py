@@ -22,7 +22,9 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from image_correction.claude_settings import ClaudePrimaryVlmArm
 from image_correction.generation_references import AllocationOutcome, reference_trim_record
+from image_correction.generation_verifier_route import VerifierJobRecord
 from image_correction.knowledge_contracts import (
     ApplicabilityPayload,
     AssertionPayload,
@@ -46,6 +48,7 @@ from image_correction.knowledge_store import (
     KnowledgeStoreError,
     KnowledgeStoreLimits,
 )
+from image_correction.paths import ProjectPaths
 from image_correction.references import (
     AssertionStatus,
     ReferenceAssertion,
@@ -76,6 +79,8 @@ environment_file_name: environment.json
 arm_file_search_depth: 3
 max_record_bytes: 1048576
 job_verifier_path: [record, verifier]
+route_a_accepted_outcomes: [picked, picked_none, pick_ambiguous, pool_empty]
+route_a_min_bound_keywords: 0
 store_copy_retries: 2
 expected_concepts: []
 scratch_dir: .tmp/r3-run-preflight
@@ -184,7 +189,11 @@ def make_tree(
     provider: str = "qwen",
     model: str = "qwen35-2b",
     arm: bool = True,
+    environment: bool | None = None,
 ) -> Path:
+    """`arm` writes the arm file and `environment.json`; `environment` alone (the job-record
+    path) writes only the run profile digest."""
+
     job_dir = root / "arms" / "haiku-gen" / "req-gen-07"
     write_json(job_dir / "job.json", job)
     write_json(job_dir / "terminal.json", terminal)
@@ -194,6 +203,7 @@ def make_tree(
             arm_dir / "vlm-arm.json",
             {"roles": [{"role": "verification", "provider": provider, "model": model}]},
         )
+    if arm if environment is None else environment:
         write_json(arm_dir / "environment.json", {"config_file_sha256": PROFILE_SHA})
     return job_dir
 
@@ -279,6 +289,8 @@ def test_good_job_passes_every_check(tmp_path: Path) -> None:
         "references": "pass",
         "prompt": "pass",
         "verifier": "pass",
+        "arm_window": "pass",
+        "route_a": "not_applicable",
     }
 
 
@@ -790,21 +802,28 @@ def verifier_block(
     route: str = "local",
     dispatched: Any = 2,
     ok: Any = 2,
+    ledger: int | None = 2,
 ) -> dict[str, Any]:
-    """The T3 contract: exactly these keys (PM answer, fix round 1)."""
+    """The block T3 really writes: `VerifierJobRecord.as_record()`, not a hand-written copy (a
+    hand-written local block once hid the null `arm_id`)."""
 
-    return {
-        "provider_id": provider,
-        "model_id": model,
-        "route": route,
-        "calls_dispatched": dispatched,
-        "calls_ok": ok,
-        "arm_id": "haiku-gen",
-        "window_decision": "432",
-    }
+    cloud = route == "primary_cloud"
+    return VerifierJobRecord(
+        provider,
+        model,
+        route,
+        arm_id=ARM_ID if cloud else None,
+        window_decision=WINDOW if cloud else None,
+        calls_dispatched=dispatched,
+        calls_ok=ok,
+        ledger_calls=ledger,
+    ).as_record()
 
 
-CLOUD_PROFILE = pf.ProfileView(PROFILE_SHA, "claude-api", "claude-haiku-5-5")
+ARM_ID = "haiku-gen"
+WINDOW = "439"
+ARM = pf.ArmView(ARM_ID, WINDOW, frozenset({("generate", ORIGINAL)}))
+CLOUD_PROFILE = pf.ProfileView(PROFILE_SHA, "claude-api", "claude-haiku-5-5", ARM)
 
 
 def test_claude_verifier_without_an_attributed_count_fails(tmp_path: Path) -> None:
@@ -824,8 +843,8 @@ def test_cloud_verifier_block_needs_a_dispatch_per_candidate_and_one_success(
     job = good_job()  # two candidates
     block = verifier_block("claude-api", "claude-haiku-5-5", route="primary_cloud")
     job["record"]["verifier"] = block
-    # No arm files at all: the job record alone carries the identity.
-    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False)
+    # No arm file: the job record carries the identity, `environment.json` the run profile.
+    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False, environment=True)
     verdict = run(job_dir, profile=CLOUD_PROFILE)
     assert verdict["checks"]["verifier"]["status"] == "pass"
     detail = verdict["checks"]["verifier"]["detail"]
@@ -852,8 +871,8 @@ def test_cloud_verifier_block_needs_a_dispatch_per_candidate_and_one_success(
 
 def test_job_block_identity_is_checked_against_the_profile(tmp_path: Path) -> None:
     job = good_job()
-    job["record"]["verifier"] = verifier_block("qwen", "qwen35-2b", route="primary_cloud")
-    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False)
+    job["record"]["verifier"] = verifier_block("qwen", "qwen35-2b", route="local")
+    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False, environment=True)
     assert ("verifier", "verifier_route_mismatch") in codes(run(job_dir, profile=CLOUD_PROFILE))
     job["record"]["verifier"] = verifier_block("claude-api", "other-model", route="primary_cloud")
     write_json(job_dir / "job.json", job)
@@ -863,7 +882,7 @@ def test_job_block_identity_is_checked_against_the_profile(tmp_path: Path) -> No
 def test_local_job_block_still_needs_the_verification_stage(tmp_path: Path) -> None:
     job = good_job()
     job["record"]["verifier"] = verifier_block("qwen", "qwen35-2b")
-    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False)
+    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False, environment=True)
     assert run(job_dir)["checks"]["verifier"]["status"] == "pass"
     job["record"]["timeline"] = [job["record"]["timeline"][0]]
     write_json(job_dir / "job.json", job)
@@ -873,14 +892,14 @@ def test_local_job_block_still_needs_the_verification_stage(tmp_path: Path) -> N
 def test_a_cloud_provider_claiming_the_local_route_cannot_pass(tmp_path: Path) -> None:
     job = good_job()
     job["record"]["verifier"] = verifier_block("claude-api", "claude-haiku-5-5", route="local")
-    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False)
-    assert ("verifier", "verifier_calls_unattributed") in codes(run(job_dir, profile=CLOUD_PROFILE))
+    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False, environment=True)
+    assert ("verifier", "field_inconsistent") in codes(run(job_dir, profile=CLOUD_PROFILE))
 
 
 def test_job_record_verifier_block_path_is_a_configured_value(tmp_path: Path) -> None:
     job = good_job()
     job["record"]["audit"] = {"verifier": verifier_block("qwen", "qwen35-2b")}
-    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False)
+    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False, environment=True)
     assert ("verifier", "verifier_identity_unrecorded") in codes(run(job_dir))
     other = config(job_verifier_path=["record", "audit", "verifier"])
     assert run(job_dir, cfg=other)["checks"]["verifier"]["status"] == "pass"
@@ -888,6 +907,7 @@ def test_job_record_verifier_block_path_is_a_configured_value(tmp_path: Path) ->
 
 def broken_blocks() -> list[Any]:
     good = verifier_block("qwen", "qwen35-2b")
+    cloud = verifier_block("claude-api", "claude-haiku-5-5", route="primary_cloud")
     renamed = {("provider" if key == "provider_id" else key): v for key, v in good.items()}
     return [
         "qwen",
@@ -899,19 +919,28 @@ def broken_blocks() -> list[Any]:
         {**good, "calls_dispatched": -1},
         {**good, "arm_id": 3},
         {**good, "provider_id": None},
+        # Contradictions between keys (field_inconsistent) and cloud-only keys.
+        {**good, "arm_id": "haiku-gen", "window_decision": WINDOW},
+        {**good, "calls_ok": 3, "calls_dispatched": 2},
+        verifier_block("qwen", "qwen35-2b", route="primary_cloud"),
+        {**cloud, "arm_id": None},
+        {**cloud, "window_decision": ""},
+        {**cloud, "refusal": 3},
+        {key: value for key, value in cloud.items() if key != "ledger_calls"},
     ]
+
+
+BLOCK_FIELD_CODES = {"field_invalid", "field_missing", "field_inconsistent"}
 
 
 @pytest.mark.parametrize("block", broken_blocks())
 def test_a_malformed_verifier_block_fails_closed(tmp_path: Path, block: Any) -> None:
     job = good_job()
     job["record"]["verifier"] = block
-    verdict = run(make_tree(tmp_path, job, good_terminal(job)))
+    # The block is refused on its own keys, whichever profile it is compared with.
+    verdict = run(make_tree(tmp_path, job, good_terminal(job)), profile=CLOUD_PROFILE)
     assert verdict["checks"]["verifier"]["status"] == "fail"
-    assert ("verifier", "field_invalid") in codes(verdict) or (
-        "verifier",
-        "field_missing",
-    ) in codes(verdict)
+    assert {code for check, code in codes(verdict) if check == "verifier"} & BLOCK_FIELD_CODES
 
 
 def test_edit_records_skip_only_the_declared_checks(tmp_path: Path) -> None:
@@ -1586,3 +1615,365 @@ def test_repo_shipped_example_config_loads() -> None:
     loaded = pf.load_config(path)
     assert loaded.allowed_prompt_reasons == ("preservation_proven",)
     assert Path(loaded.scratch_dir).parts[0] == ".tmp"
+    assert loaded.edit_not_applicable_checks == ("references", "prompt", "arm_window")
+
+
+# R3-PREFLIGHT-WIRE phase 1: the T3 block, the 439 window, the manifest and the bundle TTL.
+
+
+def cloud_dir(tmp_path: Path, **block_changes: Any) -> Path:
+    job = good_job()
+    job["record"]["verifier"] = {
+        **verifier_block("claude-api", "claude-haiku-5-5", route="primary_cloud"),
+        **block_changes,
+    }
+    return make_tree(tmp_path, job, good_terminal(job), arm=False, environment=True)
+
+
+def verifier_of(verdict: dict[str, Any]) -> dict[str, Any]:
+    return dict(verdict["checks"]["verifier"])
+
+
+def test_the_local_block_t3_really_writes_passes_with_a_null_window(tmp_path: Path) -> None:
+    block = verifier_block("qwen", "qwen35-2b")
+    assert (block["arm_id"], block["window_decision"]) == (None, None)
+    job = good_job()
+    job["record"]["verifier"] = block
+    job_dir = make_tree(tmp_path, job, good_terminal(job), arm=False, environment=True)
+    verdict = run(job_dir)
+    assert verdict["verdict"] == "PASS", codes(verdict)
+    assert verifier_of(verdict)["detail"]["identity_source"] == "job_record"
+
+
+def test_the_cloud_block_t3_really_writes_passes_in_its_window(tmp_path: Path) -> None:
+    verdict = run(cloud_dir(tmp_path), profile=CLOUD_PROFILE)
+    assert verdict["verdict"] == "PASS", codes(verdict)
+    detail = verifier_of(verdict)["detail"]
+    assert (detail["arm_id"], detail["window_decision"], detail["ledger_calls"]) == (
+        ARM_ID,
+        WINDOW,
+        2,
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"arm_id": "other-arm"},
+        {"window_decision": "999"},
+        {"arm_id": "other-arm", "window_decision": "999"},
+    ],
+)
+def test_a_cloud_block_outside_the_profiles_window_fails(
+    tmp_path: Path, changes: dict[str, str]
+) -> None:
+    verdict = run(cloud_dir(tmp_path, **changes), profile=CLOUD_PROFILE)
+    assert ("verifier", "window_mismatch") in codes(verdict)
+    expected = verifier_of(verdict)["detail"]["expected"]
+    assert expected == {"arm_id": ARM_ID, "window_decision": WINDOW}
+
+
+def test_a_cloud_block_under_a_profile_with_no_arm_fails(tmp_path: Path) -> None:
+    no_arm = pf.ProfileView(PROFILE_SHA, "claude-api", "claude-haiku-5-5")
+    verdict = run(cloud_dir(tmp_path), profile=no_arm)
+    assert ("verifier", "window_mismatch") in codes(verdict)
+    assert verifier_of(verdict)["detail"]["reason"] == "profile_declares_no_arm"
+
+
+@pytest.mark.parametrize("ledger", [0, 1])
+def test_a_ledger_count_below_the_reports_fails(tmp_path: Path, ledger: int) -> None:
+    verdict = run(cloud_dir(tmp_path, ledger_calls=ledger), profile=CLOUD_PROFILE)
+    assert ("verifier", "ledger_calls_mismatch") in codes(verdict)
+
+
+def test_an_unreadable_ledger_count_fails_and_a_larger_one_passes(tmp_path: Path) -> None:
+    unreadable = run(cloud_dir(tmp_path / "a", ledger_calls=None), profile=CLOUD_PROFILE)
+    assert ("verifier", "ledger_unreadable") in codes(unreadable)
+    # The ledger also books a repair the verifier did not report; more rows than reports pass.
+    larger = run(cloud_dir(tmp_path / "b", ledger_calls=5), profile=CLOUD_PROFILE)
+    assert larger["verdict"] == "PASS"
+
+
+def test_a_refused_job_names_the_recorded_refusal(tmp_path: Path) -> None:
+    refused = VerifierJobRecord(
+        "claude-api",
+        "claude-haiku-5-5",
+        "primary_cloud",
+        arm_id=ARM_ID,
+        window_decision=WINDOW,
+        ledger_calls=0,
+        refusal="arm_job_not_registered",
+    ).as_record()
+    job = good_job()
+    job["record"]["verifier"] = refused
+    job_dir = make_tree(tmp_path / "a", job, good_terminal(job), arm=False, environment=True)
+    verdict = run(job_dir, profile=CLOUD_PROFILE)
+    assert ("verifier", "verifier_refused") in codes(verdict)
+    assert verifier_of(verdict)["detail"]["refusal"] == "arm_job_not_registered"
+    # A refusal fails even when the counts alone would pass.
+    verdict = run(
+        cloud_dir(tmp_path / "b", refusal="claude_cloud_not_allowed"), profile=CLOUD_PROFILE
+    )
+    assert ("verifier", "verifier_refused") in codes(verdict)
+
+
+def test_the_job_record_path_binds_the_run_profile(tmp_path: Path) -> None:
+    other = pf.ProfileView("f" * 64, "claude-api", "claude-haiku-5-5", ARM)
+    verdict = run(cloud_dir(tmp_path / "a"), profile=other)
+    assert ("verifier", "profile_not_the_run_profile") in codes(verdict)
+    job = good_job()
+    job["record"]["verifier"] = verifier_block("qwen", "qwen35-2b")
+    job_dir = make_tree(tmp_path / "b", job, good_terminal(job), arm=False, environment=False)
+    assert ("verifier", "verifier_identity_unrecorded") in codes(run(job_dir))
+
+
+def block_cases() -> st.SearchStrategy[dict[str, Any]]:
+    """Blocks with each key drawn from edge values, valid and not."""
+
+    return st.fixed_dictionaries(
+        {
+            "provider_id": st.sampled_from(["qwen", "claude-api", None]),
+            "model_id": st.sampled_from(["qwen35-2b", "claude-haiku-5-5", None]),
+            "route": st.sampled_from(["local", "primary_cloud", "cloud"]),
+            "calls_dispatched": st.sampled_from([-1, 0, 1, 2, 3, True, None]),
+            "calls_ok": st.sampled_from([-1, 0, 1, 2, 3, True, None]),
+            "arm_id": st.sampled_from([None, "", ARM_ID, "other-arm", 3]),
+            "window_decision": st.sampled_from([None, "", WINDOW, "999", 439]),
+            "ledger_calls": st.sampled_from([None, -1, 0, 1, 2, 3, False]),
+            "refusal": st.sampled_from([None, "", "arm_job_not_registered", 3]),
+        }
+    )
+
+
+def is_int(value: Any) -> bool:
+    return type(value) is int
+
+
+def block_is_valid(block: dict[str, Any], profile: pf.ProfileView, produced: int) -> bool:
+    """Independent oracle: when a verifier block proves its calls for the given profile."""
+
+    cloud = block["route"] == "primary_cloud"
+    if block["route"] not in ("local", "primary_cloud"):
+        return False
+    if (block["provider_id"], block["model_id"]) != (
+        profile.verifier_provider,
+        profile.verifier_model,
+    ):
+        return False
+    dispatched, ok = block["calls_dispatched"], block["calls_ok"]
+    if not (is_int(dispatched) and is_int(ok) and 0 <= ok <= dispatched):
+        return False
+    if cloud != (block["provider_id"] == "claude-api"):
+        return False
+    if not cloud:
+        return block["arm_id"] is None and block["window_decision"] is None
+    arm = profile.arm
+    if arm is None or (block["arm_id"], block["window_decision"]) != (
+        arm.arm_id,
+        arm.authorizing_decision,
+    ):
+        return False
+    if block["refusal"] is not None:
+        return False
+    ledger = block["ledger_calls"]
+    return is_int(ledger) and ledger >= ok and dispatched >= produced and ok >= 1
+
+
+@given(block=block_cases(), cloud_profile=st.booleans())
+@settings(
+    max_examples=400,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+def test_a_verifier_block_passes_exactly_when_an_independent_oracle_proves_it(
+    tmp_path: Path, block: dict[str, Any], cloud_profile: bool
+) -> None:
+    profile = CLOUD_PROFILE if cloud_profile else PROFILE
+    if block["route"] == "local":
+        block = {k: v for k, v in block.items() if k not in ("ledger_calls", "refusal")}
+    job = good_job()
+    job["record"]["verifier"] = block
+    _EXAMPLE[0] += 1
+    job_dir = make_tree(
+        tmp_path / f"b{_EXAMPLE[0]}", job, good_terminal(job), arm=False, environment=True
+    )
+    verdict = run(job_dir, profile=profile)
+    produced = job["record"]["generation"]["produced"]
+    assert (verdict["checks"]["verifier"]["status"] == "pass") == block_is_valid(
+        block, profile, produced
+    ), (block, codes(verdict))
+
+
+def ttl_job(retrieval_ttl: Any = "absent") -> tuple[dict[str, Any], dict[str, Any]]:
+    job, terminal = trimmed([], [(ASSET_A, "dropped_bundle_ttl_insufficient")])
+    if retrieval_ttl != "absent":
+        job["record"]["retrieval"]["bundle_ttl"] = retrieval_ttl
+    return job, terminal
+
+
+TTL_GOOD = {
+    "bundle_expires_at": "2026-09-19T10:00:00+00:00",
+    "horizon": "2026-09-19T11:00:00+00:00",
+}
+
+
+def test_a_ttl_drop_cites_the_recorded_bundle_ttl_in_the_loss_detail(tmp_path: Path) -> None:
+    job, terminal = ttl_job(TTL_GOOD)
+    verdict = run(make_tree(tmp_path, job, terminal), lookup=usable(ASSET_A))
+    assert ("references", "references_missing") in codes(verdict)
+    assert verdict["checks"]["references"]["detail"]["bundle_ttl"] == {
+        "status": "recorded",
+        **TTL_GOOD,
+    }
+
+
+def test_a_ttl_drop_without_the_block_says_unrecorded(tmp_path: Path) -> None:
+    job, terminal = ttl_job()
+    verdict = run(make_tree(tmp_path, job, terminal), lookup=usable(ASSET_A))
+    assert ("references", "references_missing") in codes(verdict)
+    assert verdict["checks"]["references"]["detail"]["bundle_ttl"] == {"status": "unrecorded"}
+
+
+@pytest.mark.parametrize(
+    ("block", "code"),
+    [
+        ({**TTL_GOOD, "extra": 1}, "field_invalid"),
+        ({"bundle_expires_at": TTL_GOOD["bundle_expires_at"]}, "field_invalid"),
+        ("later", "field_invalid"),
+        ({**TTL_GOOD, "horizon": "tomorrow"}, "field_invalid"),
+        ({**TTL_GOOD, "horizon": "2026-09-19T11:00:00"}, "field_invalid"),
+        ({**TTL_GOOD, "bundle_expires_at": 5}, "field_invalid"),
+        (
+            {"bundle_expires_at": TTL_GOOD["horizon"], "horizon": TTL_GOOD["bundle_expires_at"]},
+            "field_inconsistent",
+        ),
+    ],
+)
+def test_a_malformed_or_contradicting_bundle_ttl_fails_closed(
+    tmp_path: Path, block: Any, code: str
+) -> None:
+    job, terminal = ttl_job(block)
+    verdict = run(make_tree(tmp_path, job, terminal), lookup=usable(ASSET_A))
+    assert ("references", code) in codes(verdict)
+
+
+def test_a_bundle_ttl_block_without_a_ttl_drop_is_inconsistent(tmp_path: Path) -> None:
+    job, terminal = trimmed([ASSET_A], [])
+    job["record"]["retrieval"]["bundle_ttl"] = TTL_GOOD
+    assert ("references", "field_inconsistent") in codes(run(make_tree(tmp_path, job, terminal)))
+
+
+def test_a_job_outside_the_arm_manifest_fails_and_a_registered_one_passes(tmp_path: Path) -> None:
+    ok = run(make_tree(tmp_path / "a", *registered(ORIGINAL)), profile=local_with_arm())
+    assert ok["checks"]["arm_window"]["status"] == "pass"
+    assert ok["checks"]["arm_window"]["detail"]["mode"] == "generate"
+    other = "0" * 64
+    verdict = run(make_tree(tmp_path / "b", *registered(other)), profile=local_with_arm())
+    assert ("arm_window", "job_not_registered") in codes(verdict)
+
+
+def registered(original: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A generation job whose three prompt digests are `original` (the manifest key)."""
+
+    job = good_job()
+    record = job["record"]
+    record["original_prompt_sha256"] = original
+    record["request"]["prompt_sha256"] = original
+    record["prompt"]["lineage"]["original_prompt_sha256"] = original
+    return job, good_terminal(job)
+
+
+def local_with_arm() -> pf.ProfileView:
+    """A local verifier under a declared arm: the merged call still books the window."""
+
+    return pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", ARM)
+
+
+def test_a_mode_registered_for_the_digest_only_admits_that_mode(tmp_path: Path) -> None:
+    edit_only = pf.ArmView(ARM_ID, WINDOW, frozenset({("edit", ORIGINAL)}))
+    profile = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", edit_only)
+    verdict = run(make_tree(tmp_path, *registered(ORIGINAL)), profile=profile)
+    assert ("arm_window", "job_not_registered") in codes(verdict)
+
+
+def test_edit_jobs_fail_the_manifest_check_unless_configured_not_applicable(
+    tmp_path: Path,
+) -> None:
+    job = {"job_id": "e1", "state": "completed", "candidate_review_mode": "automatic"}
+    terminal = {"job_id": "e1", "claude_job_escalation": {"status": "ok"}}
+    job_dir = make_tree(tmp_path, job, terminal)
+    verdict = run(job_dir, profile=local_with_arm())
+    assert ("arm_window", "manifest_mode_unsupported") in codes(verdict)
+    skipped = run(
+        job_dir,
+        cfg=config(edit_not_applicable_checks=["references", "prompt", "arm_window"]),
+        profile=local_with_arm(),
+    )
+    assert skipped["checks"]["arm_window"]["status"] == "not_applicable"
+
+
+def test_without_a_declared_arm_the_manifest_check_applies_nothing(tmp_path: Path) -> None:
+    job = good_job()
+    verdict = run(make_tree(tmp_path, job, good_terminal(job)))
+    assert verdict["checks"]["arm_window"]["status"] == "pass"
+    assert "no primary VLM arm" in verdict["checks"]["arm_window"]["detail"]["note"]
+
+
+MANIFEST_439 = (
+    Path(__file__).resolve().parents[2] / "configs/evaluation/haiku-arm-jobs-439-20261021.json"
+)
+
+
+def resolved_with(arm: ClaudePrimaryVlmArm | None) -> Any:
+    claude = (
+        None if arm is None else SimpleNamespace(escalation=SimpleNamespace(primary_vlm_arm=arm))
+    )
+    return SimpleNamespace(
+        settings=SimpleNamespace(claude=claude),
+        project_paths=ProjectPaths(Path(__file__).resolve().parents[2]),
+    )
+
+
+def arm_439(**updates: Any) -> ClaudePrimaryVlmArm:
+    values: dict[str, Any] = {
+        "authorizing_decision": "439",
+        "arm_id": ARM_ID,
+        "max_window_calls": 300,
+        "repair_attempts": 0,
+        "job_manifest_path": "configs/evaluation/haiku-arm-jobs-439-20261021.json",
+        "job_manifest_sha256": hashlib.sha256(MANIFEST_439.read_bytes()).hexdigest(),
+    }
+    values.update(updates)
+    return ClaudePrimaryVlmArm.model_validate(values)
+
+
+def test_arm_view_reads_the_pinned_439_manifest() -> None:
+    view = pf.arm_view(resolved_with(arm_439()))
+    assert view is not None
+    assert (view.arm_id, view.authorizing_decision) == (ARM_ID, "439")
+    assert {mode for mode, _ in view.jobs} == {"generate", "edit"}
+    assert len(view.jobs) == 27
+
+
+def test_arm_view_is_none_without_an_arm() -> None:
+    nothing = ClaudePrimaryVlmArm.model_validate(
+        dict.fromkeys(
+            (
+                "authorizing_decision",
+                "arm_id",
+                "max_window_calls",
+                "repair_attempts",
+                "job_manifest_path",
+                "job_manifest_sha256",
+            )
+        )
+    )
+    assert pf.arm_view(resolved_with(nothing)) is None
+    assert pf.arm_view(resolved_with(None)) is None
+
+
+def test_arm_view_refuses_a_manifest_that_does_not_match_its_pin() -> None:
+    with pytest.raises(ToolError, match="arm_manifest_unreadable"):
+        pf.arm_view(resolved_with(arm_439(job_manifest_sha256="0" * 64)))
+    with pytest.raises(ToolError, match="arm_manifest_unreadable"):
+        pf.arm_view(resolved_with(arm_439(job_manifest_path="configs/evaluation/none.json")))

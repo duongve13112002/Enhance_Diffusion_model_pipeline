@@ -27,10 +27,11 @@ import bisect
 import hashlib
 import re
 import unicodedata
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
+from typing import Final
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_client import (
@@ -77,6 +78,7 @@ from image_correction.generation_references import (
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_REQUEST_VERSION,
     AUTO_BUNDLE_REQUEST_VERSION_V2,
+    AUTO_BUNDLE_REQUEST_VERSION_V3,
     GENERATION_PRINCIPAL_ID,
     AutoBundleFacet,
     AutoBundleKeyword,
@@ -92,6 +94,7 @@ from image_correction.requirement_planner import (
     PlannerProviderError,
     RequirementPlannerService,
 )
+from image_correction.route_a_evidence import RouteAPick
 
 # Protocol-bound: namespace of an enhanced-prompt requirement id inside one bundle request,
 # so the two ledgers' ids (both start at R1) can never collide in one request.
@@ -105,6 +108,18 @@ _LEDGERS_BINDING = "generation-keyword-ledgers-v1"
 # Protocol-bound: exclusion reason of a caller-enhanced keyword that names an object the
 # original prompt negates.
 NEGATED_IN_ORIGINAL = "negated_in_original"
+# Protocol-bound: the knowledge service's closed freeze refusals of a route-A concept binding
+# (``knowledge_production`` v3 keyword checks). Only these re-freeze the job without the picks.
+ROUTE_A_BINDING_REFUSALS: Final = frozenset(
+    {
+        "concept_binding_unknown",
+        "concept_binding_mismatch",
+        "concept_binding_stale",
+        "concept_not_in_pool",
+        "concept_pool_disabled",
+        "concept_assets_not_indexed",
+    }
+)
 # Safety-bound heuristic: English function words (articles, prepositions, pronouns) are
 # ignored, so "of" never makes two texts overlap. The plural-strip and affix minima are
 # configurable (R-255, ``configs/languages/keyword_gate.json`` ``retrieval``).
@@ -185,11 +200,18 @@ class GenerationKeywordSet:
 
 @dataclass(frozen=True, slots=True)
 class GenerationRetrievalOutcome:
-    """The frozen bundle, the bytes of the images it sends and the exact service reply."""
+    """The frozen bundle, the bytes of the images it sends and the exact service reply.
+
+    ``route_a_picks`` are the route-A picks the frozen request actually carried (empty when
+    there were none or the service refused their binding); ``route_a_refusal`` is the service's
+    closed code when it refused the binding and the job was frozen again without the picks.
+    """
 
     bundle: GenerationReferenceBundle
     images: Mapping[str, bytes]
     service_bundle_bytes: bytes | None
+    route_a_picks: tuple[RouteAPick, ...] = ()
+    route_a_refusal: str | None = None
 
 
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
@@ -571,19 +593,37 @@ def combined_ledger_sha256(original_sha256: str, enhanced_sha256: str) -> str:
     ).hexdigest()
 
 
-def build_retrieval_request(keyword_set: GenerationKeywordSet, *, job_id: str) -> AutoBundleRequest:
+def build_retrieval_request(
+    keyword_set: GenerationKeywordSet,
+    *,
+    job_id: str,
+    picks: Mapping[str, RouteAPick] | None = None,
+) -> AutoBundleRequest:
     """The knowledge request for the request-status keywords (local destination only).
 
     ``auto-bundle-request-v2`` only when a keyword carries a name key (P3), so every other
-    request keeps its v1 bytes and digest.
+    request keeps its v1 bytes and digest. ``auto-bundle-request-v3`` only when a route-A pick
+    (``picks``, by requirement id) rides the request: the pick's keyword carries its
+    ``concept_id`` and the digest of the pool it came from. A pick for a keyword that is not
+    requested is a defect and is refused.
     """
 
     requested = keyword_set.requested
     if not requested:
         raise GenerationReferenceError("no keyword to retrieve")
+    chosen = dict(picks or {})
+    if not set(chosen) <= {item.requirement_id for item in requested}:
+        raise GenerationReferenceError("a route-A pick names a keyword that is not requested")
     named = any(item.name_key is not None for item in requested)
+    version = (
+        AUTO_BUNDLE_REQUEST_VERSION_V3
+        if chosen
+        else AUTO_BUNDLE_REQUEST_VERSION_V2
+        if named
+        else AUTO_BUNDLE_REQUEST_VERSION
+    )
     return AutoBundleRequest(
-        request_version=AUTO_BUNDLE_REQUEST_VERSION_V2 if named else AUTO_BUNDLE_REQUEST_VERSION,
+        request_version=version,
         job_id=job_id,
         ledger_sha256=keyword_set.ledger_sha256,
         destination="local",
@@ -597,6 +637,8 @@ def build_retrieval_request(keyword_set: GenerationKeywordSet, *, job_id: str) -
                     AutoBundleFacet(name=name, value=value) for name, value in item.facets
                 ),
                 name_key=item.name_key,
+                concept_id=pick.concept_id if (pick := chosen.get(item.requirement_id)) else None,
+                pool_sha256=pick.pool_sha256 if pick else None,
             )
             for item in requested
         ),
@@ -614,8 +656,15 @@ def retrieve_generation_references(
     generator_max_reference_images: int,
     cloud_route: bool,
     cancelled: Callable[[], bool] = lambda: False,
+    picks: Sequence[RouteAPick] = (),
 ) -> GenerationRetrievalOutcome:
-    """Retrieve, allocate and freeze the references of one generation job."""
+    """Retrieve, allocate and freeze the references of one generation job.
+
+    ``picks`` are the experimental route-A picks (R3-ROUTE-A-W2). They ride the one freeze
+    as ``auto-bundle-request-v3`` keyword bindings. When the service refuses a binding with
+    one of ``ROUTE_A_BINDING_REFUSALS`` the job is frozen once more WITHOUT the picks (the
+    refused request froze nothing), the code is recorded on the outcome and no pick is kept.
+    """
 
     if settings.mode != "auto":
         raise GenerationRetrievalDisabledError("generation retrieval mode is off")
@@ -626,19 +675,33 @@ def retrieve_generation_references(
         raise ValueError("keyword set exceeds the configured keyword limit")
     if not requested:
         return _text_only(keyword_set, settings, job_id, failure=None, resolution="not_retrieved")
-    request = build_retrieval_request(keyword_set, job_id=job_id)
+    by_keyword = _picks_by_keyword(picks, requested)
+    request = build_retrieval_request(keyword_set, job_id=job_id, picks=by_keyword)
     try:
         client = client_factory()
     except Exception:
         return _text_only(keyword_set, settings, job_id, failure=CLIENT_SETUP_FAILED)
     if getattr(client, "principal_id", None) != GENERATION_PRINCIPAL_ID:
         return _text_only(keyword_set, settings, job_id, failure=CLIENT_PRINCIPAL_INVALID)
+    route_a_refusal: str | None = None
     try:
         retrieved: RetrievedBundle = client.retrieve(request, now=now, cancelled=cancelled)
     except AutoReferenceClientError as error:
-        return _text_only(keyword_set, settings, job_id, failure=error.code)
+        if not by_keyword or error.code not in ROUTE_A_BINDING_REFUSALS:
+            return _text_only(keyword_set, settings, job_id, failure=error.code)
+        route_a_refusal = error.code
+        by_keyword = {}
     except Exception:
         return _text_only(keyword_set, settings, job_id, failure=RETRIEVAL_FAILED)
+    if route_a_refusal is not None:
+        # Fail closed to the unchanged pre-route-A request: no pick survives a refused binding.
+        request = build_retrieval_request(keyword_set, job_id=job_id)
+        try:
+            retrieved = client.retrieve(request, now=now, cancelled=cancelled)
+        except AutoReferenceClientError as error:
+            return _text_only(keyword_set, settings, job_id, failure=error.code)
+        except Exception:
+            return _text_only(keyword_set, settings, job_id, failure=RETRIEVAL_FAILED)
     try:
         material = GenerationBundleMaterial(
             bundle=retrieved.bundle, blobs=retrieved.blobs, keywords=requested
@@ -676,7 +739,27 @@ def retrieve_generation_references(
     images = MappingProxyType(
         {item.blob_id: retrieved.blobs[item.blob_id] for item in bundle.references}
     )
-    return GenerationRetrievalOutcome(bundle, images, retrieved.bundle_bytes)
+    return GenerationRetrievalOutcome(
+        bundle,
+        images,
+        retrieved.bundle_bytes,
+        route_a_picks=tuple(by_keyword[key] for key in sorted(by_keyword)),
+        route_a_refusal=route_a_refusal,
+    )
+
+
+def _picks_by_keyword(
+    picks: Sequence[RouteAPick], requested: Sequence[GenerationKeyword]
+) -> dict[str, RouteAPick]:
+    """The picks by requirement id; one pick per requested keyword, anything else is a defect."""
+
+    found: dict[str, RouteAPick] = {}
+    known = {item.requirement_id for item in requested}
+    for pick in picks:
+        if pick.requirement_id not in known or pick.requirement_id in found:
+            raise GenerationReferenceError("a route-A pick does not match one requested keyword")
+        found[pick.requirement_id] = pick
+    return found
 
 
 def _text_only(

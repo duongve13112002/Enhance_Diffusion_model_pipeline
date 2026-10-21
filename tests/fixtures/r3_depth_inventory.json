@@ -502,6 +502,26 @@
     "reason": "Operator-owned concept model pool profile read through UniqueKeySafeLoader (duplicates refused, container depth capped at 64, cycles refused); the file must lie under configs/ and is refused empty or above _MAX_PROFILE_BYTES (65536) before decoding. R3-CONCEPT-RETRIEVAL tool document, no served path."
   },
   {
+    "file": "concept_pool_client.py",
+    "function": "_error_code",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(await _read_bounded(response, _MAX_ERROR_BYTES), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Knowledge-service concept-pool error body: capped at _MAX_ERROR_BYTES while streaming, then decoded at the request-wire depth; any failure maps to a closed pool error code. R3-ROUTE-A-W2."
+  },
+  {
+    "file": "concept_pool_client.py",
+    "function": "_parse",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Knowledge-service concept-pool response: read under the configured byte cap, then decoded at the request-wire depth with duplicate keys and non-finite constants refused; any failure maps to a closed pool error code. R3-ROUTE-A-W2."
+  },
+  {
     "file": "concept_retrieval_client.py",
     "function": "_error_code",
     "parser": "loads_bounded",
@@ -520,6 +540,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Knowledge-service reply: capped at the validated max_response_bytes while streaming, then decoded at the request-wire depth with duplicate keys and non-finite constants refused before model validation. R3-CONCEPT-WIRING."
+  },
+  {
+    "file": "concept_selection_prompts.py",
+    "function": "load_strict_reply",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Claude route-A reply content: one bounded reply (the client caps the response), decoded at the request-wire depth with duplicate keys and non-finite constants refused, then validated strictly; any failure is reply_invalid. R3-ROUTE-A-W2."
   },
   {
     "file": "config.py",

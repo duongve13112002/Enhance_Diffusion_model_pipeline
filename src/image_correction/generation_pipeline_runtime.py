@@ -67,6 +67,13 @@ from image_correction.generation_acceptance import (
     GenerationReferenceItem,
     accept_generation_candidates,
 )
+from image_correction.generation_concept_selection import (
+    ConceptSelection,
+    ConceptSelectionJobRecord,
+    ConceptSelectionStage,
+    mark_unbound,
+    record_binding,
+)
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
 from image_correction.generation_pipeline import (
     CAP_ENHANCEMENT_TIMEOUT,
@@ -160,6 +167,7 @@ from image_correction.requirement_planner import (
     PlannerSourceImageMissingError,
     RequirementPlannerService,
 )
+from image_correction.route_a_evidence import RouteAPick
 from image_correction.visual_verifier import VisualVerifier
 
 # Protocol-bound: the generator families of the enhancer templates and roster styles.
@@ -285,8 +293,13 @@ class ProductionGenerationStages:
         count_gate: GenerationCountGate | None = None,
         merged: MergedGenerationStep | None = None,
         verifier_source: GenerationVerifierSource | None = None,
+        concept_stage: ConceptSelectionStage | None = None,
     ) -> None:
         self._settings = settings
+        # R3-ROUTE-A-W2: the experimental concept pick (None unless the profile carries
+        # ``retrieval.concept_selection``) and each job's own record of it (memory only).
+        self._concept_stage = concept_stage
+        self._concept_records: dict[str, ConceptSelectionJobRecord] = {}
         # R3-MERGED-VLM: the merged call replaces the planner call and the enhancer rewrite.
         self._merged = merged
         # R-256: the configured count route; absent fails closed (no COUNT row attests).
@@ -516,6 +529,32 @@ class ProductionGenerationStages:
             raise GenerationPlanningError("merged ledger is not bound to the original prompt")
         return merged
 
+    async def select_concepts(self, context: StageContext, plan: PlanOutcome) -> ConceptSelection:
+        """The route-A picks of the requested keywords (never raises for a route-A failure)."""
+
+        stage = self._concept_stage
+        if stage is None or plan.keyword_set is None:
+            # The pipeline calls this only for a profile that carries the block: a stage that is
+            # absent is a composition defect, never a silent skip.
+            raise StageFailureError("concept_selection_not_configured")
+        record = stage.new_record()
+        with self._job_lock:
+            self._concept_records[context.job_id] = record
+        return await stage.select(
+            job_id=context.job_id,
+            allow_cloud=context.submission.allow_cloud,
+            original_prompt_sha256=plan.ledger.original_prompt_sha256,
+            keywords=plan.keyword_set.requested,
+            record=record,
+        )
+
+    def concept_selection_record(self, job_id: str) -> Mapping[str, Any] | None:
+        """The job's route-A evidence (``job.json`` ``concept_selection``), or None."""
+
+        with self._job_lock:
+            record = self._concept_records.get(job_id)
+        return None if record is None else record.as_record()
+
     def retrieve(
         self,
         context: StageContext,
@@ -528,6 +567,14 @@ class ProductionGenerationStages:
         if plan.keyword_set is None:
             raise StageFailureError("keyword_set_missing")
         gemini = self._binding(context.submission.generator_id).gemini
+        # A pick is a concept verdict only beside the merged call that the binding needs: without
+        # it no pick travels (the keyword keeps the cosine path) and the record says so.
+        picks: tuple[RouteAPick, ...] = ()
+        if plan.concept_selection is not None and plan.concept_selection.picks:
+            if self._merged is not None and plan.merged is not None:
+                picks = plan.concept_selection.route_a_picks()
+            else:
+                self._note_picks_unbound(context.job_id)
         # Safety-bound: a hosted generator without the rights-checked mode never receives a
         # reference, so every matched one is dropped and the job is capped; a self-hosted
         # generator and the rights-checked mode keep the local route.
@@ -542,14 +589,38 @@ class ProductionGenerationStages:
             generator_max_reference_images=generator_max_reference_images,
             cloud_route=cloud_route,
             cancelled=context.cancelled,
+            picks=picks,
         )
         if self._merged is not None and plan.merged is not None:
             # R3-MERGED-VLM: the concept verdicts first, then the image verification and every
-            # later stage see only the references whose concept was kept (M2 survival rule).
-            outcome = replace(outcome, bundle=self._merged.apply(plan.merged, outcome.bundle))
+            # later stage see only the references whose concept was kept (M2 survival rule). The
+            # route-A picks the freeze actually carried are bound as explicit rows (a refused
+            # binding was frozen again without them, so none is left to bind).
+            outcome = replace(
+                outcome,
+                bundle=self._merged.apply(
+                    plan.merged, outcome.bundle, route_a=outcome.route_a_picks or None
+                ),
+            )
+        if picks:
+            self._note_binding(context.job_id, outcome)
         if gemini is not None and not cloud_route:
             self._remember_rights(context.job_id, outcome)
         return outcome
+
+    def _note_binding(self, job_id: str, outcome: GenerationRetrievalOutcome) -> None:
+        """Record what the freeze and the merged binding made of the job's picks."""
+
+        with self._job_lock:
+            record = self._concept_records.get(job_id)
+        if record is not None:
+            record_binding(record, outcome.bundle, outcome.route_a_refusal)
+
+    def _note_picks_unbound(self, job_id: str) -> None:
+        with self._job_lock:
+            record = self._concept_records.get(job_id)
+        if record is not None:
+            mark_unbound(record, "merged_call_missing")
 
     def verify_references(
         self,
@@ -1113,6 +1184,7 @@ class ProductionGenerationStages:
             self._cloud_references.pop(job_id, None)
             self._enhancement_timing.pop(job_id, None)
             self._verifier_records.pop(job_id, None)
+            self._concept_records.pop(job_id, None)
         if self._enhancer is not None:
             await self._enhancer.close()
 
@@ -1259,6 +1331,10 @@ def build_production_stages(
             principal_id=GENERATION_PRINCIPAL_ID,
         )
 
+    concept_stage = concept_selection_stage_from_settings(
+        resolved, ledger=getattr(requirement_runtime, "claude_call_ledger", None)
+    )
+
     def clients(generator_id: str) -> GeneratorClients:
         text = AsyncImageGenerationClient.from_resolved(
             resolved, generator_id=generator_id, with_enhancer=False
@@ -1313,6 +1389,69 @@ def build_production_stages(
             else audit_context
         ),
         count_gate=generation_count_gate(resolved),
+        concept_stage=concept_stage,
+    )
+
+
+def concept_selection_stage_from_settings(
+    resolved: ResolvedRuntimeSettings, *, ledger: ClaudeCallLedger | None
+) -> ConceptSelectionStage | None:
+    """The experimental route-A stage of a profile that carries ``retrieval.concept_selection``.
+
+    None when the block is absent (route A off: nothing is composed, read or sent). Inert: no
+    credential is read and nothing is sent here; a profile that does not admit the arm role, or a
+    missing shared ledger, fails the composition (never a silent skip, never an unwindowed path).
+    """
+
+    from image_correction.auto_reference_client import knowledge_bearer_authorization
+    from image_correction.claude_arm_manifest import load_arm_job_manifest
+    from image_correction.claude_capabilities import ClaudeSetupError
+    from image_correction.claude_escalation import escalation_controller_from_settings
+    from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE
+    from image_correction.concept_pool_client import KnowledgeConceptPoolClient
+    from image_correction.config import (
+        outbound_ca_forbidden_secret_root,
+        project_service_secret_loader,
+    )
+    from image_correction.outbound_tls import resolve_ca_bundle
+
+    settings = resolved.settings
+    pipeline = settings.generation_pipeline
+    claude = settings.claude
+    selection = None if pipeline is None else pipeline.retrieval.concept_selection
+    if pipeline is None or selection is None:
+        return None
+    knowledge = pipeline.retrieval.knowledge
+    if claude is None or ledger is None or knowledge is None:
+        raise ClaudeSetupError(
+            "the route-A concept pick needs the Claude profile, its ledger and the knowledge client"
+        )
+    controller = escalation_controller_from_settings(
+        resolved, CLAUDE_CONCEPT_SELECT_ROLE, ledger=ledger
+    )
+    if controller is None:
+        raise ClaudeSetupError("the route-A concept pick is not enabled by the profile")
+
+    def pool_client() -> KnowledgeConceptPoolClient:
+        secret = project_service_secret_loader(resolved).load(knowledge.api_key_file)
+        return KnowledgeConceptPoolClient(
+            base_url=knowledge.base_url,
+            authorization=knowledge_bearer_authorization(secret),
+            ca_bundle=resolve_ca_bundle(
+                resolved.project_paths,
+                knowledge.tls_ca_bundle_file,
+                forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
+            ),
+            connect_timeout_seconds=knowledge.connect_timeout_seconds,
+            pool_seconds=selection.pool_timeout_seconds,
+            max_response_bytes=selection.max_pool_response_bytes,
+        )
+
+    return ConceptSelectionStage(
+        settings=selection,
+        controller=controller,
+        manifest=load_arm_job_manifest(resolved.project_paths, claude.escalation.primary_vlm_arm),
+        pool_client=pool_client,
     )
 
 

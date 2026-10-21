@@ -7,10 +7,14 @@ allowed_prompt_reasons:
 # false skips the prompt check (enhancement deliberately off in the profile under test).
 require_enhancement: true
 # Checks declared not applicable on edit records (edit jobs carry no reference trim or prompt
-# lineage in the 2026-10-17 shape). The verifier check always runs.
+# lineage in the 2026-10-17 shape). The verifier check always runs. arm_window (the profile's
+# primary VLM arm job manifest, decision 439) maps only to generation jobs: edit jobs are not run
+# under that window, so without arm_window here an edit job under a declared arm FAILs
+# manifest_mode_unsupported; with no arm declared the check always passes.
 edit_not_applicable_checks:
   - references
   - prompt
+  - arm_window
 # Arm files that record the verifier identity and the run profile digest, searched in the job
 # directory and this many parent levels above it.
 arm_file_name: vlm-arm.json
@@ -19,12 +23,34 @@ arm_file_search_depth: 3
 max_record_bytes: 4194304
 # Keys from job.json down to the verifier block that T3 writes: provider_id, model_id, route
 # (local | primary_cloud), calls_dispatched, calls_ok, arm_id, window_decision. When the block is
-# present it is the recorded route (checked against the profile); a primary_cloud route needs
-# calls_dispatched >= candidates and calls_ok >= 1. When it is absent the arm files name the
-# route and a Claude verifier FAILs verifier_calls_unattributed.
+# present it is the recorded route (checked against the profile). The local block (a Qwen
+# verifier) has arm_id and window_decision null and is proven by the verification timeline stage.
+# The primary_cloud block (the claude-api verifier) must carry the profile's own window
+# (claude.escalation.primary_vlm_arm arm_id and authorizing_decision, e.g. 439), no refusal,
+# calls_dispatched >= candidates, calls_ok >= 1 and a ledger_calls count (the arm ledger's own
+# per-job count) of at least calls_ok. Both bind environment.json config_file_sha256 to the
+# profile given. When the block is absent the arm files name the route and a Claude verifier
+# FAILs verifier_calls_unattributed.
 job_verifier_path:
   - record
   - verifier
+# Route A (decision 439 concept-pick arm; the route-A block of job.json, written only when the
+# profile declares the route-A stage under generation_pipeline.retrieval).
+# The keyword outcomes a run may carry
+# and still pass the route_a check; any other outcome of the closed vocabulary (job_cap,
+# reply_invalid, claude_error, binding_refused, ...) FAILs route_a_keyword_failed. Distinct, and
+# every entry must be a code of the route-A schema. Today's policy (Q3): the arm answered
+# (picked, picked_none, pick_ambiguous) or had nothing to pick from (pool_empty). With the stage off
+# the block must be absent and the check is not_applicable; an edit job is never run under it.
+route_a_accepted_outcomes:
+  - picked
+  - picked_none
+  - pick_ambiguous
+  - pool_empty
+# Route A on: the least number of keywords whose pick governed a sent reference (non-empty
+# bound_assets). Fewer FAILs route_a_vacuous (an all-pool_empty run, or a pick that bound nothing,
+# proves nothing about the arm). 0 disables the floor.
+route_a_min_bound_keywords: 1
 # Extra copy attempts when the knowledge store's database, WAL or shm files change while they are
 # copied (a concurrent knowledge job); still unstable after these attempts FAILs
 # store_copy_unstable. The live store is never opened.
