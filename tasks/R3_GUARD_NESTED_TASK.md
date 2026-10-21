@@ -118,7 +118,7 @@ All four proposals approved: overlapping entries form a union; wildcard-bearing 
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 |---|---|---|---|---|---|
-| Shell-write allowlist (entries may be nested) | `write_guard.allowed_dirs` in `tools/agent-workflow/guard_config.json:29` | `guard_config._relative_dir` inside `_list` (non-empty, unique, relative, forward slashes, no `.`/`..`/empty segment) | committed `[".tmp", "runs"]`; tests use `[".tmp", ".cache/tmp"]` | override: `test_nested_entry_alone_replaces_the_single_entries`, `test_overlapping_entries_form_a_union`, `test_entry_with_wildcard_stays_literal`, existing `test_override_allowed_dirs`; refusal: existing `test_guard_config.py` rows (empty, `..`, `.`, duplicate) and the `.tmp/agents` accept row at `:139` | configurable (no new setting) |
+| Shell-write allowlist (entries may be nested) | `write_guard.allowed_dirs` in `tools/agent-workflow/guard_config.json:29` | `guard_config._relative_dir` inside `_list` (non-empty, unique, relative, forward slashes, no `.`/`..`/empty segment) | committed `[".tmp", "runs"]`; tests use `[".tmp", ".cache/tmp"]` | override: `test_nested_entry_alone_replaces_the_single_entries`, `test_overlapping_nested_entries_form_a_union`, `test_regression_entry_with_wildcard_stays_literal`, existing `test_override_allowed_dirs`; refusal: existing `test_guard_config.py` rows (empty, `..`, `.`, duplicate) and the `.tmp/agents` accept row at `:139` | configurable (no new setting) |
 | `/` as the entry separator in `d.split("/")` | the same validation (`"\\" in value` refused) | enforced at load | n/a | refusal row above | protocol-bound |
 | `MKDIR_VERBS = {"mkdir", "md"}` | not a deployment choice | n/a | n/a | N-32..N-37 | protocol-bound (unchanged) |
 | `MAX_GLOB_MATCHES = 200` | unchanged | n/a | n/a | existing tests | safety-bound (unchanged) |
@@ -130,7 +130,7 @@ No new setting, no hidden default; the committed profile is unchanged.
 - **Work completed:** `PathPolicy` compares an allowlist entry as a whole component prefix; tests, mutants, lint, README.
 - **Result and evidence:** see Steps; 700 focused tests pass, 6/6 mutants killed.
 - **Important changes and reasons:** three first-component comparisons replaced by `_is_inside` / `_is_entry`; sweep found no other comparison (`tool_guard.py:322` is display only).
-- **Problems, risks and remaining work:** (a) `mkdir -p` of a nested entry may create an empty missing parent (approved, documented). (b) On POSIX the case mixes are refused (exact-case filesystem; also on a case-insensitive POSIX filesystem, fail-closed as before). (c) With overlapping entries, a wildcard directly in the nested entry takes the literal-directory path instead of the per-match check when the entry also lies inside a broader entry (same behaviour as any subdirectory of a broad entry today). (d) Linux CI not run from this worktree (worktrees never run the full suite); the hard-link and junction tests skip if the platform refuses the fixture. (e) Pre-existing mypy error in `process_guard.py:1171`, unrelated.
+- **Problems, risks and remaining work:** (a) `mkdir -p` of a nested entry may create an empty missing parent (approved, documented). (b) On POSIX the case mixes are refused (exact-case filesystem; also on a case-insensitive POSIX filesystem, fail-closed as before). (c) With overlapping entries, `_is_allowed_dir` is true for every entry, so a wildcard directly in a nested entry that also lies inside a broader entry (`.cache/tmp/*` under `[".cache", ".cache/tmp"]`) gets the per-match check (stricter than the literal-directory check; Sonnet differential: 18 combos newly blocked). A wildcard in a plain subdirectory of an entry (`.cache/tmp/sub/*`) still gets the literal-directory check, as before (pinned by `test_wildcard_in_a_subdirectory_takes_the_literal_directory_check`). The earlier wording of this note had it backwards (Gemini F-04, Sonnet note c). (d) Linux CI not run from this worktree (worktrees never run the full suite); the hard-link and junction tests skip if the platform refuses the fixture. (e) Pre-existing mypy error in `process_guard.py:1171`, unrelated.
 - **Not run:** Linux/Ubuntu run, full suite, `--hypothesis-profile=explore` on the end-to-end property (git per example; the placement property was explored).
 
 ## Handoff
@@ -139,3 +139,60 @@ No new setting, no hidden default; the committed profile is unchanged.
 - **What was already done:** see Steps.
 - **What the next agent must do:** two reviewers (high-risk); the PM commits. Files: `tools/agent-workflow/hooks/shell_targets.py`, `tools/agent-workflow/tests/test_write_guard_nested.py`, `tools/agent-workflow/README.md`, `tasks/R3_GUARD_NESTED_TASK.md`.
 - **What must not be repeated:** the nested-allow/baseline comparison, the mutant run and the lint run (all recorded above).
+
+## Sonnet review (fresh reviewer, single pass, dec. 112; diff `0769e30f..f27ffe00`, Windows, `.venv` Python 3.12)
+
+Step 0 (read-only role): unknowns were the junction/short-name/ADS directions and overlapping entries; finish line = no input admitted by the new code that is not strictly inside an entry (or mkdir of the entry), probes through the real hook, tests fail on the old source, README matches. Verdict: **READY**. No P0-P2.
+
+### Findings (all nonblocking)
+
+| # | Sev | Where | Input / observation | Impact and minimal fix | Evidence |
+|---|---|---|---|---|---|
+| 1 | P3 | `tests/test_write_guard_nested.py` (no test), `shell_targets.py:1921` | Mutant M7 (`_is_allowed_dir` returns `entry or inside`) survives 66/66: no test separates "wildcard directly in the entry" (per-match check) from "wildcard in a subdirectory of the entry" (literal-directory check). The behaviour is unchanged from the old code for single entries. | Test gap only. Fix: one case with a junction-to-outside child in `.cache/tmp/sub` and `rm .cache/tmp/sub/*`, pinning today's verdict. | reproduced (mutant run) |
+| 2 | P3 | README line 112 | With overlapping entries `[".cache", ".cache/tmp"]`, `rm -r .cache/tmp` is allowed (inside `.cache`), so "never an allowlisted directory itself" is not true for an entry that lies inside another. Old code gave the same verdict (`A`); documented union semantics. | Doc nit: add "(unless another entry covers it)". | reproduced (differential `.cache|.cache/tmp::rm::.cache/tmp` = A in old and new) |
+| 3 | P3 | task file, report (c) | The note says an overlapped nested entry "takes the literal-directory path". The code does the opposite: `_is_allowed_dir` is true for the nested entry, so the per-match check runs (stricter). Differential: 18 combos newly blocked, all `.cache/tmp/*` under `[".cache", ".cache/tmp"]`. | Wording only; behaviour is the safer one. | reproduced |
+
+### Probes through the real hook (`tool_guard.py --git-mode pm`, stdin JSON, rc 2 = block, fixture repo with config `[".tmp", ".cache/tmp"]`, junctions `.cache/tmp/lnk_parent`->`.cache`, `lnk_models`->`models`, `.tmp/j_parent`->`.cache`)
+
+49 commands, 0 mismatches. Blocked: `.cache/tmpx/f` (Bash, PS), `mkdir .cache` (Bash, PS, `New-Item -ItemType Directory`), `mkdir -p .cache/tmp/../zz`, `rm -rf`/`rmdir`/`mv` of the entry, `New-Item -ItemType File|Junction` at the entry, `.cache/tmp.`, `.cache./f`, `'.cache /f'`, ADS `.cache/tmp:s` and `.cache:s`, 8.3 `TMPX~1`/`CACHE~1`, all three junction escapes, `mkdir .tmp/j_parent`, `rm .cache/*`, `mkdir .cache/*`, `.cache/t[m]p/x`, `.cache/tm?`, `.cache/tmp/*/../../loose.txt`, `..` out of the entry, tracked `.cache/loose.txt`, `\\?\` and absolute parent paths, `cp x .cache`, `cp x .cache/tmp2`, `tee`, `bash -c` nested. Allowed: `mkdir -p .cache/tmp`, `New-Item -ItemType Directory -Path .cache -Name tmp`, `.cache/other/../tmp/ok.txt`, `.CACHE\TMP\ok.txt` (Windows), absolute entry path, `cp x .cache/tmp`, `.tmp/j_parent/tmp/ok.txt` (junction to the parent, resolves into the entry), `bash -c` into the entry.
+
+Differential (old module from `0769e30f` vs new, 35,448 `PathPolicy.check` verdicts over segments `.cache .tmp runs tmp tmpx other sub TMP .CACHE models * .. .` up to depth 3, verbs write/mkdir/rm, entry sets `[.tmp, runs]`, `[.cache/tmp]`, `[.tmp, .cache/tmp]`, `[.cache, .cache/tmp]`): 0 changes for single-segment entries; every newly allowed verdict is strictly inside an entry or a mkdir of the entry (including paths that Windows resolves to it, `tmp.` and `./`); none involves `*` or `..`.
+
+### Tests fail without the change, mutants (scratch copy, `-x -n 2`, `test_slot`)
+
+Baseline 66 passed; source hunk reverted: fails (2 failed in the first 15). Own mutants, all killed except M7: M1 `<`->`<=`; M2 first component only; M3 `_is_entry` accepts anything at or below an entry; M4 entries not case-folded (the Hypothesis placement property kills it); M5 mkdir branch ignores the verb; M6 entry truncated to its first component; M8 joined-string prefix; M9 last entry only. M7 survived (finding 1). The two properties state the invariant (proper component prefix / equality, independent list-slicing oracle; the end-to-end one checks `PathPolicy.check` against it on a real fixture). `--hypothesis-profile=explore` not run (author ran it for the placement property).
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| Prefix confusion, siblings, parent, entry itself | clean (probes, N-10..N-37) |
+| Case, separators, trailing dot/space, 8.3, ADS, Unicode | clean: realpath resolves to the entry or leaves a non-matching name; lookalikes stay one component |
+| `..`, junctions both directions | clean |
+| Wildcards in entry, parent, bracket, `..` after `*` | clean (finding 1 is a test gap only) |
+| `mkdir` / `-p` parents, `New-Item` forms | clean: plain `mkdir .cache` refused; only the entry itself is exempt, links and files are not |
+| Overlapping entries | union as documented (findings 2, 3) |
+| Config validation, other consumers | unchanged `_relative_dir` (no empty/`.`/`..`/backslash); `tool_guard.py:322` display only |
+| Docs | README line matches the code except finding 2 |
+| Lifecycle | no process left; scratch removed |
+| Not run | Linux CI, full suite, `ruff`/`mypy` (author ran once), explore profile |
+
+## Fix round 1 (tests and docs only; source unchanged; decisions 112, 130; user decision 432(1))
+
+Fresh implementer; Windows, `.venv` Python 3.12; four `step.ps1` processes were running, so one worker (no `-n 2`).
+
+| Finding | Fix | Evidence |
+|---|---|---|
+| Gemini F-01 (P2) | `test_overlapping_nested_entries_form_a_union` uses `[".cache/tmp", ".cache/tmp/sub"]` (12 rows) | fails on the old code |
+| Gemini F-02 (P2) | `NoGitPolicy` (labelled test double: `_tracked` and `_worktree_paths` answer "nothing") for the end-to-end property; no git per example | `--hypothesis-profile=explore`, 2000 examples each, both properties: 2 passed (7.5 s) |
+| Gemini F-03 (P3) | generator: upper-case segments, verbs `write rm mkdir md`, optional leaf (entry-level targets); oracle: inside, or entry under a mkdir verb | explore passed |
+| Gemini F-04, Sonnet c | note (c) corrected above | n/a |
+| Gemini F-05 (P3) | `test_regression_*` names and docstrings for the tests that pass on the old code | 3 pass on the old code |
+| Gemini F-06 (P3) | `tool_guard.py:322` unchanged: display only, wording is clear | n/a |
+| Sonnet P3 (M7) | `test_wildcard_in_a_subdirectory_takes_the_literal_directory_check`: fixture gets a hard link `.cache/tmp/sub/hard_sub.txt`; `rm .cache/tmp/sub/*` is A with `[".cache/tmp"]`, B once `sub` is itself an entry. N-57 already pinned `.cache/tmp/sub/*.log`. | M7 mutant (`_is_allowed_dir` accepts entry or inside): 1 failed, 68 passed, killed; fails on the old code |
+| Sonnet P3 (README) | line 112: an entry inside another entry is covered by the outer one | n/a |
+
+Finding while running the old copy: the former overlap test (`[".cache", ".cache/tmp"]`) did NOT pass on the old code as Gemini F-01 states: its `mkdir .cache/tmp` row failed there (an ordinary write below `.cache`, refused on the tracked file inside the entry). Split into `test_mkdir_of_an_entry_that_a_broader_entry_covers` (fails on old) and `test_regression_overlap_with_a_single_component_entry` (4 rows, passes on old).
+
+Old code (`0769e30f` `shell_targets.py` in a copy under `.tmp/`): 25 failed, 44 passed of 69. Failures: 14 `test_nested_entry` cases, `test_case_and_separator_mixes` x4, `test_mixed_separators_exact_case`, `test_nested_entry_alone_replaces_the_single_entries`, `test_overlapping_nested_entries_form_a_union`, the M7 test, `test_mkdir_of_an_entry_that_a_broader_entry_covers`, `test_check_allows_iff_strictly_inside_an_entry` and `test_placement_property` (the latter only because `_is_inside` and `_is_entry` do not exist there). New code: 69 passed.
+`ruff format --check tools/agent-workflow`: `50 files already formatted` (after `ruff format` of the new test file); `ruff check tools/agent-workflow`: `All checks passed!`. mypy `not_run` (tests-only change; the one earlier mypy run is recorded above).
