@@ -330,3 +330,63 @@ No retained literal is classified `defect`. `require_enhancement: false` still s
 **Configuration audit (delta):** `expected_concepts` (validated tuple, example `[]`, override tests `test_expected_concepts_are_matched_only_when_the_record_names_them`, refusals in `test_config_refusals`; configurable); the T3 key names, the two route tokens and `primary_cloud` rule are `protocol-bound` (PM contract). No literal is `defect`.
 
 **Not run:** full suite; hand probes (same bytes of the records; only the config gained a required field, so rerunning them would add nothing; the example profile still loads, `test_repo_shipped_example_config_loads`).
+
+## Sonnet delta re-review (fresh reviewer, read-only on code; delta `2f5d1abd..e6ed14d4`; decisions 112(4), 130, 432(2))
+
+**Step 0 (read-only role):** unknowns: whether the Hypothesis property states the PASS-side invariant, whether the drop table is closed, whether the T3 block and `expected_concepts` rules hold. Plan: read the delta, check the table against `generation_references.py`, mutate every field of 10 PASS baselines (probe), 3 own mutants, no code edit. Finish line: finding-by-finding verdict, new findings, coverage table.
+
+**Verdict: READY.** F1-F11 are fixed with no P0-P2 left; six new P3 (G1-G6), none lets a premise listed in the review brief go unproven on the real records or the shipped profiles.
+
+### Previous findings
+
+| # | Fixed? | Evidence |
+|---|---|---|
+| F1 | fixed | `detect_kind` (`preflight_check.py:686-706`) takes positive markers only; neither or both is `job_kind_unknown`, an unknown kind switches no check off (`evaluate` 727-730). A real generation `job_document` has no `candidate_review_mode` (`run_generation_e2e.py:676-692`), `edit_job_document` has no `record` (1148-1160), so the two markers do not collide on real records. Mutant D (kind ignores `candidate_review_mode`) killed |
+| F2 | fixed | loss-class drops are looked up although `sent` is non-empty (497-527), `references_partial`; an asset also sent is not missing (485-486) |
+| F3 | fixed | `asset_not_in_store`, `store_empty`, `store_has_no_approved_assets`, `store_scan_incomplete` (505, 533-541); copy bounded by `range(retries + 1)` with `retries` = `store_copy_retries` (`ge=0`, example 2, `main` passes it at 929), then `store_copy_unstable` (827-848); live file never opened |
+| F4 | fixed | `DROP_OUTCOMES` has 6 deliberate + 12 loss = 18 tokens = `AllocationOutcome` (`generation_references.py:74-96`) minus `sent`; emission lines 737-741, 764-768, 808, 815, 817, 831, 845, 851, 870-872, 905-912 (and 100-103, 112-116) checked in source. `_proof_cap` is sound: `trim.limit` is `bundle.cap` = the allocator cap (`:932`, `:1026`), and `dropped_by_cap` is emitted only when `len(sent) >= cap` (`:850-851`); `limit=None` is unproven |
+| F5 | fixed | unit is the asset; `_concept_count_detail` (400-422), `merged_retrieval.status == "ok"` is a real token (`merged_concept_source.py:320`); see G4 for the residual value gap |
+| F6 | fixed | `no_candidates` (645-646) |
+| F7 | fixed | no ledger fallback; block rules 647-664; `claude-api` without a block FAILs (679-682). See G3 |
+| F8-F11 | fixed | `_need_hash`, `job_id` and terminal-trim binding, named read limits, duplicate YAML key refusal (see G5 for a cyclic alias) |
+
+### New findings (all P3)
+
+| # | Where | Input -> observed vs expected | Fix | Evidence |
+|---|---|---|---|---|
+| G1 | `test_r3_e2e_preflight.py:1484-1580` | The property starts only from the 3 FAIL baselines, mutates by delete/rename only (no null, no type change) and asserts the failing check stays failing. It is the monotonic "FAIL never becomes PASS", not "PASS only when every premise is proven": no PASS baseline, and none of the baselines reaches the T3 block, the deliberate proofs or the merged concept count. `sampled_from` draws 300 times with replacement from 372 mutations (about 55% distinct coverage per derandomized run). A finite list is a `parametrize`, not a property | Parametrize all 372 (cheap), add PASS baselines (good local, cloud block, cap, cloud destination, conflict, zero concept) with null/str/int/negative/bool/empty ops, and assert the set of fields whose mutation still PASSes equals a reviewed allowlist of unread fields | reproduced: `.tmp/r3-review2/passside.py` (10 PASS baselines x every field x 10 ops) found G2-G4; `probe2.py` printed `MUTATIONS 372` |
+| G2 | `preflight_check.py:588-603` | With a job block present the arm and environment files are never read: `environment.json` with another or no `config_file_sha256`, or no arm file at all, still PASSes (probe Q4, Q4b). `profile_not_the_run_profile` (the guard the first review called right) vanishes once T3 writes the block. Both haiku and qwen profiles use the same `./data/knowledge/knowledge.sqlite3`, so no wrong verdict on today's profiles | Check the environment digest whenever the environment file exists (or require it) in block mode too | reproduced (Q4, Q4b) |
+| G3 | `:593-603`, `:647-664` | Block value domain: `window_decision: null` or any value passes (Q3, "present" only); `calls_ok=9 > calls_dispatched=2` passes (Q2); `record.generation.produced=-3` passes on the cloud route (Q6); provider `qwen` with route `primary_cloud` and no verification stage passes (Q5), the route is not bound to the provider (only claude-api + local is refused) | `window_decision` non-null and non-empty (or a configured allowlist; ask PM what it holds), `calls_ok <= calls_dispatched`, `produced >= 0`, `primary_cloud` requires `CLAUDE_VERIFIER` | reproduced (Q2, Q3, Q5, Q6) |
+| G4 | `:407-422` | Zero-concept proof: `merged_vlm.retrieval.sent = -1` PASSes (Q8); `merged_vlm.failure = "plan_untrusted"` with retrieval `ok` and `sent 0` PASSes (Q7). Both read "zero concepts" from a value that does not say so | `concepts == 0` exactly and `merged.failure is None` | reproduced (Q7, Q8); the failure/status co-occurrence is reasoned |
+| G5 | `:304-312` `_repeats_a_key` | A self-referential alias (`allowed_prompt_reasons: &x [*x]`) raises `RecursionError`, not `ToolError`; `main` dies with a traceback and exit 1, which reads as FAIL, not "gate cannot run" (2). Operator-owned file | catch `RecursionError` (or refuse any alias node) and raise `preflight_config_unreadable` | reproduced (`probe3.py`) |
+| G6 | `:846` and `:275-285` | Mutant A (drop the copied-size equality) and B (`_find_path` ignores a non-mapping parent) both survive 136 tests. A: `before == after` already implies the copy was made from stable sources, so the clause is dead or untested. B: unreachable with the shipped `record.verifier` path (parent already validated), reachable with a deeper configured path | delete the clause or give it a test; add a test for a configured path through a string | reproduced (mutants A, B) |
+
+Nonblocking: the sent-only and the known-limitation paths are as documented; `dropped_generator_reference_limit` as `loss` can false-FAIL a job with more references than the generator accepts (PM-accepted classification).
+
+### Mutants of my own (scratch copy, `test_slot -n 2`, focused file)
+
+| Mutant | Result |
+|---|---|
+| A copied-size check removed | SURVIVED (G6) |
+| B `_find_path` non-mapping parent returns "absent" | SURVIVED (G6) |
+| C concept count above zero accepted (`concepts > 0 and False`) | killed: `test_concept_count_alone_never_proves_that_no_asset_was_found` |
+| D `candidate_review_mode` ignored by `detect_kind` | killed: `test_edit_records_skip_only_the_declared_checks` |
+
+Under the two survivors the file ran `136 passed`; the unmutated file was not run separately; ruff, mypy and the author's 14 mutants not rerun (no suspicion).
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Field removal / rename on PASS baselines | no premise field survives (kind markers, trim, hashes, `job_id`, terminal trim, store facts, verifier identity, timeline stage); survivors are unread fields only (`state`, `generation.requested`, `lineage.origin`, `timeline.0`, `claude_job_escalation`, `deliverable_kind`) plus G2 |
+| null / type change on PASS baselines | G3, G4 value gaps; every other typed read refuses (`_need_type` rejects bool) |
+| Drop-outcome table closed | yes, 18 of 18, sources cited above |
+| `expected_concepts` | required, `[]` allowed, blank, duplicate, non-list refused; unmatched FAILs after loss/store problems; matched only from `dropped` keyword ids (known limitation) |
+| T3 block keys | all 7 required, types and route checked, ids equal to the profile; G2, G3 |
+| Store-copy retry | bounded by configured `store_copy_retries`, refused after; live DB never opened; concurrent-writer probe `not_run` |
+| Hypothesis property | G1 |
+| Edit path | an edit job still FAILs the verifier on missing `record` (unchanged) |
+| Config / literals | example loads, `expected_concepts` and retries validated; G5 |
+| Not run | ruff, mypy, full suite, author mutants, concurrent-writer probe |
+
+Scratch removed; kept (small): `.tmp/r3-review2/{passside.py,probe2.py,probe3.py,mutate.py,passside.out}`.
