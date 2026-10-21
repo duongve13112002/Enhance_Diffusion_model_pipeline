@@ -335,11 +335,17 @@ def reference_outcome(targets: Iterable[str], record: MergedConceptEvidence) -> 
     the same drop.
     """
 
-    outcomes = {target_outcome(target, record) for target in targets}
-    if not outcomes:
+    return combine_outcomes({target_outcome(target, record) for target in targets})
+
+
+def combine_outcomes(outcomes: Iterable[str]) -> TargetOutcome:
+    """The one outcome of a reference whose records have these outcomes (none: ``unbound``)."""
+
+    found = set(outcomes)
+    if not found:
         return "unbound"
     for name in _OUTCOME_SEVERITY:
-        if name in outcomes:
+        if name in found:
             return cast(TargetOutcome, name)
     return "keep"
 
@@ -375,6 +381,7 @@ __all__ = [
     "RuleVerdict",
     "TargetOutcome",
     "check_escalation_label",
+    "combine_outcomes",
     "edit_reason_for",
     "expected_drop_code",
     "owners_of",

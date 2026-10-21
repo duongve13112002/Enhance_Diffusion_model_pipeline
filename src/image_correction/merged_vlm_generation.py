@@ -14,6 +14,7 @@ composition, image index tokens, ledger equivalence) before the generator may se
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -33,6 +34,7 @@ from image_correction.merged_vlm_service import (
 )
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_planner import PlannerProviderDescriptor
+from image_correction.route_a_evidence import RouteAPick
 
 # Protocol-bound: the job-record key of the merged stage observation.
 RECORD_KEY: Final = "merged_vlm"
@@ -187,13 +189,24 @@ class MergedGenerationStep:
         )
 
     def apply(
-        self, plan: MergedGenerationPlan, bundle: GenerationReferenceBundle
+        self,
+        plan: MergedGenerationPlan,
+        bundle: GenerationReferenceBundle,
+        route_a: Sequence[RouteAPick] | None = None,
     ) -> GenerationReferenceBundle:
-        """Drop the references whose concept is not kept; a failed call drops every one."""
+        """Drop the references whose concept is not kept; a failed call drops every one.
+
+        ``route_a`` are the experimental route-A picks (R3-ROUTE-A-W2), bound as explicit rows;
+        None keeps the merged survival rule exactly.
+        """
 
         inputs = self._concepts.generation_inputs(bundle=bundle, concepts=plan.concepts)
         return apply_concepts_to_bundle(
-            bundle, plan.outcome.call, rule_net=inputs.rule_net, binding=inputs.binding
+            bundle,
+            plan.outcome.call,
+            rule_net=inputs.rule_net,
+            binding=inputs.binding,
+            route_a=route_a,
         )
 
 

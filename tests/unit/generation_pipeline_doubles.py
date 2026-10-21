@@ -28,6 +28,7 @@ from image_correction.generation_acceptance import (
     GenerationReferenceItem,
     accept_generation_candidates,
 )
+from image_correction.generation_concept_selection import ConceptSelection
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
 from image_correction.generation_pipeline import (
     GeneratedChunk,
@@ -150,6 +151,11 @@ class ScriptedStages:
         self.count_gate: GenerationCountGate | None = None
         # Labelled double: the verifier record a real route would give each job.
         self.verifier_records: dict[str, Mapping[str, Any]] = {}
+        # Labelled doubles of the R3-ROUTE-A-W2 stage: the picks a route would have made, a
+        # behaviour run at its start, and the record a real stage would have left per job.
+        self.concept_selection: ConceptSelection | None = None
+        self.on_select: Callable[[StageContext], Any] | None = None
+        self.concept_records: dict[str, Mapping[str, Any]] = {}
         self.calls: dict[str, list[Any]] = {}
 
     def _log(self, name: str, context: StageContext | None = None) -> None:
@@ -209,6 +215,14 @@ class ScriptedStages:
             )
         return PlanOutcome(ledger, keyword_set, "qwen", "qwen-planner")
 
+    async def select_concepts(self, context: StageContext, plan: PlanOutcome) -> ConceptSelection:
+        self._log("select_concepts", context)
+        await self._behave(self.on_select, context)
+        return self.concept_selection or ConceptSelection({})
+
+    def concept_selection_record(self, job_id: str) -> Mapping[str, Any] | None:
+        return self.concept_records.get(job_id) or self.concept_records.get("*")
+
     def retrieve(
         self,
         context: StageContext,
@@ -232,6 +246,7 @@ class ScriptedStages:
             generator_max_reference_images=generator_max_reference_images,
             cloud_route=False,
             cancelled=context.cancelled,
+            picks=() if plan.concept_selection is None else plan.concept_selection.route_a_picks(),
         )
 
     def verify_references(
