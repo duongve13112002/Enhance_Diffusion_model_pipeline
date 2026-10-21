@@ -1452,13 +1452,26 @@ def _carries_credential(text: str, forms: Sequence[str]) -> bool:
     return any(form in lowered or form in decoded for form in forms)
 
 
-def _forwarded_headers(headers: Any, forms: Sequence[str]) -> list[tuple[str, str]] | None:
-    """Keep the allowlisted response headers, or ``None`` when one of them is malformed."""
+def _forwarded_headers(
+    headers: Any,
+    forms: Sequence[str],
+    declared: Mapping[str, re.Pattern[str]] | None = None,
+) -> list[tuple[str, str]] | None:
+    """Keep the allowlisted response headers, or ``None`` when one of them is malformed.
+
+    ``declared`` is the caller's extra allowlist (lowercase name -> full-match value
+    pattern); a declared header must match its pattern and carry no credential, else the
+    whole response is refused. The default (none) forwards the fixed set only.
+    """
 
     kept: list[tuple[str, str]] = []
     for name, value in headers.multi_items():
         lowered = name.lower()
-        if lowered == _REQUEST_ID_HEADER:
+        if declared is not None and lowered in declared:
+            if _carries_credential(value, forms) or declared[lowered].fullmatch(value) is None:
+                return None
+            kept.append((lowered, value))
+        elif lowered == _REQUEST_ID_HEADER:
             usable = _REQUEST_ID_PATTERN.fullmatch(value) and not _carries_credential(value, forms)
             kept.append((lowered, value if usable else _UNRECOGNIZED_REQUEST_ID))
         elif lowered in _FORWARDED_RESPONSE_HEADERS:
@@ -1620,7 +1633,13 @@ def _transport_tracing_enabled() -> bool:
 
 
 def _boundary_transport(
-    http: Any, inner: Any, secrets: Sequence[str], *, error_bodies: bool, max_body_bytes: int
+    http: Any,
+    inner: Any,
+    secrets: Sequence[str],
+    *,
+    error_bodies: bool,
+    max_body_bytes: int,
+    declared_headers: Mapping[str, re.Pattern[str]] | None = None,
 ) -> Any:
     """Wrap ``inner`` so the endpoint's untrusted response is reduced before any library.
 
@@ -1636,11 +1655,17 @@ def _boundary_transport(
     Every failure of the head or the body (redirect, malformed head, illegal chunk, truncated
     or oversized body, invalid encoding, timeout) is a fixed refusal raised outside any
     exception handler, so no credential-bearing exception is kept as a cause or context. The
-    inner stream is closed on every exit, cancellation included. ``http`` is ``httpx`` or
-    ``httpx2``.
+    inner stream is closed on every exit, cancellation included. ``declared_headers`` is the
+    caller's explicit extra response-header allowlist (lowercase name -> full-match value
+    pattern, none by default); a name already in the fixed set is refused. ``http`` is
+    ``httpx`` or ``httpx2``.
     """
 
     forms = _credential_forms(secrets)
+    declared = {name.lower(): pattern for name, pattern in (declared_headers or {}).items()}
+    fixed = _FORWARDED_RESPONSE_HEADERS | {_REQUEST_ID_HEADER}
+    if declared.keys() & fixed:
+        raise ValueError("a declared response header is already in the fixed set")
 
     class BoundaryTransport(http.BaseTransport):  # type: ignore[misc]
         def handle_request(self, request: Any) -> Any:
@@ -1659,7 +1684,7 @@ def _boundary_transport(
             headers: list[tuple[str, str]] | None = None
             if status < 300:
                 try:
-                    headers = _forwarded_headers(response.headers, forms)
+                    headers = _forwarded_headers(response.headers, forms, declared)
                 except BaseException:
                     # Nothing owns the stream yet; release it before the error propagates.
                     _close_quietly(stream)

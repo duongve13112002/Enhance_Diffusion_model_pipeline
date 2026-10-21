@@ -135,6 +135,13 @@ STOP_SUFFIX = ".stop"  # Launcher-child control protocol.
 # convention (`Bearer <key>`), see `editor_service.create_editor_app`.
 RAW_KEY_SERVICES = frozenset({"sam3", "editor"})
 BEARER_ROUTES = frozenset({("editor", IMAGES_EDIT_PATH)})
+# Protocol-bound: the one header a keyed exchange may add to the request and read back from the
+# response (the embedding role, ``query-v1`` or ``document-v1``; the client compares the exact
+# value). Anything else is refused before the exchange, so ``extra_headers`` can never replace
+# ``Authorization``, ``Content-Type`` or a hop-by-hop header.
+ROLE_HEADER_NAME = EMBEDDING_INPUT_KIND_HEADER.lower()
+ROLE_HEADER_VALUE = re.compile(r"[a-z]{1,16}-v[0-9]{1,3}")
+ROLE_RESPONSE_HEADERS: Mapping[str, re.Pattern[str]] = {ROLE_HEADER_NAME: ROLE_HEADER_VALUE}
 Reason = Literal[
     "setup_refused",
     "credential_permissions_refused",
@@ -1395,6 +1402,7 @@ class Runtime(Protocol):
         data: bytes | None = None,
         content_type: str | None = None,
         extra_headers: Mapping[str, str] | None = None,
+        read_response_headers: Mapping[str, re.Pattern[str]] | None = None,
         response_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]: ...
     def plaintext_refused(self, service: str, timeout: float) -> bool: ...
@@ -1504,10 +1512,18 @@ class SystemRuntime:
         data: bytes | None = None,
         content_type: str | None = None,
         extra_headers: Mapping[str, str] | None = None,
+        read_response_headers: Mapping[str, re.Pattern[str]] | None = None,
         response_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        # ``extra_headers`` ride the request; ``response_headers`` (an out-parameter, so the
-        # return shape every runtime shares stays unchanged) receives the response headers.
+        # ``extra_headers`` ride the request; ``read_response_headers`` declares the response
+        # headers the caller needs beyond the boundary's fixed set (none by default, so the
+        # boundary behaves as before); ``response_headers`` (an out-parameter, so the return
+        # shape every runtime shares stays unchanged) receives what the boundary forwarded.
+        for name, value in (extra_headers or {}).items():
+            if name.lower() != ROLE_HEADER_NAME or ROLE_HEADER_VALUE.fullmatch(value) is None:
+                raise LauncherError("setup_refused")
+        if any(name.lower() != ROLE_HEADER_NAME for name in (read_response_headers or {})):
+            raise LauncherError("setup_refused")
         token = (
             "B3-deliberately-wrong-dummy-token-000000000000"
             if wrong_key
@@ -1530,6 +1546,7 @@ class SystemRuntime:
             secret_values,
             error_bodies=True,
             max_body_bytes=MAX_RESPONSE_BYTES,
+            declared_headers=read_response_headers,
         )
         try:
             with httpx.Client(
@@ -1770,6 +1787,7 @@ def qualify_embedding(
                     data=payload,
                     content_type="application/json",
                     extra_headers=extra_headers,
+                    read_response_headers=None if extra_headers is None else ROLE_RESPONSE_HEADERS,
                     response_headers=response_headers,
                 )
             except LauncherError as error:
@@ -1801,17 +1819,15 @@ def qualify_embedding(
             if abort_flag.is_set():
                 raise concurrent.futures.CancelledError
             # The profile's policy selects the only probe that can qualify it (as in
-            # external_embedding_probe); an unknown policy is refused, never defaulted.
-            policy = config.backend_extension_policy
-            if policy == "forbid":
+            # external_embedding_probe). The policy is a two-value Literal, so a loaded profile
+            # has no third case; ``probe_roles`` itself refuses any policy but its own.
+            if config.backend_extension_policy == "forbid":
                 return client.probe(
                     ("B3 lease observation",), backend_revision=external.backend_revision
                 )
-            if policy == "input_kind_header_v1":
-                return client.probe_roles(
-                    ("B3 lease observation",), backend_revision=external.backend_revision
-                )
-            raise ProbeRefusedError("settings_refused")
+            return client.probe_roles(
+                ("B3 lease observation",), backend_revision=external.backend_revision
+            )
         finally:
             client.close()
 
