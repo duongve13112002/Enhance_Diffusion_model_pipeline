@@ -332,7 +332,11 @@ IMPLEMENTATION_FILES = (
     # merged edit step import.
     "concept_catalog.py",
     "concept_model_pool.py",
+    "concept_pool_binding.py",
+    "concept_pool_contracts.py",
     "concept_pool_loaders.py",
+    "concept_pool_scoring.py",
+    "concept_pool_service.py",
     "concept_pool_stack.py",
     "concept_retrieval_client.py",
     "concept_retrieval_contracts.py",

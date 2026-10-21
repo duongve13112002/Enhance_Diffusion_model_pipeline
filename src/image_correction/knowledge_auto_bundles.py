@@ -112,7 +112,14 @@ AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-re
 # keeps only candidates with a concept label or alias of that key. v1 stays accepted and
 # its request digest bytes are unchanged.
 AUTO_BUNDLE_REQUEST_VERSION_V2: Literal["auto-bundle-request-v2"] = "auto-bundle-request-v2"
-AutoBundleRequestVersion = Literal["auto-bundle-request-v1", "auto-bundle-request-v2"]
+# v3 (R3-ROUTE-A W1): a keyword may also carry a ``concept_id`` and the ``pool_sha256`` of the
+# ``concept-pool-v1`` result that offered it. The service then resolves that keyword over the
+# assets it recorded for that concept and skips only the keyword's cosine floor; every other
+# gate still runs. v3 keeps v2's name key; v1 and v2 stay accepted with their digest bytes.
+AUTO_BUNDLE_REQUEST_VERSION_V3: Literal["auto-bundle-request-v3"] = "auto-bundle-request-v3"
+AutoBundleRequestVersion = Literal[
+    "auto-bundle-request-v1", "auto-bundle-request-v2", "auto-bundle-request-v3"
+]
 # v3 (GEN-PIPELINE PM-1): every entry's rights block carries the licence id, the rights
 # holder and the attribution duties. A v2 peer cannot parse a v3 bundle and the reverse
 # (``extra="forbid"``), so the version names the schema and a mismatch is refused precisely.
@@ -150,6 +157,9 @@ _MAX_QUERY_INPUT_CHARACTERS = KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
 _MAX_FACET_VALUE_CHARACTERS = 1_024
 _MAX_REQUEST_KEYWORDS = 256
 _MAX_REASON_CODES = 64
+# Protocol-bound: the concept id and digest alphabets of ``concept-pool-v1`` (exact, ASCII only).
+_CONCEPT_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+_POOL_SHA256_PATTERN = r"^[0-9a-f]{64}$"
 # Protocol-bound: licence attribution duties one frozen rights policy may carry.
 _MAX_ATTRIBUTION_DUTIES = 32
 # Safety-bound: categories a normalized key can never contain. Unassigned, private-use
@@ -215,6 +225,20 @@ class AutoBundleKeyword(_AutoModel):
         max_length=MAX_NAME_KEY_CHARACTERS,
         exclude_if=lambda value: value is None,
     )
+    # v3 only: the concept the pool route offered for this keyword and the digest of that pool
+    # result. Both or neither; absent from the serialized form when None.
+    concept_id: str | None = Field(
+        default=None, pattern=_CONCEPT_ID_PATTERN, exclude_if=lambda value: value is None
+    )
+    pool_sha256: str | None = Field(
+        default=None, pattern=_POOL_SHA256_PATTERN, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_concept_binding(self) -> AutoBundleKeyword:
+        if (self.concept_id is None) != (self.pool_sha256 is None):
+            raise ValueError("a concept id and the digest of its pool result travel together")
+        return self
 
 
 class AutoBundleRequest(_AutoModel):
@@ -232,6 +256,10 @@ class AutoBundleRequest(_AutoModel):
             keyword.name_key is not None for keyword in self.keywords
         ):
             raise ValueError("a name key needs auto-bundle-request-v2")
+        if self.request_version != AUTO_BUNDLE_REQUEST_VERSION_V3 and any(
+            keyword.concept_id is not None for keyword in self.keywords
+        ):
+            raise ValueError("a concept id needs auto-bundle-request-v3")
         return self
 
 
@@ -242,8 +270,11 @@ class NormalizedKeyword:
     requirement_id: str
     query_text: str
     facets: tuple[tuple[str, str], ...]
-    # ``name-key-v1`` key the candidates' concept labels must equal (v2 only).
+    # ``name-key-v1`` key the candidates' concept labels must equal (v2 and v3).
     name_key: str | None = None
+    # The pool-offered concept and the digest of the pool result that offered it (v3 only).
+    concept_id: str | None = None
+    pool_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,6 +487,15 @@ class AutoKeywordResolution(_AutoModel):
         max_length=MAX_NAME_KEY_CHARACTERS,
         exclude_if=lambda value: value is None,
     )
+    # The concept this keyword was resolved over (request v3) and the pool result that offered
+    # it, echoed. Absent (and outside the digest) when None, so a v1 or v2 bundle keeps its
+    # digest. For such a keyword ``above_threshold_count`` counts the concept's candidates.
+    concept_id: str | None = Field(
+        default=None, pattern=_CONCEPT_ID_PATTERN, exclude_if=lambda value: value is None
+    )
+    concept_pool_sha256: str | None = Field(
+        default=None, pattern=_POOL_SHA256_PATTERN, exclude_if=lambda value: value is None
+    )
 
 
 class AutoProjectionEntry(_AutoModel):
@@ -656,6 +696,8 @@ def normalize_auto_bundle_request(
                 query_text=query,
                 facets=tuple(sorted(facets.items())),
                 name_key=key,
+                concept_id=keyword.concept_id,
+                pool_sha256=keyword.pool_sha256,
             )
         )
     return tuple(normalized)
@@ -666,7 +708,9 @@ def auto_bundle_request_sha256(
 ) -> str:
     """The request digest the service stores and the client recomputes (ATK-ID-01).
 
-    A v1 request hashes exactly the fields it always did; v2 adds each keyword's name key.
+    A v1 request hashes exactly the fields it always did; v2 adds each keyword's name key; v3 adds
+    the name key, the concept id and the pool digest (so a changed concept is a changed request,
+    an idempotency conflict and a different bundle).
     """
 
     items: list[dict[str, object]] = []
@@ -676,8 +720,14 @@ def auto_bundle_request_sha256(
             "query_text": keyword.query_text,
             "facets": [list(facet) for facet in keyword.facets],
         }
-        if request.request_version == AUTO_BUNDLE_REQUEST_VERSION_V2:
+        if request.request_version in (
+            AUTO_BUNDLE_REQUEST_VERSION_V2,
+            AUTO_BUNDLE_REQUEST_VERSION_V3,
+        ):
             item["name_key"] = keyword.name_key
+        if request.request_version == AUTO_BUNDLE_REQUEST_VERSION_V3:
+            item["concept_id"] = keyword.concept_id
+            item["pool_sha256"] = keyword.pool_sha256
         items.append(item)
     return hashlib.sha256(
         canonical_json_bytes(
@@ -723,6 +773,23 @@ def rank_scored_records(
     )
 
 
+def concept_candidates(
+    ranked: Sequence[ScoredRetrievalRecord], allowed_assets: frozenset[str]
+) -> tuple[ScoredRetrievalRecord, ...]:
+    """The ranked records of the bound concept's assets (the request-v3 candidate pool).
+
+    Allowlist invariant (R3-ROUTE-A W1): a record enters the concept path only when its asset id
+    is one the knowledge service itself recorded for an ok pool result of this principal, job and
+    keyword. The cosine floor is the only rule skipped; every record returned here still passes
+    every gate of ``_gate_candidate`` and the blob checks, and nothing outside the allowlist can
+    be added by a score.
+    """
+
+    return tuple(
+        item for item in ranked if item.record.candidate.reference_asset_id in allowed_assets
+    )
+
+
 def resolve_keyword(
     keyword: NormalizedKeyword,
     scored: Sequence[ScoredRetrievalRecord],
@@ -731,12 +798,17 @@ def resolve_keyword(
     policy: AutoSelectionPolicy,
     evaluated_at: datetime,
     blob_verdict: BlobVerifier,
+    allowed_assets: frozenset[str] | None = None,
 ) -> AutoKeywordResolution:
     """Select at most k gated, above-threshold candidates for one keyword.
 
     The pool is every record whose raw cosine reaches the threshold, in rank order, and
-    at most its first ``candidate_window`` entries are evaluated. The top entry is the
-    first gate-accepted candidate whose blob is within the configured size bounds. The
+    at most its first ``candidate_window`` entries are evaluated. A request-v3 keyword with a
+    ``concept_id`` instead takes every record of the bound concept's ``allowed_assets`` in the
+    same rank order, with no cosine floor; a concept with no record in the snapshot is refused
+    (``concept_assets_not_indexed``) and one whose records all fail a gate ends
+    ``no_match_above_threshold`` with each drop recorded, never a cosine fallback. The top entry
+    is the first gate-accepted candidate whose blob is within the configured size bounds. The
     next k-1 gate-accepted candidates are its extras: if any has another identity, every
     extra is clamped (recorded, never fetched); otherwise each extra's blob is fetched,
     and an extra over a size bound is dropped and not replaced (decision D7). Every
@@ -745,7 +817,24 @@ def resolve_keyword(
 
     evaluated_at = _utc(evaluated_at, "evaluation time")
     ranked = rank_scored_records(scored)
-    pool = tuple(item for item in ranked if item.raw_cosine >= policy.min_dense_cosine)
+    if keyword.concept_id is None:
+        if allowed_assets is not None:
+            raise AutoBundleError(
+                500, "auto_bundle_concept_unexpected", "A keyword without a concept has assets."
+            )
+        pool = tuple(item for item in ranked if item.raw_cosine >= policy.min_dense_cosine)
+    else:
+        if allowed_assets is None:
+            raise AutoBundleError(
+                500, "auto_bundle_concept_unbound", "A concept keyword has no recorded assets."
+            )
+        pool = concept_candidates(ranked, allowed_assets)
+        if not pool:
+            raise AutoBundleError(
+                409,
+                "concept_assets_not_indexed",
+                f"Keyword {keyword.requirement_id} names a concept with no record in the snapshot.",
+            )
     window = pool[: policy.candidate_window]
     stated = dict(keyword.facets)
     horizon = evaluated_at + timedelta(seconds=policy.min_rights_validity_seconds)
@@ -796,6 +885,8 @@ def resolve_keyword(
         query_text=keyword.query_text,
         stated_facets=keyword.facets,
         name_key=keyword.name_key,
+        concept_id=keyword.concept_id,
+        concept_pool_sha256=keyword.pool_sha256,
         status="matched" if entries else "no_match_above_threshold",
         entries=entries,
         drops=tuple(drop for _, drop in sorted(drops, key=lambda item: item[0])),
@@ -1341,6 +1432,8 @@ def _validate_resolution(bundle: AutoReferenceBundle, keyword: AutoKeywordResolu
     vlm_use = destination_vlm_use(bundle.destination)
     if (keyword.status == "matched") != bool(keyword.entries):
         raise ValueError("keyword status does not match its entries")
+    if (keyword.concept_id is None) != (keyword.concept_pool_sha256 is None):
+        raise ValueError("a concept keyword records its concept and its pool digest together")
     if len(keyword.entries) > threshold.per_keyword_max_references:
         raise ValueError("keyword keeps more references than its configured k")
     if tuple(entry.rank for entry in keyword.entries) != tuple(range(1, len(keyword.entries) + 1)):
@@ -1370,7 +1463,9 @@ def _validate_resolution(bundle: AutoReferenceBundle, keyword: AutoKeywordResolu
             or entry.candidate.requirement_id != keyword.requirement_id
         ):
             raise ValueError("a bundle entry is bound to another requirement")
-        if entry.scores.raw_cosine < threshold.min_dense_cosine:
+        # The cosine floor is the one rule a concept keyword skips (its candidates come from the
+        # bound concept, not from the score); every other check below applies to it unchanged.
+        if keyword.concept_id is None and entry.scores.raw_cosine < threshold.min_dense_cosine:
             raise ValueError("a bundle entry is below the raw-cosine threshold")
         if not (entry.blob.blob_id == binding.reference_sha256 == entry.candidate.reference_sha256):
             raise ValueError("a bundle entry blob is not its reference digest")
@@ -1463,6 +1558,7 @@ __all__ = [
     "AUTO_BUNDLE_CONTRACT_VERSION",
     "AUTO_BUNDLE_ID_PATTERN",
     "AUTO_BUNDLE_REQUEST_VERSION",
+    "AUTO_BUNDLE_REQUEST_VERSION_V3",
     "AUTO_FACET_NAMES",
     "AUTO_THRESHOLD_SET_VERSION",
     "BLOB_ID_PATTERN",
@@ -1496,6 +1592,7 @@ __all__ = [
     "blob_ids_of",
     "build_auto_reference_bundle",
     "bundle_lapse",
+    "concept_candidates",
     "derive_auto_projections",
     "destination_vlm_use",
     "editor_class_permits",

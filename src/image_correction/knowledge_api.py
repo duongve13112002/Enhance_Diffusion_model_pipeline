@@ -30,6 +30,11 @@ from pydantic import (
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from image_correction.concept_pool_contracts import (
+    ConceptPoolRequest,
+    ConceptPoolResponse,
+    canonical_pool_response_bytes,
+)
 from image_correction.concept_retrieval_contracts import (
     ConceptRetrievalRequest,
     ConceptRetrievalResponse,
@@ -88,8 +93,10 @@ from image_correction.knowledge_import import (
 from image_correction.knowledge_index import RequirementApplicabilityContext
 from image_correction.knowledge_service_identity import (
     AUTO_BUNDLE_ROUTE_PREFIX,
+    CONCEPT_POOL_ROUTE,
     CONCEPT_RETRIEVAL_ROUTE,
     SCOPE_BLOBS_READ,
+    SCOPE_CONCEPTS_POOL,
     SCOPE_CONCEPTS_RETRIEVE,
     SCOPE_CREATE,
     SCOPE_READ,
@@ -140,6 +147,16 @@ class ConceptRetrievalPort(Protocol):
     async def start(self) -> None: ...
 
     async def retrieve(self, request: ConceptRetrievalRequest) -> ConceptRetrievalResponse: ...
+
+    async def close(self) -> None: ...
+
+
+class ConceptPoolPort(Protocol):
+    """The concept-pool service the optional route serves (R3-ROUTE-A W1)."""
+
+    async def start(self) -> None: ...
+
+    async def pool(self, request: ConceptPoolRequest, principal_id: str) -> ConceptPoolResponse: ...
 
     async def close(self) -> None: ...
 
@@ -745,6 +762,7 @@ def create_knowledge_app(
     health_reason: Callable[[], str | None] = lambda: None,
     auto_bundle_service: KnowledgeAutoBundleService | None = None,
     concept_retrieval_service: ConceptRetrievalPort | None = None,
+    concept_pool_service: ConceptPoolPort | None = None,
     signals: SignalContext | None = None,
 ) -> FastAPI:
     """Compose the bounded API without loading models, networks or credentials.
@@ -757,7 +775,8 @@ def create_knowledge_app(
     ``auto_bundle_service`` adds the service-principal routes (R3-A2); they are absent
     when it is None, and they accept only requests the service identity middleware
     marked. ``concept_retrieval_service`` adds the concept-retrieval route on the same terms
-    and is started and closed with the app.
+    and is started and closed with the app; so does ``concept_pool_service`` for the
+    concept-pool route.
     """
 
     if record_scan_limit < public_runtime.page_size:
@@ -793,6 +812,8 @@ def create_knowledge_app(
         raise ValueError("automatic bundles require the production knowledge service")
     if concept_retrieval_service is not None and production_service is None:
         raise ValueError("concept retrieval requires the production knowledge service")
+    if concept_pool_service is not None and production_service is None:
+        raise ValueError("the concept pool requires the production knowledge service")
 
     content_validator = JsonlContentValidator(import_limits)
     curation_lock = asyncio.Lock()
@@ -800,9 +821,14 @@ def create_knowledge_app(
 
     async def close_services() -> None:
         try:
-            # The concept service reads the production embedding runtime, so it closes first.
-            if concept_retrieval_service is not None:
-                await concept_retrieval_service.close()
+            # The concept services read the production embedding runtime, so they close first;
+            # the pool first, because it may share the retrieval service's model lender.
+            try:
+                if concept_pool_service is not None:
+                    await concept_pool_service.close()
+            finally:
+                if concept_retrieval_service is not None:
+                    await concept_retrieval_service.close()
         finally:
             if production_service is not None:
                 close = getattr(production_service, "close", None)
@@ -814,6 +840,8 @@ def create_knowledge_app(
         try:
             if concept_retrieval_service is not None:
                 await concept_retrieval_service.start()
+            if concept_pool_service is not None:
+                await concept_pool_service.start()
             yield
         finally:
             await close_service(front, close_services)
@@ -1791,6 +1819,8 @@ def create_knowledge_app(
         app.include_router(_auto_bundle_router(auto_bundle_service, read_body_model))
     if concept_retrieval_service is not None:
         app.include_router(_concept_retrieval_router(concept_retrieval_service, read_body_model))
+    if concept_pool_service is not None:
+        app.include_router(_concept_pool_router(concept_pool_service, read_body_model))
     return app
 
 
@@ -1931,6 +1961,38 @@ def _concept_retrieval_router(
         )
 
     return concept_router
+
+
+def _concept_pool_router(
+    service: ConceptPoolPort,
+    read_body_model: Callable[[Request, type[ConceptPoolRequest]], Awaitable[ConceptPoolRequest]],
+) -> APIRouter:
+    """The concept-pool route: a scoped service principal, canonical response bytes.
+
+    A pool that produced nothing is still HTTP 200 with a closed ``failed`` status, so a caller
+    can tell a service answer from a transport or authorization failure. The principal that asked
+    owns the recorded pool result a request-v3 bundle may later name.
+    """
+
+    pool_router = APIRouter()
+
+    async def pool_scope(request: Request) -> str:
+        return _require_service_scope(request, SCOPE_CONCEPTS_POOL)
+
+    @pool_router.post(CONCEPT_POOL_ROUTE)
+    async def pool_concepts(
+        request: Request,
+        principal_id: str = Depends(pool_scope),
+    ) -> Response:
+        body = await read_body_model(request, ConceptPoolRequest)
+        response = await service.pool(body, principal_id)
+        return Response(
+            content=canonical_pool_response_bytes(response),
+            media_type="application/json",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return pool_router
 
 
 async def _current_for_write(

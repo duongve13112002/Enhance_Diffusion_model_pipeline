@@ -10,6 +10,7 @@ from typing import Literal, cast
 from image_correction.config import (
     KnowledgeApiSettings,
     KnowledgeAutoBundleSettings,
+    KnowledgeConceptPoolSettings,
     KnowledgeConceptRetrievalSettings,
     KnowledgeEmbeddingSettings,
     ManagedEmbeddingApiSettings,
@@ -115,6 +116,8 @@ class KnowledgeRuntimeSettings:
     # in-project catalogue directory.
     concept_retrieval: KnowledgeConceptRetrievalSettings | None = None
     concept_catalogue_directory: Path | None = None
+    # R3-ROUTE-A W1: the experimental concept-pool route (None: no route).
+    concept_pool: KnowledgeConceptPoolSettings | None = None
 
 
 def build_managed_embedding_settings(
@@ -359,6 +362,7 @@ def assemble_knowledge_runtime_settings(
         auto_bundle=knowledge.auto_bundle,
         concept_retrieval=knowledge.concept_retrieval,
         concept_catalogue_directory=components.get("knowledge_concept_catalogue"),
+        concept_pool=knowledge.concept_pool,
     )
 
 

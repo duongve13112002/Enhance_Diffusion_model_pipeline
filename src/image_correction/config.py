@@ -234,10 +234,17 @@ def _undeclared_settings(label: str, missing: set[str]) -> ValueError:
 KNOWLEDGE_IMPORT_MEDIA_TYPES = frozenset(
     {"application/json", "image/jpeg", "image/png", "image/webp", "text/plain"}
 )
-# Protocol-bound (R3-A2, R3-CONCEPT-WIRING): the only scopes a knowledge service principal can
-# hold; ``concepts:retrieve`` opens the concept-retrieval route and nothing else.
+# Protocol-bound (R3-A2, R3-CONCEPT-WIRING, R3-ROUTE-A): the only scopes a knowledge service
+# principal can hold; ``concepts:retrieve`` opens the concept-retrieval route and
+# ``concepts:pool`` the concept-pool route, each nothing else.
 KNOWLEDGE_AUTO_BUNDLE_SCOPES = frozenset(
-    {"auto_bundles:create", "auto_bundles:read", "auto_bundles:blobs:read", "concepts:retrieve"}
+    {
+        "auto_bundles:create",
+        "auto_bundles:read",
+        "auto_bundles:blobs:read",
+        "concepts:retrieve",
+        "concepts:pool",
+    }
 )
 # Protocol-bound allowlist (GEN-RETRIEVAL): the only automatic-bundle principal ids. The
 # knowledge service stores each bundle under its creator's id and serves it only to that
@@ -6213,6 +6220,64 @@ class KnowledgeConceptRetrievalSettings(FrozenConfigModel):
         return self
 
 
+class KnowledgeConceptPoolSettings(FrozenConfigModel):
+    """R3-ROUTE-A W1: the knowledge service's concept-pool route (null: no route).
+
+    The route serves the measured route-A pool (decisions 434, 435, 440): a concept scores by the
+    best cosine of the query over its label vector and its label-plus-first-sentence vector, and
+    the pool is the top ``k`` concepts scoring at least ``t``. Experimental: every committed
+    profile keeps this null and an overlay turns it on. Every value is a profile value (decision
+    315); the embedder is the external ``embed-serve`` bound by ``knowledge.embedding``, and the
+    diacritics restorer, when ``restoration`` is on, is a member of the model pool named by
+    ``model_pool_profile`` (loaded on demand under the host GPU lease).
+    """
+
+    k: StrictInt = Field(ge=1)
+    t: StrictFloat = Field(ge=-1.0, le=1.0, allow_inf_nan=False)
+    restoration: StrictBool
+    # The first sentence of a concept description is cut at a word boundary above this length.
+    description_max_characters: StrictInt = Field(ge=1)
+    # Null exactly when ``restoration`` is off (no model pool is composed then).
+    model_pool_profile: str | None = Field(min_length=1, max_length=512)
+    # protocol-bound: the wire text ceiling ``concept_pool_contracts``; a unit test keeps the two
+    # equal (config cannot import the contract module).
+    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
+    pool_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    catalogue_build_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_concurrent_requests: StrictInt = Field(ge=1)
+    max_queue_requests: StrictInt = Field(ge=0)
+    # How long and how many pool results the service remembers for a request-v3 binding.
+    binding_ttl_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    binding_max_entries: StrictInt = Field(ge=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields) - set(value):
+            raise ValueError("knowledge.concept_pool must declare every setting explicitly")
+        return value
+
+    @field_validator("model_pool_profile")
+    @classmethod
+    def validate_relative_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        path = PurePosixPath(value.replace("\\", "/"))
+        if path.is_absolute() or ".." in path.parts or re.match(r"^[A-Za-z]:", value):
+            raise ValueError("concept pool paths must be relative project paths")
+        return value
+
+    @model_validator(mode="after")
+    def validate_restorer(self) -> Self:
+        if self.restoration != (self.model_pool_profile is not None):
+            raise ValueError(
+                "concept_pool.model_pool_profile is set exactly when restoration is on"
+            )
+        return self
+
+
 class KnowledgeSettings(FrozenConfigModel):
     enabled: StrictBool
     store: KnowledgeStoreSettings
@@ -6229,13 +6294,17 @@ class KnowledgeSettings(FrozenConfigModel):
     concept_retrieval: KnowledgeConceptRetrievalSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # The concept-pool route of the experimental route A, with the same null rules.
+    concept_pool: KnowledgeConceptPoolSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields) - {"concept_retrieval"} - set(value)
+        missing = set(cls.model_fields) - {"concept_retrieval", "concept_pool"} - set(value)
         if missing:
             raise ValueError("knowledge profile must declare every setting explicitly")
         return value
@@ -6252,6 +6321,7 @@ class KnowledgeSettings(FrozenConfigModel):
             raise ValueError("public retrieval maximum exceeds the index result limit")
         self._validate_auto_bundle_limits()
         self._validate_concept_retrieval()
+        self._validate_concept_pool()
         service = self.embedding_service
         if self.embedding.provider == "managed_local":
             if not service.enabled:
@@ -6289,8 +6359,11 @@ class KnowledgeSettings(FrozenConfigModel):
         if embedding.transport_retries == 0:
             return
         concept = self.concept_retrieval
-        deadline = (
-            self.api.request_timeout_seconds if concept is None else concept.retrieval_seconds
+        pool = self.concept_pool
+        deadline = min(
+            self.api.request_timeout_seconds,
+            *([] if concept is None else [concept.retrieval_seconds]),
+            *([] if pool is None else [pool.pool_seconds]),
         )
         worst_case = (1 + embedding.transport_retries) * embedding.request_timeout_seconds
         if worst_case > deadline:
@@ -6331,6 +6404,48 @@ class KnowledgeSettings(FrozenConfigModel):
             raise ValueError("concept max_prompt_characters exceeds the API request bound")
         if concept.max_prompt_characters > self.embedding.max_input_characters:
             raise ValueError("concept max_prompt_characters exceeds one embedding input")
+
+    def _validate_concept_pool(self) -> None:
+        """The pool route and the scope that opens it exist together, inside the API bounds."""
+
+        pool = self.concept_pool
+        principals = self.auto_bundle.principals
+        holders = [pid for pid, item in principals.items() if "concepts:pool" in item.scopes]
+        if pool is None:
+            if holders:
+                raise ValueError(
+                    "a service principal holds concepts:pool but knowledge.concept_pool is null"
+                )
+            return
+        if not (self.auto_bundle.enabled and holders):
+            raise ValueError(
+                "knowledge.concept_pool needs the enabled auto_bundle service and a "
+                "principal holding concepts:pool"
+            )
+        if any("auto_bundles:create" not in principals[pid].scopes for pid in holders):
+            # A pool result is only ever used through the request-v3 freeze of the same principal.
+            raise ValueError("a principal holding concepts:pool must hold auto_bundles:create")
+        if pool.pool_seconds >= self.api.request_timeout_seconds:
+            raise ValueError(
+                "concept pool_seconds must be below the knowledge API request deadline"
+            )
+        if pool.max_concurrent_requests > self.api.max_concurrent_requests:
+            raise ValueError("concept pool admission exceeds the knowledge API concurrency")
+        # A prompt of ``max_prompt_characters`` is at most four UTF-8 bytes per character.
+        if 4 * pool.max_prompt_characters > self.api.max_request_bytes:
+            raise ValueError("concept pool max_prompt_characters exceeds the API request bound")
+        if pool.max_prompt_characters > self.embedding.max_input_characters:
+            raise ValueError("concept pool max_prompt_characters exceeds one embedding input")
+        if pool.max_prompt_characters > self.index.max_query_characters:
+            raise ValueError("concept pool max_prompt_characters exceeds the index query bound")
+        retrieval = self.concept_retrieval
+        if (
+            retrieval is not None
+            and pool.model_pool_profile is not None
+            and pool.model_pool_profile != retrieval.model_pool_profile
+        ):
+            # One process owns one model pool and one GPU lease for both routes.
+            raise ValueError("concept_pool and concept_retrieval must share one model pool profile")
 
     def _validate_auto_bundle_limits(self) -> None:
         """Keep every auto-bundle bound satisfiable by the components it drives (R3-A2).

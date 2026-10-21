@@ -1,0 +1,56 @@
+# R3-ROUTE-A W1 overlay example, knowledge-service side: the concept-pool route (EXPERIMENTAL).
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply
+# these keys to an untracked copy of configs/services/knowledge.example.yaml. Committed profiles
+# keep knowledge.concept_pool null, so no route exists until an operator applies this fragment.
+# Route A is a labelled experimental arm (decision 440): its component FAIL stays on record and
+# this overlay never changes a default.
+#
+# The route serves ``POST /knowledge-v1/concept-pool`` to a service key holding the
+# ``concepts:pool`` scope. The same key needs ``auto_bundles:create`` to freeze a request-v3
+# keyword that names a picked ``concept_id`` (the binding is recorded per principal). k, t, the
+# restorer and the 300-character description cut are the measured regime (decisions 434, 435,
+# 440); the deadlines, admission and binding numbers below are unmeasured proposals for the 8 GB
+# host that the GPU round replaces. Every key is required: a missing one is refused (decision 315).
+scaling:
+  # S2 (decision 415): >= knowledge.api.request_timeout_seconds below.
+  drain_deadline_seconds: 180
+knowledge:
+  api:
+    # pool_seconds must stay below this request deadline.
+    request_timeout_seconds: 180.0
+  concept_pool:
+    k: 1
+    t: 0.35
+    restoration: true
+    description_max_characters: 300
+    # The diacritics restorer is a member of this pool profile (the profile
+    # overlays/concept-retrieval.example.yaml names too: one pool per process), loaded on demand
+    # under the host GPU lease. Null exactly when restoration is false.
+    model_pool_profile: configs/services/concept-models.dev-8gb.example.yaml
+    # Equals the wire ceiling of concept-pool-v1 at most and one embedding input.
+    max_prompt_characters: 2000
+    pool_seconds: 60.0
+    catalogue_build_seconds: 900.0
+    max_concurrent_requests: 2
+    max_queue_requests: 8
+    # How long and how many pool results a request-v3 freeze may still cite.
+    binding_ttl_seconds: 600.0
+    binding_max_entries: 1024
+  auto_bundle:
+    enabled: true
+    principals:
+      correction_retrieval:
+        api_key_file: .secrets/knowledge-correction.api-key
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
+          - concepts:pool
+      generation_retrieval:
+        api_key_file: .secrets/knowledge-generation.api-key
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
+          - concepts:pool
