@@ -195,3 +195,7 @@ No retained literal is a `defect`. Residual (listed, not added): S-F7 terminal e
 - **Done:** sections 9 and 10.
 - **Next (PM):** review the delta; commit; add `route_a_min_bound_keywords` to any local preflight config (required); decide S-F5 with the user; merge the W2 fix and ask for the short re-run (`resumed_job`, `stage_overrun` are new closed outcomes that FAIL under the Q3 policy).
 - **Do not repeat:** the mutant runs, the oracle design.
+
+### Re-run after the W2 fix merge (`07c027cf`, uncommitted edits)
+
+Focused preflight suites plus the W2 route-A schema, prompts, stage, binding, config, ledger, pipeline, retrieval and runtime suites: `717 passed` (`-n 2`). Two real breakages from the merge, both fixed in the gate's own files: the W2 stage-failure block now carries `evidence_class`, `arm_role` and `window_decision` (my test fixture lacked them; the gate itself only reads `stage_outcome`), and W2's config sweep forbids the literal `concept_selection` in any other committed YAML (my example-config comment had it; reworded). Confirmed: `resumed_job` and `stage_overrun` are in `OUTCOMES`, so the all-outcomes test (22 cases now) FAILs them as `route_a_keyword_failed`; the overlay label `experimental_claude_route_a` passes the good block; every W2 name the gate imports still resolves.

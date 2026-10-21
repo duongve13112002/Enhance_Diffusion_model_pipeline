@@ -34,8 +34,9 @@ max_record_bytes: 4194304
 job_verifier_path:
   - record
   - verifier
-# Route A (decision 439 concept-pick arm; record.concept_selection, written only when the profile
-# declares generation_pipeline.retrieval.concept_selection). The keyword outcomes a run may carry
+# Route A (decision 439 concept-pick arm; the route-A block of job.json, written only when the
+# profile declares the route-A stage under generation_pipeline.retrieval).
+# The keyword outcomes a run may carry
 # and still pass the route_a check; any other outcome of the closed vocabulary (job_cap,
 # reply_invalid, claude_error, binding_refused, ...) FAILs route_a_keyword_failed. Distinct, and
 # every entry must be a code of the route-A schema. Today's policy (Q3): the arm answered

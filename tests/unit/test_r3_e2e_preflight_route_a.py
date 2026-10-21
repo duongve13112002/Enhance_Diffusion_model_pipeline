@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from image_correction.concept_pool_contracts import CONCEPT_POOL_CONTRACT_VERSION
 from image_correction.concept_selection_prompts import PARSER_VERSION
 from image_correction.concept_selection_schema import (
+    EVIDENCE_CLASS,
     JOB_CAP,
     LEDGER_REFUSED,
     OUTCOMES,
@@ -647,7 +648,14 @@ def test_a_bound_asset_must_be_in_the_pick_and_in_the_sent_bundle() -> None:
 
 
 def test_a_stage_that_failed_or_a_refused_block_never_passes() -> None:
-    failed = {"label": SELECTION.label, "qwen_2b_evidence": False, "stage_outcome": "stage_timeout"}
+    failed = {
+        "label": SELECTION.label,
+        "evidence_class": EVIDENCE_CLASS,
+        "qwen_2b_evidence": False,
+        "arm_role": SELECTION.arm_role,
+        "window_decision": ARM.authorizing_decision,
+        "stage_outcome": "stage_timeout",
+    }
     assert isinstance(parse_record(failed), StageFailureRecord)
     assert direct(failed) == "route_a_stage_failed"
     assert direct(mutated(lambda block: block.update(stage_outcome="stage_error"))) == (
