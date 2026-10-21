@@ -1,0 +1,40 @@
+# One-job preflight gate (scripts/r3_e2e/preflight_check.py). Every field is required.
+# Prompt reasons that may leave the generator prompt equal to the original (lineage.reason of an
+# accepted, proven-identical rewrite). Anything else, such as candidate_ledger_structured_incomplete,
+# fails the prompt check.
+allowed_prompt_reasons:
+  - preservation_proven
+# false skips the prompt check (enhancement deliberately off in the profile under test).
+require_enhancement: true
+# Checks declared not applicable on edit records (edit jobs carry no reference trim or prompt
+# lineage in the 2026-10-17 shape). The verifier check always runs.
+edit_not_applicable_checks:
+  - references
+  - prompt
+# Arm files that record the verifier identity and the run profile digest, searched in the job
+# directory and this many parent levels above it.
+arm_file_name: vlm-arm.json
+environment_file_name: environment.json
+arm_file_search_depth: 3
+max_record_bytes: 4194304
+# Keys from job.json down to the verifier block that T3 writes: provider_id, model_id, route
+# (local | primary_cloud), calls_dispatched, calls_ok, arm_id, window_decision. When the block is
+# present it is the recorded route (checked against the profile); a primary_cloud route needs
+# calls_dispatched >= candidates and calls_ok >= 1. When it is absent the arm files name the
+# route and a Claude verifier FAILs verifier_calls_unattributed.
+job_verifier_path:
+  - record
+  - verifier
+# Extra copy attempts when the knowledge store's database, WAL or shm files change while they are
+# copied (a concurrent knowledge job); still unstable after these attempts FAILs
+# store_copy_unstable. The live store is never opened.
+store_copy_retries: 2
+# Concept (keyword) ids the pre-registered smoke job must have matched; the PM sets this per
+# window. An explicit empty list expects no concept (zero retrieved concepts pass); the field
+# itself is required. An id is proven matched only when the record names it on a dropped
+# allocation (a sent reference carries no concept id in job.json), otherwise the gate FAILs
+# expected_concept_unmatched.
+expected_concepts: []
+# The only place the gate writes (a scratch copy of the knowledge database, deleted on exit);
+# must stay below .tmp/ of the repository that holds the tool.
+scratch_dir: .tmp/r3-run-preflight
