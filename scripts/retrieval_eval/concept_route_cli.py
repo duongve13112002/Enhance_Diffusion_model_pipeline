@@ -22,6 +22,7 @@ from typing import Any
 from image_correction.knowledge_auto_bundles import normalize_ingress_text
 
 from . import concept_route as route
+from . import concept_route_prompts as prompts
 from .metrics import latency_summary
 from .store import (
     MANIFEST_NAME,
@@ -36,11 +37,6 @@ from .store import (
 RESTORATIONS_NAME = "restorations.jsonl"
 RANKINGS_NAME = "rankings.jsonl"
 SELECTIONS_NAME = "selections.jsonl"
-TUNING_NOTICE = (
-    "The 172 frozen queries were already used for the B1 cosine calibration and now also "
-    "choose the pool; this is a tuning-set result and a held-out set is required before any "
-    "claim counts."
-)
 # Test-only: synthetic smoke cases for the text-only VLM path; none is a store concept or a
 # query of any frozen set, and the smoke result is never scored.
 SMOKE_CASES = (
@@ -69,6 +65,10 @@ def _parse_ints(value: str) -> list[int]:
     return [int(part) for part in value.split(",")]
 
 
+def _parse_names(value: str) -> list[str]:
+    return [part.strip() for part in value.split(",")]
+
+
 def _add(parser: argparse.ArgumentParser, *names: str) -> None:
     kinds: dict[str, Any] = {
         "chunk-size": int,
@@ -86,6 +86,8 @@ def _add(parser: argparse.ArgumentParser, *names: str) -> None:
         "max-consecutive-failures": int,
         "ks": _parse_ints,
         "thresholds": _parse_thresholds,
+        "gate-classes": _parse_names,
+        "pick-relations": prompts.parse_pick_relations,
     }
     for name in names:
         parser.add_argument(f"--{name}", type=kinds.get(name, str), required=True)
@@ -364,7 +366,13 @@ def command_pool(arguments: argparse.Namespace) -> dict[str, Any]:
                 }
             )
     report = route.pool_report(
-        items, rankings, by_id, arguments.ks, arguments.thresholds, arguments.confidence
+        items,
+        rankings,
+        by_id,
+        arguments.ks,
+        arguments.thresholds,
+        arguments.confidence,
+        arguments.gate_classes,
     )
     output = inside(root, Path(arguments.output_dir), base=store_root(root) / "reports")
     meta = {
@@ -399,48 +407,130 @@ def _input_hashes(arguments: argparse.Namespace, root: Path) -> dict[str, str]:
     }
 
 
-def command_preregister(arguments: argparse.Namespace) -> dict[str, Any]:
-    root, items, _ = _load_inputs(arguments)
-    rankings, _ = load_rankings(Path(arguments.pool_dir))
-    gate = [i for i in route.frozen_items(items) if i.klass in route.GATE_CLASSES]
-    positions = [route.gold_position(rankings["E2"][i.item_id], i.expected) for i in gate]
-    k, threshold = route.choose_pool(
-        positions, arguments.ks, arguments.thresholds, arguments.coverage_target
-    )
+def _write_preregistration(
+    arguments: argparse.Namespace,
+    root: Path,
+    items: Sequence[route.Item],
+    pool: Mapping[str, Any],
+    grids: Mapping[str, Any],
+    coverage_target: float,
+) -> dict[str, Any]:
+    """The base pre-registration around an already settled pool (written once)."""
+
+    gate_classes = route.validate_gate_classes(arguments.gate_classes, items)
+    prompt = prompts.REGISTRY.get(arguments.prompt_id)
+    if prompt is None:
+        raise route.RouteError(f"{arguments.prompt_id!r} is not a registered selection prompt")
     output = Path(arguments.output)
     if output.exists():
         raise route.RouteError(f"{output} exists; the pre-registration is written once")
     prereg = {
         "created_utc": _utc(),
-        "pool": {
-            "arm": "E2",
-            "k": k,
-            "threshold": threshold,
-            "rule": "lowest k reaching the coverage target without a threshold, then the "
-            "highest grid threshold that keeps the target at that k",
-            "hits": route.covered(positions, k, threshold),
-            "trials": len(gate),
-        },
-        "grids": {"ks": arguments.ks, "thresholds": arguments.thresholds},
-        "coverage_target": arguments.coverage_target,
+        "pool": dict(pool),
+        "grids": dict(grids),
+        "coverage_target": coverage_target,
         "pass_bar": {
             "max_false_matches": arguments.max_false_matches,
             "min_core_recall": arguments.min_core_recall,
             "confidence": arguments.confidence,
-            "gate_classes": list(route.GATE_CLASSES),
+            "gate_classes": list(gate_classes),
         },
         "selection": {
-            "prompt_id": route.SELECTION_PROMPT_ID,
-            "prompt_sha256": route.SELECTION_PROMPT_SHA256,
+            "prompt_id": prompt.prompt_id,
+            "prompt_sha256": prompt.sha256,
+            **prompts.selection_facts(prompt, arguments.pick_relations),
             "max_reason_characters": arguments.max_reason_characters,
             "local_attempts": arguments.local_attempts,
             "candidate_order": "pool score, highest first",
         },
         "inputs": _input_hashes(arguments, root),
-        "tuning_set_notice": TUNING_NOTICE,
+        "tuning_set_notice": arguments.set_notice,
     }
     _write_json(output, prereg)
-    return {"k": k, "threshold": threshold, "sha256": sha256_bytes(output.read_bytes())}
+    return {
+        "k": pool["k"],
+        "threshold": pool["threshold"],
+        "sha256": sha256_bytes(output.read_bytes()),
+    }
+
+
+def command_preregister(arguments: argparse.Namespace) -> dict[str, Any]:
+    root, items, _ = _load_inputs(arguments)
+    rankings, _ = load_rankings(Path(arguments.pool_dir))
+    gate = route.gate_items(items, arguments.gate_classes)
+    positions = [route.gold_position(rankings["E2"][i.item_id], i.expected) for i in gate]
+    k, threshold = route.choose_pool(
+        positions, arguments.ks, arguments.thresholds, arguments.coverage_target
+    )
+    pool = {
+        "arm": "E2",
+        "k": k,
+        "threshold": threshold,
+        "rule": "lowest k reaching the coverage target without a threshold, then the "
+        "highest grid threshold that keeps the target at that k",
+        "hits": route.covered(positions, k, threshold),
+        "trials": len(gate),
+    }
+    grids = {"ks": arguments.ks, "thresholds": arguments.thresholds}
+    return _write_preregistration(arguments, root, items, pool, grids, arguments.coverage_target)
+
+
+def command_preregister_fixed_pool(arguments: argparse.Namespace) -> dict[str, Any]:
+    """Pre-register a measurement set with the pool of an earlier pre-registration (decision
+    441): k and the threshold are read from that file, never re-derived from this set's rows;
+    the set's own coverage of the pool is recorded as information only. The command order
+    note in the module docstring applies, with this command in place of ``preregister``."""
+
+    root, items, _ = _load_inputs(arguments)
+    rankings, _ = load_rankings(Path(arguments.pool_dir))
+    source = route.load_preregistration(
+        inside(root, Path(arguments.pool_from)), arguments.pool_from_sha256
+    )
+    if set(source) != set(route.PREREG_KEYS):
+        raise route.RouteError(
+            "the pool source keys differ from the frozen pre-registration schema"
+        )
+    k, threshold = source["pool"]["k"], source["pool"]["threshold"]
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise route.RouteError("the source pool k is not a positive integer")
+    if threshold is not None and (isinstance(threshold, bool) or not isinstance(threshold, float)):
+        raise route.RouteError("the source pool threshold is not a number or null")
+    gate = route.gate_items(items, arguments.gate_classes)
+    positions = [route.gold_position(rankings["E2"][i.item_id], i.expected) for i in gate]
+    pool = {
+        "arm": "E2",
+        "k": k,
+        "threshold": threshold,
+        "rule": "fixed: k and threshold copied from the pre-registration "
+        f"{arguments.pool_from_sha256}",
+        "hits": route.covered(positions, k, threshold),
+        "trials": len(gate),
+    }
+    grids = {"ks": [k], "thresholds": [threshold]}
+    return _write_preregistration(arguments, root, items, pool, grids, source["coverage_target"])
+
+
+def _load_vlm_profile(root: Path, profile: str) -> Any:
+    """Load the VLM profile and bind its own source JSON for the role resolver.
+
+    A standalone ``service_profile: vlm`` profile cannot be revalidated from a JSON dump of
+    its resolved settings (the dump turns the ``execution`` placeholder tuple into a list, so
+    the section no longer reads as unset). The resolver accepts the profile's own source
+    instead, which is the validated YAML the run was configured with.
+    """
+
+    from dataclasses import replace
+
+    import yaml
+
+    from image_correction.config import load_runtime_settings
+
+    path = inside(root, Path(profile))
+    resolved = load_runtime_settings(path, root)
+    if resolved.vlm_source_config_json is not None:
+        return resolved
+    source = json.dumps(yaml.safe_load(path.read_bytes().decode("utf-8")))
+    return replace(resolved, vlm_source_config_json=source)
 
 
 def _run_calls(
@@ -450,14 +540,15 @@ def _run_calls(
     *,
     max_reason_characters: int,
     attempts: int,
+    prompt: prompts.SelectionPrompt,
+    pick_relations: Sequence[str],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Run text-only selection calls one at a time on the leased local VLM server."""
 
-    from image_correction.config import load_runtime_settings
     from image_correction.qwen_client import ManagedQwenClientPool, QwenClientError
     from image_correction.qwen_service import managed_qwen_supervisor_pool
 
-    resolved = load_runtime_settings(inside(root, Path(arguments.vlm_profile)), root)
+    resolved = _load_vlm_profile(root, arguments.vlm_profile)
     vlm = resolved.settings.vlm
     if vlm is None:
         raise route.RouteError("the VLM profile has no vlm selection")
@@ -488,6 +579,8 @@ def _run_calls(
                         timeout=arguments.call_timeout_seconds,
                         max_reason=max_reason_characters,
                         attempts=attempts,
+                        prompt=prompt,
+                        pick_relations=pick_relations,
                         client_error=QwenClientError,
                     )
                 )
@@ -507,9 +600,11 @@ def _one_call(
     timeout: float,
     max_reason: int,
     attempts: int,
+    prompt: prompts.SelectionPrompt,
+    pick_relations: Sequence[str],
     client_error: type[Exception],
 ) -> dict[str, Any]:
-    schema = route.selection_schema(ids, max_reason)
+    schema = prompt.schema(ids, max_reason)
     log: list[dict[str, Any]] = []
     total = 0.0
     for _ in range(attempts):
@@ -517,7 +612,7 @@ def _one_call(
         try:
             with clients.session(stage=stage) as session:
                 raw = session.client.request_inline_completion(
-                    system_text=route._SELECTION_SYSTEM,
+                    system_text=prompt.system,
                     user_text=user_text,
                     images=(),
                     owner_run_id=owner_run_id,
@@ -537,7 +632,7 @@ def _one_call(
             continue
         seconds = time.perf_counter() - began
         total += seconds
-        parsed = route.parse_selection(raw.content, ids, max_reason)
+        parsed = prompt.parse(raw.content, ids, max_reason, pick_relations)
         entry = {
             "response_sha256": raw.sha256,
             "finish_reason": raw.finish_reason,
@@ -550,8 +645,9 @@ def _one_call(
         return {
             "key": key,
             "status": "parsed",
-            "picks": list(parsed[0]),
-            "reason": parsed[1],
+            "picks": list(parsed.picks),
+            "reason": parsed.reason,
+            "relations": dict(parsed.relations),
             "latency_seconds": total,
             "attempts": log,
         }
@@ -560,6 +656,7 @@ def _one_call(
         "status": "failed",
         "picks": [],
         "reason": None,
+        "relations": {},
         "latency_seconds": total,
         "attempts": log,
     }
@@ -589,7 +686,13 @@ def command_smoke(arguments: argparse.Namespace) -> dict[str, Any]:
             )
         )
     results, meta = _run_calls(
-        arguments, root, calls, max_reason_characters=arguments.max_reason_characters, attempts=1
+        arguments,
+        root,
+        calls,
+        max_reason_characters=arguments.max_reason_characters,
+        attempts=1,
+        prompt=prompts.V01,
+        pick_relations=(),
     )
     output = inside(root, Path(arguments.output_dir), base=store_root(root) / "reports")
     write_bound(output, "smoke.jsonl", results, {"kind": "concept-route-smoke", **meta})
@@ -645,9 +748,8 @@ def command_select(arguments: argparse.Namespace) -> dict[str, Any]:
     prereg = route.load_preregistration(
         inside(root, Path(arguments.preregistration)), arguments.preregistration_sha256
     )
-    route.preregistration_bindings(
-        prereg, _input_hashes(arguments, root), route.SELECTION_PROMPT_SHA256
-    )
+    prompt, pick_relations = prompts.resolve_prompt(prereg["selection"])
+    route.preregistration_bindings(prereg, _input_hashes(arguments, root), prompt.sha256)
     records, calls, pools = selection_plan(arguments, items, concepts, prereg)
     max_reason = prereg["selection"]["max_reason_characters"]
     results, meta = _run_calls(
@@ -656,6 +758,8 @@ def command_select(arguments: argparse.Namespace) -> dict[str, Any]:
         calls,
         max_reason_characters=max_reason,
         attempts=prereg["selection"]["local_attempts"],
+        prompt=prompt,
+        pick_relations=pick_relations,
     )
     for result in results:
         pool = pools[result["key"]]
@@ -666,6 +770,7 @@ def command_select(arguments: argparse.Namespace) -> dict[str, Any]:
             "pool_ids": [c for c, _ in pool],
             "picks": [wire_to_concept[w] for w in result["picks"]],
             "reason": result["reason"],
+            "relations": {wire_to_concept[w]: r for w, r in result["relations"].items()},
             "latency_seconds": result["latency_seconds"],
             "attempts": result["attempts"],
         }
@@ -710,7 +815,15 @@ def command_report(arguments: argparse.Namespace) -> dict[str, Any]:
     confidence = prereg["pass_bar"]["confidence"]
     k, threshold = prereg["pool"]["k"], prereg["pool"]["threshold"]
     e3 = route.select_report(items, selections, by_id, prereg["pass_bar"], confidence)
-    pool_arms = route.pool_report(items, rankings, by_id, [k], [threshold], confidence)
+    pool_arms = route.pool_report(
+        items,
+        rankings,
+        by_id,
+        [k],
+        [threshold],
+        confidence,
+        prereg["pass_bar"].get("gate_classes") or (),
+    )
     frozen = route.frozen_items(items)
     restorer = [r["latency_seconds"] for r in rows.values() if r["latency_seconds"] is not None]
     call_latencies = [
@@ -745,7 +858,7 @@ def command_report(arguments: argparse.Namespace) -> dict[str, Any]:
 
     non_frozen = [i for i in items if i.set_name != "frozen"]
     report: dict[str, Any] = {
-        "tuning_set_notice": TUNING_NOTICE,
+        "tuning_set_notice": prereg["tuning_set_notice"],
         "preregistration": {k_: prereg[k_] for k_ in ("pool", "pass_bar", "selection", "inputs")},
         "verdict": "PASS" if e3["gate"]["passes"] else "FAIL",
         "e3": {key: e3[key] for key in ("gate", "classes", "wrong_sibling_errors")},
@@ -835,6 +948,7 @@ def _parser() -> argparse.ArgumentParser:
         "ks",
         "thresholds",
         "confidence",
+        "gate-classes",
         "output-dir",
         inputs=True,
     )
@@ -847,6 +961,17 @@ def _parser() -> argparse.ArgumentParser:
         "call-timeout-seconds",
     )
     command("smoke", command_smoke, "project-root", "max-reason-characters", "output-dir", *vlm)
+    bar = (
+        "gate-classes",
+        "max-false-matches",
+        "min-core-recall",
+        "confidence",
+        "prompt-id",
+        "pick-relations",
+        "max-reason-characters",
+        "local-attempts",
+        "set-notice",
+    )
     command(
         "preregister",
         command_preregister,
@@ -857,11 +982,20 @@ def _parser() -> argparse.ArgumentParser:
         "ks",
         "thresholds",
         "coverage-target",
-        "max-false-matches",
-        "min-core-recall",
-        "confidence",
-        "max-reason-characters",
-        "local-attempts",
+        *bar,
+        "output",
+        inputs=True,
+    )
+    command(
+        "preregister-fixed-pool",
+        command_preregister_fixed_pool,
+        "restorations-dir",
+        "pool-dir",
+        "vlm-profile",
+        "vlm-stage",
+        "pool-from",
+        "pool-from-sha256",
+        *bar,
         "output",
         inputs=True,
     )

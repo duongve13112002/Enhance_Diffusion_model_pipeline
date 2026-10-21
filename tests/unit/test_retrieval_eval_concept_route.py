@@ -33,6 +33,10 @@ FILES = {
 }
 
 
+# Test-only: the core classes of the v1 pre-registration (63 rows), now a pre-registered value.
+V1_GATE_CLASSES = ("pos_exact", "pos_alias", "pos_fold")
+
+
 def _sha(path: Path) -> str:
     return sha256_bytes(path.read_bytes())
 
@@ -168,7 +172,7 @@ def test_the_frozen_sets_load_with_their_counts_and_known_concepts() -> None:
     assert {c for i in items for c in i.expected} <= known
     frozen = route.frozen_items(items)
     assert sum(i.negative for i in frozen) == 86
-    assert sum(i.klass in route.GATE_CLASSES for i in frozen) == 63
+    assert len(route.gate_items(items, V1_GATE_CLASSES)) == 63
 
 
 def test_a_changed_set_is_refused_by_its_sha256(tmp_path: Path) -> None:
@@ -368,7 +372,7 @@ def test_open_and_window_items_are_report_only() -> None:
     assert route.judge(_item("window", ()), [], [])["kind"] == "report_only"
 
 
-BAR = {"max_false_matches": 0, "min_core_recall": 0.7}
+BAR = {"max_false_matches": 0, "min_core_recall": 0.7, "gate_classes": ["pos_exact"]}
 
 
 def _scenario(correct: int, false_matches: int, failed: int = 0) -> dict[str, Any]:
@@ -431,7 +435,9 @@ def test_the_pool_report_counts_coverage_and_top1_errors() -> None:
         "n": [("c1", 0.7), ("c2", 0.1)],
     }
     concepts = {c: route.ConceptText(c, c.upper(), "", "n") for c in ("c1", "c2")}
-    report = route.pool_report(items, {"E1": ranking}, concepts, [1, 2], [None, 0.65], 0.95)["E1"]
+    report = route.pool_report(
+        items, {"E1": ranking}, concepts, [1, 2], [None, 0.65], 0.95, ["pos_exact", "pos_fold"]
+    )["E1"]
     grid = {(g["k"], g["threshold"]): g["hits"] for g in report["grid"]}
     assert grid == {(1, None): 1, (1, 0.65): 1, (2, None): 2, (2, 0.65): 1}
     assert report["top1_errors"][0]["query_id"] == "b" and report["top1_errors"][0]["top1"] == "c1"
@@ -560,19 +566,30 @@ class _Project:
         return argparse.Namespace(**{**values, **extra})
 
 
-def _preregister(project: _Project) -> tuple[Path, dict[str, Any]]:
+def _bar_arguments(**override: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "gate_classes": list(V1_GATE_CLASSES),
+        "max_false_matches": 0,
+        "min_core_recall": 0.7,
+        "confidence": 0.95,
+        "prompt_id": route.SELECTION_PROMPT_ID,
+        "pick_relations": (),
+        "max_reason_characters": 160,
+        "local_attempts": 1,
+        "set_notice": "tuning set",
+    }
+    return {**values, **override}
+
+
+def _preregister(project: _Project, **override: Any) -> tuple[Path, dict[str, Any]]:
     output = project.root / "prereg.json"
     result = cli.command_preregister(
         project.arguments(
             ks=[1, 2, 3, 5, 8],
             thresholds=[None, 0.3, 0.6],
             coverage_target=0.9,
-            max_false_matches=0,
-            min_core_recall=0.7,
-            confidence=0.95,
-            max_reason_characters=160,
-            local_attempts=1,
             output=str(output),
+            **_bar_arguments(**override),
         )
     )
     return output, result
@@ -597,6 +614,8 @@ def _first_pick(
     *,
     max_reason_characters: int,
     attempts: int,
+    prompt: Any,
+    pick_relations: Sequence[str],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     results = [
         {
@@ -604,6 +623,7 @@ def _first_pick(
             "status": "parsed",
             "picks": ["C1"],
             "reason": "r",
+            "relations": {},
             "latency_seconds": 0.1,
             "attempts": [],
         }
@@ -747,6 +767,7 @@ def test_every_option_of_every_command_is_required() -> None:
         "pool",
         "smoke",
         "preregister",
+        "preregister-fixed-pool",
         "select",
         "report",
         "claude-preregister",

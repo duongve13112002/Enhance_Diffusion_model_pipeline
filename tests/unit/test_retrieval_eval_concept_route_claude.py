@@ -22,6 +22,7 @@ from image_correction.claude_usd_budget import price_for
 from scripts.retrieval_eval import concept_route as route
 from scripts.retrieval_eval import concept_route_claude as arm
 from scripts.retrieval_eval import concept_route_cli as cli
+from scripts.retrieval_eval import concept_route_prompts as prompts
 from scripts.retrieval_eval.store import sha256_bytes, store_root, write_bound
 from tests.unit.claude_fixtures import (
     ROOT,
@@ -97,6 +98,8 @@ def _run(
             transport,
             calls,
             job_id=JOB,
+            prompt=prompts.V01,
+            pick_relations=(),
             max_reason=160,
             max_calls=max_calls,
             repair_attempts=repairs,

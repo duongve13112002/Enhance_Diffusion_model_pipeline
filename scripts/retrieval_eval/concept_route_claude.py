@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 from . import concept_route as route
 from . import concept_route_cli as base
+from . import concept_route_prompts as prompts
 from .store import MANIFEST_NAME, inside, parse_jsonl, sha256_bytes, store_root, write_bound
 
 # Protocol-bound: the existing ledger role of this call (CLAUDE_ESCALATION_CALL_ROLES); the arm
@@ -27,8 +28,8 @@ from .store import MANIFEST_NAME, inside, parse_jsonl, sha256_bytes, store_root,
 CLAUDE_ROLE: Literal["concept_card"] = "concept_card"
 STOP_CODES = ("budget_exhausted", "usd_budget_exhausted", "arm_window_exhausted")
 SELECTIONS_NAME = base.SELECTIONS_NAME
+# The set notice of the base pre-registration is the first limit of the arm.
 LIMITS = (
-    "tuning set: the 172 frozen queries also chose the pool and were used for the B1 calibration",
     "single sample per query at the model's default temperature; a rerun can differ",
     "one rolling-day ledger window is shared with every other escalation job of the host",
 )
@@ -101,6 +102,7 @@ def command_claude_preregister(arguments: argparse.Namespace) -> dict[str, Any]:
     )
     if set(parent) != set(route.PREREG_KEYS):
         raise route.RouteError("the base pre-registration keys differ from the frozen schema")
+    prompts.resolve_prompt(parent["selection"])
     inputs = base._input_hashes(_inputs_namespace(arguments), root)
     shared = [key for key in inputs if not key.startswith("vlm_")]
     if {key: inputs[key] for key in shared} != {key: parent["inputs"][key] for key in shared}:
@@ -134,7 +136,7 @@ def command_claude_preregister(arguments: argparse.Namespace) -> dict[str, Any]:
             "max_consecutive_failures": arguments.max_consecutive_failures,
             "base_preregistration_sha256": arguments.base_preregistration_sha256,
             "source_rights_class": rights,
-            "limits": list(LIMITS),
+            "limits": [parent["tuning_set_notice"], *LIMITS],
         },
         "inputs": inputs,
     }
@@ -146,8 +148,14 @@ def command_claude_preregister(arguments: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _validated(payload: Mapping[str, Any], ids: Sequence[str], max_reason: int) -> Any:
-    parsed = route.parse_selection(json.dumps(payload, ensure_ascii=False), ids, max_reason)
+def _validated(
+    payload: Mapping[str, Any],
+    prompt: prompts.SelectionPrompt,
+    pick_relations: Sequence[str],
+    ids: Sequence[str],
+    max_reason: int,
+) -> Any:
+    parsed = prompt.parse(json.dumps(payload, ensure_ascii=False), ids, max_reason, pick_relations)
     if parsed is None:
         raise ValueError("the reply is not a valid selection")
     return parsed
@@ -157,12 +165,14 @@ async def _attempt(
     client: Any,
     request: Any,
     ticket: Any,
+    prompt: prompts.SelectionPrompt,
+    pick_relations: Sequence[str],
     ids: Sequence[str],
     max_reason: int,
     timeout: float,
     price: Any,
     us_inference: bool,
-) -> tuple[dict[str, Any], tuple[tuple[str, ...], str] | None, str | None, bool]:
+) -> tuple[dict[str, Any], prompts.ParsedReply | None, str | None, bool]:
     """One call: (log entry, parsed picks or ``None``, stop code or ``None``, reply received)."""
 
     from image_correction.claude_capabilities import ClaudeSetupError
@@ -178,7 +188,7 @@ async def _attempt(
     try:
         completion = await client.complete(
             request,
-            lambda payload: _validated(payload, ids, max_reason),
+            lambda payload: _validated(payload, prompt, pick_relations, ids, max_reason),
             deadline=asyncio.get_running_loop().time() + timeout,
             escalation=ticket,
         )
@@ -221,7 +231,7 @@ async def _attempt(
                 us_inference=us_inference,
             )
             entry["settled_usd"] = f"{float(cost):.6f}"
-        parsed = route.parse_selection(completion.content, ids, max_reason)
+        parsed = prompt.parse(completion.content, ids, max_reason, pick_relations)
         if parsed is None:
             entry["error"] = "parse:reply_invalid"
     entry["seconds"] = time.perf_counter() - started
@@ -233,6 +243,8 @@ async def run_arm(
     calls: Sequence[tuple[str, str, Sequence[str]]],
     *,
     job_id: str,
+    prompt: prompts.SelectionPrompt,
+    pick_relations: Sequence[str],
     max_reason: int,
     max_calls: int,
     repair_attempts: int,
@@ -248,7 +260,14 @@ async def run_arm(
 
     ticket = ClaudeEscalationTicket(job_id=job_id, trigger="per_request")
     rows: dict[str, dict[str, Any]] = {
-        key: {"key": key, "status": "failed", "picks": [], "reason": None, "attempts": []}
+        key: {
+            "key": key,
+            "status": "failed",
+            "picks": [],
+            "reason": None,
+            "relations": {},
+            "attempts": [],
+        }
         for key, _, _ in calls
     }
     state: dict[str, Any] = {"made": 0, "consecutive": 0, "stop": None, "aborted": None}
@@ -266,19 +285,33 @@ async def run_arm(
         request = ClaudeStageRequest(
             role=CLAUDE_ROLE,
             call_id=f"{job_id}.{key}.{len(row['attempts']) + 1}",
-            prompt_revision=route.SELECTION_PROMPT_ID,
-            system_text=route._SELECTION_SYSTEM,
+            prompt_revision=prompt.prompt_id,
+            system_text=prompt.system,
             user_text=user_text,
-            schema=route.selection_schema(ids, max_reason),
+            schema=prompt.schema(ids, max_reason),
         )
         state["made"] += 1
         entry, parsed, stop, got_reply = await _attempt(
-            client, request, ticket, ids, max_reason, timeout, price, us_inference
+            client,
+            request,
+            ticket,
+            prompt,
+            pick_relations,
+            ids,
+            max_reason,
+            timeout,
+            price,
+            us_inference,
         )
         row["attempts"].append(entry)
         replied[key] = got_reply
         if parsed is not None:
-            row |= {"status": "parsed", "picks": list(parsed[0]), "reason": parsed[1]}
+            row |= {
+                "status": "parsed",
+                "picks": list(parsed.picks),
+                "reason": parsed.reason,
+                "relations": dict(parsed.relations),
+            }
             row.pop("failure_reason", None)
             state["consecutive"] = 0
             return
@@ -323,10 +356,9 @@ def command_claude_select(arguments: argparse.Namespace) -> dict[str, Any]:
     prereg = route.load_preregistration(
         inside(root, Path(arguments.preregistration)), arguments.preregistration_sha256
     )
+    prompt, pick_relations = prompts.resolve_prompt(prereg["selection"])
     route.preregistration_bindings(
-        prereg,
-        base._input_hashes(_inputs_namespace(arguments), root),
-        route.SELECTION_PROMPT_SHA256,
+        prereg, base._input_hashes(_inputs_namespace(arguments), root), prompt.sha256
     )
     selection = prereg["selection"]
     if selection.get("route") != "claude" or selection.get("role") != CLAUDE_ROLE:
@@ -360,6 +392,8 @@ def command_claude_select(arguments: argparse.Namespace) -> dict[str, Any]:
             client,
             calls,
             job_id=job_id,
+            prompt=prompt,
+            pick_relations=pick_relations,
             max_reason=selection["max_reason_characters"],
             max_calls=facts["max_calls_per_job"],
             repair_attempts=facts["repair_attempts"],
@@ -380,6 +414,7 @@ def command_claude_select(arguments: argparse.Namespace) -> dict[str, Any]:
             "pool_ids": [c for c, _ in pool],
             "picks": [wire_to_concept[w] for w in row["picks"]],
             "reason": row["reason"],
+            "relations": {wire_to_concept[w]: r for w, r in row["relations"].items()},
             "latency_seconds": row["latency_seconds"],
             "attempts": row["attempts"],
             "failure_reason": row.get("failure_reason"),
@@ -477,6 +512,7 @@ def command_claude_report(arguments: argparse.Namespace) -> dict[str, Any]:
             "restored": base.effective_text(item, rows[item.item_id]),
             "pool": labels(record["pool_ids"]),
             "haiku_picks": labels(record["picks"]),
+            "haiku_relations": {by_id[c].label: r for c, r in record.get("relations", {}).items()},
             "haiku_outcome": arm["rows"][item.item_id]["kind"],
             "haiku_reason": record.get("reason"),
             "qwen_picks": labels(other["picks"]),
@@ -488,7 +524,7 @@ def command_claude_report(arguments: argparse.Namespace) -> dict[str, Any]:
     called = [haiku[i.item_id] for i in frozen if haiku[i.item_id]["status"] != "no_pool"]
     attempts = [a["seconds"] for r in called for a in r["attempts"]]
     report: dict[str, Any] = {
-        "tuning_set_notice": base.TUNING_NOTICE,
+        "tuning_set_notice": prereg["tuning_set_notice"],
         "limits": prereg["selection"]["limits"],
         "preregistration": {k: prereg[k] for k in ("pool", "pass_bar", "selection", "inputs")},
         "verdict": "PASS" if arm["gate"]["passes"] else "FAIL",

@@ -36,8 +36,6 @@ DESCRIPTION_MARK = "\nDescription: "
 ALIAS_MARK = "\nAlso known as:"
 DERIVED_DESCRIPTION = "first sentence of the snapshot Description (rule: sentence end or cut)"
 DERIVED_NONE = "none: alias-only concept, aliases are not used (pending user approval)"
-# Protocol-bound: classes of the 63-row gate (decision 435 answer 4); amb_sibling is reported apart.
-GATE_CLASSES = ("pos_exact", "pos_alias", "pos_fold")
 # Protocol-bound: the sets whose picks are listed for inspection, never scored.
 REPORT_ONLY_KINDS = ("ctx_open", "window")
 PREREG_KEYS = (
@@ -309,6 +307,30 @@ def frozen_items(items: Sequence[Item]) -> list[Item]:
     return [item for item in items if item.set_name == "frozen"]
 
 
+def validate_gate_classes(gate_classes: Sequence[str], items: Sequence[Item]) -> tuple[str, ...]:
+    """The pre-registered core-recall classes: non-empty, unique, positive classes of the set."""
+
+    if (
+        isinstance(gate_classes, str)
+        or not gate_classes
+        or any(not isinstance(c, str) or not c for c in gate_classes)
+        or len(set(gate_classes)) != len(gate_classes)
+    ):
+        raise RouteError("the gate classes must be a non-empty list of unique class names")
+    positive = {i.klass for i in frozen_items(items) if not i.negative}
+    unknown = [c for c in gate_classes if c not in positive]
+    if unknown:
+        raise RouteError(f"gate classes that are not positive classes of the set: {unknown}")
+    return tuple(gate_classes)
+
+
+def gate_items(items: Sequence[Item], gate_classes: Sequence[str]) -> list[Item]:
+    """The frozen items of the pre-registered core classes."""
+
+    classes = validate_gate_classes(gate_classes, items)
+    return [i for i in frozen_items(items) if i.klass in classes]
+
+
 def pool_report(
     items: Sequence[Item],
     rankings: Mapping[str, Mapping[str, Sequence[tuple[str, float]]]],
@@ -316,12 +338,13 @@ def pool_report(
     ks: Sequence[int],
     thresholds: Sequence[float | None],
     confidence: float,
+    gate_classes: Sequence[str],
 ) -> dict[str, Any]:
     """E1 and E2 (arm -> item id -> ranking): coverage grid over the gate rows, per-class
     gold-in-top-k and top-1, the negatives' pool sizes and the top-1 errors of positives."""
 
     frozen = frozen_items(items)
-    gate = [i for i in frozen if i.klass in GATE_CLASSES]
+    gate = gate_items(items, gate_classes)
     negatives = [i for i in frozen if i.negative]
     report: dict[str, Any] = {}
     for arm, ranked in rankings.items():
@@ -418,10 +441,9 @@ def selection_user_text(
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def parse_selection(
-    content: str, ids: Sequence[str], max_reason_characters: int
-) -> tuple[tuple[str, ...], str] | None:
-    """(picked wire ids, reason) of a strictly valid reply (no ids is none), else ``None``."""
+def load_strict_reply(content: str) -> Any | None:
+    """The JSON value of a reply of at most 65,536 bytes with no duplicate key, no non-finite
+    number and a bounded depth, else ``None``."""
 
     if not isinstance(content, str) or len(content.encode("utf-8")) > 65_536:
         return None
@@ -438,7 +460,7 @@ def parse_selection(
         raise ValueError("non-finite value")
 
     try:
-        payload = loads_bounded(
+        return loads_bounded(
             content,
             max_depth=MAX_REQUEST_JSON_DEPTH,
             object_pairs_hook=unique,
@@ -446,6 +468,14 @@ def parse_selection(
         )
     except (ValueError, RecursionError):
         return None
+
+
+def parse_selection(
+    content: str, ids: Sequence[str], max_reason_characters: int
+) -> tuple[tuple[str, ...], str] | None:
+    """(picked wire ids, reason) of a strictly valid reply (no ids is none), else ``None``."""
+
+    payload = load_strict_reply(content)
     if not isinstance(payload, dict) or set(payload) != {"picks", "reason"}:
         return None
     picks, reason = payload["picks"], payload["reason"]
@@ -494,11 +524,13 @@ def select_report(
     items: Sequence[Item],
     records: Mapping[str, Mapping[str, Any]],
     concepts: Mapping[str, ConceptText],
-    pass_bar: Mapping[str, float],
+    pass_bar: Mapping[str, Any],
     confidence: float,
 ) -> dict[str, Any]:
-    """E3 against the pre-registered bar, per class, plus the report-only sets."""
+    """E3 against the pre-registered bar (its ``gate_classes`` name the core rows), per class,
+    plus the report-only sets."""
 
+    gate = gate_items(items, pass_bar.get("gate_classes") or ())
     rows: dict[str, dict[str, Any]] = {}
     for item in items:
         record = records[item.item_id]
@@ -526,7 +558,6 @@ def select_report(
                 "gold_not_in_pool": sum(not rows[i.item_id]["gold_in_pool"] for i in members),
             }
     negatives = [i for i in frozen if i.negative]
-    gate = [i for i in frozen if i.klass in GATE_CLASSES]
     false_matches = sum(rows[i.item_id]["kind"] == "false_match" for i in negatives)
     core_correct = sum(rows[i.item_id]["kind"] == "correct" for i in gate)
     failures = sum(rows[i.item_id]["failed"] for i in frozen)
