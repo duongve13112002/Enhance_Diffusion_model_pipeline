@@ -1,0 +1,399 @@
+"""R3-ROUTE-A-W2 configuration (decision 315, the configuration-audit gate).
+
+Every ``retrieval.concept_selection`` value is a profile value: a missing field is refused, each
+has an override and a refusal row, the cross-field rules (window, model, budget, merged step,
+cloud policy, SDK retries, deadlines) are refused with their own message, and every committed
+profile keeps the block absent so nothing runs. No key is read and no socket is opened.
+
+Invariant under test: the block is valid only when it equals the arm it books into and fits the
+job; absent means off; it is never filled by a source default.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from image_correction.config import (
+    GenerationConceptSelectionSettings,
+    GenerationRetrievalSettings,
+    RuntimeSettings,
+)
+from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.claude_fixtures import ROOT
+from tests.unit.route_a_doubles import OVERLAY, overlay_values
+from tests.unit.test_claude_escalation import merged
+
+pytestmark = pytest.mark.usefixtures("no_network")
+
+OVERLAYS = (
+    "merged-concepts",
+    "claude-haiku-primary-arm",
+    "claude-haiku-primary-verifier",
+    "route-a-generation",
+)
+V01 = "concept_select_harness_v01"
+V01_SHA = "3b697673f589f55470ea6aa71751fe710b87a0361ef774884a8a65a42cf400ec"
+PA = "concept_select_guard_pa_r1"
+PA_SHA = "11b3a3061174d70709c34df9eaf457cf6c65b838409a15e6caae658a4fa064c4"
+PB = "concept_select_guard_pb_r1"
+PB_SHA = "d6ec5644a07e0f9e61b76700da98a83f2569e0fb9424e7fe06f76d6419d722be"
+
+
+def stack(names: tuple[str, ...] = OVERLAYS) -> dict[str, Any]:
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    for name in names:
+        overlay = yaml.safe_load(
+            (ROOT / f"configs/overlays/{name}.example.yaml").read_text(encoding="utf-8")
+        )
+        raw = merged(raw, overlay)
+    # The loader enables the pipeline and picks a generator mode; the overlays leave both alone.
+    raw["generation_pipeline"]["enabled"] = True
+    raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
+        "qualification"
+    )
+    return raw
+
+
+def block(raw: dict[str, Any]) -> dict[str, Any]:
+    return raw["generation_pipeline"]["retrieval"]["concept_selection"]
+
+
+def edited(path: str, value: Any, base: dict[str, Any] | None = None) -> dict[str, Any]:
+    raw = copy.deepcopy(base if base is not None else stack())
+    node = raw
+    *parents, leaf = path.split(".")
+    for part in parents:
+        node = node[part]
+    node[leaf] = value
+    return raw
+
+
+def test_the_overlay_stack_loads_with_the_block_the_overlay_declares() -> None:
+    settings = RuntimeSettings.model_validate(stack())
+
+    selection = settings.generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    assert selection is not None
+    assert selection.model_dump(mode="json") == overlay_values()
+    assert (selection.label, selection.window_key, selection.arm_role) == (
+        "experimental_claude_route_a",
+        "439",
+        "concept_select_primary",
+    )
+    assert (selection.prompt_id, selection.pick_relations) == (
+        "concept_select_guard_pc_r1",
+        ("same",),
+    )
+    assert (selection.max_calls_per_job, selection.repair_attempts) == (3, 0)
+
+
+def test_without_the_route_a_overlay_the_stack_has_no_block() -> None:
+    raw = stack(OVERLAYS[:-1])
+    assert "concept_selection" not in raw["generation_pipeline"]["retrieval"]
+
+    settings = RuntimeSettings.model_validate(raw)
+
+    assert settings.generation_pipeline.retrieval.concept_selection is None  # type: ignore[union-attr]
+    assert "concept_selection" not in settings.generation_pipeline.retrieval.model_dump(  # type: ignore[union-attr]
+        mode="json"
+    )
+
+
+# --- every leaf: declared, overridable, refused when invalid -----------------------------------
+
+ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
+    "label": ("experimental_arm_two", ("", "Upper", "1abc", "has space", "x" * 65, 7, None)),
+    "provider_id": (
+        "claude-other",
+        ("", "Claude", "1claude", "claude api", "claude-api\uff41", 7, None),
+    ),
+    "model_id": (
+        "claude-haiku-5-6",
+        ("", "gpt-4", "claude-", "CLAUDE-haiku", "claude-\uff48aiku-5", 7, None),
+    ),
+    "arm_role": (
+        "concept_select_other",
+        ("", "Concept", "1role", "a b", "concept_select_primar\uff59", 7, None),
+    ),
+    "window_key": ("440", ("", "abc", "٣٩", "1234567", "-1", 439, None)),
+    "prompt_id": (PB, ("", "-x", "has space", "x" * 129, 7, None)),
+    "prompt_sha256": (PB_SHA, ("", "0" * 63, "0" * 65, "G" * 64, "A" * 64, 7, None)),
+    "pick_relations": (
+        ("same", "narrower"),
+        (("same", "narrower", "same"), ("narrower",), ("same", "same"), (), "same", 7, None),
+    ),
+    "max_calls_per_job": (7, (0, -1, 1.5, "3", True, None)),
+    "repair_attempts": (0, (1, 2, -1, 0.5, "0", None)),
+    "max_reason_characters": (50, (0, -1, 65_537, 1.5, "200", None)),
+    "max_pool_candidates": (64, (0, -1, 257, 1.5, "32", None)),
+    "call_timeout_seconds": (30.0, (0.0, -1.0, float("inf"), float("nan"), "60", None)),
+    "pool_timeout_seconds": (45.0, (0.0, -1.0, float("inf"), float("nan"), "90", None)),
+    "stage_seconds": (900, (0, -1, 86_401, 1.5, "600", None)),
+    "max_pool_response_bytes": (2_048, (0, 1_023, 268_435_457, 1.5, "1", None)),
+}
+
+
+PAIRED = {"prompt_id": {"prompt_sha256": PB_SHA}, "prompt_sha256": {"prompt_id": PB}}
+
+
+def test_every_field_has_an_override_and_refusal_row() -> None:
+    assert set(ROWS) == set(GenerationConceptSelectionSettings.model_fields)
+
+
+@pytest.mark.parametrize("field", sorted(GenerationConceptSelectionSettings.model_fields))
+def test_a_missing_field_is_refused_never_defaulted(field: str) -> None:
+    values = overlay_values()
+    del values[field]
+
+    with pytest.raises(ValidationError, match="must declare every setting"):
+        GenerationConceptSelectionSettings.model_validate(values)
+
+
+def test_an_unknown_field_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        GenerationConceptSelectionSettings.model_validate({**overlay_values(), "extra": 1})
+
+
+@pytest.mark.parametrize("field", sorted(ROWS))
+def test_a_value_overrides_the_overlay_and_an_invalid_one_is_refused(field: str) -> None:
+    override, invalid = ROWS[field]
+    values = overlay_values()
+
+    # The id and its digest are one unit: the other half is held at the coherent pb_r1 value.
+    extra = PAIRED.get(field, {})
+    configured = GenerationConceptSelectionSettings.model_validate(
+        {**values, field: override, **extra}
+    )
+    assert getattr(configured, field) == override
+    for value in invalid:
+        with pytest.raises(ValidationError):
+            GenerationConceptSelectionSettings.model_validate({**values, field: value, **extra})
+
+
+@pytest.mark.parametrize(
+    ("prompt_id", "digest", "relations"),
+    [
+        pytest.param(V01, V01_SHA, (), id="v01"),
+        pytest.param(PA, PA_SHA, (), id="pa"),
+        pytest.param(PB, PB_SHA, ("same",), id="pb-same"),
+        pytest.param(PB, PB_SHA, ("same", "narrower"), id="pb-both"),
+    ],
+)
+def test_prompt_v01_and_the_other_registered_prompts_stay_switchable_by_profile(
+    prompt_id: str, digest: str, relations: tuple[str, ...]
+) -> None:
+    configured = GenerationConceptSelectionSettings.model_validate(
+        {
+            **overlay_values(),
+            "prompt_id": prompt_id,
+            "prompt_sha256": digest,
+            "pick_relations": relations,
+        }
+    )
+
+    assert (configured.prompt_id, configured.prompt_sha256) == (prompt_id, digest)
+    assert configured.pick_relations == relations
+
+
+@pytest.mark.parametrize(
+    ("prompt_id", "digest", "relations"),
+    [
+        pytest.param("concept_select_guard_pc_r1", V01_SHA, ("same",), id="sha-of-another-prompt"),
+        pytest.param(V01, "0" * 64, ("same",), id="unregistered-sha"),
+        pytest.param("concept_select_unknown", V01_SHA, ("same",), id="unregistered-id"),
+        pytest.param(V01, V01_SHA, ("same",), id="picks-prompt-with-relations"),
+        pytest.param("concept_select_guard_pc_r1", None, ("narrower",), id="narrower-alone"),
+        pytest.param("concept_select_guard_pc_r1", None, (), id="no-relation"),
+        pytest.param("concept_select_guard_pc_r1", None, ("same", "same"), id="duplicate"),
+    ],
+)
+def test_a_prompt_the_registry_does_not_hold_with_that_digest_and_relations_is_refused(
+    prompt_id: str, digest: str | None, relations: tuple[str, ...]
+) -> None:
+    values = {**overlay_values(), "prompt_id": prompt_id, "pick_relations": relations}
+    if digest is not None:
+        values["prompt_sha256"] = digest
+
+    with pytest.raises(ValidationError, match="concept_selection"):
+        GenerationConceptSelectionSettings.model_validate(values)
+
+
+# --- the cross-field rules ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "message"),
+    [
+        pytest.param(
+            "generation_pipeline.retrieval.concept_selection.window_key",
+            "440",
+            "must equal the Claude arm",
+            id="window",
+        ),
+        pytest.param(
+            "generation_pipeline.retrieval.concept_selection.model_id",
+            "claude-haiku-5-6",
+            "must equal the Claude arm",
+            id="model",
+        ),
+        pytest.param(
+            "generation_pipeline.retrieval.concept_selection.arm_role",
+            "merged_vlm_primary",
+            "must equal the Claude arm",
+            id="role",
+        ),
+        pytest.param(
+            "generation_pipeline.retrieval.concept_selection.provider_id",
+            "claude-other",
+            "must equal the Claude arm",
+            id="provider",
+        ),
+        pytest.param("claude.sdk_max_retries", 1, "sdk_max_retries must be 0", id="sdk-retries"),
+        pytest.param("policy.allow_cloud", False, "allow_cloud", id="cloud-policy"),
+        pytest.param("merged_vlm.mode", "off", "merged_vlm", id="merged-step-off"),
+        pytest.param("claude.enabled", False, "claude", id="claude-off"),
+        pytest.param(
+            "claude.escalation.budget.max_calls_per_job",
+            4,
+            "cannot hold the merged call",
+            id="job-budget",
+        ),
+    ],
+)
+def test_a_block_that_does_not_match_the_arm_it_books_into_is_refused(
+    path: str, value: Any, message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        RuntimeSettings.model_validate(edited(path, value))
+
+
+def test_the_arm_role_switch_off_refuses_the_block() -> None:
+    raw = stack()
+    raw["claude"]["escalation"]["roles"]["merged_vlm_primary"] = {"enabled": False}
+
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_the_job_budget_may_be_exactly_the_calls_the_job_can_make() -> None:
+    # merged call + its repair + the three route-A calls = 5 (the verifier calls are the
+    # verifier overlay's own rows and are counted by its own rule).
+    raw = stack()
+    raw["claude"]["escalation"]["budget"]["max_calls_per_job"] = 8
+
+    RuntimeSettings.model_validate(raw)
+
+    with pytest.raises(ValidationError, match="cannot hold the merged call"):
+        RuntimeSettings.model_validate(edited("claude.escalation.budget.max_calls_per_job", 4, raw))
+
+
+def test_the_stage_must_hold_its_worst_case_inside_stage_seconds() -> None:
+    raw = stack()
+    base = block(raw)
+    worst = 4 * base["pool_timeout_seconds"] + 3 * base["call_timeout_seconds"]
+    assert base["stage_seconds"] >= worst
+
+    edited_block = {**base, "stage_seconds": int(worst) - 1}
+    with pytest.raises(ValidationError, match="stage_seconds cannot hold"):
+        GenerationRetrievalSettings.model_validate(
+            {
+                **raw["generation_pipeline"]["retrieval"],
+                "concept_selection": edited_block,
+            }
+        )
+
+
+def test_the_stage_counts_against_the_job_deadline() -> None:
+    raw = stack()
+    deadlines = raw["generation_pipeline"]["deadlines"]
+    used = sum(
+        deadlines[key]
+        for key in (
+            "planning_seconds",
+            "retrieval_seconds",
+            "enhancement_seconds",
+            "generation_seconds",
+            "verification_seconds",
+        )
+    )
+    verification = raw["generation_pipeline"]["retrieval"]["reference_verification"]
+    if verification["mode"] != "off":
+        used += verification["timeout_seconds"]
+    total = used + block(raw)["stage_seconds"]
+    assert total <= deadlines["job_seconds"]
+
+    RuntimeSettings.model_validate(edited("generation_pipeline.deadlines.job_seconds", total, raw))
+    with pytest.raises(ValidationError, match="job_seconds"):
+        RuntimeSettings.model_validate(
+            edited("generation_pipeline.deadlines.job_seconds", total - 1, raw)
+        )
+
+
+def test_retrieval_off_cannot_claim_the_block() -> None:
+    raw = stack()
+    retrieval = raw["generation_pipeline"]["retrieval"]
+    retrieval["mode"] = "off"
+    retrieval["knowledge"] = None
+
+    with pytest.raises(ValidationError, match="mode off cannot claim concept_selection"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_retrieval_auto_without_the_knowledge_client_is_refused() -> None:
+    raw = stack()
+    raw["generation_pipeline"]["retrieval"]["knowledge"] = None
+
+    with pytest.raises(ValidationError, match="knowledge client"):
+        RuntimeSettings.model_validate(raw)
+
+
+# --- the committed profiles ---------------------------------------------------------------------
+
+
+def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> None:
+    declared: list[str] = []
+    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+        text = path.read_text(encoding="utf-8")
+        if "concept_selection" in text:
+            declared.append(path.relative_to(ROOT).as_posix())
+            continue
+        raw = yaml.safe_load(text)
+        pipeline = raw.get("generation_pipeline") if isinstance(raw, dict) else None
+        if isinstance(pipeline, dict) and isinstance(pipeline.get("retrieval"), dict):
+            assert "concept_selection" not in pipeline["retrieval"], path
+
+    assert declared == ["configs/overlays/route-a-generation.example.yaml"]
+    assert OVERLAY.relative_to(ROOT).as_posix() == declared[0]
+
+
+@pytest.mark.parametrize("name", ["dev", "linux-h200"])
+def test_a_committed_profile_validates_with_the_block_absent(name: str) -> None:
+    raw = yaml.safe_load((ROOT / f"configs/{name}.yaml").read_text(encoding="utf-8"))
+
+    settings = RuntimeSettings.model_validate(raw)
+
+    pipeline = settings.generation_pipeline
+    assert pipeline is None or pipeline.retrieval.concept_selection is None
+
+
+def test_the_worst_case_call_table_fits_the_job_cap_and_thirteen_jobs_fit_the_window() -> None:
+    settings = RuntimeSettings.model_validate(stack())
+    claude, pipeline = settings.claude, settings.generation_pipeline
+    assert claude is not None and pipeline is not None
+    selection = pipeline.retrieval.concept_selection
+    assert selection is not None
+    arm = claude.escalation.primary_vlm_arm
+    per_job = (
+        selection.max_calls_per_job  # route A picks
+        + 1
+        + (arm.repair_attempts or 0)  # the merged call and its repair
+        + pipeline.n.default  # one verification per candidate
+    )
+
+    cap = claude.escalation.budget.max_calls_per_job
+    assert per_job <= cap
+    assert 13 * cap <= 104 <= (arm.max_window_calls or 0)

@@ -1,0 +1,188 @@
+"""Labelled doubles for the R3-ROUTE-A-W2 tests (no network, credential, model or GPU).
+
+``PoolDouble`` stands in for the knowledge service's ``concept-pool-v1`` client: it answers with
+real, validated ``ConceptPoolResponse`` values (so the digest rules are the real ones) from a
+script, or raises the client's closed error. The Claude Messages client is ``ScriptedClaude`` and
+the ledger is the real SQLite ledger under the test's project directory. Nothing here is live
+evidence of what a model or the service does.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from image_correction.claude_arm_manifest import ArmJobManifest
+from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_settings import ClaudeSettings
+from image_correction.concept_pool_client import ConceptPoolClientError
+from image_correction.concept_pool_contracts import (
+    ConceptPoolIdentity,
+    ConceptPoolRequest,
+    ConceptPoolResponse,
+    PoolConceptWire,
+    PoolSettingsWire,
+    failed_pool_response,
+    ok_pool_response,
+)
+from image_correction.config import GenerationConceptSelectionSettings
+from image_correction.generation_concept_selection import ConceptSelectionStage
+from image_correction.generation_references import GenerationKeyword
+from tests.unit.claude_fixtures import ROOT, message
+from tests.unit.test_claude_arm_config import arm_raw
+from tests.unit.test_claude_escalation import ScriptedClaude, controller_for
+
+OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
+ORIGINAL_SHA = "a" * 64
+MODEL = "claude-haiku-5-5"
+GUARD = "concept_select_guard_pc_r1"
+SHA = "b" * 64
+
+
+def overlay_values() -> dict[str, Any]:
+    """The tracked overlay's ``concept_selection`` block (the values the tests start from)."""
+
+    raw = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
+    return dict(raw["generation_pipeline"]["retrieval"]["concept_selection"])
+
+
+def selection_settings(**updates: Any) -> GenerationConceptSelectionSettings:
+    return GenerationConceptSelectionSettings.model_validate({**overlay_values(), **updates})
+
+
+def keyword(index: int, query: str | None = None) -> GenerationKeyword:
+    return GenerationKeyword(
+        keyword_id=f"k{index}",
+        requirement_id=f"R{index}",
+        ledger_requirement_id=f"R{index}",
+        source="original",
+        query=query or f"lantern {index}",
+        status="request",
+        subject="lantern",
+    )
+
+
+def concept(index: int, assets: Sequence[str] | None = None) -> tuple[str, str, tuple[str, ...]]:
+    return f"concept-{index}", f"Concept {index}", tuple(assets or (f"asset-{index}a",))
+
+
+class PoolDouble:
+    """A scripted ``KnowledgeConceptPoolClient``: pools by query text, or one closed error."""
+
+    def __init__(
+        self,
+        pools: dict[str, Sequence[tuple[str, str, tuple[str, ...]]]] | None = None,
+        *,
+        default: Sequence[tuple[str, str, tuple[str, ...]]] = (),
+        error: str | None = None,
+        failed: str | None = None,
+        restored: str | None = None,
+    ) -> None:
+        self.pools = pools or {}
+        self.default = tuple(default)
+        self.error = error
+        self.failed = failed
+        self.restored = restored
+        self.requests: list[ConceptPoolRequest] = []
+
+    def __call__(self) -> PoolDouble:
+        return self
+
+    async def pool(self, request: ConceptPoolRequest) -> ConceptPoolResponse:
+        self.requests.append(request)
+        if self.error is not None:
+            raise ConceptPoolClientError(self.error)
+        if self.failed is not None:
+            return failed_pool_response(request, self.failed, seconds=0.01)
+        entries = self.pools.get(request.text, self.default)
+        wires = tuple(
+            PoolConceptWire(
+                concept_id=concept_id,
+                name=name,
+                description=f"{name} description.",
+                rank=rank,
+                score=round(0.9 - 0.01 * rank, 4),
+                asset_ids=tuple(assets),
+            )
+            for rank, (concept_id, name, assets) in enumerate(entries, start=1)
+        )
+        return ok_pool_response(
+            request,
+            query=request.text,
+            identity=ConceptPoolIdentity(
+                snapshot_id="snapshot-1",
+                catalogue_sha256=SHA,
+                embedder_identity_sha256=SHA,
+                restorer_identity_sha256=None,
+                profile_sha256=SHA,
+            ),
+            settings=PoolSettingsWire(
+                k=max(len(wires), 1),
+                t=0.35,
+                restoration=self.restored is not None,
+                description_max_characters=300,
+            ),
+            restoration="restored" if self.restored is not None else "off",
+            restored_text=self.restored,
+            pool=wires,
+            seconds=0.01,
+        )
+
+
+def reply(
+    relations: dict[str, str], reading: str = "The query names the concept.", **extra: Any
+) -> Any:
+    """The Claude Messages reply of an honest ``reading_relations`` selector."""
+
+    return message(json.dumps({"reading": reading, "relations": relations, **extra}))
+
+
+def same(*wires: str, of: int) -> Any:
+    """A reply that says ``same`` for the given wire ids and ``unrelated`` for the other ones."""
+
+    return reply({f"C{i}": "same" if f"C{i}" in wires else "unrelated" for i in range(1, of + 1)})
+
+
+def stage_for(
+    root: Path,
+    *steps: Any,
+    pool: PoolDouble | None = None,
+    registered: bool = True,
+    selection: dict[str, Any] | None = None,
+    arm: dict[str, Any] | None = None,
+    job_cap: int = 8,
+    day_cap: int = 1000,
+) -> tuple[ConceptSelectionStage, ClaudeCallLedger, ScriptedClaude, PoolDouble]:
+    raw = arm_raw(
+        **{
+            "authorizing_decision": "439",
+            "arm_id": "haiku-test-arm-439",
+            "max_window_calls": 300,
+            "repair_attempts": 1,
+            **(arm or {}),
+        }
+    )
+    budget = raw["escalation"]["budget"]
+    budget["max_calls_per_job"] = job_cap
+    # The day caps (decision 423) are the run's pacing, not under test here.
+    budget["max_calls_per_day"] = budget["max_calls_per_key_per_day"] = day_cap
+    configured = ClaudeSettings.model_validate(raw)
+    controller, store, factory = controller_for(root, *steps, configured=configured)
+    manifest = ArmJobManifest(
+        "439",
+        "0" * 64,
+        frozenset({("generate", ORIGINAL_SHA)} if registered else {("generate", "f" * 64)}),
+    )
+    pool = pool or PoolDouble(default=[concept(1)])
+    stage = ConceptSelectionStage(
+        settings=selection_settings(**(selection or {})),
+        controller=controller,
+        manifest=manifest,
+        pool_client=pool,  # type: ignore[arg-type]
+    )
+    assert isinstance(factory.client, ScriptedClaude)
+    return stage, store, factory.client, pool

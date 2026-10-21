@@ -77,6 +77,7 @@ ClaudeCallRole = Literal[
     "merged_vlm",
     "merged_vlm_primary",
     "verification_primary",
+    "concept_select_primary",
 ]
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
@@ -87,6 +88,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "merged_vlm",
     "merged_vlm_primary",
     "verification_primary",
+    "concept_select_primary",
 )
 ClaudeEscalationTrigger = Literal[
     "per_request", "failure_rate_window", "primary_count_route", "primary_vlm_route"
@@ -112,7 +114,15 @@ CLAUDE_PRIMARY_VLM_TRIGGER: Final = "primary_vlm_route"
 # profile switch: it is enabled exactly when the arm switch (``merged_vlm_primary``) is on, and it
 # takes the arm's label and window, so every arm call (merged or verification) is counted once.
 CLAUDE_PRIMARY_VERIFY_ROLE: Final = "verification_primary"
-CLAUDE_ARM_ROLES: Final = (CLAUDE_PRIMARY_VLM_ROLE, CLAUDE_PRIMARY_VERIFY_ROLE)
+# R3-ROUTE-A-W2 (decisions 439, 440): the experimental route-A concept pick. Like the verification
+# role it has no profile switch of its own (the arm switch enables it) and takes the arm's label
+# and window; the generation profile's ``concept_selection`` block decides whether it is ever used.
+CLAUDE_CONCEPT_SELECT_ROLE: Final = "concept_select_primary"
+CLAUDE_ARM_ROLES: Final = (
+    CLAUDE_PRIMARY_VLM_ROLE,
+    CLAUDE_PRIMARY_VERIFY_ROLE,
+    CLAUDE_CONCEPT_SELECT_ROLE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -548,8 +558,13 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
 
         if role not in CLAUDE_ESCALATION_CALL_ROLES:
             return False
-        # The arm's verification role has no switch of its own: it is the arm switch.
-        switch = CLAUDE_PRIMARY_VLM_ROLE if role == CLAUDE_PRIMARY_VERIFY_ROLE else role
+        # The arm's verification and concept-pick roles have no switch of their own: it is the
+        # arm switch.
+        switch = (
+            CLAUDE_PRIMARY_VLM_ROLE
+            if role in {CLAUDE_PRIMARY_VERIFY_ROLE, CLAUDE_CONCEPT_SELECT_ROLE}
+            else role
+        )
         return self.enabled and bool(getattr(self.roles, switch).enabled)
 
 

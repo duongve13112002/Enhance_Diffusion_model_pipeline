@@ -39,7 +39,6 @@ from image_correction.merged_concept_evidence import (
     MergedConceptRow,
     MergedEscalation,
     check_escalation_label,
-    reference_outcome,
     sorted_targets,
     target_outcome,
 )
@@ -52,6 +51,11 @@ from image_correction.merged_vlm_contract import (
     RenderedMergedRequest,
     apply_merged_verdicts,
     parse_merged_reply,
+)
+from image_correction.route_a_evidence import (
+    RouteAPick,
+    build_route_a_rows,
+    route_a_reference_outcome,
 )
 
 if TYPE_CHECKING:
@@ -334,6 +338,7 @@ def apply_concepts_to_bundle(
     *,
     rule_net: Mapping[str, str],
     binding: ConceptBinding,
+    route_a: Sequence[RouteAPick] | None = None,
 ) -> GenerationReferenceBundle:
     """Rebuild ``bundle`` without the references whose concept is not kept (generation).
 
@@ -341,12 +346,20 @@ def apply_concepts_to_bundle(
     leaves ``references`` (the kept ones are renumbered 1..N), its ``sent`` allocation records
     the drop and its keyword stays ``matched``. A bundle without a reference is returned as it
     is (nothing to judge). The merged step runs once and before the image verification.
+
+    ``route_a`` (R3-ROUTE-A-W2) are the experimental route-A picks of the job: each governs the
+    sent records of its own keyword whose asset is one of its pool's assets, recorded in the
+    bundle as explicit ``route_a`` rows. The merged verdict of the same concept decides over the
+    pick (``route_a_evidence``); without picks the rule and the result are exactly the merged
+    survival rule.
     """
 
     if bundle.merged_concepts is not None:
         raise GenerationReferenceError("a generation bundle is judged by the merged step once")
     if bundle.reference_verification is not None:
         raise GenerationReferenceError("the merged step runs before the image verification")
+    if bundle.route_a:
+        raise GenerationReferenceError("a generation bundle is bound to route A once")
     if not bundle.references:
         return bundle
     record = build_merged_evidence(
@@ -360,9 +373,17 @@ def apply_concepts_to_bundle(
         raise GenerationReferenceError("the merged call answers another request")
     # A reference shared by several keywords is governed by every record of its sent allocations;
     # it survives only if all of them are kept (M2 F1).
+    rows = build_route_a_rows(
+        ((item.keyword_id, item.requirement_id) for item in bundle.keywords),
+        (
+            (item.keyword_id, item.record_id, item.reference_asset_id, item.outcome)
+            for item in bundle.allocations
+        ),
+        route_a or (),
+    )
     outcome_of = {
-        (item.reference_asset_id, item.blob_id): reference_outcome(
-            reference_record_ids(bundle.allocations, item), record
+        (item.reference_asset_id, item.blob_id): route_a_reference_outcome(
+            reference_record_ids(bundle.allocations, item), record, rows
         )
         for item in bundle.references
     }
@@ -400,6 +421,8 @@ def apply_concepts_to_bundle(
         caps.add(CONCEPT_BINDING_AMBIGUOUS)
     body["cap_reasons"] = tuple(sorted(caps))
     body["merged_concepts"] = record.model_dump(mode="python")
+    if rows:
+        body["route_a"] = [row.model_dump(mode="python") for row in rows]
     return build_generation_bundle(body)
 
 

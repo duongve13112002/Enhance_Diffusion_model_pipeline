@@ -59,9 +59,10 @@ from image_correction.knowledge_auto_bundles import (
     bundle_lapse,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
-from image_correction.merged_concept_evidence import MergedConceptEvidence, reference_outcome
+from image_correction.merged_concept_evidence import MergedConceptEvidence
 from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import BindingDecision
+from image_correction.route_a_evidence import RouteAConceptRow, route_a_reference_outcome
 
 GENERATION_BUNDLE_VERSION: Final = "generation-reference-bundle-v1"
 GenerationKeywordSource = Literal["original", "caller_enhanced"]
@@ -413,6 +414,10 @@ class GenerationReferenceBundleBody(_Model):
     merged_concepts: MergedConceptEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R3-ROUTE-A-W2: the explicit bindings of the experimental route-A picks to the records they
+    # govern. Empty (and outside the digest) unless route A picked a concept that left a sent
+    # reference, so a bundle without route A keeps its bytes and digest.
+    route_a: tuple[RouteAConceptRow, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def validate_body(self) -> Self:
@@ -515,13 +520,19 @@ class GenerationReferenceBundleBody(_Model):
         verification_outcomes = frozenset(VERIFICATION_DROP_OUTCOMES.values())
         dropped = [item for item in self.allocations if item.outcome in merged_outcomes]
         if record is None:
-            if dropped or {
-                MERGED_VLM_UNAVAILABLE,
-                CONCEPT_UNBOUND,
-                CONCEPT_BINDING_AMBIGUOUS,
-            } & set(self.cap_reasons):
-                raise ValueError("a concept drop needs the merged concept record")
+            if (
+                dropped
+                or self.route_a
+                or {
+                    MERGED_VLM_UNAVAILABLE,
+                    CONCEPT_UNBOUND,
+                    CONCEPT_BINDING_AMBIGUOUS,
+                }
+                & set(self.cap_reasons)
+            ):
+                raise ValueError("a concept drop or a route-A binding needs the merged record")
             return
+        self._validate_route_a()
         if (
             record.request_sha256 != self.original_prompt_sha256
             or record.ledger_sha256 != self.ledger_sha256
@@ -541,14 +552,17 @@ class GenerationReferenceBundleBody(_Model):
                 and (other.reference_asset_id, other.blob_id)
                 == (item.reference_asset_id, item.blob_id)
             }
-            outcome = reference_outcome(governing, record)
+            outcome = route_a_reference_outcome(governing, record, self.route_a)
             if outcome == "keep":
                 if item.outcome in merged_outcomes:
                     raise ValueError("a kept concept cannot drop its reference")
             elif item.outcome != MERGED_DROP_OUTCOMES[outcome]:
                 raise ValueError("an allocation differs from its concept verdict")
         if any(
-            reference_outcome(reference_record_ids(self.allocations, item), record) != "keep"
+            route_a_reference_outcome(
+                reference_record_ids(self.allocations, item), record, self.route_a
+            )
+            != "keep"
             for item in self.references
         ):
             raise ValueError("a sent reference needs exactly one kept concept")
@@ -558,6 +572,34 @@ class GenerationReferenceBundleBody(_Model):
         for outcome_name, cap in _MERGED_CAP_BY_OUTCOME.items():
             if (cap in caps) != any(item.outcome == outcome_name for item in dropped):
                 raise ValueError("a merged drop and its cap reason disagree")
+
+    def _validate_route_a(self) -> None:
+        """A route-A row names a keyword of this bundle and only that keyword's records.
+
+        Each bound record is an allocation of the row's keyword whose asset is one of the pick's
+        pool assets, and no record is governed by two rows or two concepts of one keyword.
+        """
+
+        if not self.route_a:
+            return
+        keyword_of = {item.keyword_id: item.requirement_id for item in self.keywords}
+        claimed: set[str] = set()
+        seen_keywords: set[str] = set()
+        for row in self.route_a:
+            if keyword_of.get(row.keyword_id) != row.requirement_id:
+                raise ValueError("a route-A row names a keyword this bundle does not hold")
+            if row.keyword_id in seen_keywords:
+                raise ValueError("a keyword has one route-A pick")
+            seen_keywords.add(row.keyword_id)
+            assets = set(row.asset_ids)
+            owned = {
+                item.record_id
+                for item in self.allocations
+                if item.keyword_id == row.keyword_id and item.reference_asset_id in assets
+            }
+            if not set(row.bound) <= owned or claimed & set(row.bound):
+                raise ValueError("a route-A row governs a record outside its keyword and pool")
+            claimed |= set(row.bound)
 
     def _validate_verification(self) -> None:
         """A verification drop needs its verdict, a sent reference needs ``keep`` and an

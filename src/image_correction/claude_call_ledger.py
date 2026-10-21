@@ -762,6 +762,30 @@ class ClaudeCallLedger:
             self._check_rows(connection)
             return self._job_role_spent(connection, job_id, role, spend)
 
+    def escalation_role_reservations(self, job_id: str, role: ClaudeCallRole) -> int:
+        """Read-only: the job's escalation reservations of ``role`` that were not cancelled.
+
+        One row per admitted call whatever its state or SDK attempts (``escalation_role_calls``
+        weighs attempts and leaves out error rows), so a record can compare the calls it sent
+        with the rows the window counted (the route-A job record, R3-ROUTE-A-W2).
+        """
+
+        if (
+            not isinstance(job_id, str)
+            or not _IDENTIFIER.fullmatch(job_id)
+            or role not in CLAUDE_ESCALATION_CALL_ROLES
+        ):
+            raise ClaudeLedgerError()
+        with self._transaction() as connection:
+            self._check_rows(connection)
+            return int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM claude_call_reservations WHERE purpose='escalation' "
+                    "AND job_id=? AND role=? AND state != 'cancelled'",
+                    (job_id, role),
+                ).fetchone()[0]
+            )
+
     @staticmethod
     def _usd_bound(usd: ClaudeUsdBudget, usd_call: ClaudeUsdCall) -> tuple[tzinfo, Fraction]:
         """The calendar zone and the worst-case cost of one call, before any database access."""

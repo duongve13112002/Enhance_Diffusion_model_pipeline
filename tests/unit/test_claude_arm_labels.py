@@ -21,6 +21,7 @@ from image_correction.claude_settings import (
     AUTHORIZED_ARM_CEILINGS,
     AUTHORIZED_ARM_WINDOWS,
     CLAUDE_ARM_ROLES,
+    CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_COUNT_ROLE,
     CLAUDE_COUNT_TRIGGER,
     CLAUDE_ESCALATION_CALL_ROLES,
@@ -57,7 +58,7 @@ from image_correction.vlm_arm import (
 
 FALLBACKS = {"per_request", "failure_rate_window"}
 # An independent literal: the roles that take the arm's label and the arm window.
-ARM_ROLES = ("merged_vlm_primary", "verification_primary")
+ARM_ROLES = ("merged_vlm_primary", "verification_primary", "concept_select_primary")
 
 
 def test_the_names_of_the_new_role_and_label_are_the_documented_ones() -> None:
@@ -105,6 +106,17 @@ def test_the_arm_verification_role_is_named_and_in_the_arm_role_set() -> None:
     assert CLAUDE_PRIMARY_VERIFY_ROLE == "verification_primary"
     assert CLAUDE_PRIMARY_VERIFY_ROLE in CLAUDE_ESCALATION_CALL_ROLES
     assert set(CLAUDE_ARM_ROLES) == set(ARM_ROLES)
+
+
+def test_the_route_a_role_is_named_in_the_arm_role_set_and_takes_the_arm_label_only() -> None:
+    # R3-ROUTE-A-W2: an internal role (switched by the arm's own role) sharing the arm's label.
+    assert CLAUDE_CONCEPT_SELECT_ROLE == "concept_select_primary"
+    assert CLAUDE_CONCEPT_SELECT_ROLE in CLAUDE_ESCALATION_CALL_ROLES
+    assert escalation_label_admitted(CLAUDE_CONCEPT_SELECT_ROLE, CLAUDE_PRIMARY_VLM_TRIGGER)
+    assert not any(
+        escalation_label_admitted(CLAUDE_CONCEPT_SELECT_ROLE, trigger)
+        for trigger in FALLBACKS | {CLAUDE_COUNT_TRIGGER}
+    )
 
 
 # ----------------------------------------------------------------------------- the call label
