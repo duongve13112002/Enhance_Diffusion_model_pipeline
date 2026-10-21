@@ -7,15 +7,18 @@ The terminal is a ScriptedConsole (a labelled test double), so the PIN gate runs
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import shutil
 import sqlite3
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from image_correction import knowledge_store_backup as store_backup
 from image_correction.knowledge_concept_labels import (
     ConceptLabelEntry,
     ConceptLabelError,
@@ -31,7 +34,12 @@ from image_correction.knowledge_contracts import (
     KnowledgeRecordKind,
     ReviewState,
 )
-from image_correction.knowledge_curator_cli import EXIT_FAILED, EXIT_OK, EXIT_REFUSED
+from image_correction.knowledge_curator_cli import (
+    EXIT_FAILED,
+    EXIT_OK,
+    EXIT_REFUSED,
+    _print_json,
+)
 from image_correction.knowledge_curator_import import concept_id_for
 from image_correction.knowledge_curator_pin import PinVault
 from image_correction.knowledge_store import KnowledgeStore
@@ -543,6 +551,84 @@ def test_a_head_that_moves_during_the_prompt_aborts_the_whole_transaction(
     assert _head(setup.root, HAU_ID).version_id == before_hau  # all-or-nothing
 
 
+def _dump(root: Path) -> dict[str, list[str]]:
+    """Every row of every table of the store database, for an exact before/after comparison."""
+
+    connection = sqlite3.connect(f"{_database(root).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        tables = [
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+            ).fetchall()
+        ]
+        return {
+            table: sorted(map(repr, connection.execute(f"SELECT * FROM {table}").fetchall()))
+            for table in tables
+        }
+    finally:
+        connection.close()
+
+
+def test_a_crash_on_a_later_record_leaves_no_partial_state(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One transaction for the whole batch: a failure while the second record is written must also
+    # undo the first (a per-record transaction would leave one concept relabelled).
+    baseline = _dump(setup.root)
+    calls = {"count": 0}
+    original = KnowledgeStore._insert_audit
+
+    def crash_on_second(connection: Any, event: Any) -> None:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("simulated crash while the second record is written")
+        original(connection, event)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(KnowledgeStore, "_insert_audit", staticmethod(crash_on_second))
+        with pytest.raises(RuntimeError, match="second record"):
+            _set(setup)
+    assert calls["count"] == 2
+    assert _dump(setup.root) == baseline
+    # Nothing is stuck: the same command now applies both concepts.
+    assert _set(setup) == EXIT_OK
+    assert _head(setup.root, BANH_ID).revision_number == 3
+    assert _head(setup.root, HAU_ID).revision_number == 3
+
+
+# --- the console shows the Vietnamese labels the command sheet tells the user to look for -----
+
+
+def test_the_console_report_shows_readable_vietnamese(
+    setup: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    assert _set(setup, "--dry-run") == EXIT_OK
+    out = capsys.readouterr().out
+    assert HAU_NEW in out and "\\u" not in out
+    assert json.loads(out)["status"] == "dry_run"
+
+
+def test_the_report_file_is_utf8_with_readable_vietnamese(setup: Setup) -> None:
+    assert _set(setup, "--dry-run", "--report", "plan.json") == EXIT_OK
+    raw = (setup.root / "plan.json").read_bytes()
+    assert HAU_NEW.encode("utf-8") in raw
+    assert json.loads(raw.decode("utf-8"))["pending"] == 2
+
+
+def test_a_console_that_cannot_encode_the_labels_gets_valid_escaped_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sink = io.BytesIO()
+    console = io.TextIOWrapper(sink, encoding="ascii", write_through=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", console)
+        _print_json({"label": HAU_NEW})
+    text = sink.getvalue().decode("ascii")
+    assert "\\u" in text and json.loads(text) == {"label": HAU_NEW}
+
+
 # --- import-infor binding: relabel in place, re-import neither duplicates nor refuses ----
 
 
@@ -628,6 +714,50 @@ def test_backup_writes_a_verified_manifest_and_refuses_an_existing_target(
     assert manifest["database_sha256"] == digest
     assert (folder / "manifest.json").is_file() and (folder / "blobs").is_dir()
     assert _backup(setup) == EXIT_REFUSED
+
+
+def test_a_failed_backup_removes_its_folder_so_the_same_destination_can_be_retried(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = setup.root / ".tmp" / "backup-1"
+
+    def disk_full(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("simulated: no space left while copying the blobs")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_backup.shutil, "copytree", disk_full)
+        assert _backup(setup) == EXIT_REFUSED
+    assert not folder.exists()
+    assert _backup(setup) == EXIT_OK
+    assert (folder / "manifest.json").is_file()
+
+
+def test_an_unverified_backup_is_removed_and_names_the_problem(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = setup.root / ".tmp" / "backup-1"
+    bad = {"files": 1, "bytes": 1, "name_digest_mismatches": 1}
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(store_backup, "_blob_report", lambda _root: bad)
+        assert _backup(setup) == EXIT_REFUSED
+    assert "backup_unverified" in capsys.readouterr().err
+    assert not folder.exists()
+    assert _backup(setup) == EXIT_OK
+
+
+def test_a_backup_folder_that_cannot_be_removed_is_named_for_the_user(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("simulated copy failure")
+
+    monkeypatch.setattr(store_backup.shutil, "copytree", refuse)
+    monkeypatch.setattr(store_backup, "_discard", lambda _target: False)
+    capsys.readouterr()
+    assert _backup(setup) == EXIT_REFUSED
+    err = capsys.readouterr().err
+    assert "backup_not_cleaned" in err and "backup-1" in err and "delete it" in err
 
 
 @pytest.mark.parametrize("destination", ["../outside", "/tmp-outside-the-project", "C:/outside"])

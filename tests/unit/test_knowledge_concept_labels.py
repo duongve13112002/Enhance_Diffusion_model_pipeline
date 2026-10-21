@@ -8,6 +8,7 @@ catalogue: Unicode forms, case, sibling clashes, excluded aliases, hidden charac
 from __future__ import annotations
 
 import csv
+import fnmatch
 import hashlib
 import io
 import json
@@ -79,7 +80,7 @@ def test_the_committed_table_parses_and_binds_every_concept_to_its_old_label(
 ) -> None:
     inputs = load_label_inputs(rule, project_root)
     assert len(inputs.entries) == 16
-    assert sum(len(entry.aliases) for entry in inputs.entries) == 103
+    assert sum(len(entry.aliases) for entry in inputs.entries) == 102
     for entry in inputs.entries:
         assert entry.concept_id == concept_id_for(entry.previous_label), entry.previous_label
     relabelled = [e for e in inputs.entries if e.previous_label != e.preferred_label]
@@ -100,8 +101,10 @@ def test_the_committed_table_holds_no_excluded_alias(
     for text in ("phở nước", "phở khô", "phở chua", "phở trộn", "phở chiên phồng", "phở xào bò"):
         assert fold(text) in {fold(item) for item in rule.banned_aliases}
     assert {fold("phở"), fold("quân hiệu")} <= {fold(item) for item in rule.banned_aliases}
-    # An accent-free form the user approved as typed english stays allowed.
-    assert fold("Ha Long Bay") in aliases and fold("pho bo") in aliases
+    # `pho bo` is accent-free Vietnamese the draft mistyped as english: dropped (PM decision
+    # pending user review). Accent-free English and brand names stay allowed.
+    assert fold("pho bo") in {fold(item) for item in rule.banned_aliases}
+    assert fold("Ha Long Bay") in aliases and fold("pho bo") not in aliases
 
 
 def test_the_approval_record_quotes_the_decisions_and_binds_both_digests(
@@ -124,6 +127,34 @@ def test_the_example_profile_names_the_committed_files(
     assert hashlib.sha256((project_root / rule.approval_file).read_bytes()).hexdigest() == (
         rule.approval_sha256
     )
+
+
+def _git_attributes(project_root: Path, relative: str) -> dict[str, str]:
+    """The attributes `.gitattributes` gives a file (later lines win; basename patterns only)."""
+
+    attributes: dict[str, str] = {}
+    name = relative.rsplit("/", 1)[-1]
+    for line in (project_root / ".gitattributes").read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) < 2 or parts[0].startswith("#") or "/" in parts[0]:
+            continue
+        if fnmatch.fnmatchcase(name, parts[0]):
+            for token in parts[1:]:
+                key, _, value = token.partition("=")
+                attributes[key] = value or "set"
+    return attributes
+
+
+@pytest.mark.parametrize("field", ["table_file", "approval_file"])
+def test_every_sha_pinned_file_is_checked_out_with_lf_line_endings(
+    project_root: Path, rule: ConceptLabelRule, field: str
+) -> None:
+    # The pins hash raw bytes: a CRLF checkout (Windows core.autocrlf, `* text=auto`) changes the
+    # digest and makes every set-concept-labels and import-infor run refuse. Missing rule = defect.
+    relative = getattr(rule, field)
+    attributes = _git_attributes(project_root, relative)
+    assert attributes.get("text") == "set" and attributes.get("eol") == "lf", relative
+    assert b"\r" not in (project_root / relative).read_bytes()
 
 
 # --- pinned inputs -----------------------------------------------------------------------

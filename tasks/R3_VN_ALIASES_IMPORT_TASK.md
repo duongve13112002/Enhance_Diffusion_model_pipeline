@@ -25,12 +25,12 @@ The VLM sees only `concept_id`, `name` (= `concept.preferred_label`, `concept_ca
 
 ## Open points for the PM
 
-- The draft alias `phù hiệu lục quân` equals the new preferred label (casefold), so it is dropped from the data (duplicate of the label). The old label "Quân hiệu lục quân" is not kept as an alias (not approved). Rows: 120 draft, minus 10 nd, minus 6 phở, minus 1 duplicate = 103.
-- `pho bo`, `Ha Long Bay` are typed `english` in the draft, not `nd`, so they stay as approved.
+- The draft alias `phù hiệu lục quân` equals the new preferred label (casefold), so it is dropped from the data (duplicate of the label). The old label "Quân hiệu lục quân" is not kept as an alias (not approved). Rows: 120 draft, minus 10 nd, minus 6 phở, minus 1 duplicate = 103; fix round 1 also drops `pho bo` = 102.
+- `Ha Long Bay` is typed `english` in the draft, not `nd`, so it stays as approved (`pho bo` was dropped in fix round 1, see below).
 
 ## Steps
 
-1. Data: `evaluation-data/r3-vn-aliases/` table (16 concepts, 103 aliases) + approval record, both sha-pinned in the example profile (`concept_labels`).
+1. Data: `evaluation-data/r3-vn-aliases/` table (16 concepts, 102 aliases after fix round 1) + approval record, both sha-pinned in the example profile (`concept_labels`).
 2. Code: `knowledge_concept_labels.py` (table, plan, revisions), `knowledge_store_backup.py` (backup, verify), CLI `backup-store`, `set-concept-labels`, `verify-concept-labels`, `import-infor` binding in `knowledge_infor_import.py`. Imports checked: example profile loads, 16/103.
 3. Tests: `test_knowledge_concept_labels.py` (grammar, rule, pins, Hypothesis) green; existing curator/import/infor suites green after one expectation change (infor test now uses `concept_labels: null` for the no-alias assertion) and the `curator_project` fixture copying the label files.
 4. `test_knowledge_concept_labels_cli.py` (store flows, PIN gate, backup/verify/rollback on scratch stores): 137 tests green together with step 3 file. Also fixed `tests/support/config_effect_allowlist.py` (ConceptLabelApproval is a skipped evidence root); `test_config_key_effect.py` 24 green; 5035 tests of the config/profile family green.
@@ -70,14 +70,14 @@ Impact: new required profile section `knowledge_curator_import.concept_labels` (
 |---|---|---|---|---|
 | `concept_labels` (whole section) | required key, `null` disables | present | CLI fresh import with the table vs `null` plain import | key missing refused; `null` makes `set-concept-labels` refuse (CLI) |
 | `table_file` | path inside the project root, containment checked | `evaluation-data/r3-vn-aliases/vn-concept-labels-v1.csv` | scratch tables with other file names (CLI) | outside-root, missing file (T1) |
-| `table_sha256` | 64 hex, must equal file bytes | `08316d25…411b` | scratch tables with their own pins (CLI) | wrong pin gives `table_pin_mismatch`; drift refused (T1, CLI) |
+| `table_sha256` | 64 hex, must equal file bytes | `a653f534…ce8a` (was `08316d25…411b`) | scratch tables with their own pins (CLI) | wrong pin gives `table_pin_mismatch`; drift refused (T1, CLI) |
 | `approval_file` | path inside the root | `…/approval-v1.json` | scratch approval (CLI) | outside-root, missing (T1) |
-| `approval_sha256` | 64 hex, must equal file bytes | `42e831a4…572e` | scratch approval (CLI) | wrong pin refused (T1) |
+| `approval_sha256` | 64 hex, must equal file bytes | `7d7be688…07ca` (was `42e831a4…572e`) | scratch approval (CLI) | wrong pin refused (T1) |
 | `max_concepts` | int >= 1 | 64 | lowered in param tests | exceeded refused; 0 invalid (T1) |
 | `max_aliases_per_concept` | int >= 1 | 16 | lowered in param tests | exceeded refused; 0 invalid (T1) |
 | `max_alias_characters` | int >= 1 | 64 | lowered in param tests | too-long alias refused (T1) |
 | `max_table_bytes` | int >= 1 | 262144 | lowered in param tests | oversize file refused (T1) |
-| `banned_aliases` | list, folded compare | 18 entries (decisions 434/436) | extra entry in param tests | each banned alias refused, case-insensitive (T1) |
+| `banned_aliases` | list, folded compare | 19 entries (decisions 434/436, plus `pho bo`) | extra entry in param tests | each banned alias refused, case-insensitive (T1) |
 | `--expect-sha256` (CLI) | required, compared to the pinned table | passed in the Vietnamese command file | correct value applies (CLI) | missing or wrong refused (CLI) |
 | `--dest` (backup) | must be inside the root and not exist | `lenh-cho-ban.md` | scratch destination (CLI) | outside-root, existing folder refused (CLI) |
 | `--backup`, `--expect` (verify) | folder with manifest; `changed` or `unchanged` | `lenh-cho-ban.md` | both values (CLI) | missing folder, tampered backup, wrong expectation (CLI) |
@@ -171,3 +171,79 @@ Verdict: **RETURN** (one P1: the sha pin fails under a Windows CRLF checkout). S
 | Configuration audit and literals | F7 |
 | Docs and command sheet | F6 (plus F1 sheet step) |
 | Tests | F8 (atomicity assertion on a later record) |
+
+## Fix round 1 (implementer; decisions 112, 130, 315, 436, 438)
+
+Scope: the deduplicated list of the Sonnet and Gemini reviews. Worktree only, nothing committed, no live store, no `.secrets/`, no GPU, no network, no paid call.
+
+### Per-finding verdict
+
+| Finding | Verdict | What changed | Test / evidence |
+|---|---|---|---|
+| F1 (P1, both reviews) CRLF breaks the pin | fixed | `.gitattributes`: `*.csv text eol=lf` inserted after `*.jsonl`, the same line and position as `r3-cosine-calib-20261021` (`git diff r3-cosine-calib-20261021 -- .gitattributes` is empty, so the merge is clean). `git check-attr text eol` on the table now says `set` / `lf`. Sheet step 0 added (two `Get-FileHash` lines before backup and PIN). | `test_every_sha_pinned_file_is_checked_out_with_lf_line_endings` (table and approval: parses `.gitattributes`, later lines win, and asserts no CR byte) |
+| F2 drop `pho bo` | fixed; **PM decision, pending user review** | CSV row removed (102 aliases); `pho bo` added to `banned_aliases`; table sha `a653f534…ce8a`; `approval-v1.json` names the table sha, so it changed too: sha `7d7be688…07ca`. Both re-pinned in the example profile, the audit rows and the sheet (`$sha`, new `$shaApproval`). | `test_the_committed_table_holds_no_excluded_alias` asserts `pho bo` is banned and absent |
+| F3, F4 (P3) | recorded, no fix (brief) | F3: the store-collision check is not repeated after the PIN prompt (narrow race; the other concept would be a pending draft). F4: the store collision compares NFC-casefold only, not `trigram_fold`. | - |
+| F5 failed backup leaves its folder | fixed | `backup_store` removes the directory it created on any failure (`_discard`). An unverified copy (integrity, count or blob-name problem) now raises `backup_unverified` and is removed too, so a retry with the same `--dest` works. If the folder cannot be removed, `backup_not_cleaned` names it. The manifest therefore always says `verified: true`; `_run_backup` returns `EXIT_OK`. | 3 tests: copy failure then retry; unverified copy removed then retry; remainder named |
+| F6 console JSON escaped | fixed in code | `_print_json` (`ensure_ascii=False`; a console whose encoding cannot show the text gets the escaped, still valid JSON instead of a crash), used by `_emit`, `backup-store` and `verify-concept-labels`. `--report` files are UTF-8 with readable text. Sheet step 3 says so and names `Get-Content -Encoding UTF8` for a garbled terminal. | 3 tests: readable console, UTF-8 report file, ASCII console fallback |
+| F7 literal table incomplete | fixed | rows added below | - |
+| F8 atomicity on a later record | fixed | tracked test crashes the second `_insert_audit`, compares every SQLite table with the baseline, then a clean run applies both concepts | `test_a_crash_on_a_later_record_leaves_no_partial_state`; reviewer mutant R4 replayed as M4 (killed) |
+| Gemini F-02 synopsis | fixed | `docs/knowledge-platform.md` `import-infor` synopsis has `--config <knowledge service profile>` | docs only |
+| Gemini F-03 root copy | recorded, no fix (the PM removed it) | - | - |
+
+### Sweep (sibling forms probed)
+
+- **Sha-pinned text files this task reads:** (1) the table CSV, fixed; (2) `approval-v1.json`, covered by `*.json text eol=lf` (`git ls-files --eol`: `attr/text eol=lf`); (3) the example profile YAML holds the pins but is not hashed (`*.yaml` is `eol=lf` anyway); (4) the user's `infor.txt` is hashed by the existing import, is ignored user data outside the tracked tree, and `*.txt` is `eol=lf`. One approach throughout: **LF checkout by a `.gitattributes` rule plus a test that pins the rule** (the pin keeps binding the exact bytes), not hashing normalised bytes. The test covers both files the profile pins; a future pinned file is covered once it is named in the profile.
+- **Other tracked CSV files:** none (`git ls-files "*.csv"` lists only the table), so the new rule renormalises nothing else.
+- **Pure ASCII aliases still in the table (draft type `english` or `short`); none is a bare Vietnamese word, so none was dropped. For the user:** they carry accent-free Vietnamese names inside English phrases: `Ha Long Bay`, `Golden Bridge`, `Golden Bridge Da Nang`, `Hue tapioca dumplings`, `four-panel ao dai`, `Landmark81`, `L81`, `Landmark 81 Vinhomes Central Park`. The rest are plain English: `Fighting Cock Islet`, `clear tapioca dumplings`, `Golden Hand Bridge`, `spirit possession ritual Vietnam`, `Vietnamese turban`, `Landmark 81 skyscraper`, the four `Vietnamese ... uniform` aliases, `beef pho`, `Vietnamese beef noodle soup`, the two patch aliases. Probe: `.tmp/r3-alias-import/ascii_sweep.py` (draft rows whose alias survives in the table and is pure ASCII).
+- **Pin sites re-pinned:** example profile (table and approval sha), `approval-v1.json` (table sha inside), the audit rows above, `lenh-cho-ban.md`. The old values `08316d25` and `42e831a4` survive only in "was" notes.
+- **Other `print(json.dumps(...))` sites** in `knowledge_curator_cli.py` (`pending`, `decide`) belong to older commands and are unchanged.
+- **Backup failure forms probed:** copy failure after `mkdir` (blob `copytree`), unverified copy, cleanup that itself fails. A `KeyboardInterrupt` is cleaned and re-raised as it is.
+
+### Audit delta
+
+- Configuration impact: none new. No new user value: `*.csv` EOL is a repository text rule; `banned_aliases` gained one data entry; two pins changed.
+- `banned_aliases` row: 19 entries; the override and refusal tests are unchanged in form, plus the committed-data assertion above.
+- `table_sha256` and `approval_sha256` rows: new values; the pin-mismatch tests are unchanged.
+- `--dest` row: adds "a failed backup leaves no folder; the same `--dest` can be retried" (3 tests).
+- New literals are classified below (F7). No `defect`.
+
+### Literal classification, added rows (F7)
+
+| Literal | Class | Reason |
+|---|---|---|
+| `_ApprovalDecision.quote` `max_length=512` | safety-bound | bound on the user-quote text stored in the approval file and echoed into the review reason |
+| `ConceptLabelApproval.decisions` `max_length=16` | safety-bound | bound on the decisions listed; keeps the review reason under `_REASON_MAX_CHARS` |
+| `ConceptLabelApproval.table_file` `max_length=255` | safety-bound | file-name length bound of the table name in the approval |
+| `min_length=1` on `decisions`, `quote`, `scope`, `table_file` | safety-bound | an approval with no decision or an empty quote binds nothing |
+| idempotency key slices `[:32]` (table sha) and `[:16]` (approval sha) in `_run_set_labels` | artifact-bound | shape of the key that binds one apply to its table and approval |
+| record version suffix `[:12]` in `revised_records` | artifact-bound | shortened digest in the new `version_id` (`<id>-v<n>-<12 hex>`), unique per head, payload and curator |
+| `table_sha256[:12]` in the PIN prompt text | test-only (display) | shortened digest shown to the human; no behaviour effect |
+| `alias-<n>` key of `ConceptLabelEntry.labels` | artifact-bound | label key shape stored in the concept; head comparison and the re-import rebuild must reproduce it |
+| NUL separators in hashed text (`revised_records`, `_head_digest`) | artifact-bound | unambiguous field separator inside a digest input |
+| `PRAGMA journal_mode=DELETE`, `mode=ro&immutable=1` in `knowledge_store_backup` | artifact-bound / safety-bound | a backup is one self-contained file and is only ever opened read-only |
+| blob file name equals its SHA-256 | artifact-bound | the store's own blob naming, used to check the copied tree |
+| `ensure_ascii=False`, `indent=2`, `sort_keys=True` in `_print_json` / `_emit` | protocol-bound | report layout: readable Vietnamese, stable key order |
+| report `status` values `dry_run`, `unchanged`, `applied`, `verified`, `mismatch` | protocol-bound | machine-read result vocabulary of the commands |
+| error codes (`backup_unverified`, `backup_not_cleaned`, ...) | protocol-bound | refusal vocabulary asserted by tests and the sheet |
+
+### Mutants (decision 110; scratch copy `.tmp/r3-alias-import/mut`, focused `-k`, 2 workers; runner `.tmp/r3-alias-import/mutants.py`)
+
+| Id | Mutation | Result |
+|---|---|---|
+| M0 | control, no change | survived as expected (4 passed) |
+| M1 | `*.csv text eol=lf` removed from `.gitattributes` | killed |
+| M2 | `_discard` reports success without removing | killed |
+| M3 | console JSON back to `ensure_ascii=True` | killed |
+| M4 | one transaction per record (reviewer R4) | killed by the new tracked crash test |
+| M5 | unverified backup kept (no `backup_unverified`) | killed |
+| M6 | `pho bo` removed from `banned_aliases` | killed |
+| M7 | uncleaned remainder not reported (`backup_not_cleaned`) | killed |
+
+### Checks result (fix round 1; once, on the final bytes)
+
+- `test_slot.py` + `pytest -n 2`: `test_knowledge_concept_labels.py`, `test_knowledge_concept_labels_cli.py`, `test_knowledge_curator_review.py`, `test_knowledge_infor_import.py`, `test_config_key_effect.py`: **383 passed** (140 s). One isort-only import move in the CLI test file followed; 3 affected tests rerun green.
+- `ruff check src tests/unit/test_knowledge_concept_labels_cli.py tests/unit/test_knowledge_concept_labels.py`: All checks passed. `ruff format --check src/image_correction` plus the two test files: `387 files already formatted`.
+- `mypy src/image_correction`: `Success: no issues found in 385 source files`.
+- `eol_check.py`: clean.
+- `not_run`: full suite (Ubuntu CI is canonical), Linux run, live store, backup of the real store, index rebuild.
+

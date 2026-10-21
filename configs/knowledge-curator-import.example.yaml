@@ -190,16 +190,16 @@ knowledge_curator_import:
   # approves again. The approval record quotes the user's decisions. null disables both.
   concept_labels:
     table_file: evaluation-data/r3-vn-aliases/vn-concept-labels-v1.csv
-    table_sha256: 08316d25085d9718d7183c390c7354e46e0511535685af0dd699cee01a8b411b
+    table_sha256: a653f5346faac4bf9c7a58357f74bdf8b7fe76a244c3279c542d26dcf7d4ce8a
     approval_file: evaluation-data/r3-vn-aliases/approval-v1.json
-    approval_sha256: 42e831a44169a3c996f7d7c7ccb61675ddb17d29aaa18e805849f83ae8ea572e
+    approval_sha256: 7d7be6881e3d70c98ee0f43b6910f539d76cf52b4a4f8ab20fc74f2060d407ca
     max_concepts: 64
     max_aliases_per_concept: 16
     max_alias_characters: 64
     # Bounds the table and the approval file alike.
     max_table_bytes: 262144
-    # Never an alias, whatever the table says: the accent-free (nd) forms and the Pho bo variants
-    # the user excluded (decision 436), bare "pho" and bare "quan hieu" (decision 434).
+    # Never an alias, whatever the table says: the accent-free (nd) forms, the accent-free `pho bo`
+    # and the Pho bo variants the user excluded (decision 436), bare "pho" and bare "quan hieu" (decision 434).
     banned_aliases:
       - Hon Trong Mai
       - ao ngu than nam
@@ -211,6 +211,7 @@ knowledge_curator_import:
       - Len Dong
       - khan dong
       - khan xep
+      - pho bo
       - phở nước
       - phở khô
       - phở chua

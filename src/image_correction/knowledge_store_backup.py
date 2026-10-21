@@ -128,6 +128,30 @@ def backup_store(
     if target.exists():
         raise StoreBackupError("backup_exists", "the backup directory already exists")
     target.mkdir(parents=True)
+    # Only a verified backup stays: a failed or unverified one is removed, so the same --dest
+    # can be used again, and an uncleaned remainder is named in the error.
+    try:
+        return _fill_backup(policy, source_db, source_blobs, target)
+    except BaseException as error:
+        if _discard(target) or not isinstance(error, Exception):
+            raise
+        raise StoreBackupError(
+            "backup_not_cleaned",
+            f"the backup failed ({type(error).__name__}) and {target.name} could not be removed; "
+            "delete it before retrying",
+        ) from error
+
+
+def _discard(target: Path) -> bool:
+    """Remove the directory this call created; True when it is gone."""
+
+    shutil.rmtree(target, ignore_errors=True)
+    return not target.exists()
+
+
+def _fill_backup(
+    policy: SqlitePolicy, source_db: Path, source_blobs: Path, target: Path
+) -> dict[str, Any]:
     copy_db = target / DATABASE_NAME
     driver = SqliteDriver(policy)
     try:
@@ -163,6 +187,8 @@ def backup_store(
         problems.append("the copy differs from the source (was a writer active?)")
     if blobs["name_digest_mismatches"]:
         problems.append("a copied blob does not match its digest name")
+    if problems:
+        raise StoreBackupError("backup_unverified", "; ".join(problems))
     manifest: dict[str, Any] = {
         "schema": BACKUP_SCHEMA,
         "created_at": datetime.now(UTC).isoformat(),
@@ -174,8 +200,8 @@ def backup_store(
         "counts": copy_counts,
         "head_digest": copy_heads,
         "blobs": blobs,
-        "verified": not problems,
-        "problems": problems,
+        "verified": True,
+        "problems": [],
     }
     (target / MANIFEST_NAME).write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"

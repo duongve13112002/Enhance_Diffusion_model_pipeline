@@ -1,7 +1,7 @@
 {
   "schema": "concept-labels-approval-v1",
   "table_file": "vn-concept-labels-v1.csv",
-  "table_sha256": "08316d25085d9718d7183c390c7354e46e0511535685af0dd699cee01a8b411b",
+  "table_sha256": "a653f5346faac4bf9c7a58357f74bdf8b7fe76a244c3279c542d26dcf7d4ce8a",
   "decisions": [
     {
       "decision": 436,

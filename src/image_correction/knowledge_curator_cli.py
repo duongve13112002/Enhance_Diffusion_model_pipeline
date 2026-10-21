@@ -22,7 +22,7 @@ import argparse
 import asyncio
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -189,11 +189,20 @@ def _runtime(project_root: Path, config: str) -> tuple[KnowledgeRuntimeSettings,
     return runtime, store
 
 
+def _print_json(payload: Mapping[str, Any]) -> None:
+    """Print readable JSON (labels are Vietnamese); a console that cannot encode it gets escapes."""
+
+    try:
+        print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
+    except UnicodeEncodeError:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+
+
 def _emit(report: dict[str, Any], project_root: Path, destination: str | None) -> None:
-    text = json.dumps(report, indent=2, sort_keys=True)
     if destination is None:
-        print(text)
+        _print_json(report)
         return
+    text = json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False)
     target = resolve_project_path(project_root, destination, approved_directories=None)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text + "\n", encoding="utf-8")
@@ -385,8 +394,8 @@ def _run_backup(args: argparse.Namespace, root: Path) -> int:
         blob_root=runtime.blob_root,
         destination=args.dest,
     )
-    print(json.dumps(manifest, indent=2, sort_keys=True))
-    return EXIT_OK if manifest["verified"] else EXIT_FAILED
+    _print_json(manifest)
+    return EXIT_OK
 
 
 def _run_verify_labels(args: argparse.Namespace, root: Path, profile: CuratorImportProfile) -> int:
@@ -399,7 +408,7 @@ def _run_verify_labels(args: argparse.Namespace, root: Path, profile: CuratorImp
         expect=args.expect,
         inputs=_label_inputs(root, profile) if args.expect == "changed" else None,
     )
-    print(json.dumps(result, indent=2, sort_keys=True))
+    _print_json(result)
     return EXIT_OK if result["status"] == "verified" else EXIT_FAILED
 
 
