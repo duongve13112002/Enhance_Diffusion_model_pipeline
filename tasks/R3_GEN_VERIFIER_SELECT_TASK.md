@@ -113,3 +113,40 @@ Reference verification (`qwen_reference_verifier`), identity judge (`qwen_inline
 - **What was already done:** everything in "What changed"; the 439 update; the acceptance-gate fix.
 - **What the next agent must do:** review the delta; merge order against `r3-bundle-ttl-20261021` (PM); flip the PM-owned local profile to `claude-api` + window 439; update the docs listed under Not run once; requalify the four manifests and the embedding smoke once on the merged bytes.
 - **What must not be repeated:** raising the 412 ceiling (the ledger refuses it); a new profile switch (19 profiles); adding the redundant validators removed above; running the whole suite in the worktree.
+
+## Sonnet review (second reviewer, diff `0f78256c..d8771e46`, read-only on code)
+Verdict: **READY**. No P0-P2. Four P3 findings. All probes ran in a scratch copy (`.tmp/sonnet-review/`, removed); the Claude client is the labelled `ScriptedClaude` double, `no_network` on, no GPU, credential or paid call.
+
+### Findings (P3, none blocks)
+| # | Sev | Where | Input -> observed vs expected | Impact / fix | Evidence |
+|---|---|---|---|---|---|
+| S1 | P3 | `generation_pipeline_runtime.py:1209-1243`, `generation_verifier_route.py:279` | Mutant `cloud_verifier = False` in `build_production_stages`: 138 passed (new file + `test_generation_pipeline_runtime` + `_wiring`). `claude_arm_verifier_source_from_settings` is run by no tracked test (the new tests build the source by hand). Expected: a test that fails when the production route ignores `verification.provider_id`. | A regression there would not be caught; I ran the composition by probe and it works (record, 120 s deadline, `verifier_may_attest=False` gate, `ledger=None` -> `ClaudeSetupError`). Fix: one tracked test that calls `claude_arm_verifier_source_from_settings` on the loaded overlay with a 439 manifest and pins the gate flag. | reproduced (mutant survives) |
+| S2 | P3 | `configs/overlays/claude-haiku-primary-verifier.example.yaml` (`job_manifest_path`) | The overlay pins `haiku-arm-jobs.example.json`, whose `authorizing_decision` is `"412"`, beside `authorizing_decision: '439'`. Composition: `ClaudeSetupError: the arm job manifest has the wrong shape or decision`. Expected: the overlay says a decision-439 manifest must be registered (the arm overlay has that sentence). | Fails closed at start-up, no spend; only the run setup is confused. Fix: add one comment line. | reproduced |
+| S3 | P3 | `claude_visual_transport.py:86-90` (call id = prefix + job id + request id), `generation_pipeline_runtime.py:1364` | The same candidate verified twice in one job (a replay after a crash/resume): second call -> `visual_verifier_unavailable`, 1 Claude call, 1 ledger row. A resume does not use `resumed_call_id`, so an interrupted verification is not retried. | Fail closed, no double spend; the resumed candidate stays unverified. Accept or record as a known limit. | reproduced (same-job replay); resume path reasoned |
+| S4 | P3 note | `config.py` (`validate_verification_selection`), `visual_composition.py:825` | Arm + pipeline + `claude-api` + `claude.roles.verification` on also loads; correction on that profile then uses the existing un-windowed correction Claude verifier. With the role off, a correction request on the same profile fails closed ("Claude verification is not enabled"). | Pre-existing, user-selected correction route; not a generation gate. A generation-plus-correction host cannot use the arm verifier for correction. Noted for the docs. | reproduced (load), reasoned (route) |
+
+### Probe results
+| Brief item | Result |
+|---|---|
+| 1 Load profiles | 91 YAML files under `configs/` loaded with the base-commit `src` and the head `src`: output identical (50 OK, 8 REFUSED, 33 not profiles; the 8 are the same pre-existing "declare execution" refusals). No committed profile selects `claude-api`. The verifier overlay on the arm overlay loads on `dev` and `linux-h200`. |
+| 2 Paid call, one gate removed at a time (transport double records calls) | arm off, `policy.allow_cloud` false, `claude.enabled` false, escalation `verification` on, `full_payload_v06`, timeout below the client deadline, per-job cap too small, `verifier_status`: refused at load (new suite, 69 passed; plus my property check of the planner/merged_vlm/prompt_enhancement/count/audit escalation roles: all refused at load, `claude.roles.planner_*` and `audit` refused). Request `allow_cloud` false and job not in the manifest: 0 calls, 0 ledger rows, window not opened (re-run on the settings-composed source). Unknown window key / ceiling above the registry: refused (registry tests). Window spent: later candidates unverified, no extra call. Missing credential: `visual_verifier_unavailable`, no reservation row. |
+| 2b Acceptance flag | `verifier_may_attest=False` is set only by `generation_count_gate` from `verification.provider_id == claude-api`; a `claude-api` profile loads only behind the arm gates; no request field reaches it; the Qwen profile gets `True`. `CandidateVerdict.primary_verifier` cannot be cleared on a Claude report (`replace(...)` raises). |
+| 3 Claude error/timeout/invalid | candidate unverified, Qwen transport 0 calls, `best.passed` false (suite, 4 failure kinds). |
+| 4 COUNT row under Claude | unverifiable, never satisfied, even with a qualified route (suite). |
+| 5 Concurrency | 8 concurrent jobs, window 3: exactly 3 sent, 3 rows, `used == 3`. 4 concurrent candidates in one job, window 2: 2 sent, 2 refused, record `verify_calls 4, reports 2, ledger_calls 2`. |
+| 6 `record["verifier"]` | success: counts and `ledger_calls`; failure: `reports` short of `verify_calls`; refusal adds `refusal`; qwen route: exactly `{provider_id, model_id, route: local, verify_calls, reports}`; no source: key absent (suite). |
+| 7 Own mutants (scratch, focused file, `-x`, `-n 2`) | MA `cloud_verifier = False`: **survived** (S1). MB manifest check removed: killed. MC count-enforcement check removed: killed (`a11_count_verifier_status`). MD escalation guard removed (second cloud call composed): killed. ME session ignores request `allow_cloud`: killed. |
+
+### Coverage
+| Dimension | Status |
+|---|---|
+| Correctness / gates / fail-closed | clean (S1-S3 are P3) |
+| Paid-call authorization, window, registry | clean |
+| Evidence binding (labels, ledger pairing, `primary_verifier`) | clean |
+| Concurrency / lifecycle (transport closed, cancel, ledger read) | clean |
+| Configuration audit | clean; S2 is a comment |
+| Tests | S1 gap |
+| Docs | deferred to acceptance as stated; S4 to be noted |
+| Security / secrets | no credential read, no `.secrets` access |
+
+`ruff` and `mypy` not rerun (author ran them; no suspicion). Not run: the 9060-test suite (author's run; Ubuntu CI canonical). Scratch removed after this entry.
