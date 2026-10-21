@@ -10113,7 +10113,12 @@ class RuntimeSettings(FrozenConfigModel):
         field = cls.model_fields.get(key)
         default = field.get_default(call_default_factory=True) if field is not None else None
         if isinstance(default, BaseModel):
-            return section == default or section == default.model_dump(mode="python")
+            # A JSON dump turns tuples into lists, so the JSON form of the default counts too.
+            return (
+                section == default
+                or section == default.model_dump(mode="python")
+                or section == default.model_dump(mode="json")
+            )
         return False
 
     def require_vision(self) -> VisionSettings:
