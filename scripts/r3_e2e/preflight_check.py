@@ -1,17 +1,23 @@
 """One-job input gate: read one finished job's records and fail before a full run is spent.
 
 The gate reads `job.json` and `terminal.json` of one job directory, the arm files above it
-(`vlm-arm.json`, `environment.json`), the loaded runtime profile and, only when a reference was
+(`vlm-arm.json`, `environment.json`), the loaded runtime profile and, only when an asset was
 dropped, a scratch copy of the knowledge store. It prints a JSON verdict and exits 1 on FAIL
-(2 when the gate itself cannot run). Every FAIL names a reason code; a missing or unreadable
-field is a FAIL, never a PASS. The job directory, the profile and the live store are never
-written; the live store is never opened (its database bytes are copied to a scratch directory
-below `<repo>/.tmp/`, because `KnowledgeStore` writes when it opens).
+(2 when the gate itself cannot run). The live store is never opened (its database bytes are
+copied to a scratch directory below `<repo>/.tmp/`, because `KnowledgeStore` writes when it
+opens), and the job directory and the profile are never written.
+
+Invariant (an allowlist, not a denylist): a check PASSES only when its premise is positively
+proven from the record. Anything unknown, missing or unclassified is a FAIL with a named reason
+code: a missing or renamed field, an unknown job kind, a drop outcome that is not in
+`DROP_OUTCOMES`, an asset the store does not hold, a concept count where an asset count is
+needed, a verifier call the record cannot attribute.
 
 Checks (R-261, R-225, decisions 420, 430, 236):
 
-- references: a reference the store holds as usable (active, approved, user-approved assertion,
-  editor-input rights granted) was dropped and the generator request carried none.
+- references: every dropped asset is either a deliberate drop whose reason the record proves, or
+  an asset the store proves unusable; a usable one that was dropped is a loss, whether or not
+  another reference was sent.
 - prompt: the generator prompt equals the original without an allowlisted reason.
 - verifier: the recorded verifier route differs from the profile, or it recorded no call.
 """
@@ -21,6 +27,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -28,10 +35,11 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import yaml
-from pydantic import Field, StrictBool, StrictInt, StrictStr
+from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator
 
 from image_correction.config import load_runtime_settings
 from image_correction.generation_references import reference_trim_problem
@@ -69,14 +77,76 @@ VERIFICATION_STAGE: Final = "verification"
 # (`prompt_enhancement.py`).
 VERIFICATION_ROLE: Final = "verification"
 ACCEPTED_STATUS: Final = "accepted"
-# Protocol-bound: the Claude verifier provider id (`VerificationSettings.provider_id`).
+# Protocol-bound: the Claude verifier provider id (`VerificationSettings.provider_id`). A
+# verifier of this provider is billed through the ledger, so its calls need an attributed count.
 CLAUDE_VERIFIER: Final = "claude-api"
-# Protocol-bound: scratch files of the knowledge store copy (SQLite database plus its WAL).
+# Protocol-bound: scratch files of the knowledge store copy (SQLite database, WAL, shared memory).
 STORE_DATABASE: Final = "knowledge.sqlite3"
 STORE_BLOBS: Final = "blobs"
-WAL_SUFFIX: Final = "-wal"
+STORE_SIDE_SUFFIXES: Final = ("-wal", "-shm")
 # Safety-bound: the only place the gate may write, below the repository's ignored `.tmp/`.
 SCRATCH_AREA: Final = Path(".tmp")
+# Protocol-bound parser limits: the YAML files read here (preflight config, profile digest).
+CONFIG_READ_LIMIT: Final = 1 << 20
+PROFILE_READ_LIMIT: Final = 1 << 24
+# Protocol-bound: a SHA-256 digest as the pipeline writes it.
+HASH_PATTERN: Final = re.compile(r"^[0-9a-f]{64}$")
+# Protocol-bound: `generation_pipeline.py:3017` writes the route of the generator into the record.
+CLOUD_ROUTE: Final = "cloud"
+# Protocol-bound: `retrieval.status` values of a frozen bundle (`GenerationReferenceBundle.status`)
+# and the other values the pipeline writes (`generation_pipeline.py:3089, 3091, 3224, 3485-3510`).
+RETRIEVED_STATUSES: Final = frozenset({"references", "text_only"})
+NOT_RUN_STATUSES: Final = frozenset({"off", "unavailable"})
+# Protocol-bound: the job kinds and their positive markers (`run_generation_e2e.py:920` writes
+# `deliverable_kind`; the correction job table writes `candidate_review_mode`).
+KIND_GENERATION: Final = "generation"
+KIND_EDIT: Final = "edit"
+KIND_UNKNOWN: Final = "unknown"
+# Protocol-bound: the verifier block T3 writes into the job record (PM contract, fix round 1;
+# the path is configured, the keys are fixed) and its two routes.
+VERIFIER_KEYS: Final = (
+    "provider_id",
+    "model_id",
+    "route",
+    "calls_dispatched",
+    "calls_ok",
+    "arm_id",
+    "window_decision",
+)
+ROUTE_LOCAL: Final = "local"
+ROUTE_PRIMARY_CLOUD: Final = "primary_cloud"
+VERIFIER_ROUTES: Final = (ROUTE_LOCAL, ROUTE_PRIMARY_CLOUD)
+
+LOSS: Final = "loss"
+DELIBERATE: Final = "deliberate"
+
+# Protocol-bound: every non-`sent` allocation outcome of `generation_references.py` (the
+# `AllocationOutcome` literal, lines 74-96) with its class. `loss` always FAILs unless the store
+# proves the asset unusable; `deliberate` is allowed only with its recorded reason
+# (`DELIBERATE_PROOFS`). An outcome that is not here FAILs `drop_outcome_unknown`; a test pins
+# the table to `AllocationOutcome`. Sources are cited in `tasks/R3_RUN_PREFLIGHT_TASK.md`.
+DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "dropped_by_cap": DELIBERATE,
+        "dropped_by_keyword_limit": DELIBERATE,
+        "dropped_cloud_destination": DELIBERATE,
+        "dropped_reference_conflict": DELIBERATE,
+        "dropped_reference_off_concept": DELIBERATE,
+        "dropped_concept_excluded": DELIBERATE,
+        "dropped_generator_reference_limit": LOSS,
+        "dropped_binding_conflict": LOSS,
+        "dropped_unsafe_transfer_text": LOSS,
+        "dropped_subject_unresolved": LOSS,
+        "dropped_rights_expiring": LOSS,
+        "dropped_not_editor_input": LOSS,
+        "dropped_reference_unknown": LOSS,
+        "dropped_reference_unverified": LOSS,
+        "dropped_concept_unclear": LOSS,
+        "dropped_concept_unavailable": LOSS,
+        "dropped_concept_unbound": LOSS,
+        "dropped_concept_ambiguous": LOSS,
+    }
+)
 
 
 class PreflightConfig(StrictModel):
@@ -94,8 +164,22 @@ class PreflightConfig(StrictModel):
     # Parent levels searched above the job directory for the arm files.
     arm_file_search_depth: StrictInt = Field(ge=0)
     max_record_bytes: StrictInt = Field(ge=1)
+    # Keys from `job.json` down to the verifier block (`VERIFIER_KEYS`).
+    job_verifier_path: tuple[StrictStr, ...] = Field(min_length=1)
+    # Extra copy attempts when the store's files change while they are copied.
+    store_copy_retries: StrictInt = Field(ge=0)
+    # Concept (keyword) ids the pre-registered smoke job must have matched; an explicit empty
+    # list expects no concept (zero retrieved concepts then pass).
+    expected_concepts: tuple[StrictStr, ...]
     # Relative to the repository root, and must stay below `.tmp/`.
     scratch_dir: StrictStr
+
+    @field_validator("expected_concepts")
+    @classmethod
+    def _concept_ids_are_distinct_and_named(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not item.strip() for item in value) or len(set(value)) != len(value):
+            raise ValueError("expected_concepts needs distinct, non-empty ids")
+        return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +201,10 @@ class _CheckError(Exception):
         self.detail = detail
 
 
+class StoreCopyUnstableError(Exception):
+    """The store's files kept changing while they were copied; no consistent copy exists."""
+
+
 @dataclass(frozen=True, slots=True)
 class ProfileView:
     """What the gate needs from the loaded runtime profile."""
@@ -135,7 +223,24 @@ class AssetFacts:
     rights_expires_at: str | None
 
 
-AssetLookup = Callable[[Sequence[str]], Mapping[str, AssetFacts]]
+@dataclass(frozen=True, slots=True)
+class StoreSummary:
+    """Store-wide facts: a copy with no approved asset cannot explain any drop."""
+
+    records: int
+    approved_assets: int
+    complete: bool
+
+
+@dataclass(frozen=True, slots=True)
+class StoreFacts:
+    assets: Mapping[str, AssetFacts]
+    summary: StoreSummary
+
+
+AssetLookup = Callable[[Sequence[str]], StoreFacts]
+# Recorded-reason proof of a deliberate drop: (record, trim, asset ids dropped with it).
+Proof = Callable[[Mapping[str, Any], Mapping[str, Any], frozenset[str]], bool]
 
 
 def _need(source: object, *path: str) -> Any:
@@ -160,9 +265,49 @@ def _need_type(source: object, kind: type | tuple[type, ...], *path: str) -> Any
     return value
 
 
+def _need_hash(source: object, *path: str) -> str:
+    value: str = _need_type(source, str, *path)
+    if HASH_PATTERN.fullmatch(value) is None:
+        raise _CheckError("field_invalid", field=".".join(path), problem="not_a_sha256")
+    return value
+
+
+def _find_path(source: object, path: Sequence[str]) -> tuple[bool, Any]:
+    """Whether `path` exists below `source` and its value; a non-mapping parent is invalid."""
+
+    current: Any = source
+    for index, key in enumerate(path):
+        if not isinstance(current, Mapping):
+            raise _CheckError("field_invalid", field=".".join(path[:index]))
+        if key not in current:
+            return False, None
+        current = current[key]
+    return True, current
+
+
+def _repeats_a_key(node: yaml.Node) -> bool:
+    """Whether a YAML mapping repeats a key (the loader keeps the last) or has a complex key."""
+
+    if isinstance(node, yaml.MappingNode):
+        keys = [
+            (key.tag, key.value) if isinstance(key, yaml.ScalarNode) else None
+            for key, _ in node.value
+        ]
+        if None in keys or len(keys) != len(set(keys)):
+            return True
+        return any(_repeats_a_key(value) for _, value in node.value)
+    if isinstance(node, yaml.SequenceNode):
+        return any(_repeats_a_key(item) for item in node.value)
+    return False
+
+
 def load_config(path: Path) -> PreflightConfig:
     try:
-        data = yaml.safe_load(read_bounded(path, 1 << 20).decode("utf-8"))
+        text = read_bounded(path, CONFIG_READ_LIMIT).decode("utf-8")
+        tree = yaml.compose(text, Loader=yaml.SafeLoader)
+        if tree is not None and _repeats_a_key(tree):
+            raise ToolError("preflight_config_duplicate_key")
+        data = yaml.safe_load(text)
     except (OSError, UnicodeError, yaml.YAMLError, ToolError) as error:
         raise ToolError("preflight_config_unreadable") from error
     if not isinstance(data, dict):
@@ -195,20 +340,108 @@ def _find_arm_file(job_dir: Path, name: str, depth: int) -> Path | None:
     return None
 
 
+def _proof_cap(record: Mapping[str, Any], trim: Mapping[str, Any], assets: frozenset[str]) -> bool:
+    # The configured total cap was binding: as many assets were sent as the cap allows.
+    limit = trim["limit"]
+    return type(limit) is int and len(trim["sent"]) >= limit
+
+
+def _proof_keyword_limit(
+    record: Mapping[str, Any], trim: Mapping[str, Any], assets: frozenset[str]
+) -> bool:
+    # An extra is recorded with this outcome only when its keyword's top was sent
+    # (`generation_references.py:903-908`), so at least one reference was sent.
+    return len(trim["sent"]) >= 1
+
+
+def _proof_cloud(
+    record: Mapping[str, Any], trim: Mapping[str, Any], assets: frozenset[str]
+) -> bool:
+    return record.get("generator_route") == CLOUD_ROUTE
+
+
+def _verdict_proof(verdict: str) -> Proof:
+    """The reference verification recorded at least one such verdict per dropped asset."""
+
+    def proof(record: Mapping[str, Any], trim: Mapping[str, Any], assets: frozenset[str]) -> bool:
+        verification = record.get("reference_verification")
+        verdicts = verification.get("verdicts") if isinstance(verification, Mapping) else None
+        if not isinstance(verdicts, Mapping):
+            return False
+        recorded: int = sum(1 for value in verdicts.values() if value == verdict)
+        return recorded >= len(assets)
+
+    return proof
+
+
+# Deliberate outcomes and the record field that proves the reason. `None`: the job record holds
+# no per-concept verdict today (`merged_vlm` keeps counts only), so the reason cannot be proven.
+DELIBERATE_PROOFS: Final[Mapping[str, Proof | None]] = MappingProxyType(
+    {
+        "dropped_by_cap": _proof_cap,
+        "dropped_by_keyword_limit": _proof_keyword_limit,
+        "dropped_cloud_destination": _proof_cloud,
+        "dropped_reference_conflict": _verdict_proof("drop_conflict"),
+        "dropped_reference_off_concept": _verdict_proof("drop_off_concept"),
+        "dropped_concept_excluded": None,
+    }
+)
+
+# One reason code per check; the first present in this order is the verdict's code and every
+# group is listed in the detail.
+_REFERENCE_CODE_ORDER: Final = (
+    "drop_outcome_unknown",
+    "asset_not_in_store",
+    "drop_reason_unrecorded",
+    "drop_reason_unproven",
+)
+
+
+def _concept_count_detail(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Prove that no asset exists when the trim lists none; else the asset count is unavailable.
+
+    `merged_vlm.retrieval.sent` counts concepts the retrieval service returned, not assets
+    (`merged_concept_source.py:323`). Zero concepts imply zero assets; any other value, or no
+    merged record, leaves the asset count unknown."""
+
+    merged = record.get("merged_vlm")
+    retrieval = merged.get("retrieval") if isinstance(merged, Mapping) else None
+    if not isinstance(retrieval, Mapping):
+        raise _CheckError("asset_count_unavailable", reason="no_merged_retrieval_record")
+    concepts = _need_type(retrieval, int, "sent")
+    if retrieval.get("status") != "ok":
+        raise _CheckError(
+            "asset_count_unavailable", reason="merged_retrieval_not_ok", concepts=concepts
+        )
+    if concepts > 0:
+        raise _CheckError(
+            "asset_count_unavailable",
+            reason="only_the_concept_count_is_recorded",
+            concepts=concepts,
+        )
+    return {"note": "no concept matched; nothing dropped", "retrieval_concepts": concepts}
+
+
 def check_references(
     job: Mapping[str, Any],
     terminal: Mapping[str, Any],
     lookup: AssetLookup,
+    expected_concepts: Sequence[str],
 ) -> dict[str, Any]:
     record = _need_type(job, dict, "record")
     retrieval = _need_type(record, dict, "retrieval")
-    if retrieval.get("status") == "skipped":
+    status = _need_type(retrieval, str, "status")
+    if status == "skipped":
         merged = record.get("merged_vlm")
         raise _CheckError(
             "retrieval_skipped",
             reason=retrieval.get("reason"),
             merged_vlm_failure=merged.get("failure") if isinstance(merged, Mapping) else None,
         )
+    if status in NOT_RUN_STATUSES:
+        raise _CheckError("retrieval_not_run", status=status, cause=retrieval.get("cause"))
+    if status not in RETRIEVED_STATUSES:
+        raise _CheckError("retrieval_status_unknown", status=status)
     problem = reference_trim_problem(retrieval)
     if problem is not None or "bundle_sha256" not in retrieval:
         raise _CheckError("reference_trim_invalid", problem=problem or "bundle_missing")
@@ -218,44 +451,94 @@ def check_references(
     carried = _need_type(retrieval, int, "references")
     if carried != len(sent):
         raise _CheckError("field_inconsistent", references=carried, trim_sent=len(sent))
-    if "reference_trim" in terminal and terminal["reference_trim"] != trim:
+    if _need(terminal, "reference_trim") != trim:
         raise _CheckError("terminal_job_mismatch", field="reference_trim")
-    merged = record.get("merged_vlm")
-    matched = 0
-    if merged is not None:
-        matched = _need_type(merged, int, "retrieval", "sent")
     drops = [dict(item) for item in dropped]
     detail: dict[str, Any] = {
-        "status": _need_type(retrieval, str, "status"),
+        "status": status,
         "references_sent": len(sent),
-        "retrieval_sent": matched,
         "dropped": drops,
     }
-    if sent:
-        return detail
+    # The record names a concept (keyword id) only on a dropped allocation; `sent` lists asset
+    # ids alone, so a concept whose asset was sent is not provable as matched today.
+    recorded = sorted({item["keyword_id"] for item in drops})
+    unmatched = sorted(set(expected_concepts) - set(recorded))
+    detail |= {"expected_concepts": list(expected_concepts), "concepts_recorded": recorded}
     if not drops:
-        if matched > 0:
-            raise _CheckError("references_unexplained", **detail)
-        detail["note"] = "no concept matched; nothing dropped"
+        if unmatched:
+            raise _CheckError("expected_concept_unmatched", unmatched=unmatched, **detail)
+        if sent:
+            return detail
+        detail |= _concept_count_detail(record)
         return detail
-    try:
-        facts = lookup(sorted({item["reference_asset_id"] for item in drops}))
-    except (KnowledgeStoreError, OSError, ValueError) as error:
-        raise _CheckError("store_unreadable", error=type(error).__name__, **detail) from error
+
+    sent_ids = frozenset(sent)
+    problems: dict[str, list[str]] = {}
+    loss_ids: set[str] = set()
+    deliberate: dict[str, set[str]] = {}
     for item in drops:
-        found = facts.get(item["reference_asset_id"])
-        item["store"] = (
-            {"usable": False, "problems": ["asset_not_looked_up"], "rights_expires_at": None}
-            if found is None
-            else {
+        outcome, asset_id = item["outcome"], item["reference_asset_id"]
+        rule = DROP_OUTCOMES.get(outcome)
+        item["class"] = rule or "unknown"
+        if rule is None:
+            problems.setdefault("drop_outcome_unknown", []).append(asset_id)
+        elif asset_id in sent_ids:
+            item["note"] = "asset also sent for another keyword"
+        elif rule == DELIBERATE:
+            deliberate.setdefault(outcome, set()).add(asset_id)
+        else:
+            loss_ids.add(asset_id)
+    for outcome, assets in sorted(deliberate.items()):
+        proof = DELIBERATE_PROOFS.get(outcome)
+        if proof is None:
+            problems.setdefault("drop_reason_unrecorded", []).extend(sorted(assets))
+        elif not proof(record, trim, frozenset(assets)):
+            problems.setdefault("drop_reason_unproven", []).extend(sorted(assets))
+    missing: list[str] = []
+    if loss_ids:
+        try:
+            facts = lookup(sorted(loss_ids))
+        except StoreCopyUnstableError as error:
+            raise _CheckError("store_copy_unstable", **detail) from error
+        except (KnowledgeStoreError, OSError, ValueError) as error:
+            raise _CheckError("store_unreadable", error=type(error).__name__, **detail) from error
+        _check_store_summary(facts.summary, detail)
+        for item in drops:
+            if item["reference_asset_id"] not in loss_ids:
+                continue
+            found = facts.assets.get(item["reference_asset_id"])
+            if found is None or "asset_not_found" in found.problems:
+                item["store"] = {"usable": False, "problems": ["asset_not_in_store"]}
+                problems.setdefault("asset_not_in_store", []).append(item["reference_asset_id"])
+                continue
+            item["store"] = {
                 "usable": found.usable,
                 "problems": list(found.problems),
                 "rights_expires_at": found.rights_expires_at,
             }
-        )
-    if any(item["store"]["usable"] for item in drops):
-        raise _CheckError("references_missing", **detail)
+            if found.usable:
+                missing.append(item["reference_asset_id"])
+    detail["problem_assets"] = {code: sorted(set(ids)) for code, ids in problems.items()}
+    for code in _REFERENCE_CODE_ORDER:
+        if code in problems:
+            raise _CheckError(code, **detail)
+    if missing:
+        detail["missing_asset_ids"] = sorted(set(missing))
+        raise _CheckError("references_partial" if sent else "references_missing", **detail)
+    if unmatched:
+        raise _CheckError("expected_concept_unmatched", unmatched=unmatched, **detail)
     return detail
+
+
+def _check_store_summary(summary: StoreSummary, detail: Mapping[str, Any]) -> None:
+    """A store copy that is empty or holds no approved asset cannot explain a drop."""
+
+    facts = {"store_records": summary.records, "store_approved_assets": summary.approved_assets}
+    if summary.records == 0:
+        raise _CheckError("store_empty", **detail, **facts)
+    if summary.approved_assets == 0:
+        code = "store_has_no_approved_assets" if summary.complete else "store_scan_incomplete"
+        raise _CheckError(code, **detail, **facts)
 
 
 def check_prompt(job: Mapping[str, Any], config: PreflightConfig) -> dict[str, Any]:
@@ -263,20 +546,22 @@ def check_prompt(job: Mapping[str, Any], config: PreflightConfig) -> dict[str, A
         return {"note": "enhancement not required by the preflight config"}
     record = _need_type(job, dict, "record")
     prompt = _need_type(record, dict, "prompt")
-    generator = _need_type(prompt, str, "generator_prompt_sha256")
-    original = _need_type(record, str, "original_prompt_sha256")
+    generator = _need_hash(prompt, "generator_prompt_sha256")
+    original = _need_hash(record, "original_prompt_sha256")
     lineage = _need_type(prompt, dict, "lineage")
     if "skipped" in lineage:
         raise _CheckError("prompt_enhancement_skipped", reason=lineage["skipped"])
     if not (
         original
-        == _need_type(record, str, "request", "prompt_sha256")
-        == _need_type(lineage, str, "original_prompt_sha256")
+        == _need_hash(record, "request", "prompt_sha256")
+        == _need_hash(lineage, "original_prompt_sha256")
     ):
         raise _CheckError("prompt_binding_mismatch", field="original_prompt_sha256")
     status = _need_type(lineage, str, "enhancement_status")
     reason = _need_type(lineage, str, "reason")
-    enhanced = prompt.get("enhanced_prompt_sha256")
+    enhanced = _need(prompt, "enhanced_prompt_sha256")
+    if enhanced is not None:
+        enhanced = _need_hash(prompt, "enhanced_prompt_sha256")
     detail = {
         "enhancement_status": status,
         "reason": reason,
@@ -292,20 +577,37 @@ def check_prompt(job: Mapping[str, Any], config: PreflightConfig) -> dict[str, A
     return detail
 
 
-def check_verifier(
-    job: Mapping[str, Any],
-    terminal: Mapping[str, Any],
-    job_dir: Path,
-    config: PreflightConfig,
-    profile: ProfileView,
-) -> dict[str, Any]:
+def _recorded_identity(
+    job: Mapping[str, Any], job_dir: Path, config: PreflightConfig, profile: ProfileView
+) -> tuple[dict[str, str], Mapping[str, Any] | None, str]:
+    """The verifier route the run recorded, the job's verifier block (if any) and its source.
+
+    A verifier block in `job.json` wins; otherwise the arm files above the job directory name the
+    route (and carry no attributed call count)."""
+
+    present, block = _find_path(job, config.job_verifier_path)
+    if present:
+        where = ".".join(config.job_verifier_path)
+        if not isinstance(block, Mapping) or not set(VERIFIER_KEYS) <= set(block):
+            raise _CheckError("field_invalid", field=where, required=list(VERIFIER_KEYS))
+        provider = _need_type(block, str, "provider_id")
+        model = _need_type(block, str, "model_id")
+        route = _need_type(block, str, "route")
+        if route not in VERIFIER_ROUTES:
+            raise _CheckError("field_invalid", field=f"{where}.route", route=route)
+        for name in ("calls_dispatched", "calls_ok"):
+            if _need_type(block, int, name) < 0:
+                raise _CheckError("field_invalid", field=f"{where}.{name}")
+        _need_type(block, str, "arm_id")
+        _need(block, "window_decision")
+        return {"provider": provider, "model": model}, block, "job_record"
     arm_file = _find_arm_file(job_dir, config.arm_file_name, config.arm_file_search_depth)
     env_file = _find_arm_file(job_dir, config.environment_file_name, config.arm_file_search_depth)
     if arm_file is None or env_file is None:
         raise _CheckError("verifier_identity_unrecorded", missing=config.arm_file_name)
     arm = _read_json(arm_file, config.max_record_bytes)
     environment = _read_json(env_file, config.max_record_bytes)
-    run_profile = _need_type(environment, str, "config_file_sha256")
+    run_profile = _need_hash(environment, "config_file_sha256")
     if run_profile != profile.sha256:
         raise _CheckError("profile_not_the_run_profile", run=run_profile, given=profile.sha256)
     roles = [
@@ -319,18 +621,49 @@ def check_verifier(
         "provider": _need_type(roles[0], str, "provider"),
         "model": _need_type(roles[0], str, "model"),
     }
+    return recorded, None, "arm_file"
+
+
+def check_verifier(
+    job: Mapping[str, Any],
+    job_dir: Path,
+    config: PreflightConfig,
+    profile: ProfileView,
+) -> dict[str, Any]:
+    record = _need_type(job, dict, "record")
+    produced = _need_type(record, int, "generation", "produced")
+    recorded, block, source = _recorded_identity(job, job_dir, config, profile)
     configured = {"provider": profile.verifier_provider, "model": profile.verifier_model}
-    detail: dict[str, Any] = {"recorded": recorded, "configured": configured}
+    detail: dict[str, Any] = {
+        "recorded": recorded,
+        "configured": configured,
+        "identity_source": source,
+        "candidates_produced": produced,
+    }
     if recorded != configured:
         raise _CheckError("verifier_route_mismatch", **detail)
-    produced = None
-    record = job.get("record")
-    if isinstance(record, Mapping) and "generation" in record:
-        produced = _need_type(record, int, "generation", "produced")
     if produced == 0:
-        detail["note"] = "no candidate produced; nothing to verify"
-        return detail
-    timeline = _need_type(job, list, "record", "timeline")
+        raise _CheckError("no_candidates", **detail)
+    if block is not None:
+        detail |= {
+            "route": block["route"],
+            "calls_dispatched": block["calls_dispatched"],
+            "calls_ok": block["calls_ok"],
+            "arm_id": block["arm_id"],
+            "window_decision": block["window_decision"],
+        }
+        if block["route"] == ROUTE_PRIMARY_CLOUD:
+            # A cloud verifier is billed per call: every candidate needed a dispatch and at
+            # least one call must have succeeded.
+            if block["calls_dispatched"] < produced:
+                raise _CheckError(
+                    "verifier_not_called", reason="dispatched_below_candidates", **detail
+                )
+            if block["calls_ok"] < 1:
+                raise _CheckError("verifier_not_called", reason="no_successful_call", **detail)
+            return detail
+    # A local verifier (or no job block): the `verification` timeline stage proves the call.
+    timeline = _need_type(record, list, "timeline")
     stages = [
         item
         for item in timeline
@@ -344,21 +677,33 @@ def check_verifier(
         if finished <= started:
             raise _CheckError("verifier_not_called", reason="empty_verification_stage", **detail)
     if profile.verifier_provider == CLAUDE_VERIFIER:
-        escalation = _need_type(terminal, dict, "claude_job_escalation")
-        if escalation.get("status") != "ok":
-            raise _CheckError("verifier_not_called", reason="claude_not_configured", **detail)
-        if _need_type(escalation, int, "counts", "job_consumed_or_held") < 1:
-            raise _CheckError("verifier_not_called", reason="claude_zero_calls", **detail)
+        # The ledger counts every escalation call of the job (including the merged-VLM Haiku
+        # call), not the verification role, so the terminal count cannot prove a verifier call.
+        raise _CheckError("verifier_calls_unattributed", **detail)
     return detail
 
 
-def detect_kind(job: Mapping[str, Any], terminal: Mapping[str, Any]) -> str:
+def detect_kind(job: Mapping[str, Any], terminal: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The job kind from positive markers only; both or neither kind is `unknown`."""
+
     record = job.get("record")
-    if terminal.get("deliverable_kind") == "generation" or (
-        isinstance(record, Mapping) and "generator_route" in record
-    ):
-        return "generation"
-    return "edit"
+    generation = [
+        name for name in ("retrieval", "prompt") if isinstance(record, Mapping) and name in record
+    ]
+    edit: list[str] = []
+    if "candidate_review_mode" in job:
+        edit.append("candidate_review_mode")
+    deliverable = terminal.get("deliverable_kind")
+    if deliverable == KIND_GENERATION:
+        generation.append("terminal.deliverable_kind")
+    elif deliverable == KIND_EDIT:
+        edit.append("terminal.deliverable_kind")
+    evidence = {"generation_markers": generation, "edit_markers": edit}
+    if generation and not edit:
+        return KIND_GENERATION, evidence
+    if edit and not generation:
+        return KIND_EDIT, evidence
+    return KIND_UNKNOWN, evidence
 
 
 def evaluate(
@@ -378,22 +723,29 @@ def evaluate(
         terminal = _read_json(job_dir / TERMINAL_FILE, config.max_record_bytes)
     except _CheckError as failure:
         finding = Finding("record", failure.code, failure.detail)
-        return _verdict(job_dir, "unknown", {}, [finding])
-    resolved_kind = detect_kind(job, terminal) if kind == "auto" else kind
+        return _verdict(job_dir, KIND_UNKNOWN, {}, [finding])
+    resolved_kind, evidence = detect_kind(job, terminal)
+    if resolved_kind == KIND_UNKNOWN or kind not in ("auto", resolved_kind):
+        findings.append(Finding("record", "job_kind_unknown", {**evidence, "requested_kind": kind}))
+        resolved_kind = KIND_UNKNOWN
+    try:
+        if _need_type(job, str, "job_id") != _need_type(terminal, str, "job_id"):
+            findings.append(Finding("record", "terminal_job_mismatch", {"field": "job_id"}))
+    except _CheckError as failure:
+        findings.append(Finding("record", failure.code, failure.detail))
     runners: dict[str, Callable[[], dict[str, Any]]] = {
-        "references": lambda: check_references(job, terminal, lookup),
+        "references": lambda: check_references(job, terminal, lookup, config.expected_concepts),
         "prompt": lambda: check_prompt(job, config),
-        "verifier": lambda: check_verifier(job, terminal, job_dir, config, profile),
+        "verifier": lambda: check_verifier(job, job_dir, config, profile),
     }
     for name in CHECKS:
-        if resolved_kind == "edit" and name in config.edit_not_applicable_checks:
-            checks[name] = {"status": "not_applicable", "detail": {"kind": "edit"}}
+        if resolved_kind == KIND_EDIT and name in config.edit_not_applicable_checks:
+            checks[name] = {"status": "not_applicable", "detail": {"kind": KIND_EDIT}}
             continue
         try:
             checks[name] = {"status": "pass", "detail": runners[name]()}
         except _CheckError as failure:
-            finding = Finding(name, failure.code, failure.detail)
-            findings.append(finding)
+            findings.append(Finding(name, failure.code, failure.detail))
             checks[name] = {"status": "fail", "code": failure.code, "detail": failure.detail}
     return _verdict(job_dir, resolved_kind, checks, findings)
 
@@ -451,23 +803,66 @@ def asset_facts(store: KnowledgeStore, asset_id: str) -> AssetFacts:
     return AssetFacts(not problems, tuple(problems), expires)
 
 
+def store_summary(store: KnowledgeStore, limit: int) -> StoreSummary:
+    """Record and approved-asset counts of the copy, within the store's read limit."""
+
+    records = store.list_current(limit)
+    approved = sum(
+        isinstance(item.payload, AssetPayload)
+        and item.review.state is ReviewState.APPROVED
+        and item.lifecycle_state is KnowledgeLifecycleState.ACTIVE
+        for item in records
+    )
+    return StoreSummary(len(records), approved, len(records) < limit)
+
+
+def _file_state(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_size, stat.st_mtime_ns
+
+
+def _copy_store_files(database: Path, target: Path, retries: int) -> None:
+    """Copy the database, WAL and shared-memory files; retry while the sources change.
+
+    A copy is accepted only when every source has the same size and mtime before and after it
+    and each copy has its source's size; otherwise the copy may mix two checkpoints."""
+
+    sources = [database, *(database.with_name(database.name + s) for s in STORE_SIDE_SUFFIXES)]
+    targets = [target, *(target.with_name(target.name + s) for s in STORE_SIDE_SUFFIXES)]
+    for _ in range(retries + 1):
+        before = [_file_state(path) for path in sources]
+        shutil.copyfile(database, target)
+        for source, copy in zip(sources[1:], targets[1:], strict=True):
+            if source.is_file():
+                shutil.copyfile(source, copy)
+            else:
+                copy.unlink(missing_ok=True)
+        after = [_file_state(path) for path in sources]
+        copied = [_file_state(path) for path in targets]
+        sizes = [None if state is None else state[0] for state in before]
+        if before == after and [None if s is None else s[0] for s in copied] == sizes:
+            return
+    raise StoreCopyUnstableError(f"store files changed during {retries + 1} copy attempts")
+
+
 @contextmanager
 def scratch_store(
-    source_database: Path, scratch_root: Path, limits: KnowledgeStoreLimits
+    source_database: Path, scratch_root: Path, limits: KnowledgeStoreLimits, *, copy_retries: int
 ) -> Iterator[KnowledgeStore]:
     """A KnowledgeStore on a byte copy of the live database; the copy is removed on exit.
 
-    Copying reads the source files only; the live store is never opened. The WAL file is copied
-    with the database so records committed but not yet checkpointed are visible."""
+    Copying reads the source files only; the live store is never opened. The WAL and shared
+    memory files are copied with the database so records committed but not yet checkpointed are
+    visible, and a copy made while the sources changed is retried, then refused."""
 
     scratch_root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=scratch_root))
     try:
         target = work / STORE_DATABASE
-        shutil.copyfile(source_database, target)
-        wal = source_database.with_name(source_database.name + WAL_SUFFIX)
-        if wal.is_file():
-            shutil.copyfile(wal, target.with_name(target.name + WAL_SUFFIX))
+        _copy_store_files(source_database, target, copy_retries)
         yield KnowledgeStore(work, target, work / STORE_BLOBS, limits)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -480,12 +875,12 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
     except Exception as error:  # any load failure makes the gate unusable
         raise ToolError("profile_unreadable") from error
     verification = resolved.settings.verification
-    digest = hashlib.sha256(read_bounded(path, 1 << 24)).hexdigest()
+    digest = hashlib.sha256(read_bounded(path, PROFILE_READ_LIMIT)).hexdigest()
     view = ProfileView(digest, verification.provider_id, verification.model_id)
     return view, resolved
 
 
-def store_lookup(resolved: Any, scratch_root: Path) -> AssetLookup:
+def store_lookup(resolved: Any, scratch_root: Path, copy_retries: int) -> AssetLookup:
     """Lookup bound to the profile's store; the scratch copy is made only when called."""
 
     knowledge = resolved.settings.knowledge
@@ -502,9 +897,12 @@ def store_lookup(resolved: Any, scratch_root: Path) -> AssetLookup:
     )
     database = Path(resolved.component_paths["knowledge_database"])
 
-    def lookup(asset_ids: Sequence[str]) -> Mapping[str, AssetFacts]:
-        with scratch_store(database, scratch_root, limits) as store:
-            return {asset_id: asset_facts(store, asset_id) for asset_id in asset_ids}
+    def lookup(asset_ids: Sequence[str]) -> StoreFacts:
+        with scratch_store(database, scratch_root, limits, copy_retries=copy_retries) as store:
+            return StoreFacts(
+                {asset_id: asset_facts(store, asset_id) for asset_id in asset_ids},
+                store_summary(store, limits.max_read_records),
+            )
 
     return lookup
 
@@ -515,7 +913,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--profile", required=True, help="runtime profile, relative to --root")
     parser.add_argument("--config", required=True, type=Path, help="preflight YAML")
     parser.add_argument("--root", type=Path, default=None, help="project root of the profile")
-    parser.add_argument("--kind", choices=("auto", "generation", "edit"), default="auto")
+    parser.add_argument(
+        "--kind",
+        choices=("auto", KIND_GENERATION, KIND_EDIT),
+        default="auto",
+        help="assert the job kind; a kind the record contradicts FAILs job_kind_unknown",
+    )
     args = parser.parse_args(argv)
     tool_root = Path(__file__).resolve().parents[2]
     root = (args.root or tool_root).resolve()
@@ -523,7 +926,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = load_config(args.config)
         scratch_root = project_path(tool_root, config.scratch_dir, area=SCRATCH_AREA)
         profile, resolved = load_profile(root, args.profile)
-        lookup = store_lookup(resolved, scratch_root)
+        lookup = store_lookup(resolved, scratch_root, config.store_copy_retries)
         verdict = evaluate(
             args.job_dir,
             config=config,
