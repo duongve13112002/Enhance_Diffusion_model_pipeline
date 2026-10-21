@@ -1,0 +1,81 @@
+{
+ "created_utc": "2026-10-21T19:28:17+00:00",
+ "pool": {
+  "arm": "E2",
+  "k": 1,
+  "threshold": 0.35,
+  "rule": "fixed: k and threshold copied from the pre-registration b7c4b15f6a9e2229aed6ecfbed23606eb37038f0064257ef9b55b8551f78883c",
+  "hits": 41,
+  "trials": 42
+ },
+ "grids": {
+  "ks": [
+   1
+  ],
+  "thresholds": [
+   0.35
+  ]
+ },
+ "coverage_target": 0.9,
+ "pass_bar": {
+  "max_false_matches": 0,
+  "min_core_recall": 0.7,
+  "confidence": 0.95,
+  "gate_classes": [
+   "pos_alias",
+   "pos_span",
+   "pos_fold",
+   "pos_typo"
+  ]
+ },
+ "selection": {
+  "prompt_id": "concept_select_guard_pc_r1",
+  "prompt_sha256": "f9e0d77664933467b515e638baf7ba630520274bcabc11f734bde644c2ee6f0c",
+  "reply": "reading_relations",
+  "pick_relations": [
+   "same"
+  ],
+  "prompt_contract_sha256": "0f43fa7347b2ff61843edc2e8ad077a307550cdb597ffe7780f4309883ea91b8",
+  "parser_version": "relations_v1",
+  "max_reason_characters": 300,
+  "candidate_order": "pool score, highest first",
+  "model_id": "claude-haiku-5-5",
+  "capability_snapshot_sha256": "12bde97bae03ce569e243e55ac1e86bd00948dd184f6970c42097d6232cf1e9c",
+  "thinking_mode": "disabled",
+  "max_output_tokens": 8192,
+  "sdk_max_retries": 0,
+  "sampling_temperature": null,
+  "response_format_mode": "json_schema",
+  "repair_attempts": 1,
+  "max_calls_per_job": 150,
+  "max_calls_per_day": 350,
+  "max_calls_per_key_per_day": 350,
+  "max_api_errors": 20,
+  "route": "claude",
+  "role": "concept_card",
+  "job_id": "d441-haiku-guard-set2",
+  "call_id_pattern": "d441-haiku-guard-set2.<item_id>.<attempt>",
+  "planned_calls": 122,
+  "attempts_per_row": 2,
+  "repair_rule": "one repair per failed reply, after every first call, in item order; a row whose repair is refused fails; a failed row fails the gate",
+  "max_consecutive_failures": 3,
+  "base_preregistration_sha256": "bc474b56a1e44d350434c3c47177ca216697e04f739fc341057f17be8d89d238",
+  "source_rights_class": "rnd_noncommercial",
+  "limits": [
+   "frozen set2 (130 rows, sha 28c19396...cadcc1): built and frozen before any call; the guard prompt was chosen on the v1 set with the local model only and no set2 row informed it or the pick relations; the pool (k and threshold) is copied from the v1 pre-registration",
+   "single sample per query at the model's default temperature; a rerun can differ",
+   "one rolling-day ledger window is shared with every other escalation job of the host"
+  ]
+ },
+ "inputs": {
+  "queryset_sha256": "28c193969d63a25076513f33e5604f3217631b835adf8efef573b6b282eadcc1",
+  "context_sha256": "f5eabeefd59efcd499fa26c76b5d55275a3f488d5f29b87a8c71c3a45592f90e",
+  "window_sha256": "6312e3baeffb70455bdf74239fdb1c1f2c17ad0f4f1ff42b055fc380c43771ce",
+  "concept_texts_sha256": "49465364e3ba4750500f39f4d587300ca48694ccb4975fa3c967b495fd96558b",
+  "restorations_sha256": "b53cb78328feed7966453bcee02252ecc5c61183e78c39d8e334bdc48da34996",
+  "rankings_sha256": "6d3dc28fe54f822a8ec49b7b9a58ab85495ce6fd6b9fcdb9a210268522fdd37a",
+  "vlm_profile_sha256": "a15226fd1af05cc66893c4bd4b856c9ed51476bec17d0d1e77b0eed6b33a7460",
+  "vlm_stage": "concept_card"
+ },
+ "tuning_set_notice": "frozen set2 (130 rows, sha 28c19396...cadcc1): built and frozen before any call; the guard prompt was chosen on the v1 set with the local model only and no set2 row informed it or the pick relations; the pool (k and threshold) is copied from the v1 pre-registration"
+}
