@@ -6,6 +6,10 @@ review, ``pending`` lists them with any concept description, and ``decide`` reco
 curator's approval or rejection through the knowledge-v1 API routes. Index build, wait and
 activate stay on the API or the curator SPA.
 
+``set-concept-labels`` gives approved concepts the user-approved labels and aliases of a pinned
+table (``knowledge_concept_labels``) behind the same terminal and PIN gate; ``backup-store`` and
+``verify-concept-labels`` bracket it with a verified copy and a read-only before/after check.
+
 ``decide`` is a development-profile convenience, not a second approval authority: it refuses under
 a trusted-gateway profile, accepts only the profile's ``development_actor_id``, needs a real
 terminal and the curator PIN that the user stores with ``set-pin``. An agent never runs
@@ -23,6 +27,16 @@ from pathlib import Path
 from typing import Any
 
 from image_correction.config import ConfigurationError, load_service_settings
+from image_correction.knowledge_concept_labels import (
+    ConceptLabelError,
+    LabelInputs,
+    approval_reason,
+    change_report,
+    load_label_inputs,
+    plan_changes,
+    revised_records,
+)
+from image_correction.knowledge_concept_labels import utc_now as label_utc_now
 from image_correction.knowledge_contracts import KnowledgeRecord
 from image_correction.knowledge_curator_import import (
     CuratorImportError,
@@ -56,6 +70,7 @@ from image_correction.knowledge_runtime import (
     assemble_knowledge_runtime_settings,
 )
 from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoreError
+from image_correction.knowledge_store_backup import backup_store, verify_label_change
 from image_correction.paths import (
     ProjectPathError,
     ProjectPaths,
@@ -126,6 +141,33 @@ def _parser() -> argparse.ArgumentParser:
     outcome.add_argument("--approve", action="store_true")
     outcome.add_argument("--reject", action="store_true")
     decide.add_argument("--reason", help="required for --reject, optional note for --approve")
+
+    backup = commands.add_parser(
+        "backup-store", help="copy the knowledge database and blobs to a new project-local folder"
+    )
+    backup.add_argument("--dest", required=True, help="new folder under the project root")
+    labels = commands.add_parser(
+        "set-concept-labels",
+        help="apply the user-approved labels and aliases (development profile, terminal, PIN)",
+    )
+    labels.add_argument("--curator", required=True, help="the profile's development_actor_id")
+    labels.add_argument(
+        "--expect-sha256", required=True, help="sha256 of the label table the user approved"
+    )
+    labels.add_argument(
+        "--dry-run", action="store_true", help="plan and report, no PIN prompt, no write"
+    )
+    labels.add_argument("--report", help="write the JSON report to this project-local path")
+    verify = commands.add_parser(
+        "verify-concept-labels", help="compare the live store with a backup (read-only)"
+    )
+    verify.add_argument("--backup", required=True, help="folder made by backup-store")
+    verify.add_argument(
+        "--expect",
+        required=True,
+        choices=("changed", "unchanged"),
+        help="changed: only the approved concepts moved; unchanged: identical to the backup",
+    )
     return parser
 
 
@@ -326,6 +368,104 @@ def _run_decide(
     return EXIT_OK if all(item["status"] == "ok" for item in results) else EXIT_FAILED
 
 
+def _label_inputs(root: Path, profile: CuratorImportProfile) -> LabelInputs:
+    if profile.concept_labels is None:
+        raise ConceptLabelError(
+            "labels_not_configured", "the profile has no concept_labels section"
+        )
+    return load_label_inputs(profile.concept_labels, root)
+
+
+def _run_backup(args: argparse.Namespace, root: Path) -> int:
+    runtime, _ = _runtime(root, args.config)
+    manifest = backup_store(
+        runtime.store_limits.sqlite_policy,
+        project_root=root,
+        database=runtime.database_path,
+        blob_root=runtime.blob_root,
+        destination=args.dest,
+    )
+    print(json.dumps(manifest, indent=2, sort_keys=True))
+    return EXIT_OK if manifest["verified"] else EXIT_FAILED
+
+
+def _run_verify_labels(args: argparse.Namespace, root: Path, profile: CuratorImportProfile) -> int:
+    runtime, _ = _runtime(root, args.config)
+    result = verify_label_change(
+        runtime.store_limits.sqlite_policy,
+        project_root=root,
+        backup=args.backup,
+        live_database=runtime.database_path,
+        expect=args.expect,
+        inputs=_label_inputs(root, profile) if args.expect == "changed" else None,
+    )
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return EXIT_OK if result["status"] == "verified" else EXIT_FAILED
+
+
+def _run_set_labels(
+    args: argparse.Namespace,
+    root: Path,
+    profile: CuratorImportProfile,
+    console: CuratorConsole,
+    cost: ScryptCost | None,
+) -> int:
+    inputs = _label_inputs(root, profile)
+    if args.expect_sha256 != inputs.table_sha256:
+        raise ConceptLabelError(
+            "expect_mismatch", "--expect-sha256 does not equal the profile table_sha256"
+        )
+    runtime, store = _runtime(root, args.config)
+    _require_development_profile(runtime, args.curator)
+    # The new revision is authored by the curator, who is also its approver: the content is the
+    # user's own table, so the importer-versus-reviewer separation of `decide` does not apply.
+    check_curator_identity(args.curator, profile)
+    limits = runtime.store_limits
+    heads = store.list_current(limits.max_read_records, require_complete=True)
+    changes = plan_changes(
+        inputs.entries, heads, max_records_per_transaction=limits.max_records_per_transaction
+    )
+    pending = [change for change in changes if change.action == "apply"]
+    report: dict[str, Any] = {
+        "curator": args.curator,
+        "table_sha256": inputs.table_sha256,
+        "approval_sha256": inputs.approval_sha256,
+        "concepts": change_report(changes),
+        "pending": len(pending),
+    }
+    if not pending:
+        report["status"] = "unchanged"
+        _emit(report, root, args.report)
+        return EXIT_OK
+    if args.dry_run:
+        report["status"] = "dry_run"
+        _emit(report, root, args.report)
+        return EXIT_OK
+    _require_console(console)
+    action = (
+        f"relabel {len(pending)} concept(s) as {args.curator} (table {inputs.table_sha256[:12]})"
+    )
+    # The PIN gate precedes every store write; nothing above this line changed the store.
+    _vault(root, profile, cost).verify(console, curator_id=args.curator, action=action)
+    records = revised_records(
+        changes,
+        curator_id=args.curator,
+        reason=approval_reason(inputs),
+        now=label_utc_now(),
+    )
+    result = store.create_versions(
+        records,
+        actor_id=args.curator,
+        idempotency_key=f"concept-labels-{inputs.table_sha256[:32]}-{inputs.approval_sha256[:16]}",
+        expected_heads={change.head.record_id: change.head.version_id for change in pending},
+    )
+    report["status"] = "applied"
+    report["written"] = len(records)
+    report["version_ids"] = [record.version_id for record in result.records]
+    _emit(report, root, args.report)
+    return EXIT_OK
+
+
 def _main(
     argv: Sequence[str] | None, *, console: CuratorConsole, pin_cost: ScryptCost | None = None
 ) -> int:
@@ -341,6 +481,12 @@ def _main(
             return _run_pending(args, root)
         if args.command == "set-pin":
             return _run_set_pin(args, root, profile, console, pin_cost)
+        if args.command == "backup-store":
+            return _run_backup(args, root)
+        if args.command == "verify-concept-labels":
+            return _run_verify_labels(args, root, profile)
+        if args.command == "set-concept-labels":
+            return _run_set_labels(args, root, profile, console, pin_cost)
         return _run_decide(args, root, profile, console, pin_cost)
     except _SETUP_ERRORS as error:
         print(f"refused: {type(error).__name__}: {error}", file=sys.stderr)

@@ -73,7 +73,7 @@ ECC and claude-mem ideas re-implemented with the standard library; **neither ins
 
 ## Hard rules
 
-- Agents never run `set-pin` and never approve knowledge records or run `decide` (decision 267); only the user does.
+- Agents never run `set-pin` and never approve knowledge records or run `decide` or a non-dry-run `set-concept-labels` (decisions 267, 438); only the user does.
 - Agents never open, list, copy or print `.secrets/` (footer rule 2).
 - Agents never bypass permissions: no `--dangerously-skip-permissions`, no `bypassPermissions` ([CLAUDE_CLI_SUBAGENTS section 6](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md#6-safety-rules)).
 - Agents do not commit or push; the PM does. Nothing leaves the project root.

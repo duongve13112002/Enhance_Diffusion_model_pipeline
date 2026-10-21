@@ -183,3 +183,39 @@ knowledge_curator_import:
     max_description_characters: 4096
     max_folders: 64
     max_images_per_folder: 16
+  # Vietnamese concept labels and aliases the user approved (decisions 434-438, R-225). Used by
+  # `set-concept-labels` (new ACTIVE revision, curator PIN) and by `import-infor`, which then binds
+  # a keyword folder to the table's concept id so a re-import neither duplicates nor conflicts.
+  # Both files are project-local and pinned: change a file, change its sha256 here, and the user
+  # approves again. The approval record quotes the user's decisions. null disables both.
+  concept_labels:
+    table_file: evaluation-data/r3-vn-aliases/vn-concept-labels-v1.csv
+    table_sha256: 08316d25085d9718d7183c390c7354e46e0511535685af0dd699cee01a8b411b
+    approval_file: evaluation-data/r3-vn-aliases/approval-v1.json
+    approval_sha256: 42e831a44169a3c996f7d7c7ccb61675ddb17d29aaa18e805849f83ae8ea572e
+    max_concepts: 64
+    max_aliases_per_concept: 16
+    max_alias_characters: 64
+    # Bounds the table and the approval file alike.
+    max_table_bytes: 262144
+    # Never an alias, whatever the table says: the accent-free (nd) forms and the Pho bo variants
+    # the user excluded (decision 436), bare "pho" and bare "quan hieu" (decision 434).
+    banned_aliases:
+      - Hon Trong Mai
+      - ao ngu than nam
+      - ao ngu than nu
+      - ao tu than
+      - banh bot loc
+      - Cau Vang
+      - Hau Dong
+      - Len Dong
+      - khan dong
+      - khan xep
+      - phở nước
+      - phở khô
+      - phở chua
+      - phở trộn
+      - phở chiên phồng
+      - phở xào bò
+      - phở
+      - quân hiệu

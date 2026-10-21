@@ -363,7 +363,9 @@ def test_dry_run_origin_lists_every_draft_with_hashes_class_and_description_leng
 def test_records_are_pending_drafts_with_the_class_licence_and_no_aliases(
     profile: CuratorImportProfile, project_root: Path, source: Path
 ) -> None:
-    planned = _plan(profile, project_root, source)
+    # Without a pinned label table the keyword is the label and there are no aliases; the table
+    # binding is covered in test_knowledge_concept_labels.py.
+    planned = _plan(profile.model_copy(update={"concept_labels": None}), project_root, source)
     assert len(planned.records) == 3 * 7 + 2 + 1
     assert {record.lifecycle_state for record in planned.records} == {KnowledgeLifecycleState.DRAFT}
     assert {record.review.state for record in planned.records} == {ReviewState.PENDING_REVIEW}
