@@ -1,0 +1,131 @@
+query_id,query,normalized_query,language,class,expected_concept_id,expected_label,source_field
+s2-001,lên đồng,lên đồng,vi,pos_alias,concept-6975ebcb66ea937c,Hầu đồng,description: alternative name in parentheses
+s2-002,hòn Gà Chọi,hòn gà chọi,vi,pos_alias,concept-92ad3d71ca6fa86d,Hòn Trống Mái,description: alternative name in parentheses
+s2-003,áo của liền chị quan họ Kinh Bắc,áo của liền chị quan họ kinh bắc,vi,pos_alias,concept-18a78f36a87bb5ba,Áo tứ thân,description: tied to quan họ Kinh Bắc
+s2-004,tòa nhà chọc trời cao nhất Việt Nam,tòa nhà chọc trời cao nhất việt nam,vi,pos_alias,concept-a6e8360354010f2a,Landmark 81,description: tallest skyscraper
+s2-005,cây cầu đi bộ trên đỉnh Bà Nà,cây cầu đi bộ trên đỉnh bà nà,vi,pos_alias,concept-1321bfc6ce2d84f6,Cầu Vàng,description: pedestrian bridge on Bà Nà
+s2-006,di sản thiên nhiên thế giới ở Quảng Ninh,di sản thiên nhiên thế giới ở quảng ninh,vi,pos_alias,concept-80e90d48b1b38718,Vịnh Hạ Long,description: world natural heritage
+s2-007,khăn đội đầu truyền thống của nam giới Việt,khăn đội đầu truyền thống của nam giới việt,vi,pos_alias,concept-d95d4c740cbf99a6,Khăn đóng,description: headwear of men
+s2-008,bánh vỏ trong veo nhân tôm thịt ba chỉ xứ Huế,bánh vỏ trong veo nhân tôm thịt ba chỉ xứ huế,vi,pos_alias,concept-eaa4fe7fe981e9a2,Bánh bột lọc,"description: clear skin, shrimp, pork"
+s2-009,biểu tượng hình chiếc khiên ở bắp tay áo quân phục,biểu tượng hình chiếc khiên ở bắp tay áo quân phục,vi,pos_alias,concept-3c5ceeafa0e62e8e,Quân hiệu lục quân,description: shield on the sleeve
+s2-010,bộ quân phục xanh ô liu mùa nóng của nam quân nhân,bộ quân phục xanh ô liu mùa nóng của nam quân nhân,vi,pos_alias,concept-acb2b9a5febb0f07,Trang phục lục quân xuân hè nam,description: hot-season olive set
+s2-011,bộ quần áo rằn ri của nam quân nhân,bộ quần áo rằn ri của nam quân nhân,vi,pos_alias,concept-ebdaf933342d2ce5,Trang phục lục quân dã chiến cho nam,description: camouflage set of men
+s2-012,bộ rằn ri loang xanh lá nâu đất của nữ quân nhân,bộ rằn ri loang xanh lá nâu đất của nữ quân nhân,vi,pos_alias,concept-b619cafd52cca50f,Trang phục lục quân dã chiến cho nữ,description: camouflage set of women
+s2-013,áo năm vạt của đàn ông Việt,áo năm vạt của đàn ông việt,vi,pos_alias,concept-ad76ba1042979c74,Áo ngũ thân nam,description: five-panel garment of men
+s2-014,áo năm vạt của phụ nữ Việt cài chéo sang nách phải,áo năm vạt của phụ nữ việt cài chéo sang nách phải,vi,pos_alias,concept-1817b1a35077e219,Áo ngũ thân nữ,description: five-panel garment of women
+s2-015,Cầu Vàng lúc bình minh,cầu vàng lúc bình minh,vi,pos_span,concept-1321bfc6ce2d84f6,Cầu Vàng,label in phrase
+s2-016,chụp ảnh ở Hòn Trống Mái,chụp ảnh ở hòn trống mái,vi,pos_span,concept-92ad3d71ca6fa86d,Hòn Trống Mái,label in phrase
+s2-017,bát phở bò kèm hành,bát phở bò kèm hành,vi,pos_span,concept-1602263ff9ab036d,Phở bò,label in phrase
+s2-018,áo ngũ thân nữ màu nâu,áo ngũ thân nữ màu nâu,vi,pos_span,concept-1817b1a35077e219,Áo ngũ thân nữ,label in phrase
+s2-019,cô gái mặc áo tứ thân đi chợ,cô gái mặc áo tứ thân đi chợ,vi,pos_span,concept-18a78f36a87bb5ba,Áo tứ thân,label in phrase
+s2-020,Landmark 81 nhìn từ sông Sài Gòn,landmark 81 nhìn từ sông sài gòn,vi,pos_span,concept-a6e8360354010f2a,Landmark 81,label in phrase
+s2-021,buổi hầu đồng đầu năm,buổi hầu đồng đầu năm,vi,pos_span,concept-6975ebcb66ea937c,Hầu đồng,label in phrase
+s2-022,thuyền đi trên vịnh Hạ Long mùa thu,thuyền đi trên vịnh hạ long mùa thu,vi,pos_span,concept-80e90d48b1b38718,Vịnh Hạ Long,label in phrase
+s2-023,đĩa bánh bột lọc nóng hổi,đĩa bánh bột lọc nóng hổi,vi,pos_span,concept-eaa4fe7fe981e9a2,Bánh bột lọc,label in phrase
+s2-024,chiếc khăn đóng bằng lụa,chiếc khăn đóng bằng lụa,vi,pos_span,concept-d95d4c740cbf99a6,Khăn đóng,label in phrase
+s2-025,quân hiệu lục quân trên cánh tay áo,quân hiệu lục quân trên cánh tay áo,vi,pos_span,concept-3c5ceeafa0e62e8e,Quân hiệu lục quân,label in phrase
+s2-026,trang phục lục quân xuân hè nữ chụp ngoài trời,trang phục lục quân xuân hè nữ chụp ngoài trời,vi,pos_span,concept-265a78d7b44c06c9,Trang phục lục quân xuân hè nữ,label in phrase
+s2-027,Upupa epops perched on a branch,upupa epops perched on a branch,en,pos_span,concept-e2e-042,Upupa epops,label in phrase
+s2-028,playing the nyckelharpa instrument at a folk festival,playing the nyckelharpa instrument at a folk festival,en,pos_span,concept-e2e-044,Nyckelharpa instrument,label in phrase
+s2-029,tren cau vang buoi sang,tren cau vang buoi sang,vi,pos_fold,concept-1321bfc6ce2d84f6,Cầu Vàng,fold phrase
+s2-030,ao tu than ngay tet,ao tu than ngay tet,vi,pos_fold,concept-18a78f36a87bb5ba,Áo tứ thân,fold phrase
+s2-031,hau dong o den tho,hau dong o den tho,vi,pos_fold,concept-6975ebcb66ea937c,Hầu đồng,fold phrase
+s2-032,vinh ha long luc binh minh,vinh ha long luc binh minh,vi,pos_fold,concept-80e90d48b1b38718,Vịnh Hạ Long,fold phrase
+s2-033,ao ngu than nam cua ong noi,ao ngu than nam cua ong noi,vi,pos_fold,concept-ad76ba1042979c74,Áo ngũ thân nam,fold phrase
+s2-034,khan dong mau nau,khan dong mau nau,vi,pos_fold,concept-d95d4c740cbf99a6,Khăn đóng,fold phrase
+s2-035,toa nha landmark 81,toa nha landmark 81,vi,pos_fold,concept-a6e8360354010f2a,Landmark 81,fold phrase
+s2-036,quan hieu luc quan tren tay ao,quan hieu luc quan tren tay ao,vi,pos_fold,concept-3c5ceeafa0e62e8e,Quân hiệu lục quân,fold phrase
+s2-037,lễ hầu đòng,lễ hầu đòng,vi,pos_typo,concept-6975ebcb66ea937c,Hầu đồng,typo: diacritic
+s2-038,bánh bột lộc nhân tôm,bánh bột lộc nhân tôm,vi,pos_typo,concept-eaa4fe7fe981e9a2,Bánh bột lọc,typo: diacritic
+s2-039,hòn trong mái đẹp,hòn trong mái đẹp,vi,pos_typo,concept-92ad3d71ca6fa86d,Hòn Trống Mái,typo: dropped letter
+s2-040,trang phục lục qân xuân hè nam,trang phục lục qân xuân hè nam,vi,pos_typo,concept-acb2b9a5febb0f07,Trang phục lục quân xuân hè nam,typo: dropped letter
+s2-041,trang phục lục quân dã chiế cho nữ,trang phục lục quân dã chiế cho nữ,vi,pos_typo,concept-b619cafd52cca50f,Trang phục lục quân dã chiến cho nữ,typo: dropped letter
+s2-042,hurdygurdy instrument,hurdygurdy instrument,en,pos_typo,concept-e2e-049,Hurdy-gurdy instrument,typo: dropped hyphen
+s2-043,Golden Bridge at sunrise,golden bridge at sunrise,en,pos_xling,concept-1321bfc6ce2d84f6,Cầu Vàng,xling: label translated
+s2-044,Hau Dong ritual in a temple,hau dong ritual in a temple,en,pos_xling,concept-6975ebcb66ea937c,Hầu đồng,xling: description words translated
+s2-045,clear tapioca dumpling with shrimp,clear tapioca dumpling with shrimp,en,pos_xling,concept-eaa4fe7fe981e9a2,Bánh bột lọc,xling: description words translated
+s2-046,steaming bowl of pho bo,steaming bowl of pho bo,en,pos_xling,concept-1602263ff9ab036d,Phở bò,xling: label with English frame
+s2-047,Landmark 81 tower in Ho Chi Minh City,landmark 81 tower in ho chi minh city,en,pos_xling,concept-a6e8360354010f2a,Landmark 81,xling: description words translated
+s2-048,chú chó Basenji đang chạy,chú chó basenji đang chạy,vi,pos_xling,concept-e2e-041,Basenji dog,xling: Vietnamese frame
+s2-049,hoa Fritillaria imperialis màu cam,hoa fritillaria imperialis màu cam,vi,pos_xling,concept-e2e-043,Fritillaria imperialis,xling: Vietnamese frame
+s2-050,hanbok Hàn Quốc của phụ nữ,hanbok hàn quốc của phụ nữ,vi,pos_xling,concept-e2e-046,Korean Hanbok women,xling: Vietnamese frame
+s2-051,chim Bombycilla garrulus,chim bombycilla garrulus,vi,pos_xling,concept-e2e-050,Bombycilla garrulus,xling: Vietnamese frame
+s2-052,quả cầu armillary sphere bằng đồng,quả cầu armillary sphere bằng đồng,vi,pos_xling,concept-e2e-058,Armillary sphere,xling: Vietnamese frame
+s2-053,một bát phở bò,một bát phở bò,vi,pos_article,concept-1602263ff9ab036d,Phở bò,article + label
+s2-054,một chiếc áo tứ thân cũ,một chiếc áo tứ thân cũ,vi,pos_article,concept-18a78f36a87bb5ba,Áo tứ thân,article + label
+s2-055,bức ảnh vịnh Hạ Long,bức ảnh vịnh hạ long,vi,pos_article,concept-80e90d48b1b38718,Vịnh Hạ Long,article + label
+s2-056,một chiếc khăn đóng,một chiếc khăn đóng,vi,pos_article,concept-d95d4c740cbf99a6,Khăn đóng,article + label
+s2-057,an old penny-farthing bicycle,an old penny-farthing bicycle,en,pos_article,concept-e2e-045,Penny-farthing bicycle,article + label
+s2-058,the auto rickshaw three-wheeler,the auto rickshaw three-wheeler,en,pos_article,concept-e2e-048,Auto rickshaw three-wheeler,article + label
+s2-059,a Balaeniceps rex by the water,a balaeniceps rex by the water,en,pos_article,concept-e2e-057,Balaeniceps rex,article + label
+s2-060,a Fritillaria imperialis in bloom,a fritillaria imperialis in bloom,en,pos_article,concept-e2e-043,Fritillaria imperialis,article + label
+s2-061,lễ hội truyền thống,lễ hội truyền thống,vi,neg_hard_hypernym,,,hypernym of Hầu đồng (ritual and festival)
+s2-062,nghi thức thờ cúng,nghi thức thờ cúng,vi,neg_hard_hypernym,,,hypernym of Hầu đồng (ritual and festival)
+s2-063,tín ngưỡng dân gian,tín ngưỡng dân gian,vi,neg_hard_hypernym,,,hypernym of Hầu đồng (ritual and festival)
+s2-064,món nước,món nước,vi,neg_hard_hypernym,,,hypernym of Phở bò (dish)
+s2-065,món bánh,món bánh,vi,neg_hard_hypernym,,,hypernym of Bánh bột lọc (dish)
+s2-066,món ăn miền Trung,món ăn miền trung,vi,neg_hard_hypernym,,,hypernym of Bánh bột lọc (dish)
+s2-067,áo truyền thống,áo truyền thống,vi,neg_hard_hypernym,,,"hypernym of Áo tứ thân, Áo ngũ thân (garment)"
+s2-068,trang phục dân tộc,trang phục dân tộc,vi,neg_hard_hypernym,,,"hypernym of Áo tứ thân, Áo ngũ thân (garment)"
+s2-069,đồ cổ phục,đồ cổ phục,vi,neg_hard_hypernym,,,hypernym of Áo ngũ thân (garment)
+s2-070,đồng phục bộ đội,đồng phục bộ đội,vi,neg_hard_hypernym,,,hypernym of Trang phục lục quân (garment)
+s2-071,khăn đội đầu,khăn đội đầu,vi,neg_hard_hypernym,,,hypernym of Khăn đóng (headwear)
+s2-072,nhà cao tầng,nhà cao tầng,vi,neg_hard_hypernym,,,hypernym of Landmark 81 (building)
+s2-073,cao ốc văn phòng,cao ốc văn phòng,vi,neg_hard_hypernym,,,hypernym of Landmark 81 (building)
+s2-074,tòa tháp,tòa tháp,vi,neg_hard_hypernym,,,hypernym of Landmark 81 (building)
+s2-075,đảo đá vôi,đảo đá vôi,vi,neg_hard_hypernym,,,"hypernym of Vịnh Hạ Long, Hòn Trống Mái (landscape)"
+s2-076,tảng đá ngoài biển,tảng đá ngoài biển,vi,neg_hard_hypernym,,,hypernym of Hòn Trống Mái (landscape)
+s2-077,cảnh biển đảo,cảnh biển đảo,vi,neg_hard_hypernym,,,hypernym of Vịnh Hạ Long (landscape)
+s2-078,danh thắng thiên nhiên,danh thắng thiên nhiên,vi,neg_hard_hypernym,,,hypernym of Vịnh Hạ Long (landscape)
+s2-079,cầu đi bộ,cầu đi bộ,vi,neg_hard_hypernym,,,hypernym of Cầu Vàng (bridge)
+s2-080,high-rise tower,high-rise tower,en,neg_hard_hypernym,,,hypernym of Landmark 81 (building)
+s2-081,traditional clothing,traditional clothing,en,neg_hard_hypernym,,,hypernym of Korean Hanbok women (garment)
+s2-082,hunting dog,hunting dog,en,neg_hard_hypernym,,,hypernym of Basenji dog (animal)
+s2-083,wild bird,wild bird,en,neg_hard_hypernym,,,hypernym of Upupa epops (animal)
+s2-084,headwear,headwear,en,neg_hard_hypernym,,,hypernym of Khăn đóng (headwear)
+s2-085,garden flower,garden flower,en,neg_hard_hypernym,,,hypernym of Fritillaria imperialis (plant)
+s2-086,stringed instrument,stringed instrument,en,neg_hard_hypernym,,,hypernym of Nyckelharpa instrument (instrument)
+s2-087,vintage bicycle,vintage bicycle,en,neg_hard_hypernym,,,hypernym of Penny-farthing bicycle (vehicle)
+s2-088,motor vehicle,motor vehicle,en,neg_hard_hypernym,,,hypernym of Auto rickshaw three-wheeler (vehicle)
+s2-089,astronomical instrument,astronomical instrument,en,neg_hard_hypernym,,,hypernym of Armillary sphere (object)
+s2-090,footbridge,footbridge,en,neg_hard_hypernym,,,hypernym of Cầu Vàng (bridge)
+s2-091,áo giao lĩnh,áo giao lĩnh,vi,neg_hard_sibling,,,out-of-store garment sibling
+s2-092,áo nhật bình,áo nhật bình,vi,neg_hard_sibling,,,out-of-store garment sibling
+s2-093,áo dài cách tân,áo dài cách tân,vi,neg_hard_sibling,,,out-of-store garment sibling
+s2-094,nón ba tầm,nón ba tầm,vi,neg_hard_sibling,,,out-of-store headwear sibling
+s2-095,bún chả,bún chả,vi,neg_hard_sibling,,,out-of-store dish sibling
+s2-096,bánh cuốn,bánh cuốn,vi,neg_hard_sibling,,,out-of-store dish sibling
+s2-097,mì Quảng,mì quảng,vi,neg_hard_sibling,,,out-of-store dish sibling
+s2-098,hủ tiếu,hủ tiếu,vi,neg_hard_sibling,,,out-of-store dish sibling
+s2-099,cầu Long Biên,cầu long biên,vi,neg_hard_sibling,,,out-of-store bridge sibling
+s2-100,cầu Thê Húc,cầu thê húc,vi,neg_hard_sibling,,,out-of-store bridge sibling
+s2-101,vịnh Bái Tử Long,vịnh bái tử long,vi,neg_hard_sibling,,,out-of-store bay sibling
+s2-102,vịnh Vân Phong,vịnh vân phong,vi,neg_hard_sibling,,,out-of-store bay sibling
+s2-103,tòa nhà Keangnam,tòa nhà keangnam,vi,neg_hard_sibling,,,out-of-store tower sibling
+s2-104,Lotte Center Hà Nội,lotte center hà nội,vi,neg_hard_sibling,,,out-of-store tower sibling
+s2-105,quân hiệu biên phòng,quân hiệu biên phòng,vi,neg_hard_sibling,,,out-of-store insignia sibling
+s2-106,trang phục lục quân thu đông nữ,trang phục lục quân thu đông nữ,vi,neg_hard_sibling,,,out-of-store uniform sibling
+s2-107,lễ hội đền Hùng,lễ hội đền hùng,vi,neg_hard_sibling,,,out-of-store festival sibling
+s2-108,hát xoan,hát xoan,vi,neg_hard_sibling,,,out-of-store ritual-music sibling
+s2-109,Japanese yukata,japanese yukata,en,neg_hard_sibling,,,out-of-store garment sibling
+s2-110,Scottish kilt,scottish kilt,en,neg_hard_sibling,,,out-of-store garment sibling
+s2-111,greyhound,greyhound,en,neg_hard_sibling,,,out-of-store dog sibling
+s2-112,tandem bicycle,tandem bicycle,en,neg_hard_sibling,,,out-of-store bicycle sibling
+s2-113,Hardanger fiddle,hardanger fiddle,en,neg_hard_sibling,,,out-of-store instrument sibling
+s2-114,sextant,sextant,en,neg_hard_sibling,,,out-of-store instrument sibling
+s2-115,một buổi chiều mưa,một buổi chiều mưa,vi,neg_easy,,,unrelated scene
+s2-116,quán cà phê vỉa hè,quán cà phê vỉa hè,vi,neg_easy,,,unrelated scene
+s2-117,chiếc xe tải màu xanh,chiếc xe tải màu xanh,vi,neg_easy,,,unrelated scene
+s2-118,đứa trẻ đang chơi diều,đứa trẻ đang chơi diều,vi,neg_easy,,,unrelated scene
+s2-119,bữa cơm gia đình,bữa cơm gia đình,vi,neg_easy,,,unrelated scene
+s2-120,a snowy mountain,a snowy mountain,en,neg_easy,,,unrelated scene
+s2-121,a modern kitchen,a modern kitchen,en,neg_easy,,,unrelated scene
+s2-122,two children playing football,two children playing football,en,neg_easy,,,unrelated scene
+s2-123,hầu,hầu,vi,neg_truncated,,,fragment of Hầu đồng
+s2-124,khăn,khăn,vi,neg_truncated,,,fragment of Khăn đóng
+s2-125,bánh bột,bánh bột,vi,neg_truncated,,,fragment of Bánh bột lọc
+s2-126,trống mái,trống mái,vi,neg_truncated,,,fragment of Hòn Trống Mái
+s2-127,vịnh hạ,vịnh hạ,vi,neg_truncated,,,fragment of Vịnh Hạ Long
+s2-128,hòn trống,hòn trống,vi,neg_truncated,,,fragment of Hòn Trống Mái
+s2-129,áo tứ,áo tứ,vi,neg_truncated,,,fragment of Áo tứ thân
+s2-130,landmark,landmark,en,neg_truncated,,,fragment of Landmark 81
