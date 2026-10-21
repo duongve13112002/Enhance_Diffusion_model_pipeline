@@ -273,6 +273,54 @@ class InforImportRule(_ProfileModel):
         return value
 
 
+class ConceptLabelRule(_ProfileModel):
+    """Inputs and bounds of ``set-concept-labels`` and of the label binding in ``import-infor``.
+
+    The table and the approval record are project-local files pinned by sha256, so the data the
+    user approved is the data the command writes. ``banned_aliases`` carries the user's
+    exclusions (decisions 434 and 436) as data; the validator refuses them whatever the table says.
+    """
+
+    table_file: str = Field(min_length=1, max_length=1_024)
+    table_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approval_file: str = Field(min_length=1, max_length=1_024)
+    approval_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    max_concepts: StrictInt = Field(gt=0)
+    max_aliases_per_concept: StrictInt = Field(gt=0)
+    max_alias_characters: StrictInt = Field(gt=0)
+    # Bounds the table file and the approval file alike.
+    max_table_bytes: StrictInt = Field(gt=0)
+    banned_aliases: tuple[str, ...]
+
+    @field_validator("table_file", "approval_file")
+    @classmethod
+    def validate_file(cls, value: str) -> str:
+        if _NETWORK_LOCATOR.match(value) or value.startswith(("//", "\\\\")):
+            raise ValueError("the file may not be a network locator")
+        return value
+
+    @field_validator("max_alias_characters")
+    @classmethod
+    def validate_alias_bound(cls, value: int) -> int:
+        # Protocol-bound: the concept contract's own label cap.
+        if value > MAX_CONCEPT_LABEL_CHARACTERS:
+            raise ValueError(f"max_alias_characters exceeds {MAX_CONCEPT_LABEL_CHARACTERS}")
+        return value
+
+    @field_validator("banned_aliases")
+    @classmethod
+    def validate_banned(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        folded = [unicodedata.normalize("NFC", item).casefold() for item in value]
+        if any(
+            not item or item != item.strip() or unicodedata.normalize("NFC", item) != item
+            for item in value
+        ):
+            raise ValueError("banned aliases must be non-empty, trimmed NFC text")
+        if len(folded) != len(set(folded)):
+            raise ValueError("banned aliases must be unique ignoring case")
+        return value
+
+
 class CuratorImportProfile(_ProfileModel):
     """Validated deployment choices for the curator import (no source-level defaults)."""
 
@@ -303,6 +351,8 @@ class CuratorImportProfile(_ProfileModel):
     rights_classes: dict[str, RightsClassRule]
     # Bounds of import-infor; null disables the command for this profile.
     infor_import: InforImportRule | None
+    # Pinned label table for ``set-concept-labels`` and the ``import-infor`` binding; null disables.
+    concept_labels: ConceptLabelRule | None
 
     @field_validator("rights_classes")
     @classmethod

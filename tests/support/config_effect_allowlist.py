@@ -196,6 +196,11 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
         "functions, which the tracker classes as evidence; a name-only judgement would be "
         "wrong either way, so it needs a reviewed mapping first (follow-up)",
     ),
+    (
+        "knowledge_concept_labels.ConceptLabelApproval",
+        "the user's recorded approval (decision ids and verbatim quotes) bound by sha256 to a "
+        "label table; evidence data read by set-concept-labels, not operator profile settings",
+    ),
     ("reference_bundles.ReferenceBundleSettings", _INJECTED),
     ("knowledge_import.KnowledgeImportLimits", _INJECTED),
     ("openai_embeddings.OpenAIEmbeddingConfig", _INJECTED),

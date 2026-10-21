@@ -163,6 +163,10 @@ def _rebase(value: Any, prefix: str) -> Any:
 
 @pytest.fixture
 def curator_project(project_root: Path, project_tmp: Path) -> Path:
+    return make_curator_project(project_root, project_tmp)
+
+
+def make_curator_project(project_root: Path, project_tmp: Path) -> Path:
     """A project root below the test directory whose knowledge profile is the dev profile."""
 
     # The managed knowledge embedding the dev profile carried before decision 426.
@@ -177,6 +181,11 @@ def curator_project(project_root: Path, project_tmp: Path) -> Path:
     )
     (project_tmp / EXAMPLE_PROFILE).parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(project_root / EXAMPLE_PROFILE, project_tmp / EXAMPLE_PROFILE)
+    # The pinned label table and approval the example profile names (import-infor reads them).
+    shutil.copytree(
+        project_root / "evaluation-data" / "r3-vn-aliases",
+        project_tmp / "evaluation-data" / "r3-vn-aliases",
+    )
     store_test_pin(project_tmp, CURATOR)
     return project_tmp
 

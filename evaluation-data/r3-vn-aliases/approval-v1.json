@@ -1,0 +1,19 @@
+{
+  "schema": "concept-labels-approval-v1",
+  "table_file": "vn-concept-labels-v1.csv",
+  "table_sha256": "a653f5346faac4bf9c7a58357f74bdf8b7fe76a244c3279c542d26dcf7d4ce8a",
+  "decisions": [
+    {
+      "decision": 436,
+      "date": "2026-10-21",
+      "quote": "Tui đồng ý với suggest bạn nha",
+      "scope": "alias suggestions of decision 435 minus every accent-free (nd) alias and the Phở bò variants phở nước, phở khô, phở chua, phở trộn, phở chiên phồng, phở xào bò; relabel concept-3c5ceeafa0e62e8e to Phù hiệu lục quân; bare phở and bare quân hiệu stay unaliased (decision 434)"
+    },
+    {
+      "decision": 438,
+      "date": "2026-10-21",
+      "quote": "Tui nghĩ theo suggest ok nha",
+      "scope": "build set-concept-labels, relabel in place with a re-import that neither duplicates nor refuses, leave the approved depicts assertions untouched"
+    }
+  ]
+}

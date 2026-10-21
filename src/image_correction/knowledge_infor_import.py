@@ -3,9 +3,12 @@
 Each direct sub-folder of the source holds one ``infor.txt`` and the images that depict its
 concept. The first line of ``infor.txt`` is the concept keyword; the remaining lines are the
 concept description, kept verbatim. The only changes are a stripped UTF-8 BOM, CRLF/CR to LF,
-NFC normalization and trimmed blank edges. Nothing is translated, aliased or inferred, and any
-character that could hide text (controls, format and default-ignorable characters) refuses the
-folder instead of being removed.
+NFC normalization and trimmed blank edges. Nothing is translated, aliased or inferred from the
+folder, and any character that could hide text (controls, format and default-ignorable
+characters) refuses the folder instead of being removed. The one exception is the profile's
+pinned, user-approved label table (``knowledge_concept_labels``): a keyword it names rebuilds the
+concept with the approved id, label and aliases, so a re-import after ``set-concept-labels``
+finds the stored concept instead of creating a duplicate or conflicting.
 
 Every image carries the user-declared rights class named on the command line (decision
 346(2)); a class the import profile does not declare is refused. The records are the same linked
@@ -17,7 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import islice
@@ -27,6 +30,12 @@ from urllib.parse import quote
 
 from pydantic import ValidationError
 
+from image_correction.knowledge_concept_labels import (
+    ConceptLabelEntry,
+    fold,
+    keyword_bindings,
+    load_label_inputs,
+)
 from image_correction.knowledge_contracts import (
     AssetPayload,
     ConceptPayload,
@@ -186,17 +195,27 @@ def plan_infor_import(
         raise CuratorImportError("the source folder must be inside the project") from error
     if not source_root.is_dir():
         raise CuratorImportError("the source must be a folder")
-    folders, issues = scan_infor_folders(source_root, rule, limits)
+    bindings: Mapping[str, ConceptLabelEntry] = (
+        {}
+        if profile.concept_labels is None
+        else keyword_bindings(load_label_inputs(profile.concept_labels, root).entries)
+    )
+
+    def concept_id_of(keyword: str) -> str:
+        bound = bindings.get(fold(keyword))
+        return concept_id_for(keyword) if bound is None else bound.concept_id
+
+    folders, issues = scan_infor_folders(source_root, rule, limits, concept_id_of=concept_id_of)
     origin: dict[str, Any] = {
         "mode": "infor_folders",
         "rights_class": rights_class,
         "folders": len(folders),
-        "drafts": [_draft_summary(folder, rights_class) for folder in folders],
+        "drafts": [_draft_summary(folder, rights_class, concept_id_of) for folder in folders],
     }
     if issues:
         return PlannedImport((), {}, tuple(issues), (), origin)
     records, sources, build_issues = _build_records(
-        folders, profile, class_rule, rights_class=rights_class, now=now
+        folders, profile, class_rule, bindings, rights_class=rights_class, now=now
     )
     return PlannedImport(
         records=tuple(records) if not build_issues else (),
@@ -207,13 +226,15 @@ def plan_infor_import(
     )
 
 
-def _draft_summary(folder: InforFolder, rights_class: str) -> dict[str, Any]:
+def _draft_summary(
+    folder: InforFolder, rights_class: str, concept_id_of: Callable[[str], str]
+) -> dict[str, Any]:
     """One dry-run row: what the curator will be asked to review for this folder."""
 
     return {
         "folder": folder.name,
         "keyword": folder.text.keyword,
-        "concept_id": concept_id_for(folder.text.keyword),
+        "concept_id": concept_id_of(folder.text.keyword),
         "image_count": len(folder.images),
         "image_sha256": [image.sha256 for image in folder.images],
         "rights_class": rights_class,
@@ -223,7 +244,11 @@ def _draft_summary(folder: InforFolder, rights_class: str) -> dict[str, Any]:
 
 
 def scan_infor_folders(
-    source_root: Path, rule: InforImportRule, limits: KnowledgeImportLimits
+    source_root: Path,
+    rule: InforImportRule,
+    limits: KnowledgeImportLimits,
+    *,
+    concept_id_of: Callable[[str], str] = concept_id_for,
 ) -> tuple[list[InforFolder], list[ImportIssue]]:
     """Every direct child must be a real keyword folder; anything else refuses the import."""
 
@@ -248,7 +273,7 @@ def scan_infor_folders(
             folder = _scan_folder(entry, rule, limits, issues)
             if folder is not None:
                 folders.append(folder)
-    issues.extend(_duplicate_issues(folders))
+    issues.extend(_duplicate_issues(folders, concept_id_of))
     return folders, issues
 
 
@@ -336,14 +361,16 @@ def _scan_folder(
     )
 
 
-def _duplicate_issues(folders: Sequence[InforFolder]) -> list[ImportIssue]:
+def _duplicate_issues(
+    folders: Sequence[InforFolder], concept_id_of: Callable[[str], str]
+) -> list[ImportIssue]:
     """Two folders with one keyword, or one image twice, would merge or split evidence."""
 
     issues: list[ImportIssue] = []
     keywords: dict[str, str] = {}
     images: dict[str, str] = {}
     for folder in folders:
-        concept_id = concept_id_for(folder.text.keyword)
+        concept_id = concept_id_of(folder.text.keyword)
         if concept_id in keywords:
             issues.append(
                 ImportIssue(
@@ -381,6 +408,7 @@ def _build_records(
     folders: Sequence[InforFolder],
     profile: CuratorImportProfile,
     class_rule: RightsClassRule,
+    bindings: Mapping[str, ConceptLabelEntry],
     *,
     rights_class: str,
     now: datetime,
@@ -399,16 +427,20 @@ def _build_records(
     )
     for folder in folders:
         keyword = folder.text.keyword
-        concept_id = concept_id_for(keyword)
+        # A keyword the pinned label table names rebuilds the stored concept exactly (same id,
+        # label, aliases and version); the image records keep the infor keyword as imported.
+        bound = bindings.get(fold(keyword))
+        concept_id = concept_id_for(keyword) if bound is None else bound.concept_id
         # Folder names are only provenance; percent-encoding keeps the URN inert ASCII.
         folder_ref = quote(folder.name, safe="")
         try:
             shared[concept_id] = ConceptPayload(
                 concept=ReferenceConcept(
                     concept_id=concept_id,
-                    version_id=f"{concept_id}-ref-v1",
+                    version_id=f"{concept_id}-ref-v1" if bound is None else bound.version_id,
                     kind=profile.concept_kind,
-                    preferred_label=keyword,
+                    preferred_label=keyword if bound is None else bound.preferred_label,
+                    labels={} if bound is None else bound.labels,
                     description=folder.text.description,
                 )
             )
