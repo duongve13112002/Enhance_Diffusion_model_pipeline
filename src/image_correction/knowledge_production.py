@@ -20,6 +20,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from image_correction.concept_pool_binding import PoolBindingRegistry
 from image_correction.config import KnowledgeAutoBundleSettings
 from image_correction.embedding_families import (
     QWEN3_EMBEDDING_FAMILY,
@@ -662,10 +663,15 @@ class ConcreteKnowledgeProductionService:
         runtime: KnowledgeRuntimeSettings,
         embeddings: ProductionEmbeddingRuntime,
         now: Callable[[], datetime] | None = None,
+        pool_bindings: PoolBindingRegistry | None = None,
     ) -> None:
+        """``pool_bindings`` is the record of ok concept-pool results a request-v3 ``concept_id``
+        is checked against (None: the route is off and a v3 concept keyword is refused)."""
+
         self._store = store
         self._runtime = runtime
         self._embeddings = embeddings
+        self._pool_bindings = pool_bindings
         if not embeddings.supports_bounded_cancellation:
             raise KnowledgeRuntimeConfigurationError(
                 "knowledge production requires bounded embedding cancellation"
@@ -1373,6 +1379,14 @@ class ConcreteKnowledgeProductionService:
         )
         if active is None:
             raise KnowledgeApiError(409, "index_not_active", "No knowledge index is active.")
+        # Zero-cost checks first: a concept keyword is refused before any embedding work unless
+        # the service itself recorded the pool result that offered it.
+        bound_assets = self._bound_concept_assets(
+            request,
+            keywords,
+            principal_id=principal_id,
+            snapshot_id=active.snapshot.descriptor.snapshot_id,
+        )
         evaluated_at = self._now()
         texts = tuple(keyword.query_text for keyword in keywords)
         try:
@@ -1446,6 +1460,7 @@ class ConcreteKnowledgeProductionService:
                     evaluated_at=evaluated_at,
                     verifier=verifier,
                     deadline=deadline,
+                    bound_assets=bound_assets,
                 )
                 documents = {record.record_id: record for record in active.snapshot.records}
                 selections: list[_SnapshotSelection] = []
@@ -1540,6 +1555,7 @@ class ConcreteKnowledgeProductionService:
         evaluated_at: datetime,
         verifier: BlobVerifier,
         deadline: float,
+        bound_assets: Mapping[str, frozenset[str]],
     ) -> list[AutoKeywordResolution]:
         snapshot_id = active.snapshot.descriptor.snapshot_id
         resolutions: list[AutoKeywordResolution] = []
@@ -1571,6 +1587,7 @@ class ConcreteKnowledgeProductionService:
                     policy=policy,
                     evaluated_at=evaluated_at,
                     blob_verdict=verifier,
+                    allowed_assets=bound_assets.get(keyword.requirement_id),
                 )
             except AutoBundleError as error:
                 raise _auto_api_error(error) from None
@@ -1580,6 +1597,68 @@ class ConcreteKnowledgeProductionService:
                     504, "retrieval_timeout", "Knowledge retrieval reached its deadline."
                 )
         return resolutions
+
+    def _bound_concept_assets(
+        self,
+        request: AutoBundleRequest,
+        keywords: Sequence[NormalizedKeyword],
+        *,
+        principal_id: str,
+        snapshot_id: str,
+    ) -> dict[str, frozenset[str]]:
+        """The asset ids each concept keyword may emit, from the pool results this service
+        recorded for ``principal_id`` (never from the client).
+
+        A concept keyword is refused unless the record holds that pool digest for this principal,
+        job and keyword text, scored on the active snapshot, with the concept in its pool. The
+        refusal is the whole request: no keyword falls back to the cosine route.
+        """
+
+        bound: dict[str, frozenset[str]] = {}
+        for keyword in keywords:
+            if keyword.concept_id is None or keyword.pool_sha256 is None:
+                continue
+            registry = self._pool_bindings
+            if registry is None:
+                raise KnowledgeApiError(
+                    503, "concept_pool_disabled", "The concept pool is disabled by the profile."
+                )
+            binding = registry.lookup(principal_id, keyword.pool_sha256)
+            if binding is None:
+                raise KnowledgeApiError(
+                    409,
+                    "concept_binding_unknown",
+                    f"Keyword {keyword.requirement_id} names a concept pool result that "
+                    "this service did not record for the caller or has forgotten.",
+                )
+            if (
+                binding.job_id != request.job_id
+                or binding.query_sha256
+                != hashlib.sha256(keyword.query_text.encode("utf-8")).hexdigest()
+            ):
+                raise KnowledgeApiError(
+                    409,
+                    "concept_binding_mismatch",
+                    f"Keyword {keyword.requirement_id} names a concept pool result of "
+                    "another job or another text.",
+                )
+            if binding.snapshot_id != snapshot_id:
+                raise KnowledgeApiError(
+                    409,
+                    "concept_binding_stale",
+                    f"Keyword {keyword.requirement_id} names a concept pool result of "
+                    "another index revision.",
+                )
+            assets = binding.concepts.get(keyword.concept_id)
+            if assets is None:
+                raise KnowledgeApiError(
+                    409,
+                    "concept_not_in_pool",
+                    f"Keyword {keyword.requirement_id} names a concept its pool result "
+                    "does not hold.",
+                )
+            bound[keyword.requirement_id] = frozenset(assets)
+        return bound
 
     def _auto_blob_verifier(self, deadline: float) -> BlobVerifier:
         """Read, hash-check and decode-check each fetched blob once per request.

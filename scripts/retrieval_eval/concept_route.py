@@ -19,9 +19,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from image_correction import concept_pool_scoring as scoring
+from image_correction.concept_pool_scoring import DESCRIPTION_MARK, PoolScoringError
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import normalize_ingress_text
-from image_correction.reference_retrieval import _raw_cosine
 
 from .dense_calibration import QUERY_COLUMNS, SNAPSHOT_CONTRACT, load_queryset
 from .metrics import latency_summary, rate_with_bounds
@@ -32,7 +33,6 @@ CONCEPT_COLUMNS = ("concept_id", "preferred_label", "short_description", "derive
 CONTEXT_COLUMNS = ("query_id", "query", "kind", "expected_concept_ids", "expectation")
 WINDOW_COLUMNS = ("case_id", "prompt")
 CONTEXT_KINDS = ("ctx_pos", "ctx_none", "ctx_open")
-DESCRIPTION_MARK = "\nDescription: "
 ALIAS_MARK = "\nAlso known as:"
 DERIVED_DESCRIPTION = "first sentence of the snapshot Description (rule: sentence end or cut)"
 DERIVED_NONE = "none: alias-only concept, aliases are not used (pending user approval)"
@@ -71,7 +71,6 @@ _SELECTION_SYSTEM = (
 SELECTION_PROMPT_SHA256 = hashlib.sha256(
     f"{SELECTION_PROMPT_ID}\0{_SELECTION_SYSTEM}".encode()
 ).hexdigest()
-_SENTENCE_END = re.compile(r"[.!?…](?=\s|$)")
 _WIRE = re.compile(r"^C[1-9][0-9]*$")
 
 
@@ -89,9 +88,7 @@ class ConceptText:
     def vector_texts(self) -> tuple[str, ...]:
         """Vector 1: the label; vector 2: the label plus its short description (if any)."""
 
-        if not self.short_description:
-            return (self.label,)
-        return (self.label, f"{self.label}{DESCRIPTION_MARK}{self.short_description}")
+        return scoring.vector_texts(self.label, self.short_description)
 
 
 @dataclass(frozen=True)
@@ -111,19 +108,10 @@ class Item:
 def first_sentence(text: str, max_characters: int) -> str:
     """The text up to the first sentence end, cut at a word boundary above the limit."""
 
-    if (
-        isinstance(max_characters, bool)
-        or not isinstance(max_characters, int)
-        or max_characters < 1
-    ):
-        raise RouteError("max_characters must be a positive integer")
-    flat = " ".join(text.split())
-    match = _SENTENCE_END.search(flat)
-    sentence = flat[: match.end()] if match else flat
-    if len(sentence) > max_characters:
-        cut = sentence[:max_characters]
-        sentence = cut[: cut.rfind(" ")] if " " in cut else cut
-    return sentence.strip()
+    try:
+        return scoring.first_sentence(text, max_characters)
+    except PoolScoringError as error:
+        raise RouteError(str(error)) from None
 
 
 def concepts_from_snapshot(
@@ -248,12 +236,10 @@ def rank_concepts(
 ) -> list[tuple[str, float]]:
     """Concepts by their best cosine (max-sim over the concept's vectors), then by id."""
 
-    scored = [
-        (max(_raw_cosine(tuple(query_vector), tuple(vector)) for vector in vectors), concept_id)
-        for concept_id, vectors in concept_vectors.items()
-    ]
-    scored.sort(key=lambda pair: (-pair[0], pair[1]))
-    return [(concept_id, score) for score, concept_id in scored]
+    try:
+        return scoring.rank_concepts(query_vector, concept_vectors)
+    except PoolScoringError as error:
+        raise RouteError(str(error)) from None
 
 
 def pool_of(
@@ -261,9 +247,10 @@ def pool_of(
 ) -> list[tuple[str, float]]:
     """The top-k concepts whose score reaches ``threshold`` (``None``: no threshold)."""
 
-    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
-        raise RouteError("k must be a positive integer")
-    return [(c, s) for c, s in ranked[:k] if threshold is None or s >= threshold]
+    try:
+        return scoring.pool_of(ranked, k, threshold)
+    except PoolScoringError as error:
+        raise RouteError(str(error)) from None
 
 
 def gold_position(

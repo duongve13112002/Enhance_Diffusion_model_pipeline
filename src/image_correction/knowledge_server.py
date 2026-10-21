@@ -7,19 +7,26 @@ import hashlib
 import hmac
 import ipaddress
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from image_correction.concept_model_pool import ConceptModelPool, load_concept_model_pool
+from image_correction.concept_pool_binding import PoolBindingRegistry
 from image_correction.concept_pool_loaders import (
     BackendFactory,
     PoolModelLender,
+    PoolProfiles,
     cuda_allocated_bytes,
     default_factories,
     load_pool_profiles,
     pool_loaders,
+)
+from image_correction.concept_pool_service import (
+    ConceptPoolService,
+    PoolDigests,
+    pool_profile_digest,
 )
 from image_correction.concept_retrieval_service import (
     ConceptRetrievalService,
@@ -40,6 +47,7 @@ from image_correction.gpu_lease import (
     leased_embedding_backend_factory,
 )
 from image_correction.knowledge_api import (
+    ConceptPoolPort,
     ConceptRetrievalPort,
     GatewayAuthContext,
     GatewayPrincipal,
@@ -163,6 +171,7 @@ def compose_curator_service(
     auto_bundle_service: KnowledgeAutoBundleService | None = None,
     concept_retrieval_service: ConceptRetrievalPort | None = None,
     concept_backend_factories: ConceptBackendFactories | None = None,
+    concept_pool_service: ConceptPoolPort | None = None,
 ) -> CuratorServiceComposition:
     """Create the configured store/API and explicitly selected production capabilities.
 
@@ -171,6 +180,9 @@ def compose_curator_service(
     concrete production service, and a disabled section leaves composition unchanged.
     With ``knowledge.concept_retrieval`` the default concept service is composed over the
     owned production embedding runtime; ``concept_retrieval_service`` replaces it (tests).
+    With ``knowledge.concept_pool`` the concept-pool service is composed the same way (R3-ROUTE-A
+    W1) and its binding registry is shared with the production service, which checks every
+    request-v3 ``concept_id`` against it; ``concept_pool_service`` replaces the service (tests).
     """
 
     project_service_secret_loader(resolved)
@@ -220,6 +232,14 @@ def compose_curator_service(
     owned_embeddings: object = None
     concrete: ConcreteKnowledgeProductionService | None = None
     declaration: GpuLeaseManager | None = None
+    pool_block = runtime.concept_pool
+    pool_bindings = (
+        None
+        if pool_block is None
+        else PoolBindingRegistry(
+            max_entries=pool_block.binding_max_entries, ttl_seconds=pool_block.binding_ttl_seconds
+        )
+    )
     if production_enabled and production_service is None:
         if runtime.managed_embedding is not None:
             if managed_embedding_backend_factory is None:
@@ -241,6 +261,7 @@ def compose_curator_service(
             store=store,
             runtime=runtime,
             embeddings=embeddings,
+            pool_bindings=pool_bindings,
         )
         production_service = concrete
         if auto.enabled and auto_bundle_service is None:
@@ -257,13 +278,52 @@ def compose_curator_service(
         raise KnowledgeRuntimeConfigurationError(
             "a concept retrieval service was supplied for a disabled route"
         )
+    shared_models: ComposedModelPool | None = None
     if runtime.concept_retrieval is not None and concept_retrieval_service is None:
         if concrete is None or owned_embeddings is None:
             raise KnowledgeRuntimeConfigurationError(
                 "concept retrieval requires the owned production embedding runtime"
             )
+        # A restoring pool route shares the retrieval route's model pool: one process owns one
+        # pool and one GPU lease.
+        shared_models = (
+            compose_model_pool(
+                resolved,
+                runtime.concept_retrieval.model_pool_profile,
+                documents_per_call=runtime.concept_retrieval.pool.documents,
+                max_prompt_characters=runtime.concept_retrieval.max_prompt_characters,
+                factories=concept_backend_factories,
+            )
+            if pool_block is not None and pool_block.restoration
+            else None
+        )
         concept_retrieval_service = compose_concept_retrieval_service(
-            resolved, runtime, store, concrete, owned_embeddings, concept_backend_factories
+            resolved,
+            runtime,
+            store,
+            concrete,
+            owned_embeddings,
+            concept_backend_factories,
+            shared_models,
+        )
+    if pool_block is None and concept_pool_service is not None:
+        raise KnowledgeRuntimeConfigurationError(
+            "a concept pool service was supplied for a disabled route"
+        )
+    if pool_block is not None and concept_pool_service is None:
+        if concrete is None or owned_embeddings is None or pool_bindings is None:
+            raise KnowledgeRuntimeConfigurationError(
+                "the concept pool requires the owned production embedding runtime"
+            )
+        concept_pool_service = compose_concept_pool_service(
+            resolved,
+            runtime,
+            store,
+            concrete,
+            owned_embeddings,
+            pool_bindings,
+            concept_backend_factories,
+            shared_models,
         )
 
     public_runtime = KnowledgePublicRuntimeConfig(
@@ -303,6 +363,7 @@ def compose_curator_service(
         health_reason=lambda: production_embedding_health_reason(owned_embeddings),
         auto_bundle_service=auto_bundle_service,
         concept_retrieval_service=concept_retrieval_service,
+        concept_pool_service=concept_pool_service,
         signals=signals,
     )
     curator_app = wrap_inbound_app(
@@ -335,31 +396,37 @@ def compose_curator_service(
     )
 
 
-def compose_concept_retrieval_service(
-    resolved: ResolvedRuntimeSettings,
-    runtime: KnowledgeRuntimeSettings,
-    store: KnowledgeStore,
-    production: ConcreteKnowledgeProductionService,
-    embeddings: object,
-    factories: ConceptBackendFactories | None,
-) -> ConceptRetrievalService:
-    """The concept service over the production embedding runtime and an on-demand pool.
+@dataclass(frozen=True)
+class ComposedModelPool:
+    """One on-demand model pool (restorer and reranker) and what identifies it."""
 
-    Nothing loads here: the pool loads the reranker and the restorer on first use under the
-    host GPU lease, and the embedding runtime is the external ``embed-serve`` client.
+    profiles: PoolProfiles
+    lender: PoolModelLender
+    pool_profile_sha256: str
+    restorer_identity_sha256: str
+
+
+def compose_model_pool(
+    resolved: ResolvedRuntimeSettings,
+    profile: str,
+    *,
+    documents_per_call: int,
+    max_prompt_characters: int,
+    factories: ConceptBackendFactories | None,
+) -> ComposedModelPool:
+    """The pool of ``profile`` with its lender; nothing loads until a member is first used.
+
+    One process owns one pool and one GPU lease, so the concept-retrieval and concept-pool routes
+    share the pool this builds (config refuses two different pool profiles).
     """
 
-    settings = runtime.concept_retrieval
-    directory = runtime.concept_catalogue_directory
-    if settings is None or directory is None:
-        raise KnowledgeRuntimeConfigurationError("concept retrieval is not configured")
     root = resolved.project_paths.root
-    pool_settings, pool_path = load_concept_model_pool(root, Path(settings.model_pool_profile))
+    pool_settings, pool_path = load_concept_model_pool(root, Path(profile))
     profiles = load_pool_profiles(
         root,
         pool_settings,
-        documents_per_call=settings.pool.documents,
-        max_prompt_characters=settings.max_prompt_characters,
+        documents_per_call=documents_per_call,
+        max_prompt_characters=max_prompt_characters,
     )
     if factories is None:
         restorer_factory, reranker_factory = default_factories(root, root)
@@ -388,25 +455,6 @@ def compose_concept_retrieval_service(
         code_root=root,
         allocator_probe=allocator_probe,
     )
-    managed = runtime.managed_embedding
-    external = runtime.external_embedding
-    if managed is not None:
-        family = managed.family
-        max_batch, max_characters = managed.max_batch_inputs, managed.max_total_characters
-    elif external is not None:
-        family = external.family
-        max_batch, max_characters = external.config.max_batch_size, external.max_total_characters
-    else:
-        raise KnowledgeRuntimeConfigurationError("concept retrieval needs an embedding provider")
-    embedder = RuntimeEmbedder(
-        embeddings,
-        family=family,
-        model=runtime.retrieval.embedding_model,
-        dimensions=runtime.retrieval.dimensions,
-        max_batch_inputs=max_batch,
-        max_total_characters=max_characters,
-    )
-    reranker = profiles.reranker.service
     restorer = profiles.restorer
     restorer_identity = hashlib.sha256(
         json.dumps(
@@ -418,14 +466,44 @@ def compose_concept_retrieval_service(
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-    pool_bytes = hashlib.sha256(pool_path.read_bytes()).hexdigest()
-    digests = ServiceDigests(
-        reranker_identity_sha256=reranker.identity.digest(),
+    return ComposedModelPool(
+        profiles=profiles,
+        lender=PoolModelLender(pool),
+        pool_profile_sha256=hashlib.sha256(pool_path.read_bytes()).hexdigest(),
         restorer_identity_sha256=restorer_identity,
-        profile_sha256=profile_digest(
-            settings, pool_bytes, reranker.identity.digest(), restorer_identity
-        ),
     )
+
+
+def _runtime_embedder(runtime: KnowledgeRuntimeSettings, embeddings: object) -> RuntimeEmbedder:
+    """The query and document embedder over the owned production embedding runtime."""
+
+    managed = runtime.managed_embedding
+    external = runtime.external_embedding
+    if managed is not None:
+        family = managed.family
+        max_batch, max_characters = managed.max_batch_inputs, managed.max_total_characters
+    elif external is not None:
+        family = external.family
+        max_batch, max_characters = external.config.max_batch_size, external.max_total_characters
+    else:
+        raise KnowledgeRuntimeConfigurationError("concept routes need an embedding provider")
+    return RuntimeEmbedder(
+        embeddings,
+        family=family,
+        model=runtime.retrieval.embedding_model,
+        dimensions=runtime.retrieval.dimensions,
+        max_batch_inputs=max_batch,
+        max_total_characters=max_characters,
+    )
+
+
+def _store_readers(
+    store: KnowledgeStore,
+    runtime: KnowledgeRuntimeSettings,
+    production: ConcreteKnowledgeProductionService,
+) -> tuple[Callable[[], Awaitable[Sequence[Any]]], Callable[[], Awaitable[str | None]]]:
+    """The catalogue builders' record loader and active index revision reader."""
+
     # The scan bound the production index build reads the same heads with.
     max_records = runtime.api.record_scan_limit
 
@@ -435,14 +513,57 @@ def compose_concept_retrieval_service(
     async def index_revision() -> str | None:
         return (await production.get_index_status()).active_revision
 
+    return load_records, index_revision
+
+
+def compose_concept_retrieval_service(
+    resolved: ResolvedRuntimeSettings,
+    runtime: KnowledgeRuntimeSettings,
+    store: KnowledgeStore,
+    production: ConcreteKnowledgeProductionService,
+    embeddings: object,
+    factories: ConceptBackendFactories | None,
+    models: ComposedModelPool | None = None,
+) -> ConceptRetrievalService:
+    """The concept service over the production embedding runtime and an on-demand pool.
+
+    Nothing loads here: the pool loads the reranker and the restorer on first use under the
+    host GPU lease, and the embedding runtime is the external ``embed-serve`` client. ``models``
+    is the pool the concept-pool route shares (built from this block's pool profile).
+    """
+
+    settings = runtime.concept_retrieval
+    directory = runtime.concept_catalogue_directory
+    if settings is None or directory is None:
+        raise KnowledgeRuntimeConfigurationError("concept retrieval is not configured")
+    composed = models or compose_model_pool(
+        resolved,
+        settings.model_pool_profile,
+        documents_per_call=settings.pool.documents,
+        max_prompt_characters=settings.max_prompt_characters,
+        factories=factories,
+    )
+    reranker = composed.profiles.reranker.service
+    restorer = composed.profiles.restorer
+    digests = ServiceDigests(
+        reranker_identity_sha256=reranker.identity.digest(),
+        restorer_identity_sha256=composed.restorer_identity_sha256,
+        profile_sha256=profile_digest(
+            settings,
+            composed.pool_profile_sha256,
+            reranker.identity.digest(),
+            composed.restorer_identity_sha256,
+        ),
+    )
+    load_records, index_revision = _store_readers(store, runtime, production)
     return ConceptRetrievalService(
         settings=settings,
         retrieval=runtime.retrieval,
         catalogue_directory=directory,
         load_records=load_records,
         index_revision=index_revision,
-        embedder=embedder,
-        models=PoolModelLender(pool),
+        embedder=_runtime_embedder(runtime, embeddings),
+        models=composed.lender,
         digests=digests,
         stack=stack_settings(
             settings,
@@ -450,6 +571,63 @@ def compose_concept_retrieval_service(
             restorer_timeout_seconds=restorer.request_timeout_seconds,
         ),
         max_document_characters=reranker.max_document_characters,
+    )
+
+
+def compose_concept_pool_service(
+    resolved: ResolvedRuntimeSettings,
+    runtime: KnowledgeRuntimeSettings,
+    store: KnowledgeStore,
+    production: ConcreteKnowledgeProductionService,
+    embeddings: object,
+    bindings: PoolBindingRegistry,
+    factories: ConceptBackendFactories | None,
+    models: ComposedModelPool | None = None,
+) -> ConceptPoolService:
+    """The concept-pool service over the production embedding runtime (R3-ROUTE-A W1).
+
+    Nothing loads here. With ``restoration`` on, the restorer is a member of the on-demand model
+    pool: ``models`` is the pool the concept-retrieval route already owns (it closes it), else the
+    pool service builds and owns its own. The service writes no file and holds no cloud credential.
+    """
+
+    settings = runtime.concept_pool
+    if settings is None:
+        raise KnowledgeRuntimeConfigurationError("the concept pool is not configured")
+    composed: ComposedModelPool | None = None
+    if settings.restoration:
+        if settings.model_pool_profile is None:
+            raise KnowledgeRuntimeConfigurationError("a restoring concept pool needs a model pool")
+        composed = models or compose_model_pool(
+            resolved,
+            settings.model_pool_profile,
+            documents_per_call=1,
+            max_prompt_characters=settings.max_prompt_characters,
+            factories=factories,
+        )
+    restorer_identity = None if composed is None else composed.restorer_identity_sha256
+    extra = (
+        ()
+        if composed is None
+        else (composed.pool_profile_sha256, composed.restorer_identity_sha256)
+    )
+    load_records, index_revision = _store_readers(store, runtime, production)
+    return ConceptPoolService(
+        settings=settings,
+        retrieval=runtime.retrieval,
+        load_records=load_records,
+        index_revision=index_revision,
+        embedder=_runtime_embedder(runtime, embeddings),
+        models=None if composed is None else composed.lender,
+        digests=PoolDigests(
+            restorer_identity_sha256=restorer_identity,
+            profile_sha256=pool_profile_digest(settings, *extra),
+        ),
+        bindings=bindings,
+        restorer_timeout_seconds=(
+            None if composed is None else composed.profiles.restorer.request_timeout_seconds
+        ),
+        close_models=composed is not None and models is None,
     )
 
 
@@ -542,12 +720,15 @@ def serve_curator_service(
 
 
 __all__ = [
+    "ComposedModelPool",
     "ConceptBackendFactories",
     "CuratorServiceComposition",
     "DevelopmentLoopbackAuthorizer",
     "KnowledgeServerRunner",
     "TrustedGatewayIntegrationRequiredError",
+    "compose_concept_pool_service",
     "compose_concept_retrieval_service",
     "compose_curator_service",
+    "compose_model_pool",
     "serve_curator_service",
 ]
