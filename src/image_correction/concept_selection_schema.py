@@ -65,6 +65,12 @@ STAGE_TIMEOUT: Final = "stage_timeout"
 STAGE_ERROR: Final = "stage_error"
 NOT_ATTEMPTED: Final = "not_attempted"
 BINDING_REFUSED: Final = "binding_refused"
+# The job already holds route-A ledger rows (a resumed run): the stage makes no call, so a crash
+# cannot re-spend the job's calls; the keyword takes the cosine path.
+RESUMED_JOB: Final = "resumed_job"
+# The stage was cut off (overrun or cancel) after this keyword was picked: the pick never
+# travelled, so the row no longer claims it (assets cleared).
+STAGE_OVERRUN: Final = "stage_overrun"
 # Protocol-bound detail of a pick whose concept left no sent reference to govern.
 NO_REFERENCE_BOUND: Final = "no_reference_bound"
 OUTCOMES: Final = (
@@ -92,6 +98,8 @@ OUTCOMES: Final = (
     STAGE_ERROR,
     NOT_ATTEMPTED,
     BINDING_REFUSED,
+    RESUMED_JOB,
+    STAGE_OVERRUN,
 )
 # The codes the pipeline writes as ``stage_outcome`` when the whole stage fails or overruns.
 STAGE_OUTCOMES: Final = (STAGE_TIMEOUT, STAGE_ERROR)
@@ -200,7 +208,10 @@ class StageFailureRecord(_Model):
     """The block of a job whose stage failed or overran before it left a record."""
 
     label: StrictStr
+    evidence_class: Literal["experimental_claude_route_a"]
     qwen_2b_evidence: StrictBool
+    arm_role: StrictStr
+    window_decision: StrictStr
     stage_outcome: Literal["stage_timeout", "stage_error"]
 
     @model_validator(mode="after")
@@ -218,7 +229,7 @@ CANDIDATE_KEYS: Final = frozenset(CandidateRecord.model_fields)
 def parse_record(document: Mapping[str, Any]) -> ConceptSelectionRecord | StageFailureRecord:
     """The validated block (either shape); raises ``pydantic.ValidationError`` on any deviation."""
 
-    if "evidence_class" in document:
+    if "keywords" in document:
         return ConceptSelectionRecord.model_validate(dict(document))
     return StageFailureRecord.model_validate(dict(document))
 
@@ -272,10 +283,12 @@ __all__ = [
     "POOL_UNAVAILABLE",
     "RECORD_KEYS",
     "REPLY_INVALID",
+    "RESUMED_JOB",
     "ROUTE_PRIMARY_CLOUD",
     "SETUP_REFUSED",
     "STAGE_ERROR",
     "STAGE_OUTCOMES",
+    "STAGE_OVERRUN",
     "STAGE_TIMEOUT",
     "USD_BUDGET_EXHAUSTED",
     "WINDOW_EXHAUSTED",

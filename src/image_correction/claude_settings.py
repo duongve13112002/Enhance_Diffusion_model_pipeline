@@ -163,6 +163,19 @@ AUTHORIZED_ARM_WINDOWS: Final[Mapping[str, ArmAuthorization]] = MappingProxyType
 AUTHORIZED_ARM_CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
     {decision: grant.ceiling for decision, grant in AUTHORIZED_ARM_WINDOWS.items()}
 )
+# Safety-bound spend authorization (user grants, not a deployment choice): which windows each arm
+# role may be booked into. The merged call and the generation verification were granted windows
+# 412, 429 and 439; the experimental route-A concept pick only decision 439 (decisions 440-442),
+# so a profile or a caller cannot spend it out of a window the user did not grant to it. A role
+# absent here, or a window absent for it, is refused at profile validation and at ledger
+# admission; a new pairing needs a new user decision and an edit here.
+ARM_ROLE_WINDOWS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        CLAUDE_PRIMARY_VLM_ROLE: frozenset({"412", "429", "439"}),
+        CLAUDE_PRIMARY_VERIFY_ROLE: frozenset({"412", "429", "439"}),
+        CLAUDE_CONCEPT_SELECT_ROLE: frozenset({"439"}),
+    }
+)
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
 CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
@@ -171,7 +184,7 @@ CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
 def escalation_label_admitted(role: str, trigger: str) -> bool:
     """Whether ``trigger`` may label an escalation call of ``role`` (the CR6 pairings).
 
-    A closed table: the count role takes its own label and the two arm roles the arm's label,
+    A closed table: the count role takes its own label and the three arm roles the arm's label,
     none any other; every other role takes only the two decision-236 fallback labels.
     """
 

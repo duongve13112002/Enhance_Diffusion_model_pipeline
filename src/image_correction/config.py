@@ -33,7 +33,12 @@ from pydantic import (
 )
 
 from .claude_capabilities import load_capabilities, resolve_claude_storage
-from .claude_settings import CLAUDE_CONCEPT_SELECT_ROLE, CLAUDE_PROVIDER_ID, ClaudeSettings
+from .claude_settings import (
+    ARM_ROLE_WINDOWS,
+    CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_PROVIDER_ID,
+    ClaudeSettings,
+)
 from .contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, Sha256Digest
 from .deterministic_composite import (
     MAX_INNER_FEATHER_PX,
@@ -7926,7 +7931,8 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     ``call_timeout_seconds`` / ``pool_timeout_seconds`` one Claude call / one pool request.
     """
 
-    label: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
+    # Protocol-bound prefix: the evidence label always says "experimental" (never a Qwen label).
+    label: str = Field(min_length=14, max_length=64, pattern=r"^experimental_[a-z0-9_]+$")
     provider_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
     model_id: str = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
     arm_role: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
@@ -9841,6 +9847,12 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "generation concept_selection books calls in the arm window, which counts calls "
                 "and not SDK attempts: claude.sdk_max_retries must be 0"
+            )
+        if selection.window_key not in ARM_ROLE_WINDOWS[CLAUDE_CONCEPT_SELECT_ROLE]:
+            raise ValueError(
+                "generation concept_selection may be booked only in the window the user granted "
+                "to route A (decision 439): window_key and "
+                "claude.escalation.primary_vlm_arm.authorizing_decision are not that window"
             )
         merged_calls = 1 + (arm.repair_attempts or 0)
         if claude.escalation.budget.max_calls_per_job < merged_calls + selection.max_calls_per_job:

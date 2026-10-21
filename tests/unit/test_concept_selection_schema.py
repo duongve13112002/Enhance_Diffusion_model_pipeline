@@ -43,8 +43,10 @@ from image_correction.concept_selection_schema import (
     POOL_UNAVAILABLE,
     RECORD_KEYS,
     REPLY_INVALID,
+    RESUMED_JOB,
     STAGE_ERROR,
     STAGE_OUTCOMES,
+    STAGE_OVERRUN,
     STAGE_TIMEOUT,
     WINDOW_EXHAUSTED,
     ConceptSelectionRecord,
@@ -79,6 +81,7 @@ def test_the_outcome_vocabulary_is_the_one_object_both_modules_expose() -> None:
     assert len(set(OUTCOMES)) == len(OUTCOMES)
     assert {PICKED, PICKED_NONE, BINDING_REFUSED, *STAGE_OUTCOMES} <= set(OUTCOMES)
     assert STAGE_OUTCOMES == (STAGE_TIMEOUT, STAGE_ERROR)
+    assert {RESUMED_JOB, STAGE_OVERRUN} <= set(OUTCOMES)
     assert MAX_RECORD_ASSETS == MAX_ROUTE_A_ASSETS
 
 
@@ -196,13 +199,25 @@ async def test_every_non_picked_outcome_records_empty_asset_lists_never_missing(
 
 @pytest.mark.asyncio
 async def test_the_pipeline_failure_block_is_a_schema_shape(project_tmp: Path) -> None:
+    base = {
+        "label": "experimental_x",
+        "evidence_class": "experimental_claude_route_a",
+        "qwen_2b_evidence": False,
+        "arm_role": "concept_select_primary",
+        "window_decision": "439",
+    }
     for code in STAGE_OUTCOMES:
-        parsed = parse_record({"label": "x", "qwen_2b_evidence": False, "stage_outcome": code})
+        parsed = parse_record({**base, "stage_outcome": code})
         assert isinstance(parsed, StageFailureRecord) and parsed.stage_outcome == code
     for bad in (
-        {"label": "x", "qwen_2b_evidence": True, "stage_outcome": STAGE_ERROR},
-        {"label": "x", "qwen_2b_evidence": False, "stage_outcome": "picked"},
-        {"label": "x", "qwen_2b_evidence": False},
+        {**base, "qwen_2b_evidence": True, "stage_outcome": STAGE_ERROR},
+        {**base, "stage_outcome": "picked"},
+        {**base, "evidence_class": "qwen_2b", "stage_outcome": STAGE_ERROR},
+        {key: value for key, value in base.items() if key != "evidence_class"}
+        | {"stage_outcome": STAGE_ERROR},
+        {key: value for key, value in base.items() if key != "window_decision"}
+        | {"stage_outcome": STAGE_ERROR},
+        base,
     ):
         with pytest.raises(ValidationError):
             parse_record(bad)

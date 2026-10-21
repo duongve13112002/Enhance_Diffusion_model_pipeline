@@ -332,6 +332,16 @@ def test_a_pick_without_a_governed_reference_says_so_and_a_refused_binding_is_re
     ] * 2
 
 
+def test_a_text_only_freeze_keeps_the_retrieval_cause_in_the_row_detail() -> None:
+    _, after = apply_route({"hat_c": "wanted"}, {"hat_c": ("hat-1",)}, picks=())
+    failed = after.model_copy(update={"retrieval_failure": "knowledge_http_503"})
+    record = _record(CAT)
+
+    record_binding(record, failed, None)
+
+    assert record.keywords[0].detail == f"{NO_REFERENCE_BOUND}:knowledge_http_503"
+
+
 # --- property: the binding/veto invariant against an independent oracle ------------------------
 
 VERDICTS = st.sampled_from(["wanted", "excluded", "unclear"])

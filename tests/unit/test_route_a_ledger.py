@@ -15,6 +15,11 @@ from typing import Any
 import pytest
 
 from image_correction.claude_call_ledger import ClaudeCallLedger, ClaudeLedgerError
+from image_correction.claude_settings import (
+    ARM_ROLE_WINDOWS,
+    AUTHORIZED_ARM_WINDOWS,
+    CLAUDE_ARM_ROLES,
+)
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import USD_CALL
 from tests.unit.test_claude_arm_ledger import (
@@ -43,6 +48,64 @@ def book(store: ClaudeCallLedger, index: int, role: str, job: str) -> Any:
         USD_CALL,
         arm=admission(ceiling=300, decision="439"),
     )
+
+
+def test_the_role_window_map_covers_exactly_the_arm_roles_and_only_granted_windows() -> None:
+    assert set(ARM_ROLE_WINDOWS) == set(CLAUDE_ARM_ROLES)
+    assert all(windows <= set(AUTHORIZED_ARM_WINDOWS) for windows in ARM_ROLE_WINDOWS.values())
+    assert ARM_ROLE_WINDOWS[ROUTE_A] == {"439"}
+    # The merged call and the verification keep every window they were granted (no change).
+    assert (
+        ARM_ROLE_WINDOWS[MERGED]
+        == ARM_ROLE_WINDOWS["verification_primary"]
+        == {
+            "412",
+            "429",
+            "439",
+        }
+    )
+
+
+@pytest.mark.parametrize("decision", ["412", "429"])
+def test_route_a_is_refused_at_admission_in_a_window_not_granted_to_it(
+    project_tmp: Path, decision: str
+) -> None:
+    store = ledger_at(project_tmp)
+    call_id = f"route-a-test:{decision}"
+
+    with pytest.raises(ClaudeLedgerError):
+        store.reserve_escalation(
+            call_id,
+            hashlib.sha256(call_id.encode()).hexdigest(),
+            ROUTE_A,
+            "job-1",
+            WIDE,
+            USD_CALL,
+            arm=admission(ceiling=60, decision=decision),
+        )
+
+    assert reservation_count(store) == 0 and arm_rows(store) == 0
+
+
+@pytest.mark.parametrize("decision", ["412", "429", "439"])
+def test_the_sibling_roles_are_still_admitted_in_every_authorized_window(
+    project_tmp: Path, decision: str
+) -> None:
+    store = ledger_at(project_tmp)
+    for index, role in enumerate((MERGED, "verification_primary")):
+        call_id = f"sibling:{decision}:{index}"
+        slot = store.reserve_escalation(
+            call_id,
+            hashlib.sha256(call_id.encode()).hexdigest(),
+            role,
+            f"job-{index}",
+            WIDE,
+            USD_CALL,
+            arm=admission(ceiling=300 if decision == "439" else 60, decision=decision),
+        )
+        assert slot is not None
+
+    assert reservation_count(store) == 2
 
 
 def test_the_count_is_per_job_and_per_role(project_tmp: Path) -> None:
