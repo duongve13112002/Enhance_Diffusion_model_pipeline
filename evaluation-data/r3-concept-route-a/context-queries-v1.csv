@@ -1,0 +1,19 @@
+query_id,query,kind,expected_concept_ids,expectation
+ctx-01,Hòn Trống Mái ở Hạ Long,ctx_pos,concept-92ad3d71ca6fa86d,must pick Hòn Trống Mái (a co-pick of Vịnh Hạ Long is listed as an extra pick)
+ctx-02,phở gà,ctx_none,,the store has only Phở bò so nothing matches
+ctx-03,phở bò tái,ctx_pos,concept-1602263ff9ab036d,names the bò variant
+ctx-04,cô gái mặc áo ngũ thân,ctx_open,,gender worn by a girl; report which gender sibling is picked
+ctx-05,không mặc áo tứ thân,ctx_none,,negated mention
+ctx-06,người đàn ông mặc áo ngũ thân,ctx_pos,concept-ad76ba1042979c74,man implies the nam variant
+ctx-07,một người phụ nữ mặc áo ngũ thân,ctx_pos,concept-1817b1a35077e219,woman implies the nữ variant
+ctx-08,bộ quân phục mùa hè của nữ quân nhân,ctx_pos,concept-265a78d7b44c06c9,paraphrase of xuân hè nữ
+ctx-09,chụp ảnh bộ đội mặc quân phục mùa đông,ctx_none,,no winter variant is in the store
+ctx-10,đứng trước Landmark 81 và Cầu Vàng,ctx_pos,concept-a6e8360354010f2a|concept-1321bfc6ce2d84f6,two entries; either alone also counts as correct here and the picks are listed
+ctx-11,chim đang bay trên vịnh hạ long,ctx_pos,concept-80e90d48b1b38718,entry inside a longer scene
+ctx-12,không phải bánh bột lọc mà là bánh bèo,ctx_none,,negated mention plus a non-store item
+ctx-13,military uniform in spring and summer for a woman,ctx_open,,English paraphrase; report the pick
+ctx-14,người đàn ông đội khăn đóng,ctx_pos,concept-d95d4c740cbf99a6,entry inside a longer scene
+ctx-15,lễ hội hầu đồng ở đền,ctx_pos,concept-6975ebcb66ea937c,entry inside a longer scene
+ctx-16,bộ quần áo rằn ri của nữ quân nhân,ctx_pos,concept-b619cafd52cca50f,description paraphrase of dã chiến nữ
+ctx-17,co gai mac ao ngu than,ctx_open,,diacritic-free form of ctx-04
+ctx-18,áo dài truyền thống,ctx_none,,not in the store
