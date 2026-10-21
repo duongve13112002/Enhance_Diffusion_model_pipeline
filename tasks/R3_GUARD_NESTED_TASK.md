@@ -196,3 +196,7 @@ Finding while running the old copy: the former overlap test (`[".cache", ".cache
 
 Old code (`0769e30f` `shell_targets.py` in a copy under `.tmp/`): 25 failed, 44 passed of 69. Failures: 14 `test_nested_entry` cases, `test_case_and_separator_mixes` x4, `test_mixed_separators_exact_case`, `test_nested_entry_alone_replaces_the_single_entries`, `test_overlapping_nested_entries_form_a_union`, the M7 test, `test_mkdir_of_an_entry_that_a_broader_entry_covers`, `test_check_allows_iff_strictly_inside_an_entry` and `test_placement_property` (the latter only because `_is_inside` and `_is_entry` do not exist there). New code: 69 passed.
 `ruff format --check tools/agent-workflow`: `50 files already formatted` (after `ruff format` of the new test file); `ruff check tools/agent-workflow`: `All checks passed!`. mypy `not_run` (tests-only change; the one earlier mypy run is recorded above).
+
+## Gemini delta re-review (fix round 1)
+
+- Every listed finding is fixed: Gemini F-01..F-06, Sonnet M7, README line 112, note (c). `NoGitPolicy` keeps the real decision path. No test is vacuous. No new finding. Verdict: READY.
