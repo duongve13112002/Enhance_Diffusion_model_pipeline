@@ -66,36 +66,37 @@ class GenerationVerifier(Protocol):
 class VerifierJobRecord:
     """The verifier identity of one job and the calls it made (accumulated across accepts).
 
-    ``verify_calls`` counts calls handed to the verifier (a refused or preflight-failed candidate
-    is still a call the driver made); ``reports`` those that returned a validated report;
-    ``ledger_calls`` is the arm ledger's own count of the job's calls (the billed truth, ``None``
-    for the local route and when the ledger could not be read).
+    ``calls_dispatched`` counts calls handed to the verifier (a refused or preflight-failed
+    candidate is still a call the driver made); ``calls_ok`` those that returned a validated
+    report; ``ledger_calls`` is the arm ledger's own count of the job's calls (the billed truth,
+    ``None`` when the ledger could not be read). ``arm_id`` and ``window_decision`` name the arm
+    window of the cloud route and are ``None`` on the local route.
     """
 
     provider_id: str
     model_id: str
     route: str
     arm_id: str | None = None
-    authorizing_decision: str | None = None
-    verify_calls: int = 0
-    reports: int = 0
+    window_decision: str | None = None
+    calls_dispatched: int = 0
+    calls_ok: int = 0
     ledger_calls: int | None = None
     refusal: str | None = None
 
     def as_record(self) -> dict[str, Any]:
+        """The ``job.json`` block: the same seven keys on both routes (null window on local)."""
+
         record: dict[str, Any] = {
             "provider_id": self.provider_id,
             "model_id": self.model_id,
             "route": self.route,
-            "verify_calls": self.verify_calls,
-            "reports": self.reports,
+            "calls_dispatched": self.calls_dispatched,
+            "calls_ok": self.calls_ok,
+            "arm_id": self.arm_id,
+            "window_decision": self.window_decision,
         }
         if self.route == VERIFIER_ROUTE_PRIMARY_CLOUD:
-            record |= {
-                "arm_id": self.arm_id,
-                "authorizing_decision": self.authorizing_decision,
-                "ledger_calls": self.ledger_calls,
-            }
+            record["ledger_calls"] = self.ledger_calls
             if self.refusal is not None:
                 record["refusal"] = self.refusal
         return record
@@ -111,11 +112,11 @@ class _CountingVerifier:
     async def verify_generation_live(
         self, request: GenerationVerificationRequest, *, deadline_monotonic: float | None = None
     ) -> GenerationVerificationReport:
-        self._record.verify_calls += 1
+        self._record.calls_dispatched += 1
         report = await self._inner.verify_generation_live(
             request, deadline_monotonic=deadline_monotonic
         )
-        self._record.reports += 1
+        self._record.calls_ok += 1
         return report
 
 
@@ -221,7 +222,7 @@ class ClaudeArmGenerationVerifierSource:
             verifier.verifier_model_id,
             VERIFIER_ROUTE_PRIMARY_CLOUD,
             arm_id=self._settings.arm_id,
-            authorizing_decision=self._settings.authorizing_decision,
+            window_decision=self._settings.authorizing_decision,
         )
 
     @asynccontextmanager

@@ -183,6 +183,10 @@ def _is_digest(value: object) -> bool:
     return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
 
 
+def _unescalated_claude(provenance: GenerationVerificationProvenance) -> bool:
+    return provenance.verifier_provider_id == "claude-api" and provenance.escalation is None
+
+
 def _unlabelled_claude(
     provenance: GenerationVerificationProvenance, *, primary: bool = False
 ) -> bool:
@@ -190,11 +194,17 @@ def _unlabelled_claude(
     verifier is the profile-selected primary arm (decision 412/429), as that primary report
     (fail closed)."""
 
-    return (
-        provenance.verifier_provider_id == "claude-api"
-        and provenance.escalation is None
-        and not primary
-    )
+    return _unescalated_claude(provenance) and not primary
+
+
+def _primary_claude_report(
+    provenance: GenerationVerificationProvenance, gate: GenerationCountGate
+) -> bool:
+    """Whether this report is the primary arm's: it says so itself (an unescalated Claude report)
+    and the job's gate is the primary-arm gate. The gate alone never marks a report, so a local
+    report under that gate is not a primary one."""
+
+    return _unescalated_claude(provenance) and not gate.verifier_may_attest
 
 
 @dataclass(frozen=True, slots=True)
@@ -435,11 +445,16 @@ class CandidateVerdict:
     count_basis: CountBasis = "qualified_route"
     count_unattested: int = 0
     # True when the profile-selected primary Claude arm verified this candidate; only then may an
-    # unescalated ``claude-api`` report be bound, and its COUNT rows are never attested.
+    # unescalated ``claude-api`` report be bound, and its COUNT rows are never attested. It
+    # describes the bound report, so it needs one (and only a Claude one): a local or absent
+    # report is never marked primary.
     primary_verifier: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.primary_verifier) is not bool:
+        if type(self.primary_verifier) is not bool or (
+            self.primary_verifier
+            and (self.verification is None or not _unescalated_claude(self.verification.provenance))
+        ):
             raise GenerationAcceptanceError("verdict_identity_invalid")
         if self.status not in _TIERS:
             raise GenerationAcceptanceError("verdict_status_invalid")
@@ -1102,6 +1117,7 @@ def judge_candidate(
     absent: list[str] = []  # evidence that was never obtained
     satisfied = violated = 0
     unverifiable = total
+    primary_verifier = False
     trusted = is_trusted_generation_ledger(ledger) and ledger.enhanced_prompt_id is None
     if not trusted:
         absent.append("ledger_not_trusted_original")
@@ -1121,7 +1137,8 @@ def judge_candidate(
             or provenance.ledger_sha256 != ledger.sha256
         ):
             raise GenerationAcceptanceError("verification_binding_mismatch")
-        if _unlabelled_claude(provenance, primary=not gate.verifier_may_attest):
+        primary_verifier = _primary_claude_report(provenance, gate)
+        if _unlabelled_claude(provenance, primary=primary_verifier):
             raise GenerationAcceptanceError("verification_claude_unlabelled")
         # The report must have judged the rows and prompt this ledger yields, as computed
         # here; a declared ledger digest alone binds nothing.
@@ -1242,7 +1259,7 @@ def judge_candidate(
         identity=identity,
         count_basis=count_basis,
         count_unattested=count_unattested,
-        primary_verifier=not gate.verifier_may_attest,
+        primary_verifier=primary_verifier,
     )
 
 

@@ -53,8 +53,12 @@ claude:
       arm_id: haiku-verify-8gb-20261021
       max_window_calls: 300
       repair_attempts: 1
-      job_manifest_path: ./configs/evaluation/haiku-arm-jobs.example.json
-      job_manifest_sha256: ac87de1234710ddf20d520313756ce7d4159ff59d6b23b275192b409e4611158
+      # The manifest names its authorizing decision and load refuses another one, so a 439 run
+      # needs a 439 manifest: this is the 27 jobs the user approved for 412, registered again
+      # under 439 (same rows, only authorizing_decision differs). The 412 manifests stay valid
+      # only for a 412 window.
+      job_manifest_path: ./configs/evaluation/haiku-arm-jobs-439-20261021.json
+      job_manifest_sha256: 10f1d5c1d443450541aa7bdb3ebb217abd41823102a1c9e5bf92bb3e1e312981
 # A Claude verifier never decides a COUNT row on its own status (decision 309); the profile
 # keeps the qualified_route enforcement and load refuses verifier_status beside claude-api.
 count_verification:

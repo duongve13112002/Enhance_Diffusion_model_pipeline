@@ -14,7 +14,6 @@ the candidate unverified with zero calls, never a pass and never a fallback to t
 from __future__ import annotations
 
 import asyncio
-import copy
 import hashlib
 import shutil
 import sqlite3
@@ -58,6 +57,7 @@ from image_correction.generation_verifier_route import (
     ClaudeArmGenerationVerifierSource,
     ClaudeArmVerifierSettings,
     LocalGenerationVerifierSource,
+    VerifierJobRecord,
 )
 from image_correction.verification_contracts import verification_trust
 from image_correction.visual_verifier import VisualVerifierError
@@ -87,6 +87,16 @@ PROMPT, LEDGER = tags_ledger(PROMPT_TAGS)
 GENERATE = "generate"
 # What ``generation_count_gate`` builds for a Claude primary verifier: nothing it reports attests.
 PRIMARY_GATE = GenerationCountGate("qualified_route", "none", None, verifier_may_attest=False)
+# The PM contract of ``record["verifier"]`` in job.json: these seven keys on both routes.
+RECORD_KEYS = {
+    "provider_id",
+    "model_id",
+    "route",
+    "calls_dispatched",
+    "calls_ok",
+    "arm_id",
+    "window_decision",
+}
 
 
 # --- profile builders -----------------------------------------------------------------------
@@ -419,9 +429,13 @@ async def test_an_arm_verification_is_labelled_counted_in_the_window_and_recorde
     document = record.as_record()
     assert document["route"] == VERIFIER_ROUTE_PRIMARY_CLOUD
     assert (document["provider_id"], document["model_id"]) == ("claude-api", MODEL)
-    assert (document["verify_calls"], document["reports"], document["ledger_calls"]) == (1, 1, 1)
-    assert (document["authorizing_decision"], document["arm_id"]) == ("412", "haiku-test-arm")
-    assert "refusal" not in document
+    assert (document["calls_dispatched"], document["calls_ok"], document["ledger_calls"]) == (
+        1,
+        1,
+        1,
+    )
+    assert (document["window_decision"], document["arm_id"]) == ("412", "haiku-test-arm")
+    assert set(document) == RECORD_KEYS | {"ledger_calls"}
 
 
 @pytest.mark.asyncio
@@ -495,7 +509,8 @@ async def test_a_job_without_cloud_permission_or_manifest_entry_makes_no_call_an
 
     assert isinstance(outcomes[0], VisualVerifierError) and outcomes[0].code == code
     assert fake.calls == [] and rows(store) == []
-    assert (record.verify_calls, record.reports, record.refusal) == (0, 0, code)
+    assert (record.calls_dispatched, record.calls_ok, record.refusal) == (0, 0, code)
+    assert record.as_record()["refusal"] == code
     assert store.arm_window_status("412") is None  # the window is not even opened
 
 
@@ -513,7 +528,7 @@ async def test_a_spent_window_leaves_the_next_candidate_unverified_with_no_extra
     assert not isinstance(outcomes[0], Exception)
     assert isinstance(outcomes[1], VisualVerifierError)
     assert len(fake.calls) == 1 and len(rows(store)) == 1
-    assert (record.verify_calls, record.reports, record.ledger_calls) == (2, 1, 1)
+    assert (record.calls_dispatched, record.calls_ok, record.ledger_calls) == (2, 1, 1)
 
 
 @pytest.mark.asyncio
@@ -588,7 +603,7 @@ async def test_the_stages_never_reach_the_qwen_verifier_when_claude_fails(
     assert local.calls == [] and result.best is not None and not result.best.passed
     record = built.verifier_record(JOB)
     assert record is not None and record["route"] == VERIFIER_ROUTE_PRIMARY_CLOUD
-    assert record["verify_calls"] == 1 and record["reports"] == 0
+    assert record["calls_dispatched"] == 1 and record["calls_ok"] == 0
 
 
 async def accept(built: Any, *, allow_cloud: bool, escalation: bool = True) -> Any:
@@ -671,9 +686,12 @@ async def test_the_qwen_route_is_unchanged_and_records_route_local() -> None:
         "provider_id": "qwen",
         "model_id": "qwen35-2b",
         "route": VERIFIER_ROUTE_LOCAL,
-        "verify_calls": 1,
-        "reports": 1,
+        "calls_dispatched": 1,
+        "calls_ok": 1,
+        "arm_id": None,
+        "window_decision": None,
     }
+    assert set(record) == RECORD_KEYS
 
 
 @pytest.mark.asyncio
@@ -735,8 +753,100 @@ def test_a_qualified_route_attests_a_local_count_row_but_never_a_primary_claude_
 
     assert attesting.passed and attesting.count_unattested == 0 and not attesting.primary_verifier
     # The same qualified route and the same satisfied COUNT row: unverifiable, never a pass.
-    assert blocked.primary_verifier and not blocked.passed and blocked.count_unattested >= 1
+    assert not blocked.passed and blocked.count_unattested >= 1
     assert blocked.mandatory_satisfied < attesting.mandatory_satisfied
+    # The report here is a Qwen one: the gate alone never marks it as the primary Claude arm's.
+    assert blocked.primary_verifier is False
+
+
+# --- G2: primary_verifier follows the report's own provenance, not only the gate ----------------
+
+
+def _judge(report: Any, gate: GenerationCountGate | None) -> Any:
+    from image_correction.generation_acceptance import judge_candidate
+
+    return judge_candidate(
+        job_id=JOB,
+        candidate=generation_candidate(0, "red"),
+        ledger=LEDGER,
+        report=report,
+        count_gate=gate,
+    )
+
+
+async def _claude_report(root: Path) -> Any:
+    source, _, _ = source_for(root, claude_reply(request_of()))
+    _, outcomes = await verify(source)
+    assert not isinstance(outcomes[0], Exception)
+    return outcomes[0]
+
+
+def test_a_local_report_under_the_primary_gate_is_not_marked_primary() -> None:
+    import dataclasses
+
+    from tests.unit.test_count_routes import _verdict
+
+    verdict, report = _verdict(PRIMARY_GATE)
+
+    assert report.provenance.verifier_provider_id == "qwen"
+    assert verdict.primary_verifier is False
+    # A hand-built verdict cannot claim the Claude arm for a local report either.
+    with pytest.raises(GenerationAcceptanceError, match="verdict_identity_invalid"):
+        dataclasses.replace(verdict, primary_verifier=True)
+
+
+@pytest.mark.asyncio
+async def test_a_primary_claude_report_is_marked_primary_only_under_the_primary_gate(
+    project_tmp: Path,
+) -> None:
+    report = await _claude_report(project_tmp)
+    assert report.provenance.verifier_provider_id == "claude-api"
+    assert report.provenance.escalation is None
+
+    assert _judge(report, PRIMARY_GATE).primary_verifier is True
+    # An unescalated Claude report under a gate that may attest (either enforcement) is unlabelled.
+    for gate in (
+        None,
+        GenerationCountGate("qualified_route", "none"),
+        GenerationCountGate("verifier_status", "vlm"),
+    ):
+        with pytest.raises(GenerationAcceptanceError, match="verification_claude_unlabelled"):
+            _judge(report, gate)
+
+
+def test_only_an_unescalated_claude_report_under_the_primary_gate_is_primary() -> None:
+    from types import SimpleNamespace
+
+    from image_correction.generation_acceptance import _primary_claude_report, _unlabelled_claude
+
+    escalated = SimpleNamespace(verifier_provider_id="claude-api", escalation=object())
+    local = SimpleNamespace(verifier_provider_id="qwen", escalation=None)
+    claude = SimpleNamespace(verifier_provider_id="claude-api", escalation=None)
+    attesting = GenerationCountGate("qualified_route", "none")
+
+    for gate in (PRIMARY_GATE, attesting):
+        # A labelled escalation and a local report are never the primary arm's, whatever the gate.
+        assert _primary_claude_report(escalated, gate) is False  # type: ignore[arg-type]
+        assert _primary_claude_report(local, gate) is False  # type: ignore[arg-type]
+        assert _unlabelled_claude(escalated, primary=False) is False  # type: ignore[arg-type]
+        assert _unlabelled_claude(local, primary=False) is False  # type: ignore[arg-type]
+    assert _primary_claude_report(claude, PRIMARY_GATE) is True  # type: ignore[arg-type]
+    assert _primary_claude_report(claude, attesting) is False  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_a_hand_built_claude_verdict_without_the_primary_mark_is_refused(
+    project_tmp: Path,
+) -> None:
+    import dataclasses
+
+    report = await _claude_report(project_tmp)
+    verdict = _judge(report, PRIMARY_GATE)
+
+    with pytest.raises(GenerationAcceptanceError, match="verdict_binding_invalid"):
+        dataclasses.replace(verdict, primary_verifier=False)
+    with pytest.raises(GenerationAcceptanceError, match="verdict_identity_invalid"):
+        dataclasses.replace(verdict, verification=None, primary_verifier=True)
 
 
 def test_the_production_gate_follows_the_profile_provider() -> None:
@@ -885,10 +995,10 @@ async def test_the_pipeline_writes_the_verifier_record_into_the_job_record(
         "provider_id": "claude-api",
         "model_id": MODEL,
         "route": VERIFIER_ROUTE_PRIMARY_CLOUD,
-        "verify_calls": 1,
-        "reports": 1,
+        "calls_dispatched": 1,
+        "calls_ok": 1,
         "arm_id": "haiku-429-arm",
-        "authorizing_decision": "429",
+        "window_decision": "429",
         "ledger_calls": 1,
     }
     double.verifier_records["*"] = document
@@ -897,6 +1007,8 @@ async def test_the_pipeline_writes_the_verifier_record_into_the_job_record(
 
     assert job.record["verifier"] == document
     assert job.record["verifier"] is not document  # a copy: the stage keeps its own state
+    job.record["verifier"]["calls_ok"] = 99
+    assert document["calls_ok"] == 1
 
 
 @pytest.mark.asyncio
@@ -911,7 +1023,257 @@ async def test_a_stage_with_no_record_leaves_the_key_out(tmp_path: Path) -> None
     assert "verifier" not in job.record
 
 
-def test_the_unused_copy_helper_stays_independent() -> None:
-    # Guards the double's wildcard lookup against aliasing the scripted record.
-    record = {"a": 1}
-    assert copy.deepcopy(record) == record
+def test_both_routes_always_write_the_same_seven_record_keys() -> None:
+    local = LocalGenerationVerifierSource(  # type: ignore[arg-type]
+        object(), provider_id="qwen", model_id="qwen35-2b"
+    ).new_record()
+    cloud = VerifierJobRecord(
+        "claude-api",
+        MODEL,
+        VERIFIER_ROUTE_PRIMARY_CLOUD,
+        "arm-x",
+        "439",
+        3,
+        2,
+        3,
+        "arm_job_not_registered",
+    )
+
+    assert set(local.as_record()) == RECORD_KEYS
+    assert (local.as_record()["arm_id"], local.as_record()["window_decision"]) == (None, None)
+    assert set(cloud.as_record()) == RECORD_KEYS | {"ledger_calls", "refusal"}
+    assert (cloud.as_record()["arm_id"], cloud.as_record()["window_decision"]) == ("arm-x", "439")
+    # The pre-fix spellings are gone, not kept beside the contract names.
+    for old in ("verify_calls", "reports", "authorizing_decision"):
+        assert old not in cloud.as_record() and old not in local.as_record()
+
+
+# --- G1, S1, S4: the tracked overlay composes into the runtime stages -----------------------------
+
+VERIFIER_OVERLAY = ROOT / "configs/overlays/claude-haiku-primary-verifier.example.yaml"
+MANIFEST_412 = ROOT / "configs/evaluation/haiku-arm-jobs-20261017.json"
+MANIFEST_439 = ROOT / "configs/evaluation/haiku-arm-jobs-439-20261021.json"
+
+
+def overlay_payload(*, claude_verifier: bool = True) -> dict[str, Any]:
+    """dev + the arm overlay (+ the tracked verifier overlay) with an enabled pipeline."""
+
+    import yaml
+
+    from tests.unit.test_claude_escalation import merged
+
+    raw = arm_overlaid("dev")
+    if claude_verifier:
+        raw = merged(raw, yaml.safe_load(VERIFIER_OVERLAY.read_text(encoding="utf-8")))
+    pipeline = raw["generation_pipeline"]
+    pipeline["enabled"] = True
+    pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
+    return raw
+
+
+def composed(
+    project_tmp: Path, raw: dict[str, Any]
+) -> tuple[ResolvedRuntimeSettings, ClaudeCallLedger]:
+    """Resolved settings against the repository (it holds the tracked manifest), with a real
+    ledger under the test's own project directory; no credential is read, nothing is sent."""
+
+    from image_correction.paths import ProjectPaths
+
+    resolved = resolve_runtime_settings(load(raw), ROOT)
+    assert resolved.settings.claude is not None
+    return resolved, ClaudeCallLedger(ProjectPaths(project_tmp), resolved.settings.claude.ledger)
+
+
+def test_the_439_manifest_is_the_412_manifest_registered_under_decision_439() -> None:
+    import json
+
+    first = json.loads(MANIFEST_412.read_text(encoding="utf-8"))
+    second = json.loads(MANIFEST_439.read_text(encoding="utf-8"))
+
+    assert (first["authorizing_decision"], second["authorizing_decision"]) == ("412", "439")
+    assert second["jobs"] == first["jobs"] and second["schema"] == first["schema"]
+    modes = [job["mode"] for job in second["jobs"]]
+    assert (len(modes), modes.count("generate"), modes.count("edit")) == (27, 13, 14)
+    assert set(first) == set(second)
+
+
+def test_the_tracked_overlay_pins_a_manifest_of_its_own_decision() -> None:
+    """Sweep: every tracked overlay that declares an arm window pins a manifest that names the
+    same authorizing decision and the file's own digest (a mismatch fails at composition)."""
+
+    import json
+
+    import yaml
+
+    checked = 0
+    for path in sorted((ROOT / "configs/overlays").glob("*.yaml")):
+        overlay = yaml.safe_load(path.read_text(encoding="utf-8"))
+        arm = ((overlay.get("claude") or {}).get("escalation") or {}).get("primary_vlm_arm") or {}
+        if arm.get("authorizing_decision") is None:
+            continue
+        manifest = ROOT / str(arm["job_manifest_path"]).removeprefix("./")
+        data = manifest.read_bytes()
+        assert json.loads(data)["authorizing_decision"] == arm["authorizing_decision"], path.name
+        assert hashlib.sha256(data).hexdigest() == arm["job_manifest_sha256"], path.name
+        checked += 1
+    assert checked == 2  # the arm overlay (412) and the verifier overlay (439)
+
+
+def test_claude_arm_verifier_source_from_settings_composes_the_tracked_overlay(
+    project_tmp: Path,
+) -> None:
+    from image_correction.generation_verifier_route import claude_arm_verifier_source_from_settings
+
+    resolved, ledger = composed(project_tmp, overlay_payload())
+
+    source = claude_arm_verifier_source_from_settings(resolved, ledger=ledger)
+
+    assert isinstance(source, ClaudeArmGenerationVerifierSource)
+    record = source.new_record().as_record()
+    assert set(record) == RECORD_KEYS | {"ledger_calls"}
+    assert (record["provider_id"], record["model_id"]) == ("claude-api", MODEL)
+    assert (record["route"], record["arm_id"], record["window_decision"]) == (
+        VERIFIER_ROUTE_PRIMARY_CLOUD,
+        "haiku-verify-8gb-20261021",
+        "439",
+    )
+    # The 27 pre-registered jobs: each is admitted, an unregistered digest is not.
+    import json
+
+    jobs = json.loads(MANIFEST_439.read_text(encoding="utf-8"))["jobs"]
+    assert all(
+        source._manifest.admits(mode=job["mode"], original_sha256=job["original_sha256"])
+        for job in jobs
+    )
+    assert not source._manifest.admits(mode="generate", original_sha256="f" * 64)
+    # The deadline is the profile's verification.timeout_seconds (120), not the client's.
+    assert source._settings.verifier.timeout_seconds == 120.0
+    assert source._controller.arm_admission().ceiling == 300
+
+
+def test_a_412_manifest_beside_a_439_window_fails_the_composition(project_tmp: Path) -> None:
+    from image_correction.generation_verifier_route import claude_arm_verifier_source_from_settings
+
+    raw = overlay_payload()
+    arm = raw["claude"]["escalation"]["primary_vlm_arm"]
+    arm["job_manifest_path"] = "./configs/evaluation/haiku-arm-jobs-20261017.json"
+    arm["job_manifest_sha256"] = hashlib.sha256(MANIFEST_412.read_bytes()).hexdigest()
+    resolved, ledger = composed(project_tmp, raw)
+
+    with pytest.raises(ClaudeSetupError, match="wrong shape or decision"):
+        claude_arm_verifier_source_from_settings(resolved, ledger=ledger)
+
+
+def test_the_composition_refuses_a_missing_ledger(project_tmp: Path) -> None:
+    from image_correction.generation_verifier_route import claude_arm_verifier_source_from_settings
+
+    resolved, _ = composed(project_tmp, overlay_payload())
+
+    with pytest.raises(ClaudeSetupError, match="ledger"):
+        claude_arm_verifier_source_from_settings(resolved, ledger=None)
+
+
+def requirement_runtime_of(ledger: ClaudeCallLedger) -> Any:
+    from types import SimpleNamespace
+
+    # Labelled double of the correction host's runtime: only what the composition reads.
+    return SimpleNamespace(
+        planner=object(),
+        managed_clients=SimpleNamespace(lease_factory=lambda stage: lambda: None),
+        claude_call_ledger=ledger,
+        merged_service=object(),
+        merged_concept_source=object(),
+    )
+
+
+@pytest.fixture
+def no_merged_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Labelled double: the merged step is not under test and needs the knowledge service.
+    monkeypatch.setattr(
+        "image_correction.generation_pipeline_runtime.merged_generation_step",
+        lambda *args: None,
+    )
+
+
+@pytest.mark.usefixtures("no_merged_step")
+def test_build_production_stages_follows_the_profile_verifier_provider(
+    project_tmp: Path,
+) -> None:
+    from image_correction.generation_pipeline_runtime import build_production_stages
+
+    resolved, ledger = composed(project_tmp, overlay_payload())
+    cloud = build_production_stages(resolved, requirement_runtime=requirement_runtime_of(ledger))
+
+    assert isinstance(cloud._verifier_source, ClaudeArmGenerationVerifierSource)
+    assert cloud._count_gate.verifier_may_attest is False
+    assert cloud._escalation_factory is None  # no second cloud call beside the arm's
+
+    local_resolved, local_ledger = composed(project_tmp, overlay_payload(claude_verifier=False))
+    local = build_production_stages(
+        local_resolved, requirement_runtime=requirement_runtime_of(local_ledger)
+    )
+
+    assert isinstance(local._verifier_source, LocalGenerationVerifierSource)
+    assert local._count_gate.verifier_may_attest is True
+    assert local._escalation_factory is not None
+    assert local._verifier_source.new_record().as_record()["window_decision"] is None
+
+
+@pytest.mark.usefixtures("no_merged_step")
+def test_build_production_stages_without_a_shared_ledger_refuses_the_claude_route(
+    project_tmp: Path,
+) -> None:
+    from image_correction.generation_pipeline_runtime import build_production_stages
+
+    resolved, _ = composed(project_tmp, overlay_payload())
+    runtime = requirement_runtime_of(None)  # type: ignore[arg-type]
+    del runtime.claude_call_ledger
+
+    with pytest.raises(ClaudeSetupError, match="ledger"):
+        build_production_stages(resolved, requirement_runtime=runtime)
+
+
+# --- S4: one Claude verification route per profile ----------------------------------------------
+
+
+def test_the_arm_and_claude_verifier_beside_the_correction_role_is_refused_at_load() -> None:
+    raw = overlay_payload()
+    raw["claude"]["roles"]["verification"]["enabled"] = True
+
+    with pytest.raises(ValidationError, match="claude_verifier_beside_primary_arm"):
+        load(raw)
+
+    raw["claude"]["roles"]["verification"]["enabled"] = False
+    assert load(raw).verification.provider_id == "claude-api"
+
+
+def test_the_correction_role_beside_the_arm_is_refused_with_the_pipeline_off_too() -> None:
+    raw = overlay_payload()
+    raw["generation_pipeline"]["enabled"] = False
+    raw["claude"]["roles"]["verification"]["enabled"] = True
+
+    with pytest.raises(ValidationError, match="claude_verifier_beside_primary_arm"):
+        load(raw)
+
+
+def test_the_correction_role_with_claude_api_and_no_arm_still_loads() -> None:
+    raw = overlay_payload(claude_verifier=False)
+    raw["verification"].update(
+        provider_id="claude-api",
+        model_id=MODEL,
+        protocol="observation_first_v1",
+        timeout_seconds=raw["claude"]["request_timeout_seconds"],
+    )
+    raw["claude"]["roles"]["verification"]["enabled"] = True
+    raw["claude"]["escalation"]["roles"]["merged_vlm_primary"]["enabled"] = False
+    raw["claude"]["escalation"]["roles"]["merged_vlm"]["enabled"] = True
+    raw["claude"]["escalation"]["triggers"]["per_request"]["enabled"] = True
+    raw["claude"]["escalation"]["primary_vlm_arm"] = dict.fromkeys(
+        raw["claude"]["escalation"]["primary_vlm_arm"]
+    )
+    raw["merged_vlm"]["local_attempts"] = 1
+    raw["merged_vlm"]["local_timeout_seconds"] = 60.0
+    raw["merged_vlm"]["candidate_check"] = "structured_only"
+    raw["generation_pipeline"]["enabled"] = False
+
+    assert load(raw).verification.provider_id == "claude-api"

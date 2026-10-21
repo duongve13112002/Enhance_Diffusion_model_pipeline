@@ -8595,6 +8595,7 @@ class VerificationSettings(FrozenConfigModel):
 
 # Protocol-bound refusal texts (stable, searchable codes before the colon).
 GENERATION_CLAUDE_VERIFIER_CODE = "generation_claude_verifier"
+CLAUDE_VERIFIER_BESIDE_ARM_CODE = "claude_verifier_beside_primary_arm"
 GENERATION_VERIFICATION_ESCALATION_PROTOCOL = (
     "generation_verification_escalation_protocol: claude.escalation.roles.verification "
     "with an enabled generation_pipeline needs verification.protocol 'observation_first_v1' "
@@ -9732,6 +9733,16 @@ class RuntimeSettings(FrozenConfigModel):
                 "verification.provider_id claude-api requires claude.enabled and "
                 "claude.roles.verification.enabled (or an enabled generation_pipeline with "
                 "the primary Haiku VLM arm)"
+            )
+        if claude_role and claude.escalation.primary_vlm_arm.declared:
+            # The correction verifier (``claude.roles.verification``) is not counted in the arm
+            # window, so one profile could spend outside the decision's grant through it while
+            # the arm verifies generation inside it. One Claude verification route per profile.
+            raise ValueError(
+                f"{CLAUDE_VERIFIER_BESIDE_ARM_CODE}: a profile that declares the primary Haiku "
+                "arm cannot also enable claude.roles.verification beside "
+                "verification.provider_id claude-api (correction would verify outside the arm "
+                "window)"
             )
         if selection.model_id != claude.model_id:
             raise ValueError("verification.model_id must equal claude.model_id for claude-api")
