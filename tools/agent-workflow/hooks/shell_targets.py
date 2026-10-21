@@ -1801,7 +1801,8 @@ class PathPolicy:
 
     def __init__(self, root: Path, allowed_dirs: list[str], git_timeout: int) -> None:
         self.root = Path(os.path.realpath(root))
-        self.allowed = [os.path.normcase(d) for d in allowed_dirs]
+        # An entry is a path prefix (`.cache/tmp`): compared component by component, never as a string prefix.
+        self._entries = [tuple(os.path.normcase(p) for p in d.split("/")) for d in allowed_dirs]
         self.allowed_text = ", ".join(f"`{d}/`" for d in allowed_dirs)
         self.git_timeout = git_timeout
         self._worktrees: dict[Path, list[Path] | None] = {}
@@ -1883,13 +1884,9 @@ class PathPolicy:
         tree = self._tree(real)
         rel = os.path.relpath(real, tree)
         rel_parts = () if rel == "." else Path(rel).parts
-        if (
-            len(rel_parts) == 1
-            and target.verb in MKDIR_VERBS
-            and os.path.normcase(rel_parts[0]) in self.allowed
-        ):
-            return None  # creating an allowlisted directory itself writes nothing else
-        if len(rel_parts) < 2 or os.path.normcase(rel_parts[0]) not in self.allowed:
+        if target.verb in MKDIR_VERBS and self._is_entry(rel_parts):
+            return None  # creating an allowlisted directory itself writes nothing else (`-p` may add empty parents)
+        if not self._is_inside(rel_parts):
             shown = Path(rel).as_posix() if rel_parts else "."
             return f"`{shown}` (in {tree}) is outside the shell-write allowlist {self.allowed_text}; use the Write or Edit tool"
         if real.is_file():
@@ -1912,12 +1909,20 @@ class PathPolicy:
                     return f"it contains the Git work tree {worktree}"
         return None
 
+    def _is_inside(self, parts: tuple[str, ...]) -> bool:
+        """Some entry is a proper component prefix of the work-tree-relative path (a parent or sibling is not)."""
+        folded = tuple(os.path.normcase(p) for p in parts)
+        return any(len(e) < len(folded) and folded[: len(e)] == e for e in self._entries)
+
+    def _is_entry(self, parts: tuple[str, ...]) -> bool:
+        """The path is an allowlisted directory itself (`.tmp`, `.cache/tmp`), whatever other entries overlap it."""
+        return tuple(os.path.normcase(p) for p in parts) in self._entries
+
     def _is_allowed_dir(self, path: Path) -> bool:
-        """The path is an allowlisted directory itself (`.tmp`, not `.tmp/x`) of its work tree."""
+        """The path is an allowlisted directory itself of its work tree (not `.tmp/x`)."""
         real = Path(os.path.realpath(path))
         rel = os.path.relpath(real, self._tree(real))
-        parts = () if rel == "." else Path(rel).parts
-        return len(parts) == 1 and os.path.normcase(parts[0]) in self.allowed
+        return self._is_entry(() if rel == "." else Path(rel).parts)
 
     def _check_matches(self, pattern: Path, target: Target) -> str | None:
         """A wildcard directly in an allowlisted directory (`.tmp/*.log`): every current match must be allowed;
