@@ -404,6 +404,10 @@ TRACKED_WITH_DEADLINES = (
 )
 
 
+def _margin(settings_: RuntimeSettings) -> float:
+    return settings_.knowledge.auto_bundle.deadline_margin_seconds  # type: ignore[union-attr]
+
+
 def _protected(settings_: RuntimeSettings) -> list[float]:
     deadlines: list[float] = []
     pipeline = settings_.generation_pipeline
@@ -457,7 +461,7 @@ def test_the_generate_then_correct_example_protects_the_sum() -> None:
 
 def test_a_standalone_knowledge_example_covers_the_longest_tracked_consumer() -> None:
     longest = max(
-        deadline + _tracked(profile).knowledge.auto_bundle.deadline_margin_seconds  # type: ignore[union-attr]
+        deadline + _margin(_tracked(profile))
         for profile in TRACKED_WITH_DEADLINES
         if _tracked(profile).generation_pipeline is not None
         or _tracked(profile).correction is not None
