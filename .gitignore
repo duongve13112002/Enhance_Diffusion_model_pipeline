@@ -18,6 +18,8 @@ htmlcov/
 .cache/
 .tmp/
 configs/evaluation/*.local.yaml
+configs/preflight/*.local.yaml
+configs/hosts/*.local.yaml
 wheelhouse/
 build/
 dist/
