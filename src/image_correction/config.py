@@ -11193,6 +11193,47 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
+    def validate_auto_bundle_outlives_job_deadlines(self) -> RuntimeSettings:
+        """An auto-reference bundle must outlive every job deadline that feeds a horizon.
+
+        Generation allocation and correction auto-reference execution drop the whole set as
+        ``dropped_rights_expiring`` when ``bundle.expires_at <= horizon``. A bundle is frozen
+        inside the job (``frozen_at`` is not before the job start) and every horizon is at
+        most the job start plus the job deadline, so ``max_age_seconds`` strictly above that
+        deadline keeps ``expires_at`` above every horizon (equality drops the set). The rights
+        check itself is unchanged. A profile without the sibling section, or a standalone
+        knowledge service, has no local deadline to compare; the runtime check still guards it.
+        """
+
+        knowledge = self.knowledge
+        if knowledge is None or not knowledge.auto_bundle.enabled:
+            return self
+        max_age = knowledge.auto_bundle.max_age_seconds
+        deadlines: list[tuple[str, float]] = []
+        if self.generation_pipeline is not None:
+            deadlines.append(
+                (
+                    "generation_pipeline.deadlines.job_seconds",
+                    self.generation_pipeline.deadlines.job_seconds,
+                )
+            )
+        if self.correction is not None:
+            deadlines.append(
+                (
+                    "correction.service.job_timeout_seconds",
+                    self.correction.service.job_timeout_seconds,
+                )
+            )
+        for key, value in deadlines:
+            if max_age <= value:
+                raise ValueError(
+                    f"knowledge.auto_bundle.max_age_seconds ({max_age}) must be greater than "
+                    f"{key} ({value:g}): the bundle would expire before the job horizon and "
+                    "every matched reference set would be dropped as rights_expiring"
+                )
+        return self
+
+    @model_validator(mode="after")
     def validate_managed_gpu_sections_fit_the_host(self) -> RuntimeSettings:
         """A single-host profile's managed GPU sections stay inside ``execution.gpu_ids``.
 

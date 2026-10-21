@@ -255,7 +255,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # 46e2ef89 (dev), cf9aaf80 (linux-h200), feb70d7b (correction.example), c06ad55f (klein-9b),
     # ee14c0d9 (klein), 0d275998 (r1-c06), d74eb060 (r1-gemini), afb6db58 (r1-private),
     # 1617b7ce (r1-white-mug).
-    "configs/dev.yaml": "9affdec17721ef12b4ff40463522a276f142dc8b45896f0a3ee9b2cd311fc392",
+    # R3-BUNDLE-TTL: knowledge.auto_bundle.max_age_seconds 3600 -> 7800 (job deadline 7200 s +
+    # 600 s margin); the dev pin changed by this value alone (9affdec1... is the pre-change digest).
+    "configs/dev.yaml": "4725f78590dc0bcb352d1d85935ec2bfad2327debccdd0cdf0de17eb94bc1604",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,

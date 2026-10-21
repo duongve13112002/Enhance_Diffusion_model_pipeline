@@ -115,6 +115,10 @@ def _dev_payload(project_root: Path) -> dict[str, Any]:
     )
     knowledge = payload["knowledge"]
     knowledge["embedding"]["dimensions"] = 3
+    # A standalone service holds no job deadline, so the short TTL below needs no sibling section
+    # (RuntimeSettings refuses a TTL at or below a local job deadline).
+    payload["generation_pipeline"] = None
+    payload["correction"] = None
     # Non-default values for every auto-bundle field, so each one is proven to flow.
     knowledge["auto_bundle"].update(
         enabled=True,

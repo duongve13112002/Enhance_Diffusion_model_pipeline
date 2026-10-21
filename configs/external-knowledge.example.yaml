@@ -295,7 +295,9 @@ knowledge:
     min_dense_cosine: 0.75
     per_keyword_max_references: 2
     max_keywords: 8
-    max_age_seconds: 3600
+    # A standalone service cannot see its clients' job deadlines. Set this above the longest job deadline
+    # of every client (largest tracked consumer: 7200 s + 600 s margin); a shorter value drops every set.
+    max_age_seconds: 7800
     min_rights_validity_seconds: 3600
     principals:
       correction_retrieval:

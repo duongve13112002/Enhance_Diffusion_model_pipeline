@@ -563,7 +563,9 @@ knowledge:
     min_dense_cosine: 0.75
     per_keyword_max_references: 2
     max_keywords: 8
-    max_age_seconds: 3600
+    # Must exceed generation_pipeline.deadlines.job_seconds and correction.service.job_timeout_seconds
+    # (config validation refuses it otherwise): 3600 s + 600 s margin.
+    max_age_seconds: 4200
     min_rights_validity_seconds: 3600
     principals:
       correction_retrieval:

@@ -103,7 +103,7 @@ def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:
     )
     assert (auto.max_keywords, auto.max_age_seconds, auto.min_rights_validity_seconds) == (
         8,
-        3600,
+        7800,
         3600,
     )
     assert set(auto.principals) == {"correction_retrieval", "generation_retrieval"}
@@ -117,7 +117,7 @@ def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:
         min_dense_cosine=-0.25,
         per_keyword_max_references=16,
         max_keywords=32,
-        max_age_seconds=1,
+        max_age_seconds=31_536_000,
         min_rights_validity_seconds=0,
         blobs={"max_blob_bytes": 1, "allowed_media_types": ["image/webp"]},
     )
@@ -134,7 +134,7 @@ def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:
     )
     assert (auto.max_keywords, auto.max_age_seconds, auto.min_rights_validity_seconds) == (
         32,
-        1,
+        31_536_000,
         0,
     )
     correction = auto.principals["correction_retrieval"]
