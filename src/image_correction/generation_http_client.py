@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import json
 import math
 import re
@@ -84,6 +83,7 @@ from image_correction.outbound_tls import (
     validate_ca_bundle_setting,
 )
 from image_correction.paths import ProjectPathError, ProjectPaths
+from image_correction.qwen_client import endpoint_is_loopback
 from image_correction.secrets import LoadedSecret, SecretLoadError
 from image_correction.service_dispatch import AttemptOutcome
 
@@ -260,13 +260,13 @@ class GenerationHttpClientSettings(FrozenConfigModel):
 
 
 def loopback_endpoint(base_url: str) -> bool:
-    """Whether the origin is a loopback IP literal (the only endpoint that may skip a key)."""
+    """Whether the origin is a canonical loopback IP literal (the only one that may skip a key).
 
-    host = httpx.URL(base_url).host
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    The project-wide judge is ``qwen_client.endpoint_is_loopback``: mapped and scoped IPv6
+    spellings and DNS names, ``localhost`` included, are not loopback.
+    """
+
+    return endpoint_is_loopback(base_url)
 
 
 def load_generation_http_client_settings(

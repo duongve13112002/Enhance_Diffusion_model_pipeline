@@ -43,6 +43,7 @@ from image_correction.knowledge_runtime import (
     assemble_knowledge_runtime_settings,
 )
 from image_correction.managed_embeddings import ManagedEmbeddingSettings
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 
 GEMMA_EXAMPLE = "configs/services/embedding-gemma2.example.yaml"
 KNOWLEDGE_EXAMPLE = "configs/services/knowledge.example.yaml"
@@ -94,7 +95,7 @@ def _knowledge_with_managed_gemma(project_root: Path) -> dict[str, Any]:
     refuses it unless a test injects the backend factory.
     """
 
-    payload = _payload(project_root, "configs/dev.yaml")
+    payload = managed_knowledge_dev_payload(project_root)
     payload["knowledge"]["embedding"] = _payload(project_root)["embedding"]["engine"]
     payload["knowledge"]["embedding_service"]["max_request_bytes"] = 33_554_432
     return payload
@@ -539,14 +540,14 @@ def test_external_qwen_embed_serve_can_own_the_prompts_too(
         "server",
         None,
     )
-    # The shipped knowledge example keeps the client-owned Qwen envelope (its CA bundle
-    # file is operator-provided, so only the CA setting is cleared here).
+    # The shipped knowledge example uses the server-owned prompts of this project's embed-serve
+    # (decision 426; its CA bundle file is operator-provided, so only the CA setting is cleared).
     shipped_payload = _payload(project_root, KNOWLEDGE_EXAMPLE)
     shipped_payload["knowledge"]["embedding"]["tls_ca_bundle_file"] = None
     shipped = _runtime(shipped_payload, project_tmp)
     assert shipped.external_embedding is not None
-    assert shipped.external_embedding.prompt_owner == "client"
-    assert shipped.external_embedding.config.backend_extension_policy == "forbid"
+    assert shipped.external_embedding.prompt_owner == "server"
+    assert shipped.external_embedding.config.backend_extension_policy == "input_kind_header_v1"
 
 
 @pytest.mark.parametrize(

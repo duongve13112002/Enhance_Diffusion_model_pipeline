@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 from image_correction import resources as r
 from image_correction.config import KnowledgeEmbeddingSettings, load_runtime_settings
 from image_correction.managed_embeddings import ManagedEmbeddingService
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 from tests.support.resource_profiles import embedding_resource_block
 from tests.unit.test_managed_embeddings import settings
 from tests.unit.test_r3_precision_a2_fix1 import ROOT, fresh
@@ -65,9 +66,14 @@ def test_internal_embedding_settings_and_constructor(project_tmp, policy, worker
 @pytest.mark.parametrize("policy,workers", [(False, 2), (True, 1), (True, 2)])
 @pytest.mark.parametrize("profile", ["dev.yaml", "services/embedding-gemma2.example.yaml"])
 def test_profile_embedding_precision_topology(profile, policy, workers):
-    config = load_runtime_settings(ROOT / "configs" / profile, ROOT).settings
-    engine = config.knowledge.embedding if config.embedding is None else config.embedding.engine
-    raw = engine.model_dump(mode="python")
+    if profile == "dev.yaml":
+        # Decision 426: dev binds the external loopback service; the managed engine under test
+        # is the one dev carried before.
+        raw = managed_knowledge_dev_payload(ROOT)["knowledge"]["embedding"]
+    else:
+        config = load_runtime_settings(ROOT / "configs" / profile, ROOT).settings
+        assert config.embedding is not None
+        raw = config.embedding.engine.model_dump(mode="python")
     raw.update(
         allow_tf32=policy,
         # The profiles' own lease is a host lease (no host service set), which admits time_shared.

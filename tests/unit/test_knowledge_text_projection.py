@@ -18,7 +18,7 @@ from hypothesis import assume, given
 from hypothesis import strategies as st
 
 import image_correction
-from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
+from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.knowledge_api import BundleFreezeRequest, RetrievalRequest
 from image_correction.knowledge_contracts import (
     ApplicabilityPayload,
@@ -70,6 +70,7 @@ from image_correction.references import (
     ReferenceConcept,
 )
 from image_correction.rights_classes import RightsClassUse
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 from tests.unit.test_knowledge_index import (
     NOW,
     ExplicitEmbedding,
@@ -975,9 +976,8 @@ def test_finalize_refuses_settings_of_another_projection_than_the_prepared_index
 
 
 def _dev_payload(project_root: Path) -> dict[str, object]:
-    return load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    # These tests assemble the in-process knowledge runtime, which needs the managed embedding.
+    return managed_knowledge_dev_payload(project_root)
 
 
 def test_committed_dev_profile_names_the_current_form(project_root: Path) -> None:

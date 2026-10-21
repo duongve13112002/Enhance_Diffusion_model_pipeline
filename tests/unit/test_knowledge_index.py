@@ -16,7 +16,7 @@ import pytest
 
 import image_correction.knowledge_production as knowledge_production
 import image_correction.reference_retrieval as reference_retrieval
-from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
+from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.contracts import CorrectionRequestV06
 from image_correction.knowledge_api import (
     BundleFreezeRequest,
@@ -100,6 +100,7 @@ from image_correction.requirement_ledger import (
     build_structured_requirement_ledger,
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 
 NOW = datetime(2026, 9, 19, 12, tzinfo=UTC)
 SHA = "a" * 64
@@ -871,9 +872,8 @@ def _production_runtime(
     sqlite_timeout_seconds: float | None = None,
     public_request_timeout_ms: int | None = None,
 ):
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    # The managed knowledge embedding the dev profile carried before decision 426.
+    payload = managed_knowledge_dev_payload(project_root)
     knowledge = payload["knowledge"]
     assert isinstance(knowledge, dict)
     embedding = knowledge["embedding"]

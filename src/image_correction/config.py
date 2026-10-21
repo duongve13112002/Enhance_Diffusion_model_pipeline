@@ -5287,10 +5287,11 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             raise ValueError("external embedding cannot claim managed model resources")
         if any(value is None for value in external):
             raise ValueError("external embedding requires every protocol setting")
-        if not self.allow_remote_endpoint:
-            raise ValueError("external embedding requires remote endpoint approval")
+        # Decision 426: a literal loopback IP needs no approval; every other host needs
+        # ``allow_remote_endpoint`` plus HTTPS. The service key stays required either way
+        # (decision 265), through the ``external`` tuple above.
         for url in endpoint_urls(self.endpoints):
-            validate_base_url(url, allow_remote_endpoint=True)
+            validate_base_url(url, allow_remote_endpoint=self.allow_remote_endpoint)
         validate_openai_model_identifier(self.model)
         assert self.backend_revision is not None
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.backend_revision):
@@ -5785,12 +5786,9 @@ class OcrVlmSettings(FrozenConfigModel):
             raise ValueError("OCR VLM numeric values must be finite")
         if self.connect_timeout_seconds > self.call_timeout_seconds:
             raise ValueError("OCR VLM connect timeout cannot exceed the call timeout")
-        host = urlsplit(self.base_url).hostname or ""
-        try:
-            loopback = ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            loopback = False
-        if self.api_key_file is None and not loopback:
+        from image_correction.qwen_client import endpoint_is_loopback
+
+        if self.api_key_file is None and not endpoint_is_loopback(self.base_url):
             raise ValueError("a non-loopback OCR VLM endpoint requires its service key file")
         return self
 
@@ -7442,7 +7440,9 @@ def validate_knowledge_client_url(
         )
     except ValueError:
         address = None
-    loopback = address is not None and address.is_loopback
+    from image_correction.qwen_client import endpoint_is_loopback
+
+    loopback = endpoint_is_loopback(base_url)
     if not loopback and not allow_remote_endpoint:
         raise ValueError(f"a non-loopback {label} endpoint requires explicit approval")
     if not loopback and scheme != "https":

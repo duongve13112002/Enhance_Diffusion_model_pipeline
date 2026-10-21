@@ -41,5 +41,5 @@ D8, in order:
 
 ## Known limits
 
-- The tracked `configs/dev.yaml`, `configs/linux-h200.yaml`, the 8 GB example and `external-knowledge.example.yaml` still fail `knowledge-serve` or carry the client-prompt defect until the separate profile task lands (it must land before any H200 round).
+- **Resolved by R3-EMBED-LOOPBACK (decision 426; branch `r3-embed-loopback-20261018`, merge after the GPU window):** `config.py` no longer demands `allow_remote_endpoint` for a literal loopback embedding endpoint (non-loopback keeps flag + HTTPS + key), and `dev.yaml`, `linux-h200.yaml`, `evaluation/r3-gen-8gb*.example.yaml`, `external-knowledge.example.yaml` and `services/knowledge.example.yaml` carry the server-owned external block with an unqualified evidence placeholder. The window may keep `allow_remote_endpoint: true`. Evidence: CPU tests only (`tests/unit/test_knowledge_embedding_loopback.py`); nothing live.
 - The key file must exist under `.secrets/`; a dummy elsewhere is refused by design.

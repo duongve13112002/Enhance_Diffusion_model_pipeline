@@ -32,7 +32,7 @@ from hypothesis import strategies as st
 from PIL import Image
 
 import image_correction.knowledge_server as knowledge_server
-from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
+from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.embedding_families import EmbeddingRunIdentity, qwen3_prompt_identity
 from image_correction.knowledge_api import (
     GatewayPrincipal,
@@ -82,6 +82,7 @@ from image_correction.references import (
     TransferPolicy,
 )
 from image_correction.secrets import SecretLoader
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 from tests.unit import test_knowledge_api as api_fixture
 from tests.unit import test_knowledge_index as index_fixture
 
@@ -110,9 +111,9 @@ def test_owned_windows_acl(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _dev_payload(project_root: Path) -> dict[str, Any]:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    # The managed knowledge embedding the dev profile carried before decision 426 (an injected
+    # backend factory hosts it in-process in these tests).
+    payload = managed_knowledge_dev_payload(project_root)
     knowledge = payload["knowledge"]
     knowledge["embedding"]["dimensions"] = 3
     # Non-default values for every auto-bundle field, so each one is proven to flow.

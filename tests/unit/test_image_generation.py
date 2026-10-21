@@ -536,6 +536,45 @@ def client_settings(**updates: Any) -> GenerationClientSettings:
     return GenerationClientSettings(**values)
 
 
+@pytest.mark.parametrize(
+    ("url", "remote", "key", "allowed"),
+    [
+        ("http://127.0.0.1:1/v1", False, None, True),
+        ("http://[::1]:1/v1", False, None, True),
+        ("http://localhost:1/v1", False, None, False),
+        ("http://localhost:1/v1", True, ".secrets/gen.key", False),
+        ("https://localhost:1/v1", False, None, False),
+        ("http://[::ffff:127.0.0.1]:1/v1", False, None, False),
+        ("http://[::ffff:127.0.0.1]:1/v1", True, ".secrets/gen.key", False),
+        ("http://[::1%25lo]:1/v1", False, None, False),
+        ("http://10.0.0.5:1/v1", False, None, False),
+        ("https://10.0.0.5:1/v1", True, ".secrets/gen.key", True),
+        ("https://10.0.0.5:1/v1", True, None, False),
+    ],
+)
+def test_generation_endpoint_is_flagless_only_for_a_canonical_loopback_ip(
+    url: str, remote: bool, key: str | None, allowed: bool
+) -> None:
+    """``localhost`` is a DNS name and mapped or scoped IPv6 is not canonical (decision 426)."""
+    values = {"base_url": url, "allow_remote_endpoint": remote, "service_api_key_file": key}
+    if allowed:
+        client_settings(**values)
+    else:
+        with pytest.raises(ValueError, match="generation endpoint security invalid"):
+            client_settings(**values)
+
+
+def test_the_loopback_https_ca_bundle_contract_is_unchanged() -> None:
+    """A loopback-name HTTPS endpoint still needs a bundle; only the admission judge moved."""
+    values = {
+        "base_url": "https://localhost:8443/v1",
+        "allow_remote_endpoint": True,
+        "service_api_key_file": ".secrets/gen.key",
+    }
+    with pytest.raises(ValueError, match="requires tls_ca_bundle_file"):
+        client_settings(**values)
+
+
 @pytest.mark.asyncio
 async def test_client_enhanced_round_trip_and_quality_separation(tmp_path: Path) -> None:
     config = client_settings()

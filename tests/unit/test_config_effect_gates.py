@@ -285,6 +285,22 @@ def test_the_ocr_vlm_client_gates_remote_endpoints(project_root: Path) -> None:
     assert allowed.base_url == REMOTE_URL
 
 
+def test_the_ocr_vlm_key_exemption_is_for_a_canonical_loopback_literal_only(
+    project_root: Path,
+) -> None:
+    """A mapped IPv4 loopback spelling is not loopback, so it needs the receiver's key."""
+
+    base = _section(project_root, OCR_VLM, "ocr.vlm").model_dump(mode="python")
+    mapped = base | {
+        "base_url": "https://[::ffff:7f00:1]:8000",
+        "allow_remote_endpoint": True,
+        "tls_ca_bundle_file": None,
+    }
+    with pytest.raises(ValidationError, match="requires its service key file"):
+        OcrVlmSettings.model_validate(mapped | {"api_key_file": None})
+    OcrVlmSettings.model_validate(mapped | {"api_key_file": ".secrets/ocr-vlm.key"})
+
+
 def test_the_local_editor_gates_remote_endpoints(project_root: Path) -> None:
     section = _section(project_root, EDITOR, "editor.local")
     base = section.model_dump(mode="python")

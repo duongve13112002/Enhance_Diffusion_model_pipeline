@@ -11,6 +11,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,11 @@ from image_correction.images_edit_endpoint import (
     read_images_edit_upload,
 )
 from image_correction.linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
+from image_correction.openai_embeddings import (
+    EMBEDDING_INPUT_KIND_HEADER,
+    EmbeddingProbeEvidence,
+    EmbeddingRoleProbeEvidence,
+)
 from image_correction.sam3_process_ownership import WindowsJob, WindowsOwnedProcess
 from image_correction.secrets import SecretLoader
 from image_correction.service_boundary import load_inbound_security, wrap_inbound_app
@@ -62,6 +68,25 @@ def labelled_windows_acl_double(
                 lambda _path: ("O:SYG:SYD:(A;;FA;;;SY)", "S-1-5-21-1000", "S-1-5-21-1000")
             ),
         )
+
+
+CLIENT_INSTRUCTION = (
+    "Given an image-correction requirement, retrieve applicable authoritative reference evidence."
+)
+
+
+def make_client_owned(root: Path) -> None:
+    """Switch the copied knowledge example to the client-owned plain-probe (``forbid``) shape."""
+    knowledge = root / "configs/services/knowledge.example.yaml"
+    text = knowledge.read_text(encoding="utf-8")
+    for old, new in (
+        ("    instruction: null\n", f"    instruction: {CLIENT_INSTRUCTION}\n"),
+        ("backend_extension_policy: input_kind_header_v1", "backend_extension_policy: forbid"),
+        ("prompt_owner: server", "prompt_owner: client"),
+    ):
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    knowledge.write_text(text, encoding="utf-8")
 
 
 @pytest.fixture
@@ -246,6 +271,7 @@ class RuntimeDouble:
         self.inject: BaseException | None = None
         self.busy_port = False
         self.gpu_leak = False
+        self.withhold_role_echo = False
         self.readbacks = 0
         self.posts = 0
         self.overlap = threading.Barrier(settings.concurrency)
@@ -280,6 +306,9 @@ class RuntimeDouble:
         wrong_key: Any = False,
         data: Any = None,
         content_type: Any = None,
+        extra_headers: Any = None,
+        read_response_headers: Any = None,
+        response_headers: Any = None,
     ) -> Any:
         if self.inject:
             raise self.inject
@@ -316,16 +345,20 @@ class RuntimeDouble:
             self.hold("embedding")
             self.active_requests["embedding"] -= 1
             embedding = self.overlays[service].raw["embedding"]["engine"]
+            vector = [0.5] * embedding["dimensions"]
+            if extra_headers is not None:
+                # Role policy: echo the requested role like the real service, and make the two
+                # roles yield different vectors (the probe refuses an endpoint that ignores it).
+                role = extra_headers[EMBEDDING_INPUT_KIND_HEADER]
+                vector[0] = 0.25 if role == "query-v1" else 0.75
+                # Like the real boundary, deliver only a header the caller declared.
+                declared = EMBEDDING_INPUT_KIND_HEADER.lower() in (read_response_headers or {})
+                if declared and not self.withhold_role_echo:
+                    response_headers[EMBEDDING_INPUT_KIND_HEADER.lower()] = role
             return 200, {
                 "object": "list",
                 "model": embedding["model"],
-                "data": [
-                    {
-                        "index": 0,
-                        "object": "embedding",
-                        "embedding": [0.5] * embedding["dimensions"],
-                    }
-                ],
+                "data": [{"index": 0, "object": "embedding", "embedding": vector}],
                 "usage": {"prompt_tokens": 3, "total_tokens": 3},
             }
         if method == "POST" and service in {"sam3", "editor"}:
@@ -3790,6 +3823,313 @@ def test_embedding_qualification_keeps_failure_provenance(
         assert diagnostics.snapshot()[0].reason == expected
     finally:
         owned.remove()
+
+
+def qualify_embedding_with(
+    root: Path, settings: Any, *, client_owned: bool, withhold_role_echo: bool = False
+) -> tuple[bool, Any, Any]:
+    """Run the real ``qualify_embedding`` against the double: (written, evidence JSON, error)."""
+    if client_owned:
+        make_client_owned(root)
+    owned = driver.OwnedScratch.create(root)
+    try:
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        runtime = RuntimeDouble(settings, owned)
+        runtime.overlays = overlays
+        runtime.withhold_role_echo = withhold_role_echo
+        checks = {name: driver.ServiceCheck() for name in driver.SERVICES}
+        error = None
+        try:
+            driver.qualify_embedding(runtime, settings, owned, overlays, checks)
+        except driver.OpenAIEmbeddingError as caught:
+            error = caught
+        evidence = owned.root / "configs" / owned.run.name / "embedding-probe.json"
+        written = evidence.exists()
+        return written, json.loads(evidence.read_bytes()) if written else {}, error
+    finally:
+        owned.remove()
+
+
+def test_embedding_qualification_runs_the_role_probe_for_the_shipped_example(
+    root: Path, settings: Any
+) -> None:
+    """The shipped knowledge example is server-owned (``input_kind_header_v1``): role probe."""
+    _, document, error = qualify_embedding_with(root, settings, client_owned=False)
+    assert error is None
+    evidence = EmbeddingRoleProbeEvidence.model_validate(document)
+    assert [role.header_value for role in evidence.roles] == ["query-v1", "document-v1"]
+    assert evidence.backend_extension_policy == "input_kind_header_v1"
+
+
+def test_embedding_qualification_runs_the_plain_probe_for_the_forbid_policy(
+    root: Path, settings: Any
+) -> None:
+    _, document, error = qualify_embedding_with(root, settings, client_owned=True)
+    assert error is None
+    evidence = EmbeddingProbeEvidence.model_validate(document)
+    assert evidence.probe_revision == "openai_embeddings_probe_v2"
+
+
+def test_embedding_qualification_refuses_a_role_the_service_did_not_echo(
+    root: Path, settings: Any
+) -> None:
+    written, _, error = qualify_embedding_with(
+        root, settings, client_owned=False, withhold_role_echo=True
+    )
+    assert isinstance(error, driver.OpenAIEmbeddingError)
+    assert error.code == "embedding_role_not_acknowledged"
+    assert driver.probe_failure_reason(error) == "response_invalid"
+    assert not written
+
+
+ROLE_HEADER = EMBEDDING_INPUT_KIND_HEADER
+
+
+def real_runtime_qualification(
+    root: Path, settings: Any, monkeypatch: Any, echo: Any
+) -> tuple[Any, Any, list[Any]]:
+    """Run ``qualify_embedding`` through the REAL ``SystemRuntime.request`` and boundary.
+
+    Only the wire transport is a ``httpx.MockTransport``; ``echo(sent_role)`` returns the
+    role header value the labelled endpoint answers with (None = no header).
+    """
+    requests: list[Any] = []
+    owned = driver.OwnedScratch.create(root)
+    try:
+        owned.tokens = dict.fromkeys(driver.SERVICES, "labelled-dummy-token")
+        driver.generate_material(owned, settings.bind_host)
+        overlays = driver.build_overlays(settings, owned)
+        engine = overlays["embedding"].raw["embedding"]["engine"]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            # The credential must arrive intact next to the role header.
+            assert request.headers["authorization"] == f"Bearer {owned.tokens['embedding']}"
+            if request.url.path == "/v1/service-info":
+                held = list(overlays["embedding"].gpu_ids)
+                return httpx.Response(
+                    200,
+                    json={
+                        "gpu_lease": {
+                            "mode": "host_lease",
+                            "held_gpu_ids": held,
+                            "timeouts_total": 0,
+                        }
+                    },
+                )
+            sent = request.headers.get(ROLE_HEADER)
+            vector = [0.5] * engine["dimensions"]
+            vector[0] = 0.25 if sent == "query-v1" else 0.75
+            answer = echo(sent)
+            return httpx.Response(
+                200,
+                json={
+                    "object": "list",
+                    "model": engine["model"],
+                    "data": [{"index": 0, "object": "embedding", "embedding": vector}],
+                    "usage": {"prompt_tokens": 3, "total_tokens": 3},
+                },
+                headers={} if answer is None else {ROLE_HEADER: answer},
+            )
+
+        monkeypatch.setattr(driver, "client_verify", lambda _: None)
+        monkeypatch.setattr(
+            driver, "_owned_https_transport", lambda *_, **__: httpx.MockTransport(handler)
+        )
+        runtime = driver.SystemRuntime(settings, owned)
+        checks = {name: driver.ServiceCheck() for name in driver.SERVICES}
+        error = None
+        try:
+            driver.qualify_embedding(runtime, settings, owned, overlays, checks)
+        except driver.OpenAIEmbeddingError as caught:
+            error = caught
+        evidence = owned.root / "configs" / owned.run.name / "embedding-probe.json"
+        document = json.loads(evidence.read_bytes()) if evidence.exists() else {}
+        return document, error, requests
+    finally:
+        owned.remove()
+
+
+def test_the_real_runtime_delivers_the_echoed_role_to_the_role_probe(
+    root: Path, settings: Any, monkeypatch: Any
+) -> None:
+    """P1-1: the boundary forwarded only a fixed header set, so the echo never arrived."""
+    document, error, requests = real_runtime_qualification(
+        root, settings, monkeypatch, echo=lambda sent: sent
+    )
+    assert error is None
+    evidence = EmbeddingRoleProbeEvidence.model_validate(document)
+    assert [role.header_value for role in evidence.roles] == ["query-v1", "document-v1"]
+    posts = [request for request in requests if request.method == "POST"]
+    assert [request.headers[ROLE_HEADER] for request in posts] == ["query-v1", "document-v1"]
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        pytest.param(lambda sent: None, id="missing"),
+        pytest.param(lambda sent: "query-v1", id="same-role-for-both"),
+        pytest.param(lambda sent: "document-v1", id="wrong-role"),
+        pytest.param(lambda sent: "QUERY-V1", id="malformed-case"),
+    ],
+)
+def test_the_real_runtime_refuses_a_missing_or_wrong_role_echo(
+    root: Path, settings: Any, monkeypatch: Any, echo: Any
+) -> None:
+    document, error, _ = real_runtime_qualification(root, settings, monkeypatch, echo=echo)
+    assert not document
+    assert isinstance(error, driver.OpenAIEmbeddingError)
+    assert error.code in {"embedding_role_not_acknowledged", "embedding_request_failed"}
+
+
+def real_runtime_request(
+    root: Path, settings: Any, monkeypatch: Any, handler: Any, **kwargs: Any
+) -> tuple[int, dict[str, str]]:
+    owned = driver.OwnedScratch.create(root)
+    try:
+        owned.tokens = dict.fromkeys(driver.SERVICES, "labelled-dummy-token")
+        monkeypatch.setattr(driver, "client_verify", lambda _: None)
+        monkeypatch.setattr(
+            driver, "_owned_https_transport", lambda *_, **__: httpx.MockTransport(handler)
+        )
+        received: dict[str, str] = {}
+        status, _ = driver.SystemRuntime(settings, owned).request(
+            "embedding", "POST", "/v1/embeddings", timeout=1.0, response_headers=received, **kwargs
+        )
+        return status, received
+    finally:
+        owned.remove()
+
+
+def test_a_response_header_is_read_only_when_the_caller_declares_it(
+    root: Path, settings: Any, monkeypatch: Any
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={}, headers={ROLE_HEADER: "query-v1"})
+
+    _, undeclared = real_runtime_request(root, settings, monkeypatch, handler)
+    assert ROLE_HEADER.lower() not in undeclared
+    _, declared = real_runtime_request(
+        root, settings, monkeypatch, handler, read_response_headers=driver.ROLE_RESPONSE_HEADERS
+    )
+    assert declared[ROLE_HEADER.lower()] == "query-v1"
+
+
+@pytest.mark.parametrize("value", ["query v1", "query-v1, query-v1", "Query-V1", "x" * 40, ""])
+def test_a_declared_response_header_must_match_its_pattern(
+    root: Path, settings: Any, monkeypatch: Any, value: str
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={}, headers={ROLE_HEADER: value})
+
+    with pytest.raises(driver.LauncherError) as caught:
+        real_runtime_request(
+            root,
+            settings,
+            monkeypatch,
+            handler,
+            read_response_headers=driver.ROLE_RESPONSE_HEADERS,
+        )
+    assert caught.value.code == "boundary_refused"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Authorization",
+        "authorization",
+        "AUTHORIZATION",
+        "Content-Type",
+        "content-type",
+        "Accept-Encoding",
+        "Host",
+        "Connection",
+        "Transfer-Encoding",
+        "Proxy-Authorization",
+        "X-Other",
+    ],
+)
+def test_extra_request_headers_cannot_replace_auth_or_runtime_headers(
+    root: Path, settings: Any, monkeypatch: Any, name: str
+) -> None:
+    seen: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    with pytest.raises(driver.LauncherError) as caught:
+        real_runtime_request(
+            root,
+            settings,
+            monkeypatch,
+            handler,
+            content_type="application/json",
+            extra_headers={name: "query-v1"},
+        )
+    assert caught.value.code == "setup_refused"
+    assert not seen
+
+
+@pytest.mark.parametrize("value", ["query-v1\r\nX-Injected: 1", "bearer-secret", ""])
+def test_the_role_request_header_value_is_validated(
+    root: Path, settings: Any, monkeypatch: Any, value: str
+) -> None:
+    with pytest.raises(driver.LauncherError) as caught:
+        real_runtime_request(
+            root,
+            settings,
+            monkeypatch,
+            lambda _request: httpx.Response(200, json={}),
+            extra_headers={ROLE_HEADER: value},
+        )
+    assert caught.value.code == "setup_refused"
+
+
+def test_only_the_role_response_header_may_be_declared(
+    root: Path, settings: Any, monkeypatch: Any
+) -> None:
+    with pytest.raises(driver.LauncherError) as caught:
+        real_runtime_request(
+            root,
+            settings,
+            monkeypatch,
+            lambda _request: httpx.Response(200, json={}),
+            read_response_headers={"set-cookie": re.compile(r".*")},
+        )
+    assert caught.value.code == "setup_refused"
+
+
+def test_the_boundary_refuses_a_declared_header_of_the_fixed_set_and_a_credential() -> None:
+    from image_correction.images_edit_qualification import _boundary_transport
+
+    inner = httpx.MockTransport(
+        lambda _request: httpx.Response(200, json={}, headers={"x-probe": "labelled-dummy-token"})
+    )
+    for name in ("Content-Type", "content-length", "X-Request-Id", "content-encoding"):
+        with pytest.raises(ValueError):
+            _boundary_transport(
+                httpx,
+                inner,
+                ("labelled-dummy-token",),
+                error_bodies=True,
+                max_body_bytes=1024,
+                declared_headers={name: re.compile(r".*")},
+            )
+    transport = _boundary_transport(
+        httpx,
+        inner,
+        ("labelled-dummy-token",),
+        error_bodies=True,
+        max_body_bytes=1024,
+        declared_headers={"X-Probe": re.compile(r".*")},
+    )
+    with (
+        httpx.Client(transport=transport, trust_env=False) as client,
+        pytest.raises(httpx.TransportError),
+    ):
+        client.get("https://127.0.0.1/")
 
 
 @pytest.mark.parametrize(

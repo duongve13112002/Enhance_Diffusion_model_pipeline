@@ -18,12 +18,21 @@ from image_correction.config import (
     VisionSettings,
     load_runtime_settings,
 )
+from tests.support.embedding_service_profile import swap_in_managed_knowledge_embedding
 from tests.support.resource_profiles import embedding_resource_block
 
 
 def _profile_payload(path: str) -> dict[str, object]:
     root = Path(__file__).resolve().parents[2]
     return load_runtime_settings(path, root).settings.model_dump(mode="python")
+
+
+def _managed_dev_payload() -> dict[str, object]:
+    """``configs/dev.yaml`` with the managed knowledge embedding it carried before decision 426."""
+
+    payload = _profile_payload("configs/dev.yaml")
+    swap_in_managed_knowledge_embedding(payload, Path(__file__).resolve().parents[2])
+    return payload
 
 
 def test_knowledge_index_accepts_non_default_build_budget_and_rejects_zero_weight() -> None:
@@ -58,7 +67,7 @@ def test_knowledge_index_rejects_nonfinite_or_out_of_range_build_deadlines(
 
 
 def test_managed_embedding_api_enforces_cross_component_admission_and_deadlines() -> None:
-    payload = _profile_payload("configs/dev.yaml")
+    payload = _managed_dev_payload()
     knowledge = payload["knowledge"]
     service = knowledge["embedding_service"]
     embedding = knowledge["embedding"]
@@ -164,7 +173,7 @@ def test_external_knowledge_embedding_refuses_an_unbounded_model_identifier(mode
 
 
 def test_a_managed_knowledge_embedding_claims_no_transport_retries() -> None:
-    embedding = _profile_payload("configs/dev.yaml")["knowledge"]["embedding"]
+    embedding = _managed_dev_payload()["knowledge"]["embedding"]
     assert embedding["provider"] == "managed_local" and embedding["transport_retries"] is None
     embedding["transport_retries"] = 0
     with pytest.raises(ValueError, match="cannot claim an external endpoint"):
@@ -370,14 +379,14 @@ def test_managed_embedding_profile_rejects_identity_resource_and_provider_drift(
     value: object,
     error: str,
 ) -> None:
-    embedding = _profile_payload("configs/dev.yaml")["knowledge"]["embedding"]
+    embedding = _managed_dev_payload()["knowledge"]["embedding"]
     embedding[field] = value
     with pytest.raises(ValueError, match=error):
         KnowledgeEmbeddingSettings.model_validate(embedding)
 
 
 def test_embedding_aggregate_character_limit_cannot_undercut_one_input() -> None:
-    embedding = _profile_payload("configs/dev.yaml")["knowledge"]["embedding"]
+    embedding = _managed_dev_payload()["knowledge"]["embedding"]
     embedding["max_input_characters"] = 10_000
     embedding["max_total_characters"] = 9_999
     with pytest.raises(ValueError, match="total character budget cannot be smaller"):
@@ -391,7 +400,8 @@ def test_embedding_aggregate_character_limit_cannot_undercut_one_input() -> None
         ("resources", embedding_resource_block(()), "cannot claim managed model resources"),
         ("backend_revision", "invalid/revision", "revision must be explicit and bounded"),
         ("capability_evidence_sha256", "X" * 64, "SHA-256 is invalid"),
-        ("allow_remote_endpoint", False, "requires remote endpoint approval"),
+        # Decision 426: the https example host is not loopback, so the flag stays required.
+        ("allow_remote_endpoint", False, "non-loopback base_url requires explicit authorization"),
         ("endpoints", [], "requires every protocol setting|dispatch needs endpoints"),
     ],
 )
@@ -464,12 +474,11 @@ def test_knowledge_provider_and_public_index_bounds_fail_before_service_start(
     mutation: str,
     error: str,
 ) -> None:
-    profile = (
-        "configs/external-knowledge.example.yaml"
+    payload = (
+        _profile_payload("configs/external-knowledge.example.yaml")
         if mutation == "external_service_enabled"
-        else "configs/dev.yaml"
+        else _managed_dev_payload()
     )
-    payload = _profile_payload(profile)
     knowledge = payload["knowledge"]
     if mutation == "retrieval_limit":
         knowledge["index"]["per_requirement_limit"] = 19
@@ -480,9 +489,7 @@ def test_knowledge_provider_and_public_index_bounds_fail_before_service_start(
         )
         service.update(enabled=False, allow_remote_bind=False)
     else:
-        knowledge["embedding_service"] = _profile_payload("configs/dev.yaml")["knowledge"][
-            "embedding_service"
-        ]
+        knowledge["embedding_service"] = _managed_dev_payload()["knowledge"]["embedding_service"]
     with pytest.raises(ValueError, match=error):
         RuntimeSettings.model_validate(payload)
 

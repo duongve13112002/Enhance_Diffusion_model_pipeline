@@ -15,7 +15,6 @@ from image_correction.config import (
     KnowledgeSettings,
     ResolvedRuntimeSettings,
     RuntimeSettings,
-    load_runtime_settings,
     resolve_runtime_settings,
 )
 from image_correction.gpu_lease import LeasedBackendFactory
@@ -28,6 +27,7 @@ from image_correction.knowledge_server import (
     serve_curator_service,
 )
 from image_correction.managed_embeddings import ManagedEmbeddingService
+from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 
 
 async def _never_loaded(_settings: Any, *, device_id: str) -> Any:
@@ -37,10 +37,7 @@ async def _never_loaded(_settings: Any, *, device_id: str) -> Any:
 
 
 def _resolved(project_root: Path, runtime_root: Path) -> ResolvedRuntimeSettings:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
-    settings = RuntimeSettings.model_validate(payload)
+    settings = RuntimeSettings.model_validate(managed_knowledge_dev_payload(project_root))
     return resolve_runtime_settings(settings, runtime_root)
 
 
@@ -87,9 +84,7 @@ def test_trusted_gateway_profile_requires_injected_authorizer(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    payload = managed_knowledge_dev_payload(project_root)
     knowledge = payload["knowledge"]
     assert isinstance(knowledge, dict)
     api = knowledge["api"]
@@ -106,9 +101,7 @@ def test_trusted_gateway_profile_reaches_runner_with_injected_authorizer(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    payload = managed_knowledge_dev_payload(project_root)
     knowledge = payload["knowledge"]
     assert isinstance(knowledge, dict)
     api = knowledge["api"]
@@ -135,9 +128,7 @@ def test_enabled_production_features_compose_the_concrete_service(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    payload = managed_knowledge_dev_payload(project_root)
     knowledge = payload["knowledge"]
     assert isinstance(knowledge, dict)
     api = knowledge["api"]
@@ -241,9 +232,7 @@ def test_curation_feature_flags_can_be_disabled_at_composition(
     project_tmp: Path,
     flag: str,
 ) -> None:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    payload = managed_knowledge_dev_payload(project_root)
     knowledge = payload["knowledge"]
     assert isinstance(knowledge, dict)
     api = knowledge["api"]
@@ -323,9 +312,7 @@ def test_every_checked_in_knowledge_api_profile_declares_curation_limits(
 
 
 def test_curation_member_limit_cannot_exceed_atomic_store_capacity(project_root: Path) -> None:
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    payload = managed_knowledge_dev_payload(project_root)
     payload["knowledge"]["api"]["curation_limits"]["max_conflict_members"] = 256
     payload["knowledge"]["store"]["max_records_per_transaction"] = 255
     payload["knowledge"]["import_limits"]["max_records"] = 255

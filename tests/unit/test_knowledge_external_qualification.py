@@ -19,7 +19,11 @@ from typing import Any
 
 import pytest
 
-from image_correction.config import load_runtime_settings
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
 from image_correction.knowledge_production import compose_production_embedding_runtime
 from image_correction.knowledge_runtime import (
     ExternalEmbeddingRuntime,
@@ -256,8 +260,19 @@ def test_external_production_runtime_requires_redacted_secret_loader(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
+    # The plain client-owned policy: its probe evidence below is the plain ``probe_v2`` shape
+    # (the shipped example is server-owned since decision 426).
+    payload = load_runtime_settings(
+        "configs/external-knowledge.example.yaml", project_root
+    ).settings.model_dump(mode="python")
+    payload["knowledge"]["embedding"].update(
+        prompt_owner="client",
+        backend_extension_policy="forbid",
+        instruction="Given an image-correction requirement, retrieve applicable authoritative "
+        "reference evidence.",
+    )
     base_runtime = assemble_knowledge_runtime_settings(
-        load_runtime_settings("configs/external-knowledge.example.yaml", project_root)
+        resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
     )
     external = base_runtime.external_embedding
     assert external is not None

@@ -76,7 +76,13 @@ from .images_edit_qualification import (
 from .knowledge_runtime import assemble_knowledge_runtime_settings
 from .linux_process_ownership import LinuxLaunchError, LinuxOwnedProcess
 from .managed_service_server import managed_runtime_environment
-from .openai_embeddings import OpenAIEmbeddingClient, OpenAIEmbeddingConfig, OpenAIEmbeddingError
+from .openai_embeddings import (
+    EMBEDDING_INPUT_KIND_HEADER,
+    EmbeddingRoleReply,
+    OpenAIEmbeddingClient,
+    OpenAIEmbeddingConfig,
+    OpenAIEmbeddingError,
+)
 from .outbound_tls import client_verify
 from .owned_service_diagnostics import (
     CREDENTIALS_REFUSED,
@@ -129,6 +135,13 @@ STOP_SUFFIX = ".stop"  # Launcher-child control protocol.
 # convention (`Bearer <key>`), see `editor_service.create_editor_app`.
 RAW_KEY_SERVICES = frozenset({"sam3", "editor"})
 BEARER_ROUTES = frozenset({("editor", IMAGES_EDIT_PATH)})
+# Protocol-bound: the one header a keyed exchange may add to the request and read back from the
+# response (the embedding role, ``query-v1`` or ``document-v1``; the client compares the exact
+# value). Anything else is refused before the exchange, so ``extra_headers`` can never replace
+# ``Authorization``, ``Content-Type`` or a hop-by-hop header.
+ROLE_HEADER_NAME = EMBEDDING_INPUT_KIND_HEADER.lower()
+ROLE_HEADER_VALUE = re.compile(r"[a-z]{1,16}-v[0-9]{1,3}")
+ROLE_RESPONSE_HEADERS: Mapping[str, re.Pattern[str]] = {ROLE_HEADER_NAME: ROLE_HEADER_VALUE}
 Reason = Literal[
     "setup_refused",
     "credential_permissions_refused",
@@ -212,6 +225,7 @@ EMBEDDING_PROBE_REASONS: dict[str, ProbeReason] = {
     "embedding_http_refused": "service_http_refused",
     "embedding_request_failed": "request_transport_refused",
     "embedding_response_invalid": "response_invalid",
+    "embedding_role_not_acknowledged": "response_invalid",
     "embedding_overloaded": "request_budget_refused",
     "embedding_client_closed": "settings_refused",
     "embedding_close_failed": "unexpected_failure",
@@ -1387,6 +1401,9 @@ class Runtime(Protocol):
         wrong_key: bool = False,
         data: bytes | None = None,
         content_type: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+        read_response_headers: Mapping[str, re.Pattern[str]] | None = None,
+        response_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]: ...
     def plaintext_refused(self, service: str, timeout: float) -> bool: ...
     def port_free(self, port: int, host: str) -> bool: ...
@@ -1494,7 +1511,19 @@ class SystemRuntime:
         wrong_key: bool = False,
         data: bytes | None = None,
         content_type: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+        read_response_headers: Mapping[str, re.Pattern[str]] | None = None,
+        response_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any]]:
+        # ``extra_headers`` ride the request; ``read_response_headers`` declares the response
+        # headers the caller needs beyond the boundary's fixed set (none by default, so the
+        # boundary behaves as before); ``response_headers`` (an out-parameter, so the return
+        # shape every runtime shares stays unchanged) receives what the boundary forwarded.
+        for name, value in (extra_headers or {}).items():
+            if name.lower() != ROLE_HEADER_NAME or ROLE_HEADER_VALUE.fullmatch(value) is None:
+                raise LauncherError("setup_refused")
+        if any(name.lower() != ROLE_HEADER_NAME for name in (read_response_headers or {})):
+            raise LauncherError("setup_refused")
         token = (
             "B3-deliberately-wrong-dummy-token-000000000000"
             if wrong_key
@@ -1506,6 +1535,8 @@ class SystemRuntime:
         }
         if content_type:
             headers["Content-Type"] = content_type
+        if extra_headers:
+            headers.update(extra_headers)
         secret_values = (*self.owned.tokens.values(), token)
         transport = _boundary_transport(
             httpx,
@@ -1515,6 +1546,7 @@ class SystemRuntime:
             secret_values,
             error_bodies=True,
             max_body_bytes=MAX_RESPONSE_BYTES,
+            declared_headers=read_response_headers,
         )
         try:
             with httpx.Client(
@@ -1529,6 +1561,8 @@ class SystemRuntime:
                     headers=headers,
                     content=data,
                 )
+                if response_headers is not None:
+                    response_headers.update(response.headers)
                 if response.status_code >= 400:
                     return response.status_code, {}
                 document = response.json()
@@ -1731,6 +1765,7 @@ def qualify_embedding(
             dimensions: int | None,
             encoding_format: Literal["float"],
             timeout_seconds: float,
+            extra_headers: Mapping[str, str] | None = None,
         ) -> Any:
             if abort_flag.is_set():
                 raise concurrent.futures.CancelledError
@@ -1742,6 +1777,7 @@ def qualify_embedding(
                     "encoding_format": encoding_format,
                 }
             ).encode()
+            response_headers: dict[str, str] = {}
             try:
                 status, document = runtime.request(
                     "embedding",
@@ -1750,6 +1786,9 @@ def qualify_embedding(
                     timeout=timeout_seconds,
                     data=payload,
                     content_type="application/json",
+                    extra_headers=extra_headers,
+                    read_response_headers=None if extra_headers is None else ROLE_RESPONSE_HEADERS,
+                    response_headers=response_headers,
                 )
             except LauncherError as error:
                 # The embedding client preserves its typed transport vocabulary.
@@ -1761,7 +1800,14 @@ def qualify_embedding(
                 raise OpenAIEmbeddingError(code, "B3 embedding exchange refused") from None
             if status != 200:
                 raise OpenAIEmbeddingError("embedding_http_refused", "B3 embedding HTTP refused")
-            return document
+            if extra_headers is None:
+                return document
+            # Role policy: the client refuses a reply that does not echo the requested role.
+            echoed = {name.lower(): value for name, value in response_headers.items()}
+            return EmbeddingRoleReply(
+                response=document,
+                acknowledged_input_kind=echoed.get(EMBEDDING_INPUT_KIND_HEADER.lower()),
+            )
 
         def close(self) -> None:
             pass  # Every Runtime.request exchange already owns and closes its transport.
@@ -1772,7 +1818,14 @@ def qualify_embedding(
         try:
             if abort_flag.is_set():
                 raise concurrent.futures.CancelledError
-            return client.probe(
+            # The profile's policy selects the only probe that can qualify it (as in
+            # external_embedding_probe). The policy is a two-value Literal, so a loaded profile
+            # has no third case; ``probe_roles`` itself refuses any policy but its own.
+            if config.backend_extension_policy == "forbid":
+                return client.probe(
+                    ("B3 lease observation",), backend_revision=external.backend_revision
+                )
+            return client.probe_roles(
                 ("B3 lease observation",), backend_revision=external.backend_revision
             )
         finally:
