@@ -1986,7 +1986,10 @@ def validate_base_url(base_url: str, *, allow_remote_endpoint: bool = False) -> 
     if path != "/v1":
         raise ValueError("base_url path must be exactly /v1")
     if address is not None:
-        host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+        from image_correction.config import canonical_ip_host
+
+        literal = canonical_ip_host(address)
+        host = f"[{literal}]" if address.version == 6 else literal
     else:
         host = parsed.hostname.casefold()
     return urlunsplit((parsed.scheme, f"{host}:{port}", "/v1", "", ""))

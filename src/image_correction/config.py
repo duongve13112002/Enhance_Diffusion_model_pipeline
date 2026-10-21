@@ -3710,6 +3710,40 @@ _DEFAULT_URL_PORTS = MappingProxyType({"http": 80, "https": 443})
 _LOOPBACK_ENDPOINT_HOST = "loopback"
 
 
+def canonical_ip_host(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
+    """Return the unbracketed URL host spelling of an IP literal, identical on every interpreter.
+
+    CPython 3.12.11 (gh-87799) renders an IPv4-mapped IPv6 address in dotted form through
+    ``str`` and ``compressed``; earlier releases render hex. The canonical spelling is
+    therefore built here from the integer: lowercase hex groups without leading zeros, the
+    longest run of two or more zero groups compressed (the first run on a tie, RFC 5952).
+    """
+
+    if isinstance(address, ipaddress.IPv4Address):
+        return str(address)
+    groups = [(int(address) >> shift) & 0xFFFF for shift in range(112, -16, -16)]
+    best_start = best_length = 0
+    index = 0
+    while index < len(groups):
+        if groups[index] != 0:
+            index += 1
+            continue
+        end = index
+        while end < len(groups) and groups[end] == 0:
+            end += 1
+        if end - index > best_length:
+            best_start, best_length = index, end - index
+        index = end
+    parts = [f"{group:x}" for group in groups]
+    if best_length >= 2:
+        head = ":".join(parts[:best_start])
+        tail = ":".join(parts[best_start + best_length :])
+        text = f"{head}::{tail}"
+    else:
+        text = ":".join(parts)
+    return f"{text}%{address.scope_id}" if address.scope_id else text
+
+
 def canonical_service_endpoint(base_url: str) -> tuple[str, int, str]:
     """Return the ``(host, port, path)`` identity of the server a base URL reaches.
 
@@ -3734,7 +3768,7 @@ def canonical_service_endpoint(base_url: str) -> tuple[str, int, str]:
     if host == "localhost" or (address is not None and address.is_loopback):
         host = _LOOPBACK_ENDPOINT_HOST
     elif address is not None:
-        host = address.compressed
+        host = canonical_ip_host(address)
     return host, port, parts.path.rstrip("/")
 
 
@@ -7567,7 +7601,8 @@ def validate_knowledge_client_url(
     if not loopback and scheme != "https":
         raise ValueError(f"a non-loopback {label} endpoint must use HTTPS")
     if address is not None:
-        host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+        literal = canonical_ip_host(address)
+        host = f"[{literal}]" if address.version == 6 else literal
     else:
         host = parsed.hostname.casefold()
     return f"{scheme}://{host}:{port}"
