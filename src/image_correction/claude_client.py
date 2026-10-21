@@ -603,7 +603,8 @@ class ClaudeStageClient:
                 image,
                 model,
                 len(request.images),
-                spatial_evidence=request.role in {"audit", "verification", "count"},
+                spatial_evidence=request.role
+                in {"audit", "verification", "verification_primary", "count"},
             )
             blocks.extend(({"type": "text", "text": f"IMAGE_LABEL: {image.label}"}, block))
             manifests.append(manifest)

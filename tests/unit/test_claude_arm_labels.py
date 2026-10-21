@@ -20,10 +20,12 @@ from image_correction.claude_merged_escalation import _BUDGET_CODES
 from image_correction.claude_settings import (
     AUTHORIZED_ARM_CEILINGS,
     AUTHORIZED_ARM_WINDOWS,
+    CLAUDE_ARM_ROLES,
     CLAUDE_COUNT_ROLE,
     CLAUDE_COUNT_TRIGGER,
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_ESCALATION_TRIGGERS,
+    CLAUDE_PRIMARY_VERIFY_ROLE,
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VLM_TRIGGER,
     ArmAuthorization,
@@ -54,6 +56,8 @@ from image_correction.vlm_arm import (
 )
 
 FALLBACKS = {"per_request", "failure_rate_window"}
+# An independent literal: the roles that take the arm's label and the arm window.
+ARM_ROLES = ("merged_vlm_primary", "verification_primary")
 
 
 def test_the_names_of_the_new_role_and_label_are_the_documented_ones() -> None:
@@ -76,23 +80,31 @@ def test_property_a_label_is_admitted_exactly_by_the_closed_pairing_table(
         expected = False
     elif role == CLAUDE_COUNT_ROLE:
         expected = trigger == CLAUDE_COUNT_TRIGGER
-    elif role == CLAUDE_PRIMARY_VLM_ROLE:
+    elif role in ARM_ROLES:
         expected = trigger == CLAUDE_PRIMARY_VLM_TRIGGER
     else:
         expected = trigger in FALLBACKS
     assert escalation_label_admitted(role, trigger) is expected
 
 
+@pytest.mark.parametrize("role", ARM_ROLES)
 @pytest.mark.parametrize("trigger", sorted(FALLBACKS | {CLAUDE_COUNT_TRIGGER}))
-def test_the_primary_role_never_takes_another_roles_label(trigger: str) -> None:
-    assert not escalation_label_admitted(CLAUDE_PRIMARY_VLM_ROLE, trigger)
+def test_a_primary_role_never_takes_another_roles_label(role: str, trigger: str) -> None:
+    assert not escalation_label_admitted(role, trigger)
 
 
 @pytest.mark.parametrize(
-    "role", [role for role in CLAUDE_ESCALATION_CALL_ROLES if role != CLAUDE_PRIMARY_VLM_ROLE]
+    "role", [role for role in CLAUDE_ESCALATION_CALL_ROLES if role not in ARM_ROLES]
 )
 def test_no_other_role_takes_the_primary_label(role: str) -> None:
     assert not escalation_label_admitted(role, CLAUDE_PRIMARY_VLM_TRIGGER)
+
+
+def test_the_arm_verification_role_is_named_and_in_the_arm_role_set() -> None:
+    # R3-GEN-VERIFIER-SELECT: an internal role (no profile switch) sharing the arm's label.
+    assert CLAUDE_PRIMARY_VERIFY_ROLE == "verification_primary"
+    assert CLAUDE_PRIMARY_VERIFY_ROLE in CLAUDE_ESCALATION_CALL_ROLES
+    assert set(CLAUDE_ARM_ROLES) == set(ARM_ROLES)
 
 
 # ----------------------------------------------------------------------------- the call label
@@ -346,8 +358,12 @@ def test_the_arm_registry_is_read_only_and_names_one_pinned_ledger() -> None:
         AUTHORIZED_ARM_WINDOWS["413"] = ArmAuthorization(1, "runs/x.sqlite3")  # type: ignore[index]
     with pytest.raises(TypeError):
         AUTHORIZED_ARM_CEILINGS["412"] = 400  # type: ignore[index]
+    # Decisions 429 (60) and 439 (300) are further windows in the same pinned ledger (412 is
+    # already opened at 60 and cannot be widened).
     assert dict(AUTHORIZED_ARM_WINDOWS) == {
-        "412": ArmAuthorization(60, "runs/claude-provider/call-ledger.sqlite3")
+        "412": ArmAuthorization(60, "runs/claude-provider/call-ledger.sqlite3"),
+        "429": ArmAuthorization(60, "runs/claude-provider/call-ledger.sqlite3"),
+        "439": ArmAuthorization(300, "runs/claude-provider/call-ledger.sqlite3"),
     }
     assert {key: grant.ceiling for key, grant in AUTHORIZED_ARM_WINDOWS.items()} == dict(
         AUTHORIZED_ARM_CEILINGS

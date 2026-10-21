@@ -1,0 +1,62 @@
+# R3-GEN-VERIFIER-SELECT local overlay example (decisions 412, 439): Claude Haiku 5.5 as the
+# generation VERIFIER of the primary arm, beside the Haiku planner. Apply it AFTER
+# configs/overlays/claude-haiku-primary-arm.example.yaml (and merged-concepts.example.yaml): it
+# only adds the verifier choice and the budget keys that choice needs. Not a runtime profile (no
+# schema_version or profile key) and never loaded by itself; every committed profile keeps
+# verification.provider_id: qwen.
+#
+# What it is: each generated candidate is verified by one Claude call (observation_first_v1) in
+# the same job as the arm's planning call. Every call is counted in the arm window of the
+# authorizing decision under the internal role verification_primary (label primary_vlm_route,
+# claude-api / claude-haiku-5-5). There is no Qwen fallback: a failed or refused Claude call
+# leaves the candidate unverified (never a pass), and a job that is not in the manifest, or that
+# does not allow cloud, makes no call. The verifier has no repair call; repairs apply to the
+# planning call only. A Claude report never attests a COUNT row alone (decision 309): the count
+# stays unverifiable under enforcement.generation: qualified_route, so a count requirement cannot
+# pass on this verifier. The job record (job.json) carries a verifier block (provider, model,
+# call and ledger counts, window) for the run preflight.
+#
+# Trust follows verification.independence_scope. Haiku planner plus Haiku verifier is the
+# same_model relation: trust_all keeps its reports trusted (the profile's choice); model and
+# provider make them untrusted, so no candidate can pass on them.
+#
+# The window: decision 439 (the user's "Tui tang han muc cho cai nay la 300 call cho tat ca nha",
+# 300 calls for all) is its own window beside decisions 412 (60) and 429 (60), with the same
+# pinned ledger (./runs/claude-provider/call-ledger.sqlite3). The ledger fixes ceiling and arm_id
+# when a window opens, so a new decision key, not a larger old ceiling, is what grants calls.
+# max_window_calls is set at run time (at most 300) to what remains after the other paid calls;
+# the example keeps the ceiling. Worst case per generation job = 1 planning call + planner repair
+# (repair_attempts: 1) + one verification per candidate (n.default: 2) + count_reseed
+# verifications (when enabled); with the example numbers 13 generation jobs are at most
+# 13 * (1 + 1 + 2) = 52 calls. max_calls_per_job below must hold that per-job total: a larger
+# cap is a USD and API-error risk, a smaller one leaves late candidates unverified. The day caps
+# (decision 423: 30 a day per host and per key in the arm overlay) still apply and set the
+# pacing. Any paid run needs the user's per-run go (decision 365).
+verification:
+  provider_id: claude-api
+  model_id: claude-haiku-5-5
+  # observation_first_v1 only; the verifier deadline must cover one Claude request.
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
+  independence_scope: trust_all
+claude:
+  escalation:
+    # The Qwen-first verification escalation (decision 248) stays off: a second cloud route for
+    # the same call is refused at load.
+    roles:
+      verification:
+        enabled: false
+    budget:
+      max_calls_per_job: 4
+    primary_vlm_arm:
+      authorizing_decision: '439'
+      arm_id: haiku-verify-8gb-20261021
+      max_window_calls: 300
+      repair_attempts: 1
+      job_manifest_path: ./configs/evaluation/haiku-arm-jobs.example.json
+      job_manifest_sha256: ac87de1234710ddf20d520313756ce7d4159ff59d6b23b275192b409e4611158
+# A Claude verifier never decides a COUNT row on its own status (decision 309); the profile
+# keeps the qualified_route enforcement and load refuses verifier_status beside claude-api.
+count_verification:
+  enforcement:
+    generation: qualified_route

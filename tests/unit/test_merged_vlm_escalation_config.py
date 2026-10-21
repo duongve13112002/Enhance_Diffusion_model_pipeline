@@ -75,7 +75,11 @@ def test_the_overlay_applies_to_each_committed_profile(name: str) -> None:
 def test_every_committed_profile_with_a_claude_block_declares_the_role_off() -> None:
     seen = 0
     for path in sorted((ROOT / "configs").rglob("*.yaml")):
-        if "overlays" in path.parts and path.name == OVERLAY.name:
+        if "overlays" in path.parts and path.name in {
+            OVERLAY.name,
+            # A fragment applied after the arm overlay (R3-GEN-VERIFIER-SELECT), not a profile.
+            "claude-haiku-primary-verifier.example.yaml",
+        }:
             continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         block = raw.get("claude") if isinstance(raw, dict) else None

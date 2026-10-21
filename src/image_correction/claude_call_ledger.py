@@ -31,9 +31,9 @@ from image_correction.claude_settings import (
     AUTHORIZED_ARM_WINDOWS,
     CLAUDE_ARM_DECISION,
     CLAUDE_ARM_ID,
+    CLAUDE_ARM_ROLES,
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_ESCALATION_TRIGGERS,
-    CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_ROLES,
     ClaudeCallRole,
     ClaudeEscalationBudget,
@@ -345,13 +345,15 @@ class ClaudeCallLedger:
                 valid = False
             if not valid:
                 raise ClaudeLedgerError()
-        # Decision 412: a primary-arm reservation and its window row exist together.
+        # Decision 412: a primary-arm reservation (either arm role) and its window row exist
+        # together.
+        arm_roles = ",".join("?" for _ in CLAUDE_ARM_ROLES)
         mismatched = connection.execute(
-            "SELECT 1 FROM claude_call_reservations r WHERE r.role=? AND r.call_id NOT IN "
-            "(SELECT call_id FROM claude_arm_calls) UNION ALL "
+            f"SELECT 1 FROM claude_call_reservations r WHERE r.role IN ({arm_roles}) "
+            "AND r.call_id NOT IN (SELECT call_id FROM claude_arm_calls) UNION ALL "
             "SELECT 1 FROM claude_arm_calls c WHERE c.call_id NOT IN "
-            "(SELECT call_id FROM claude_call_reservations WHERE role=?) LIMIT 1",
-            (CLAUDE_PRIMARY_VLM_ROLE, CLAUDE_PRIMARY_VLM_ROLE),
+            f"(SELECT call_id FROM claude_call_reservations WHERE role IN ({arm_roles})) LIMIT 1",
+            (*CLAUDE_ARM_ROLES, *CLAUDE_ARM_ROLES),
         ).fetchone()
         if mismatched is not None:
             raise ClaudeLedgerError()
@@ -507,7 +509,7 @@ class ClaudeCallLedger:
             or not isinstance(budget, ClaudeEscalationBudget)
             or not isinstance(usd_call, ClaudeUsdCall)
             or not (role_cap is None or (type(role_cap) is int and role_cap >= 1))
-            or (role == CLAUDE_PRIMARY_VLM_ROLE) != (arm is not None)
+            or (role in CLAUDE_ARM_ROLES) != (arm is not None)
             or not (arm is None or isinstance(arm, ClaudeArmAdmission))
         ):
             raise ClaudeLedgerError()

@@ -202,6 +202,7 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "concept_card",
         "merged_vlm",
         "merged_vlm_primary",
+        "verification_primary",
     }
     known = role in roles and trigger in {
         "per_request",
@@ -210,7 +211,11 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "primary_vlm_route",
     }
     # Each primary role takes only its own label; every other role only the two fallbacks.
-    own = {"count": "primary_count_route", "merged_vlm_primary": "primary_vlm_route"}
+    own = {
+        "count": "primary_count_route",
+        "merged_vlm_primary": "primary_vlm_route",
+        "verification_primary": "primary_vlm_route",
+    }
     expected = known and (
         trigger == own[role] if role in own else trigger in {"per_request", "failure_rate_window"}
     )

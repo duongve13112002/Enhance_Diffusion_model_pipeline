@@ -8594,6 +8594,7 @@ class VerificationSettings(FrozenConfigModel):
 
 
 # Protocol-bound refusal texts (stable, searchable codes before the colon).
+GENERATION_CLAUDE_VERIFIER_CODE = "generation_claude_verifier"
 GENERATION_VERIFICATION_ESCALATION_PROTOCOL = (
     "generation_verification_escalation_protocol: claude.escalation.roles.verification "
     "with an enabled generation_pipeline needs verification.protocol 'observation_first_v1' "
@@ -9717,10 +9718,20 @@ class RuntimeSettings(FrozenConfigModel):
             return self
         if not self.policy.allow_cloud:
             raise ValueError("verification.provider_id claude-api requires policy.allow_cloud")
-        if claude is None or not claude.enabled or not claude_role:
+        # Generation verifies through the primary arm's window (decision 412), which needs no
+        # evaluation role; correction still verifies through ``claude.roles.verification``.
+        pipeline = self.generation_pipeline
+        arm_verifier = (
+            pipeline is not None
+            and pipeline.enabled
+            and claude is not None
+            and claude.escalation.allows("merged_vlm_primary")
+        )
+        if claude is None or not claude.enabled or not (claude_role or arm_verifier):
             raise ValueError(
                 "verification.provider_id claude-api requires claude.enabled and "
-                "claude.roles.verification.enabled"
+                "claude.roles.verification.enabled (or an enabled generation_pipeline with "
+                "the primary Haiku VLM arm)"
             )
         if selection.model_id != claude.model_id:
             raise ValueError("verification.model_id must equal claude.model_id for claude-api")
@@ -10278,14 +10289,65 @@ class RuntimeSettings(FrozenConfigModel):
                 "does not fit the VLM stage's per-slot context"
             )
 
-    def _validate_generation_pipeline_enabled(self) -> None:
-        """An enabled pipeline needs the planner, a Qwen verifier and a hosting profile.
+    def _validate_generation_claude_verifier(self) -> None:
+        """R3-GEN-VERIFIER-SELECT: a ``claude-api`` generation verifier is the primary arm's call.
 
-        Generation verifies with ``VisualVerifier.verify_generation_live``, whose provenance
-        is a Qwen observation, so ``verification.provider_id`` must be ``qwen``; a Claude
-        verifier is refused here instead of failing at the first job. The decision 248 Claude
-        verification escalation additionally needs the observation-first protocol. A standalone
-        profile other than the correction service cannot host the pipeline.
+        Fail-closed allowlist: every gate below must hold, else the profile is refused at load
+        instead of failing (or spending) at the first job. The route is the primary Haiku arm of
+        decision 412 (its window counts every call), never a fallback of the Qwen verifier.
+        """
+
+        selection = self.verification
+        claude = self.claude
+        # policy.allow_cloud and claude.enabled are refused earlier, for every Claude provider, by
+        # ``validate_verification_selection`` and the Claude block; this narrows the type only.
+        if claude is None:
+            raise ValueError(f"{GENERATION_CLAUDE_VERIFIER_CODE}: needs claude.enabled")
+        escalation = claude.escalation
+        if not escalation.allows("merged_vlm_primary"):
+            raise ValueError(
+                f"{GENERATION_CLAUDE_VERIFIER_CODE}: needs the primary Haiku VLM arm "
+                "(claude.escalation.roles.merged_vlm_primary and primary_vlm_arm)"
+            )
+        # The Qwen-first verification escalation (a second cloud route) is refused for a
+        # ``claude-api`` verifier by the existing "requires the local Qwen verifier" rule.
+        if selection.protocol != "observation_first_v1":
+            raise ValueError(
+                f"{GENERATION_CLAUDE_VERIFIER_CODE}: generation verification is "
+                "observation_first_v1 only"
+            )
+        if selection.model_id != escalation.model_id:
+            raise ValueError(
+                f"{GENERATION_CLAUDE_VERIFIER_CODE}: verification.model_id must equal "
+                "claude.escalation.model_id"
+            )
+        arm = escalation.primary_vlm_arm
+        assert arm.repair_attempts is not None
+        # The job's planning call, its repair and at least one verification call are all ledger
+        # calls of the one job.
+        needed_calls = (2 + arm.repair_attempts) * claude.attempts_per_call
+        if escalation.budget.max_calls_per_job < needed_calls:
+            raise ValueError(
+                f"{GENERATION_CLAUDE_VERIFIER_CODE}: claude.escalation.budget.max_calls_per_job "
+                "cannot hold the arm planning call, its repair and one verification call"
+            )
+        count = self.count_verification
+        if count is not None and count.enforcement.generation != "qualified_route":
+            # Decision 309: a Claude verifier never decides a COUNT row on its own status.
+            raise ValueError(
+                f"{GENERATION_CLAUDE_VERIFIER_CODE}: count_verification.enforcement.generation "
+                "must be qualified_route (a Claude verifier never attests a count alone)"
+            )
+
+    def _validate_generation_pipeline_enabled(self) -> None:
+        """An enabled pipeline needs the planner, a verifier and a hosting profile.
+
+        Generation verifies with ``VisualVerifier.verify_generation_live``. The verifier is the
+        profile's ``verification.provider_id``: ``qwen`` (the local default) or ``claude-api``,
+        which is accepted only as the primary arm's verification
+        (``_validate_generation_claude_verifier``). The decision 248 Claude verification
+        escalation additionally needs the observation-first protocol. A standalone profile other
+        than the correction service cannot host the pipeline.
         """
 
         pipeline = self.generation_pipeline
@@ -10293,8 +10355,8 @@ class RuntimeSettings(FrozenConfigModel):
             return
         if self.requirement_planner is None:
             raise ValueError("an enabled generation_pipeline requires the requirement_planner")
-        if self.verification.provider_id != "qwen":
-            raise ValueError("an enabled generation_pipeline requires the qwen verifier")
+        if self.verification.provider_id == "claude-api":
+            self._validate_generation_claude_verifier()
         if self.service_profile not in (None, "correction"):
             raise ValueError("generation_pipeline can only be hosted by the correction service")
         if (

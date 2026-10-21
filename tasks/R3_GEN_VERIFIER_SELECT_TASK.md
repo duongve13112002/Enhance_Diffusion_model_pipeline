@@ -1,0 +1,115 @@
+# R3-GEN-VERIFIER-SELECT: task file (worktree `r3-verifier-select`, branch `r3-verifier-select-20261021`, base `0f78256c`)
+
+R-261, R-236, R-237; decisions 315, 412, 423, 427, 429, 431, 439. Role: implementer, high risk (paid-call authorization, evidence binding). Attempt 1. Nothing committed (PM commits and orders the merge against `r3-bundle-ttl-20261021`). The full Step 0 (facts F1-F12, 18-row attack catalogue, plan) is in the PM-approved draft; the decisions it needed are below.
+
+## PM answers applied (Step 0 -> GO) and PM update
+| Q | Answer | Where |
+|---|---|---|
+| Q1 | new registry window, same pinned ledger | `claude_settings.AUTHORIZED_ARM_WINDOWS`: `"429"` ceiling 60 (decision 429, user quote in the comment). **PM update, decision 439** ("Tui tang han muc cho cai nay la 300 call cho tat ca nha"): `"439"` ceiling 300 added, `"429"` kept. The overlay and example use `authorizing_decision: '439'`; the PM sets `max_window_calls` (<= 300) at run time. The 14 calls left in 412 stay unused. |
+| Q2 | internal role `verification_primary` under `primary_vlm_route`, counted in `claude_arm_calls`, no new profile switch | `CLAUDE_PRIMARY_VERIFY_ROLE`, `CLAUDE_ARM_ROLES`; `allows()` maps it to the arm switch |
+| Q3 | no verifier repair | `repair_attempts("verification_primary") == 0`; the planner keeps `primary_vlm_arm.repair_attempts` |
+| Q4 | refuse `verifier_status` (+ existing `vlm` attest / `sam` refusals) with Claude; a primary report never attests | `_validate_generation_claude_verifier`; `GenerationCountGate.verifier_may_attest` |
+| Q5 | other VLM roles stay local Qwen; `count_reseed` stays a profile choice | follow-ups below |
+
+## What changed
+| File | Change | Evidence-hashed? |
+|---|---|---|
+| `src/image_correction/claude_settings.py` | role, arm-role set, label table (arm roles take only `primary_vlm_route`), `allows()` mapping, windows 429/439 | yes |
+| `src/image_correction/claude_call_ledger.py` | `_check_rows` and the reserve invariant use the arm-role set | yes |
+| `src/image_correction/claude_escalation.py` | arm roles: no per-request trigger, no window route, 0 repairs, no `record_local` | yes |
+| `src/image_correction/claude_visual_transport.py` | role Literal and call-id prefix `claude-primary-verify` | yes |
+| `src/image_correction/claude_client.py` | `spatial_evidence` also for `verification_primary` (**deviation from the plan, file is hashed**) | yes |
+| `src/image_correction/generation_verifier_route.py` (new) | `VerifierJobRecord`, local and Claude-arm sources, per-job session (transport closed in `finally`, ledger count read), refusing verifier, composition from settings (**deviation: composition lives here, `visual_composition.py` untouched**) | no |
+| `src/image_correction/generation_acceptance.py` | `GenerationCountGate.verifier_may_attest`; `CandidateVerdict.primary_verifier`; `_unlabelled_claude(primary=)` (an unescalated `claude-api` report binds only for a primary-arm gate); `_count_row_attested` never attests a primary report | no |
+| `src/image_correction/generation_pipeline_runtime.py` | `verifier_source`, per-job session in `accept`, no escalation on the cloud route, `verifier_record`, gate flag, `build_production_stages` chooses the source | no |
+| `src/image_correction/generation_pipeline.py` | `GenerationStages.verifier_record`, `_record_verifier` writes `record["verifier"]` in a `finally` | no |
+| `src/image_correction/config.py` | clamp replaced by `_validate_generation_claude_verifier`; claude branch of `validate_verification_selection` accepts generation + arm | yes |
+| `configs/overlays/claude-haiku-primary-verifier.example.yaml` (new) | verifier choice, `max_calls_per_job: 4`, window 439/300, `qualified_route` | no |
+| tests | new `test_generation_verifier_select.py` (58 tests); edits to `generation_pipeline_doubles.py`, `test_claude_arm_labels.py`, `test_claude_arm_ledger.py`, `test_claude_count_route.py`, `test_claude_arm_config.py`, `test_merged_vlm_escalation_config.py` (the two profile scans skip the new fragment overlay) | n/a |
+
+Found while testing (not in Step 0): `generation_acceptance` rejected every unescalated `claude-api` report (`verification_claude_unlabelled`, also in the verdict constructor), so the arm verifier would have failed closed on every candidate. Fixed with the primary-arm gate above; covered by `test_an_unescalated_claude_report_is_refused_unless_the_gate_names_the_primary_arm` and `test_a_primary_claude_verdict_is_marked_and_a_hand_built_unmarked_copy_is_refused`.
+
+Two validators I first added were removed as redundant (mutants survived because existing validators refuse the same state first): `policy.allow_cloud` and `claude.enabled` (`validate_verification_selection`, Claude block) and the Claude escalation-verification exclusion (existing rule "requires the local Qwen verifier"). The tests still pin both refusals.
+
+## Allow / refuse table (all tested in `test_generation_verifier_select.py`)
+| Case | Result |
+|---|---|
+| arm on + `claude-api` + allow_cloud + pinned ledger + model/protocol/timeout agree | loads; verifies through the double; call counted in the window; record written |
+| arm off (also beside `claude.roles.verification`), allow_cloud false, claude disabled, escalation verification on, protocol `full_payload_v06`, timeout below the client deadline, per-job cap too small, `verifier_status` | refused at load |
+| provider spellings (`Claude-API`, padded, non-breaking hyphen, fullwidth, `claude`, `gemini`, empty) | refused, never normalised |
+| request `allow_cloud` false, job not in the manifest | 0 calls, 0 ledger rows, window not opened, candidate unverified |
+| window spent, per-job cap hit, ledger path unpinned | later candidates unverified, no extra call |
+| Claude error/timeout/invalid | candidate unverified, Qwen transport never called, never a pass |
+| `same_model` under `trust_all` / `model` / `provider` | trusted / untrusted / untrusted |
+| count row with a primary Claude verifier | unverifiable (never satisfied), even with a qualified route |
+| two concurrent jobs, cancel mid-call, body error | own job ids, exact window total; transport closed every time |
+| windows 412/429/439 | accepted up to 60/60/300, refused above; unknown keys (411, 413, 428, 430, 438, 440, `0439`, `439 `) refused |
+| Qwen profile | unchanged: shared verifier, record `route: local` |
+| Hypothesis (derandomized `ci`, 40 examples) | loads iff arm, cloud, claude, no escalation verification, `observation_first_v1`, `qualified_route` all hold |
+
+## `record["verifier"]` (job.json)
+`provider_id`, `model_id`, `route` (`local` | `primary_cloud`), `verify_calls`, `reports`; cloud route adds `arm_id`, `authorizing_decision`, `ledger_calls` (ledger's own count, `None` if unreadable) and `refusal` when the job was refused. Absent when the stage keeps no record. `scripts/r3_e2e/preflight_check.py` untouched.
+
+## Worst-case Claude calls, 13 generation jobs (window profile `r3-gen-8gb-w4-haiku-verify.local.yaml`)
+`n.default: 2`, planner repair 1, `count_reseed` absent, `max_calls_per_job: 4`. Per job 1 plan + 1 repair + 2 verifies = 4; 13 jobs = **52** (39 without any repair). Window 412 has 14 left, so it needs the 429 (60) or 439 (300) window. With `count_reseed` each reseed candidate adds one call per job, capped at 4 per job by `max_calls_per_job` (later candidates stay unverified). The local profile still says `provider_id: qwen` (PM-owned); the PM flips it and sets the window to 439.
+
+## Commands and results
+- Focused regression run (claude_*, generation_acceptance/pipeline/verification/count_reseed/resume, verification_contracts, merged_vlm, config): 2300 passed in 191 s (before the 439 edit).
+- After the 439 edit: every test file that scans `configs/` (58 files) plus the new tests, `test_claude_arm_labels/ledger`, `test_claude_count_route`, `test_merged_vlm_escalation_config`: `9060 passed, 42 skipped in 790 s` (skips are Windows symlink/SIGTERM/profile-section skips). The new file alone: 58 passed before the 439 parametrization.
+- `ruff format --check` (15 changed files): `15 files already formatted`; `ruff check`: `All checks passed!`.
+- `mypy` (changed src modules, `--cache-dir` under `.tmp`): 0 findings in the 10 changed `src` files; the test modules carry 244 pre-existing findings in imported test files (not changed by this task).
+- All pytest runs through `test_slot.py`, `-n 2`, basetemp under `<worktree>/.tmp/verifier-select/`.
+
+## Mutants (scratch copy, focused tests, `-x`, `-n 2`)
+| # | Mutant | Result |
+|---|---|---|
+| M1 | arm switch not required at load | survived first (existing validator masked it), killed by `a1_arm_off_beside_the_evaluation_role` |
+| M2 | per-job cap not checked | killed (cap refusal test) |
+| M3 | session ignores job `allow_cloud` | killed |
+| M4 | `verifier_status` accepted with Claude | killed |
+| M5 | `verification_primary` takes the fallback labels | killed |
+| M6 | ledger skips the arm/window pairing for the role | killed |
+| M7 | transport not closed | killed |
+| M8 | COUNT row attested for a primary Claude report | survived first (vacuous test), killed by `test_a_qualified_route_attests_a_local_count_row_but_never_a_primary_claude_one` |
+| M9 | production gate always lets the verifier attest | killed |
+| M10 | unescalated Claude report always unlabelled | killed |
+Not mutated: Qwen fallback on Claude error (no fallback code exists; covered by `test_the_stages_never_reach_the_qwen_verifier_when_claude_fails`); the 439 registry row (covered by the registry and ceiling tests).
+
+## Configuration impact
+`verification.{provider_id,model_id,protocol,timeout_seconds,independence_scope}` (existing schema; the source clamp is removed); `claude.escalation.primary_vlm_arm.*` (existing; new registry keys 429, 439); `claude.escalation.budget.max_calls_per_job`, `policy.allow_cloud`, `count_verification.enforcement.generation` (existing, new cross-checks). New profile keys: none.
+
+## Configuration audit
+| Value / behaviour | Config path | Validation | Example / profile | Override + refusal tests | Class |
+|---|---|---|---|---|---|
+| generation verifier provider | `verification.provider_id` | Literal allowlist + `_validate_generation_claude_verifier` | new overlay; PM's `*-haiku-verify.local.yaml` | `test_the_arm_profile_with_the_claude_verifier_loads...`, `test_the_tracked_verifier_overlay_on_the_arm_profile_loads...`, spelling and arm-off refusals | configurable (allowlist protocol-bound) |
+| verifier model | `verification.model_id` | equals `claude.escalation.model_id` and `claude.model_id` | overlay | existing model-mismatch refusal; arm source identity check | configurable |
+| protocol | `verification.protocol` | `observation_first_v1` for Claude generation | overlay | `a9_protocol_full_payload` | protocol-bound |
+| deadline | `verification.timeout_seconds` | >= `claude.request_timeout_seconds` | overlay (120) | `test_a_non_default_timeout_is_accepted...`, `a9_timeout_below_client_deadline` | configurable |
+| trust | `verification.independence_scope` | existing Literal | overlay `trust_all` | three-scope test | configurable |
+| cloud permission | `policy.allow_cloud`, request `allow_cloud` | both required | overlay arm profile | `a1_policy_allow_cloud_false`; request-level 0-call tests | safety-bound |
+| arm window | `primary_vlm_arm.{authorizing_decision,arm_id,max_window_calls}` | key in the registry, ceiling <= registry, pinned ledger | overlay: 439 / 300 | accepted up to ceiling, refused above, unknown keys refused, ledger pin test | configurable under a safety-bound registry |
+| registry keys 429 (60), 439 (300) | `AUTHORIZED_ARM_WINDOWS` | source (user grants, quoted) | n/a | registry tests in `test_claude_arm_labels.py`, `test_claude_arm_ledger.py` | safety-bound (spend authorization) |
+| per-job / day / USD caps | `claude.escalation.budget.*` | existing; per-job cap must hold plan + repair + 1 verify | overlay `max_calls_per_job: 4` | cap-too-small refusal; per-job cap leaves candidates unverified | configurable |
+| repairs | `primary_vlm_arm.repair_attempts` | 0 or 1; planner only | overlay | `repair_attempts(verification_primary) == 0` test | capability-bound |
+| count enforcement | `count_verification.enforcement.generation` | `qualified_route` only with Claude; `vlm` attest / `sam` refused (existing) | overlay | `a11_count_verifier_status`; verdict test | safety-bound |
+| role name, call-id prefix, label table | source | closed vocabulary | n/a | label-pairing and ledger-pairing tests | protocol-bound |
+| record fields | `record["verifier"]` | closed keys | n/a | record tests | protocol-bound |
+Retained literals in the changed path: the arm-role set, the generation manifest mode `"generate"` (`ARM_GENERATION_MODE`), the refusal codes (protocol-bound); no `defect`.
+
+## Not run
+| Item | Reason |
+|---|---|
+| requalification of the 4 hashed-manifest evidence sets (`flux2_private_http`, `gemini_reference_smoke`, `images_edit_served_evidence`, `qwen21_qualification`) and the embedding smoke (`config.py` only) | `config.py` and five `claude_*` files are in their implementation manifests; recorded evidence stops binding; needs the GPU host/network; `r3-bundle-ttl-20261021` also edits `config.py`, so one requalification covers both |
+| GPU, live Claude, any network or paid call, credential read | out of scope; the Claude client is the labelled `ScriptedClaude` double |
+| full unit suite | worktree rule; Ubuntu CI is canonical |
+| Windows/Ubuntu CI dispatch | PM batches it |
+| `docs/note/R3-haiku-primary-arm.md`, `docs/note/README.md`, `implementation-notes.md`, `CLAUDE.md` + `AGENTS.md` (identical pair), `tasks/DECISIONS_INDEX.md` | docs are updated once at acceptance (decision 113); needed there: the primary arm now also verifies generation candidates (role `verification_primary`, windows 412/429/439), the 439 grant, the `record["verifier"]` fields, the overlay |
+
+## Follow-ups (Q5)
+Reference verification (`qwen_reference_verifier`), identity judge (`qwen_inline_judge`) and the SAM count concept conversion stay on local Qwen: separate tasks for the user's "every VLM role" rule. Correction's `claude-api` verifier rules are unchanged. `count_reseed` with the Claude verifier spends unplanned paid calls (ledger-bounded): a pre-run choice. The arm's day caps (decision 423: 30 a day) still pace a 52-call run over two days.
+
+## Handoff
+- **Current status:** implementation, tests, ruff, mypy and 10 mutants done; uncommitted in the worktree; docs pending acceptance.
+- **What was already done:** everything in "What changed"; the 439 update; the acceptance-gate fix.
+- **What the next agent must do:** review the delta; merge order against `r3-bundle-ttl-20261021` (PM); flip the PM-owned local profile to `claude-api` + window 439; update the docs listed under Not run once; requalify the four manifests and the embedding smoke once on the merged bytes.
+- **What must not be repeated:** raising the 412 ceiling (the ledger refuses it); a new profile switch (19 profiles); adding the redundant validators removed above; running the whole suite in the worktree.

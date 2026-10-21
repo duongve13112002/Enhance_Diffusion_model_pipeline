@@ -50,6 +50,7 @@ from tests.unit.test_requirement_runtime import _unused_async_qwen_context, _unu
 pytestmark = pytest.mark.usefixtures("no_network")
 
 OVERLAY = ROOT / "configs/overlays/claude-haiku-primary-arm.example.yaml"
+VERIFIER_OVERLAY = ROOT / "configs/overlays/claude-haiku-primary-verifier.example.yaml"
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
 MANIFEST = ROOT / "configs/evaluation/haiku-arm-jobs.example.json"
 ARM_ROLE = "merged_vlm_primary"
@@ -223,6 +224,12 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
         seen += 1
         if path == OVERLAY:
             assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": True}
+            continue
+        if path == VERIFIER_OVERLAY:
+            # A fragment applied after OVERLAY (R3-GEN-VERIFIER-SELECT): it names decision 439's
+            # window and never touches the arm switch.
+            assert ARM_ROLE not in block["escalation"]["roles"]
+            assert block["escalation"]["primary_vlm_arm"]["authorizing_decision"] == "439"
             continue
         assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": False}, path.name
         assert block["escalation"]["primary_vlm_arm"] == NULL_ARM, path.name

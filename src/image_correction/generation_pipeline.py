@@ -942,6 +942,14 @@ class GenerationStages(Protocol):
         cap_reasons: tuple[str, ...],
     ) -> GenerationAcceptanceResult: ...
 
+    def verifier_record(self, job_id: str) -> Mapping[str, Any] | None:
+        """The job's verifier identity and call counts so far, or ``None`` before any accept.
+
+        Written to ``record["verifier"]`` (R3-GEN-VERIFIER-SELECT) so a reader can tell which
+        verifier judged the job and how many calls it made without the run's arm file.
+        """
+        ...
+
     async def release(self, job_id: str) -> None:
         """Release everything the job's stages hold (leases, clients); always called."""
         ...
@@ -3181,13 +3189,26 @@ class GenerationPipelineService:
             # Candidates exist and no verdict does: unverifiable, never a pass (F1).
             run.caps.add(CAP_VERIFICATION_TIMEOUT)
             raise _UnverifiedError(CAP_VERIFICATION_TIMEOUT) from None
+        finally:
+            self._record_verifier(run)
         if result.job_id != run.job_id:
             raise StageFailureError("verdict_binding_mismatch")
         reseed = settings.count_reseed
         if reseed is not None and reseed.enabled:
-            result = await self._count_reseed(
-                run, plan, limits, prompt.generator_prompt, sent_images, items, accept_caps, result
-            )
+            try:
+                result = await self._count_reseed(
+                    run,
+                    plan,
+                    limits,
+                    prompt.generator_prompt,
+                    sent_images,
+                    items,
+                    accept_caps,
+                    result,
+                )
+            finally:
+                # Reseed rounds verify again, so their calls join the job's record.
+                self._record_verifier(run)
         ranking = [verdict_summary(item, rank) for rank, item in enumerate(result.ranked, 1)]
         run.record["ranking"] = ranking
         run.record["automatic_passes"] = list(result.automatic_passes)
@@ -3355,6 +3376,13 @@ class GenerationPipelineService:
             stopped = self._reseed_refusal(limits, result) or "max_rounds"
         document["stopped"] = stopped
         return result
+
+    def _record_verifier(self, run: _Run) -> None:
+        """Keep the verifier identity and its call counts in the job record (never removed)."""
+
+        document = self._stages.verifier_record(run.job_id)
+        if document is not None:
+            run.record["verifier"] = dict(document)
 
     def _reseed_refusal(
         self, limits: GeneratorLimits, result: GenerationAcceptanceResult
