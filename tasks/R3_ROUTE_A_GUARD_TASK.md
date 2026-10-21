@@ -4,7 +4,7 @@ Trivial: no. Role: implementer (Sonnet 5.5). Step 0 below is READ-ONLY work: thi
 
 ## Current status
 
-Frozen and stopped before call 1 (see "Freeze" below): prompt `concept_select_guard_pc_r1`, picks = relation `same`; Haiku pre-registration sha256 `9bf2098d7830c42ef22bb78dbbcb8f6afbd838708f54f5cdd668107a829cc10b`; set2 restore, embed, pool and the free Qwen 2B pass are done under the root `runs/`; no Claude call made. Waiting for: the PM's commit, one reviewer (file list below), then the paid go. Nothing committed by me.
+DONE, verdict FAIL (see "Haiku run result" after "Freeze"): the single paid run of job `d441-haiku-guard-set2` finished (122 calls, 0 repairs, 0 failures, USD 0.016466); 2 false matches of 70 (both `neg_truncated`) against a bar of 0; core recall 34/42 = 81.0% meets the >= 70% bar. Experimental arm (decision 440), never Qwen 2B evidence. Nothing running, GPU 0 MiB, nothing committed by me. Earlier status follows. Frozen and stopped before call 1 (see "Freeze" below): prompt `concept_select_guard_pc_r1`, picks = relation `same`; Haiku pre-registration sha256 `9bf2098d7830c42ef22bb78dbbcb8f6afbd838708f54f5cdd668107a829cc10b`; set2 restore, embed, pool and the free Qwen 2B pass are done under the root `runs/`; no Claude call made. Waiting for: the PM's commit, one reviewer (file list below), then the paid go. Nothing committed by me.
 
 Disclosure: while checking file layout I printed the first 2 rows of `queryset-set2.csv` (`s2-001`, `s2-002`, both `pos_alias`) after the prompt was chosen; they did not influence the prompt or the pick set, and no other set2 row was read (class counts and sha only, by script).
 
@@ -24,6 +24,44 @@ Qwen pass: the Qwen profile is needed under `configs/` (the loader refuses other
 Qwen pass result (done; 122 calls = the planned 122, 0 failed, 8 no-pool, 11 s startup; llama-server stopped, GPU 0 MiB; report-only, scored with the base pre-registration): verdict FAIL for Qwen 2B, as a local arm it is not the gate arm. 17/70 false matches (hypernym 7/30, sibling 1/24, easy 2/8, truncated 7/8); core recall 34/42 = 81.0% (alias 11/14, span 11/14, fold 7/8, typo 5/6; xling 6/10, article 8/8). This did not show that a frozen value must change: the frozen gate is the Haiku bar, Qwen was run only to give `claude-report --base-selections-dir` its input. Observation for the reviewer, not a change: Qwen falsely matches 7 of the 8 truncated negatives on set2, so truncation is the class to read first in the Haiku result. Evidence: root `runs/retrieval-eval/reports/concept-route-a-guard-set2/select-qwen/` (`selections.jsonl`, `manifest.json`) and `.../report-qwen/report.json`.
 
 Restored Qwen profile: root `configs/evaluation/r3-concept-route-a-vlm.local.yaml` stays in place until the PM removes it again (512 output tokens break the token sweep; the PM backup is untouched). The Haiku `claude-report` run does not need it.
+
+## Haiku run result (2026-10-22, PAID GO under decision 441, job `d441-haiku-guard-set2`)
+
+Pre-call checks passed: rolling-24 h consumed or held + 150 <= 350, profile sha equal to the pre-registered `a15226fd...7460`. Commands: `claude-select` (pre-registration `9bf2098d...c10b`, output `runs/retrieval-eval/reports/concept-route-a-guard-set2/select-haiku/`), then `claude-report --base-selections-dir .../select-qwen` (output `.../report-haiku/report.json`). One job, one run: no rerun, no cap raised, no frozen value changed, no stop.
+
+**Experimental arm (decision 440):** Haiku 5.5 with the guard prompt `concept_select_guard_pc_r1` is a labelled cloud arm. Its numbers are never Qwen 2B evidence and say nothing about the 8 GB default.
+
+**Verdict: FAIL** against the frozen gate, by `false_matches_above_bar` only. Core recall passes.
+
+| Gate item | Frozen bar | Result |
+|---|---|---|
+| False matches over 70 negatives | 0 | 2/70 = 2.86% (CP 95% 0.51%-8.72%) |
+| Core recall {alias, span, fold, typo} | >= 70% (>= 30/42) | 34/42 = 81.0% (CP 68.2%-90.2%) |
+| Failed calls | 0 | 0 |
+
+False matches by class: `neg_truncated` 2/8, `neg_hard_hypernym` 0/30, `neg_hard_sibling` 0/24, `neg_easy` 0/8. The guard removed the hypernym class (Qwen 7/30 on the same set) but not truncation.
+The two false matches (model reading, both relation `same`):
+- `s2-128` query `hòn trống` picked `Hòn Trống Mái`: the model called the query "a shortened form of the entry name".
+- `s2-129` query `áo tứ` picked `Áo tứ thân`: the model called it "a short, incomplete form ... written without the final word thân".
+Both are the truncated-name case: the model accepts the truncation as the same entity, so the guard (which checks the hypernym relation) does not target it. Qwen also false-matched both rows (and 5 more truncated rows).
+
+Recall by class, Haiku (Qwen in brackets): alias 10/14 (11/14), span 13/14 (11/14), fold 6/8 (7/8), typo 5/6 (5/6); outside the gate: xling 8/10 (6/10), article 8/8 (8/8). Misses are all `miss` (no pick), 0 wrong picks; fold and xling each contain one row whose gold is not in the pool (`gold_not_in_pool` 1).
+
+Calls, repairs, cost: 122 calls = the planned 122 (8 no-pool rows made no call), 122 parsed, 0 repairs, 0 failed, 0 API errors; ledger remaining of the key ceiling 228 of 350. USD settled 0.016466 (month to date 0.452176 of the 100.0 credit key `'2026-10'`; today 0.062988). Latency per call p50 1.78 s, p95 2.79 s, max 7.16 s, wall 231.8 s in total (Qwen on the same rows: p50 0.52 s); this is cloud call time, not the H200 budget.
+
+Side table (indirect: the sets and the prompts differ, v1 was the tuning set and set2 is frozen and untuned; two arms with different n, so no claim that one prompt is better):
+
+| Arm | Set | False matches | By class | Core recall |
+|---|---|---|---|---|
+| Haiku, prompt v01 | v1 | 1/86 (1.16%) | hypernym 1/24, sibling 0/40, easy 0/20, truncated 0/2 | 53/63 = 84.1% (core classes of v1 incl. alias 12/21) |
+| Haiku, guard Pc r1 | set2 | 2/70 (2.86%) | hypernym 0/30, sibling 0/24, easy 0/8, truncated 2/8 | 34/42 = 81.0% |
+| Qwen 2B, guard Pc r1 | set2 | 17/70 (24.3%) | hypernym 7/30, sibling 1/24, easy 2/8, truncated 7/8 | 34/42 = 81.0% |
+| Qwen 2B, v01 | v1 | 46/86 | hypernym 22/24, sibling 18/40, easy 4/20, truncated 2/2 | n/a here |
+| Qwen 2B, guard Pc r1 | v1 | 28/86 (6/24 hypernym) | see the iteration table above | see above |
+
+Reading: the guard cut Haiku's one v1 hypernym false match to 0/30 on set2 and cut Qwen's hypernym rate from 22/24 (v01, v1) to 7/30 (guard, set2); it did not fix truncated names. The truncated class had only 2 rows in v1 and 8 in set2, so the v1 baseline did not expose it. At 0/70 the bar would bound the true rate at about 4.2% (one-sided 95%); with 2/70 it is a clear miss of the frozen bar, and nothing in this run may be re-scored, re-cut or re-run under a new id.
+
+Reviewer P3 notes (guard-prereg-gemini.md) did not affect the run; none changed a frozen value.
 
 ### Files the reviewer must read (all paths from the root; nothing here is secret)
 
@@ -173,4 +211,4 @@ PM attention: (a) the standalone `service_profile: vlm` round-trip defect in `ro
 
 ## not_run
 
-Every Haiku call (`claude-select`, `claude-report`) and the side table against v1 Haiku; the reviewer pass; the decision-130 pre-mortem (not wanted, PM answer 5); commit. Done since the first stop: set2 restore, embed, pool, both pre-registrations, the Qwen pass and its report (above). Prompt revisions `_r2`, `_r3`: not needed.
+Nothing from the paid phase: `claude-select`, `claude-report` and the side table are done (FAIL; see "Haiku run result"). Still not run: a post-run reviewer pass over the result, ruff/mypy/tests (no code changed since `bcd786c3`), any further Claude call (the job id is single use; a truncation fix needs a new user decision and a new pre-registration); the reviewer pass before the call; the decision-130 pre-mortem (not wanted, PM answer 5); commit. Done since the first stop: set2 restore, embed, pool, both pre-registrations, the Qwen pass and its report (above). Prompt revisions `_r2`, `_r3`: not needed.
