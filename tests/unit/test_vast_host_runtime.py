@@ -542,6 +542,13 @@ HOST_FIELD_REFUSALS = [
     ("llama_build_jobs", 0, "llama_build_jobs"),
     ("llama_build_jobs", 257, "llama_build_jobs"),
     ("derived_profile.embedding_dtype", "int8", "embedding_dtype"),
+    ("derived_profile.embedding_gpu_id", 1, "embedding_gpu_id"),
+    ("derived_profile.embedding_gpu_id", -1, "embedding_gpu_id"),
+    ("derived_profile.embedding_gpu_id", True, "embedding_gpu_id"),
+    ("derived_profile.embedding_gpu_id", "0", "embedding_gpu_id"),
+    ("derived_profile.embedding_port", 80, "embedding_port"),
+    ("derived_profile.embedding_port", "8093", "embedding_port"),
+    ("derived_profile.embedding_port", 30010, "embedding_port must differ"),
     ("artifacts.qwen_snapshot_dir", "../escape", "relative to the project root"),
     ("artifacts.sdxl_manifest", "has space", "sdxl_manifest"),
     ("inputs.source_image", "/abs/x.png", "relative"),
@@ -1796,6 +1803,7 @@ def _context_for(profile_name: str, tmp_path: Path) -> tuple[HostProfile, dict[s
     args = argparse.Namespace(
         python=None,
         config="configs/dev.yaml",
+        embedding_config="configs/evaluation/vast-embedding.local.yaml",
         host_profile=f"configs/vast/{profile_name}",
     )
     return profile, vast_host._plan_context(profile, tmp_path, run_dir, args)
@@ -1825,6 +1833,41 @@ def test_profile_placeholder_names_all_match_the_pattern_and_the_context(
             for brace in re.findall(r"\{[^{}]*\}", token):
                 assert pattern.fullmatch(brace), (step.step_id, brace)
                 assert brace[1:-1] in context, (step.step_id, brace)
+
+
+@pytest.mark.parametrize("name", ["l40s-host.json", "rtx5090-host.json"])
+def test_the_embedding_plan_steps_take_the_rendered_embedding_service_profile(
+    name: str, tmp_path: Path
+) -> None:
+    """Only the embedding steps read the standalone `embedding` section; others keep `{config}`."""
+
+    profile, context = _context_for(name, tmp_path)
+    embedding_steps = {"plan-embedding-verify", "plan-embedding-smoke"}
+    seen = set()
+    for step in profile.steps:
+        tokens = vast_host.format_command(step.command, context)
+        if "--config" not in tokens:
+            continue
+        value = tokens[tokens.index("--config") + 1]
+        if step.step_id in embedding_steps:
+            seen.add(step.step_id)
+            assert value == context["embedding_config"] != context["config"]
+        elif "embedding" in step.step_id:
+            raise AssertionError(step.step_id)
+        else:
+            assert value == context["config"], step.step_id
+    assert seen == embedding_steps
+
+
+@pytest.mark.parametrize("key", ["embedding_dtype", "embedding_gpu_id", "embedding_port"])
+def test_a_missing_host_embedding_value_is_refused_not_defaulted(key: str) -> None:
+    raw = _raw()
+    del raw["derived_profile"][key]
+    with pytest.raises(VastHostError, match=key):
+        parse_host_profile(raw)
+    for shipped in ("l40s-host.json", "rtx5090-host.json"):
+        text = (ROOT / "configs/vast" / shipped).read_text(encoding="utf-8")
+        assert key in json.loads(text)["derived_profile"], shipped
 
 
 @pytest.mark.parametrize(

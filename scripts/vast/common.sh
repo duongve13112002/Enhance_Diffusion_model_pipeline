@@ -38,17 +38,24 @@ HELPER_MIN_PYTHON="3.10"
 # The pinned uv binary the python step unpacks (all caches stay below the project root).
 UV_BIN="${ROOT}/.cache/uv-bin/uv"
 
-# The derived profile name follows the host profile (configs/vast/<gpu>-host.json ->
-# configs/evaluation/vast-<gpu>.local.yaml) unless VAST_PROFILE_OUT is set explicitly.
+# The derived profile names follow the host profile (configs/vast/<gpu>-host.json ->
+# configs/evaluation/vast-<gpu>.local.yaml and vast-<gpu>-embedding.local.yaml, the embedding
+# service profile of decision 426) unless VAST_PROFILE_OUT / VAST_EMBEDDING_PROFILE_OUT is set.
 VAST_PROFILE_OUT_FIXED="${VAST_PROFILE_OUT:-}"
+VAST_EMBEDDING_PROFILE_OUT_FIXED="${VAST_EMBEDDING_PROFILE_OUT:-}"
 set_host_profile() {
   HOST_PROFILE="$1"
+  local base
+  base="$(basename "${HOST_PROFILE}" .json)"
   if [ -n "${VAST_PROFILE_OUT_FIXED}" ]; then
     VAST_PROFILE_OUT="${VAST_PROFILE_OUT_FIXED}"
   else
-    local base
-    base="$(basename "${HOST_PROFILE}" .json)"
     VAST_PROFILE_OUT="configs/evaluation/vast-${base%-host}.local.yaml"
+  fi
+  if [ -n "${VAST_EMBEDDING_PROFILE_OUT_FIXED}" ]; then
+    VAST_EMBEDDING_PROFILE_OUT="${VAST_EMBEDDING_PROFILE_OUT_FIXED}"
+  else
+    VAST_EMBEDDING_PROFILE_OUT="configs/evaluation/vast-${base%-host}-embedding.local.yaml"
   fi
 }
 set_host_profile "${HOST_PROFILE:-configs/vast/l40s-host.json}"

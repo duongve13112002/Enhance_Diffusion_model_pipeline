@@ -70,7 +70,8 @@ fi
 
 # No --phase: the helper runs the plan phase, or exactly the --only ids across phases.
 RUN_ARGS=(run-plan --project-root "${ROOT}" --host-profile "${HOST_PROFILE}"
-  --config "${VAST_PROFILE_OUT}" --python "${PY}")
+  --config "${VAST_PROFILE_OUT}" --embedding-config "${VAST_EMBEDDING_PROFILE_OUT}"
+  --python "${PY}")
 [ -z "${PHASE}" ] || RUN_ARGS+=(--phase "${PHASE}")
 [ -z "${RUN_ID}" ] || RUN_ARGS+=(--run-id "${RUN_ID}")
 [ -z "${DEADLINE}" ] || RUN_ARGS+=(--deadline-minutes "${DEADLINE}")
