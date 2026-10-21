@@ -749,6 +749,9 @@ def test_every_option_of_every_command_is_required() -> None:
         "preregister",
         "select",
         "report",
+        "claude-preregister",
+        "claude-select",
+        "claude-report",
     }
     for name, child in subparsers.choices.items():
         options = [a for a in child._actions if a.option_strings and a.dest != "help"]

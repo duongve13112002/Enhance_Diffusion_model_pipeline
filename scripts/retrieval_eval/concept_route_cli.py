@@ -54,6 +54,13 @@ def _utc() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
+def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
+    """Indented JSON with LF line ends on every platform (the tracked files are LF)."""
+
+    text = json.dumps(payload, ensure_ascii=False, indent=1) + "\n"
+    path.write_bytes(text.encode("utf-8"))
+
+
 def _parse_thresholds(value: str) -> list[float | None]:
     return [None if part.strip() == "none" else float(part) for part in value.split(",")]
 
@@ -76,6 +83,7 @@ def _add(parser: argparse.ArgumentParser, *names: str) -> None:
         "confidence": float,
         "max-false-matches": int,
         "min-core-recall": float,
+        "max-consecutive-failures": int,
         "ks": _parse_ints,
         "thresholds": _parse_thresholds,
     }
@@ -368,9 +376,7 @@ def command_pool(arguments: argparse.Namespace) -> dict[str, Any]:
         "thresholds": arguments.thresholds,
     }
     write_bound(output, RANKINGS_NAME, output_rows, meta)
-    (output / "report.json").write_text(
-        json.dumps({**meta, **report}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
-    )
+    _write_json(output / "report.json", {**meta, **report})
     return {
         arm: {"grid_rows": len(v["grid"]), "top1_errors": len(v["top1_errors"])}
         for arm, v in report.items()
@@ -433,7 +439,7 @@ def command_preregister(arguments: argparse.Namespace) -> dict[str, Any]:
         "inputs": _input_hashes(arguments, root),
         "tuning_set_notice": TUNING_NOTICE,
     }
-    output.write_text(json.dumps(prereg, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    _write_json(output, prereg)
     return {"k": k, "threshold": threshold, "sha256": sha256_bytes(output.read_bytes())}
 
 
@@ -595,21 +601,24 @@ def command_smoke(arguments: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def command_select(arguments: argparse.Namespace) -> dict[str, Any]:
-    root, items, concepts = _load_inputs(arguments)
-    prereg = route.load_preregistration(
-        inside(root, Path(arguments.preregistration)), arguments.preregistration_sha256
-    )
-    route.preregistration_bindings(
-        prereg, _input_hashes(arguments, root), route.SELECTION_PROMPT_SHA256
-    )
+def selection_plan(
+    arguments: argparse.Namespace,
+    items: Sequence[route.Item],
+    concepts: Sequence[route.ConceptText],
+    prereg: Mapping[str, Any],
+) -> tuple[
+    dict[str, dict[str, Any]],
+    list[tuple[str, str, Sequence[str]]],
+    dict[str, list[tuple[str, float]]],
+]:
+    """The ``no_pool`` records, the (item id, payload, wire ids) calls and the pools of a run."""
+
     rows, _ = load_restorations(Path(arguments.restorations_dir), items)
     rankings, _ = load_rankings(Path(arguments.pool_dir))
     by_id = {c.concept_id: c for c in concepts}
     k, threshold = prereg["pool"]["k"], prereg["pool"]["threshold"]
-    max_reason = prereg["selection"]["max_reason_characters"]
     records: dict[str, dict[str, Any]] = {}
-    calls = []
+    calls: list[tuple[str, str, Sequence[str]]] = []
     pools: dict[str, list[tuple[str, float]]] = {}
     for item in items:
         pool = route.pool_of(rankings["E2"][item.item_id], k, threshold)
@@ -628,6 +637,19 @@ def command_select(arguments: argparse.Namespace) -> dict[str, Any]:
             item, effective_text(item, rows[item.item_id]), pool, by_id
         )
         calls.append((item.item_id, user_text, route.wire_ids(len(pool))))
+    return records, calls, pools
+
+
+def command_select(arguments: argparse.Namespace) -> dict[str, Any]:
+    root, items, concepts = _load_inputs(arguments)
+    prereg = route.load_preregistration(
+        inside(root, Path(arguments.preregistration)), arguments.preregistration_sha256
+    )
+    route.preregistration_bindings(
+        prereg, _input_hashes(arguments, root), route.SELECTION_PROMPT_SHA256
+    )
+    records, calls, pools = selection_plan(arguments, items, concepts, prereg)
+    max_reason = prereg["selection"]["max_reason_characters"]
     results, meta = _run_calls(
         arguments,
         root,
@@ -759,9 +781,7 @@ def command_report(arguments: argparse.Namespace) -> dict[str, Any]:
     }
     output = inside(root, Path(arguments.output_dir), base=store_root(root) / "reports")
     output.mkdir(parents=True, exist_ok=False)
-    (output / "report.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
-    )
+    _write_json(output / "report.json", report)
     return {"verdict": report["verdict"], "gate": report["e3"]["gate"]}
 
 
@@ -864,6 +884,47 @@ def _parser() -> argparse.ArgumentParser:
         "preregistration",
         "preregistration-sha256",
         "selections-dir",
+        "output-dir",
+        inputs=True,
+    )
+    from . import concept_route_claude as claude
+
+    command(
+        "claude-preregister",
+        claude.command_claude_preregister,
+        "restorations-dir",
+        "pool-dir",
+        "vlm-profile",
+        "card-profile",
+        "base-preregistration",
+        "base-preregistration-sha256",
+        "job-id",
+        "max-consecutive-failures",
+        "output",
+        inputs=True,
+    )
+    command(
+        "claude-select",
+        claude.command_claude_select,
+        "restorations-dir",
+        "pool-dir",
+        "preregistration",
+        "preregistration-sha256",
+        "vlm-profile",
+        "card-profile",
+        "call-timeout-seconds",
+        "output-dir",
+        inputs=True,
+    )
+    command(
+        "claude-report",
+        claude.command_claude_report,
+        "restorations-dir",
+        "pool-dir",
+        "preregistration",
+        "preregistration-sha256",
+        "selections-dir",
+        "base-selections-dir",
         "output-dir",
         inputs=True,
     )

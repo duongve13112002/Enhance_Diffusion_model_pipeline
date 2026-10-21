@@ -185,8 +185,9 @@ def write_bound(
     manifest = {**meta, "file": file_name, "sha256": sha256_bytes(data), "lines": len(rows)}
     directory.mkdir(parents=True, exist_ok=False)
     (directory / file_name).write_bytes(data)
-    (directory / MANIFEST_NAME).write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8"
+    # Bytes, not write_text: Windows text mode would translate the newline into CRLF.
+    (directory / MANIFEST_NAME).write_bytes(
+        (json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode("utf-8")
     )
     return manifest
 

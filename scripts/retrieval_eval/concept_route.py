@@ -588,7 +588,8 @@ def load_preregistration(path: Path, expected_sha256: str) -> dict[str, Any]:
         data = path.read_bytes()
     except OSError:
         raise RouteError("the pre-registration file is missing") from None
-    if sha256_bytes(data) != expected_sha256:
+    # The tracked file is LF (.gitattributes); a Windows checkout may hold CRLF bytes.
+    if sha256_bytes(data.replace(b"\r\n", b"\n")) != expected_sha256:
         raise RouteError("the pre-registration does not match its sha256")
     loaded = json.loads(data.decode("utf-8"))
     if not isinstance(loaded, dict):
