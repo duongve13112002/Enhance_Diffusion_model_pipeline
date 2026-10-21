@@ -1,0 +1,64 @@
+{
+ "created_utc": "2026-10-21T16:03:15+00:00",
+ "pool": {
+  "arm": "E2",
+  "k": 1,
+  "threshold": 0.35,
+  "rule": "lowest k reaching the coverage target without a threshold, then the highest grid threshold that keeps the target at that k",
+  "hits": 57,
+  "trials": 63
+ },
+ "grids": {
+  "ks": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   8,
+   10
+  ],
+  "thresholds": [
+   null,
+   0.3,
+   0.35,
+   0.4,
+   0.45,
+   0.5,
+   0.55,
+   0.6,
+   0.65,
+   0.7
+  ]
+ },
+ "coverage_target": 0.9,
+ "pass_bar": {
+  "max_false_matches": 0,
+  "min_core_recall": 0.7,
+  "confidence": 0.95,
+  "gate_classes": [
+   "pos_exact",
+   "pos_alias",
+   "pos_fold"
+  ]
+ },
+ "selection": {
+  "prompt_id": "concept_select_harness_v01",
+  "prompt_sha256": "3b697673f589f55470ea6aa71751fe710b87a0361ef774884a8a65a42cf400ec",
+  "max_reason_characters": 300,
+  "local_attempts": 2,
+  "candidate_order": "pool score, highest first"
+ },
+ "inputs": {
+  "queryset_sha256": "faba269d430e4dea27800500f6a35cee4183447262a427596819185dc4a3b331",
+  "context_sha256": "dabecc7f476aa79517d3adf6af5a953db72b67f820cd49c2ef6bb6e6d9738bcd",
+  "window_sha256": "b376caca36fcc76c9435f73e83b365b6da0e3077b6f33325ab3bf5c86be86f8a",
+  "concept_texts_sha256": "49465364e3ba4750500f39f4d587300ca48694ccb4975fa3c967b495fd96558b",
+  "restorations_sha256": "77f7df39a3c8bf30a4245eded58b0bfa8e17b3553bc8fca9f7b85e4bbff56438",
+  "rankings_sha256": "9e8294ddcb1b56bce6aff1e16c194b291843b0c2017da69994fa5ee7429b26aa",
+  "vlm_profile_sha256": "e8469b2e86806d18933223c223799c3eb3a75c0f51e4f6842f33ca639c6dfdb1",
+  "vlm_stage": "planner"
+ },
+ "tuning_set_notice": "The 172 frozen queries were already used for the B1 cosine calibration and now also choose the pool; this is a tuning-set result and a held-out set is required before any claim counts."
+}
