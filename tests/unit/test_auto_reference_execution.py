@@ -595,7 +595,7 @@ def test_route_attempt_allocates_into_reviewed_support_and_assembly(tmp_path: Pa
     [
         ({"resolved": _resolved(cloud=True)}, "dropped_cloud_destination"),
         # The bundle expires one hour after NOW; a two-hour deadline crosses it (D4).
-        ({"deadline_monotonic": 1_000.0 + 7_200.0}, "dropped_rights_expiring"),
+        ({"deadline_monotonic": 1_000.0 + 7_200.0}, "dropped_bundle_ttl_insufficient"),
         ({"resolved": _resolved(total_reference_limit=0)}, "dropped_by_route_cap"),
     ],
 )

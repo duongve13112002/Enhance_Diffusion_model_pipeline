@@ -42,6 +42,7 @@ CORRECTION_UNLIFTABLE_CAPS: Final = frozenset(
         "reference_transfer_unsafe",
         "reference_subject_unresolved",
         "reference_rights_expiring",
+        "bundle_ttl_insufficient",
         "reference_not_usable",
         "cloud_references_forbidden",
         "negation_scope_unproven",

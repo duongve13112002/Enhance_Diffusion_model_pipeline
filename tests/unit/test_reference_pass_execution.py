@@ -742,7 +742,9 @@ def test_later_pass_rechecks_real_reference_horizon_and_lease_material(tmp_path:
     except AutoReferenceRevokedError:
         return
     assert expired is not None and not expired.bindings
-    assert all(item.outcome == "dropped_rights_expiring" for item in expired.overlay.allocations)
+    assert all(
+        item.outcome == "dropped_bundle_ttl_insufficient" for item in expired.overlay.allocations
+    )
 
 
 def test_whole_verification_admits_same_authority_carriers_without_expanding_editor_scope(

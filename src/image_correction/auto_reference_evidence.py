@@ -88,6 +88,7 @@ AllocationOutcome = Literal[
     "dropped_by_route_cap",
     "dropped_cloud_destination",
     "dropped_rights_expiring",
+    "dropped_bundle_ttl_insufficient",
     "dropped_binding_conflict",
     "dropped_unsafe_transfer_text",
 ]

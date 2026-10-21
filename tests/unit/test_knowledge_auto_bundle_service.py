@@ -127,6 +127,7 @@ def _dev_payload(project_root: Path) -> dict[str, Any]:
         max_keywords=4,
         max_age_seconds=600,
         min_rights_validity_seconds=60,
+        deadline_margin_seconds=5,
         principals={
             "correction_retrieval": {"api_key_file": SERVICE_KEY_FILE, "scopes": list(ALL_SCOPES)}
         },

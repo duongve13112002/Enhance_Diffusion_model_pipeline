@@ -51,6 +51,7 @@ def _auto(**updates: Any) -> dict[str, Any]:
         "max_keywords": 8,
         "max_age_seconds": 3600,
         "min_rights_validity_seconds": 3600,
+        "deadline_margin_seconds": 600,
         "principals": {
             "correction_retrieval": {"api_key_file": None, "scopes": ALL_SCOPES},
             "generation_retrieval": {"api_key_file": None, "scopes": ALL_SCOPES},

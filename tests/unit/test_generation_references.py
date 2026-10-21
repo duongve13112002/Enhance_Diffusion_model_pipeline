@@ -170,17 +170,33 @@ def test_a_cloud_route_receives_no_reference_and_caps_with_a_reason() -> None:
     assert allocate(optional, cloud=True).cap_reasons == ()
 
 
-def test_an_expiring_bundle_drops_every_reference_and_caps() -> None:
+def test_a_bundle_whose_age_limit_ends_first_drops_every_reference_and_caps() -> None:
+    """Runtime double: no entry's rights expire, so only the age limit can end the bundle."""
+
     specs, built = _four_keywords()
     material = material_for(built, keywords_for(specs))
     expires = built.bundle.expires_at
     for horizon in (expires, expires + timedelta(seconds=1)):
         result = allocate(material, horizon=horizon)
         assert result.references == ()
-        assert set(by_record(result).values()) == {"dropped_rights_expiring"}
-        assert result.cap_reasons == ("reference_rights_expiring",)
+        assert set(by_record(result).values()) == {"dropped_bundle_ttl_insufficient"}
+        assert result.cap_reasons == ("bundle_ttl_insufficient",)
     alive = allocate(material, horizon=expires - timedelta(seconds=1))
     assert len(alive.references) == 6 and alive.cap_reasons == ()
+
+
+def test_a_bundle_whose_entry_rights_end_first_stays_a_rights_expiry() -> None:
+    """Runtime double: true per-asset rights expiry keeps its own outcome and cap."""
+
+    specs = [("req-1", "cat", [Ref("cat-1", raw=0.9, expires_at=NOW + timedelta(seconds=500))])]
+    built = built_bundle(specs, max_age_seconds=10_000)
+    assert built.bundle.expires_at == NOW + timedelta(seconds=500)
+    result = allocate(
+        material_for(built, keywords_for(specs)), horizon=NOW + timedelta(seconds=500)
+    )
+    assert result.references == ()
+    assert set(by_record(result).values()) == {"dropped_rights_expiring"}
+    assert result.cap_reasons == ("reference_rights_expiring",)
 
 
 @pytest.mark.parametrize(
@@ -784,6 +800,7 @@ def test_every_cap_reason_is_an_allowlisted_protocol_name() -> None:
         "reference_transfer_unsafe",
         "reference_subject_unresolved",
         "reference_rights_expiring",
+        "bundle_ttl_insufficient",
         "cloud_references_forbidden",
         "reference_not_usable",
         "generator_reference_limit",
