@@ -60,6 +60,7 @@ from image_correction.config import (
     ConfigurationError,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
+    canonical_ip_host,
     correction_store_identity_payload,
     load_runtime_settings,
 )
@@ -770,7 +771,8 @@ def _dependency_origin(url: str) -> str:
         address = ipaddress.ip_address(parsed.hostname or "")
     except ValueError:
         return url_origin(url)
-    host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+    literal = canonical_ip_host(address)
+    host = f"[{literal}]" if address.version == 6 else literal
     return f"{parsed.scheme}://{host}:{parsed.port}"
 
 
