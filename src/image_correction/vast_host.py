@@ -466,6 +466,8 @@ class HostProfile:
     session: SessionPlan
     artifacts: Mapping[str, str]
     embedding_dtype: str
+    embedding_gpu_id: int
+    embedding_port: int
     inputs: Mapping[str, str]
     prompts: Mapping[str, str]
     llama_build_jobs: int
@@ -687,7 +689,11 @@ def parse_host_profile(raw: object) -> HostProfile:
     )
     session = _mapping(top["session"], "session", {"deadline_minutes", "cut_order"})
     artifacts = _mapping(top["artifacts"], "artifacts", set(ARTIFACT_KEYS))
-    derived = _mapping(top["derived_profile"], "derived_profile", {"embedding_dtype"})
+    derived = _mapping(
+        top["derived_profile"],
+        "derived_profile",
+        {"embedding_dtype", "embedding_gpu_id", "embedding_port"},
+    )
     capability = _text(gpu["compute_capability"], "gpu.compute_capability", r"\d+\.\d+")
     arch = _text(gpu["cuda_architecture"], "gpu.cuda_architecture", r"\d{2,3}")
     if arch != capability.replace(".", ""):
@@ -785,6 +791,21 @@ def parse_host_profile(raw: object) -> HostProfile:
     embedding_dtype = _choice(
         derived["embedding_dtype"], "derived_profile.embedding_dtype", EMBEDDING_DTYPES
     )
+    embedding_gpu_id = derived["embedding_gpu_id"]
+    gpu_count = _positive_int(gpu["gpu_count"], "gpu.gpu_count", maximum=64)
+    if (
+        isinstance(embedding_gpu_id, bool)
+        or not isinstance(embedding_gpu_id, int)
+        or not 0 <= embedding_gpu_id < gpu_count
+    ):
+        raise VastHostError(
+            "derived_profile.embedding_gpu_id must be a GPU index below gpu.gpu_count"
+        )
+    embedding_port = _port(derived["embedding_port"], "derived_profile.embedding_port")
+    if embedding_port in ports:
+        raise VastHostError(
+            "derived_profile.embedding_port must differ from the runtime_flags ports"
+        )
     artifact_paths = {
         key: _text(artifacts[key], f"artifacts.{key}", r"[A-Za-z0-9._/-]+") for key in ARTIFACT_KEYS
     }
@@ -912,6 +933,8 @@ def parse_host_profile(raw: object) -> HostProfile:
         ),
         artifacts=artifact_paths,
         embedding_dtype=embedding_dtype,
+        embedding_gpu_id=embedding_gpu_id,
+        embedding_port=embedding_port,
         inputs={key: _text(value, f"inputs.{key}") for key, value in inputs.items()},
         prompts={key: _text(value, f"prompts.{key}") for key, value in prompts.items()},
         llama_build_jobs=_positive_int(top["llama_build_jobs"], "llama_build_jobs", maximum=256),
@@ -1441,14 +1464,17 @@ def _replace_block_values(
 ) -> str:
     """Replace ``key: value`` lines of one top-level block, asserting each key matches once."""
 
-    begin = text.index(start)
-    stop = text.index(end, begin + len(start))
+    try:
+        begin = text.index(start)
+        stop = text.index(end, begin + len(start))
+    except ValueError as error:
+        raise VastHostError(f"profile block {start.strip()!r} was not found") from error
     block = text[begin:stop]
     for key, value in values.items():
         pattern = re.compile(rf"^{re.escape(indent)}{re.escape(key)}: .*$", re.MULTILINE)
         matches = list(pattern.finditer(block))
         if len(matches) != 1:
-            raise VastHostError(f"base profile key {key} matched {len(matches)} times")
+            raise VastHostError(f"profile key {key} matched {len(matches)} times")
         only = matches[0]
         block = block[: only.start()] + f"{indent}{key}: {value}" + block[only.end() :]
     return text[:begin] + block + text[stop:]
@@ -1495,12 +1521,13 @@ def render_vast_profile(
             ("sglang_port", flags.sglang_port),
             ("sglang_proxy_port", flags.sglang_proxy_port),
             ("vllm_port", flags.vllm_port),
+            ("embedding_port", profile.embedding_port),
         )
         if port == vlm_port
     )
     if clashing:
         raise VastHostError(
-            f"runtime_flags {clashing} equal the VLM port {vlm_port} of the base profile"
+            f"host ports {clashing} equal the VLM port {vlm_port} of the base profile"
         )
     chosen = model_id or profile.vlm.model_id
     try:
@@ -1555,19 +1582,105 @@ def render_vast_profile(
     text = _replace_block_values(
         text, "      artifact_hashes:\n", "      runtime: llama_cpp\n", hashes_values, "        "
     )
-    # User decision 222: the embedding model runs in the dtype the host profile names
-    # (bfloat16), a deliberate difference from dev.yaml (float16) listed in N079.
-    text = _replace_block_values(
-        text,
-        "\n  embedding:\n    provider: managed_local\n",
-        "\n    attention_implementation:",
-        {"dtype": profile.embedding_dtype},
-        "    ",
-    )
+    # The knowledge embedding block is a client of the embedding service (decision 426) and
+    # carries no dtype; the host's dtype lives in the service profile rendered below.
     profile_name = f"dev_vast_{profile.host_id.replace('-', '_')}"
     if text.count("\nprofile: dev_gemini_8gb\n") != 1:
         raise VastHostError("base profile name line did not match exactly once")
     return text.replace("\nprofile: dev_gemini_8gb\n", f"\nprofile: {profile_name}\n")
+
+
+_EMBEDDING_CLIENT_START = "\n  embedding:\n    provider: openai_embeddings\n"
+_EMBEDDING_CLIENT_END = "\n  embedding_service:\n"
+_EMBEDDING_CLIENT_URL = re.compile(r"^    - url: http://([^/:\s]+):(\d+)(?:/\S*)?$", re.MULTILINE)
+_EMBEDDING_CLIENT_KEY = re.compile(
+    r"^    service_api_key_file: (\./\.secrets/[A-Za-z0-9._-]+)$", re.M
+)
+
+
+def _embedding_client(base_text: str) -> tuple[int, str]:
+    """Port and key file of the base profile's loopback ``knowledge.embedding`` client."""
+
+    try:
+        begin = base_text.index(_EMBEDDING_CLIENT_START)
+        block = base_text[begin : base_text.index(_EMBEDDING_CLIENT_END, begin)]
+    except ValueError as error:
+        raise VastHostError("base profile has no openai_embeddings knowledge client") from error
+    urls = _EMBEDDING_CLIENT_URL.findall(block)
+    keys = _EMBEDDING_CLIENT_KEY.findall(block)
+    if len(urls) != 1 or len(keys) != 1:
+        raise VastHostError("base profile knowledge.embedding needs one loopback endpoint and key")
+    host, port = urls[0]
+    if host != LOOPBACK_HOST:
+        raise VastHostError("the knowledge embedding client must reach the loopback service")
+    return int(port), keys[0]
+
+
+def _single_match(pattern: str, text: str, label: str) -> re.Match[str]:
+    matches = list(re.finditer(pattern, text, re.MULTILINE))
+    if len(matches) != 1:
+        raise VastHostError(f"embedding service profile key {label} matched {len(matches)} times")
+    return matches[0]
+
+
+def render_vast_embedding_profile(service_text: str, base_text: str, profile: HostProfile) -> str:
+    """Derive the host's embedding service profile from ``configs/services/embedding.example.yaml``.
+
+    Decision 426 moved the embedding model out of ``dev.yaml`` into its own service, so the
+    host's dtype (user decision 222: bfloat16, a deliberate difference from the float16 of the
+    example, N079) lives in this standalone ``embedding`` section, not in the dev-derived
+    profile. Overrides, and nothing else: ``engine.dtype``; the GPU index (``gpu_ids`` and its
+    budget key); and the loopback pairing of an SSH-tunnelled service (decision 265: the tunnel
+    is the encrypted channel, the key stays required): ``api.bind_host`` loopback, the host
+    port, no remote bind, no service TLS, and the inbound key equal to the key file of the
+    base profile's knowledge client. The client port must equal the host port (refused otherwise).
+    """
+
+    if "\r\n" in service_text or "\r\n" in base_text:
+        raise VastHostError("base profiles must use LF line endings")
+    client_port, client_key = _embedding_client(base_text)
+    if client_port != profile.embedding_port:
+        raise VastHostError(
+            f"derived_profile.embedding_port {profile.embedding_port} differs from the "
+            f"knowledge client port {client_port} of the base profile"
+        )
+    gpu = str(profile.embedding_gpu_id)
+    text = _replace_block_values(
+        service_text,
+        "\nembedding:\n  engine:\n",
+        "\n  api:\n",
+        {"dtype": profile.embedding_dtype},
+        "    ",
+    )
+    ids = _single_match(r"^      gpu_ids: \[(\d+)\]$", text, "gpu_ids")
+    budget = _single_match(
+        r"^      gpu_vram_budget_bytes:\n        (\d+): (\d+)\n(?=      \w)",
+        text,
+        "gpu_vram_budget_bytes",
+    )
+    if ids.group(1) != budget.group(1):
+        raise VastHostError("embedding service profile gpu_ids and budget key disagree")
+    text = text.replace(ids.group(0), f"      gpu_ids: [{gpu}]", 1)
+    text = text.replace(
+        budget.group(0),
+        f"      gpu_vram_budget_bytes:\n        {gpu}: {budget.group(2)}\n",
+        1,
+    )
+    api_values = {
+        "bind_host": LOOPBACK_HOST,
+        "port": str(profile.embedding_port),
+        "allow_remote_bind": "false",
+        "inbound_api_key_file": client_key,
+    }
+    text = _replace_block_values(text, "\n  api:\n", "\n    tls:\n", api_values, "    ")
+    tls_values = {"mode": "none", "certificate_file": "null", "private_key_file": "null"}
+    text = _replace_block_values(
+        text, "\n    tls:\n", "\n    server_header_enabled:", tls_values, "      "
+    )
+    name = f"dev_vast_{profile.host_id.replace('-', '_')}_embedding"
+    if text.count("\nprofile: embedding_service_example\n") != 1:
+        raise VastHostError("embedding service profile name line did not match exactly once")
+    return text.replace("\nprofile: embedding_service_example\n", f"\nprofile: {name}\n")
 
 
 # ---------------------------------------------------------------------------------------
@@ -2121,8 +2234,13 @@ def _cmd_profile(args: argparse.Namespace) -> int:
     root = Path(args.project_root)
     base = resolve_in_root(root, args.base_config)
     output = resolve_in_root(root, args.output)
-    if output.parent.name != "evaluation" or not output.name.endswith(".local.yaml"):
-        raise VastHostError("generated profile must be configs/evaluation/*.local.yaml")
+    embedding_base = resolve_in_root(root, args.embedding_base_config)
+    embedding_output = resolve_in_root(root, args.embedding_output)
+    for generated in (output, embedding_output):
+        if generated.parent.name != "evaluation" or not generated.name.endswith(".local.yaml"):
+            raise VastHostError("generated profile must be configs/evaluation/*.local.yaml")
+    if output == embedding_output:
+        raise VastHostError("the dev-derived and embedding profiles need different output files")
     weights, projector = registry_weight_bytes(profile.vlm.model_id)
     physical = _physical_mib(profile, args)
     plan = plan_residency(
@@ -2130,11 +2248,20 @@ def _cmd_profile(args: argparse.Namespace) -> int:
     )
     if not plan["vlm_fits"]:
         raise VastHostError("the VLM estimate exceeds the VRAM cap; refusing to write a profile")
-    text = render_vast_profile(base.read_text(encoding="utf-8"), profile)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
+    base_text = base.read_text(encoding="utf-8")
+    # Both texts are rendered before either file is written: a refusal leaves no partial pair.
+    rendered = {
+        output: render_vast_profile(base_text, profile),
+        embedding_output: render_vast_embedding_profile(
+            embedding_base.read_text(encoding="utf-8"), base_text, profile
+        ),
+    }
+    for path, text in rendered.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
     print(f"wrote {args.output}")
+    print(f"wrote {args.embedding_output}")
     return 0
 
 
@@ -2182,6 +2309,7 @@ def _plan_context(
         "root": str(root),
         "run_dir": str(run_dir.relative_to(root).as_posix()),
         "config": args.config,
+        "embedding_config": args.embedding_config,
         "host_profile": args.host_profile,
         "build_jobs": str(profile.llama_build_jobs),
         "cuda_architecture": profile.gpu.cuda_architecture,
@@ -3902,6 +4030,12 @@ def build_parser() -> argparse.ArgumentParser:
     common(profile)
     profile.add_argument("--base-config", default="configs/dev.yaml")
     profile.add_argument("--output", default="configs/evaluation/vast-l40s.local.yaml")
+    profile.add_argument(
+        "--embedding-base-config", default="configs/services/embedding.example.yaml"
+    )
+    profile.add_argument(
+        "--embedding-output", default="configs/evaluation/vast-l40s-embedding.local.yaml"
+    )
     profile.set_defaults(func=_cmd_profile)
     steps = sub.add_parser("steps", help="Print the ordered step schedule")
     common(steps, gpu_inputs=False)
@@ -3919,6 +4053,9 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--dry-run", action="store_true")
     plan.add_argument("--run-id", default=None)
     plan.add_argument("--config", default="configs/evaluation/vast-l40s.local.yaml")
+    plan.add_argument(
+        "--embedding-config", default="configs/evaluation/vast-l40s-embedding.local.yaml"
+    )
     plan.add_argument("--python", default=None)
     plan.add_argument("--deadline-minutes", type=float, default=None)
     plan.add_argument("--session-start-file", default=".tmp/vast/session-start")

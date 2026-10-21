@@ -252,7 +252,9 @@ step_profile() {
   local py
   py="$(venv_python)"
   run "${py}" -B -m image_correction.vast_host profile --project-root "${ROOT}" \
-    --host-profile "${HOST_PROFILE}" --base-config configs/dev.yaml --output "${PROFILE_PATH}"
+    --host-profile "${HOST_PROFILE}" --base-config configs/dev.yaml --output "${PROFILE_PATH}" \
+    --embedding-base-config configs/services/embedding.example.yaml \
+    --embedding-output "${VAST_EMBEDDING_PROFILE_OUT}"
   make_dirs "${ROOT}/runs/vast"
   if [ "${DRY_RUN}" != "1" ]; then
     "${py}" -B -m image_correction.vast_host vram-plan --project-root "${ROOT}" \

@@ -52,6 +52,7 @@ from image_correction.vast_host import (
     parse_nvidia_smi_csv,
     plan_residency,
     probe_images,
+    render_vast_embedding_profile,
     render_vast_profile,
     resolve_in_root,
     run_plan,
@@ -71,6 +72,7 @@ assert _ORIGIN.is_relative_to(ROOT / "src"), "tests must import the worktree pac
 
 L40S_PROFILE = ROOT / "configs/vast/l40s-host.json"
 RTX5090_PROFILE = ROOT / "configs/vast/rtx5090-host.json"
+EMBEDDING_EXAMPLE = ROOT / "configs/services/embedding.example.yaml"
 
 # Format samples (not live recordings): index, name, memory.total, memory.used, driver, cc.
 L40S_ROW = "0, NVIDIA L40S, 46068, 1, 580.95.05, 8.9"
@@ -774,9 +776,161 @@ def test_derived_profile_changes_only_the_vlm_and_runtime_keys() -> None:
         "model_id",
         "checkpoint",
         "projector",
-        "dtype",
     }
+    # The dev-derived profile no longer touches the embedding client (decision 426): the host's
+    # dtype lives in the embedding service profile.
     assert changed <= allowed, changed - allowed
+
+
+# --------------------------------------------------------------------------------------
+# Host embedding service profile (decision 426 moved the model out of dev.yaml; decision 222)
+# --------------------------------------------------------------------------------------
+
+
+def _embedding_text() -> str:
+    return EMBEDDING_EXAMPLE.read_text(encoding="utf-8")
+
+
+def _load_embedding_text(tmp_path: Path, text: str) -> Any:
+    root = tmp_path / "project"
+    (root / "configs/evaluation").mkdir(parents=True)
+    shutil.copytree(ROOT / "configs/hosts", root / "configs/hosts")
+    shutil.copytree(ROOT / "configs/artifacts", root / "configs/artifacts")
+    target = root / "configs/evaluation/vast-embedding.local.yaml"
+    target.write_bytes(text.encode("utf-8"))
+    return load_runtime_settings(target, root).settings
+
+
+@pytest.mark.parametrize("path", [L40S_PROFILE, RTX5090_PROFILE])
+def test_committed_dev_and_embedding_example_render_the_host_embedding_service_in_bfloat16(
+    tmp_path: Path, path: Path
+) -> None:
+    """Drift guard: the committed dev.yaml and embedding example still render and load."""
+
+    profile = _profile(path)
+    example = load_runtime_settings(EMBEDDING_EXAMPLE, ROOT).settings.embedding
+    assert example is not None and example.engine.dtype == "float16"
+    rendered = _load_embedding_text(
+        tmp_path, render_vast_embedding_profile(_embedding_text(), _base_text(), profile)
+    )
+    service = rendered.embedding
+    assert service.engine.dtype == profile.embedding_dtype == "bfloat16"
+    assert tuple(service.engine.resources.gpu_ids) == (profile.embedding_gpu_id,)
+    assert service.engine.resources.gpu_vram_budget_bytes == {
+        profile.embedding_gpu_id: next(
+            iter(example.engine.resources.gpu_vram_budget_bytes.values())
+        )
+    }
+    assert (service.api.bind_host, service.api.port) == ("127.0.0.1", profile.embedding_port)
+    assert service.api.allow_remote_bind is False
+    assert service.api.tls.mode == "none"
+    client = load_runtime_settings("configs/dev.yaml", ROOT).settings.knowledge.embedding
+    assert str(service.api.inbound_api_key_file) == client.service_api_key_file
+    assert client.endpoints[0].url == f"http://127.0.0.1:{profile.embedding_port}/v1"
+    assert rendered.profile == f"dev_vast_{profile.host_id.replace('-', '_')}_embedding"
+
+
+def test_embedding_profile_changes_only_the_dtype_the_gpu_and_the_loopback_pairing() -> None:
+    old = _embedding_text().split("\n")
+    new = render_vast_embedding_profile(_embedding_text(), _base_text(), _profile()).split("\n")
+    assert len(old) == len(new)
+    changed = {
+        line.split(":", 1)[0].strip()
+        for before, line in zip(old, new, strict=True)
+        if before != line
+    }
+    # `port` is absent: the committed host port equals the example's (8093); the non-default
+    # test below proves the override.
+    assert changed == {
+        "profile",
+        "dtype",
+        "gpu_ids",
+        "0",
+        "bind_host",
+        "allow_remote_bind",
+        "inbound_api_key_file",
+        "mode",
+        "certificate_file",
+        "private_key_file",
+    }
+    assert "    dtype: bfloat16" in new and "    dtype: float16" in old
+
+
+def test_embedding_profile_takes_non_default_host_values(tmp_path: Path) -> None:
+    raw = _raw()
+    raw["gpu"]["gpu_count"] = 2
+    raw["derived_profile"] = {
+        "embedding_dtype": "float32",
+        "embedding_gpu_id": 1,
+        "embedding_port": 8094,
+    }
+    profile = parse_host_profile(raw)
+    base = _base_text().replace("http://127.0.0.1:8093/v1", "http://127.0.0.1:8094/v1", 1)
+    text = render_vast_embedding_profile(_embedding_text(), base, profile)
+    assert "      gpu_ids: [1]\n" in text and "        1: 6442450944\n" in text
+    assert "    port: 8094\n" in text and "    dtype: float32\n" in text
+    assert "dtype: bfloat16" not in text
+    service = _load_embedding_text(tmp_path, text).embedding
+    assert service.engine.dtype == "float32"
+    assert tuple(service.engine.resources.gpu_ids) == (1,)
+    assert service.api.port == 8094
+    with pytest.raises(VastHostError, match="differs from the knowledge client port 8093"):
+        render_vast_embedding_profile(_embedding_text(), _base_text(), profile)
+
+
+def _swap(text: str, old: str, new: str) -> str:
+    assert text.count(old) == 1, old
+    return text.replace(old, new)
+
+
+EMBEDDING_SERVICE_DRIFT = [
+    ("\nembedding:\n  engine:\n", "\nembedding_x:\n  engine:\n", "was not found"),
+    ("\n  api:\n", "\n  api_x:\n", "was not found"),
+    ("    dtype: float16\n", "    dtype_x: float16\n", "dtype matched 0 times"),
+    ("      gpu_ids: [3]\n", "      gpu_ids_x: [3]\n", "gpu_ids matched 0 times"),
+    ("        3: 6442450944\n", "        4: 6442450944\n", "disagree"),
+    ("    bind_host: 0.0.0.0\n", "    bind_x: 0.0.0.0\n", "bind_host matched 0 times"),
+    ("      mode: service\n", "      mode_x: service\n", "mode matched 0 times"),
+    ("\nprofile: embedding_service_example\n", "\nprofile: other\n", "name line"),
+]
+
+
+@pytest.mark.parametrize(("old", "new", "message"), EMBEDDING_SERVICE_DRIFT)
+def test_embedding_profile_refuses_a_drifted_service_profile(
+    old: str, new: str, message: str
+) -> None:
+    drifted = _swap(_embedding_text(), old, new)
+    with pytest.raises(VastHostError, match=message):
+        render_vast_embedding_profile(drifted, _base_text(), _profile())
+
+
+EMBEDDING_CLIENT_DRIFT = [
+    # The pre-decision-426 marker: a managed in-process embedding has no service to configure.
+    ("    provider: openai_embeddings\n", "    provider: managed_local\n", "no openai_embeddings"),
+    ("http://127.0.0.1:8093/v1", "http://127.0.0.1:8099/v1", "differs from the knowledge client"),
+    ("http://127.0.0.1:8093/v1", "http://10.0.0.5:8093/v1", "loopback"),
+    ("    service_api_key_file: ./.secrets/embedding-service.api-key\n", "", "one loopback"),
+]
+
+
+@pytest.mark.parametrize(("old", "new", "message"), EMBEDDING_CLIENT_DRIFT)
+def test_embedding_profile_refuses_a_base_profile_without_the_loopback_client(
+    old: str, new: str, message: str
+) -> None:
+    base = _base_text()
+    assert base.count(old) == 1, old
+    with pytest.raises(VastHostError, match=message):
+        render_vast_embedding_profile(_embedding_text(), base.replace(old, new), _profile())
+    with pytest.raises(VastHostError, match="LF"):
+        render_vast_embedding_profile(_embedding_text().replace("\n", "\r\n"), base, _profile())
+
+
+def test_dev_profile_render_refuses_a_missing_marker_with_a_named_error() -> None:
+    """A missing block is a named refusal, never a bare ``ValueError: substring not found``."""
+
+    drifted = _swap(_base_text(), "\nverification:\n", "\nverification_x:\n")
+    with pytest.raises(VastHostError, match="was not found"):
+        render_vast_profile(drifted, _profile())
 
 
 def test_profile_generator_accepts_the_registered_2b_override_and_refuses_the_rest() -> None:
@@ -1422,6 +1576,8 @@ def test_cli_profile_writes_only_below_configs_evaluation_local_yaml(
     (root / "configs/artifacts").parent.mkdir(parents=True)
     shutil.copytree(ROOT / "configs/artifacts", root / "configs/artifacts")
     shutil.copy2(ROOT / "configs/dev.yaml", root / "configs/dev.yaml")
+    (root / "configs/services").mkdir()
+    shutil.copy2(EMBEDDING_EXAMPLE, root / "configs/services/embedding.example.yaml")
     common = [
         "--project-root",
         str(root),
@@ -1432,15 +1588,38 @@ def test_cli_profile_writes_only_below_configs_evaluation_local_yaml(
     ]
     for bad in ("configs/dev.yaml", "configs/evaluation/vast.yaml", "../escape.local.yaml"):
         assert vast_host.main(["profile", *common, "--output", bad]) == 2
+    for bad in ("configs/services/embedding.example.yaml", "configs/evaluation/vast.local.yaml"):
+        # The embedding output must be a different configs/evaluation/*.local.yaml file.
+        assert (
+            vast_host.main(
+                [
+                    "profile",
+                    *common,
+                    "--output",
+                    "configs/evaluation/vast.local.yaml",
+                    "--embedding-output",
+                    bad,
+                ]
+            )
+            == 2
+        )
+    assert not (root / "configs/evaluation").exists()
     capsys.readouterr()
     before = (root / "configs/dev.yaml").read_bytes()
-    assert (
-        vast_host.main(["profile", *common, "--output", "configs/evaluation/vast-l40s.local.yaml"])
-        == 0
-    )
-    written = root / "configs/evaluation/vast-l40s.local.yaml"
-    assert b"\r\n" not in written.read_bytes()
+    argv = [
+        "profile",
+        *common,
+        "--output",
+        "configs/evaluation/vast-l40s.local.yaml",
+        "--embedding-output",
+        "configs/evaluation/vast-l40s-embedding.local.yaml",
+    ]
+    assert vast_host.main(argv) == 0
+    for name in ("vast-l40s.local.yaml", "vast-l40s-embedding.local.yaml"):
+        assert b"\r\n" not in (root / "configs/evaluation" / name).read_bytes()
     assert (root / "configs/dev.yaml").read_bytes() == before
+    embedding = (root / "configs/evaluation/vast-l40s-embedding.local.yaml").read_text("utf-8")
+    assert "\n    dtype: bfloat16\n" in embedding
 
 
 def test_cli_runtime_record_stays_below_runs(tmp_path: Path) -> None:
