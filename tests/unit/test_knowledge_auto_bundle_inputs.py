@@ -84,6 +84,7 @@ def test_every_knowledge_profile_declares_the_route_disabled(project_root: Path)
             "max_keywords",
             "max_age_seconds",
             "min_rights_validity_seconds",
+            "deadline_margin_seconds",
             "principals",
             "blobs",
         }, path
@@ -101,11 +102,12 @@ def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:
         0.75,
         2,
     )
-    assert (auto.max_keywords, auto.max_age_seconds, auto.min_rights_validity_seconds) == (
-        8,
-        3600,
-        3600,
-    )
+    assert (
+        auto.max_keywords,
+        auto.max_age_seconds,
+        auto.min_rights_validity_seconds,
+        auto.deadline_margin_seconds,
+    ) == (8, 7800, 7800, 600)
     assert set(auto.principals) == {"correction_retrieval", "generation_retrieval"}
     for principal in auto.principals.values():
         assert principal.api_key_file is None
@@ -117,8 +119,9 @@ def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:
         min_dense_cosine=-0.25,
         per_keyword_max_references=16,
         max_keywords=32,
-        max_age_seconds=1,
-        min_rights_validity_seconds=0,
+        max_age_seconds=31_536_000,
+        min_rights_validity_seconds=31_535_999,
+        deadline_margin_seconds=1,
         blobs={"max_blob_bytes": 1, "allowed_media_types": ["image/webp"]},
     )
     payload["knowledge"]["auto_bundle"]["principals"]["correction_retrieval"]["scopes"] = [
@@ -132,11 +135,12 @@ def test_dev_profile_values_and_a_full_override(project_root: Path) -> None:
         -0.25,
         16,
     )
-    assert (auto.max_keywords, auto.max_age_seconds, auto.min_rights_validity_seconds) == (
-        32,
-        1,
-        0,
-    )
+    assert (
+        auto.max_keywords,
+        auto.max_age_seconds,
+        auto.min_rights_validity_seconds,
+        auto.deadline_margin_seconds,
+    ) == (32, 31_536_000, 31_535_999, 1)
     correction = auto.principals["correction_retrieval"]
     assert correction.api_key_file == ".secrets/knowledge-service.key"
     assert correction.scopes == ("auto_bundles:read",)
@@ -207,8 +211,11 @@ def _drop(name: str) -> Mutation:
         (_auto_set(max_keywords=33), "one embedding batch"),
         (_auto_set(max_age_seconds=0), "greater than or equal to 1"),
         (_auto_set(min_rights_validity_seconds=-1), "greater than or equal to 0"),
+        (_auto_set(deadline_margin_seconds=0), "greater than or equal to 1"),
+        (_auto_set(deadline_margin_seconds="600"), "valid integer"),
         (_auto_set(fused_threshold=0.7), "Extra inputs are not permitted"),
         (_drop("max_age_seconds"), "declare every setting explicitly"),
+        (_drop("deadline_margin_seconds"), "declare every setting explicitly"),
         (
             _section_set("api", enable_index=False, enable_retrieval=False, enable_bundles=False),
             "requires the knowledge index, retrieval and bundle service",

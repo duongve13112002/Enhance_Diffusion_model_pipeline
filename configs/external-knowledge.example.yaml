@@ -296,8 +296,12 @@ knowledge:
     min_dense_cosine: 0.75
     per_keyword_max_references: 2
     max_keywords: 8
-    max_age_seconds: 3600
-    min_rights_validity_seconds: 3600
+    # A standalone service cannot see its clients' job deadlines. Set both lifetimes to at least the longest
+    # protected deadline of every client plus deadline_margin_seconds (largest tracked consumer, generate-then-
+    # correct: 7200 s + 4500 s + 600 s); a client logs dropped_bundle_ttl_insufficient for a shorter lifetime.
+    max_age_seconds: 12300
+    min_rights_validity_seconds: 12300
+    deadline_margin_seconds: 600
     principals:
       correction_retrieval:
         api_key_file: null

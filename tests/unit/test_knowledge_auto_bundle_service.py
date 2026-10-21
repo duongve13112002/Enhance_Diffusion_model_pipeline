@@ -116,6 +116,10 @@ def _dev_payload(project_root: Path) -> dict[str, Any]:
     payload = managed_knowledge_dev_payload(project_root)
     knowledge = payload["knowledge"]
     knowledge["embedding"]["dimensions"] = 3
+    # A standalone service holds no job deadline, so the short TTL below needs no sibling section
+    # (RuntimeSettings refuses a TTL at or below a local job deadline).
+    payload["generation_pipeline"] = None
+    payload["correction"] = None
     # Non-default values for every auto-bundle field, so each one is proven to flow.
     knowledge["auto_bundle"].update(
         enabled=True,
@@ -124,6 +128,7 @@ def _dev_payload(project_root: Path) -> dict[str, Any]:
         max_keywords=4,
         max_age_seconds=600,
         min_rights_validity_seconds=60,
+        deadline_margin_seconds=5,
         principals={
             "correction_retrieval": {"api_key_file": SERVICE_KEY_FILE, "scopes": list(ALL_SCOPES)}
         },

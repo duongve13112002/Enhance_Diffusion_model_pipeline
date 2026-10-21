@@ -616,6 +616,7 @@ knowledge:
     max_keywords: 8
     max_age_seconds: 3600
     min_rights_validity_seconds: 3600
+    deadline_margin_seconds: 600
     principals:
       correction_retrieval:
         api_key_file: null

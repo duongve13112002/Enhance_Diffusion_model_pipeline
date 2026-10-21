@@ -6038,6 +6038,10 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
     max_keywords: StrictInt = Field(ge=1, le=256)
     max_age_seconds: StrictInt = Field(ge=1, le=31_536_000)
     min_rights_validity_seconds: StrictInt = Field(ge=0, le=31_536_000)
+    # Headroom both lifetimes above must keep over the longest job deadline they protect
+    # (``RuntimeSettings.validate_auto_bundle_outlives_job_deadlines``). At least 1 because a
+    # lifetime equal to the horizon is already dropped (``expires_at <= horizon``).
+    deadline_margin_seconds: StrictInt = Field(ge=1)
     # One scoped identity per consumer (GEN-RETRIEVAL): a bundle is owned by the
     # principal that created it and is served to that principal only.
     principals: dict[str, KnowledgeServicePrincipalSettings]
@@ -11190,6 +11194,94 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("correction media types exceed what the knowledge service serves")
             if references.max_keywords > auto.max_keywords:
                 raise ValueError("correction keyword bound exceeds the knowledge keyword bound")
+        return self
+
+    @model_validator(mode="after")
+    def validate_auto_bundle_outlives_job_deadlines(self) -> RuntimeSettings:
+        """An auto-reference bundle must outlive every job deadline that feeds a horizon.
+
+        Generation allocation and correction auto-reference execution drop the whole set when
+        ``bundle.expires_at <= horizon`` (``dropped_bundle_ttl_insufficient`` when the age
+        limit caused it, ``dropped_rights_expiring`` when an entry's rights did). A bundle is
+        frozen inside the job (``frozen_at`` is not before the job start) and expires at the
+        earliest of ``frozen_at + max_age_seconds`` and the rights expiry of its entries, which
+        the service only selects when they last ``min_rights_validity_seconds`` past the
+        freeze. Every horizon is at most the job start plus the protected deadline, so both
+        lifetimes must reach that deadline plus ``deadline_margin_seconds`` (the margin also
+        covers the dispatch-time ``expiry_safety_margin_seconds`` of correction references).
+        The protected deadline is the generation job deadline, the correction job deadline, and
+        for generate-then-correct (the correction reuses the generation bundle and its attempts
+        run up to the correction job deadline after the generation job ends) their sum. The
+        runtime check itself is unchanged. A profile without the sibling section, or a
+        standalone knowledge service, has no local deadline to compare; the runtime check
+        reports ``dropped_bundle_ttl_insufficient`` there.
+        """
+
+        knowledge = self.knowledge
+        if knowledge is None or not knowledge.auto_bundle.enabled:
+            return self
+        auto = knowledge.auto_bundle
+        margin = auto.deadline_margin_seconds
+        deadlines: list[tuple[str, float]] = []
+        pipeline = self.generation_pipeline
+        if pipeline is not None:
+            generation = float(pipeline.deadlines.job_seconds)
+            after = (
+                pipeline.correction is not None and pipeline.correction.mode == "after_generation"
+            )
+            if after and self.correction is not None:
+                deadlines.append(
+                    (
+                        "generation_pipeline.deadlines.job_seconds + "
+                        "correction.service.job_timeout_seconds",
+                        generation + self.correction.service.job_timeout_seconds,
+                    )
+                )
+            else:
+                deadlines.append(("generation_pipeline.deadlines.job_seconds", generation))
+        if self.correction is not None:
+            deadlines.append(
+                (
+                    "correction.service.job_timeout_seconds",
+                    self.correction.service.job_timeout_seconds,
+                )
+            )
+            references = self.correction.references
+            if (
+                references is not None
+                and references.mode == "auto"
+                and margin < references.expiry_safety_margin_seconds
+            ):
+                raise ValueError(
+                    f"knowledge.auto_bundle.deadline_margin_seconds ({margin}) must be at "
+                    "least correction.references.expiry_safety_margin_seconds "
+                    f"({references.expiry_safety_margin_seconds:g}): a dispatch is refused "
+                    "inside that margin before the bundle expires"
+                )
+        if not deadlines:
+            return self
+        key, deadline = max(deadlines, key=lambda item: item[1])
+        required = deadline + margin
+        for field, value, effect in (
+            (
+                "max_age_seconds",
+                auto.max_age_seconds,
+                "the bundle would expire before the job horizon and every matched reference "
+                "set would be dropped as dropped_bundle_ttl_insufficient",
+            ),
+            (
+                "min_rights_validity_seconds",
+                auto.min_rights_validity_seconds,
+                "a selected reference could lose its rights before the job horizon and the "
+                "matched reference set would be dropped as dropped_rights_expiring",
+            ),
+        ):
+            if value < required:
+                raise ValueError(
+                    f"knowledge.auto_bundle.{field} ({value}) must be at least {key} "
+                    f"({deadline:g}) + knowledge.auto_bundle.deadline_margin_seconds "
+                    f"({margin}) = {required:g}: {effect}"
+                )
         return self
 
     @model_validator(mode="after")

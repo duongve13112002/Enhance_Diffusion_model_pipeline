@@ -3552,6 +3552,15 @@ class GenerationPipelineService:
             # E12: what was sent, dropped and why, digest-bound to this bundle.
             "reference_trim": reference_trim_of(bundle),
         }
+        if bundle.expires_at is not None and any(
+            item.outcome == "dropped_bundle_ttl_insufficient" for item in bundle.allocations
+        ):
+            # The service froze a bundle whose age limit ends before this job's horizon: the
+            # remote service profile cannot be checked at load, so the numbers are recorded.
+            run.record["retrieval"]["bundle_ttl"] = {
+                "bundle_expires_at": bundle.expires_at.isoformat(),
+                "horizon": horizon.isoformat(),
+            }
         # Only the kept references go on: enhancement, generation, acceptance and correction
         # never see a reference the verification dropped (R3-REF-VERIFY).
         return bundle, {item.blob_id: outcome.images[item.blob_id] for item in bundle.references}

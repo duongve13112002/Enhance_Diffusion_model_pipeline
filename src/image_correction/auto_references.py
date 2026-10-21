@@ -80,6 +80,7 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleEntry,
     AutoProjectionEntry,
     AutoReferenceBundle,
+    bundle_lapse,
 )
 from image_correction.qwen_client import InlineImageAttachment, QwenClientError
 from image_correction.reference_prompt_compiler import reference_subject
@@ -424,8 +425,10 @@ def allocate_references(
     if cloud_route:
         # D4: correction requests only local bundles, so no blob reaches a cloud editor.
         whole_set_drop = "dropped_cloud_destination"
-    elif bundle is not None and bundle.expires_at <= horizon:
-        whole_set_drop = "dropped_rights_expiring"
+    elif bundle is not None and (lapse := bundle_lapse(bundle, horizon)) is not None:
+        whole_set_drop = (
+            "dropped_bundle_ttl_insufficient" if lapse == "ttl" else "dropped_rights_expiring"
+        )
     elif cap == 0:
         whole_set_drop = "dropped_by_route_cap"
 

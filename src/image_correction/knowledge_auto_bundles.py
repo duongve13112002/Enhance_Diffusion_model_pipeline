@@ -1110,6 +1110,24 @@ def blob_ids_of(bundle: AutoReferenceBundle) -> frozenset[str]:
     return frozenset(entry.blob.blob_id for keyword in bundle.keywords for entry in keyword.entries)
 
 
+def bundle_lapse(bundle: AutoReferenceBundle, horizon: datetime) -> Literal["rights", "ttl"] | None:
+    """Why ``bundle`` does not outlive ``horizon``, or ``None`` when it does.
+
+    ``expires_at`` is the earlier of the age limit and the entries' rights expiry, so a lapse
+    is ``rights`` when some entry's own rights end at or before the horizon and ``ttl`` when
+    every entry outlives it and only the age limit (``max_age_seconds``) ends the bundle.
+    """
+
+    if bundle.expires_at > horizon:
+        return None
+    for keyword in bundle.keywords:
+        for entry in keyword.entries:
+            expiry = entry.rights.expires_at
+            if expiry is not None and expiry <= horizon:
+                return "rights"
+    return "ttl"
+
+
 def _evaluate_candidate(
     keyword: NormalizedKeyword,
     item: ScoredRetrievalRecord,
@@ -1477,6 +1495,7 @@ __all__ = [
     "SnapshotAuthorization",
     "blob_ids_of",
     "build_auto_reference_bundle",
+    "bundle_lapse",
     "derive_auto_projections",
     "destination_vlm_use",
     "editor_class_permits",

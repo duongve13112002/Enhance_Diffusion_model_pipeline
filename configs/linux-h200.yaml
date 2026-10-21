@@ -1019,8 +1019,10 @@ knowledge:
     min_dense_cosine: 0.75
     per_keyword_max_references: 3
     max_keywords: 8
+    # Both lifetimes reach max(generation job 3600 s, correction job 4800 s) + deadline_margin_seconds.
     max_age_seconds: 7200
     min_rights_validity_seconds: 7200
+    deadline_margin_seconds: 600
     principals:
       correction_retrieval:
         api_key_file: null

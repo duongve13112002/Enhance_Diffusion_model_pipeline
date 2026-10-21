@@ -169,7 +169,16 @@ def test_profile_c_is_e_with_generate_then_correct_and_loads(tmp_path: Path, tex
     assert correction is not None and correction.mode == "after_generation"
     assert correction.provider_profile_id in (resolved.settings.editor.openai_images_routes or {})
     raw_c, raw_e = yaml.safe_load(text_c), yaml.safe_load(text_e)
+    # Generate-then-correct reuses the generation bundle for a correction job that runs after the
+    # generation job, so the bundle lifetimes are the only other difference (R3-BUNDLE-TTL fix
+    # round 1): they must cover generation + correction job deadlines plus the margin.
+    lifetimes = ("max_age_seconds", "min_rights_validity_seconds")
+    auto_c, auto_e = raw_c["knowledge"]["auto_bundle"], raw_e["knowledge"]["auto_bundle"]
+    for key in lifetimes:
+        assert auto_c[key] > auto_e[key]
     for raw in (raw_c, raw_e):
         raw.pop("profile")
         raw["generation_pipeline"].pop("correction")
+        for key in lifetimes:
+            raw["knowledge"]["auto_bundle"].pop(key)
     assert raw_c == raw_e

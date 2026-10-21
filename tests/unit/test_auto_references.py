@@ -419,7 +419,8 @@ def test_per_keyword_limit_drops_extras() -> None:
         ({"capabilities": capabilities_double(0)}, "dropped_by_route_cap"),
         ({"total_reference_limit": 0}, "dropped_by_route_cap"),
         ({"cloud_route": True}, "dropped_cloud_destination"),
-        ({"horizon": BUILT.bundle.expires_at}, "dropped_rights_expiring"),
+        # The bundle ends at its age limit (frozen_at + max_age_seconds), not at an asset's rights.
+        ({"horizon": BUILT.bundle.expires_at}, "dropped_bundle_ttl_insufficient"),
     ],
 )
 def test_whole_set_drops_run_text_only_and_record_every_reference(

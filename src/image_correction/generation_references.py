@@ -56,6 +56,7 @@ from image_correction.knowledge_auto_bundles import (
     AutoProjectionEntry,
     AutoReferenceBundle,
     blob_ids_of,
+    bundle_lapse,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.merged_concept_evidence import MergedConceptEvidence, reference_outcome
@@ -80,6 +81,9 @@ AllocationOutcome = Literal[
     "dropped_unsafe_transfer_text",
     "dropped_subject_unresolved",
     "dropped_rights_expiring",
+    # The bundle's age limit (service max_age_seconds), not an entry's rights, ends before the
+    # job horizon (R3-BUNDLE-TTL).
+    "dropped_bundle_ttl_insufficient",
     "dropped_cloud_destination",
     "dropped_not_editor_input",
     # R3-REF-VERIFY (R-250): the VLM judged the reference against the original request.
@@ -145,6 +149,7 @@ _CAP_REASON_BY_OUTCOME: Final[Mapping[str, str]] = MappingProxyType(
         "dropped_unsafe_transfer_text": "reference_transfer_unsafe",
         "dropped_subject_unresolved": "reference_subject_unresolved",
         "dropped_rights_expiring": "reference_rights_expiring",
+        "dropped_bundle_ttl_insufficient": "bundle_ttl_insufficient",
         "dropped_cloud_destination": "cloud_references_forbidden",
         "dropped_not_editor_input": "reference_not_usable",
     }
@@ -762,8 +767,10 @@ def allocate_generation_references(
     if cloud_route:
         # D4/Q3: no blob of a local bundle reaches a cloud generator.
         whole_set_drop = "dropped_cloud_destination"
-    elif bundle.expires_at <= horizon:
-        whole_set_drop = "dropped_rights_expiring"
+    elif (lapse := bundle_lapse(bundle, horizon)) is not None:
+        whole_set_drop = (
+            "dropped_bundle_ttl_insufficient" if lapse == "ttl" else "dropped_rights_expiring"
+        )
     elif cap == 0:
         whole_set_drop = limit_reason
 

@@ -1716,8 +1716,12 @@ knowledge:
     min_dense_cosine: 0.75
     per_keyword_max_references: 2
     max_keywords: 8
-    max_age_seconds: 3600
-    min_rights_validity_seconds: 3600
+    # Both lifetimes must reach the longest protected job deadline plus deadline_margin_seconds (config
+    # validation refuses less). generation_pipeline.correction runs after_generation on this frozen bundle,
+    # so the protected deadline is generation job 7200 s + correction job 4500 s = 11700 s, plus 600 s.
+    max_age_seconds: 12300
+    min_rights_validity_seconds: 12300
+    deadline_margin_seconds: 600
     principals:
       correction_retrieval:
         api_key_file: null

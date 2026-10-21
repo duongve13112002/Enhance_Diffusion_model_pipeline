@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -1055,12 +1056,31 @@ def test_a_cloud_generator_gets_no_reference_from_the_retrieval() -> None:
     assert outcome.bundle.destination == "local"
 
 
-def test_an_expired_bundle_is_never_dispatched() -> None:
+def test_a_bundle_that_ends_before_the_horizon_is_never_dispatched_and_names_its_ttl() -> None:
+    """Runtime double of a remote service whose age limit is shorter than the job horizon."""
+
     keyword_set = _two_keywords()
     service = Service(_refs(keyword_set))
     outcome = _retrieve(keyword_set, lambda: _client(service), horizon=NOW.replace(year=2030))
+    assert outcome.bundle.status == "text_only" and outcome.images == {}
+    assert outcome.bundle.cap_reasons == ("bundle_ttl_insufficient",)
+    assert {item.outcome for item in outcome.bundle.allocations} == {
+        "dropped_bundle_ttl_insufficient"
+    }
+    # The service bundle stays bound to the record, so its expiry is evidence.
+    assert outcome.bundle.expires_at is not None
+
+
+def test_an_entry_rights_expiry_before_the_horizon_stays_a_rights_expiry() -> None:
+    keyword_set = _two_keywords()
+    cat, hat = (item.requirement_id for item in keyword_set.keywords)
+    soon = NOW + timedelta(seconds=500)
+    refs = {cat: [Ref("cat-1", raw=0.9, expires_at=soon)], hat: [Ref("hat-1", raw=0.85)]}
+    service = Service(refs)
+    outcome = _retrieve(keyword_set, lambda: _client(service), horizon=soon)
     assert outcome.bundle.status == "text_only"
     assert outcome.bundle.cap_reasons == ("reference_rights_expiring",)
+    assert {item.outcome for item in outcome.bundle.allocations} == {"dropped_rights_expiring"}
 
 
 def test_retrieval_refuses_a_disabled_mode_and_a_mismatched_keyword_set() -> None:
