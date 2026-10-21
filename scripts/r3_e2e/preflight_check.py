@@ -138,6 +138,7 @@ DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
         "dropped_unsafe_transfer_text": LOSS,
         "dropped_subject_unresolved": LOSS,
         "dropped_rights_expiring": LOSS,
+        "dropped_bundle_ttl_insufficient": LOSS,
         "dropped_not_editor_input": LOSS,
         "dropped_reference_unknown": LOSS,
         "dropped_reference_unverified": LOSS,

@@ -1146,6 +1146,16 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         _TESTS
         + "test_claude_escalation.py::test_per_key_day_ceiling_is_required_and_bounds_the_share",
     ),
+    # Decision 433 (R3-BUNDLE-TTL): both auto-bundle lifetimes must reach the longest protected job
+    # deadline plus this margin; the validator refuses less, runtime never reads the margin.
+    *_gates(
+        "config.KnowledgeAutoBundleSettings",
+        "deadline_margin_seconds",
+        "config.py|RuntimeSettings.validate_auto_bundle_outlives_job_deadlines",
+        _TESTS
+        + "test_auto_bundle_outlives_job.py::"
+        + "test_the_margin_is_a_profile_value_that_moves_the_boundary",
+    ),
     # Decisions 280, 313(d): a Vast-only generator is refused on a host that is not Vast.
     *_gates(
         "generation_registry.GenerationPipelineSettings",

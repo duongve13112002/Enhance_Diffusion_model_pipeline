@@ -181,12 +181,22 @@ def test_the_committed_client_example_loads_and_binds_the_listener_of_the_profil
     assert (loaded.api_key_file is None) == (listener.service.inbound_api_key_file is None)
 
 
-def test_the_correction_profile_differs_from_the_generator_only_profile_in_two_settings() -> None:
+def test_the_correction_profile_differs_from_the_generator_only_one_where_it_must() -> None:
+    """Differences: the correction block and the bundle lifetimes (R3-BUNDLE-TTL).
+
+    ``after_generation`` correction runs on the frozen bundle, so its lifetimes cover the
+    generation job (7200 s) plus the correction job (4500 s) plus the 600 s margin; the
+    generator-only profile covers the longer of the two plus the margin."""
+
     plain = yaml.safe_load((ROOT / "configs/evaluation/r3-gen-8gb.example.yaml").read_text("utf-8"))
     on = yaml.safe_load(
         (ROOT / "configs/evaluation/r3-gen-8gb-correction.example.yaml").read_text("utf-8")
     )
     assert on.pop("profile") != plain.pop("profile")
+    for profile, lifetime in ((on, 12_300), (plain, 7_800)):
+        auto_bundle = profile["knowledge"]["auto_bundle"]
+        assert auto_bundle.pop("max_age_seconds") == lifetime
+        assert auto_bundle.pop("min_rights_validity_seconds") == lifetime
     correction = on["generation_pipeline"].pop("correction")
     assert plain["generation_pipeline"].pop("correction")["mode"] == "off"
     assert (correction["mode"], correction["provider_profile_id"]) == (

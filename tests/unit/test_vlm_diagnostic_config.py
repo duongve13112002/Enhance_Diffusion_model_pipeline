@@ -96,6 +96,8 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         "r3-window-acceptance-qwen3.example.yaml",
         # Evaluation tools only (R3-E2E collector settings), not a profile.
         "r3-e2e-collector.example.yaml",
+        # Per-job preflight gate settings (R3-RUN-PREFLIGHT, scripts/r3_e2e/preflight_check.py).
+        "r3-preflight.example.yaml",
     }
     # Tool documents name their own schema (a runtime profile declares none): the SAM 3
     # dump/recount settings (R3-SAM-COUNT-SWEEP) and the live-run preflight profiles
