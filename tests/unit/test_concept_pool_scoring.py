@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import unicodedata
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -141,6 +143,51 @@ def test_the_spike_harness_calls_the_service_implementation() -> None:
     )
     ranked = [("a", 0.9), ("b", 0.1)]
     assert concept_route.pool_of(ranked, 2, 0.35) == scoring.pool_of(ranked, 2, 0.35)
+
+
+CONCEPT_TEXTS = (
+    Path(__file__).resolve().parents[2] / "evaluation-data/r3-concept-route-a/concept-texts-v1.csv"
+)
+
+
+def measured_rows() -> list[concept_route.ConceptText]:
+    digest = hashlib.sha256(CONCEPT_TEXTS.read_bytes()).hexdigest()
+    return concept_route.load_concept_csv(CONCEPT_TEXTS, digest)
+
+
+def test_the_service_texts_equal_the_measured_vector_texts_of_every_frozen_concept() -> None:
+    rows = measured_rows()
+    assert len(rows) == 27
+    assert [bool(row.short_description) for row in rows].count(True) == 16
+    for row in rows:
+        label, short = scoring.concept_texts(row.label, row.short_description, 300)
+        assert scoring.vector_texts(label, short) == row.vector_texts(), row.concept_id
+
+
+def test_a_longer_store_description_cuts_to_the_measured_first_sentence() -> None:
+    # The frozen rows hold the cut text; the store holds the whole description after it.
+    ended = [row for row in measured_rows() if row.short_description.endswith((".", "!", "?"))]
+    assert ended
+    for row in ended:
+        whole = f"{row.short_description} Một câu khác. Và thêm nữa."
+        label, short = scoring.concept_texts(row.label, whole, 300)
+        assert scoring.vector_texts(label, short) == row.vector_texts(), row.concept_id
+
+
+def test_an_empty_or_label_equal_description_has_no_second_vector() -> None:
+    assert scoring.concept_texts("Basenji", "", 300) == ("Basenji", "")
+    assert scoring.concept_texts("Basenji", "  BASENJI ", 300) == ("Basenji", "")
+    assert scoring.concept_texts("Basenji", "Basenji dog.", 300) == ("Basenji", "Basenji dog.")
+
+
+def test_label_and_description_are_nfc_cleaned_before_the_sentence_cut() -> None:
+    nfd = unicodedata.normalize("NFD", "Phở bò")
+    label, short = scoring.concept_texts(f" {nfd}\n", f"{nfd}  nóng .  Hai.", 300)
+    assert label == "Phở bò"
+    assert short == "Phở bò nóng ."
+    assert unicodedata.is_normalized("NFC", short)
+    nfc = scoring.concept_texts("Phở bò", "Phở bò nóng . Hai.", 300)
+    assert scoring.vector_texts(label, short) == scoring.vector_texts(*nfc)
 
 
 # Binding registry.

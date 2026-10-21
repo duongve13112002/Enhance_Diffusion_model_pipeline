@@ -87,7 +87,7 @@ Env for every command: root `.venv` python (`D:/Project_github/Enhance_Diffusion
 5. Done, tracked tests written and green (CPU, `test_slot.py -n 2`): `test_concept_pool_config.py`, `test_concept_pool_scoring.py` (scorer, registry, wire, pinned digest, Hypothesis `ci`), `test_concept_pool_service.py`, `test_auto_bundle_v3.py` (pure path, wire, digests, Hypothesis), `test_auto_bundle_v3_service.py` (real index, binding refusals, end-to-end with the real pool service), `test_knowledge_concept_pool_route.py`, `test_knowledge_concept_pool_composition.py`. Existing affected suites green: auto_bundle_service/auto_bundles, concept_wiring_config, concept composition/route, harness route tests (3 files), off-golden, reader inventory, json depth.
 6. Evidence-scope closure: `test_evidence_hash_scopes` failed for 5 scopes (the four new modules entered the import closure of `qwen21_qualification`, `images_edit_served_evidence`, `gemini_reference_smoke`, `flux2_private_http`); the four names were added to each sorted list; the test now passes (93 passed). This is the requalification trigger, see the list below.
 7. Mutants on a scratch copy, audit rows, requalification list, docs list, literals, research evidence table and handoff are below.
-8. Open risk to report: harness vectors used the description only when no alias line preceded it; the product uses it whenever the concept has one (assumption, no store snapshot available to compare).
+8. Open risk, resolved in fix round 1 (below): harness vectors used the description only when no alias line preceded it; the product keeps it whenever the concept has one (PM ruling), a documented and tested difference.
 
 ## Checks run (final bytes)
 
@@ -120,6 +120,26 @@ Driver `.tmp/r3-route-a-w1/run_mutants.py`, log `.tmp/r3-route-a-w1/mutants.log`
 
 Not mutated: the shared-pool composition, the route scope check and the config cross-field rules (each has a refusal test); named here so the omission is visible.
 
+## Fix round 1 (PM list: F1 scorer fidelity, P3-a)
+
+**PM ruling on F1 (P2, Sonnet; P3 informational, Gemini).** Keep the structured `item.description` as the source of vector 2. Do not copy the harness rule "no description when an alias line comes first": after the alias import (batch 2) Vietnamese concepts hold both, and that rule would drop their description vector. The measured vector set (label, label plus first description sentence) is what the structured path yields; the 27 frozen concepts hold a description in 16 rows and none in 11 (the frozen texts carry no alias vector), and the parity test shows the served texts equal the measured ones on all 27.
+
+Changes (`concept_pool_scoring.py`, `concept_pool_service.py`):
+- New `clean_text` (NFC, whitespace collapsed: the cleaning `knowledge_text_projection._clean` applies) and `concept_texts(label, description, max_characters)`. Both texts are cleaned before the first-sentence cut and the embedding.
+- Label-duplicate check, same comparison as the projection that produced the measured text (`_remember`: NFC then `casefold`, on the whole cleaned description against the cleaned label): equal means no second vector. The harness had no separate check; the projection dropped the `Description:` line and the harness then found no description.
+- `_build_catalogue` calls `concept_texts`; the pool wire `description` is the same short text.
+- The store refuses a non-NFC description at the contract (`a concept description must be NFC text`), so the service-level NFD input cannot occur today; the cleaning keeps service and projection equal if that rule loosens. NFD equality is therefore proven at the scorer level, and a service test pins the store refusal.
+
+New tracked tests: `test_alias_and_description_embed_exactly_the_label_and_the_first_description_sentence`, `test_a_description_equal_to_the_label_gives_one_vector` (3 spellings), `test_a_description_that_only_starts_with_the_label_still_gives_two_vectors`, `test_the_store_refuses_a_non_nfc_description_before_the_service_cleaning` (service); `test_the_service_texts_equal_the_measured_vector_texts_of_every_frozen_concept` (all 27 rows of `concept-texts-v1.csv`, 16 with a description), `test_a_longer_store_description_cuts_to_the_measured_first_sentence`, `test_an_empty_or_label_equal_description_has_no_second_vector`, `test_label_and_description_are_nfc_cleaned_before_the_sentence_cut` (NFD equals NFC vectors) (scorer).
+
+Checks (final bytes): `ruff format --check` on the 2 changed `src` and 2 changed test files: `4 files already formatted`; `ruff check`: `All checks passed!`; `mypy` on the 2 changed `src` files: `Success: no issues found in 2 source files`. Focused run through `test_slot.py -n 2`: scoring and service files 90 passed; the 10 affected files (new route-A tests, harness route tests, evidence scopes) 518 passed and 5 failed, all five test errors in my new tests (a wrong CSV loader call: 2; NFD or whitespace descriptions the store refuses: 3); corrected, then the two touched files rerun green (90 passed). The other eight files were not rerun (unchanged bytes).
+
+Mutants (scratch copy, focused tests, `-n 2 -x`; scratch removed): M11 replayed (same file as the changed build): killed. New: M13 label-equal description keeps a second vector, killed (`..._equal_to_the_label_gives_one_vector`); M14 no NFC cleaning, killed (scorer NFC test); M15 description dropped whenever present (the rejected alias-first rule), killed (alias+description test). M1-M10 and M12 target unchanged files and lines: replay `not_run`, superseded.
+
+**P3-a (binding store eviction across principals): residual, not fixed.** A per-principal cap is a new deployment value (decision 315: a profile field with a committed value, an overlay entry, a digest change, a refusal test), so it is not a one-line fix. Effect today: a burst by one principal can evict another's live binding; the other freeze then refuses with `concept_binding_unknown`, never a wrong grant. Sized by `binding_max_entries` (1024 in the overlay). Candidate follow-up: a `binding_max_entries_per_principal` profile field.
+
+**P3-b (floor skip in the validator trusts `concept_id`):** unchanged; bundles are digest-bound and service-created (reviewer: not an authorization break).
+
 ## `not_run`
 
 - Full suite: not run (worktree rule; the Ubuntu CI of the push is canonical).
@@ -139,7 +159,7 @@ Every row is code inspection of this worktree (documented behaviour of a library
 | 3 | Which harness pieces move into `src`? | `scripts/retrieval_eval/concept_route.py` (`first_sentence`, vector texts, `rank_concepts`, `pool_of`) and `concept_retrieval_service.py` restorer use | The pure scoring moved verbatim to `concept_pool_scoring.py`; the harness now delegates (`test_the_spike_harness_calls_the_service_implementation`); the restorer is used as `restore_prompt` and kept only when it reports `restored` | code inspection |
 | 4 | How do scopes, routes and identity compose? | `config.py` `KNOWLEDGE_AUTO_BUNDLE_SCOPES`, `knowledge_service_identity.py` `_SERVICE_ROUTES` (set equality check at import), `knowledge_api.py` `_require_service_scope` | A new route needs one scope in the set, one row in `_SERVICE_ROUTES` and the router's own `_require_service_scope` check; no new authentication path | code inspection |
 
-Open assumption (not measured): the harness vectors used the description only when no alias line preceded it; the product catalogue uses it for every concept that has one.
+Ruled in fix round 1: the harness vectors used the description only when no alias line preceded it; the product keeps the structured description for every concept that has one. On the 27 frozen concepts both give the same vector texts (parity test); they differ only for a concept with both an alias line and a description, a case the 27 rows do not exercise.
 
 ## Allowlist invariant and item 10
 
@@ -211,5 +231,5 @@ Every one of these hashes changed, so each existing evidence report bound to the
 - **What was already done:** all items above; changed files: 11 `src` modules (4 new), 4 evidence hash lists, `scripts/retrieval_eval/concept_route.py`, 13 profiles, 1 overlay, 7 new test files, this task file.
 - **What the next agent must do:** review the delta once (decision 112); at acceptance update the docs in the list above; rerun the evidence reports in the requalification list when they are next cited; W2 (generation stage that calls the pool and sends v3 keywords) and W3 (preflight, rerun profile) remain.
 - **What must not be repeated:** the mutant set, the scope-closure check and the profile sweep (all recorded here). Note for W2: a v3 freeze fails with `concept_binding_unknown` after a service restart or after `binding_ttl_seconds`; the caller must report that as an explicit route-A failure and call the pool again, never fall back to a cosine keyword silently.
-- **Open assumption:** the measured harness used the concept description only when no alias line preceded it; the product catalogue uses it whenever present. Not measured, no store snapshot here.
+- **Open assumption:** none on the vector texts after fix round 1. Residual: a concept with an alias line and a description (after the alias import) has two vectors in the service and had one in the harness; no measurement covers that case.
 - **Git:** nothing committed or pushed (brief).

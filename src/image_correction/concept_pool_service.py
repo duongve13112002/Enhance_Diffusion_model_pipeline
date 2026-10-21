@@ -47,9 +47,9 @@ from image_correction.concept_pool_contracts import (
     query_sha256,
 )
 from image_correction.concept_pool_scoring import (
+    concept_texts,
     pool_of,
     rank_concepts,
-    short_description,
     vector_texts,
 )
 from image_correction.concept_pool_stack import restore_prompt
@@ -348,15 +348,16 @@ class ConceptPoolService:
                 rights_class_uses=self._retrieval.rights_class_uses,
             )
             identity = await self._embedder.identity()
-            shorts = {
-                item.concept_id: short_description(
-                    item.description, self._settings.description_max_characters
+            cleaned = {
+                item.concept_id: concept_texts(
+                    item.name, item.description, self._settings.description_max_characters
                 )
                 for item in catalogue.concepts
             }
+            shorts = {concept_id: short for concept_id, (_, short) in cleaned.items()}
             texts = {
-                item.concept_id: vector_texts(item.name, shorts[item.concept_id])
-                for item in catalogue.concepts
+                concept_id: vector_texts(label, short)
+                for concept_id, (label, short) in cleaned.items()
             }
             unique = sorted({text for group in texts.values() for text in group})
             embedded = await self._embedder.embed_documents(unique)

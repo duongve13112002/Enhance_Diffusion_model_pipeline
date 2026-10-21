@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Final
 
@@ -50,6 +51,31 @@ def short_description(description: str, max_characters: int) -> str:
     """The first sentence of a concept description (empty when it has none)."""
 
     return first_sentence(description, max_characters)
+
+
+def clean_text(value: str) -> str:
+    """NFC with collapsed whitespace: the cleaning ``knowledge_text_projection`` applies."""
+
+    return " ".join(unicodedata.normalize("NFC", value).split())
+
+
+def _folded(value: str) -> str:
+    return unicodedata.normalize("NFC", value).casefold()
+
+
+def concept_texts(label: str, description: str, max_characters: int) -> tuple[str, str]:
+    """The cleaned label and the short description that gets its own vector (``""``: none).
+
+    Both texts are NFC-cleaned before the first-sentence cut, as in the snapshot text the harness
+    measured. A description that equals the label under the projection's fold (NFC, casefold) is
+    dropped there and gets no second vector here either.
+    """
+
+    clean_label = clean_text(label)
+    clean_description = clean_text(description)
+    if _folded(clean_description) == _folded(clean_label):
+        return clean_label, ""
+    return clean_label, short_description(clean_description, max_characters)
 
 
 def vector_texts(label: str, short: str) -> tuple[str, ...]:
@@ -96,6 +122,8 @@ def pool_of(
 __all__ = [
     "DESCRIPTION_MARK",
     "PoolScoringError",
+    "clean_text",
+    "concept_texts",
     "first_sentence",
     "pool_of",
     "rank_concepts",

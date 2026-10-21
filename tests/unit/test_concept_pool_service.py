@@ -245,6 +245,57 @@ async def test_the_catalogue_embeds_each_unique_vector_text_once_as_a_document(
     )
 
 
+async def embedded_texts(project_tmp: Path, records: list[Any], **changes: Any) -> set[str]:
+    item = Harness(project_tmp, **changes)
+    item.records = records
+    try:
+        await item.ready()
+        (calls,) = item.embedder.document_calls
+    finally:
+        await item.service.close()
+    return set(calls)
+
+
+def single_concept(
+    label: str, description: str | None, aliases: dict[str, str] | None = None
+) -> list[Any]:
+    return [
+        wrap(concept_payload("c-one", label, description=description, aliases=aliases), "c-v1"),
+        *simple_records("c-one", label, asset_id="asset-one")[1:],
+    ]
+
+
+async def test_alias_and_description_embed_exactly_the_label_and_the_first_description_sentence(
+    project_tmp: Path,
+) -> None:
+    # The PM ruling: the structured description is the source, an alias line never removes it.
+    records = single_concept("Basenji", "A barkless dog. It yodels.", {"en": "Congo dog"})
+    texts = await embedded_texts(project_tmp, records)
+    assert texts == {"Basenji", "Basenji\nDescription: A barkless dog."}
+
+
+def test_the_store_refuses_a_non_nfc_description_before_the_service_cleaning() -> None:
+    # The NFC cleaning of the vector texts (scorer tests) can only see NFC from this store; it
+    # keeps the service equal to the projection if that store rule ever loosens.
+    with pytest.raises(ValueError, match="NFC"):
+        single_concept("Phở bò", unicodedata.normalize("NFD", "Món phở bò nổi tiếng."))
+
+
+@pytest.mark.parametrize("description", ["Phở bò", "PHỞ BÒ", "phở bò"])
+async def test_a_description_equal_to_the_label_gives_one_vector(
+    project_tmp: Path, description: str
+) -> None:
+    texts = await embedded_texts(project_tmp, single_concept("Phở bò", description))
+    assert texts == {"Phở bò"}
+
+
+async def test_a_description_that_only_starts_with_the_label_still_gives_two_vectors(
+    project_tmp: Path,
+) -> None:
+    texts = await embedded_texts(project_tmp, single_concept("Phở bò", "Phở bò nóng."))
+    assert texts == {"Phở bò", "Phở bò\nDescription: Phở bò nóng."}
+
+
 async def test_the_pool_is_the_top_k_at_or_above_t_and_k_is_a_profile_value(
     project_tmp: Path,
 ) -> None:
