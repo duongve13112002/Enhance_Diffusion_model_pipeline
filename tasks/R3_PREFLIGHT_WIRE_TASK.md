@@ -101,13 +101,56 @@ Decisions inside the approval: a cloud block with a refusal always FAILs; the le
 
 No retained literal is a `defect`.
 
-### Phase 2 (not started)
+Phase 1 was committed by the PM as `0b973036`; W2 `e604ffbf` was merged onto it as `3f4c4a06` (clean). Phase 2 is section 9.
 
-Waits for the PM's word that W2 is frozen. It adds `route_a` to `CHECKS`, imports `OUTCOMES`, `EVIDENCE_CLASS`, `ROUTE_PRIMARY_CLOUD` from `generation_concept_selection`, reads `asset_ids` (picked candidate) and `bound_assets` (keyword row), applies the Q3 outcome policy, and tests with the real `as_record()` output and the 6 corrupted variants. `ProfileView` gets a `route_a` field then.
+## 9. Phase 2: the `route_a` check (on `3f4c4a06`, uncommitted)
+
+### Changes (no `src`, no `tool_config.py`)
+
+| File | Change |
+|---|---|
+| `scripts/r3_e2e/preflight_check.py` | `CHECKS` gets `route_a`; `RouteAProfile` + `ProfileView.route_a` + `route_a_profile(resolved)` (reads `generation_pipeline.retrieval.concept_selection`, `None` when the pipeline or the stage is absent); `_NotApplicableError` (the check reports `status: not_applicable` with a reason); `check_route_a` and its helpers; `PreflightConfig.route_a_accepted_outcomes` (distinct, each a code of `OUTCOMES`); module docstring |
+| `configs/evaluation/r3-preflight.example.yaml` | new required key `route_a_accepted_outcomes` (the Q3 policy) with comments |
+| `tests/unit/test_r3_e2e_preflight_route_a.py` (new, 83 cases) | blocks built from the real `ConceptSelectionJobRecord`/`KeywordSelectionRecord.as_record()` and checked with `parse_record`; profile built from the real `GenerationConceptSelectionSettings` (tracked overlay) |
+| `tests/unit/test_r3_e2e_preflight.py` | `CONFIG_TEXT` has the new key; the all-pass test expects `route_a: not_applicable` |
+
+Reason codes (check `route_a`): `route_a_unexpected` (block present with the stage off or on an edit job), `route_a_block_missing`, `route_a_record_invalid` (schema refusal; only location and pydantic error type are listed, never the input), `route_a_stage_failed`, `route_a_refused`, `route_a_profile_mismatch` (fields named), `window_mismatch`, `route_a_keyword_failed` (outcome outside the policy), `calls_over_cap`, `ledger_unreadable`, `calls_undercounted`, `field_inconsistent` (reasons: called row without a reply, empty pool that was called, pick without the picked outcome or the reverse, pick without a pool digest), `pick_relation_mismatch`, `pick_outside_pool`, `outcome_unknown`, `asset_outside_pick`, `bound_asset_not_sent`. The pick-in-pool and unknown-outcome scans read the raw rows first, so they get their own codes instead of the schema's generic refusal.
+
+The six PM variants, each end to end through `evaluate` with the whole run FAILing on exactly that one finding: pick not in pool -> `pick_outside_pool`; wrong `arm_id` -> `window_mismatch`; block missing, stage on -> `route_a_block_missing`; `calls_dispatched` below the rows and the ledger -> `calls_undercounted`; a bound asset outside the pick (and inside the sent bundle) -> `asset_outside_pick`; unknown outcome -> `outcome_unknown`. The good block PASSes (whole verdict PASS).
+
+Decisions inside the approval (reasoned, not asked):
+- Q3 policy is a profile value, `route_a_accepted_outcomes` (decision 315: no source constant for a user-decided policy); the shipped example holds `picked`, `picked_none`, `pick_ambiguous`, `pool_empty`.
+- Route A is a generation retrieval stage: an edit job is `not_applicable` (and a block on it is `route_a_unexpected`) without a config entry; `edit_not_applicable_checks` keeps its three values.
+- Calls (relaxed after the W2 review, PM message): `calls_dispatched` must be at least the rows' sum and the ledger's count, and at most the cap. Only an undercount (`calls_dispatched < max(rows, ledger_calls)`) is a defect; an over-count is legitimate by design (a duplicate call id the ledger refused, a deadline that passed before the reservation), so `calls_overcounted` was removed with its `ledger_refused` special case.
+- W2 fix round (to be re-merged): it adds the closed outcomes `resumed_job` and `stage_overrun`. They are not in `route_a_accepted_outcomes`, so under the Q3 policy they FAIL the run as `route_a_keyword_failed`; this is intended. The tests do not name them yet (they are not in `OUTCOMES` on this tree); the all-outcomes test iterates `OUTCOMES`, so the re-merge covers them without an edit.
+- The relation check (`pick_relation_mismatch`) applies only when a row records `relations`, derives the expected outcome from `pick_relations`, and never trusts the recorded outcome alone.
+- `bound_assets` must also be in `retrieval.reference_trim.sent` (`bound_asset_not_sent`), after the pick check.
+
+### Checks (this tree)
+
+- `ruff format --check`: `3 files already formatted`; `ruff check`: `All checks passed!`; `flake8`: no output; `mypy --explicit-package-bases --follow-imports=silent` (MYPYPATH and PYTHONPATH = worktree `src` and root) on the script and both test files: `Success: no issues found in 3 source files`.
+- `test_r3_e2e_preflight_route_a.py` + `test_r3_e2e_preflight.py` + `test_vlm_diagnostic_config.py` (`-n 2`, through `test_slot.py`): `325 passed` (after the PM's relaxation of the call count). Hypothesis `explore` profile on the new file: `79 passed` before it (not rerun) (the oracle sets its own `max_examples=600`).
+- Hypothesis: `test_route_a_passes_exactly_when_an_independent_oracle_proves_the_block` (600 examples, both directions) over outcome, pick, asset carrier, relations, calls, reply digest, bound assets, dispatched, ledger, `arm_id`, refusal, policy and sent set; `test_the_oracle_knows_a_passing_and_a_failing_case` guards the oracle itself.
+- Mutants (`.tmp/r3-preflight-wire/mutate2.py`, scratch copy of `scripts`, `tests`, `configs`; both test files; baseline P0 `252 passed`): 13 of 13 killed by a real test failure, then re-run after the relaxation with P11 (overcount) replaced by P14 (ledger dropped from the undercount), P15 (`<` to `<=`) and P16 (`<` to `!=`, an over-count read as a defect), all killed; P16 first survived (no test had dispatched above both rows and ledger) and died after the case `calls_dispatched=3, ledger_calls=2` was added; baseline P0 is now `255 passed`: P1 policy ignored, P2 `assets_outside_pick` dropped, P3 undercount `max`->`min`, P4 stage `window_key` not compared (survived the first run, killed after `test_a_wrong_window_decision_and_a_profile_window_that_differs_both_fail` gained the `window_key` case), P5 absent block passes, P6 pick-in-pool scan dropped, P7 edit job runs the check, P8 unreadable ledger passes (a first pattern matched two sites and was refused; rerun with the site's context), P9 `stage_outcome` ignored, P10 bound asset need not be sent, P11 overcount ignored, P12 pick without the picked outcome, P13 refusal ignored.
+- `not_run`: full suite and repo-wide sweeps (worktree rule; Ubuntu CI is canonical); `main()` against a real profile with route A on (the ignored local profile is PM-owned; `route_a_profile` is tested against the real overlay settings, `evaluate` against real `as_record()` blocks); any live run.
+
+### Configuration audit (phase 2)
+
+| Value | Config / source | Validation | Example | Override test | Refusal test | Class |
+|---|---|---|---|---|---|---|
+| accepted keyword outcomes | `route_a_accepted_outcomes` in `PreflightConfig` | distinct, each in `OUTCOMES` | `r3-preflight.example.yaml` | `test_the_accepted_outcomes_are_a_profile_value_and_a_policy_override_changes_the_verdict` (widened and narrowed) | `test_the_accepted_outcomes_config_is_required_and_validated` (missing, duplicate, unknown, wrong type) | configurable |
+| route-A profile (label, provider, model, role, window, prompt id and digest, pick relations, call cap) | loaded profile `retrieval.concept_selection` (read, not copied) | `GenerationConceptSelectionSettings` | `configs/overlays/route-a-generation.example.yaml` | `test_the_block_must_equal_the_profile_it_ran_under` (each field), `test_a_pick_relation_decides_the_outcome_whatever_the_other_labels_are` | stage off -> `route_a_unexpected` / `not_applicable`; profile without arm -> `window_mismatch` | configurable (profile) |
+| arm and window | profile `claude.escalation.primary_vlm_arm` | existing | the 439 overlay | `test_a_wrong_window_decision_and_a_profile_window_that_differs_both_fail` | same test | configurable (profile) |
+| `CONCEPT_SELECTION_KEY` (`concept_selection`) | source | - | - | all route-A tests | `route_a_block_missing` | protocol-bound (`generation_pipeline.py` record key) |
+| `CALLED_OUTCOMES` (`picked`, `picked_none`, `pick_ambiguous`) | source | - | - | row tests | `field_inconsistent` cases | protocol-bound (W2 outcome vocabulary: these are the outcomes of a call that returned a parsed reply) |
+| `LEDGER_REFUSED`, `POOL_EMPTY`, `PICKED` rules | source (imported from the W2 schema) | - | - | `test_a_dispatched_call_without_a_ledger_row_is_legitimate` | row cases | protocol-bound |
+| detail list cap (8 schema problems) | source | - | - | `test_the_invalid_record_finding_lists_locations_and_codes_only` | - | safety-bound (bounded verdict size) |
+
+No retained literal is a `defect`.
 
 ### Handoff labels
 
-- **Current status:** phase 1 done, uncommitted.
-- **Done:** section 8.
-- **Next (PM):** review the delta (3 files plus this task file); commit; tell the phase 2 task when W2 is frozen; `expected_concepts` per window as before.
-- **Do not repeat:** the Step 0 probes, the mutant run.
+- **Current status:** phase 2 done, uncommitted on top of `3f4c4a06`; phase 1 is `0b973036`.
+- **Done:** sections 8 and 9.
+- **Next (PM):** review the delta (4 files, one new, plus this task file); commit; add `route_a_accepted_outcomes` to any local copy of the preflight config (the field is required; the shipped example has it); re-merge the W2 fix round and send the short re-run; `expected_concepts` per window as before.
+- **Do not repeat:** the Step 0 probes, the mutant runs, the phase 1 audit.

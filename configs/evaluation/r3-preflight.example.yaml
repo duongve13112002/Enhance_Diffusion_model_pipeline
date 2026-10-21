@@ -34,6 +34,18 @@ max_record_bytes: 4194304
 job_verifier_path:
   - record
   - verifier
+# Route A (decision 439 concept-pick arm; record.concept_selection, written only when the profile
+# declares generation_pipeline.retrieval.concept_selection). The keyword outcomes a run may carry
+# and still pass the route_a check; any other outcome of the closed vocabulary (job_cap,
+# reply_invalid, claude_error, binding_refused, ...) FAILs route_a_keyword_failed. Distinct, and
+# every entry must be a code of the route-A schema. Today's policy (Q3): the arm answered
+# (picked, picked_none, pick_ambiguous) or had nothing to pick from (pool_empty). With the stage off
+# the block must be absent and the check is not_applicable; an edit job is never run under it.
+route_a_accepted_outcomes:
+  - picked
+  - picked_none
+  - pick_ambiguous
+  - pool_empty
 # Extra copy attempts when the knowledge store's database, WAL or shm files change while they are
 # copied (a concurrent knowledge job); still unstable after these attempts FAILs
 # store_copy_unstable. The live store is never opened.

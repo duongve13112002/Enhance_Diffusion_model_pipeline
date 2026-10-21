@@ -79,6 +79,7 @@ environment_file_name: environment.json
 arm_file_search_depth: 3
 max_record_bytes: 1048576
 job_verifier_path: [record, verifier]
+route_a_accepted_outcomes: [picked, picked_none, pick_ambiguous, pool_empty]
 store_copy_retries: 2
 expected_concepts: []
 scratch_dir: .tmp/r3-run-preflight
@@ -288,6 +289,7 @@ def test_good_job_passes_every_check(tmp_path: Path) -> None:
         "prompt": "pass",
         "verifier": "pass",
         "arm_window": "pass",
+        "route_a": "not_applicable",
     }
 
 

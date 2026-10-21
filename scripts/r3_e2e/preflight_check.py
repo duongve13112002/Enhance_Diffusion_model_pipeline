@@ -24,6 +24,12 @@ Checks (R-261, R-225, decisions 420, 430, 236):
   a ledger count that covers its reports; the run profile digest must be the given profile.
 - arm_window: with a primary VLM arm declared, the generation job is in the arm's job manifest
   (edit jobs are not run under the 439 window and fail closed unless configured not applicable).
+- route_a: when the profile declares `retrieval.concept_selection`, `record.concept_selection`
+  exists, parses against the W2 schema (`concept_selection_schema.parse_record`), equals the
+  profile, sits in the arm's window, counts no more calls than its rows and the ledger show, carries
+  only the configured accepted outcomes, picks inside its pool, and binds only assets of the pick
+  that were sent. With the stage off the block must be absent and the check is `not_applicable`;
+  so is an edit job (route A is a generation retrieval stage).
 """
 
 from __future__ import annotations
@@ -44,10 +50,21 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import yaml
-from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator
+from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, field_validator
 
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.concept_selection_schema import (
+    OUTCOMES,
+    PICK_AMBIGUOUS,
+    PICKED,
+    PICKED_NONE,
+    POOL_EMPTY,
+    ConceptSelectionRecord,
+    StageFailureRecord,
+    assets_outside_pick,
+    parse_record,
+)
 from image_correction.config import load_runtime_settings
 from image_correction.generation_references import reference_trim_problem
 from image_correction.knowledge_contracts import (
@@ -71,7 +88,7 @@ else:
     from tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
 
 # Protocol-bound: the check names and the verdict labels printed in the JSON verdict.
-CHECKS: Final = ("references", "prompt", "verifier", "arm_window")
+CHECKS: Final = ("references", "prompt", "verifier", "arm_window", "route_a")
 # Protocol-bound: process exit codes (0 pass, 1 fail, 2 the gate could not run).
 EXIT_PASS: Final = 0
 EXIT_FAIL: Final = 1
@@ -133,6 +150,11 @@ ARM_MODES: Final[Mapping[str, str]] = MappingProxyType({KIND_GENERATION: "genera
 # the frozen bundle's age limit ends before the job's horizon.
 TTL_OUTCOME: Final = "dropped_bundle_ttl_insufficient"
 TTL_KEYS: Final = frozenset({"bundle_expires_at", "horizon"})
+# Protocol-bound: the job-record key of the route-A block (`generation_pipeline.py`
+# `_retrieve_with_route_a`); its schema is `image_correction.concept_selection_schema`.
+CONCEPT_SELECTION_KEY: Final = "concept_selection"
+# Protocol-bound: the outcomes that called the model and so left a reply digest.
+CALLED_OUTCOMES: Final = (PICKED, PICKED_NONE, PICK_AMBIGUOUS)
 
 LOSS: Final = "loss"
 DELIBERATE: Final = "deliberate"
@@ -189,6 +211,9 @@ class PreflightConfig(StrictModel):
     # Concept (keyword) ids the pre-registered smoke job must have matched; an explicit empty
     # list expects no concept (zero retrieved concepts then pass).
     expected_concepts: tuple[StrictStr, ...]
+    # Keyword outcomes of the route-A block that may pass (`concept_selection_schema.OUTCOMES`);
+    # any other outcome (service down, timeout, refusal, cap, stage failure) FAILs the run.
+    route_a_accepted_outcomes: tuple[StrictStr, ...]
     # Relative to the repository root, and must stay below `.tmp/`.
     scratch_dir: StrictStr
 
@@ -197,6 +222,13 @@ class PreflightConfig(StrictModel):
     def _concept_ids_are_distinct_and_named(cls, value: tuple[str, ...]) -> tuple[str, ...]:
         if any(not item.strip() for item in value) or len(set(value)) != len(value):
             raise ValueError("expected_concepts needs distinct, non-empty ids")
+        return value
+
+    @field_validator("route_a_accepted_outcomes")
+    @classmethod
+    def _outcomes_are_distinct_and_known(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value) or not set(value) <= set(OUTCOMES):
+            raise ValueError("route_a_accepted_outcomes needs distinct, known outcome codes")
         return value
 
 
@@ -219,6 +251,14 @@ class _CheckError(Exception):
         self.detail = detail
 
 
+class _NotApplicableError(Exception):
+    """Raised inside a check that the record proves does not apply (a positive reason)."""
+
+    def __init__(self, **detail: Any) -> None:
+        super().__init__("not_applicable")
+        self.detail = detail
+
+
 class StoreCopyUnstableError(Exception):
     """The store's files kept changing while they were copied; no consistent copy exists."""
 
@@ -233,13 +273,29 @@ class ArmView:
 
 
 @dataclass(frozen=True, slots=True)
+class RouteAProfile:
+    """The route-A stage a profile declares (`generation_pipeline.retrieval.concept_selection`)."""
+
+    label: str
+    provider_id: str
+    model_id: str
+    arm_role: str
+    window_key: str
+    prompt_id: str
+    prompt_sha256: str
+    pick_relations: tuple[str, ...]
+    max_calls_per_job: int
+
+
+@dataclass(frozen=True, slots=True)
 class ProfileView:
-    """What the gate needs from the loaded runtime profile (`arm` is None: no arm declared)."""
+    """What the gate needs from the loaded runtime profile (`None`: not declared)."""
 
     sha256: str
     verifier_provider: str
     verifier_model: str
     arm: ArmView | None = None
+    route_a: RouteAProfile | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -848,6 +904,191 @@ def check_arm_window(job: Mapping[str, Any], kind: str, profile: ProfileView) ->
     return detail
 
 
+def _scan_route_a_rows(block: Mapping[str, Any]) -> None:
+    """Name the two failures the schema would only report as an invalid record.
+
+    Reads the raw rows defensively (anything malformed is left to `parse_record`): an outcome
+    outside `OUTCOMES`, then a pick that is not a concept of the keyword's own pool."""
+
+    rows = [row for row in block.get("keywords", ()) if isinstance(row, Mapping)]
+    for row in rows:
+        outcome = row.get("outcome")
+        if isinstance(outcome, str) and outcome not in OUTCOMES:
+            raise _CheckError(
+                "outcome_unknown", requirement_id=row.get("requirement_id"), outcome=outcome
+            )
+    for row in rows:
+        pick, candidates = row.get("pick"), row.get("candidates")
+        if isinstance(pick, str) and isinstance(candidates, list):
+            pool = {item.get("concept_id") for item in candidates if isinstance(item, Mapping)}
+            if pick not in pool:
+                raise _CheckError(
+                    "pick_outside_pool", requirement_id=row.get("requirement_id"), pick=pick
+                )
+
+
+def _route_a_problems(error: ValidationError) -> list[dict[str, str]]:
+    # Locations and codes only: the input is never echoed into the verdict.
+    return [
+        {"at": ".".join(str(part) for part in item["loc"]), "type": item["type"]}
+        for item in error.errors(include_input=False, include_url=False)[:8]
+    ]
+
+
+def _route_a_profile_differences(block: ConceptSelectionRecord, route: RouteAProfile) -> list[str]:
+    recorded = {
+        "label": block.label,
+        "provider_id": block.provider_id,
+        "model_id": block.model_id,
+        "arm_role": block.arm_role,
+        "prompt_id": block.prompt_id,
+        "prompt_sha256": block.prompt_sha256,
+        "pick_relations": tuple(block.pick_relations),
+        "max_calls_per_job": block.max_calls_per_job,
+    }
+    configured = {name: getattr(route, name) for name in recorded}
+    return sorted(name for name in recorded if recorded[name] != configured[name])
+
+
+def _check_route_a_calls(
+    block: ConceptSelectionRecord, route: RouteAProfile, detail: dict[str, Any]
+) -> None:
+    """The calls the block claims against its own rows and the ledger's count of the job."""
+
+    dispatched = block.calls_dispatched
+    by_keyword = sum(row.calls for row in block.keywords)
+    detail |= {
+        "calls_dispatched": dispatched,
+        "calls_ok": block.calls_ok,
+        "keyword_calls": by_keyword,
+        "ledger_calls": block.ledger_calls,
+    }
+    if dispatched > route.max_calls_per_job:
+        raise _CheckError("calls_over_cap", cap=route.max_calls_per_job, **detail)
+    ledger = block.ledger_calls
+    if ledger is None:
+        raise _CheckError("ledger_unreadable", **detail)
+    # Only an undercount is a defect: a dispatched call may leave no ledger row (a duplicate call
+    # id the ledger refused, a deadline that passed before the reservation), never the reverse.
+    if dispatched < max(by_keyword, ledger):
+        raise _CheckError("calls_undercounted", **detail)
+
+
+def _check_route_a_rows(
+    block: ConceptSelectionRecord, route: RouteAProfile, detail: dict[str, Any]
+) -> None:
+    for row in block.keywords:
+        where = {"requirement_id": row.requirement_id, "outcome": row.outcome}
+        if row.outcome in CALLED_OUTCOMES and (row.calls < 1 or not _is_hash(row.reply_sha256)):
+            raise _CheckError("field_inconsistent", reason="called_row_without_a_reply", **where)
+        if (row.pick is not None) != (row.outcome == PICKED):
+            raise _CheckError("field_inconsistent", reason="pick_outcome_mismatch", **where)
+        if row.outcome == POOL_EMPTY and row.calls != 0:
+            raise _CheckError("field_inconsistent", reason="empty_pool_was_called", **where)
+        if row.outcome == PICKED and not _is_hash(row.pool_sha256):
+            raise _CheckError("field_inconsistent", reason="pick_without_pool_digest", **where)
+        if not row.relations:
+            continue  # a picks-kind prompt records no relations; the pick is the reply itself
+        pool = {item.concept_id for item in row.candidates}
+        if not set(row.relations) <= pool:
+            raise _CheckError("pick_relation_mismatch", reason="relation_outside_pool", **where)
+        chosen = sorted(c for c, rel in row.relations.items() if rel in route.pick_relations)
+        expected = {
+            PICKED: chosen == [row.pick],
+            PICKED_NONE: not chosen,
+            PICK_AMBIGUOUS: len(chosen) >= 2,
+        }
+        if not expected.get(row.outcome, True):
+            raise _CheckError("pick_relation_mismatch", chosen=chosen, pick=row.pick, **where)
+
+
+def _is_hash(value: object) -> bool:
+    return isinstance(value, str) and HASH_PATTERN.fullmatch(value) is not None
+
+
+def check_route_a(
+    job: Mapping[str, Any], kind: str, profile: ProfileView, config: PreflightConfig
+) -> dict[str, Any]:
+    """The route-A block, when the profile declares the stage, is complete and proven.
+
+    Route A is a generation retrieval stage: with the stage off, or on an edit job, the block must
+    be absent and the check does not apply. With it on, the block must parse against the W2
+    schema, equal the profile, sit in the profile's window, stay inside the ledger's count and
+    carry only accepted outcomes, and every bound asset must lie in the pick and in the bundle."""
+
+    route = profile.route_a
+    if route is None or kind == KIND_EDIT:
+        reason = "profile_off" if route is None else "edit_job"
+        held = job.get("record")
+        if isinstance(held, Mapping) and CONCEPT_SELECTION_KEY in held:
+            raise _CheckError("route_a_unexpected", reason=reason)
+        raise _NotApplicableError(reason=reason)
+    record = _need_type(job, dict, "record")
+    present = CONCEPT_SELECTION_KEY in record
+    if not present:
+        raise _CheckError("route_a_block_missing", label=route.label)
+    raw = record[CONCEPT_SELECTION_KEY]
+    if not isinstance(raw, Mapping):
+        raise _CheckError("route_a_record_invalid", problems=[{"at": "", "type": "not_a_mapping"}])
+    _scan_route_a_rows(raw)
+    try:
+        block = parse_record(raw)
+    except ValidationError as error:
+        raise _CheckError("route_a_record_invalid", problems=_route_a_problems(error)) from error
+    if isinstance(block, StageFailureRecord):
+        raise _CheckError("route_a_stage_failed", stage_outcome=block.stage_outcome)
+    if block.stage_outcome is not None:
+        raise _CheckError("route_a_stage_failed", stage_outcome=block.stage_outcome)
+    if block.refusal is not None:
+        raise _CheckError("route_a_refused", refusal=block.refusal)
+    detail: dict[str, Any] = {"label": block.label, "arm_id": block.arm_id}
+    differences = _route_a_profile_differences(block, route)
+    if differences:
+        raise _CheckError("route_a_profile_mismatch", fields=differences, **detail)
+    arm = profile.arm
+    if arm is None:
+        raise _CheckError("window_mismatch", reason="profile_declares_no_arm", **detail)
+    expected = {"arm_id": arm.arm_id, "window_decision": arm.authorizing_decision}
+    if (block.arm_id, block.window_decision) != (arm.arm_id, arm.authorizing_decision) or (
+        route.window_key != arm.authorizing_decision
+    ):
+        raise _CheckError("window_mismatch", expected=expected, **detail)
+    detail["window_decision"] = block.window_decision
+    accepted = set(config.route_a_accepted_outcomes)
+    failed = [
+        {"requirement_id": row.requirement_id, "outcome": row.outcome, "detail": row.detail}
+        for row in block.keywords
+        if row.outcome not in accepted
+    ]
+    if failed:
+        raise _CheckError("route_a_keyword_failed", failed=failed, **detail)
+    _check_route_a_calls(block, route, detail)
+    _check_route_a_rows(block, route, detail)
+    outside = assets_outside_pick(block)
+    if outside:
+        raise _CheckError(
+            "asset_outside_pick",
+            outside={key: list(value) for key, value in outside.items()},
+            **detail,
+        )
+    bound = {asset for row in block.keywords for asset in row.bound_assets}
+    if bound:
+        retrieval = _need_type(record, dict, "retrieval")
+        sent = set(_need_type(retrieval, list, "reference_trim", "sent"))
+        if not bound <= sent:
+            raise _CheckError("bound_asset_not_sent", missing=sorted(bound - sent), **detail)
+    detail["keywords"] = [
+        {
+            "requirement_id": row.requirement_id,
+            "outcome": row.outcome,
+            "pick": row.pick,
+            "bound_assets": list(row.bound_assets),
+        }
+        for row in block.keywords
+    ]
+    return detail
+
+
 def detect_kind(job: Mapping[str, Any], terminal: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """The job kind from positive markers only; both or neither kind is `unknown`."""
 
@@ -903,6 +1144,7 @@ def evaluate(
         "prompt": lambda: check_prompt(job, config),
         "verifier": lambda: check_verifier(job, job_dir, config, profile),
         "arm_window": lambda: check_arm_window(job, resolved_kind, profile),
+        "route_a": lambda: check_route_a(job, resolved_kind, profile, config),
     }
     for name in CHECKS:
         if resolved_kind == KIND_EDIT and name in config.edit_not_applicable_checks:
@@ -910,6 +1152,8 @@ def evaluate(
             continue
         try:
             checks[name] = {"status": "pass", "detail": runners[name]()}
+        except _NotApplicableError as skipped:
+            checks[name] = {"status": "not_applicable", "detail": skipped.detail}
         except _CheckError as failure:
             findings.append(Finding(name, failure.code, failure.detail))
             checks[name] = {"status": "fail", "code": failure.code, "detail": failure.detail}
@@ -1042,8 +1286,34 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         raise ToolError("profile_unreadable") from error
     verification = resolved.settings.verification
     digest = hashlib.sha256(read_bounded(path, PROFILE_READ_LIMIT)).hexdigest()
-    view = ProfileView(digest, verification.provider_id, verification.model_id, arm_view(resolved))
+    view = ProfileView(
+        digest,
+        verification.provider_id,
+        verification.model_id,
+        arm_view(resolved),
+        route_a_profile(resolved),
+    )
     return view, resolved
+
+
+def route_a_profile(resolved: Any) -> RouteAProfile | None:
+    """The declared route-A stage (`generation_pipeline.retrieval.concept_selection`), or None."""
+
+    pipeline = resolved.settings.generation_pipeline
+    selection = None if pipeline is None else pipeline.retrieval.concept_selection
+    if selection is None:
+        return None
+    return RouteAProfile(
+        label=selection.label,
+        provider_id=selection.provider_id,
+        model_id=selection.model_id,
+        arm_role=selection.arm_role,
+        window_key=selection.window_key,
+        prompt_id=selection.prompt_id,
+        prompt_sha256=selection.prompt_sha256,
+        pick_relations=tuple(selection.pick_relations),
+        max_calls_per_job=selection.max_calls_per_job,
+    )
 
 
 def arm_view(resolved: Any) -> ArmView | None:
