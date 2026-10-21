@@ -77,9 +77,11 @@ from image_correction.concept_selection_schema import (
     POOL_TOO_LARGE,
     POOL_UNAVAILABLE,
     REPLY_INVALID,
+    RESUMED_JOB,
     ROUTE_PRIMARY_CLOUD,
     SETUP_REFUSED,
     STAGE_ERROR,
+    STAGE_OVERRUN,
     STAGE_TIMEOUT,
     USD_BUDGET_EXHAUSTED,
     WINDOW_EXHAUSTED,
@@ -264,6 +266,9 @@ class ConceptSelectionStage:
             or settings.model_id != controller.model_id
         ):
             raise ClaudeSetupError("the route-A settings name another window, role or model")
+        if settings.repair_attempts != 0:
+            # Capability-bound: the stage has no repair call, so a value above 0 would be ignored.
+            raise ClaudeSetupError("the route-A stage implements no repair call")
         self._prompt, self._pick_relations = resolve_prompt(
             settings.prompt_id, settings.prompt_sha256, settings.pick_relations
         )
@@ -314,13 +319,15 @@ class ConceptSelectionStage:
             refusal = JOB_NOT_REGISTERED
         if refusal is not None:
             # Before any pool request, ledger access or transport: nothing is reserved or sent.
-            record.refusal = refusal
-            for keyword in keywords:
-                record.keywords.append(
-                    KeywordSelectionRecord(
-                        keyword.keyword_id, keyword.requirement_id, keyword.query, outcome=refusal
-                    )
-                )
+            return self._refuse(record, keywords, refusal)
+        # A job that already holds route-A ledger rows is a resumed run (the crash re-planned it
+        # from the request): the stage never spends the job's calls twice, so every keyword takes
+        # the cosine path. This also keeps ``existing + dispatched <= max_calls_per_job``: with
+        # any existing row nothing is dispatched. An unreadable ledger refuses just the same.
+        existing = await self._reservations(job_id)
+        if existing is None or existing > 0:
+            self._refuse(record, keywords, LEDGER_REFUSED if existing is None else RESUMED_JOB)
+            record.ledger_calls = existing
             return ConceptSelection({})
         try:
             for keyword in keywords:
@@ -336,13 +343,33 @@ class ConceptSelectionStage:
                     pick = None
                 if pick is not None:
                     picks[keyword.requirement_id] = pick
+        except BaseException:
+            # An overrun, a job cancel or an unforeseen failure drops every pick (the pipeline
+            # retrieves without any), so no row may still claim one.
+            mark_stage_overrun(record)
+            raise
         finally:
-            await self._read_ledger(job_id, record)
+            record.ledger_calls = await self._reservations(job_id)
         return ConceptSelection(picks)
 
-    async def _read_ledger(self, job_id: str, record: ConceptSelectionJobRecord) -> None:
+    @staticmethod
+    def _refuse(
+        record: ConceptSelectionJobRecord, keywords: Sequence[GenerationKeyword], code: str
+    ) -> ConceptSelection:
+        record.refusal = code
+        for keyword in keywords:
+            record.keywords.append(
+                KeywordSelectionRecord(
+                    keyword.keyword_id, keyword.requirement_id, keyword.query, outcome=code
+                )
+            )
+        return ConceptSelection({})
+
+    async def _reservations(self, job_id: str) -> int | None:
+        """The ledger's count of the job's route-A reservations (``None``: unreadable)."""
+
         try:
-            record.ledger_calls = int(
+            return int(
                 await run_non_abandonable_thread(
                     self._controller.ledger.escalation_role_reservations,
                     job_id,
@@ -350,7 +377,7 @@ class ConceptSelectionStage:
                 )
             )
         except Exception:
-            record.ledger_calls = None
+            return None
 
     async def _select_keyword(
         self,
@@ -495,6 +522,11 @@ class ConceptSelectionStage:
             row.outcome = LEDGER_REFUSED
         except TimeoutError:
             row.outcome = CLAUDE_TIMEOUT
+        except asyncio.CancelledError:
+            # The call was dispatched and may be reserved: it stays counted, and the cut-off says
+            # so instead of leaving the keyword at ``not_attempted``.
+            row.outcome = STAGE_TIMEOUT
+            raise
         else:
             row.reply_sha256 = completion.sha256
             if completion.receipt.get("response_identity_verified") is not True:
@@ -543,6 +575,15 @@ def mark_unbound(record: ConceptSelectionJobRecord, detail: str) -> None:
             _clear_assets(row)
 
 
+def mark_stage_overrun(record: ConceptSelectionJobRecord) -> None:
+    """A stage cut off after some picks: those picks never travelled, so no row claims one."""
+
+    for row in record.keywords:
+        if row.outcome == PICKED:
+            row.outcome, row.detail = STAGE_OVERRUN, None
+            _clear_assets(row)
+
+
 def record_binding(
     record: ConceptSelectionJobRecord, bundle: GenerationReferenceBundle, refusal: str | None
 ) -> None:
@@ -580,7 +621,9 @@ def record_binding(
             }
         )
         if row.requirement_id not in governed:
-            row.detail = NO_REFERENCE_BOUND
+            # The freeze's own failure code (a text-only bundle) is the cause worth keeping.
+            cause = bundle.retrieval_failure
+            row.detail = NO_REFERENCE_BOUND if cause is None else f"{NO_REFERENCE_BOUND}:{cause}"
 
 
 def _clear_assets(row: KeywordSelectionRecord) -> None:
@@ -614,8 +657,10 @@ __all__ = [
     "POOL_TOO_LARGE",
     "POOL_UNAVAILABLE",
     "REPLY_INVALID",
+    "RESUMED_JOB",
     "SETUP_REFUSED",
     "STAGE_ERROR",
+    "STAGE_OVERRUN",
     "STAGE_TIMEOUT",
     "USD_BUDGET_EXHAUSTED",
     "WINDOW_EXHAUSTED",
@@ -624,6 +669,7 @@ __all__ = [
     "ConceptSelectionJobRecord",
     "ConceptSelectionStage",
     "KeywordSelectionRecord",
+    "mark_stage_overrun",
     "mark_unbound",
     "record_binding",
 ]

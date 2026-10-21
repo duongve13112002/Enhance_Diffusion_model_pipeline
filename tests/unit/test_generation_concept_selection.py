@@ -39,9 +39,9 @@ from image_correction.generation_concept_selection import (
     EVIDENCE_CLASS,
     JOB_CAP,
     JOB_NOT_REGISTERED,
+    LEDGER_REFUSED,
     MODEL_UNVERIFIED,
     NO_REFERENCE_BOUND,
-    NOT_ATTEMPTED,
     OUTCOMES,
     PICK_AMBIGUOUS,
     PICKED,
@@ -51,6 +51,9 @@ from image_correction.generation_concept_selection import (
     POOL_TOO_LARGE,
     POOL_UNAVAILABLE,
     REPLY_INVALID,
+    RESUMED_JOB,
+    STAGE_OVERRUN,
+    STAGE_TIMEOUT,
     WINDOW_EXHAUSTED,
     ConceptSelection,
     ConceptSelectionJobRecord,
@@ -724,7 +727,101 @@ async def test_a_cancelled_stage_still_leaves_its_record_and_the_ledger_count(
         await task
 
     assert record.calls_dispatched == 1 and len(rows(store)) == 1
-    assert record.keywords and record.keywords[0].outcome == NOT_ATTEMPTED
+    # The dispatched call is neither hidden behind ``not_attempted`` nor left uncounted.
+    assert record.keywords and record.keywords[0].outcome == STAGE_TIMEOUT
+    assert record.keywords[0].calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stage_cut_off_after_a_pick_leaves_no_row_claiming_that_pick(
+    project_tmp: Path,
+) -> None:
+    # Keyword 1 is picked; keyword 2's call hangs and the stage is cancelled (an overrun).
+    stage, store, claude, _ = stage_for(
+        project_tmp,
+        same("C1", of=1),
+        30.0,
+        pool=PoolDouble(default=[concept(1, ["asset-1a", "asset-1b"])]),
+    )
+    record = stage.new_record()
+    task = asyncio.ensure_future(
+        stage.select(
+            job_id=JOB,
+            allow_cloud=True,
+            original_prompt_sha256=ORIGINAL_SHA,
+            keywords=[keyword(1), keyword(2)],
+            record=record,
+        )
+    )
+    for _ in range(200):
+        if len(claude.calls) == 2:
+            break
+        await asyncio.sleep(0.05)
+    assert len(claude.calls) == 2
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    first, second = record.keywords
+    assert (first.outcome, second.outcome) == (STAGE_OVERRUN, STAGE_TIMEOUT)
+    assert first.bound_assets == [] and second.bound_assets == []
+    assert all(item["asset_ids"] == [] for row in record.keywords for item in row.candidates)
+    assert (first.calls, second.calls) == (1, 1)
+    assert record.calls_dispatched == 2 and record.ledger_calls == len(rows(store)) == 2
+
+
+def test_a_stage_built_with_a_repair_count_it_cannot_honour_is_refused(
+    project_tmp: Path,
+) -> None:
+    stage, _, _, _ = stage_for(project_tmp, same("C1", of=1))
+    unvalidated = stage._settings.model_copy(update={"repair_attempts": 1})
+
+    with pytest.raises(ClaudeSetupError, match="no repair"):
+        ConceptSelectionStage(
+            settings=unvalidated,
+            controller=stage._controller,
+            manifest=stage._manifest,
+            pool_client=stage._pool_client,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_already_holds_route_a_rows_makes_no_call_and_takes_the_cosine_path(
+    project_tmp: Path,
+) -> None:
+    stage, store, claude, pool = stage_for(project_tmp, same("C1", of=1), same("C1", of=1))
+    first, _ = await run(stage, 1)
+    assert sorted(first.picks) == ["R1"] and len(claude.calls) == 1
+
+    # The same job again (a resumed run re-plans from the request): nothing is spent twice.
+    second, record = await run(stage, 2)
+
+    assert second.picks == {} and record.refusal == RESUMED_JOB
+    assert [row.outcome for row in record.keywords] == [RESUMED_JOB, RESUMED_JOB]
+    assert all(row.calls == 0 and not row.candidates for row in record.keywords)
+    assert record.calls_dispatched == 0 and record.ledger_calls == 1
+    assert len(claude.calls) == 1 and len(rows(store)) == 1 and len(pool.requests) == 1
+    # Another job of the same ledger is not a resume.
+    other, _ = await run(stage, 1, job_id="gen-job-2")
+    assert sorted(other.picks) == ["R1"] and len(claude.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_ledger_count_refuses_the_stage_instead_of_calling(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage, store, claude, pool = stage_for(project_tmp, same("C1", of=1))
+
+    def broken(*_args: Any) -> int:
+        raise sqlite3.OperationalError("ledger unavailable")
+
+    monkeypatch.setattr(store, "escalation_role_reservations", broken)
+
+    selection, record = await run(stage, 2)
+
+    assert selection.picks == {} and record.refusal == LEDGER_REFUSED
+    assert [row.outcome for row in record.keywords] == [LEDGER_REFUSED, LEDGER_REFUSED]
+    assert record.ledger_calls is None and not claude.calls and not pool.requests
 
 
 @pytest.mark.asyncio

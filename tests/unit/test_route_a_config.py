@@ -97,16 +97,29 @@ def test_without_the_route_a_overlay_the_stack_has_no_block() -> None:
 
     settings = RuntimeSettings.model_validate(raw)
 
-    assert settings.generation_pipeline.retrieval.concept_selection is None  # type: ignore[union-attr]
-    assert "concept_selection" not in settings.generation_pipeline.retrieval.model_dump(  # type: ignore[union-attr]
-        mode="json"
-    )
+    retrieval = settings.generation_pipeline.retrieval  # type: ignore[union-attr]
+    assert retrieval.concept_selection is None
+    assert "concept_selection" not in retrieval.model_dump(mode="json")
 
 
 # --- every leaf: declared, overridable, refused when invalid -----------------------------------
 
 ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
-    "label": ("experimental_arm_two", ("", "Upper", "1abc", "has space", "x" * 65, 7, None)),
+    "label": (
+        "experimental_arm_two",
+        (
+            "",
+            "Upper",
+            "1abc",
+            "has space",
+            "x" * 65,
+            7,
+            None,
+            "qwen_2b_route_a",  # the label always says experimental
+            "experimental_",
+            "experimental_Upper",
+        ),
+    ),
     "provider_id": (
         "claude-other",
         ("", "Claude", "1claude", "claude api", "claude-api\uff41", 7, None),
@@ -269,6 +282,17 @@ def test_a_block_that_does_not_match_the_arm_it_books_into_is_refused(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         RuntimeSettings.model_validate(edited(path, value))
+
+
+@pytest.mark.parametrize("decision", ["412", "429"])
+def test_route_a_is_refused_in_a_window_the_user_granted_to_another_arm(decision: str) -> None:
+    # Both windows are authorized for the merged call and the verification, never for route A.
+    raw = edited("claude.escalation.primary_vlm_arm.authorizing_decision", decision)
+    raw = edited("claude.escalation.primary_vlm_arm.max_window_calls", 60, raw)
+    raw = edited("generation_pipeline.retrieval.concept_selection.window_key", decision, raw)
+
+    with pytest.raises(ValidationError, match="granted to route A"):
+        RuntimeSettings.model_validate(raw)
 
 
 def test_the_arm_role_switch_off_refuses_the_block() -> None:

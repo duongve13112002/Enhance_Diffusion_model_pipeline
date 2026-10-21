@@ -191,6 +191,20 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "concept_selection_schema.ConceptSelectionRecord",
+        "the route-A job record (evidence data) written to job.json and parsed by the preflight; "
+        "its operational values arrive through the scanned GenerationConceptSelectionSettings",
+    ),
+    (
+        "concept_selection_schema.StageFailureRecord",
+        "the route-A failure block (evidence data) written to job.json; not profile settings",
+    ),
+    (
+        "concept_pool_contracts.ConceptPoolResponse",
+        "concept-pool-v1 wire response validated from the knowledge service's reply, not profile "
+        "settings",
+    ),
+    (
         "knowledge_curator_import.CuratorImportProfile",
         "its keys populate the knowledge records the importer builds inside payload-named "
         "functions, which the tracker classes as evidence; a name-only judgement would be "

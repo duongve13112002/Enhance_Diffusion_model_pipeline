@@ -106,6 +106,9 @@ from image_correction.generation_acceptance import (
     verdict_measurement_flags,
 )
 from image_correction.generation_concept_selection import (
+    EVIDENCE_CLASS as CONCEPT_EVIDENCE_CLASS,
+)
+from image_correction.generation_concept_selection import (
     STAGE_ERROR as CONCEPT_STAGE_ERROR,
 )
 from image_correction.generation_concept_selection import (
@@ -3533,11 +3536,20 @@ class GenerationPipelineService:
         finally:
             document = self._stages.concept_selection_record(run.job_id)
             if document is not None or stage_code is not None:
-                # A stage that failed before it left a record still names its code and label.
+                # A stage that failed before it left a record still names its code, its label
+                # and the arm it would have booked into.
                 run.record["concept_selection"] = {
-                    "label": selection.label,
-                    "qwen_2b_evidence": False,
-                    **(document or {}),
+                    **(
+                        {
+                            "label": selection.label,
+                            "evidence_class": CONCEPT_EVIDENCE_CLASS,
+                            "qwen_2b_evidence": False,
+                            "arm_role": selection.arm_role,
+                            "window_decision": selection.window_key,
+                        }
+                        if document is None
+                        else document
+                    ),
                     **({} if stage_code is None else {"stage_outcome": stage_code}),
                 }
 

@@ -28,6 +28,7 @@ from uuid import uuid4
 
 from image_correction import claude_usd_budget as usd_budget
 from image_correction.claude_settings import (
+    ARM_ROLE_WINDOWS,
     AUTHORIZED_ARM_WINDOWS,
     CLAUDE_ARM_DECISION,
     CLAUDE_ARM_ID,
@@ -511,6 +512,8 @@ class ClaudeCallLedger:
             or not (role_cap is None or (type(role_cap) is int and role_cap >= 1))
             or (role in CLAUDE_ARM_ROLES) != (arm is not None)
             or not (arm is None or isinstance(arm, ClaudeArmAdmission))
+            # The role may be spent only from a window the user granted it (ARM_ROLE_WINDOWS).
+            or (arm is not None and arm.authorizing_decision not in ARM_ROLE_WINDOWS[role])
         ):
             raise ClaudeLedgerError()
         now = self._now()
