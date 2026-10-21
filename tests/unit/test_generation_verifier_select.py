@@ -738,7 +738,12 @@ def test_a_gate_whose_verifier_may_not_attest_attests_nothing_and_says_unqualifi
     with pytest.raises(GenerationAcceptanceError):
         GenerationCountGate("verifier_status", "vlm", None, verifier_may_attest=False)
     with pytest.raises(GenerationAcceptanceError):
-        GenerationCountGate("qualified_route", "vlm", None, verifier_may_attest="no")  # type: ignore[arg-type]
+        GenerationCountGate(
+            "qualified_route",
+            "vlm",
+            None,
+            verifier_may_attest="no",  # type: ignore[arg-type]
+        )
 
 
 def test_a_qualified_route_attests_a_local_count_row_but_never_a_primary_claude_one() -> None:

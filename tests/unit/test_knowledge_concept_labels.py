@@ -241,6 +241,18 @@ def test_a_malformed_approval_is_refused(project_tmp: Path, update: dict[str, An
     assert raised.value.code == "approval_invalid"
 
 
+def test_an_approval_nested_beyond_the_json_depth_bound_is_refused(project_tmp: Path) -> None:
+    table = _two()
+    rule = _project_with_inputs(project_tmp, table, _approval(table))
+    nested = b'{"nested": ' + b"[" * 70 + b"]" * 70 + b"}"
+    (project_tmp / "data" / "approval.json").write_bytes(nested)
+    rule = rule.model_copy(update={"approval_sha256": hashlib.sha256(nested).hexdigest()})
+    with pytest.raises(ConceptLabelError) as raised:
+        load_label_inputs(rule, project_tmp)
+    assert raised.value.code == "approval_invalid"
+    assert "too deep" in raised.value.detail
+
+
 @pytest.mark.parametrize(
     "name", ["../table.csv", "/etc/passwd", "C:/Windows/win.ini", "missing.csv"]
 )

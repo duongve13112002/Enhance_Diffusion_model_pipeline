@@ -34,6 +34,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator
 
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    JsonDepthError,
+    JsonEncodingError,
+    validate_json_bounded,
+)
 from image_correction.knowledge_contracts import (
     ConceptPayload,
     KnowledgeLifecycleState,
@@ -321,9 +327,13 @@ def load_label_inputs(rule: ConceptLabelRule, project_root: str | Path) -> Label
     )
     entries = parse_label_table(table_bytes, rule)
     try:
-        approval = ConceptLabelApproval.model_validate_json(approval_bytes)
+        approval = validate_json_bounded(
+            ConceptLabelApproval, approval_bytes, max_depth=MAX_STORED_JSON_DEPTH
+        )
     except ValidationError as error:
         raise ConceptLabelError("approval_invalid", describe_validation_error(error)) from None
+    except (JsonDepthError, JsonEncodingError) as error:
+        raise ConceptLabelError("approval_invalid", str(error)) from None
     if approval.table_sha256 != rule.table_sha256:
         raise ConceptLabelError("approval_table_mismatch", "the approval names another table")
     return LabelInputs(entries, rule.table_sha256, approval, rule.approval_sha256)

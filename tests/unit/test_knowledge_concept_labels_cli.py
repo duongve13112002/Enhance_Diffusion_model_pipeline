@@ -411,7 +411,9 @@ def test_a_profile_without_a_label_table_is_refused(setup: Setup) -> None:
 def test_a_table_changed_after_the_profile_pin_is_refused(setup: Setup) -> None:
     table = setup.root / "evaluation-data" / "scratch-labels" / "table.csv"
     assert table.is_file()
-    table.write_text(table.read_text(encoding="utf-8") + f"{HAU_ID},{HAU},{HAU_NEW},extra\n")
+    table.write_text(
+        table.read_text(encoding="utf-8") + f"{HAU_ID},{HAU},{HAU_NEW},extra\n", encoding="utf-8"
+    )
     console = ScriptedConsole(TEST_PIN)
     before = _heads(setup.root)
     assert _set(setup, console=console) == EXIT_REFUSED
@@ -817,6 +819,31 @@ def test_verify_ignores_a_manifest_that_names_another_database(setup: Setup) -> 
     manifest["database_file"] = "../../../outside.sqlite3"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert _verify(setup, ".tmp/backup-1", "unchanged") == EXIT_OK
+
+
+@pytest.mark.parametrize(
+    "manifest_bytes",
+    [
+        b"[" * 70 + b"]" * 70,
+        b" " * (store_backup._MANIFEST_MAX_BYTES + 1),
+    ],
+    ids=["nested-too-deep", "over-the-byte-bound"],
+)
+def test_verify_refuses_a_manifest_beyond_the_json_bounds(
+    setup: Setup, manifest_bytes: bytes
+) -> None:
+    assert _backup(setup) == EXIT_OK
+    (setup.root / ".tmp" / "backup-1" / "manifest.json").write_bytes(manifest_bytes)
+    assert _verify(setup, ".tmp/backup-1", "unchanged") == EXIT_REFUSED
+
+
+def test_a_stored_record_nested_beyond_the_bound_is_a_problem_not_a_crash() -> None:
+    entry = ConceptLabelEntry(BANH_ID, BANH, BANH, ("Bánh lọc",))
+    deep = "[" * 70 + "]" * 70
+    before = store_backup._Head("v1", 1, deep)
+    after = store_backup._Head("v2", 2, deep)
+    problems = store_backup._check_one(entry, before, after, None)  # type: ignore[arg-type]
+    assert problems == [f"{BANH_ID}: a stored record is nested too deeply or not valid JSON text"]
 
 
 def test_verify_needs_a_readable_backup_folder(setup: Setup) -> None:

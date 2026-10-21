@@ -13,6 +13,7 @@ running service would trip the store's rollback detection by design).
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import shutil
@@ -22,6 +23,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from image_correction.json_depth import (
+    MAX_STORED_JSON_DEPTH,
+    JsonDepthError,
+    JsonEncodingError,
+    loads_bounded,
+    validate_json_bounded,
+)
 from image_correction.knowledge_concept_labels import (
     ConceptLabelEntry,
     ConceptLabelError,
@@ -34,6 +42,7 @@ from image_correction.knowledge_contracts import (
     ReviewState,
 )
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
+from image_correction.safe_artifact_io import ProjectArtifactSizeError, read_bounded_project_file
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver, SqlitePolicy
 
 # Artifact-bound: names inside a backup directory and the manifest schema.
@@ -41,6 +50,9 @@ BACKUP_SCHEMA = "knowledge-store-backup-v1"
 DATABASE_NAME = "knowledge.sqlite3"
 BLOB_DIRECTORY = "blobs"
 MANIFEST_NAME = "manifest.json"
+# Safety-bound: the manifest holds counts, digests and the blob report of one backup (a few KiB);
+# a larger file is not one this module wrote and is refused before parsing.
+_MANIFEST_MAX_BYTES = 4 * 1024 * 1024
 _SHA_CHUNK_BYTES = 1 << 20
 
 
@@ -230,7 +242,7 @@ def _read_heads(connection: SqliteConnection) -> dict[str, _Head]:
 def _without_labels(record: Mapping[str, Any]) -> dict[str, Any]:
     """The payload of a concept record minus the fields a label change may touch."""
 
-    payload = json.loads(json.dumps(record["payload"]))
+    payload = copy.deepcopy(record["payload"])
     concept = payload["concept"]
     for key in ("version_id", "preferred_label", "labels"):
         concept.pop(key, None)
@@ -258,8 +270,13 @@ def verify_label_change(
         live = resolve_project_path(
             root, live_database, approved_directories=None, require_exists=True
         )
-        manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
-    except (ProjectPathError, OSError, ValueError) as error:
+        manifest = loads_bounded(
+            read_bounded_project_file(
+                folder / MANIFEST_NAME, max_bytes=_MANIFEST_MAX_BYTES, project_root=root
+            ),
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
+    except (ProjectPathError, ProjectArtifactSizeError, OSError, ValueError) as error:
         raise StoreBackupError("backup_unreadable", f"the backup cannot be read: {error}") from None
     # The file name is fixed here, never read from the manifest: a tampered manifest cannot
     # point the comparison at another file.
@@ -351,8 +368,14 @@ def _check_one(
     name = entry.concept_id
     if after.revision_number != before.revision_number + 1:
         return [f"{name}: revision is not previous + 1"]
-    old_json, new_json = json.loads(before.record_json), json.loads(after.record_json)
-    record = KnowledgeRecord.model_validate_json(after.record_json)
+    try:
+        old_json = loads_bounded(before.record_json, max_depth=MAX_STORED_JSON_DEPTH)
+        new_json = loads_bounded(after.record_json, max_depth=MAX_STORED_JSON_DEPTH)
+        record = validate_json_bounded(
+            KnowledgeRecord, after.record_json, max_depth=MAX_STORED_JSON_DEPTH
+        )
+    except (JsonDepthError, JsonEncodingError):
+        return [f"{name}: a stored record is nested too deeply or not valid JSON text"]
     problems: list[str] = []
     if new_json["revision_of"] != before.version_id:
         problems.append(f"{name}: revision_of does not name the previous version")

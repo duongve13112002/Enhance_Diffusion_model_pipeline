@@ -1674,6 +1674,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "knowledge_concept_labels.py",
+    "function": "load_label_inputs",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(ConceptLabelApproval, approval_bytes, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "knowledge_import.py",
     "function": "_read_records",
     "parser": "loads_bounded",
@@ -1779,6 +1789,46 @@
     "parser": "validate_json_bounded",
     "ordinal": 1,
     "call": "validate_json_bounded(KnowledgeRecord, str(row[0]), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_store_backup.py",
+    "function": "verify_label_change",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(read_bounded_project_file(folder / MANIFEST_NAME, max_bytes=_MANIFEST_MAX_BYTES, project_root=root), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_store_backup.py",
+    "function": "_check_one",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(before.record_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_store_backup.py",
+    "function": "_check_one",
+    "parser": "loads_bounded",
+    "ordinal": 2,
+    "call": "loads_bounded(after.record_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_store_backup.py",
+    "function": "_check_one",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(KnowledgeRecord, after.record_json, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
