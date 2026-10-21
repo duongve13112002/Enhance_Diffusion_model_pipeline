@@ -19,7 +19,11 @@ Checks (R-261, R-225, decisions 420, 430, 236):
   an asset the store proves unusable; a usable one that was dropped is a loss, whether or not
   another reference was sent.
 - prompt: the generator prompt equals the original without an allowlisted reason.
-- verifier: the recorded verifier route differs from the profile, or it recorded no call.
+- verifier: the recorded verifier route differs from the profile, or it recorded no call; a
+  cloud verifier also needs the profile's own window (`arm_id`, `window_decision`), no refusal and
+  a ledger count that covers its reports; the run profile digest must be the given profile.
+- arm_window: with a primary VLM arm declared, the generation job is in the arm's job manifest
+  (edit jobs are not run under the 439 window and fail closed unless configured not applicable).
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -41,6 +46,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import yaml
 from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator
 
+from image_correction.claude_arm_manifest import load_arm_job_manifest
+from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.config import load_runtime_settings
 from image_correction.generation_references import reference_trim_problem
 from image_correction.knowledge_contracts import (
@@ -55,6 +62,7 @@ from image_correction.knowledge_store import (
     KnowledgeStoreError,
     KnowledgeStoreLimits,
 )
+from image_correction.paths import ProjectPathError
 from image_correction.references import AssertionStatus, RightsAction, RightsDecision
 
 if TYPE_CHECKING or __package__:
@@ -63,7 +71,7 @@ else:
     from tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
 
 # Protocol-bound: the check names and the verdict labels printed in the JSON verdict.
-CHECKS: Final = ("references", "prompt", "verifier")
+CHECKS: Final = ("references", "prompt", "verifier", "arm_window")
 # Protocol-bound: process exit codes (0 pass, 1 fail, 2 the gate could not run).
 EXIT_PASS: Final = 0
 EXIT_FAIL: Final = 1
@@ -116,6 +124,15 @@ VERIFIER_KEYS: Final = (
 ROUTE_LOCAL: Final = "local"
 ROUTE_PRIMARY_CLOUD: Final = "primary_cloud"
 VERIFIER_ROUTES: Final = (ROUTE_LOCAL, ROUTE_PRIMARY_CLOUD)
+# Protocol-bound: the arm job manifest names a job by `(mode, original prompt digest)`
+# (`claude_arm_manifest.ARM_JOB_MODES`); a generation job is registered as `generate`. Edit jobs
+# are not run under the 439 window, so no edit mode is mapped (fail closed unless the preflight
+# config lists `arm_window` as not applicable on edit records).
+ARM_MODES: Final[Mapping[str, str]] = MappingProxyType({KIND_GENERATION: "generate"})
+# Protocol-bound: the allocation outcome and the record block `generation_pipeline.py` writes when
+# the frozen bundle's age limit ends before the job's horizon.
+TTL_OUTCOME: Final = "dropped_bundle_ttl_insufficient"
+TTL_KEYS: Final = frozenset({"bundle_expires_at", "horizon"})
 
 LOSS: Final = "loss"
 DELIBERATE: Final = "deliberate"
@@ -159,7 +176,7 @@ class PreflightConfig(StrictModel):
     require_enhancement: StrictBool
     # Checks declared not applicable on edit records; any other check still runs and
     # fails closed on a missing field.
-    edit_not_applicable_checks: tuple[Literal["references", "prompt"], ...]
+    edit_not_applicable_checks: tuple[Literal["references", "prompt", "arm_window"], ...]
     arm_file_name: StrictStr = Field(pattern=r"^[A-Za-z0-9._-]+$")
     environment_file_name: StrictStr = Field(pattern=r"^[A-Za-z0-9._-]+$")
     # Parent levels searched above the job directory for the arm files.
@@ -207,12 +224,22 @@ class StoreCopyUnstableError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class ArmView:
+    """The primary VLM arm window a profile declares and the jobs its manifest registers."""
+
+    arm_id: str
+    authorizing_decision: str
+    jobs: frozenset[tuple[str, str]]
+
+
+@dataclass(frozen=True, slots=True)
 class ProfileView:
-    """What the gate needs from the loaded runtime profile."""
+    """What the gate needs from the loaded runtime profile (`arm` is None: no arm declared)."""
 
     sha256: str
     verifier_provider: str
     verifier_model: str
+    arm: ArmView | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,6 +450,51 @@ def _concept_count_detail(record: Mapping[str, Any]) -> dict[str, Any]:
     return {"note": "no concept matched; nothing dropped", "retrieval_concepts": concepts}
 
 
+def _instant(retrieval: Mapping[str, Any], key: str) -> datetime:
+    value: str = _need_type(retrieval, str, "bundle_ttl", key)
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise _CheckError(
+            "field_invalid", field=f"retrieval.bundle_ttl.{key}", problem="not_iso_8601"
+        ) from None
+    if parsed.tzinfo is None:
+        raise _CheckError(
+            "field_invalid", field=f"retrieval.bundle_ttl.{key}", problem="no_timezone"
+        )
+    return parsed
+
+
+def _bundle_ttl_detail(
+    retrieval: Mapping[str, Any], drops: Sequence[Mapping[str, Any]]
+) -> dict[str, Any] | None:
+    """The numbers behind a `dropped_bundle_ttl_insufficient` drop, proven from the record.
+
+    The pipeline writes `retrieval.bundle_ttl` exactly when that drop exists, and the drop means
+    the bundle's age limit ends at or before the job's horizon (`bundle_lapse`). A block without
+    the drop, a malformed block or an expiry after the horizon is an inconsistent record; the
+    drop without the block is named `unrecorded` (the record predates the block)."""
+
+    dropped = any(item["outcome"] == TTL_OUTCOME for item in drops)
+    if "bundle_ttl" not in retrieval:
+        return {"status": "unrecorded"} if dropped else None
+    block = retrieval["bundle_ttl"]
+    if not isinstance(block, Mapping) or set(block) != TTL_KEYS:
+        raise _CheckError("field_invalid", field="retrieval.bundle_ttl", problem="keys")
+    if not dropped:
+        raise _CheckError("field_inconsistent", field="retrieval.bundle_ttl", problem="no_ttl_drop")
+    expires, horizon = _instant(retrieval, "bundle_expires_at"), _instant(retrieval, "horizon")
+    if expires > horizon:
+        raise _CheckError(
+            "field_inconsistent", field="retrieval.bundle_ttl", problem="expiry_after_horizon"
+        )
+    return {
+        "status": "recorded",
+        "bundle_expires_at": block["bundle_expires_at"],
+        "horizon": block["horizon"],
+    }
+
+
 def check_references(
     job: Mapping[str, Any],
     terminal: Mapping[str, Any],
@@ -462,6 +534,9 @@ def check_references(
     }
     # The record names a concept (keyword id) only on a dropped allocation; `sent` lists asset
     # ids alone, so a concept whose asset was sent is not provable as matched today.
+    ttl = _bundle_ttl_detail(retrieval, drops)
+    if ttl is not None:
+        detail["bundle_ttl"] = ttl
     recorded = sorted({item["keyword_id"] for item in drops})
     unmatched = sorted(set(expected_concepts) - set(recorded))
     detail |= {"expected_concepts": list(expected_concepts), "concepts_recorded": recorded}
@@ -578,39 +653,75 @@ def check_prompt(job: Mapping[str, Any], config: PreflightConfig) -> dict[str, A
     return detail
 
 
+def _checked_block(block: object, where: str) -> Mapping[str, Any]:
+    """The T3 verifier block with every key typed and the keys consistent with each other.
+
+    The seven keys are the contract (`VerifierJobRecord.as_record`); the cloud route adds
+    `ledger_calls` (and `refusal` for a refused job). A local block names no window: both
+    `arm_id` and `window_decision` are null there and non-empty strings on the cloud route."""
+
+    if not isinstance(block, Mapping) or not set(VERIFIER_KEYS) <= set(block):
+        raise _CheckError("field_invalid", field=where, required=list(VERIFIER_KEYS))
+    provider = _need_type(block, str, "provider_id")
+    _need_type(block, str, "model_id")
+    route = _need_type(block, str, "route")
+    if route not in VERIFIER_ROUTES:
+        raise _CheckError("field_invalid", field=f"{where}.route", route=route)
+    dispatched = _need_type(block, int, "calls_dispatched")
+    ok = _need_type(block, int, "calls_ok")
+    if dispatched < 0 or ok < 0:
+        raise _CheckError("field_invalid", field=f"{where}.calls")
+    if ok > dispatched:
+        raise _CheckError(
+            "field_inconsistent", field=f"{where}.calls_ok", calls_ok=ok, dispatched=dispatched
+        )
+    # The cloud route is the Claude verifier and only that one (`CLAUDE_VERIFIER`).
+    if (route == ROUTE_PRIMARY_CLOUD) != (provider == CLAUDE_VERIFIER):
+        raise _CheckError(
+            "field_inconsistent", field=f"{where}.route", route=route, provider=provider
+        )
+    if route == ROUTE_LOCAL:
+        if (block["arm_id"], block["window_decision"]) != (None, None):
+            raise _CheckError("field_inconsistent", field=f"{where}.arm_id", route=route)
+        return block
+    for name in ("arm_id", "window_decision"):
+        if not _need_type(block, str, name):
+            raise _CheckError("field_invalid", field=f"{where}.{name}")
+    refusal = block.get("refusal")
+    if refusal is not None and (not isinstance(refusal, str) or not refusal):
+        raise _CheckError("field_invalid", field=f"{where}.refusal")
+    return block
+
+
+def _bind_run_profile(env_file: Path, config: PreflightConfig, profile: ProfileView) -> None:
+    environment = _read_json(env_file, config.max_record_bytes)
+    run_profile = _need_hash(environment, "config_file_sha256")
+    if run_profile != profile.sha256:
+        raise _CheckError("profile_not_the_run_profile", run=run_profile, given=profile.sha256)
+
+
 def _recorded_identity(
     job: Mapping[str, Any], job_dir: Path, config: PreflightConfig, profile: ProfileView
 ) -> tuple[dict[str, str], Mapping[str, Any] | None, str]:
     """The verifier route the run recorded, the job's verifier block (if any) and its source.
 
     A verifier block in `job.json` wins; otherwise the arm files above the job directory name the
-    route (and carry no attributed call count)."""
+    route (and carry no attributed call count). Both paths bind the run's profile digest
+    (`environment.json`) to the profile the gate was given."""
 
-    present, block = _find_path(job, config.job_verifier_path)
-    if present:
-        where = ".".join(config.job_verifier_path)
-        if not isinstance(block, Mapping) or not set(VERIFIER_KEYS) <= set(block):
-            raise _CheckError("field_invalid", field=where, required=list(VERIFIER_KEYS))
-        provider = _need_type(block, str, "provider_id")
-        model = _need_type(block, str, "model_id")
-        route = _need_type(block, str, "route")
-        if route not in VERIFIER_ROUTES:
-            raise _CheckError("field_invalid", field=f"{where}.route", route=route)
-        for name in ("calls_dispatched", "calls_ok"):
-            if _need_type(block, int, name) < 0:
-                raise _CheckError("field_invalid", field=f"{where}.{name}")
-        _need_type(block, str, "arm_id")
-        _need(block, "window_decision")
-        return {"provider": provider, "model": model}, block, "job_record"
     arm_file = _find_arm_file(job_dir, config.arm_file_name, config.arm_file_search_depth)
     env_file = _find_arm_file(job_dir, config.environment_file_name, config.arm_file_search_depth)
+    present, raw = _find_path(job, config.job_verifier_path)
+    if present:
+        block = _checked_block(raw, ".".join(config.job_verifier_path))
+        if env_file is None:
+            raise _CheckError("verifier_identity_unrecorded", missing=config.environment_file_name)
+        _bind_run_profile(env_file, config, profile)
+        return {"provider": block["provider_id"], "model": block["model_id"]}, block, "job_record"
     if arm_file is None or env_file is None:
         raise _CheckError("verifier_identity_unrecorded", missing=config.arm_file_name)
     arm = _read_json(arm_file, config.max_record_bytes)
-    environment = _read_json(env_file, config.max_record_bytes)
-    run_profile = _need_hash(environment, "config_file_sha256")
-    if run_profile != profile.sha256:
-        raise _CheckError("profile_not_the_run_profile", run=run_profile, given=profile.sha256)
+    _bind_run_profile(env_file, config, profile)
     roles = [
         role
         for role in _need_type(arm, list, "roles")
@@ -623,6 +734,39 @@ def _recorded_identity(
         "model": _need_type(roles[0], str, "model"),
     }
     return recorded, None, "arm_file"
+
+
+def _check_cloud_block(
+    block: Mapping[str, Any], produced: int, profile: ProfileView, detail: dict[str, Any]
+) -> None:
+    """A cloud verifier is billed: a refused job, a foreign window or a miscount fails."""
+
+    refusal = block.get("refusal")
+    if refusal is not None:
+        raise _CheckError("verifier_refused", refusal=refusal, **detail)
+    arm = profile.arm
+    if arm is None:
+        raise _CheckError("window_mismatch", reason="profile_declares_no_arm", **detail)
+    if (block["arm_id"], block["window_decision"]) != (arm.arm_id, arm.authorizing_decision):
+        raise _CheckError(
+            "window_mismatch",
+            expected={"arm_id": arm.arm_id, "window_decision": arm.authorizing_decision},
+            **detail,
+        )
+    # Every candidate needed a dispatch and at least one call must have succeeded.
+    if block["calls_dispatched"] < produced:
+        raise _CheckError("verifier_not_called", reason="dispatched_below_candidates", **detail)
+    if block["calls_ok"] < 1:
+        raise _CheckError("verifier_not_called", reason="no_successful_call", **detail)
+    # The ledger's own per-job count is the billed truth; the verifier cannot have more reports.
+    ledger = _need(block, "ledger_calls")
+    if ledger is None:
+        raise _CheckError("ledger_unreadable", **detail)
+    if type(ledger) is not int or ledger < 0:
+        raise _CheckError("field_invalid", field="ledger_calls", **detail)
+    detail["ledger_calls"] = ledger
+    if ledger < block["calls_ok"]:
+        raise _CheckError("ledger_calls_mismatch", **detail)
 
 
 def check_verifier(
@@ -654,14 +798,7 @@ def check_verifier(
             "window_decision": block["window_decision"],
         }
         if block["route"] == ROUTE_PRIMARY_CLOUD:
-            # A cloud verifier is billed per call: every candidate needed a dispatch and at
-            # least one call must have succeeded.
-            if block["calls_dispatched"] < produced:
-                raise _CheckError(
-                    "verifier_not_called", reason="dispatched_below_candidates", **detail
-                )
-            if block["calls_ok"] < 1:
-                raise _CheckError("verifier_not_called", reason="no_successful_call", **detail)
+            _check_cloud_block(block, produced, profile, detail)
             return detail
     # A local verifier (or no job block): the `verification` timeline stage proves the call.
     timeline = _need_type(record, list, "timeline")
@@ -681,6 +818,33 @@ def check_verifier(
         # The ledger counts every escalation call of the job (including the merged-VLM Haiku
         # call), not the verification role, so the terminal count cannot prove a verifier call.
         raise _CheckError("verifier_calls_unattributed", **detail)
+    return detail
+
+
+def check_arm_window(job: Mapping[str, Any], kind: str, profile: ProfileView) -> dict[str, Any]:
+    """With a primary VLM arm declared, the job must be one the arm's manifest registers.
+
+    The merged VLM call of every job books the arm window whatever verifier it uses, so the
+    membership is proven for any route. Only generation jobs map to a manifest mode; an edit job
+    (not run under this window) fails closed unless the preflight config lists this check as not
+    applicable on edit records."""
+
+    arm = profile.arm
+    if arm is None:
+        return {"note": "the profile declares no primary VLM arm; no job manifest applies"}
+    mode = ARM_MODES.get(kind)
+    if mode is None:
+        raise _CheckError("manifest_mode_unsupported", kind=kind, arm_id=arm.arm_id)
+    record = _need_type(job, dict, "record")
+    original = _need_hash(record, "original_prompt_sha256")
+    detail = {
+        "arm_id": arm.arm_id,
+        "authorizing_decision": arm.authorizing_decision,
+        "mode": mode,
+        "original_prompt_sha256": original,
+    }
+    if (mode, original) not in arm.jobs:
+        raise _CheckError("job_not_registered", **detail)
     return detail
 
 
@@ -738,6 +902,7 @@ def evaluate(
         "references": lambda: check_references(job, terminal, lookup, config.expected_concepts),
         "prompt": lambda: check_prompt(job, config),
         "verifier": lambda: check_verifier(job, job_dir, config, profile),
+        "arm_window": lambda: check_arm_window(job, resolved_kind, profile),
     }
     for name in CHECKS:
         if resolved_kind == KIND_EDIT and name in config.edit_not_applicable_checks:
@@ -877,8 +1042,29 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         raise ToolError("profile_unreadable") from error
     verification = resolved.settings.verification
     digest = hashlib.sha256(read_bounded(path, PROFILE_READ_LIMIT)).hexdigest()
-    view = ProfileView(digest, verification.provider_id, verification.model_id)
+    view = ProfileView(digest, verification.provider_id, verification.model_id, arm_view(resolved))
     return view, resolved
+
+
+def arm_view(resolved: Any) -> ArmView | None:
+    """The declared primary VLM arm window with its pinned job manifest; `None` when undeclared.
+
+    A manifest the profile pins but that cannot be read or does not match its digest makes the
+    gate unusable (exit 2), never a pass."""
+
+    claude = resolved.settings.claude
+    if claude is None:
+        return None
+    arm = claude.escalation.primary_vlm_arm
+    if not arm.declared:
+        return None
+    try:
+        manifest = load_arm_job_manifest(resolved.project_paths, arm)
+    except (ClaudeSetupError, ProjectPathError, OSError) as error:
+        raise ToolError("arm_manifest_unreadable") from error
+    if arm.arm_id is None or arm.authorizing_decision is None:  # `declared` implies both
+        raise ToolError("arm_manifest_unreadable")
+    return ArmView(arm.arm_id, arm.authorizing_decision, manifest.jobs)
 
 
 def store_lookup(resolved: Any, scratch_root: Path, copy_retries: int) -> AssetLookup:
