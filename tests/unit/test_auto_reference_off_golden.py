@@ -275,7 +275,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # linux-h200) and merged_vlm.reply_excerpt_bytes (all nine), 512; each pin changed by these keys
     # alone (pre-change digests, entry order of the pins below: 2db55301, 8cd87711, 680548b1,
     # f0fc37bf, 7c878e8a, ae975bf1, 63e83053, cf784144, 0d05a0c4).
-    "configs/dev.yaml": "2baba5bf52870d7eba26508339d6f5bcfd475f3df88e7715ac51fef240ec2bf1",
+    # R3-CONFIG-CLEANUP A1 fix round 2 (decisions 457, 461): claude.escalation.primary_vlm_arm.
+    # granted_roles (null in these two profiles) enters the dump; removing that leaf gives the
+    # previous pin (2baba5bf... dev, 98073ea6... linux-h200), checked with this test's procedure.
+    "configs/dev.yaml": "cfd6097cebfb3c15cf6d8c6c56b306be36d54385ea0ef4daf776d2ccaa862c82",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -300,7 +303,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (fc07dad8... is the previous digest).
     # Batch 1 merge: loopback plus bundle-TTL keys (see the dev comment above).
     # Batch 4 merge: reference_send and reference_size_policy keys (9bbf68dc... is the previous).
-    "configs/linux-h200.yaml": "98073ea66bb34fdcaf782689fb4348a0577abc3eff9d98889b14dd059a9ccd1b",
+    # A1 fix round 2: the granted_roles leaf (see the dev comment above).
+    "configs/linux-h200.yaml": "3cd558d23b2869835ca887cd3d15b260dd54abc5522e5293edba4453dd9c56bd",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

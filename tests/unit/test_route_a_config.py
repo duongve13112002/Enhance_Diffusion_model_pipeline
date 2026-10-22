@@ -451,7 +451,7 @@ def test_a_block_that_does_not_match_the_arm_it_books_into_is_refused(
         RuntimeSettings.model_validate(edited(path, value))
 
 
-@pytest.mark.parametrize("decision", ["412", "429", "999"])
+@pytest.mark.parametrize("decision", ["439", "451", "999"])
 def test_route_a_books_into_the_window_the_profile_declares(decision: str) -> None:
     # Decisions 315, 457: no source table says which decision may host route A; the profile
     # declares one window and the stage must name that same window.

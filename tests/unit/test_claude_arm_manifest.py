@@ -28,7 +28,7 @@ from image_correction.claude_arm_manifest import (
     parse_arm_job_manifest,
 )
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_settings import ArmLimits, ClaudePrimaryVlmArm
+from image_correction.claude_settings import LEGACY_ARM_GRANTS, ArmLimits, ClaudePrimaryVlmArm
 
 DIGEST_A = hashlib.sha256(b"a").hexdigest()
 DIGEST_B = hashlib.sha256(b"b").hexdigest()
@@ -317,6 +317,49 @@ def test_a_v2_manifest_binds_the_profiles_limits_and_a_v1_manifest_does_not() ->
     assert bound.limits == limits_for() and bound.limits_bound
     assert legacy.limits is None and not legacy.limits_bound
     assert legacy.admits(mode="generate", original_sha256=DIGEST_A)
+
+
+@pytest.mark.parametrize("decision", sorted(LEGACY_ARM_GRANTS))
+def test_a_v1_manifest_still_loads_for_each_of_the_four_legacy_decisions(decision: str) -> None:
+    data = legacy_document(authorizing_decision=decision)
+
+    manifest = parse(data, authorizing_decision=decision, granted_roles=None)
+
+    assert manifest.authorizing_decision == decision
+    assert manifest.limits is None and not manifest.limits_bound
+
+
+@pytest.mark.parametrize("decision", ["413", "470", "4120", "1", "999999"])
+def test_a_v1_manifest_is_refused_for_every_other_decision(decision: str) -> None:
+    # Fix round 2, item 1: v1 binds no limit table, ledger file or grants, so a new window needs v2.
+    data = legacy_document(authorizing_decision=decision)
+
+    with pytest.raises(ClaudeSetupError, match="wrong shape or decision"):
+        parse(data, authorizing_decision=decision)
+
+
+def test_a_new_window_in_another_ledger_directory_cannot_pin_a_v1_manifest() -> None:
+    # The reviewer's OTHER-DIR probe: decision 470 with a ledger in another directory parsed as a
+    # v1 manifest with ``limits_bound=False``. v1 is refused; a v2 manifest binds the ledger file.
+    other = limits_for(ledger_path="runs/other-dir/call-ledger.sqlite3")
+    roles = list(other.granted_roles)
+
+    with pytest.raises(ClaudeSetupError, match="wrong shape or decision"):
+        parse(
+            legacy_document(authorizing_decision="470"),
+            other,
+            authorizing_decision="470",
+            granted_roles=roles,
+        )
+    bound = manifest_document("470", [("generate", DIGEST_A)], limits_for())
+    with pytest.raises(ClaudeSetupError, match="other call limits"):
+        parse(bound, other, authorizing_decision="470", granted_roles=roles)
+    assert parse(
+        manifest_document("470", [("generate", DIGEST_A)], other),
+        other,
+        authorizing_decision="470",
+        granted_roles=roles,
+    ).limits_bound
 
 
 @pytest.mark.parametrize(

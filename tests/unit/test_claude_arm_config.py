@@ -32,7 +32,7 @@ from image_correction.claude_call_ledger import (
 )
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_merged_primary import ClaudeMergedPrimary
-from image_correction.claude_settings import ArmLimits, ClaudeSettings
+from image_correction.claude_settings import LEGACY_ARM_GRANTS, ArmLimits, ClaudeSettings
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
@@ -94,6 +94,13 @@ def arm_raw(**arm: Any) -> dict[str, Any]:
 
     raw = escalation_raw(roles=(ARM_ROLE,), per_request=False, window=False)
     raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 0
+    decision = arm.get("authorizing_decision", "412")
+    # A legacy decision has fixed grants and refuses an explicit list that differs (fix round 2).
+    roles = (
+        list(LEGACY_ARM_GRANTS[decision])
+        if decision in LEGACY_ARM_GRANTS
+        else ["merged_vlm_primary", "verification_primary", "concept_select_primary"]
+    )
     raw["escalation"]["primary_vlm_arm"] = {
         "authorizing_decision": "412",
         "arm_id": "haiku-test-arm",
@@ -101,7 +108,7 @@ def arm_raw(**arm: Any) -> dict[str, Any]:
         "repair_attempts": 1,
         "job_manifest_path": "./configs/evaluation/haiku-arm-jobs.example.json",
         "job_manifest_sha256": hashlib.sha256(MANIFEST.read_bytes()).hexdigest(),
-        "granted_roles": ["merged_vlm_primary", "verification_primary", "concept_select_primary"],
+        "granted_roles": roles,
         **arm,
     }
     return raw
@@ -410,12 +417,14 @@ def test_every_arm_leaf_has_an_override_and_refusal_row() -> None:
 @pytest.mark.parametrize("key", sorted(ARM_VALUE_ROWS))
 def test_arm_value_override_and_refusal(key: str) -> None:
     override, invalid = ARM_VALUE_ROWS[key]
+    # The four legacy decisions have fixed grants, so the grant row runs in a new window.
+    base: dict[str, Any] = {"authorizing_decision": "413"} if key == "granted_roles" else {}
 
-    configured = ClaudeSettings.model_validate(arm_raw(**{key: override}))
+    configured = ClaudeSettings.model_validate(arm_raw(**{**base, key: override}))
     assert getattr(configured.escalation.primary_vlm_arm, key) == override
     for value in invalid:
         with pytest.raises(ValidationError):
-            ClaudeSettings.model_validate(arm_raw(**{key: value}))
+            ClaudeSettings.model_validate(arm_raw(**{**base, key: value}))
 
 
 @pytest.mark.parametrize("calls", [1, 60, 61, 300, 1000, 10**9])
@@ -454,7 +463,7 @@ def test_an_undeclared_arm_with_a_window_limit_is_a_half_declared_arm() -> None:
 
 
 def test_the_arm_limits_table_reads_the_profile_and_refuses_an_undeclared_arm() -> None:
-    raw = arm_raw(max_window_calls=None)
+    raw = arm_raw(max_window_calls=None, authorizing_decision="413")
     raw["escalation"]["budget"].update(
         max_calls_per_job=None, max_calls_per_day=None, max_calls_per_key_per_day=7
     )

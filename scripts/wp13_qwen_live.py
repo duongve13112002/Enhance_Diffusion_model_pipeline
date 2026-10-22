@@ -17,7 +17,7 @@ from typing import Any
 import yaml
 from PIL import Image
 
-from image_correction.config import load_runtime_settings
+from image_correction.config import load_profile_yaml, load_runtime_settings
 from image_correction.gpu_preflight import (
     RunBinding,
     add_preflight_argument,
@@ -112,7 +112,7 @@ def profile_payload(
 
 
 def _verify_fresh_profile(profile: dict[str, Any], *, label: str, output_root: Path) -> None:
-    base = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    base = load_profile_yaml((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     if not isinstance(base, dict):
         raise RunnerError("current dev profile must be a mapping")
     seed = profile.get("vision", {}).get("sampling_seed")
@@ -128,7 +128,8 @@ def command_profile(args: argparse.Namespace) -> int:
     if base != (ROOT / "configs/dev.yaml").resolve():
         raise RunnerError("profile base must be configs/dev.yaml")
     output_root = _inside(args.output_root, ("runs",))
-    payload = yaml.safe_load(base.read_text(encoding="utf-8"))
+    # The strict loader refuses an empty call limit that a safe load would re-dump as null.
+    payload = load_profile_yaml(base.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise RunnerError("base profile must be a mapping")
     fresh = profile_payload(payload, seed=args.seed, label=args.label, output_root=output_root)
@@ -406,7 +407,7 @@ def command_run(args: argparse.Namespace) -> int:
         return refused
     resolved = load_runtime_settings(config.relative_to(ROOT).as_posix(), ROOT)
     settings = resolved.settings
-    profile = yaml.safe_load(config.read_text(encoding="utf-8"))
+    profile = load_profile_yaml(config.read_text(encoding="utf-8"))
     _no_gemini(profile)
     _verify_fresh_profile(profile, label=args.label, output_root=output_root)
     vision, planner = settings.require_vision(), settings.requirement_planner

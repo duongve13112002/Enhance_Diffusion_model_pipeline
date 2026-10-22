@@ -62,6 +62,7 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     canonical_ip_host,
     correction_store_identity_payload,
+    load_profile_yaml,
     load_runtime_settings,
 )
 from image_correction.contracts import (
@@ -1101,7 +1102,9 @@ def load_profile_source(
 ) -> tuple[ResolvedRuntimeSettings, dict[str, Any], bytes]:
     data = read_project_file(root, relative, directories={"configs"}, max_bytes=MAX_PROFILE_BYTES)
     try:
-        raw = yaml.safe_load(data.decode("utf-8"))
+        # The raw profile is re-dumped into per-run profiles: the strict loader keeps an empty call
+        # limit from becoming "no limit" on the way.
+        raw = load_profile_yaml(data.decode("utf-8"))
         resolved = load_runtime_settings(relative, root)
     except (UnicodeError, yaml.YAMLError, ConfigurationError, ValidationError, ValueError) as error:
         raise WP8EvaluationError(f"runtime profile {relative} is invalid") from error

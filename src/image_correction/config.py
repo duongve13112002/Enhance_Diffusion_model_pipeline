@@ -576,6 +576,17 @@ class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
         return unlimited
 
 
+def load_profile_yaml(text: str) -> Any:
+    """Parse the text of a runtime profile or overlay with the strict profile loader.
+
+    Every reader that loads profile data to merge, re-dump or re-validate it goes through here, not
+    ``yaml.safe_load``: a plain safe load reads an empty call limit as ``null`` and a re-dump then
+    writes that as "no limit" (decisions 457, 461). Raises ``yaml.YAMLError`` like the loader.
+    """
+
+    return yaml.load(text, Loader=UniqueKeySafeLoader)
+
+
 class ConfigurationError(ValueError):
     """Raised when configuration cannot be loaded without changing its meaning."""
 
@@ -12957,7 +12968,7 @@ def load_runtime_settings(
             encoded = handle.read(MAX_CONFIG_BYTES + 1)
         if len(encoded) > MAX_CONFIG_BYTES:
             raise ConfigurationError("configuration exceeds the size limit")
-        raw = yaml.load(encoded.decode("utf-8"), Loader=UniqueKeySafeLoader)
+        raw = load_profile_yaml(encoded.decode("utf-8"))
     except (OSError, ProjectPathError, UnicodeError, yaml.YAMLError) as error:
         raise ConfigurationError("configuration could not be loaded") from error
     if not isinstance(raw, dict):

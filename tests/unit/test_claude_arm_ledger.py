@@ -729,6 +729,27 @@ def test_deleting_the_ledger_and_its_witness_together_is_the_named_residual(
     reserve(ledger_at(project_tmp), 1, arm)
 
 
+def test_deleting_only_the_witness_lets_a_second_ledger_open_the_window_the_named_residual(
+    project_tmp: Path,
+) -> None:
+    # Fix round 2, item 3 (the reviewer's WITNESS-DELETED probe). The foreign-witness guard needs
+    # the first file's witness; with it deleted, a second ledger file beside the first opens a
+    # fresh window for the same decision, and the second file's own rows cannot show the first
+    # window, so no in-ledger check closes this (the ledger docstrings say so). A v2 manifest
+    # binds the ledger file; the four v1 windows have no other guard. The first file keeps its
+    # own count, so the history of both files shows the second window.
+    first = ledger_at(project_tmp)
+    arm = admission(ceiling=3)
+    for index in range(3):
+        reserve(first, index, arm)
+    witness_of(first).unlink()
+    other = ledger_at(project_tmp, path=f"./{OTHER_LEDGER}")
+
+    reserve(other, 3, admission(ceiling=3, ledger_path=OTHER_LEDGER))
+
+    assert window_used(first) == 3 and window_used(other) == 1
+
+
 @pytest.mark.parametrize(
     "content",
     [

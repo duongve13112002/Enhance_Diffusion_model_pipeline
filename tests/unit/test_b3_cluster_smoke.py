@@ -3286,6 +3286,21 @@ def test_b3_omitted_correction_sam_budget_is_refused(root: Path, settings: Any, 
     assert field in f"{refused.value} {refused.value.__cause__}"
 
 
+@pytest.mark.parametrize("spelling", ["", " ~"])
+def test_b3_an_empty_call_limit_in_a_service_profile_is_refused(
+    root: Path, settings: Any, spelling: str
+) -> None:
+    """Fix round 2 (decisions 457, 461): the launcher's profile read is the strict loader too."""
+
+    path = root / settings.profile_paths["correction"]
+    text = path.read_text(encoding="utf-8")
+    key = "gemini_planner_logical_call_limit: 6"
+    assert text.count(key) == 1
+    path.write_text(text.replace(key, f"gemini_planner_logical_call_limit:{spelling}"), "utf-8")
+    with pytest.raises(yaml.YAMLError, match="call limit"):
+        driver.load_launcher_profiles(settings, root)
+
+
 def test_b3_declared_null_correction_sam_startup_budget_composes(root: Path, settings: Any) -> None:
     """A declared null startup budget (the former omitted default) still composes."""
 

@@ -463,19 +463,27 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
     def legacy_grants(cls, value: object) -> object:
         """Fill the grants of a byte-pinned legacy window that predates the ``granted_roles`` key.
 
-        Only an absent or null ``granted_roles`` of one of the four legacy decisions is filled; an
-        explicit list is the profile's value, and any other decision must write its own.
+        The four legacy decisions have fixed grants (their v1 manifests bind none): an absent or
+        null ``granted_roles`` is filled, and a list that differs from the fixed grants is refused,
+        so a profile cannot widen or narrow a window it cannot pin. Any other decision must write
+        its own list.
         """
 
         if not isinstance(value, Mapping):
             return value
         decision = value.get("authorizing_decision")
-        if (
-            isinstance(decision, str)
-            and decision in LEGACY_ARM_GRANTS
-            and value.get("granted_roles") is None
-        ):
-            return {**value, "granted_roles": LEGACY_ARM_GRANTS[decision]}
+        if not isinstance(decision, str) or decision not in LEGACY_ARM_GRANTS:
+            return value
+        fixed = LEGACY_ARM_GRANTS[decision]
+        explicit = value.get("granted_roles")
+        if explicit is None:
+            return {**value, "granted_roles": fixed}
+        # The same roles in any order are what a dump of a resolved profile holds, so they pass.
+        if not isinstance(explicit, (list, tuple)) or sorted(map(str, explicit)) != sorted(fixed):
+            raise ValueError(
+                f"claude.escalation.primary_vlm_arm.granted_roles of decision {decision} is fixed "
+                "by its pre-registered window and cannot be set"
+            )
         return value
 
     def grants(self, role: str) -> bool:

@@ -54,6 +54,7 @@ from pydantic import (
 from .config import (
     STANDALONE_COMMON_SECTIONS,
     ResolvedRuntimeSettings,
+    load_profile_yaml,
     load_service_settings,
 )
 from .correction_jobs import CorrectionJobState
@@ -1032,7 +1033,7 @@ def load_launcher_profiles(
         )
         no_links(path, root)
         # Only the standalone protocol selector is inspected before schema loading.
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = load_profile_yaml(path.read_text(encoding="utf-8"))
         if not isinstance(document, dict) or document.get("service_profile") != service:
             raise LauncherError("setup_refused") from None
         resolved = load_service_settings(path, root, KINDS[service])

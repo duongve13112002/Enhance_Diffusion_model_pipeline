@@ -12,7 +12,9 @@ job, per day, per key per day; ``null`` is unlimited), the ledger file the windo
 the roles allowed to book it. The loader refuses a v2 file whose table differs from the profile's,
 so raising or removing a limit, naming another ledger file or widening the role grants needs a new
 manifest and a new pinned digest, never a profile edit alone. Schema v1 files (the decision 412 to
-451 manifests) carry no table and stay valid; ``limits_bound`` tells a report which kind it holds.
+451 manifests) carry no table and stay valid, but only for those four decisions (the keys of
+``LEGACY_ARM_GRANTS``); every other decision needs v2. ``limits_bound`` tells a report which kind
+it holds.
 """
 
 from __future__ import annotations
@@ -25,7 +27,12 @@ from typing import Any, Final
 
 from image_correction.call_limits import valid_limit
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_settings import ArmLimits, ClaudePrimaryVlmArm, normalized_ledger_path
+from image_correction.claude_settings import (
+    LEGACY_ARM_GRANTS,
+    ArmLimits,
+    ClaudePrimaryVlmArm,
+    normalized_ledger_path,
+)
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 
@@ -145,8 +152,11 @@ def parse_arm_job_manifest(
     keys = {"schema", "authorizing_decision", "jobs"}
     if schema == ARM_MANIFEST_SCHEMA:
         keys = keys | {"limits"}
+    # Schema v1 binds no limit table, ledger file or grants, so it is valid only for the four
+    # decisions whose committed manifests are v1; every other window needs v2.
     if (
         schema not in {ARM_MANIFEST_SCHEMA, ARM_MANIFEST_SCHEMA_V1}
+        or (schema == ARM_MANIFEST_SCHEMA_V1 and arm.authorizing_decision not in LEGACY_ARM_GRANTS)
         or set(document) != keys
         or document["authorizing_decision"] != arm.authorizing_decision
         or not isinstance(document["jobs"], list)

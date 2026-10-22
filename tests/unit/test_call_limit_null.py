@@ -1116,13 +1116,47 @@ def test_a_new_window_without_grants_is_refused(decision: str) -> None:
         ClaudeSettings.model_validate(arm_raw(authorizing_decision=decision, granted_roles=None))
 
 
-def test_an_explicit_grant_list_wins_over_the_legacy_one() -> None:
-    raw = arm_raw(authorizing_decision="439", granted_roles=["merged_vlm_primary"])
+ARM_ROLE_NAMES = ("merged_vlm_primary", "verification_primary", "concept_select_primary")
+# Every non-empty ordered subset of the roles, as a list a profile could write.
+ROLE_LISTS = [
+    list(chosen)
+    for size in range(1, len(ARM_ROLE_NAMES) + 1)
+    for chosen in itertools.permutations(ARM_ROLE_NAMES, size)
+]
+
+
+@pytest.mark.parametrize("decision", sorted(LEGACY_ARM_GRANTS))
+@pytest.mark.parametrize("roles", ROLE_LISTS, ids=lambda roles: "+".join(r[:4] for r in roles))
+def test_a_legacy_windows_grants_are_fixed_and_an_explicit_list_may_only_repeat_them(
+    decision: str, roles: list[str]
+) -> None:
+    # Fix round 2, item 4: the four byte-pinned windows have grants their v1 manifests do not
+    # bind, so a profile list that widens or narrows them is refused; the same roles in any order
+    # (what a dump of the resolved profile holds) pass and keep the fixed grants.
+    raw = arm_raw(authorizing_decision=decision, granted_roles=roles)
+
+    if sorted(roles) != sorted(LEGACY_ARM_GRANTS[decision]):
+        with pytest.raises(ValidationError, match="fixed by its pre-registered window"):
+            ClaudeSettings.model_validate(raw)
+        return
+    arm = ClaudeSettings.model_validate(raw).escalation.primary_vlm_arm
+    assert arm.granted_roles is not None
+    assert sorted(arm.granted_roles) == sorted(LEGACY_ARM_GRANTS[decision])
+
+
+def test_an_explicit_grant_list_of_a_new_window_is_its_value() -> None:
+    raw = arm_raw(authorizing_decision="413", granted_roles=["merged_vlm_primary"])
 
     arm = ClaudeSettings.model_validate(raw).escalation.primary_vlm_arm
 
     assert arm.granted_roles == ("merged_vlm_primary",)
     assert arm.grants("merged_vlm_primary") and not arm.grants("verification_primary")
+
+
+@pytest.mark.parametrize("bad", ["merged_vlm_primary", 7, {"merged_vlm_primary": True}])
+def test_a_malformed_grant_value_of_a_legacy_window_is_refused(bad: Any) -> None:
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(arm_raw(authorizing_decision="439", granted_roles=bad))
 
 
 @pytest.mark.parametrize(

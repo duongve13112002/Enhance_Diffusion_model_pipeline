@@ -696,7 +696,12 @@ class ClaudeCallLedger:
         and the admissions made. A deleted or replaced ledger (new identity, no window) or an
         older copy restored over it (fewer admissions) is then refused instead of opening a fresh
         window. A witness that is absent is accepted (the ledger is the authority); deleting
-        the ledger and its witness together is not detectable here.
+        the ledger and its witness together is not detectable here. Deleting only the witness
+        reopens the window too: a second ledger file beside it then finds no witness for
+        ``_refuse_foreign_witness`` to see, and for the four legacy decisions (schema v1
+        manifests, which bind no ledger file) nothing else stops it. A new window is bound to its
+        ledger file by the schema v2 manifest. The second ledger's own rows cannot show the first
+        window, so no in-ledger check closes this; it is an accepted residual (decisions 457, 461).
         """
 
         witness = self._arm_witness_path(arm.authorizing_decision)
@@ -728,8 +733,9 @@ class ClaudeCallLedger:
 
         A window is counted in one ledger file. A witness for the same decision beside a different
         ledger name means a window was opened there, so this file would start a second, empty one
-        and let the limit be spent twice. Only the ledger's own directory is searched; a ledger in
-        another directory is caught by the path the manifest (schema v2) binds, not here.
+        and let the limit be spent twice. Only the ledger's own directory is searched, and only
+        while the witness exists; a ledger in another directory, or beside a deleted witness, is
+        caught by the path the manifest (schema v2) binds, not here.
         """
 
         own = self._arm_witness_path(authorizing_decision)

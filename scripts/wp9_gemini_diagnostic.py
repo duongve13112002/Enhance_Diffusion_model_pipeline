@@ -261,9 +261,12 @@ def build_profile_payload(
 
 
 def command_profile(args: argparse.Namespace, root: Path) -> int:
+    from image_correction.config import load_profile_yaml, load_runtime_settings
+
     base_path = _inside(root, args.base, under="configs")
     output_root = _inside(root, args.output_root, under="runs")
-    base = yaml.safe_load(base_path.read_text(encoding="utf-8"))
+    # The strict loader refuses an empty call limit that a safe load would re-dump as null.
+    base = load_profile_yaml(base_path.read_text(encoding="utf-8"))
     if not isinstance(base, dict):
         raise DiagnosticDriverError("the base profile must be a mapping")
     payload = build_profile_payload(
@@ -280,7 +283,6 @@ def command_profile(args: argparse.Namespace, root: Path) -> int:
     )
     body = yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
     _write_new(target, (header + body).encode("utf-8"))
-    from image_correction.config import load_runtime_settings
 
     try:
         load_runtime_settings(target.relative_to(root).as_posix(), root)
