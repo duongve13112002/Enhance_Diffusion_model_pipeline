@@ -14,6 +14,7 @@ import itertools
 import json
 import math
 import re
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -730,7 +731,7 @@ async def read_generation_json(request: Any, *, max_bytes: int) -> dict[str, Any
     return raw
 
 
-def implementation_files() -> tuple[Path, ...]:
+def _walk_implementation_files() -> tuple[Path, ...]:
     """Full static/dynamic import and subprocess-entry closure, without exemptions."""
     here = Path(__file__).parent
     modules = {path.stem for path in here.glob("*.py")}
@@ -805,17 +806,51 @@ def implementation_files() -> tuple[Path, ...]:
     return tuple(here / (name + ".py") for name in sorted(visited))
 
 
+def _hash_implementation_files(files: Sequence[Path]) -> dict[str, str]:
+    return {path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+
+
+# Decision 449: the source scope (the import closure and its file hashes) is computed once per
+# process. The running process executes the code it imported at startup, so this identity
+# describes the code that serves; restart to pick up a source change. A failed walk (a
+# missing file) caches nothing, so the next call fails again.
+_SCOPE_LOCK: Final = threading.Lock()
+_frozen_scope: tuple[tuple[Path, ...], dict[str, str]] | None = None
+
+
+def _source_scope() -> tuple[tuple[Path, ...], dict[str, str]]:
+    global _frozen_scope
+    with _SCOPE_LOCK:
+        if _frozen_scope is None:
+            files = _walk_implementation_files()
+            _frozen_scope = (files, _hash_implementation_files(files))
+        return _frozen_scope
+
+
+def reset_source_scope_for_tests() -> None:
+    """Test-only: drop the frozen scope so the next call recomputes it."""
+
+    global _frozen_scope
+    with _SCOPE_LOCK:
+        _frozen_scope = None
+
+
+def implementation_files() -> tuple[Path, ...]:
+    return _source_scope()[0]
+
+
 def implementation_digest() -> str:
     """Hash the closure's code plus the language tables its readers use.
 
     A table edit changes behaviour as a source edit does, so the verified table digests of the
-    closure's consumer modules are part of the identity (the root must be configured).
+    closure's consumer modules are part of the identity (the root must be configured). The
+    table digests are read live (in memory); the source hashes are the startup-frozen ones.
     """
 
-    files = implementation_files()
+    files, hashes = _source_scope()
     return json_digest(
         {
-            **{path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in files},
+            **hashes,
             **language_data_bindings(path.name for path in files),
         }
     )

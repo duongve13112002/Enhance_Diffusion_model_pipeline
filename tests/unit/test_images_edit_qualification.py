@@ -2005,7 +2005,7 @@ def test_live_runner_publishes_weellm_evidence_with_the_listener_budget(
     assert job.spawned[0]["argv"][-1] == "qwen-image-editor"
     root = resolved.project_paths.root
     report = json.loads((root / summary["report"]).read_text(encoding="utf-8"))
-    assert report["schema_version"] == "images_edit_served_qualification_v8"
+    assert report["schema_version"] == "images_edit_served_qualification_v9"
     assert report["test"] == "managed_images_edit_endpoint"
     assert report["listener_mode"] == "micro_batch"
     # WP12-B2e QA P3-1: the compared runtime identity and the served listener URL.
@@ -2207,7 +2207,7 @@ def test_live_runner_refuses_to_publish_while_the_endpoint_still_accepts(
     assert partial["candidate_check_passed"] is True and partial["outside_mae"] == 0.0
     assert [item["size"] for item in partial["batches"]] == [1]
     assert len(failure["rounds"]) == 1 and failure["rounds"][0]["micro_batched"] is True
-    assert failure["schema_version"] == "images_edit_served_qualification_v8"
+    assert failure["schema_version"] == "images_edit_served_qualification_v9"
     assert failure["timings"]["inference_steps"] == plan.local.inference_steps
     assert failure["reference_prompt"] is None
     assert not (plan.output_directory / "images-edit-qualification.json").exists()
@@ -2961,3 +2961,149 @@ def test_a_platform_without_an_ownership_adapter_is_refused_before_any_process(
     with pytest.raises(ImagesEditQualificationError, match="Windows Job or Linux subreaper"):
         run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
     assert not plan.output_directory.exists()
+
+
+def _per_reference_exercise(
+    tmp_path: Path, multiple: int = 8, cap: int = 1_024, references: tuple[bytes, ...] = REFERENCES
+) -> Any:
+    return _exercise(
+        tmp_path,
+        window=0.5,
+        rounds=1,
+        app={
+            "capabilities": _flux_capabilities(2),
+            "images_edit": Settings("openai_alpha", ("seed",)),
+            "references": 2,
+            "max_pixels_per_reference": cap,
+            "reference_size_multiple": multiple,
+            "reference_size_policy": "per_reference",
+        },
+        model=FLUX2_MODEL_ID,
+        strength=None,
+        references=references,
+        served_reference_limit=2,
+        reference_prompt_projection="flux_reference_compact_v2",
+        listener_reference_cap=cap,
+        listener_size_multiple=multiple,
+        listener_reference_size_policy="per_reference",
+    )
+
+
+def _per_reference_binding(dev: Any) -> Any:
+    served = dev.settings.editor.openai_images_routes[FLUX_ROUTE]
+    return served.model_copy(
+        update={
+            "max_reference_images": 2,
+            "prompt_projection": "flux_reference_compact_v2",
+            "reference_max_pixels": 262_144,
+            "max_raw_reference_pixels": served.max_input_pixels,
+            "reference_size_policy": "per_reference",
+        }
+    )
+
+
+def test_per_reference_exercise_records_and_requires_the_mixed_size_case(
+    tmp_path: Path, dev
+) -> None:
+    """Decision 449: a per_reference route proves a landscape plus a portrait reference."""
+
+    result, record = _per_reference_exercise(tmp_path)
+    cases = {case["case"]: case for case in result.cases}
+    assert "reference_geometry_mismatch" not in cases
+    mixed = cases["reference_mixed_sizes"]
+    # The least common multiple of the listener multiple (8) and the pipeline floor (16) is
+    # 16: a 32 x 16 landscape and a 16 x 32 portrait, each its own size, floor-16 exact.
+    assert mixed["reference_sizes"] == [[32, 16], [16, 32]]
+    assert mixed["expected_reference_tensor_sizes"] == [[32, 16], [16, 32]]
+    assert (mixed["size_multiple"], mixed["pipeline_size_floor"]) == (8, 16)
+    assert mixed["listener_reference_cap"] == 1_024 and mixed["reference_count"] == 2
+    assert mixed["status"] == 200 and mixed["candidate_check_passed"] is True
+    # The listener received the two sent references in order, at their own sizes.
+    sent = [
+        [Image.open(io.BytesIO(item.image.data)).size for item in request.references]
+        for batch in record["batches"]
+        for request in batch
+        if request.references
+    ]
+    assert sent == [[(32, 32), (32, 32)], [(32, 16), (16, 32)]]
+    binding = _per_reference_binding(dev)
+    budget = managed_listener_budget(dev.settings.editor.local_services["flux2-klein"])
+    capabilities = EditorCapabilities.model_validate(result.service_info_before["capabilities"])
+    evidence = build_capability_evidence(
+        binding, capabilities, result, report_sha256="a" * 64, listener_budget=budget
+    )
+    assert evidence.observed_reference_images == 2
+    # Refusals: no case, a tensor size other than the own size, or a case that is not a pass.
+    without = dataclasses.replace(
+        result, cases=[case for case in result.cases if case["case"] != "reference_mixed_sizes"]
+    )
+    with pytest.raises(ImagesEditQualificationError, match="missing a required case"):
+        build_capability_evidence(
+            binding, capabilities, without, report_sha256="a" * 64, listener_budget=budget
+        )
+    for change, message in (
+        ({"expected_reference_tensor_sizes": [[32, 16], [16, 16]]}, "tensor size other"),
+        ({"reference_sizes": [[32, 16], [32, 16]]}, "landscape and one portrait"),
+        ({"candidate_check_passed": False}, "accepted, checked request"),
+    ):
+        altered = dataclasses.replace(
+            result,
+            cases=[
+                {**case, **change} if case["case"] == "reference_mixed_sizes" else case
+                for case in result.cases
+            ],
+        )
+        with pytest.raises(ImagesEditQualificationError, match=message):
+            build_capability_evidence(
+                binding, capabilities, altered, report_sha256="a" * 64, listener_budget=budget
+            )
+    # A one_size binding does not carry the case.
+    one_size = binding.model_copy(update={"reference_size_policy": "one_size"})
+    with pytest.raises(ImagesEditQualificationError, match="missing a required case"):
+        build_capability_evidence(
+            one_size, capabilities, result, report_sha256="a" * 64, listener_budget=budget
+        )
+
+
+def test_per_reference_mixed_case_sizes_follow_the_listener_multiple(tmp_path: Path) -> None:
+    """Override: a listener multiple of 24 gives a 96 x 48 landscape (lcm with 16 is 48)."""
+
+    wide = (
+        _reference_png((10, 200, 30), (48, 48)),
+        _reference_png((30, 10, 200), (48, 48)),
+    )
+    result, _record = _per_reference_exercise(tmp_path, multiple=24, cap=8_192, references=wide)
+    mixed = {case["case"]: case for case in result.cases}["reference_mixed_sizes"]
+    assert mixed["reference_sizes"] == [[96, 48], [48, 96]]
+    assert mixed["expected_reference_tensor_sizes"] == mixed["reference_sizes"]
+
+
+def test_plan_refuses_a_per_reference_cap_that_cannot_fit_the_mixed_case(
+    dev, tmp_path: Path
+) -> None:
+    """Refusal: two references of the case need 2 x unit x unit pixels under the cap."""
+
+    same = _reference_png((10, 200, 30), (16, 16))
+    for cap, accepted in ((511, False), (512, True)):
+        settings = _flux_with_references(
+            dev, 2, 512, max_pixels_per_reference=cap, size_policy="per_reference"
+        )
+        resolved, sha256 = _tmp_project(dev, tmp_path / str(cap), settings=settings)
+        references = _write_references(resolved, (same, same))
+        inputs = _plan_inputs(sha256, route_id=FLUX_ROUTE, strength=0.37, references=references)
+        if accepted:
+            plan = plan_images_edit_qualification(resolved, **inputs)
+            assert plan.probe.listener_reference_size_policy == "per_reference"
+        else:
+            with pytest.raises(ImagesEditQualificationError, match="mixed-size reference case"):
+                plan_images_edit_qualification(resolved, **inputs)
+    # One served reference slot: mixed sizes are impossible, so no case and no refusal.
+    relaxed = _flux_with_references(
+        dev, 1, 256, max_pixels_per_reference=256, size_policy="per_reference"
+    )
+    resolved, sha256 = _tmp_project(dev, tmp_path / "one", settings=relaxed)
+    one = _write_references(resolved, (same,))
+    plan = plan_images_edit_qualification(
+        resolved, **_plan_inputs(sha256, route_id=FLUX_ROUTE, strength=0.37, references=one)
+    )
+    assert plan.probe.listener_reference_size_policy == "per_reference"

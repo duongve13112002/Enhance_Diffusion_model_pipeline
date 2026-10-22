@@ -165,6 +165,18 @@ Findings during the build: (a) the first pinned digests were raw CRLF digests wh
 
 Not verified: GPU numerics (VAE batch of N versus N batches of one), real VRAM and latency with mixed sizes, Qwen upscaling, vLLM-Omni behaviour with mixed sizes (only N041 and code inspection).
 
+## R3-Q2-EDITOR (decisions 448 A, 449; CPU-tested, nothing run on a GPU)
+
+- **Mixed-size case (deferred P3-4).** Every `per_reference` served report whose listener serves, and whose binding sends, at least two references must carry exactly one `reference_mixed_sizes` case. It is an accepted request (a landscape `2u x u` plus a portrait `u x 2u`, `u = lcm(size multiple, 16)`, uniform test-owned PNGs) with a passing candidate check. It records the sent sizes read from the bytes, `expected_reference_tensor_sizes` (each own size floored to 16), the listener's size multiple and cap, and `pipeline_size_floor: 16`.
+  - The loader (`images_edit_served_evidence.require_mixed_reference_case`) refuses a report unless the two sizes are one landscape and one portrait, every side is a multiple of the listener multiple and of 16, both fit the cap, and the expected tensor size equals the own size (no pad, no crop).
+  - A route that does not qualify mixed sizes (`one_size`, one slot, no cap) must not carry the case. A cap that cannot fit the case refuses the plan.
+  - Schemas: served v8 to v9 (TLS form v9 to v10), capacity-one v5 to v6 (TLS form v6 to v7). A capacity-one binding has no references, so the case never applies to it.
+  - The 16 is the `Flux2ImageProcessor` default (`vae_scale_factor * 2`), source-verified in the installed Diffusers. `expected_reference_tensor_sizes` is the driver's expectation; the live tensor shape is run G of this note, `not_run`.
+- **Reference tensor bound (deferred P3-5).** The finite-value scan reached `(args, kwargs)`, then the image list, then the `_ReferenceSet` at depth 3 and stopped one level short, so reference tensors were never checked. `_bounded_tensors` now always enters a `_ReferenceSet`, under the same 16-entry and 64-inspected limits (a set longer than 16 is scanned for its first 16 entries, the existing bound).
+- **One-time scope (decision 449).** `image_generation.implementation_digest()` is the generation and global-edit evidence identity. It is checked at startup, on every `/v1/service-info` and on every edit request, and parsed 302 files with `ast.parse` and re-read them on every call. The closure and the file hashes are now computed once per process under a lock; the digest is the code loaded at startup (restart to pick up a change). The language-table digests stay live. A missing file raises `generation_scope_missing` and caches nothing.
+  - Measured on this laptop (CPU, Python 3.12.10, 302 files, median of n runs): 8,571 ms per request before (n=10); 22.2 ms with only the file list cached and the bytes re-hashed (n=30); 0.84 ms frozen (n=500).
+  - The frozen digest is byte-identical to the uncached algorithm (test).
+
 ## Open item: external vLLM-Omni per-reference handling
 
 Status: open. The three external vLLM-Omni bindings keep `reference_size_policy: one_size` (the previous behaviour: correction refuses mixed sizes before transport). Reason: the claim that vLLM-Omni encodes each reference at its own size rests only on our summary note N041 (`pipeline_flux2_klein.py:1624-1650` @ vLLM-Omni `59db6a4285e9`), which this task did not re-read from the upstream source. To move any external binding to `per_reference`: read that file at the pinned revision (resize/crop per image, position ids, any server-side size forcing in the request path), record file:line here, then change the profile value; a live H200 mixed-size run on the vLLM-Omni server is a separate step.

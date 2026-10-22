@@ -152,15 +152,21 @@ from .image_generation import GenerationSettings
 from .image_headers import EncodedImageHeader, read_encoded_image_header
 from .images_edit_endpoint import CANVAS_FIELD, IMAGES_EDIT_PATH
 from .images_edit_served_evidence import (
+    FLUX_PIPELINE_SIZE_FLOOR,
     LOOPBACK_SERVED_SECURITY_SCHEMA,
     MAX_REPORT_BYTES,
     MICRO_BATCH_IMPLEMENTATION_FILES,
     MICRO_BATCH_REPORT_SCHEMA_VERSION,
     MICRO_BATCH_REPORT_TEST,
+    MIXED_REFERENCE_CASE,
     REPORT_NAME,
     ServedReportError,
+    expected_reference_tensor_sizes,
     loopback_served_security_report,
+    mixed_reference_case_required,
+    mixed_reference_sizes,
     require_loopback_served_transport,
+    require_mixed_reference_case,
     served_package_identity,
     served_runtime_identity,
     tls_report_schema_version,
@@ -793,6 +799,23 @@ def plan_images_edit_qualification(
             raise ImagesEditQualificationError(
                 "capped listener cannot fit the reference geometry-mismatch probe"
             )
+        if mixed_reference_case_required(
+            local.reference_size_policy, local, binding.max_reference_images
+        ):
+            # Decision 449: the mixed-size acceptance case sends two references; it must fit
+            # every listener bound, or the route cannot be qualified.
+            areas = [
+                width * height
+                for width, height in mixed_reference_sizes(local.source_size_multiple)
+            ]
+            if (
+                max(areas) > local.max_pixels_per_reference
+                or max(areas) > local.max_image_pixels
+                or sum(areas) > local.max_total_reference_pixels
+            ):
+                raise ImagesEditQualificationError(
+                    "capped per_reference listener cannot fit the mixed-size reference case"
+                )
         side = reference_cap_probe_side(local.max_pixels_per_reference, local.source_size_multiple)
         mismatch_probe_references = (
             len(GEOMETRY_PROBE_MULTIPLES) if local.reference_size_policy == "one_size" else 1
@@ -1046,6 +1069,47 @@ def reference_refusal_probes(
             ),
         )
     return probes
+
+
+def mixed_reference_case_fields(
+    probe: EndpointProbe, references: Sequence[bytes]
+) -> dict[str, Any]:
+    """Return the report fields of the mixed-size case, read from the bytes actually sent.
+
+    ``expected_reference_tensor_sizes`` is the driver's expectation (each own size floored to
+    the pipeline multiple); the report loader requires it to equal the own size, and the GPU
+    round checks the live tensor shape.
+    """
+
+    if probe.listener_size_multiple is None or probe.listener_reference_cap is None:
+        raise ImagesEditQualificationError("the mixed-size case needs a capped listener")
+    sizes = []
+    for data in references:
+        header = read_encoded_image_header(data, max_image_pixels=probe.max_image_pixels)
+        sizes.append((header.width, header.height))
+    return {
+        "reference_sizes": [list(size) for size in sizes],
+        "expected_reference_tensor_sizes": expected_reference_tensor_sizes(sizes),
+        "size_multiple": probe.listener_size_multiple,
+        "pipeline_size_floor": FLUX_PIPELINE_SIZE_FLOOR,
+        "listener_reference_cap": probe.listener_reference_cap,
+    }
+
+
+def mixed_reference_inputs(probe: EndpointProbe) -> tuple[bytes, ...]:
+    """Return the mixed-size case's uniform references (landscape, portrait), or none."""
+
+    if (
+        probe.listener_reference_size_policy != "per_reference"
+        or len(probe.references) < 2
+        or probe.served_reference_limit < 2
+        or probe.listener_size_multiple is None
+    ):
+        return ()
+    return tuple(
+        uniform_png(width, height)
+        for width, height in mixed_reference_sizes(probe.listener_size_multiple)
+    )
 
 
 def partial_box(width: int, height: int) -> tuple[int, int, int, int]:
@@ -3049,6 +3113,20 @@ def exercise_images_edit_endpoint(
             edits.append(
                 ("reference", edit_mask, {"seed": probe.seed}, probe.references, reference_prompt)
             )
+        mixed_references = mixed_reference_inputs(probe)
+        if mixed_references:
+            mixed_prompt = reference_case_prompt(
+                replace(probe, references=mixed_references), served
+            )
+            edits.append(
+                (
+                    MIXED_REFERENCE_CASE,
+                    edit_mask,
+                    {"seed": probe.seed},
+                    mixed_references,
+                    mixed_prompt,
+                )
+            )
         for name, mask, extension, references, prompt in edits:
             check_alive()
             with case_scope(name):
@@ -3072,6 +3150,8 @@ def exercise_images_edit_endpoint(
                     references=references,
                     fetch=fetch,
                 )
+                if name == MIXED_REFERENCE_CASE:
+                    case.update(mixed_reference_case_fields(probe, references))
             require_candidate(probe, metrics, full_mask=name == "full")
             case["candidate_check_passed"] = True
     finally:
@@ -3218,8 +3298,23 @@ def build_capability_evidence(
         required |= {"reference_too_large", "reference_size_not_multiple"}
         if plan_binding.reference_size_policy == "one_size":
             required.add("reference_geometry_mismatch")
+        elif plan_binding.reference_size_policy == "per_reference" and references >= 2:
+            # Decision 449: a per_reference route must prove the mixed-size acceptance case.
+            required.add(MIXED_REFERENCE_CASE)
     if not required.issubset(names):
         raise ImagesEditQualificationError("the exercise is missing a required case")
+    if MIXED_REFERENCE_CASE in required:
+        # The listener's geometry is the case's own record here; the report loader compares it
+        # with the listener settings (``validate_served_report``).
+        recorded = next(case for case in exercise.cases if case["case"] == MIXED_REFERENCE_CASE)
+        try:
+            require_mixed_reference_case(
+                exercise.cases,
+                size_multiple=recorded.get("size_multiple"),
+                cap=recorded.get("listener_reference_cap"),
+            )
+        except ValueError as error:
+            raise ImagesEditQualificationError(str(error)) from error
     if exercise.observed_reference_images != references:
         raise ImagesEditQualificationError("exercised reference count differs from the binding")
     if not set(plan_binding.extension_fields).issubset(exercise.extension_fields_tested):

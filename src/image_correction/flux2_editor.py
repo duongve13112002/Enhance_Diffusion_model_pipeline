@@ -1001,6 +1001,11 @@ def _bounded_tensors(value: Any, torch: ModuleType) -> tuple[Any, ...]:
         inspected += 1
         if isinstance(candidate, tensor_type):
             tensors.append(candidate)
+        elif isinstance(candidate, _ReferenceSet):
+            # The per-reference hook's set sits below (args, kwargs) and the image list, one
+            # level past the shallow bound; its tensors are the references, so it is always
+            # entered, within the same entry and inspection limits.
+            pending.extend((item, depth + 1) for item in list(candidate)[:16])
         elif depth < 3 and isinstance(candidate, dict):
             pending.extend((item, depth + 1) for item in list(candidate.values())[:16])
         elif depth < 3 and isinstance(candidate, (list, tuple)):

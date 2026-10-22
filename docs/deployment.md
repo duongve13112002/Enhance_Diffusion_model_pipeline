@@ -528,10 +528,11 @@ Authorization value for the project-editor service-info endpoint,
 verifies the CA and hostname, disables redirects/environment proxies, and owns teardown.
 It uses only the selected run's credentials and never falls back to normal credentials.
 
-Test mode emits `images_edit_served_qualification_v9_loopback_tls_v1` (micro-batch)
-or `images_edit_capacity_one_qualification_v6_loopback_tls_v1` (capacity-one); R2 P4a and
-R3-MULTIREF-SIZE moved both one version up with the normal v8/v5 schemas, which record the
-listener's editor package identity and the route's `reference_size_policy`. Their
+Test mode emits `images_edit_served_qualification_v10_loopback_tls_v1` (micro-batch)
+or `images_edit_capacity_one_qualification_v7_loopback_tls_v1` (capacity-one); R2 P4a,
+R3-MULTIREF-SIZE and R3-Q2-EDITOR moved both one version up with the normal v9/v6 schemas,
+which record the listener's editor package identity and the route's `reference_size_policy`
+(v9 also requires the `reference_mixed_sizes` case of a `per_reference` route). Their
 `loopback_test_security` object uses `images_edit_loopback_security_v1` and separate
 `producer` and `consumer` records. Each records the mode, service ID, exact normalized
 endpoint URL, sorted SHA-256 fingerprints of the complete trusted DER CA certificate
