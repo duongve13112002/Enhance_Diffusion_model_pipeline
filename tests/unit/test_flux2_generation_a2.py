@@ -364,6 +364,75 @@ def test_global_record_rechecked_per_request_native_discovery_survives(
         managed.close(timeout_seconds=30)
 
 
+def test_service_info_and_edit_requests_do_not_reparse_the_source_scope(
+    project_tmp: Path, monkeypatch
+):
+    """Decision 449: the global-edit evidence check reuses the startup-frozen scope."""
+
+    import ast
+
+    import image_correction.images_edit_served_evidence as served
+    from image_correction import image_generation
+
+    runtime = {"labelled": "CPU-double"}
+    monkeypatch.setattr(served, "served_runtime_identity", lambda: runtime)
+    pipe = RegularPipeline()
+    core = backend(project_tmp, pipe)
+    managed = service(core)
+    target = project_tmp / "runs/global.json"
+    target.parent.mkdir()
+    parses: list[int] = []
+    real_parse = ast.parse
+    monkeypatch.setattr(ast, "parse", lambda *a, **k: parses.append(1) or real_parse(*a, **k))
+    image_generation.reset_source_scope_for_tests()
+    report = {
+        "schema": GLOBAL_EDIT_EVIDENCE_SCHEMA,
+        "evidence_type": "gpu_live",
+        "identity": managed.generation_identity(),
+        "configuration_sha256": json_digest({}),
+        "implementation_sha256": implementation_digest(),
+        "deployment": {"runtime": runtime},
+        "passed": True,
+    }
+    data = json.dumps(report).encode()
+    target.write_bytes(data)
+    app = create_editor_app(
+        managed,
+        images_edit=SimpleNamespace(mask_encoding="openai_alpha", extension_fields=("seed",)),
+        images_generations=None,
+        generation_root=project_tmp,
+        generation_deployment={},
+        flux_global_edit=global_policy(
+            mode="qualified",
+            evidence_path="runs/global.json",
+            evidence_sha256=hashlib.sha256(data).hexdigest(),
+        ),
+        global_configuration={},
+    )
+    parsed_by_startup = len(parses)
+    assert parsed_by_startup > 0  # the startup check did walk the scope once
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            for _ in range(5):
+                info = await client.get("/v1/service-info")
+                assert info.status_code == 200 and info.json()["global_edit"] is not None
+            response = await client.post(
+                "/v1/images/edits",
+                data={"model": managed.capabilities.model_id, "prompt": "change lighting"},
+                files=[("image[]", ("source.png", _png((16, 16), (1, 2, 3)), "image/png"))],
+            )
+            assert "global_edit_evidence_invalid" not in response.text
+
+    try:
+        asyncio.run(run())
+    finally:
+        managed.close(timeout_seconds=30)
+    assert len(parses) == parsed_by_startup
+
+
 @pytest.mark.parametrize("flux", [False, True])
 def test_no_listener_generation_identity_check(flux):
     values = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))

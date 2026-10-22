@@ -377,6 +377,8 @@ R2 WP12-B2 re-qualified FLUX on `de0fa799` (Windows 11, RTX 5070 Laptop 8 GB, dr
 - **Served report re-check (Codex review, high).** Composing a route to a managed listener in the same profile now re-reads the sibling `images-edit-qualification.json` (`images_edit_served_evidence.validate_served_report`).
   - The report must hash to the evidence's `report_sha256` and be a passing report of a known kind.
   - Every implementation digest in it must equal the current bytes.
+  - A `per_reference` route with two or more reference slots must carry exactly one `reference_mixed_sizes` case (R3-Q2-EDITOR, decision 449): a landscape and a portrait reference, every side a multiple of the listener's size multiple and of 16, under the cap, accepted with a passing candidate check, each recorded tensor size equal to its own sent size (no pad, no crop). A route that does not qualify mixed sizes must not carry it.
+  - **Generation and global-edit evidence digest (decision 449).** `image_generation.implementation_digest()` hashes the import closure of the editor service. The closure and its file hashes are computed once per process, when the first evidence check runs (the service startup check), under a lock; `/v1/service-info` and edit requests reuse them. The digest is the code loaded at startup: restart to pick up a source change. A missing file fails at startup (`generation_scope_missing`) and caches nothing. The language-table digests stay live.
   - Its route, binding, listener, service ID, budget and served capability identity must equal the current settings.
   - A stale report fails closed with a precise reason.
   - The other evidence loaders were checked for the same gap (task record).
