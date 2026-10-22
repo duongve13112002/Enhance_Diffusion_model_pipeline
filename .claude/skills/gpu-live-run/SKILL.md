@@ -15,6 +15,17 @@ The authoritative rules are sections 4, 6, 7 and 8 of `CLAUDE.md`. A live run is
 4. Never open, print, hash or copy anything under `.secrets/`. Only project Python code loads credentials.
 5. No paid cloud call unless the task brief states the exact call cap confirmed by the user.
 
+## Input fidelity (user rule, 2026-10-23)
+
+- Before the first run, open each ORIGINAL input (source, mask, references). Record its file, size, aspect ratio and sha256.
+- Record the size actually sent to the model. Any test driver may only scale uniformly or crop, never non-uniformly. A run whose sent aspect ratio differs from the original by more than 1% is invalid.
+- Prefer the production entry points (service, HTTP or CLI) over scratch drivers. A scratch driver that produces evidence is code under test: list every transform it applies to inputs in the task file.
+
+## One run at a time (user rule, 2026-10-23)
+
+- Finish one run or job, then STOP. Open every output image next to its original input and give a verdict for each: `meets target`, `partial` or `misses`, with the reason. Wait for the PM's "continue".
+- A pixel-identical or near-identical edit region (no change where the prompt asked for one) is a finding to diagnose, not a `misses` to move past.
+
 ## During the run
 
 - On the 8 GB profile, only one heavy model may be resident at a time. Stop one service before starting another incompatible one.
