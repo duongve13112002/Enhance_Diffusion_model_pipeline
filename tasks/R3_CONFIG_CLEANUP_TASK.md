@@ -1,0 +1,186 @@
+# R3-CONFIG-CLEANUP: move user and deployment choices from source to validated profiles (decisions 315, 457; CLAUDE.md section 5; R-261, R-094, R-256)
+
+Step 0 only (decision 336). No code edited, no model, GPU, network or paid step ran. Worktree `.tmp/worktrees/r3-config-cleanup`, branch `r3-config-cleanup-20261022` @ `f10494ca`. Template: [AGENT_TASK_TEMPLATE.md](AGENT_TASK_TEMPLATE.md). Input: `.tmp/pm-state/hardcode-audit-20261022.md` (32 rows; row ids D1-D10, P1-P11 are its ids). Overlap partner: `tasks/R3_VLM_NEUTRAL_TASK.md` in `r3-vlm-neutral` (read; revision 3).
+
+## Task brief
+
+- **Task name:** R3-CONFIG-CLEANUP Step 0. **Role:** planner (read-only). **Model:** Sonnet 5.5, effort not set by the brief. **Trivial:** no. **Risk:** high (spend authorization, evidence binding, a live ledger).
+- **User words (decision 457, verbatim):** "Số lượng call tui nghĩ bạn đếm nha đừng hardcode vì nếu tui thích xài cloud thì tui gọi nha có set config giới hạn call còn nếu set là None thì ko giới hạn nha" / "project này ko có service nào hard config nhq nếu dc thi cho config nha".
+- **Meaning:** calls are always counted in the ledger; the call limit is a profile value; an explicit `null` means no limit; no service hard-wires a user or deployment choice.
+- **PM readings (pending the user; planned for, listed as unknowns U1-U3):** R1 an absent limit key is still refused, only an explicit `null` is unlimited and the run report says "unlimited". R2 the USD caps follow the same rule. R3 the PM's per-run go (decision 365) is a workflow rule and stays.
+- **Out of scope (owned by `sonnet-vlmn`):** D3 planner chain, D4 labels, D5 concept-card route, D10 `Qwen*` naming, F1-F3, and (see section 4) P3/P4.
+- **Must not be repeated:** re-deciding route A; re-reading the cited ranges; any paid, GPU or network step.
+- **Ignored evidence paths:** `runs/claude-provider/call-ledger.sqlite3` and its `*.witness` files (live windows 412, 429, 439, 451; never opened here); stored qualification and generation evidence under `runs/` (not read, see section 6).
+
+## Step 0
+
+### 1. Findings that shape the plan (all code, read in this worktree)
+
+| # | Finding | Evidence |
+|---|---|---|
+| a | The windows are four things in source: a ceiling table keyed by decision number (`AUTHORIZED_ARM_WINDOWS`, 412:60, 429:60, 439:300, 451:1000), a role-to-window grant (`ARM_ROLE_WINDOWS`), a pinned ledger path (`_ARM_LEDGER_PATH`), and a decision-id regex. The profile already carries `max_window_calls` but validation clamps it to the source ceiling. | `claude_settings.py:109-187, 461-516, 593-604` |
+| b | The ledger refuses a changed ceiling on an opened window and stores it `NOT NULL`; admission needs `1 <= ceiling <= grant.ceiling`. A `null` limit has no representation today. | `claude_call_ledger.py:123-149, 266, 677-705` |
+| c | Counting is already complete and separate from the limit: `_arm_used` counts every non-cancelled call of the window; a witness file guards a deleted or rolled-back ledger. These stay. | `claude_call_ledger.py:582-660` |
+| d | Other call caps are profile values but required `>= 1` integers, so none can be `null` yet: `max_calls_per_job`, `max_calls_per_day`, `max_calls_per_key_per_day`, `max_api_errors`; the monthly USD credit map refuses every call for an absent month. The Gemini ledger has the same shape (`GEMINI_CALL_LIMIT_STORAGE_BOUND = 2**63-1`). | `claude_settings.py:399-458, 340-400`; `gemini_call_ledger.py:38` |
+| e | Three scripts read the source table: `register_arm_jobs.py:23-37`, `pcr2_measure.py:48, 661, 685, 908`; tests `test_claude_arm_*.py` (18 hits). | grep |
+| f | Numeric `le=` caps: **816** keyword uses in **74** files (366 in `config.py`, 46 `wp8_contracts.py`, 25 `b3_cluster_smoke.py`, 18 `image_generation.py`, 17 `generation_registry.py`, 11 `claude_settings.py`). The audit's "about 113" undercounts. A name-based first cut of `config.py` finds about 150 caps on timeout/retry/call/concurrency/steps/seed/budget/limit fields and about 104 on bytes/pixels/length/size fields; the exact split is the first deliverable (attempt A0). Named source ceilings seen: `MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400`, `SAM_COUNT_TIMEOUT_MAX = 600`, `EDITOR_SOURCE_MAX_PIXELS_LIMIT`, `SAM_COUNT_MAX = 127` (wire), `CLAUDE_ESCALATION_STORAGE_BOUND = 2**63-1` (storage). | grep `\ble=` over `src/image_correction/*.py` |
+| g | D6 is one field: `PlacementSemanticGuardSettings.supported_languages: tuple[Literal["en"], ...]` with `max_length=1`, read at `reviewed_placement.py:1660` (`prompt_language not in guard.supported_languages`). The synonym and hypernym veto tables are profile data and can only add vetoes. | `config.py:8874-8911` |
+| h | D7 sites: `lexical_backend: Literal["sqlite_fts5"]`, `dense_backend: Literal["exact_cosine"]`, `fusion_algorithm: Literal["weighted_sum_v1"]`. The same single-value pattern is in `VisionSettings.provider/protocol` (`:1266-1267`), the diagnostic `provider: Literal["gemini_developer_api"]` (`:5049`), and embedding `encoding_format` (`:5227`). | `config.py` |
+| i | D8: `GeminiCharacterBudget.__init__` refuses any identity whose `model_revision` differs from the constant `GEMINI_GENERATOR_MODEL_REVISION` (`gemini_generator.py:87`, `generation_prompt_budget.py:252`). | code |
+| j | D9: `VisionSettings` carries source defaults for the Qwen artifact (`model_alias`, quantization, repository, revision, two sha256, paths, runtime release/revision/manifest; `config.py:1282-1308`) and the local editor block carries defaults for steps/guidance/artifacts (`:2628-2771`). The YAML path refuses missing keys (`:1389-1399`), so the defaults only serve Python-built settings (tests, scripts). | code |
+| k | **Staleness is wide.** `image_generation.implementation_digest()` hashes the whole import closure of the generation entry (any `.py` in it, `config.py` included) and gates `mode: qualified` generation evidence; `wp10_vlm_live_requalification.py:60` and `wp9_gemini_diagnostic.py:63` list `config.py` as a certified source ("re-run it rather than re-binding"). | `image_generation.py:821-870`; scripts |
+
+### 2. Unknowns and failure modes
+
+1. Moving the ceiling to config removes the one protection an agent could not edit. Failure: an agent edits a profile and raises or nulls a limit. Mitigation is procedural and audit-based (U1), not a source clamp.
+2. A `null` limit meets `INTEGER NOT NULL` in a live ledger; a naive migration could corrupt windows 412/429/439/451. Needs an additive migration tested on a synthetic ledger (never the live file).
+3. Dropping `le=` can let a typo through (a timeout of `1e9`). Validation keeps `gt=0`, type, and the storage bound; sanity is the admin's call (decision 315).
+4. Python-built settings may rely on the D9 defaults. `VisionSettings(` appears in one test file; other classes (the local editor block) and `scripts/` were not counted. Removal breaks them unless a test factory exists; A2 counts first.
+5. Hash scope: one `config.py` edit stales much evidence (section 6); it must be batched, not repeated per attempt.
+6. Overlap with vlmn on `config.py` (provider ids, verification Literal) and with D453 on `claude_settings.py` (comments).
+7. A `null` spend limit committed in a shared profile would silently authorize unlimited cloud spend. Committed profiles keep today's numbers; `null` appears only in a labelled example overlay.
+8. Spelling classes: `None` vs `"none"`/`"null"`/`0`/`-1`/`false`/empty string for "unlimited"; a `0` limit must mean "refuse every call", never "unlimited".
+
+### 3. Questions to the user (ranked; each with a recommendation; the PM translates)
+
+1. **Who guards the spend limit once it is a profile value? (U1)** Today a number in source stops anyone, including an agent, from raising the limit. After this change the admin's profile owns it. We keep counting every call, record the limit in the ledger on every call, and print "limit N" or "unlimited" in every run report; the PM's per-run "go" stays the gate before an agent starts a paid run. *Recommend: yes, accept.*
+2. **May an admin change the limit of a window that is already open? (U2)** Today a changed number is refused (a fresh window needs a new decision). *Recommend: yes, same window, same count; every change (old value, new value, time, profile digest) is appended to a history table, so a raise or "unlimited" can be audited and the used count never resets.*
+3. **Where does `null` (no limit) apply? (U3)** *Recommend: every spend cap: the arm window, per job, per day, per key per day, per role, the monthly USD credit and the Gemini call limits. Timeouts, retries, concurrency, batch and the API-error stop stay numbers (an unbounded timeout is a hang) but lose their source ceiling.*
+4. **Size limits (bytes, pixels, lengths): deployment values or safety?** About 104 caps are of this kind (for example `EDITOR_SOURCE_MAX_PIXELS_LIMIT`, response bytes). *Recommend: sizes that follow the machine (8 GB vs H200: pixels, batch bytes, image bytes) become required profile values with only the storage bound above them; limits that guard untrusted ingress against decompression or parser abuse (upload, JSON depth, wire frames) stay in source, each with a written reason.*
+5. **Language list (D6): which values are allowed?** *Recommend: any well-formed language tag (RFC 5646 syntax), no source registry; the admin supplies the veto table for that language. The guard can only add vetoes, so a language with a thin table is weaker, not unsafe, and the run report prints the language and the table size.*
+
+### 4. Per-row plan, tests and requalification impact
+
+Class column uses the CLAUDE.md section 5 labels. "Override" = non-default value works; "refusal" = missing or invalid value refused; "null" = explicit-`null` test. Hypothesis (HP) where validation logic changes.
+
+| Row | Change | Tests (override / refusal / null / HP) | Class kept | Requalification impact |
+|---|---|---|---|---|
+| **D1** windows | Delete `AUTHORIZED_ARM_WINDOWS/CEILINGS`, `ARM_ROLE_WINDOWS`, `_ARM_LEDGER_PATH`. `ClaudePrimaryVlmArm.max_window_calls` becomes `int >= 1 \| None` (key stays required). `authorizing_decision` stays a label (regex kept, protocol-bound; the existing 412/429/439/451 overlays stay valid, so no overlay edit and no wait for run 439). The ledger path comes from `claude.ledger.path` (already a setting); the window row binds the path identity and the witness stays. Ledger: additive `claude_arm_window_limits` history table; the window `ceiling` column holds the current limit, `NULL` means unlimited (migration below). Each reservation records the limit and the profile limit-table sha256. Role pairing: roles stay enabled by the arm switch; the count-role/trigger pairing (CR6) stays. `register_arm_jobs.py`, `pcr2_measure.py` read the profile, print "limit N / unlimited, used M". The job manifest keeps listing jobs; its digest stays profile-bound and is also written into the history row. | override: limit 7 refuses call 8; raise 7 to 9 on an open window keeps used=7 and logs history. Refusal: key absent, `0`, negative, `true`, `"none"`, `"unlimited"`, float, `NaN` refused; window label bad. Null: 1000 admissions pass, `used` counts all, report says "unlimited". HP: for any limit `L in {int>=1, None}` and any call sequence, admitted calls `<= L` and counted calls equal admitted. Mutants: `used >= ceiling` boundary, `None` treated as 0, history row skipped. | `configurable`; label regex `protocol-bound`; count-role pairing `safety-bound` | Resolved settings JSON of the 412/429/439/451 overlays must stay byte-identical (snapshot test, existing). Stored windows keep their rows (migration is additive). Run 439/451 evidence stays valid. |
+| **D1b** other call and USD caps | `max_calls_per_job/_day/_key_per_day`, `claude.ledger.max_successful_calls` and `role_limits` (`claude_settings.py:272-291`, cross-checked by a validator), `role_cap`, monthly credit month, and Gemini ledger limits accept `null`; admission code treats `None` as no cap but still inserts and counts the row. `max_api_errors` stays a required integer. | per field: override, refusal (absent, `0` where `0` is meaningless), null, plus the `job <= day <= key` validator with `None` (`None` is the largest). HP: ordering validator over `{int, None}`. | `configurable` | Cost math (`_usd_bound`) unchanged when a cap is a number; a `null` credit must still compute and store the worst case per call. |
+| **D2** `le=` caps | A0 produces `tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md`: one row per `le=` (file, field, value, class `configurable` / `protocol-bound` / `artifact-bound` / `safety-bound` / `defect`, reason, proposed action) from an AST scan (816 uses; scratch script under `.tmp/`, result committed as a table). A ratchet test (modelled on `test_config_key_effect.py`) fails on any unclassified or new `le=` on a numeric field. A3/A4 drop the cap on every `configurable` row and keep it, with the reason, on wire/storage/ingress rows (Q4). | per changed field: override above the old cap works, refusal of missing/invalid value, no behaviour at the old value changes. HP: bounded-number validator over a generated field table. | `configurable` / `protocol-bound` / `safety-bound` | Every changed field is a `config.py` edit: section 6. Pure validator relaxations do not change resolved settings of committed profiles, so profile digests do not move. |
+| **D6** language | `supported_languages: tuple[LanguageTag, ...]`, `min_length=1`, no `max_length`, RFC 5646 syntax validator, duplicates refused (exists), case-folded compare kept. Committed profiles keep `["en"]`. | override `["en","vi"]`; refusal `[]`, `["EN_us"]`, `[""]`, non-string, absent; null: not applicable (a null list stays "guard off" as today, test it). HP: tag validator vs a reference regex over generated strings (Unicode, whitespace, homoglyphs). | `configurable` | Placement guard evidence that hashes the table (`language_data_bindings`) is unchanged for `["en"]`. |
+| **D7** knowledge methods | `lexical_backend`, `dense_backend`, `fusion_algorithm` become keys into a small registry (`sqlite_fts5`, `exact_cosine`, `weighted_sum_v1`); an unknown key refused with the allowed list; each profile names today's value. No new backend is built (no stub): the registry has one entry per axis, a second one plugs in later. P6/P7 single-value Literals (`gemini_developer_api`, embedding `provider`/`family`/`encoding_format`) follow the same pattern. | override: not possible without a second registered entry, so the override test registers a test-only entry in a labelled fixture; refusal: unknown, mis-cased, absent. HP: registry key spelling. | `configurable` (key), implementation `artifact-bound` | `threshold-set digest` and snapshot manifests bind these names: unchanged strings, so no stored knowledge snapshot goes stale. |
+| **D8** Gemini revision | `GeminiCharacterBudget` compares the identity revision with the revision of the configured `gemini.approved_models` entry, not the constant. The reviewed-model table stays `artifact-bound`. | override: a second approved revision accepted; refusal: a revision outside `approved_models`, or absent; `GEMINI_GENERATOR_MODEL_REVISION` keeps only the artifact table role. | `artifact-bound` | `gemini_generator.py` is in the generation closure: section 6. |
+| **D9** masked defaults | Remove source defaults of the local editor block (`:2628-2771`) and make the fields required. `VisionSettings` artifact defaults (`:1282-1308`) overlap vlmn R2 (profile-pinned VLM expectation, decision 456 6(a) A): **hand that range to vlmn R2**, do not edit it here. A test factory `tests/support/` supplies explicit values for Python-built settings. | refusal: Python-built settings without the field raise; override: factory with other steps/guidance. Config-effect ratchet stays green. | `configurable` | `config.py`: section 6. |
+| P1 editor backend enum | Stays (adapter registry; each backend is a reviewed adapter). | none | `protocol-bound` | none |
+| P2 SAM 3 Transformers | Stays: mandated by CLAUDE.md section 10. | none | `protocol-bound` | none |
+| P3 approved GGUF identities, vLLM/SGLang pinned to 2B | **Becomes profile-pinned expectation, owned by vlmn R2** (6(a) A). Not changed here. | vlmn | `artifact-bound` now | vlmn |
+| P4 `VisionSettings.provider/protocol` | Same pattern as D7, but the id vocabulary is vlmn's registry (R1 rename to `local`). **vlmn owns it.** | vlmn | n/a | vlmn |
+| P5 Gemini reviewed models | Stays: the profile already chooses inside the reviewed table (`approved_models`); the `TEXT`/`max_input_images=0` inconsistency is vlmn R3. D8 is the only change here. | none | `artifact-bound` | none |
+| P6 diagnostic Gemini | `provider` single Literal goes with D7. `purpose: evaluation_only` and `data_boundary: third_party` stay: they are decision-bound safety labels, not deployment choices. | as D7 | `safety-bound` | none |
+| P7 embedding provider/family | goes with D7 | as D7 | `configurable` | embedding index digests bind the strings (unchanged) |
+| P8 reranker, diacritics | Stay: pinned managed artifacts. | none | `artifact-bound` | none |
+| P9 OCR grounding grammar | Stays: the grammar is a wire contract; the reader is already config. | none | `protocol-bound` | none |
+| P10 enhancer prompts per family | Stay: prompt text is code selected by the configured family. | none | `protocol-bound` | none |
+| P11 SAM limits | `SAM_COUNT_MAX = 127` stays (wire). `SAM_COUNT_TIMEOUT_MAX = 600` is a deployment ceiling: moves to D2. | D2 tests | split | D2 |
+
+Ledger migration (D1): add `claude_arm_window_limits(authorizing_decision, limit NULL, previous NULL, changed_at, profile_limits_sha256, manifest_sha256)`; make the stored ceiling nullable by writing the limit through the history table and reading the latest row, so the existing `ceiling INTEGER NOT NULL` column keeps the opening value and no table is rebuilt. Test on a synthetic ledger built by the old code at `f10494ca` (committed fixture), never on `runs/`.
+
+### 5. Attempts (one dev-large session each) and file order
+
+Order: D453 commit, then vlmn R0 commit, then A0. A0 touches no runtime file, so it can start now.
+
+| Attempt | Scope | Files (one owner per file) | Waits for |
+|---|---|---|---|
+| **A0** | LE inventory (816 rows classified), ratchet test, Q4 and Q5 applied to the table; no runtime change | new `tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md`, `tests/support/le_cap_*`, `tests/unit/test_le_cap_ratchet.py` | user Q4 |
+| **A1** | D1, D1b | `claude_settings.py`, `claude_call_ledger.py`, `gemini_call_ledger.py`, `scripts/r3_e2e/register_arm_jobs.py`, `pcr2_measure.py`, `tests/unit/test_claude_arm_*.py`, Claude/Gemini cap tests | D453 and vlmn R0 committed; user U1-U3 |
+| **A2** | D6, D7 (+P6, P7), D8, D9 (editor block only) | `config.py` (these classes only), `reviewed_placement.py`, `generation_prompt_budget.py`, `gemini_generator.py`, `tests/support` factory, profiles | vlmn R1 merged (it edits `config.py` ids); user Q5 |
+| **A3** | D2, `config.py` services part 1: timeouts, retries, concurrency, calls, steps, seed, queue | `config.py` | A2 |
+| **A4** | D2, `config.py` rest and the other 73 modules; docs once at acceptance (`docs/`, `configs/README.md`, `implementation-notes.md`, CLAUDE.md/AGENTS.md identical, note index) | listed by A0 | A3 |
+
+To limit hash churn, A2-A4 land as one integration (one requalification event), reviewed per attempt.
+
+### 6. Requalification and stale evidence (listed before code; nothing was re-run)
+
+| Evidence | Why stale | Handling |
+|---|---|---|
+| Qualified generation evidence (`mode: qualified`; FLUX.2, Qwen-Image 2.1, global-edit qualification) | `image_generation.implementation_digest()` hashes every closure file; `config.py`, `gemini_generator.py`, `generation_prompt_budget.py`, `claude_settings.py` are in or near it. Stored files under `runs/` not read here (ignored path) | the GPU/Vast round re-binds once, after A4 |
+| `wp10_vlm_live_requalification` manifest | lists `config.py` | re-run in the GPU round (the script says re-run, not re-bind) |
+| `wp9_gemini_diagnostic` manifest | lists `config.py` | re-run only if the user wants the diagnostic evidence kept current |
+| `MANIFEST.json` (`config.py`, tests) | file hashes | regenerated by the PM at integration |
+| Count qualification reports (`route_sha256`) | **not stale** from this task: no identity-payload field changes; vlmn R1 (rename) stales them, not this task | none |
+| Resolved-settings snapshots of the 412/429/439/451 overlays and committed profiles | must stay byte-identical; a diff is a defect | existing snapshot test as a gate |
+| Knowledge snapshots, threshold-set digests, embedding index digests | strings unchanged | none |
+
+### 7. Research required before code
+
+| Question | Source | Class (target) |
+|---|---|---|
+| SQLite behaviour for `ALTER TABLE ADD COLUMN`/new table in a transaction, `NULL` semantics in `COUNT` and comparisons, at the installed `sqlite3` | docs `sqlite.org` and `python -c` version check in the project `.venv` | documented, experiment |
+| RFC 5646 well-formedness grammar for the language-tag validator | RFC 5646 section 2.1 | documented |
+| Pydantic v2 behaviour: `StrictInt \| None` with `Field(ge=1)` applies only to the int branch; `bool` refusal; JSON schema output change when `le` is dropped | installed `pydantic` source/docs | source-verified |
+| Hypothesis profile names (`ci`, `explore`) and existing registry tests to reuse | `requirements-dev.txt`, existing `tests/` | source-verified |
+| Whether `Literal`-to-registry changes alter pydantic JSON schemas consumed by docs/contracts | `contracts/`, `tests` grep | source-verified |
+
+Recall: `recall.py build` (indexed=0 unchanged=198) and `search "457 call limit config None unlimited"` returned no hits; decisions 315, 412, 423, 429, 439, 451, 457 are taken from the brief and the code comments. Not read: `local_editor.py:616`, `gemini_correction_route.py:199`, `correction_composition.py:610`, `cli.py:990` (also unread by the audit).
+
+### 8. Configuration impact
+
+| Value | Schema and profile source | Step |
+|---|---|---|
+| Arm window limit (`int>=1` or `null`) and window label | `claude.escalation.primary_vlm_arm.max_window_calls`; example overlays; run report prints it | A1 |
+| Per-job/day/key-per-day/role/USD-month caps (`int` or `null`) | `claude.escalation.budget.*`, `count_verification.claude.*`, `gemini` ledger limits | A1 |
+| Arm ledger path | `claude.ledger.path` (existing); window row binds it | A1 |
+| Placement language list | `placement_semantic_guard.supported_languages` | A2 |
+| Knowledge methods, embedding/diagnostic provider keys | `knowledge.index.*`, `embedding.*`, `vlm_diagnostic.provider` | A2 |
+| Gemini prompt-gate model revision | `gemini.approved_models` | A2 |
+| Local editor steps, guidance, artifacts | local editor service block, required | A2 |
+| About 150 timeout/retry/concurrency/call/step/seed ceilings, about 104 size ceilings (final split in A0) | the existing field in its profile, ceiling removed | A3, A4 |
+| Retained literals | storage bound `2**63-1` (`protocol-bound`), wire frames and parser depth (`protocol-bound`), ingress decompression guards (`safety-bound`, reason per row), reviewed Gemini and GGUF identity tables (`artifact-bound`), count-role/trigger pairing (`safety-bound`), `evaluation_only`/`third_party` labels (`safety-bound`), `SAM_COUNT_MAX` (`protocol-bound`) | all |
+
+Configuration audit rows (validated path, validation, example, override test, refusal test, literal class) are filled per attempt at completion; this Step 0 only lists them.
+
+### 9. Finish line (checkable, after approval)
+
+1. U1-U3, Q4, Q5 answered and recorded by the PM.
+2. A0 inventory has 815 classified rows (A0 done, see Steps); the ratchet test fails on an unclassified `le=`; no `defect` row remains at the end.
+3. `AUTHORIZED_ARM_WINDOWS`, `AUTHORIZED_ARM_CEILINGS`, `ARM_ROLE_WINDOWS`, `_ARM_LEDGER_PATH` do not exist (`grep` empty); `register_arm_jobs.py` and `pcr2_measure.py` run against a profile with a limit and with `null`.
+4. Every `null`-capable limit has an explicit-`null` test (counts all calls, prints "unlimited"); an absent key is refused; `0` refuses every call.
+5. Ledger migration test on a synthetic `f10494ca` ledger: windows keep `used` and ceiling; history rows append; witness check unchanged.
+6. Resolved-settings snapshots of the 412/429/439/451 overlays are byte-identical; `git diff f10494ca --` of both job manifests and both overlays is empty.
+7. Every changed value has an override and a refusal test (config-audit); Hypothesis tests for the window-limit, cap-ordering and language-tag validators pass in the `ci` profile; a sampled mutant set of 3-10 per attempt is run on a scratch copy (limiter, at most 2 workers).
+8. `ruff format --check`, `ruff check` and `mypy` clean once per attempt; tests run through the slot limiter (`pytest -n 2` at most); the full suite is left to the push CI.
+9. Docs updated once at A4 acceptance; CLAUDE.md and AGENTS.md byte-identical; section 6 list handed to the PM for the GPU round.
+10. No paid call, key read, GPU or network step ran (all `not_run`).
+
+## PM answers (logged "PM decision pending user review"; plan accepted, A0 only released)
+
+| Q | Answer |
+|---|---|
+| Q1 (U1) | Recommendation: every call is counted; the limit or "unlimited" is recorded per call and in the run report; the PM's per-run go (decision 365) stays the gate for agent-started paid runs. |
+| Q2 (U2) | Yes: the admin may change the limit of an open window; window and count stay; each change is appended to a history table. |
+| Q3 (U3) | Explicit `null` = unlimited for every spend cap; an absent key is refused; timeouts, retries and concurrency lose their source ceiling but stay required numbers. |
+| Q4 | Machine-dependent sizes become deployment values; guards on untrusted input stay in source, each with a written category and reason. |
+| Q5 | Any well-formed RFC 5646 tag; the admin supplies the veto table; `en` in every committed profile; model-based handling preferred, no per-language rules. |
+| Context | Decision 458 (OCR reader chosen by config among PaddleOCR, Surya, Gemini, Claude, local VLM) is vlmn scope. Decision 460: generation, edit and generate+edit gated separately; latency targets generation <= 30 s and edit <= 30 s (PM reading). A1 waits for the D453 and vlmn R0 commits. |
+
+## Steps
+
+1. Recorded the PM answers above. A0 is the only attempt released: inventory, `tests/support/` files, ratchet test; no runtime file changes.
+2. Scanner `tests/support/le_cap_scan.py` (AST, keyword `le` in any call under `src/image_correction/**`; key = file, scope, field, cap, ordinal; no line numbers). It finds **815** caps in 74 files (the grep count of 816 included one comment, `image_generation.py:238`). Out of scope of A0 and not scanned: the 26 `lt=` bounds, `max_length`, `scripts/`.
+3. Classification (rule-derived, then spot-checked by group): `tests/support/le_cap_inventory.json` (source of truth, one row per cap with class, action, reason) and the rendered table `tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md`; loader/renderer `tests/support/le_cap_inventory.py`. Result: configurable **411** (371 `drop`, 40 `drop-with-setting`), protocol-bound **301**, safety-bound **91**, artifact-bound **10**, defect **2**, test-only 0.
+4. Ratchet `tests/unit/test_le_cap_ratchet.py` (9 tests: unclassified cap, stale row, unique keys, counts, row matches scan, class/action/reason validity, ceilings `CONFIGURABLE_CEILING=411` and `DEFECT_CEILING=2` that may only fall, table equals render) and `tests/unit/test_le_cap_scan.py` (5 tests incl. a Hypothesis property: keys do not move with line shifts or comments).
+5. Checks (once each, final bytes): 14 passed through `test_slot.py` with `-n 2`; `ruff format --check` "4 files already formatted"; `ruff check` "All checks passed!"; `mypy` (strict, 4 files) "Success: no issues found in 4 source files". Mutants on a scratch copy, all killed: M1 new `le=7` cap without row (2 tests fail), M2 one row removed (3 fail), M3 total 815 changed to 814 (2 fail).
+
+### A0 judgment calls (for the PM and reviewers; flip by editing the JSON row, the ceilings and the table)
+
+| Call | Rule applied | Rows |
+|---|---|---|
+| Q4 split | Pixel, side, resolution, token, prompt-length, step and concurrency values are `configurable`. **Byte ceilings on service requests, responses, images, frames and parsed files** are `safety-bound` backstops (the profile value stays below them). If the user wants byte limits machine-dependent too, 65 rows (reason "byte backstop") flip to `configurable`. | 65 `BYTES` |
+| Wire-contract constants | A cap defined by a constant in a contract module (`editor_contracts`, `reference_generation`, `knowledge_contracts`) is `protocol-bound` (changing it needs a schema version). The same kind of constant defined in `config.py` is `configurable`. | 17 `WIRE_BYTES`, 40 `WIRE_COUNT` |
+| Evidence fields | An evidence/report field that records a configurable value (elapsed seconds, image side, steps, batch size) is `configurable` with action `drop-with-setting`, because the evidence would otherwise reject a value the setting now allows. | 40 |
+| Storage bound | `GEMINI_CALL_LIMIT_STORAGE_BOUND`, `CLAUDE_ESCALATION_STORAGE_BOUND`, `2**62` and similar are `protocol-bound` (they already are the largest storable value). | 38 |
+| Single-value pins | `repair_attempts`/`max_schema_repairs` with a documented "capability-bound" comment are `protocol-bound`. `PromptEnhancementSettings.calls_per_request` and `verification_calls_per_request` (`ge=1, le=1`, comment "Safety-bound ceilings") are **`defect`**: a pinned call count not shown to be an integrity limit. Needs a ruling in A3/A4. | 2 defect, 7 capability |
+| Sampling | Temperature, top_p, min_p and the two penalties are `protocol-bound` (documented API ranges); `sampling_top_k`, `sampling_repetition_penalty` are `configurable`. | 14 / 4 |
+| Approximate | Reasons are shared per rule group, not hand-written per row; ambiguous fields (for example embedding `dimensions`, DINO `norm_epsilon`, `MAX_GPU_DEVICE_COUNT`) took the nearest rule. A reviewer should sample the `configurable` and `safety-bound` groups before A3. | all |
+
+Corrections to Step 0 above: the inventory has 815 rows, not 816 (finish-line item 2); the `le=` count of `config.py` is 366 and of the other 73 files 449.
+
+Scratch (`.tmp/r3-config-cleanup/`: generator, mutants, basetemp) removed at handoff. The generator that wrote the JSON is not committed: the JSON is the reviewed source of truth from A0 on, and later changes edit it by hand.
+
+## Handoff
+
+- **Current status:** Step 0 written; waiting for the PM to read it and the user to answer U1-U3, Q4, Q5. No code.
+- **What was already done:** reading of D1, D2 (counted), D6-D9, P-rows, ledger admission, evidence-digest scope, vlmn task (overlap: `config.py` ids, P3/P4, D9 range `:1282-1308`) and D453 (comments only).
+- **What the next agent must do:** wait for D453 and vlmn R0; start A0 (needs only Q4); then A1 after U1-U3.
+- **What must not be repeated:** the cited reads; opening the live ledger; editing the three pinned overlays or two job manifests.
