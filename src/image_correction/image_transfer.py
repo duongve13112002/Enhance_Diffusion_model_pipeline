@@ -61,8 +61,14 @@ IMAGE_TRANSFER_CODES: Final = frozenset(
         IMAGE_TRANSFER_TOTAL_UNFITTABLE,
     }
 )
-# Safety-bound memory guard for reading one image file from disk (the ceiling of the profile
-# schema for one image): a read bound, not a transfer bound; the transfer fit has its own.
+# Protocol-bound names of the value transform a re-encode applies besides the uniform scale.
+TONE_NONE: Final = "none"
+TONE_RESCALE_16_TO_8: Final = "rescale_16_to_8"
+# Safety-bound memory guard on ONE whole-file read from disk. The bytes are held whole, the
+# decoder then builds its own copy and the fit holds an encoded candidate, so about three times
+# this size is resident per image; 128 MiB keeps one image under roughly 0.4 GB of RAM on the
+# 8 GB host. It is a read bound, not a transfer bound (the fit has its own) and not a profile
+# choice: an original above it is refused before any decode.
 MAX_SOURCE_READ_BYTES: Final = 134_217_728
 # Protocol-bound: the nominal range of a 16-bit sample and of its 8-bit target.
 _SIXTEEN_BIT_MAX: Final = 65_535
@@ -125,6 +131,8 @@ class ImageTransferRecord:
     transfer_bytes: int
     transfer_width: int
     transfer_height: int
+    # The named value transform of the re-encode besides the uniform scale (``TONE_*``).
+    tone_transform: str = TONE_NONE
 
     @classmethod
     def of(
@@ -133,6 +141,7 @@ class ImageTransferRecord:
         original_size: tuple[int, int],
         transfer: bytes,
         transfer_size: tuple[int, int],
+        tone_transform: str = TONE_NONE,
     ) -> Self:
         """The record of one transfer; ``original_size`` is in the oriented (displayed) frame."""
 
@@ -145,6 +154,7 @@ class ImageTransferRecord:
             len(transfer),
             transfer_size[0],
             transfer_size[1],
+            tone_transform,
         )
 
     @property
@@ -156,9 +166,11 @@ class ImageTransferRecord:
 
     @property
     def scale(self) -> float:
-        return max(self.transfer_width, self.transfer_height) / max(
-            self.original_width, self.original_height
-        )
+        # An unread (0x0) record was passed on unchanged, so its scale is 1.
+        longest = max(self.original_width, self.original_height)
+        if longest == 0:
+            return 1.0
+        return max(self.transfer_width, self.transfer_height) / longest
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -171,6 +183,7 @@ class ImageTransferRecord:
             "transfer_width": self.transfer_width,
             "transfer_height": self.transfer_height,
             "transfer_scaled": self.scaled,
+            "tone_transform": self.tone_transform,
         }
 
 
@@ -249,6 +262,12 @@ def oriented_size(size: tuple[int, int], orientation: int) -> tuple[int, int]:
     return (height, width) if orientation in _AXIS_SWAPPING_ORIENTATIONS else (width, height)
 
 
+def tone_transform_of(image: Image.Image) -> str:
+    """The named value transform ``to_eight_bit`` applies to this image."""
+
+    return TONE_RESCALE_16_TO_8 if image.mode.startswith("I;16") else TONE_NONE
+
+
 def to_eight_bit(image: Image.Image) -> Image.Image:
     """The image with 8-bit samples, scaled by value range; unchanged when it is not high-bit.
 
@@ -280,29 +299,34 @@ def fit_total[T](
 ) -> list[T]:
     """Bring a fitted set under a total byte bound by scaling every too-large image uniformly.
 
-    Each image keeps its own uniform scale; none is dropped. Over the bound, every image larger
-    than an equal share of the room is refitted to that share (smaller ones keep their size and
-    leave their room unused), so the sum cannot exceed the bound. ``fixed_bytes`` is room taken by
-    images that cannot be refitted. If no share is feasible the set is refused with
-    ``image_transfer_total_unfittable``.
+    Each image keeps its own uniform scale; none is dropped. Over the bound the room is shared by
+    water-filling: images are taken smallest first, and an image that fits the current equal share
+    keeps its size and returns its unused room to the others, so a large image is scaled no more
+    than the bound needs. Every remaining image is then refitted to the same share, so the sum
+    cannot exceed the bound. The order is by (size, index), so the result is deterministic.
+    ``fixed_bytes`` is room taken by images that cannot be refitted. If no share is feasible the
+    set is refused with ``image_transfer_total_unfittable``.
     """
 
     result = list(items)
     if sum(size_of(item) for item in result) + fixed_bytes <= budget:
         return result
-    share = (budget - fixed_bytes) // len(result) if result else 0
     refused = ImageTransferError(
         "images cannot be fitted to the total transfer bound",
         code=IMAGE_TRANSFER_TOTAL_UNFITTABLE,
     )
+    room = budget - fixed_bytes
+    pending = sorted(range(len(result)), key=lambda index: (size_of(result[index]), index))
+    while pending and size_of(result[pending[0]]) <= room // len(pending):
+        room -= size_of(result[pending.pop(0)])
+    share = room // len(pending) if pending else 0
     if share < 1:
         raise refused
-    for index, item in enumerate(result):
-        if size_of(item) > share:
-            try:
-                result[index] = refit(index, share)
-            except ImageTransferError:
-                raise refused from None
+    for index in pending:
+        try:
+            result[index] = refit(index, share)
+        except ImageTransferError:
+            raise refused from None
     return result
 
 
@@ -404,6 +428,7 @@ def fit_encoded_image(
             icc = opened.info.get("icc_profile")
             icc_profile = icc if isinstance(icc, bytes) else None
             with ImageOps.exif_transpose(opened) as oriented:
+                tone = tone_transform_of(oriented)
                 narrowed = to_eight_bit(oriented)
                 try:
                     has_alpha = "A" in narrowed.getbands() or "transparency" in oriented.info
@@ -438,5 +463,7 @@ def fit_encoded_image(
         "image/png",
         fitted.width,
         fitted.height,
-        ImageTransferRecord.of(data, original_size, fitted.data, (fitted.width, fitted.height)),
+        ImageTransferRecord.of(
+            data, original_size, fitted.data, (fitted.width, fitted.height), tone
+        ),
     )

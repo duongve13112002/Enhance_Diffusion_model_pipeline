@@ -251,6 +251,7 @@ ROUTE_VISION_FIELDS: Final = (
     "server_parallel_slots",
     "image_min_tokens",
     "image_max_tokens",
+    "image_transfer",
     "mmproj_offload",
     "server_gpu_layers",
     "server_split_mode",
@@ -275,6 +276,7 @@ CLAUDE_ROUTE_FIELDS: Final = (
     "max_prompt_bytes",
     "max_images",
     "max_total_image_bytes",
+    "image_transfer",
     "inference_geo",
     "capability_snapshot_sha256",
 )
@@ -1538,7 +1540,10 @@ def _prompt_fingerprint(kind: CountKind, model_id: str, provider_id: str) -> dic
 
 
 def _json_list(value: Any) -> Any:
-    # A tuple setting (GPU devices, tensor split) as the JSON list the report stores.
+    # A tuple setting (GPU devices, tensor split) as the JSON list the report stores, and a
+    # settings block (``image_transfer``) as its JSON object.
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
     return list(value) if isinstance(value, tuple) else value
 
 

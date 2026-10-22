@@ -20,6 +20,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
+import image_correction.claude_audit as audit_module
+import image_correction.qwen_client as qwen_module
+from image_correction.claude_audit import ClaudeAuditService
 from image_correction.claude_capabilities import ClaudeImageTransferError, load_capabilities
 from image_correction.claude_client import (
     CLAUDE_RUNTIME_REVISION,
@@ -51,14 +54,18 @@ from image_correction.image_transfer import (
 )
 from image_correction.qwen_client import (
     InlineImageAttachment,
+    LocalImageAttachment,
+    QwenClient,
     QwenClientError,
     _build_inline_messages,
 )
 from image_correction.result_gate import FinalResultStatus
 from image_correction.visual_verifier import VisualVerifier
+from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT, client, settings
+from tests.unit.claude_fixtures import paths as claude_paths
 from tests.unit.claude_fixtures import request as claude_request
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
@@ -75,6 +82,7 @@ from tests.unit.test_generation_verification_escalation import (
     escalation_for,
     request_for,
 )
+from tests.unit.test_qwen_client import FakeTransport
 from tests.unit.test_vlm_image_transfer_pipeline import (
     SchemaReplyClient,
     jpeg_payload,
@@ -630,3 +638,135 @@ def test_every_closed_transfer_code_is_listed() -> None:
         "image_transfer_oversized",
         "image_transfer_total_unfittable",
     } == IMAGE_TRANSFER_CODES
+
+
+# --- round 2: guarded bytes in the joint share, the guarded boundary, the read guards ----------
+
+
+def test_guarded_bytes_take_room_from_the_total_before_the_plain_images_are_sent() -> None:
+    attachment, descriptor = guarded_attachment()
+    plain = noise_png(300, 200, 1)
+    fitting = transfer(max_transfer_bytes=60_000, min_edge_px=32)
+    alone = len(fit_encoded_image(plain, "image/png", fitting).data)
+    # The plain image alone fits the total; together with the guarded bytes the set is 1 B over.
+    config = local_config(
+        max_image_bytes=alone,
+        max_total_image_bytes=alone + descriptor.byte_count - 1,
+        image_transfer=fitting,
+    )
+    records: list[Any] = []
+    _build_inline_messages(
+        config, "system", "user", (attachment, inline(plain, "ref-plain", (300, 200))), records
+    )
+    guarded, ordinary = records
+    assert guarded["transfer_bytes"] == descriptor.byte_count
+    assert guarded["transfer_bytes"] + ordinary["transfer_bytes"] <= config.max_total_image_bytes
+    assert ordinary["transfer_bytes"] < alone and ordinary["transfer_scaled"] is True
+
+
+def test_a_guarded_reference_at_the_transfer_bound_is_accepted_and_one_over_is_refused() -> None:
+    attachment, descriptor = guarded_attachment()
+    edge = max(descriptor.size.width, descriptor.size.height)
+
+    def send(**updates: Any) -> list[Any]:
+        values = {"max_transfer_bytes": descriptor.byte_count, "max_edge_px": edge} | updates
+        records: list[Any] = []
+        _build_inline_messages(
+            local_config(image_transfer=transfer(min_edge_px=1, **values)),
+            "system",
+            "user",
+            (attachment,),
+            records,
+        )
+        return records
+
+    (record,) = send()  # Exactly at both bounds: accepted.
+    assert record["transfer_bytes"] == descriptor.byte_count
+    for over in ({"max_transfer_bytes": descriptor.byte_count - 1}, {"max_edge_px": edge - 1}):
+        with pytest.raises(QwenClientError) as caught:
+            send(**over)
+        assert caught.value.code == IMAGE_TRANSFER_UNFITTABLE
+
+
+def test_the_local_read_guard_accepts_its_bound_and_refuses_one_byte_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = noise_png(60, 40, 1)
+    path = tmp_path / "runs" / "run-1" / "source.png"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    manifest = ImageManifestEntry(
+        label="SOURCE",
+        image_id="source-1",
+        sha256=hashlib.sha256(data).hexdigest(),
+        width=60,
+        height=40,
+    )
+    reader = QwenClient(project_root=tmp_path, config=local_config(), transport=FakeTransport([]))
+    attachment = LocalImageAttachment(manifest=manifest, path=path)
+    monkeypatch.setattr(qwen_module, "MAX_SOURCE_READ_BYTES", len(data))
+    assert reader._read_image(attachment)[0] == data
+    monkeypatch.setattr(qwen_module, "MAX_SOURCE_READ_BYTES", len(data) - 1)
+    with pytest.raises(QwenClientError) as caught:
+        reader._read_image(attachment)
+    assert caught.value.code == "image_budget_exceeded"
+
+
+def test_the_audit_read_guard_accepts_its_bound_and_refuses_one_byte_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = noise_png(60, 40, 1)
+    path = tmp_path / "runs" / "run-1" / "source.png"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    manifest = ImageManifestEntry(
+        label="SOURCE",
+        image_id="source-1",
+        sha256=hashlib.sha256(data).hexdigest(),
+        width=60,
+        height=40,
+    )
+    service = ClaudeAuditService(
+        claude_paths(tmp_path),
+        None,  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        "full_audit_plan_v06",
+    )
+    attachment = LocalImageAttachment(manifest=manifest, path=path)
+    monkeypatch.setattr(audit_module, "MAX_SOURCE_READ_BYTES", len(data))
+    (image,) = service._images((attachment,))
+    assert image.data == data
+    monkeypatch.setattr(audit_module, "MAX_SOURCE_READ_BYTES", len(data) - 1)
+    with pytest.raises(ValueError, match="exceeds its bound"):
+        service._images((attachment,))
+
+
+# --- round 2: the value transform is a named field of the entry -------------------------------
+
+
+def test_the_16_bit_rescale_is_a_named_field_of_the_entry_on_both_routes(tmp_path: Path) -> None:
+    sixteen = sixteen_bit(0, 65_535)
+    eight = noise_png(300, 200, 1)
+    fitting = transfer(max_transfer_bytes=8_000, min_edge_px=32)
+    assert fit_encoded_image(sixteen, "image/png", fitting).record.tone_transform == (
+        "rescale_16_to_8"
+    )
+    assert fit_encoded_image(eight, "image/png", fitting).record.tone_transform == "none"
+    # In bound the bytes pass through untouched, so no value transform happened.
+    kept = fit_encoded_image(sixteen, "image/png", transfer(max_transfer_bytes=1_000_000))
+    assert kept.data == sixteen and kept.record.tone_transform == "none"
+
+    stage, _, _ = client(tmp_path)
+    model = load_capabilities(stage._paths, stage.settings)
+    for source, expected in ((sixteen, "rescale_16_to_8"), (eight, "none")):
+        _, manifest = _normalise_image(
+            claude_png(source, (300, 200)), model, stage.settings.image_transfer, 1
+        )
+        assert manifest["tone_transform"] == expected
+        assert transfer_entries([manifest])[0]["tone_transform"] == expected
+
+
+def test_the_scale_of_an_unread_record_is_one_not_a_division_by_zero() -> None:
+    opaque = fit_encoded_image(b"\x89PNG\r\n\x1a\nnot-an-image", "image/png", transfer()).record
+    assert (opaque.original_width, opaque.original_height) == (0, 0)
+    assert opaque.scale == 1.0 and opaque.scaled is False

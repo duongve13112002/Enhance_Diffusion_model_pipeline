@@ -561,6 +561,16 @@ def test_a_sam_route_converts_with_the_local_qwen_verifier_only() -> None:
         (("segmentation", "mask_threshold"), 0.6, "sam.thresholds.mask_threshold"),
         (("count_verification", "sam", "max_count"), 16, "sam.max_count"),
         (("vision", "image_min_tokens"), 512, "sam.concept.translator.vision.image_min_tokens"),
+        (
+            ("vision", "image_transfer", "max_edge_px"),
+            1000,
+            "sam.concept.translator.vision.image_transfer.max_edge_px",
+        ),
+        (
+            ("vision", "image_transfer", "max_transfer_bytes"),
+            500_000,
+            "sam.concept.translator.vision.image_transfer.max_transfer_bytes",
+        ),
         (("segmentation", "attention_backend"), "eager", "sam.attention_backend"),
         (
             ("count_verification", "sam", "concept_copy_max_distance"),

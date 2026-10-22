@@ -14,6 +14,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from image_correction.image_transfer import (
+    IMAGE_TRANSFER_TOTAL_UNFITTABLE,
     IMAGE_TRANSFER_UNDECODABLE,
     IMAGE_TRANSFER_UNFITTABLE,
     ImageTransferError,
@@ -21,6 +22,7 @@ from image_correction.image_transfer import (
     encode_png,
     fit_decoded,
     fit_encoded_image,
+    fit_total,
 )
 
 RAW: dict[str, Any] = {
@@ -316,3 +318,82 @@ def test_the_vision_profile_refuses_a_missing_block_and_a_bound_over_the_image_b
     payload["image_transfer"] = {**payload["image_transfer"], "max_transfer_bytes": 1_000_001}
     with pytest.raises(ValidationError, match="per-image byte budget"):
         VisionSettings.model_validate(payload)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    sizes=st.lists(st.integers(1, 5_000), min_size=1, max_size=6),
+    budget=st.integers(1, 20_000),
+    fixed=st.integers(0, 2_000),
+)
+def test_fit_total_keeps_every_image_within_the_total_and_above_an_equal_share(
+    sizes: list[int], budget: int, fixed: int
+) -> None:
+    def refit(index: int, share: int) -> int:
+        return min(sizes[index], share)
+
+    try:
+        fitted = fit_total(sizes, size_of=int, refit=refit, budget=budget, fixed_bytes=fixed)
+    except ImageTransferError as error:
+        assert error.code == IMAGE_TRANSFER_TOTAL_UNFITTABLE
+        # Refused only when the set is over the bound and the room is under a byte per image.
+        assert sum(sizes) + fixed > budget
+        return
+    assert len(fitted) == len(sizes)  # None dropped.
+    assert sum(fitted) + fixed <= budget
+    equal_share = (budget - fixed) // len(sizes)
+    for original, kept in zip(sizes, fitted, strict=True):
+        assert kept <= original
+        # No image is scaled below what an exact proportional share needs.
+        assert kept >= min(original, equal_share)
+    assert fitted == fit_total(sizes, size_of=int, refit=refit, budget=budget, fixed_bytes=fixed)
+
+
+def test_fit_total_gives_the_room_a_small_image_leaves_to_the_large_one() -> None:
+    sizes = [1_400, 30]
+    # The equal share of 700 over two images is 350; the 30-byte image leaves 320 to the other.
+    fitted = fit_total(
+        sizes, size_of=int, refit=lambda index, share: min(sizes[index], share), budget=700
+    )
+    assert fitted == [670, 30]
+
+
+@settings(max_examples=25, deadline=None)
+@given(
+    shapes=st.lists(st.tuples(st.integers(40, 260), st.integers(40, 260)), min_size=2, max_size=4),
+    budget=st.integers(6_000, 60_000),
+)
+def test_a_jointly_fitted_set_keeps_the_aspect_and_each_long_edge_above_the_equal_share(
+    shapes: list[tuple[int, int]], budget: int
+) -> None:
+    configured = bound(max_transfer_bytes=budget, min_edge_px=1, max_edge_px=1200)
+    sources = []
+    for index, (width, height) in enumerate(shapes):
+        with noisy(width, height, index) as image:
+            sources.append(as_png(image))
+
+    def at(index: int, share: int) -> Any:
+        narrowed = configured.model_copy(update={"max_transfer_bytes": share})
+        return fit_encoded_image(sources[index], "image/png", narrowed)
+
+    try:
+        fitted = fit_total(
+            [fit_encoded_image(data, "image/png", configured) for data in sources],
+            size_of=lambda item: len(item.data),
+            refit=at,
+            budget=budget,
+        )
+    except ImageTransferError as error:
+        assert error.code == IMAGE_TRANSFER_TOTAL_UNFITTABLE
+        return
+    assert sum(len(item.data) for item in fitted) <= budget
+    equal = budget // len(shapes)
+    for index, (width, height) in enumerate(shapes):
+        item = fitted[index]
+        # 1e-9: float rounding of a ratio that is exactly at the 1% bound.
+        assert aspect_error((width, height), (item.width, item.height)) <= 0.01 + 1e-9
+        try:
+            baseline = at(index, equal)
+        except ImageTransferError:
+            continue
+        assert max(item.width, item.height) >= max(baseline.width, baseline.height)

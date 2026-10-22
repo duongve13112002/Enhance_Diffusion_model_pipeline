@@ -61,6 +61,7 @@ from image_correction.image_transfer import (
     fit_total,
     oriented_size,
     to_eight_bit,
+    tone_transform_of,
 )
 from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
@@ -425,6 +426,7 @@ def transfer_entries(manifests: Sequence[Mapping[str, object]]) -> list[dict[str
             "transfer_width": item["width"],
             "transfer_height": item["height"],
             "transfer_scaled": item["transfer_scaled"],
+            "tone_transform": item["tone_transform"],
         }
         for item in manifests
     ]
@@ -479,6 +481,7 @@ def _normalise_image(
                 raise ClaudeSetupError("Claude image geometry does not match its manifest")
             with ImageOps.exif_transpose(opened) as oriented:
                 # High-bit-depth samples are rescaled by value range (never clipped).
+                tone = tone_transform_of(oriented)
                 narrowed = to_eight_bit(oriented)
                 output_mode = (
                     "RGBA"
@@ -546,7 +549,7 @@ def _normalise_image(
     ):
         raise ClaudeSetupError("Claude normalized image exceeds the snapshot limits")
     # The one record both routes build: the original is in the oriented (displayed) frame.
-    record = ImageTransferRecord.of(image.data, oriented_geometry, data, (width, height))
+    record = ImageTransferRecord.of(image.data, oriented_geometry, data, (width, height), tone)
     manifest: dict[str, object] = {
         "label": image.label,
         "image_id": image.image_id,
@@ -561,6 +564,7 @@ def _normalise_image(
         "encoded_height": encoded_height,
         "original_bytes": record.original_bytes,
         "transfer_scaled": record.scaled,
+        "tone_transform": record.tone_transform,
         "declared_width": image.width,
         "declared_height": image.height,
         "exif_orientation": orientation,

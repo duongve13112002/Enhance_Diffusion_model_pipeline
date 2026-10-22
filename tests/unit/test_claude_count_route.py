@@ -346,6 +346,23 @@ def test_every_claude_route_field_changes_the_route_digest(
     assert identity_digest(route_identity(runtime(document))) != before
 
 
+@pytest.mark.parametrize(
+    ("field", "value"), [("max_edge_px", 1000), ("max_transfer_bytes", 500_000)]
+)
+def test_the_image_transfer_bound_changes_the_claude_route_digest(
+    project_tmp: Path, field: str, value: int
+) -> None:
+    # The transfer bound decides the resolution the counter reads, so a report qualified at one
+    # bound must not carry over to another (decision 316(3)).
+    document = claude_document(registered(project_tmp, 1))
+    before = identity_digest(route_identity(runtime(document)))
+    assert document["claude"]["image_transfer"][field] != value
+    document["claude"]["image_transfer"][field] = value
+    after = route_identity(runtime(document))
+    assert after["claude"]["client"]["image_transfer"][field] == value
+    assert identity_digest(after) != before
+
+
 # --- pre-mortem Flaw 4: the whole batch is priced before the first call -----------------------
 
 
