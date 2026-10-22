@@ -98,7 +98,7 @@ def ledger_for(
         provider_id=DESCRIPTOR.provider_id,
         model_id=DESCRIPTOR.model_id,
         runtime_revision=None,
-        method=ExtractionMethod.QWEN,
+        method=ExtractionMethod.LOCAL,
     )
     assert ledger is not None, reason
     return ledger

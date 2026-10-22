@@ -166,7 +166,7 @@ async def counted_harness(
             original=envelope,
             enhanced=None,
             payload=RequirementPlannerPayload.model_validate(planner_reply(envelope, items)),
-            extraction_method=ExtractionMethod.QWEN,
+            extraction_method=ExtractionMethod.LOCAL,
             provider_id="qwen-requirement-planner",
             attempts=(),
             max_atomic_excerpt_units=max_atomic_excerpt_units,

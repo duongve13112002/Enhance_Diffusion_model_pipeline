@@ -3,7 +3,7 @@
 CPU only. The stage under test is the real ``ConceptSelectionStage`` with the real prompt, strict
 parser, ``missing_context`` handling and ``reply_failure`` capture; only the provider differs. The
 Claude provider runs over the labelled ``ScriptedClaude`` double and the real ledger; the
-``vlm-role`` provider runs over a labelled ``VlmClientDouble`` that stands in for the leased
+``local`` provider runs over a labelled ``VlmClientDouble`` that stands in for the leased
 ``AsyncQwenClient`` (it returns real ``OwnedRawResponse`` values or raises the client's real
 ``QwenClientError``). Nothing here is live evidence of what a model does.
 
@@ -34,8 +34,8 @@ from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.concept_selection_schema import (
     EVIDENCE_CLASS_LOCAL,
     PROVIDER_ERROR,
+    PROVIDER_LOCAL,
     PROVIDER_TIMEOUT,
-    PROVIDER_VLM_ROLE,
     REPLY_INVALID,
     ROUTE_LOCAL,
     ConceptSelectionRecord,
@@ -139,7 +139,7 @@ def local_settings(**updates: Any) -> Any:
     return selection_settings(
         **{
             "label": EVIDENCE_CLASS_LOCAL,
-            "provider_id": PROVIDER_VLM_ROLE,
+            "provider_id": PROVIDER_LOCAL,
             "model_id": LOCAL_MODEL,
             "arm_role": None,
             "window_key": None,
@@ -181,7 +181,7 @@ async def test_a_local_pick_is_recorded_as_a_vlm_role_record_without_an_arm() ->
     document = record.as_record()
     assert document["evidence_class"] == EVIDENCE_CLASS_LOCAL
     assert (document["route"], document["qwen_2b_evidence"]) == (ROUTE_LOCAL, False)
-    assert (document["provider_id"], document["model_id"]) == (PROVIDER_VLM_ROLE, LOCAL_MODEL)
+    assert (document["provider_id"], document["model_id"]) == (PROVIDER_LOCAL, LOCAL_MODEL)
     assert document["vlm_stage"] == "planner"
     assert (document["arm_id"], document["window_decision"], document["arm_role"]) == (
         None,
@@ -542,7 +542,10 @@ async def test_a_local_record_cannot_name_an_arm_and_a_claude_record_cannot_name
         {"arm_id": None},
         {"window_decision": None},
         {"arm_role": None},
+        {"provider_id": "local"},
+        # A v3 record takes current ids only: the retired spellings are for v1/v2 records.
         {"provider_id": "vlm-role"},
+        {"provider_id": "claude-api"},
         {"provider_id": "other"},
         {"evidence_class": EVIDENCE_CLASS_LOCAL},
         {"route": ROUTE_LOCAL},

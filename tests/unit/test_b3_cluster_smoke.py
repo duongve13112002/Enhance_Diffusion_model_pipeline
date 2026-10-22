@@ -3373,7 +3373,7 @@ def test_b3_holds_use_server_deadlines_and_cleanup_not_client_budgets(root: Path
     )
 
 
-@pytest.mark.parametrize("provider,expected", [("qwen", 17.0), ("claude-api", 60.0)])
+@pytest.mark.parametrize("provider,expected", [("local", 17.0), ("claude", 60.0)])
 def test_b3_vlm_deadline_follows_verification_timeout_only_for_the_qwen_verifier(
     root: Path, provider: str, expected: float
 ) -> None:

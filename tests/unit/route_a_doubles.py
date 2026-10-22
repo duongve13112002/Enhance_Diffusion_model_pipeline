@@ -52,11 +52,24 @@ GUARD = "concept_select_guard_pc_r1"
 SHA = "b" * 64
 
 
-def overlay_values() -> dict[str, Any]:
-    """The tracked overlay's ``concept_selection`` block (the values the tests start from)."""
+def overlay_file_values() -> dict[str, Any]:
+    """The tracked overlay's ``concept_selection`` block as the byte-frozen file writes it."""
 
     raw = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
     return dict(raw["generation_pipeline"]["retrieval"]["concept_selection"])
+
+
+def overlay_values() -> dict[str, Any]:
+    """The overlay's block as the loader resolves it (decision 456: ``claude-api`` is ``claude``).
+
+    The overlay is a frozen run-439 artifact that still spells the retired id; the settings
+    classes take only current ids, so tests that build them start from the resolved block.
+    """
+
+    values = overlay_file_values()
+    if values["provider_id"] == "claude-api":
+        values["provider_id"] = "claude"
+    return values
 
 
 def selection_settings(**updates: Any) -> GenerationConceptSelectionSettings:

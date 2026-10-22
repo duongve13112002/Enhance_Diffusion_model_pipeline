@@ -1144,7 +1144,7 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
         item.source.extraction_method.value
         for item in gemini_value.ledger.requirements
         if item.source.provider_id is not None
-    } == {"gemini_flash_lite"}
+    } == {"gemini"}
     incomplete = validator_for("gemini_diagnostic")(json.loads(valid_payload(complete=False)))
     assert incomplete.complete is False and incomplete.blocking_issue_codes
 

@@ -716,7 +716,7 @@ def test_wire_alias_and_registry_name_do_not_create_model_or_provider_independen
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
     planner = _qwen_descriptor(resolved)
     provider, model = configured_planner_identity(resolved)
-    assert planner.provider_id == provider == "qwen-requirement-planner"
+    assert planner.provider_id == provider == "local"
     assert planner.model_id == model == "qwen35-2b"
     config = qwen_client_config_from_settings(resolved, stage="planner")
     assert config.expected_model == wire_alias

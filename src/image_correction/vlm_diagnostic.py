@@ -1550,9 +1550,9 @@ class PlannerStageValue:
 
 
 _ARM_EXTRACTION: Mapping[DiagnosticArm, tuple[ExtractionMethod, str]] = {
-    "qwen_thinking_off": (ExtractionMethod.QWEN, "qwen-diagnostic-thinking-off"),
-    "qwen_thinking_on": (ExtractionMethod.QWEN, "qwen-diagnostic-thinking-on"),
-    "gemini_diagnostic": (ExtractionMethod.GEMINI_FLASH_LITE, "gemini-vlm-diagnostic"),
+    "qwen_thinking_off": (ExtractionMethod.LOCAL, "qwen-diagnostic-thinking-off"),
+    "qwen_thinking_on": (ExtractionMethod.LOCAL, "qwen-diagnostic-thinking-on"),
+    "gemini_diagnostic": (ExtractionMethod.GEMINI, "gemini-vlm-diagnostic"),
 }
 
 

@@ -68,7 +68,7 @@ from tests.unit.claude_fixtures import DUMMY_KEY, FakeClient, FakeFactory, messa
 from tests.unit.claude_fixtures import settings as claude_settings
 from tests.unit.route_a_doubles import PoolDouble, concept, keyword, reply, stage_for
 from tests.unit.test_generation_concept_selection import run
-from tests.unit.test_route_a_ordering import CONTEXT, sha
+from tests.unit.test_route_a_ordering import CONTEXT, RETIRED_SPELLING, sha
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -900,6 +900,7 @@ async def test_a_version_one_record_stays_valid_and_cannot_carry_the_new_fields(
     ):
         version_one.pop(key)
     version_one["record_version"] = "1"
+    version_one["provider_id"] = RETIRED_SPELLING[version_one["provider_id"]]
     for row in version_one["keywords"]:
         for key in ("pool_rank", "rank_score", "context", "reply_failure"):
             row.pop(key, None)
@@ -939,6 +940,7 @@ async def test_a_version_one_record_with_a_reply_failure_is_refused(project_tmp:
     ):
         version_one.pop(key)
     version_one["record_version"] = "1"
+    version_one["provider_id"] = RETIRED_SPELLING[version_one["provider_id"]]
     for row in version_one["keywords"]:
         for key in ("pool_rank", "rank_score", "context"):
             row.pop(key, None)

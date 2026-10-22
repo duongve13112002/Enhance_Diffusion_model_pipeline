@@ -53,7 +53,7 @@ from .prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_enve
 from .qwen_service import SHARED_STARTUP_BUDGET, STARTUP_TIMING
 from .reference_prompt_compiler import prompt_image_indexes
 from .requirement_ledger import (
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     ExtractionMethod,
     LedgerStatus,
@@ -1585,10 +1585,10 @@ class PromptEnhancer:
             provider_id, model_id, runtime_revision = escalated
             method = ExtractionMethod.CLAUDE
         else:
-            provider_id = QWEN_PLANNER_PROVIDER_ID
+            provider_id = LOCAL_PLANNER_PROVIDER_ID
             model_id = descriptor.get("model_id") or "enhancer-role"
             runtime_revision = descriptor.get("runtime_revision")
-            method = ExtractionMethod.QWEN
+            method = ExtractionMethod.LOCAL
         return candidate_ledger_from_reply(
             envelope,
             raw.content,

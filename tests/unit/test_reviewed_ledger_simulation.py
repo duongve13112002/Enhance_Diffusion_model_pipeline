@@ -36,7 +36,7 @@ from image_correction.correction_runtime import planning_request
 from image_correction.evaluation_replay import PlannerEvidenceSource
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     ExtractionMethod,
     LedgerStatus,
@@ -149,7 +149,7 @@ def _build(
 
 
 def _attempts(
-    model: str = QWEN_MODEL_ID, provider: str = QWEN_PLANNER_PROVIDER_ID
+    model: str = QWEN_MODEL_ID, provider: str = LOCAL_PLANNER_PROVIDER_ID
 ) -> tuple[PlannerAttemptEvidence, ...]:
     return tuple(
         PlannerAttemptEvidence(
@@ -227,8 +227,8 @@ async def _parent(
                     "requirements": [{"segment": 0, "kind": "entity", "excerpt": "cup"}],
                 }
             ),
-            extraction_method=ExtractionMethod.QWEN,
-            provider_id=QWEN_PLANNER_PROVIDER_ID,
+            extraction_method=ExtractionMethod.LOCAL,
+            provider_id=LOCAL_PLANNER_PROVIDER_ID,
             attempts=incomplete.planner_attempts,
             max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
             min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,

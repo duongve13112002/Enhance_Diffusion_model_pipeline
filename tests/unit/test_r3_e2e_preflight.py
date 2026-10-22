@@ -220,7 +220,7 @@ def config(**changes: Any) -> pf.PreflightConfig:
     return pf.PreflightConfig.model_validate(values)
 
 
-PROFILE = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b")
+PROFILE = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b")
 
 
 SUMMARY = pf.StoreSummary(records=10, approved_assets=3, complete=True)
@@ -738,7 +738,7 @@ def test_verifier_route_mismatch_is_named(tmp_path: Path) -> None:
     job_dir = make_tree(tmp_path, job, good_terminal(job), provider="claude-api", model="x")
     assert ("verifier", "verifier_route_mismatch") in codes(run(job_dir))
     assert ("verifier", "verifier_route_mismatch") in codes(
-        run(job_dir, profile=pf.ProfileView(PROFILE_SHA, "claude-api", "claude-haiku-5-5"))
+        run(job_dir, profile=pf.ProfileView(PROFILE_SHA, "claude", "claude-haiku-5-5"))
     )
 
 
@@ -762,7 +762,7 @@ def test_arm_file_search_depth_is_a_configured_value(tmp_path: Path) -> None:
 def test_profile_must_be_the_one_the_run_used(tmp_path: Path) -> None:
     job = good_job()
     job_dir = make_tree(tmp_path, job, good_terminal(job))
-    other = pf.ProfileView("0" * 64, "qwen", "qwen35-2b")
+    other = pf.ProfileView("0" * 64, "local", "qwen35-2b")
     assert ("verifier", "profile_not_the_run_profile") in codes(run(job_dir, profile=other))
 
 
@@ -831,14 +831,14 @@ def verifier_block(
 ARM_ID = "haiku-gen"
 WINDOW = "439"
 ARM = pf.ArmView(ARM_ID, WINDOW, frozenset({("generate", ORIGINAL)}))
-CLOUD_PROFILE = pf.ProfileView(PROFILE_SHA, "claude-api", "claude-haiku-5-5", ARM)
+CLOUD_PROFILE = pf.ProfileView(PROFILE_SHA, "claude", "claude-haiku-5-5", ARM)
 
 
 def test_claude_verifier_without_an_attributed_count_fails(tmp_path: Path) -> None:
     # F7: the ledger's per-job count covers every escalation call (the merged-VLM Haiku call
     # too), so it never proves a verifier call; a count of 1 used to pass.
     job = good_job()
-    profile = pf.ProfileView(PROFILE_SHA, "claude-api", "claude-haiku-5-5")
+    profile = pf.ProfileView(PROFILE_SHA, "claude", "claude-haiku-5-5")
     terminal = good_terminal(job)
     terminal["claude_job_escalation"] = {"status": "ok", "counts": {"job_consumed_or_held": 1}}
     job_dir = make_tree(tmp_path, job, terminal, provider="claude-api", model="claude-haiku-5-5")
@@ -1691,7 +1691,7 @@ def test_a_cloud_block_outside_the_profiles_window_fails(
 
 
 def test_a_cloud_block_under_a_profile_with_no_arm_fails(tmp_path: Path) -> None:
-    no_arm = pf.ProfileView(PROFILE_SHA, "claude-api", "claude-haiku-5-5")
+    no_arm = pf.ProfileView(PROFILE_SHA, "claude", "claude-haiku-5-5")
     verdict = run(cloud_dir(tmp_path), profile=no_arm)
     assert ("verifier", "window_mismatch") in codes(verdict)
     assert verifier_of(verdict)["detail"]["reason"] == "profile_declares_no_arm"
@@ -1735,7 +1735,7 @@ def test_a_refused_job_names_the_recorded_refusal(tmp_path: Path) -> None:
 
 
 def test_the_job_record_path_binds_the_run_profile(tmp_path: Path) -> None:
-    other = pf.ProfileView("f" * 64, "claude-api", "claude-haiku-5-5", ARM)
+    other = pf.ProfileView("f" * 64, "claude", "claude-haiku-5-5", ARM)
     verdict = run(cloud_dir(tmp_path / "a"), profile=other)
     assert ("verifier", "profile_not_the_run_profile") in codes(verdict)
     job = good_job()
@@ -1903,12 +1903,12 @@ def registered(original: str) -> tuple[dict[str, Any], dict[str, Any]]:
 def local_with_arm() -> pf.ProfileView:
     """A local verifier under a declared arm: the merged call still books the window."""
 
-    return pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", ARM)
+    return pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", ARM)
 
 
 def test_a_mode_registered_for_the_digest_only_admits_that_mode(tmp_path: Path) -> None:
     edit_only = pf.ArmView(ARM_ID, WINDOW, frozenset({("edit", ORIGINAL)}))
-    profile = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", edit_only)
+    profile = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", edit_only)
     verdict = run(make_tree(tmp_path, *registered(ORIGINAL)), profile=profile)
     assert ("arm_window", "job_not_registered") in codes(verdict)
 
@@ -2033,7 +2033,7 @@ def test_a_missing_send_plan_fails_when_references_went_to_a_self_hosted_generat
 ) -> None:
     from tests.unit.test_generation_reference_send import SEND
 
-    declared = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", reference_send=SEND)
+    declared = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", reference_send=SEND)
     job = good_job()
     assert job["record"]["generator_route"] == "self_hosted"
     verdict = run(make_tree(tmp_path / "bypassed", job, good_terminal(job)), profile=declared)
@@ -2224,7 +2224,7 @@ def test_the_send_record_must_carry_the_loaded_profiles_settings(tmp_path: Path)
         assert reference_send_problem(send, [ASSET_A], changed) == "reference_send_profile_mismatch"
     job = good_job()
     with_send(job)
-    profile = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", reference_send=SEND)
+    profile = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", reference_send=SEND)
     assert run(make_tree(tmp_path / "ok", job, good_terminal(job)), profile=profile)["verdict"] == (
         "PASS"
     )

@@ -40,7 +40,7 @@ def provenance(planner: str, verifier: str, same: bool, scope: str) -> Verificat
             "planner_model_id": "model",
             "verifier_model_id": "model" if same else "other-model",
             "independence_scope": scope,
-            "verifier_runtime_revision": "anthropic-1.12.1" if verifier == "claude-api" else None,
+            "verifier_runtime_revision": "anthropic-1.12.1" if verifier == "claude" else None,
             "evidence_source": "live_service",
             "prompt_revision": "V06",
             "prompt_sha256": "a" * 64,
@@ -56,8 +56,8 @@ def provenance(planner: str, verifier: str, same: bool, scope: str) -> Verificat
     [
         ("qwen-requirement-planner", "qwen"),
         ("gemini-flash-lite-planner", "gemini"),
-        ("claude-api", "claude-api"),
-        ("qwen-requirement-planner", "claude-api"),
+        ("claude", "claude"),
+        ("qwen-requirement-planner", "claude"),
     ],
 )
 @pytest.mark.parametrize("same", [False, True])
@@ -65,7 +65,7 @@ def test_real_producer_identity_policy_table(
     planner: str, verifier: str, same: bool, scope: str
 ) -> None:
     p = provenance(planner, verifier, same, scope)
-    cross = planner == "qwen-requirement-planner" and verifier == "claude-api"
+    cross = planner == "qwen-requirement-planner" and verifier == "claude"
     relation = (
         "different_provider" if cross else "same_model" if same else "same_provider_different_model"
     )
@@ -235,7 +235,7 @@ def test_claude_composition_denies_job_cloud_before_factory(
         module, "claude_stage_client_from_settings", lambda *args: calls.append(args)
     )
     resolved = SimpleNamespace(
-        settings=SimpleNamespace(verification=SimpleNamespace(provider_id="claude-api"))
+        settings=SimpleNamespace(verification=SimpleNamespace(provider_id="claude"))
     )
     with pytest.raises(ValueError, match="cloud"):
         visual_pipeline_verifier_from_settings(
@@ -258,7 +258,7 @@ async def test_claude_public_verifier_denies_job_cloud_before_spend(tmp_path: Pa
         VisualVerifierSettings(
             timeout_seconds=90.0,
             independence_scope="trust_all",
-            verifier_provider_id="claude-api",
+            verifier_provider_id="claude",
             verifier_model_id="claude-haiku-5-5",
             verifier_runtime_revision="anthropic-1.12.1",
             protocol="full_payload_v06",
@@ -366,7 +366,7 @@ def test_local_images_route_denies_cloud_verifier_before_factory(tmp_path: Path)
     route._capabilities = capabilities
     route._resolved = SimpleNamespace(
         settings=SimpleNamespace(
-            correction=None, verification=SimpleNamespace(provider_id="claude-api")
+            correction=None, verification=SimpleNamespace(provider_id="claude")
         )
     )
     route._runtime_loader = lambda: SimpleNamespace(

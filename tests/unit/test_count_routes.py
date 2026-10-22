@@ -282,7 +282,7 @@ def test_an_old_profile_fails_at_load_naming_the_new_block(
 @pytest.mark.parametrize(
     ("profile", "changes", "update", "message"),
     [
-        (DEV, ATTEST, {"verification": {"protocol": "full_payload_v06"}}, "local qwen observation"),
+        (DEV, ATTEST, {"verification": {"protocol": "full_payload_v06"}}, "local observation"),
         (DEV, {}, {"segmentation": None}, "sam count counter needs the segmentation"),
         (DEV, {}, {"vision": None}, "vision profile"),
         (DEV, {"route": "claude", "claude": CLAUDE}, {}, "needs the enabled claude block"),
@@ -313,10 +313,10 @@ def test_an_attesting_vlm_route_refuses_a_claude_verifier() -> None:
     # still refuses to attest through it (a Claude count is route claude).
     payload = load_runtime_settings(CLAUDE_PROFILE, ROOT).settings.model_dump(mode="python")
     payload["count_verification"] = block(**ATTEST)
-    payload["verification"].update(provider_id="claude-api", model_id=payload["claude"]["model_id"])
+    payload["verification"].update(provider_id="claude", model_id=payload["claude"]["model_id"])
     payload["policy"]["allow_cloud"] = True
     payload["claude"]["roles"]["verification"]["enabled"] = True
-    with pytest.raises(ValidationError, match="local qwen observation"):
+    with pytest.raises(ValidationError, match="local observation_first_v1"):
         RuntimeSettings.model_validate(payload)
 
 

@@ -126,11 +126,26 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
             "experimental_Upper",
         ),
     ),
-    # Decision 450: a closed vocabulary; the vlm-role override also nulls the arm values and names
-    # a VLM role (PAIRED).
+    # Decisions 450, 456: a closed vocabulary of current ids; the ``local`` override also nulls the
+    # arm values and names a VLM role (PAIRED). A retired spelling and ``gemini`` (no adapter in
+    # this build) are refused.
     "provider_id": (
-        "vlm-role",
-        ("", "Claude", "1claude", "claude api", "claude-api\uff41", 7, None, "claude-other", "gpt"),
+        "local",
+        (
+            "",
+            "Claude",
+            "1claude",
+            "claude api",
+            "claude-api\uff41",
+            7,
+            None,
+            "claude-other",
+            "gpt",
+            "claude-api",
+            "vlm-role",
+            "qwen",
+            "gemini",
+        ),
     ),
     "model_id": (
         "claude-haiku-5-6",
@@ -141,7 +156,7 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
         ("", "Concept", "1role", "a b", "concept_select_primar\uff59", 7, None),
     ),
     "window_key": ("440", ("", "abc", "٣٩", "1234567", "-1", 439, None)),
-    # A claude-api block has no VLM role; the vlm-role switch (PAIRED) takes one of the two
+    # A claude block has no VLM role; the local switch (PAIRED) takes one of the two
     # selection stages; verification and the enhancer are no selection stage.
     "vlm_stage": (
         "planner",
@@ -184,7 +199,7 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
 LOCAL = {"arm_role": None, "window_key": None, "label": "experimental_local_route_a"}
 PAIRED = {
     "provider_id": {**LOCAL, "vlm_stage": "planner"},
-    "vlm_stage": {**LOCAL, "provider_id": "vlm-role"},
+    "vlm_stage": {**LOCAL, "provider_id": "local"},
     "prompt_id": {"prompt_sha256": PB_SHA},
     "prompt_sha256": {"prompt_id": PB},
     # A sentence is sent only to a prompt that defines it.
@@ -226,7 +241,7 @@ def test_a_value_overrides_the_overlay_and_an_invalid_one_is_refused(field: str)
             GenerationConceptSelectionSettings.model_validate({**values, field: value, **extra})
 
 
-LOCAL_VALUES = {**LOCAL, "provider_id": "vlm-role", "vlm_stage": "planner"}
+LOCAL_VALUES = {**LOCAL, "provider_id": "local", "vlm_stage": "planner"}
 
 
 @pytest.mark.parametrize(
@@ -234,7 +249,7 @@ LOCAL_VALUES = {**LOCAL, "provider_id": "vlm-role", "vlm_stage": "planner"}
     [
         pytest.param(
             {"label": "experimental_local_route_a"},
-            "experimental_claude_route_a for provider claude-api",
+            "experimental_claude_route_a for provider claude",
             id="claude-with-the-local-label",
         ),
         pytest.param(
@@ -242,7 +257,7 @@ LOCAL_VALUES = {**LOCAL, "provider_id": "vlm-role", "vlm_stage": "planner"}
         ),
         pytest.param(
             {**LOCAL_VALUES, "label": "experimental_claude_route_a"},
-            "experimental_local_route_a for provider vlm-role",
+            "experimental_local_route_a for provider local",
             id="local-with-the-claude-label",
         ),
         pytest.param(
@@ -463,7 +478,9 @@ def test_the_stage_must_hold_its_worst_case_inside_stage_seconds() -> None:
     worst = 4 * base["pool_timeout_seconds"] + 3 * base["call_timeout_seconds"]
     assert base["stage_seconds"] >= worst
 
-    edited_block = {**base, "stage_seconds": int(worst) - 1}
+    # The frozen overlay still spells ``claude-api``; this builds the lower-level settings class
+    # directly (no loader), which takes the current id.
+    edited_block = {**base, "provider_id": "claude", "stage_seconds": int(worst) - 1}
     with pytest.raises(ValidationError, match="stage_seconds cannot hold"):
         GenerationRetrievalSettings.model_validate(
             {

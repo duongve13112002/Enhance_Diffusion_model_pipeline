@@ -568,7 +568,7 @@ class MergedVlmService:
         transport: MergedVlmTransport,
         settings: MergedVlmSettings,
         planning: MergedPlanningLimits,
-        extraction_method: ExtractionMethod = ExtractionMethod.QWEN,
+        extraction_method: ExtractionMethod = ExtractionMethod.LOCAL,
         clock: Callable[[], float] = time.monotonic,
         escalation: MergedEscalationRoute | None = None,
     ) -> None:
@@ -1219,7 +1219,7 @@ class MergedVlmService:
         """
 
         planning = self._planning
-        local = descriptor.provider_kind is PlannerProviderKind.QWEN
+        local = descriptor.provider_kind is PlannerProviderKind.LOCAL
         state.parsed = None
         try:
             reply = parse_merged_reply(

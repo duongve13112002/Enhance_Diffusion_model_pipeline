@@ -350,10 +350,10 @@ def test_cloud_role_security_and_exclusive_fallbacks() -> None:
     raw["claude"]["roles"]["audit"]["enabled"] = False
     # The enabled Claude planner primary role makes the chain a Claude chain.
     raw["requirement_planner"]["chain"] = [{"member": "claude"}]
-    # The enabled verification role is only valid with the matching claude-api selection.
+    # The enabled verification role is only valid with the matching claude selection.
     raw["verification"] = verification_settings(
         "trust_all",
-        provider_id="claude-api",
+        provider_id="claude",
         model_id=raw["claude"]["model_id"],
         timeout_seconds=raw["claude"]["request_timeout_seconds"],
     )

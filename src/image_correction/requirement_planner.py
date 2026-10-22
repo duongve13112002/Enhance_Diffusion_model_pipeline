@@ -63,6 +63,12 @@ from image_correction.requirement_ledger import (
     resolve_planner_payload,
     untyped_planner_segments,
 )
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    stored_provider_id,
+)
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V14"
@@ -76,10 +82,17 @@ class PlannerModel(BaseModel):
 
 
 class PlannerProviderKind(StrEnum):
-    QWEN = "qwen"
-    GEMINI_FLASH_LITE = "gemini_flash_lite"
-    CLAUDE = "claude"
+    LOCAL = PROVIDER_LOCAL
+    GEMINI = PROVIDER_GEMINI
+    CLAUDE = PROVIDER_CLAUDE
     LUNA_AGENT_SIMULATION = "luna_agent_simulation"
+
+    @classmethod
+    def _missing_(cls, value: object) -> PlannerProviderKind | None:
+        # Read side only: a stored record keeps its retired spelling (``qwen``,
+        # ``gemini_flash_lite``) and resolves to the current member (decision 456).
+        resolved = stored_provider_id(value) if isinstance(value, str) else None
+        return cls(resolved) if resolved is not None and resolved != value else None
 
 
 class PlannerDeploymentMode(StrEnum):
@@ -410,12 +423,12 @@ class RequirementPlannerService:
         if escalation is not None and (
             fallback_enabled
             or fallback is not None
-            or primary.descriptor.provider_kind is not PlannerProviderKind.QWEN
+            or primary.descriptor.provider_kind is not PlannerProviderKind.LOCAL
         ):
             # Four attempt slots: local normal, local retry, one escalation, one repair.
             raise ValueError("Claude escalation needs a local Qwen planner and no other fallback")
         if primary.descriptor.provider_kind not in {
-            PlannerProviderKind.QWEN,
+            PlannerProviderKind.LOCAL,
             *_CLOUD_PRIMARIES,
         }:
             raise ValueError(
@@ -425,14 +438,14 @@ class RequirementPlannerService:
             raise ValueError("the primary requirement planner must be production eligible")
         local_fallback = (
             fallback is not None
-            and primary.descriptor.provider_kind is PlannerProviderKind.GEMINI_FLASH_LITE
-            and fallback.descriptor.provider_kind is PlannerProviderKind.QWEN
+            and primary.descriptor.provider_kind is PlannerProviderKind.GEMINI
+            and fallback.descriptor.provider_kind is PlannerProviderKind.LOCAL
         )
         if (
             fallback is not None
             and not local_fallback
             and fallback.descriptor.provider_kind
-            not in {PlannerProviderKind.GEMINI_FLASH_LITE, PlannerProviderKind.CLAUDE}
+            not in {PlannerProviderKind.GEMINI, PlannerProviderKind.CLAUDE}
         ):
             raise ValueError(
                 "the production fallback must be configured Gemini Flash-Lite or Claude "
@@ -634,7 +647,7 @@ class RequirementPlannerService:
 
         return (
             provider is self._primary
-            or provider.descriptor.provider_kind is PlannerProviderKind.QWEN
+            or provider.descriptor.provider_kind is PlannerProviderKind.LOCAL
         )
 
     def _attempt_allowed(self, attempts: list[PlannerAttemptEvidence]) -> bool:
@@ -696,7 +709,7 @@ class RequirementPlannerService:
                 fallback_used=False,
             )
 
-        if self._primary.descriptor.provider_kind is PlannerProviderKind.GEMINI_FLASH_LITE:
+        if self._primary.descriptor.provider_kind is PlannerProviderKind.GEMINI:
             return await self._plan_gemini_first(
                 invocation,
                 attempts,
@@ -809,7 +822,7 @@ class RequirementPlannerService:
             else PlannerAttemptKind.REEVALUATION
         )
         if (
-            self._primary.descriptor.provider_kind is PlannerProviderKind.QWEN
+            self._primary.descriptor.provider_kind is PlannerProviderKind.LOCAL
             and self._local_attempts >= 2
             and outcome in _QWEN_RETRY_OUTCOMES
             and self._attempt_allowed(attempts)
@@ -1301,7 +1314,7 @@ _FALLBACK_TRIGGER_OUTCOMES = _QWEN_RETRY_OUTCOMES
 # Review code of a request that may not use the cloud when a cloud planner stands alone.
 PLANNER_CLOUD_NOT_PERMITTED_CODE = "planner_cloud_not_permitted"
 # Providers that may stand first in the chain besides the local planner.
-_CLOUD_PRIMARIES = frozenset({PlannerProviderKind.CLAUDE, PlannerProviderKind.GEMINI_FLASH_LITE})
+_CLOUD_PRIMARIES = frozenset({PlannerProviderKind.CLAUDE, PlannerProviderKind.GEMINI})
 # Decision 236 trigger (a) allowlist: response, schema and coverage failures of the
 # bounded local attempt (an untrusted complete ledger also escalates). A refusal or a
 # rate limit never escalates to another model.

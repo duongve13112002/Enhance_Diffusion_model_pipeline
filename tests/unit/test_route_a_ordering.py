@@ -31,9 +31,13 @@ from pydantic import ValidationError
 from image_correction.concept_selection_schema import (
     CONTEXT_UNAVAILABLE,
     CONTEXT_UNAVAILABLE_KEYWORD_ONLY,
+    CURRENT_RECORD_VERSION,
     JOB_CAP,
     PICKED,
     POOL_EMPTY,
+    PROVIDER_CLAUDE,
+    PROVIDER_LOCAL,
+    PROVIDERS,
     ConceptSelectionRecord,
     parse_record,
 )
@@ -46,6 +50,9 @@ from image_correction.route_a_context import ContextFailure, recompute_context, 
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.route_a_doubles import PoolDouble, concept, keyword, same, stage_for
 from tests.unit.test_generation_concept_selection import run
+
+# What a version-1 or version-2 writer stored for each current provider id (decision 456).
+RETIRED_SPELLING = {PROVIDER_CLAUDE: "claude-api", PROVIDER_LOCAL: "vlm-role"}
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -277,7 +284,8 @@ async def test_the_call_carries_the_keywords_sentence_and_the_record_binds_the_e
     assert VI[block["span_start"] : block["span_end"]] == "khăn đóng"
     assert VI[block["start"] : block["end"]] == payload["context"]
     parsed = parse_record(record.as_record())
-    assert isinstance(parsed, ConceptSelectionRecord) and parsed.record_version == "2"
+    assert isinstance(parsed, ConceptSelectionRecord) and parsed.record_version == "3"
+    assert parsed.record_version == CURRENT_RECORD_VERSION
 
 
 @pytest.mark.asyncio
@@ -436,7 +444,46 @@ async def test_the_cap_is_never_exceeded_whatever_the_context_policy(project_tmp
 
 
 def v2_document(record: Any) -> dict[str, Any]:
-    return json.loads(json.dumps(record.as_record()))
+    """The record as a version-2 writer left it: retired provider spelling, version 2."""
+
+    return stored_document(record, "2")
+
+
+def stored_document(record: Any, version: str) -> dict[str, Any]:
+    """The record as an older writer stored it (decision 456: the spelling follows the version)."""
+
+    document = json.loads(json.dumps(record.as_record()))
+    document["record_version"] = version
+    document["provider_id"] = RETIRED_SPELLING[document["provider_id"]]
+    return document
+
+
+@pytest.mark.asyncio
+async def test_a_stored_version_two_record_parses_and_the_writer_never_emits_a_retired_id(
+    project_tmp: Path,
+) -> None:
+    stage, _, _, _ = stage_for(project_tmp, same("C1", of=1))
+    _, record = await run(stage, [located(1, "khăn đóng", "khăn đóng")], sources=SOURCES)
+    written = record.as_record()
+
+    assert written["record_version"] == CURRENT_RECORD_VERSION == "3"
+    assert (
+        written["provider_id"] in PROVIDERS
+        and written["provider_id"] not in RETIRED_SPELLING.values()
+    )
+    stored = parse_record(stored_document(record, "2"))
+    assert isinstance(stored, ConceptSelectionRecord)
+    assert (stored.record_version, stored.provider_id) == (
+        "2",
+        RETIRED_SPELLING[written["provider_id"]],
+    )
+    # A spelling never parses under the other version's rule.
+    with pytest.raises(ValidationError):
+        parse_record({**stored_document(record, "3")})
+    with pytest.raises(ValidationError):
+        parse_record({**written, "provider_id": RETIRED_SPELLING[written["provider_id"]]})
+    with pytest.raises(ValidationError):
+        parse_record({**stored_document(record, "2"), "provider_id": written["provider_id"]})
 
 
 @pytest.mark.asyncio
@@ -496,7 +543,8 @@ async def test_a_malformed_version_two_record_is_refused(project_tmp: Path) -> N
         mutated(["keywords", 0, "context", "status"], "unknown"),
         mutated(["keywords", 0, "context", "reason"], "no_offsets"),
         mutated(["record_version"], "1"),
-        mutated(["record_version"], "3"),
+        mutated(["record_version"], "4"),
+        mutated(["provider_id"], "unknown"),
     ]
     for document in bad:
         with pytest.raises(ValidationError):

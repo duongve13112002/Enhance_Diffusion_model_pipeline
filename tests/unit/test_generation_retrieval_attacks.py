@@ -105,7 +105,7 @@ def _prose(
         original=envelope,
         enhanced=None,
         payload=payload,
-        extraction_method=ExtractionMethod.QWEN,
+        extraction_method=ExtractionMethod.LOCAL,
         provider_id="planner-double",
         attempts=(),
         # Test-only: these fixtures bind whole-sentence event excerpts to exercise index and

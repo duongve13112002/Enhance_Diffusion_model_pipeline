@@ -464,10 +464,10 @@ def source_config_digest(resolved: Any) -> str:
 
 def configured_planner_identity(resolved: Any) -> tuple[str, str]:
     """Existing provider/model identities; registry keys and wire aliases are not corroboration."""
-    from .requirement_ledger import QWEN_PLANNER_PROVIDER_ID
+    from .requirement_ledger import LOCAL_PLANNER_PROVIDER_ID
 
     selected = role_settings(resolved, "planner")
-    return QWEN_PLANNER_PROVIDER_ID, selected.settings.vlm.descriptor("planner").model_id
+    return LOCAL_PLANNER_PROVIDER_ID, selected.settings.vlm.descriptor("planner").model_id
 
 
 def is_configured_planner_model(resolved: Any, model_id: str) -> bool:

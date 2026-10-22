@@ -243,7 +243,7 @@ def test_publication_uses_configured_seed_and_original_response_bytes(
         config_sha256=runtime_config_sha256(resolved),
         evaluated_at=datetime.now(UTC),
     )
-    assert frozen.planner_provider_id == "qwen-requirement-planner"
+    assert frozen.planner_provider_id == "local"
     assert frozen.editor_seed == 37
     assert frozen.plan_sha256 == proposal.plan_sha256
     assert frozen.plan_sha256 != frozen.response_sha256s[-1]

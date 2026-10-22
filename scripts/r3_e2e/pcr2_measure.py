@@ -11,7 +11,7 @@ The PM runs it; an implementer only runs it against doubles. Five commands:
   window of the profile. It needs ``--confirm-paid``, ``--max-calls`` and the item-file digest, and
   appends each item's row to a ``.jsonl`` journal (fsynced) before the next call, so a crash keeps
   every finished row; the whole run document is written at the end.
-* ``smoke`` (free, local VLM, so its GPU): the same items through the ``vlm-role`` provider.
+* ``smoke`` (free, local VLM, so its GPU): the same items through the ``local`` provider.
 * ``report`` (free, offline): per-item verdicts, accuracy, false picks and rejects, closed
   ``reply_failure`` codes, observed reply lengths and the paired comparison of the arms. It reads a
   run document or a journal (a journal without a complete end line is ``partial`` and never paired)
@@ -52,7 +52,7 @@ from image_correction.concept_pool_contracts import (
     ConceptPoolResponse,
 )
 from image_correction.concept_selection_prompts import SelectionPromptError, resolve_prompt
-from image_correction.concept_selection_schema import PROVIDER_CLAUDE, PROVIDER_VLM_ROLE
+from image_correction.concept_selection_schema import PROVIDER_CLAUDE, PROVIDER_LOCAL
 from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
 from image_correction.generation_concept_selection import ConceptSelectionStage, PromptSources
 from image_correction.generation_pipeline_runtime import (
@@ -63,6 +63,7 @@ from image_correction.generation_references import GenerationKeyword
 from image_correction.paths import ProjectPaths
 from image_correction.route_a_provider import ProviderReply, SelectionProvider, SelectionRequest
 from image_correction.route_a_reply_capture import ReplyCapture
+from image_correction.vlm_provider_ids import same_stored_identity
 
 if __package__:
     from . import pcr2_items as items_module
@@ -804,7 +805,7 @@ def command_smoke(
     paths = ProjectPaths(Path(arguments.project_root))
     profile, itemset, resolved = _load_common(paths, arguments)
     selection = _selection(resolved)
-    if selection.provider_id != PROVIDER_VLM_ROLE:
+    if selection.provider_id != PROVIDER_LOCAL:
         raise ToolError("runtime_profile_is_not_the_vlm_role_provider")
     arm = arm_of(profile, selection)
     managed = (managed_factory or _managed_pool)(resolved)
@@ -1015,7 +1016,14 @@ def build_report(runs: Sequence[Mapping[str, Any]], itemset: ItemSet) -> dict[st
         if not _rows_agree_with_status(run, itemset):
             raise ToolError("run_rows_disagree_with_status")
         for field in COMPARED_RUN_FIELDS:
-            if run.get(field) != runs[0].get(field):
+            # A stored run may carry a retired provider spelling (``claude-api``); it is the same
+            # arm as the current id (decision 456), never a mixture.
+            same = (
+                same_stored_identity(run.get(field), runs[0].get(field))
+                if field == "provider_id"
+                else run.get(field) == runs[0].get(field)
+            )
+            if not same:
                 raise ToolError(f"runs_differ_in_{field}")
         name = run["arm"]
         if name in arms:

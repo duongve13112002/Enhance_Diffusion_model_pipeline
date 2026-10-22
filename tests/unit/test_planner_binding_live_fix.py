@@ -229,7 +229,7 @@ def test_every_generated_schema_shaped_payload_excludes_kind_and_version_failure
 
 class CapturingProvider(ScriptedProvider):
     def __init__(self, outputs: list[str | PlannerProviderError]) -> None:
-        super().__init__(PlannerProviderKind.QWEN, outputs)
+        super().__init__(PlannerProviderKind.LOCAL, outputs)
         self.prompts: list[RenderedPlannerPrompt] = []
 
     async def complete(self, **kwargs: Any) -> PlannerProviderCompletion:

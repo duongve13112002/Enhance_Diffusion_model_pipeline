@@ -138,6 +138,7 @@ from .sam3_contracts import SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
+from .verifier_attestation import verifier_provider_rule
 from .vlm_evidence import (
     MAX_EVIDENCE_RECORDS,
     MAX_RETENTION_SECONDS,
@@ -151,6 +152,14 @@ from .vlm_identity import (
     expected_server_quantization_arguments,
 )
 from .vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
+from .vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_LOCAL,
+    UNKNOWN_ATTESTER_CODE,
+    attesting_provider_ids,
+    profile_provider_id,
+    resolve_pinned_window_ids,
+)
 from .vlm_runtime import (
     MAX_SEED,
     MAX_TOP_K,
@@ -8002,8 +8011,8 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     source except what the stage physically implements (``repair_attempts``: no repair path).
 
     ``label`` names the evidence class written to the job record and the report and must equal the
-    class of ``provider_id`` (``experimental_claude_route_a`` for ``claude-api``,
-    ``experimental_local_route_a`` for ``vlm-role``); the arm is a labelled arm and is never Qwen
+    class of ``provider_id`` (``experimental_claude_route_a`` for ``claude``,
+    ``experimental_local_route_a`` for ``local``); the arm is a labelled arm and is never Qwen
     2B evidence. ``provider_id``, ``model_id``, ``arm_role``
     and ``window_key`` must equal the Claude profile's escalation model, the arm role of the
     stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
@@ -8026,9 +8035,10 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     # ``validate_selection`` pins it to the evidence class of ``provider_id``.
     label: str = Field(min_length=14, max_length=64, pattern=r"^experimental_[a-z0-9_]+$")
     # Decision 450: the provider is a profile value (``concept_selection_schema.PROVIDERS``).
-    # ``claude-api`` is the metered arm (``model_id`` a ``claude-*`` id, ``arm_role`` and
-    # ``window_key`` set, ``vlm_stage`` null); ``vlm-role`` serves the calls through the profile's
-    # ``vlm`` role ``vlm_stage`` (``model_id`` is that role's model; no arm, window or role).
+    # ``claude`` is the metered arm (``model_id`` a ``claude-*`` id, ``arm_role`` and
+    # ``window_key`` set, ``vlm_stage`` null); ``local`` serves the calls through the profile's
+    # ``vlm`` role ``vlm_stage`` (``model_id`` is that role's model; no arm, window or role). A
+    # retired spelling (``claude-api``, ``vlm-role``) is refused with ``vlm_provider_legacy_id``.
     provider_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
     model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9._/-]{2,255}$")
     arm_role: str | None = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
@@ -8071,6 +8081,11 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             raise ValueError("generation concept_selection must declare every setting")
         return value
 
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_current_provider_id(cls, value: object) -> str:
+        return profile_provider_id(value, field="generation concept_selection.provider_id")
+
     @model_validator(mode="after")
     def validate_selection(self) -> Self:
         from image_correction.concept_selection_prompts import (
@@ -8085,8 +8100,6 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             LOCAL_VLM_STAGES,
             MISSING_CONTEXT_POLICIES,
             ORDER_POLICIES,
-            PROVIDER_CLAUDE,
-            PROVIDER_VLM_ROLE,
             PROVIDERS,
         )
 
@@ -8110,17 +8123,17 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
                 or self.vlm_stage is not None
             ):
                 raise ValueError(
-                    "generation concept_selection with provider claude-api needs a claude-* "
+                    "generation concept_selection with provider claude needs a claude-* "
                     "model_id, arm_role and window_key, and vlm_stage null"
                 )
-        elif self.provider_id == PROVIDER_VLM_ROLE and (
+        elif self.provider_id == PROVIDER_LOCAL and (
             self.arm_role is not None
             or self.window_key is not None
             or self.vlm_stage is None
             or self.vlm_stage not in LOCAL_VLM_STAGES
         ):
             raise ValueError(
-                "generation concept_selection with provider vlm-role needs vlm_stage "
+                "generation concept_selection with provider local needs vlm_stage "
                 f"(one of {LOCAL_VLM_STAGES}) and arm_role and window_key null"
             )
         try:
@@ -8959,8 +8972,11 @@ class VerificationSettings(FrozenConfigModel):
     moving from Qwen to Claude Haiku is a committed edit of this block.
     """
 
-    # Protocol-bound allowlist: ``qwen`` is the Qwen self-check, ``claude-api`` Haiku.
-    provider_id: Literal["qwen", "claude-api"]
+    # Decision 456/457: one of the registry ids (``vlm_provider_ids.PROVIDER_IDS``). ``local`` is
+    # the OpenAI-compatible local deployment, ``claude`` the labelled Haiku arm; a retired spelling
+    # (``qwen``, ``claude-api``) is refused with ``vlm_provider_legacy_id``. Whether this build can
+    # run a verifier for the provider is checked in ``validate_verification_selection``.
+    provider_id: str
     # Provider-specific model identity, never a wire alias; cross-checked at load. The
     # {2,63} length bound is protocol-bound (the lowercase identity grammar of the registry).
     model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")
@@ -8968,6 +8984,21 @@ class VerificationSettings(FrozenConfigModel):
     # Outer wall-clock bound of one verifier call; same bound as ``VisualVerifierSettings``.
     timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0, allow_inf_nan=False)
     independence_scope: Literal["trust_all", "model", "provider"]
+    # Decision 457: which known providers may attest as the verifier (an admin choice; a wrong
+    # model is the admin's wrong choice, decision 456 Q2). Required: an absent key is refused, and
+    # an empty list means nobody attests. A COUNT row still attests only through a bound
+    # qualification report whatever this list says.
+    attesting_providers: tuple[str, ...]
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_current_provider_id(cls, value: object) -> str:
+        return profile_provider_id(value, field="verification.provider_id")
+
+    @field_validator("attesting_providers", mode="before")
+    @classmethod
+    def require_current_attesting_providers(cls, value: object) -> tuple[str, ...]:
+        return attesting_provider_ids(value, field="verification.attesting_providers")
 
 
 # Protocol-bound refusal texts (stable, searchable codes before the colon).
@@ -9785,6 +9816,18 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(LEGACY_GENERATION_MESSAGE)
         return value
 
+    @model_validator(mode="before")
+    @classmethod
+    def resolve_pinned_run_overlays(cls, value: object) -> object:
+        """Decision 456: the byte-frozen 412/429/439 overlays still write ``claude-api``.
+
+        That one spelling, on the verifier and route-A provider fields, resolves to ``claude``
+        only inside a pinned arm window; everywhere else the field validators refuse a retired
+        id with ``vlm_provider_legacy_id`` (see ``vlm_provider_ids.resolve_pinned_window_ids``).
+        """
+
+        return resolve_pinned_window_ids(value) if isinstance(value, Mapping) else value
+
     def replication(self) -> Replication:
         """The local stores this profile's process keeps; replicable only without any.
 
@@ -10105,7 +10148,7 @@ class RuntimeSettings(FrozenConfigModel):
     def _validate_vlm_role_selection(
         self, selection: GenerationConceptSelectionSettings
     ) -> RuntimeSettings:
-        """Decision 450: a ``vlm-role`` route A needs the profile's own VLM role and its model.
+        """Decision 450: a ``local`` route A needs the profile's own VLM role and its model.
 
         The calls go to the role's endpoint, so no Claude block, cloud policy or window is needed
         or read; the record's ``model_id`` must be the model the role is configured with, so the
@@ -10118,7 +10161,7 @@ class RuntimeSettings(FrozenConfigModel):
                 "vetoes a pick)"
             )
         if self.vlm is None or selection.vlm_stage is None:
-            raise ValueError("generation concept_selection with provider vlm-role needs vlm")
+            raise ValueError("generation concept_selection with provider local needs vlm")
         try:
             descriptor = self.vlm.descriptor(selection.vlm_stage)
         except Exception:
@@ -10166,8 +10209,8 @@ class RuntimeSettings(FrozenConfigModel):
                     "Claude planner escalation excludes the Claude planner roles and "
                     "the Gemini planner fallback"
                 )
-        if escalation.allows("verification") and self.verification.provider_id != "qwen":
-            raise ValueError("Claude verification escalation requires the local Qwen verifier")
+        if escalation.allows("verification") and self.verification.provider_id != PROVIDER_LOCAL:
+            raise ValueError("Claude verification escalation requires the local verifier")
         if escalation.allows("merged_vlm"):
             # R3-MERGED-VLM M4: the role escalates the merged call, which exists only with the
             # merged step on; otherwise the switch would be silently ignored.
@@ -10214,6 +10257,22 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("Claude requires its own durable call ledger")
         return self
 
+    @staticmethod
+    def _validate_attesting_providers(selection: VerificationSettings) -> None:
+        """Decision 457: the profile may list only providers this build can verify with.
+
+        The vocabulary check already ran in the field (current ids only, no duplicates); a listed
+        provider without a verifier adapter (``gemini`` until R3) could never verify, so naming it
+        is refused instead of being silently inert.
+        """
+
+        for provider in selection.attesting_providers:
+            if verifier_provider_rule(provider) is None:
+                raise ValueError(
+                    f"{UNKNOWN_ATTESTER_CODE}: verification.attesting_providers lists {provider}, "
+                    "which has no verifier adapter in this build"
+                )
+
     @model_validator(mode="after")
     def validate_verification_selection(self, info: ValidationInfo) -> RuntimeSettings:
         """Refuse a verifier selection whose provider, model, policy or role disagree."""
@@ -10221,18 +10280,19 @@ class RuntimeSettings(FrozenConfigModel):
         selection = self.verification
         claude = self.claude
         claude_role = claude is not None and claude.roles.verification.enabled
-        if selection.provider_id == "qwen":
+        self._validate_attesting_providers(selection)
+        if selection.provider_id == PROVIDER_LOCAL:
             # The verifier is the host's selected VLM: its id must be a registered VLM
             # identity (never inferred from a filename or alias).
             if selection.model_id not in APPROVED_VLM_GGUF_IDENTITIES:
                 raise ValueError(
-                    "verification.provider_id qwen requires verification.model_id to be an "
+                    "verification.provider_id local requires verification.model_id to be an "
                     f"approved VLM id: {sorted(APPROVED_VLM_GGUF_IDENTITIES)}"
                 )
             if claude_role:
                 raise ValueError(
-                    "verification.provider_id qwen refuses claude.roles.verification.enabled; "
-                    "select claude-api to switch the verifier"
+                    "verification.provider_id local refuses claude.roles.verification.enabled; "
+                    "select claude to switch the verifier"
                 )
             vision = self.vision
             if vision is not None:
@@ -10280,12 +10340,16 @@ class RuntimeSettings(FrozenConfigModel):
                         "resolve to it through the vlm descriptors of the vision connection"
                     )
             return self
-        if selection.provider_id != "claude-api":
-            # Allowlist (R3-VLM-NEUTRAL R0): only the two named providers; never the Claude rules
-            # by elimination.
-            raise ValueError("verification.provider_id is not allowlisted")
+        if selection.provider_id != PROVIDER_CLAUDE:
+            # Allowlist (R3-VLM-NEUTRAL R0/R1): only the providers this build has a verifier for
+            # (``local``, ``claude``); ``gemini`` is in the vocabulary but has no verifier adapter
+            # yet. Never the Claude rules by elimination.
+            raise ValueError(
+                "verification.provider_id has no verifier adapter in this build "
+                f"(local and claude only): {selection.provider_id}"
+            )
         if not self.policy.allow_cloud:
-            raise ValueError("verification.provider_id claude-api requires policy.allow_cloud")
+            raise ValueError("verification.provider_id claude requires policy.allow_cloud")
         # Generation verifies through the primary arm's window (decision 412), which needs no
         # evaluation role; correction still verifies through ``claude.roles.verification``.
         pipeline = self.generation_pipeline
@@ -10297,7 +10361,7 @@ class RuntimeSettings(FrozenConfigModel):
         )
         if claude is None or not claude.enabled or not (claude_role or arm_verifier):
             raise ValueError(
-                "verification.provider_id claude-api requires claude.enabled and "
+                "verification.provider_id claude requires claude.enabled and "
                 "claude.roles.verification.enabled (or an enabled generation_pipeline with "
                 "the primary Haiku VLM arm)"
             )
@@ -10308,11 +10372,11 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 f"{CLAUDE_VERIFIER_BESIDE_ARM_CODE}: a profile that declares the primary Haiku "
                 "arm cannot also enable claude.roles.verification beside "
-                "verification.provider_id claude-api (correction would verify outside the arm "
+                "verification.provider_id claude (correction would verify outside the arm "
                 "window)"
             )
         if selection.model_id != claude.model_id:
-            raise ValueError("verification.model_id must equal claude.model_id for claude-api")
+            raise ValueError("verification.model_id must equal claude.model_id for claude")
         # The outer verifier deadline may not cut the Claude client's own deadline short.
         if selection.timeout_seconds < claude.request_timeout_seconds:
             raise ValueError(
@@ -10740,7 +10804,7 @@ class RuntimeSettings(FrozenConfigModel):
         """R-256: the count route block is explicit and its counters are configured.
 
         A ``vlm`` counter needs a vision profile and, under ``use: attest``, the local
-        observation-first verifier (``verification`` with ``qwen``, observation_first_v1; a
+        observation-first verifier (``verification`` with ``local``, observation_first_v1; a
         Claude verifier is route ``claude``); a ``claude`` counter is the enabled Claude
         client's own, priced model; a ``sam`` counter needs segmentation and the vision
         profile of its English-concept call (decision 316(5)).
@@ -10767,12 +10831,12 @@ class RuntimeSettings(FrozenConfigModel):
             "vlm" in counters
             and block.use == "attest"
             and (
-                self.verification.provider_id != "qwen"
+                self.verification.provider_id != PROVIDER_LOCAL
                 or self.verification.protocol != "observation_first_v1"
             )
         ):
             raise ValueError(
-                "a vlm count counter is the local qwen observation_first_v1 verifier "
+                "a vlm count counter is the local observation_first_v1 verifier "
                 "(a Claude verifier is count route claude)"
             )
         if "sam" in counters and self.segmentation is None:
@@ -10787,10 +10851,9 @@ class RuntimeSettings(FrozenConfigModel):
                     "mask_threshold stated in the profile"
                 )
             # The English concept is converted by the configured local VLM (316(5)).
-            if self.verification.provider_id != "qwen":
+            if self.verification.provider_id != PROVIDER_LOCAL:
                 raise ValueError(
-                    "a sam count route converts its English concept with the local qwen "
-                    "verification VLM"
+                    "a sam count route converts its English concept with the local verification VLM"
                 )
         claude = self.claude
         count_role = claude is not None and claude.escalation.roles.count.enabled
@@ -10873,7 +10936,7 @@ class RuntimeSettings(FrozenConfigModel):
             )
 
     def _validate_generation_claude_verifier(self) -> None:
-        """R3-GEN-VERIFIER-SELECT: a ``claude-api`` generation verifier is the primary arm's call.
+        """R3-GEN-VERIFIER-SELECT: a ``claude`` generation verifier is the primary arm's call.
 
         Fail-closed allowlist: every gate below must hold, else the profile is refused at load
         instead of failing (or spending) at the first job. The route is the primary Haiku arm of
@@ -10893,7 +10956,7 @@ class RuntimeSettings(FrozenConfigModel):
                 "(claude.escalation.roles.merged_vlm_primary and primary_vlm_arm)"
             )
         # The Qwen-first verification escalation (a second cloud route) is refused for a
-        # ``claude-api`` verifier by the existing "requires the local Qwen verifier" rule.
+        # ``claude`` verifier by the existing "requires the local verifier" rule.
         if selection.protocol != "observation_first_v1":
             raise ValueError(
                 f"{GENERATION_CLAUDE_VERIFIER_CODE}: generation verification is "
@@ -10926,7 +10989,7 @@ class RuntimeSettings(FrozenConfigModel):
         """An enabled pipeline needs the planner, a verifier and a hosting profile.
 
         Generation verifies with ``VisualVerifier.verify_generation_live``. The verifier is the
-        profile's ``verification.provider_id``: ``qwen`` (the local default) or ``claude-api``,
+        profile's ``verification.provider_id``: ``local`` (the default) or ``claude``,
         which is accepted only as the primary arm's verification
         (``_validate_generation_claude_verifier``). The decision 248 Claude verification
         escalation additionally needs the observation-first protocol. A standalone profile other
@@ -10938,7 +11001,7 @@ class RuntimeSettings(FrozenConfigModel):
             return
         if self.requirement_planner is None:
             raise ValueError("an enabled generation_pipeline requires the requirement_planner")
-        if self.verification.provider_id == "claude-api":
+        if self.verification.provider_id == PROVIDER_CLAUDE:
             self._validate_generation_claude_verifier()
         if self.service_profile not in (None, "correction"):
             raise ValueError("generation_pipeline can only be hosted by the correction service")

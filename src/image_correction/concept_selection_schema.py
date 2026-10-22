@@ -47,21 +47,22 @@ from pydantic import (
 )
 
 from image_correction.route_a_credential_shape import credential_shaped
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL
 
 # Protocol-bound: the evidence class written to the job record; the arm is never Qwen evidence.
 EVIDENCE_CLASS: Final = "experimental_claude_route_a"
 ROUTE_PRIMARY_CLOUD: Final = "primary_cloud"
-# Decision 450: the provider is a profile value, not a property of the stage. ``claude-api`` is the
-# metered cloud arm (window, ledger, USD guard); ``vlm-role`` is a configured VLM role of the
+# Decision 450: the provider is a profile value, not a property of the stage. ``claude`` is the
+# metered cloud arm (window, ledger, USD guard); ``local`` is a configured VLM role of the
 # profile's ``vlm`` selection (any OpenAI-compatible model: a local Qwen today, a larger one later).
 # The route vocabulary is the verifier route's (``local`` / ``primary_cloud``); a local record has
 # no arm, window or arm role. Neither class is ever R-261 Qwen 2B primary evidence.
 EVIDENCE_CLASS_LOCAL: Final = "experimental_local_route_a"
 ROUTE_LOCAL: Final = "local"
-PROVIDER_CLAUDE: Final = "claude-api"
-PROVIDER_VLM_ROLE: Final = "vlm-role"
-PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_VLM_ROLE)
-# Protocol-bound: the VLM stage roles a ``vlm-role`` provider implements (their client
+# Decisions 456/457: the ids are the registry's (``vlm_provider_ids``); ``claude`` was
+# ``claude-api`` and ``local`` was ``vlm-role``. Gemini joins this tuple with its adapter (R3, S2).
+PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL)
+# Protocol-bound: the VLM stage roles a ``local`` provider implements (their client
 # configuration is used as the role defines it; ``verification`` has no call identity and
 # ``prompt_enhancer`` overrides the request budget, so neither is a selection stage).
 LOCAL_VLM_STAGES: Final = ("planner", "concept_cards")
@@ -152,9 +153,15 @@ MISSING_SKIP: Final = "skip"
 MISSING_KEYWORD_ONLY: Final = "keyword_only"
 MISSING_CONTEXT_POLICIES: Final = (MISSING_SKIP, MISSING_KEYWORD_ONLY)
 # Record versions: 1 is the record before decision 446 (no ordering or context fields), 2 carries
-# them; both parse, so old jobs stay verifiable.
+# them; 3 (decision 456) carries the same fields with the registry's provider ids (``claude``,
+# ``local``). All three parse, so old jobs stay verifiable: versions 1 and 2 name the retired
+# ``claude-api`` / ``vlm-role`` and version 3 only the current ids; writers emit version 3.
 RECORD_VERSION_1: Final = "1"
 RECORD_VERSION_2: Final = "2"
+RECORD_VERSION_3: Final = "3"
+CURRENT_RECORD_VERSION: Final = RECORD_VERSION_3
+# Protocol-bound: the only provider spellings a version 1 or 2 record can carry.
+_RECORD_V1_V2_PROVIDERS: Final = {"claude-api": PROVIDER_CLAUDE, "vlm-role": PROVIDER_LOCAL}
 # Protocol-bound statuses of a keyword's ``context`` block.
 CONTEXT_SENT: Final = "sent"
 CONTEXT_NOT_REQUESTED: Final = "not_requested"
@@ -386,7 +393,7 @@ class ConceptSelectionRecord(_Model):
     stage_outcome: Literal["stage_timeout", "stage_error"] | None = None
     # Decision 446. Version 1 (the default, every record written before) has none of the fields
     # below; version 2 has all of them, copied from the profile that ran.
-    record_version: Literal["1", "2"] = RECORD_VERSION_1
+    record_version: Literal["1", "2", "3"] = RECORD_VERSION_1
     order_policy: StrictStr | None = None
     context_mode: StrictStr | None = None
     context_max_characters: Annotated[StrictInt, Field(ge=1)] | None = None
@@ -394,7 +401,7 @@ class ConceptSelectionRecord(_Model):
     pool_concurrency: Annotated[StrictInt, Field(ge=1)] | None = None
     # The profile's byte cap of a reply excerpt (version 2; a failure excerpt never exceeds it).
     reply_excerpt_bytes: Annotated[StrictInt, Field(ge=0)] | None = None
-    # Decision 450: the VLM role a ``vlm-role`` provider served the calls through (``None`` on the
+    # Decision 450: the VLM role a ``local`` provider served the calls through (``None`` on the
     # Claude provider, and on every record written before the field existed).
     vlm_stage: StrictStr | None = None
 
@@ -412,7 +419,16 @@ class ConceptSelectionRecord(_Model):
         """The provider decides the whole metered/unmetered shape: no mixed record parses."""
 
         arm = (self.arm_id, self.window_decision, self.arm_role)
-        if self.provider_id == PROVIDER_CLAUDE:
+        # Version 3 names the current ids only; versions 1 and 2 were written before the rename
+        # and name the retired ones, so no record parses under a spelling of another version.
+        current = (
+            self.provider_id
+            if self.record_version == RECORD_VERSION_3
+            else _RECORD_V1_V2_PROVIDERS.get(self.provider_id)
+        )
+        if current not in PROVIDERS:
+            raise ValueError("unknown route-A provider")
+        if current == PROVIDER_CLAUDE:
             if (
                 self.evidence_class != EVIDENCE_CLASS
                 or self.route != ROUTE_PRIMARY_CLOUD
@@ -420,7 +436,7 @@ class ConceptSelectionRecord(_Model):
                 or self.vlm_stage is not None
             ):
                 raise ValueError("a Claude route-A record names its arm and no VLM role")
-        elif self.provider_id == PROVIDER_VLM_ROLE:
+        elif current == PROVIDER_LOCAL:
             if (
                 self.evidence_class != EVIDENCE_CLASS_LOCAL
                 or self.route != ROUTE_LOCAL
@@ -542,6 +558,7 @@ __all__ = [
     "CONTEXT_STATUSES",
     "CONTEXT_UNAVAILABLE",
     "CONTEXT_UNAVAILABLE_KEYWORD_ONLY",
+    "CURRENT_RECORD_VERSION",
     "EVIDENCE_CLASS",
     "EVIDENCE_CLASS_LOCAL",
     "JOB_CAP",
@@ -572,11 +589,12 @@ __all__ = [
     "PROVIDERS",
     "PROVIDER_CLAUDE",
     "PROVIDER_ERROR",
+    "PROVIDER_LOCAL",
     "PROVIDER_TIMEOUT",
-    "PROVIDER_VLM_ROLE",
     "RECORD_KEYS",
     "RECORD_VERSION_1",
     "RECORD_VERSION_2",
+    "RECORD_VERSION_3",
     "REPLY_FAILURE_CODES",
     "REPLY_INVALID",
     "REPLY_PARSER_CODES",

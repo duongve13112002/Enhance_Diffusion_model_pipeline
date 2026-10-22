@@ -11,7 +11,8 @@
 schema_version: "0.5"
 profile: r3_gen_8gb_example
 verification:
-  provider_id: qwen
+  provider_id: local
+  attesting_providers: [local]
   model_id: qwen35-2b
   protocol: observation_first_v1
   timeout_seconds: 120.0

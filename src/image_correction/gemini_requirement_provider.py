@@ -42,7 +42,7 @@ class GeminiLedgerPlannerProvider:
         if position not in GEMINI_POSITION_ATTEMPTS:
             raise ValueError("Gemini planner position must be primary or fallback")
         self._position = position
-        if provider.descriptor.provider_kind is not PlannerProviderKind.GEMINI_FLASH_LITE:
+        if provider.descriptor.provider_kind is not PlannerProviderKind.GEMINI:
             raise ValueError("Gemini planner accounting requires a Flash-Lite provider")
         self.descriptor = provider.descriptor
         self._provider = provider

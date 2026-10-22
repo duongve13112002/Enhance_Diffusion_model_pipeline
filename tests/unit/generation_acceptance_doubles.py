@@ -183,7 +183,7 @@ def count_ledger(
         original=envelope,
         enhanced=None,
         payload=payload,
-        extraction_method=ExtractionMethod.QWEN,
+        extraction_method=ExtractionMethod.LOCAL,
         provider_id="planner-double",
         attempts=(),
         max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
@@ -233,7 +233,7 @@ def reference_item(
 def verifier_settings(**overrides: Any) -> VisualVerifierSettings:
     values: dict[str, Any] = {
         "independence_scope": "trust_all",
-        "verifier_provider_id": "qwen",
+        "verifier_provider_id": "local",
         "verifier_model_id": "qwen-model",
         "protocol": "observation_first_v1",
         "timeout_seconds": 30.0,
@@ -397,7 +397,7 @@ def report_for_request(
             independence_scope=independence_scope,  # type: ignore[arg-type]
             relation=_relation(planner_model, verifier_model),
             request_id=request.request_id,
-            verifier_provider_id="qwen",
+            verifier_provider_id="local",
             verifier_model_id=verifier_model,
             planner_provider_id="qwen",
             planner_model_id=planner_model,

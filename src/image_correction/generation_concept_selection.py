@@ -61,6 +61,7 @@ from image_correction.concept_selection_schema import (
     CONTEXT_SENT,
     CONTEXT_UNAVAILABLE,
     CONTEXT_UNAVAILABLE_KEYWORD_ONLY,
+    CURRENT_RECORD_VERSION,
     EVIDENCE_CLASS,
     EVIDENCE_CLASS_LOCAL,
     JOB_CAP,
@@ -82,7 +83,6 @@ from image_correction.concept_selection_schema import (
     POOL_UNAVAILABLE,
     PROVIDER_ERROR,
     PROVIDER_TIMEOUT,
-    RECORD_VERSION_2,
     REPLY_INVALID,
     REPLY_UNCLASSIFIED,
     RESUMED_JOB,
@@ -256,7 +256,7 @@ class ConceptSelectionJobRecord:
     missing_context: str
     pool_concurrency: int
     reply_excerpt_bytes: int
-    # The VLM role a ``vlm-role`` provider served the calls through (``None`` on Claude).
+    # The VLM role a ``local`` provider served the calls through (``None`` on Claude).
     vlm_stage: str | None = None
     calls_dispatched: int = 0
     calls_ok: int = 0
@@ -292,7 +292,7 @@ class ConceptSelectionJobRecord:
             "calls_ok": self.calls_ok,
             "ledger_calls": self.ledger_calls,
             "keywords": [item.as_record() for item in self.keywords],
-            "record_version": RECORD_VERSION_2,
+            "record_version": CURRENT_RECORD_VERSION,
             "order_policy": self.order_policy,
             "context_mode": self.context_mode,
             "context_max_characters": self.context_max_characters,

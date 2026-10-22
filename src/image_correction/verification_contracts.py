@@ -315,9 +315,13 @@ class VerificationEvidenceSource(StrEnum):
 
 # Protocol-bound lineage allowlist. Transport/configuration names are not providers.
 # Unknown IDs refuse; no model-name inference participates in independence.
+# Decision 456: ``local`` / ``claude`` / ``gemini`` are the registry ids; the retired spellings
+# (``qwen``, ``qwen-requirement-planner``, ``claude-api``) stay as keys so a stored record still
+# reads, and a stored ``qwen`` and a current ``local`` are the same lineage.
 _PROVIDER_LINEAGES = {
-    "qwen": "qwen",
-    "qwen-requirement-planner": "qwen",
+    "local": "local",
+    "qwen": "local",
+    "qwen-requirement-planner": "local",
     "anthropic": "claude",
     "codex": "codex",
     "codex-replay": "codex",

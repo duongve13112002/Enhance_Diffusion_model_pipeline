@@ -47,7 +47,7 @@ async def test_planner_wrapper_drains_settlement_before_repeated_cancellation(
         original_settle(*args)
 
     monkeypatch.setattr(ledger, "_settle_sync", delayed_settle)
-    delegate = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
+    delegate = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     provider = GeminiLedgerPlannerProvider(
         provider=delegate, call_ledger=ledger, position="fallback"
     )
@@ -94,7 +94,7 @@ async def test_gemini_fallback_claims_and_settles_shared_planner_ledger(
         image_edit_limit=5,
         planner_limit=6,
     )
-    delegate = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
+    delegate = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     provider = GeminiLedgerPlannerProvider(
         provider=delegate, call_ledger=ledger, position="fallback"
     )
@@ -139,7 +139,7 @@ async def test_gemini_planner_failure_is_settled_without_a_second_transport(
         planner_limit=6,
     )
     delegate = ScriptedProvider(
-        PlannerProviderKind.GEMINI_FLASH_LITE,
+        PlannerProviderKind.GEMINI,
         [PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)],
     )
     provider = GeminiLedgerPlannerProvider(
@@ -176,7 +176,7 @@ async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
         planner_limit=6,
     )
     delegate = ScriptedProvider(
-        PlannerProviderKind.GEMINI_FLASH_LITE,
+        PlannerProviderKind.GEMINI,
         [
             PlannerProviderError(
                 PlannerAttemptOutcome.RATE_LIMITED,
@@ -227,7 +227,7 @@ async def test_gemini_planner_does_not_retry_ambiguous_deadline(
         planner_limit=6,
     )
     delegate = ScriptedProvider(
-        PlannerProviderKind.GEMINI_FLASH_LITE,
+        PlannerProviderKind.GEMINI,
         [
             PlannerProviderError(
                 PlannerAttemptOutcome.DEADLINE_EXCEEDED,
@@ -277,7 +277,7 @@ async def test_gemini_planner_ignores_retry_safe_flag_for_provider_failure(
         planner_limit=6,
     )
     delegate = ScriptedProvider(
-        PlannerProviderKind.GEMINI_FLASH_LITE,
+        PlannerProviderKind.GEMINI,
         [
             PlannerProviderError(
                 PlannerAttemptOutcome.PROVIDER_FAILURE,
@@ -327,7 +327,7 @@ async def test_gemini_accounting_adapter_rejects_non_fallback_attempt(
         image_edit_limit=5,
         planner_limit=6,
     )
-    delegate = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
+    delegate = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     provider = GeminiLedgerPlannerProvider(
         provider=delegate,
         call_ledger=ledger,
@@ -353,7 +353,7 @@ async def test_gemini_accounting_adapter_rejects_non_fallback_attempt(
 
 
 def test_gemini_accounting_adapter_rejects_wrong_provider_kind(project_tmp: Path) -> None:
-    wrong = ScriptedProvider(PlannerProviderKind.QWEN, [valid_payload()])
+    wrong = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload()])
     with pytest.raises(ValueError, match="Flash-Lite"):
         GeminiLedgerPlannerProvider(
             provider=wrong,
@@ -385,7 +385,7 @@ async def test_gemini_ledger_settlement_is_bounded_by_absolute_deadline() -> Non
             finally:
                 settlement_cancelled.set()
 
-    delegate = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
+    delegate = ScriptedProvider(PlannerProviderKind.GEMINI, [valid_payload()])
     provider = GeminiLedgerPlannerProvider(
         provider=delegate,
         call_ledger=cast(GeminiCallLedger, SlowLedger()),

@@ -65,7 +65,7 @@ def test_original_natural_language_prompt_requires_review_for_uncovered_connecti
         original=original,
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(json.loads(valid_payload())),
-        extraction_method=ExtractionMethod.QWEN,
+        extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-test",
         attempts=(),
         max_atomic_excerpt_units=4,

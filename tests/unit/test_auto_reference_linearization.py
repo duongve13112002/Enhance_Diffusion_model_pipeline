@@ -139,7 +139,7 @@ def identity_kwargs(prepared):
 def visual_call(image):
     return VisualVerifierCall(
         request_id="test-visual",
-        evidence_source="qwen_live",
+        evidence_source="local_live",
         model_id="qwen-local",
         system_text="system",
         user_text="user",

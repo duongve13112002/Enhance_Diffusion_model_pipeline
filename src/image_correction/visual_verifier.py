@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, Self, cast
 
 from pydantic import (
+    BeforeValidator,
     Field,
     InstanceOf,
     JsonValue,
@@ -81,10 +82,29 @@ from image_correction.verification_contracts import (
     verification_trust,
 )
 from image_correction.verifier_attestation import (
+    VERIFIER_PROVIDER_RULES,
     VerifierEvidenceSource,
     VerifierProviderRule,
+    configured_verifier_rule,
     verifier_provider_rule,
 )
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_LOCAL,
+    profile_provider_id,
+    same_provider,
+)
+
+
+def _stored_verifier_provider(value: object) -> str:
+    """A stored provenance keeps its spelling (current or retired); an unknown one is refused."""
+
+    if type(value) is not str or verifier_provider_rule(value) is None:
+        raise ValueError("verification provider identity is not allowlisted")
+    return value
+
+
+StoredVerifierProviderId = Annotated[str, BeforeValidator(_stored_verifier_provider)]
 
 _FENCE_PATTERN = re.compile(r"```text\r?\n(.*?)\r?\n```", re.DOTALL)
 _VARIABLE_PATTERN = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
@@ -499,9 +519,11 @@ class GenerationVerificationProvenance(VerificationModel):
     independence_scope: VerificationIndependenceScope
     relation: Literal["same_model", "same_provider_different_model", "different_provider"]
     request_id: RegistryId
-    verifier_provider_id: Literal["qwen", "claude-api"]
+    # A stored record keeps the spelling it was written with (``qwen``, ``claude-api`` before the
+    # rename, decision 456); comparisons go through ``same_provider``. Unknown ids are refused.
+    verifier_provider_id: StoredVerifierProviderId
     verifier_model_id: RegistryId
-    # Artifact-bound: set exactly for claude-api, to the SDK-verified pinned revision.
+    # Artifact-bound: set exactly for claude, to the SDK-verified pinned revision.
     verifier_runtime_revision: RegistryId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -523,9 +545,9 @@ class GenerationVerificationProvenance(VerificationModel):
 
     @model_validator(mode="after")
     def validate_provider_binding(self) -> Self:
-        # Allowlist: the pinned SDK revision binds claude-api evidence and only that, and a
+        # Allowlist: the pinned SDK revision binds claude evidence and only that, and a
         # label belongs to Claude evidence and only that.
-        claude = self.verifier_provider_id == "claude-api"
+        claude = same_provider(self.verifier_provider_id, PROVIDER_CLAUDE)
         if self.verifier_runtime_revision != (CLAUDE_RUNTIME_REVISION if claude else None):
             raise ValueError("verifier runtime revision does not match the verifier provider")
         if self.escalation is not None and not claude:
@@ -605,8 +627,8 @@ class VisualVerifierSettings(VerificationModel):
     """
 
     independence_scope: VerificationIndependenceScope
-    verifier_provider_id: Literal["qwen", "claude-api"]
-    # Artifact-bound: set exactly for claude-api, to the SDK-verified pinned revision.
+    verifier_provider_id: str
+    # Artifact-bound: set exactly for claude, to the SDK-verified pinned revision.
     verifier_runtime_revision: RegistryId | None = None
     verifier_model_id: RegistryId
     # Live-call protocol: app-assembled observations, or the model-authored V06 payload.
@@ -622,6 +644,16 @@ class VisualVerifierSettings(VerificationModel):
     )
     max_images: StrictInt = Field(default=66, ge=2, le=66)
 
+    @field_validator("verifier_provider_id", mode="before")
+    @classmethod
+    def require_current_verifier_provider(cls, value: object) -> str:
+        # A live verifier is configured with a current id that has a verifier adapter in this
+        # build; a retired spelling is refused (decision 456), never mapped.
+        current = profile_provider_id(value, field="verifier_provider_id")
+        if current not in VERIFIER_PROVIDER_RULES:
+            raise ValueError("verifier_provider_id has no verifier adapter in this build")
+        return current
+
     @model_validator(mode="after")
     def validate_image_budgets(self) -> Self:
         if self.max_total_image_bytes < self.max_image_bytes:
@@ -630,8 +662,8 @@ class VisualVerifierSettings(VerificationModel):
 
     @model_validator(mode="after")
     def validate_provider_revision(self) -> Self:
-        # Allowlist: the pinned SDK revision binds claude-api evidence and only that.
-        expected = CLAUDE_RUNTIME_REVISION if self.verifier_provider_id == "claude-api" else None
+        # Allowlist: the pinned SDK revision binds claude evidence and only that.
+        expected = CLAUDE_RUNTIME_REVISION if self.verifier_provider_id == PROVIDER_CLAUDE else None
         if self.verifier_runtime_revision != expected:
             raise ValueError("verifier runtime revision does not match the verifier provider")
         return self
@@ -705,7 +737,7 @@ class VisualVerifierCall:
     """Dependency-injected live Qwen request with no service ownership assumptions."""
 
     request_id: str
-    evidence_source: Literal["qwen_live", "claude_live"]
+    evidence_source: VerifierEvidenceSource
     model_id: str
     system_text: str
     user_text: str
@@ -785,7 +817,7 @@ class VisualVerifier:
         """Run one bounded configured-provider call with no automatic retry."""
 
         self._provider_rule()
-        if self._settings.verifier_provider_id == "claude-api":
+        if self._settings.verifier_provider_id == PROVIDER_CLAUDE:
             self._claude_preflight(
                 request.allow_cloud,
                 [request.source, request.candidate, *(item.image for item in request.references)],
@@ -880,7 +912,10 @@ class VisualVerifier:
     def _provider_rule(self) -> VerifierProviderRule:
         """The allowlist rule of the configured provider; an unnamed provider verifies nothing."""
 
-        rule = verifier_provider_rule(self._settings.verifier_provider_id)
+        # Settings carry a current id (their validator refuses a retired spelling); a retired one
+        # here is a drifted double and verifies nothing. Only stored records read old spellings.
+        provider = self._settings.verifier_provider_id
+        rule = configured_verifier_rule(provider)
         if rule is None:
             raise VisualVerifierError(
                 "verification_provider_unsupported",
@@ -1037,12 +1072,12 @@ class VisualVerifier:
                 "generation_verification_protocol_unsupported",
                 "Generation verification requires the observation-first protocol.",
             )
-        if self._settings.verifier_provider_id == "claude-api":
+        if self._settings.verifier_provider_id == PROVIDER_CLAUDE:
             self._claude_preflight(
                 request.allow_cloud,
                 [request.candidate, *(item.image for item in request.references)],
             )
-        elif self._settings.verifier_provider_id != "qwen":
+        elif self._settings.verifier_provider_id != PROVIDER_LOCAL:
             raise VisualVerifierError(
                 "generation_verification_provider_unsupported",
                 "Generation verification is qualified only for Qwen and the Claude escalation.",
