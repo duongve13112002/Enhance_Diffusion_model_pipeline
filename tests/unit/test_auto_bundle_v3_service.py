@@ -30,7 +30,7 @@ from image_correction.knowledge_auto_bundles import (
 from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.knowledge_store import KnowledgeStore
 from tests.unit import test_knowledge_index as index_fixture
-from tests.unit.test_knowledge_auto_bundle_service import (
+from tests.unit.test_knowledge_auto_bundle_service import (  # noqa: F401  (fixture re-export)
     NOW,
     _activate,
     _expect_error,
@@ -39,7 +39,7 @@ from tests.unit.test_knowledge_auto_bundle_service import (
     _png,
     _runtime,
     _seed,
-    test_owned_windows_acl,  # noqa: F401  (autouse fixture: no host ACL is inspected)
+    test_owned_windows_acl,
 )
 
 POOL = "a" * 64

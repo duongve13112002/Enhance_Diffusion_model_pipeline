@@ -148,6 +148,10 @@ class MergedStub:
         return bundle
 
 
+def generator_clients(_generator: Any) -> GeneratorClients:
+    return GeneratorClients(FakeText(), FakeReference())  # type: ignore[arg-type]
+
+
 def production(
     service: V3Service, stage: ConceptSelectionStage | None, merged: Any
 ) -> ProductionGenerationStages:
@@ -159,7 +163,7 @@ def production(
         planner_settings=PLANNER,
         planner=object(),  # type: ignore[arg-type]
         enhancer=None,
-        clients=lambda _generator: GeneratorClients(FakeText(), FakeReference()),  # type: ignore[arg-type]
+        clients=generator_clients,
         retrieval_client_factory=lambda: _client(service),
         verifier=real_verifier(ScriptedTransport()),
         judge=None,

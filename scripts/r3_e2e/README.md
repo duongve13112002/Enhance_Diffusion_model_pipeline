@@ -534,3 +534,19 @@ requalification (`--target PROFILE=COUNT` per profile, all-or-nothing, new repor
 `runs/`; `--output-dir OLD NEW COUNT` also redirects HTTP qualification output directories).
 Exit 0 rebound, 2 refused with nothing written. Used by
 [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it loads no model.
+
+## Run preflight gate (`preflight_check.py`)
+
+One-job input gate (R-261, R-225): reads one finished job directory (`job.json`, `terminal.json`), the arm files above it (`vlm-arm.json`, `environment.json`), the loaded runtime profile and, only when an asset was dropped, a scratch copy of the knowledge store, and fails before a full run is spent. Arguments: `job_dir`, `--profile` (relative to `--root`), `--config` (`configs/evaluation/r3-preflight.example.yaml`, every field required), `--root`, `--kind auto|generation|edit`. Prints a JSON verdict; exit 0 pass, 1 FAIL, 2 the gate cannot run. It never writes the job directory or the profile and never opens the live store; no model, network or key is used.
+
+A check passes only when its premise is proven from the record; anything missing, renamed or unclassified is a FAIL with a named reason code, and an unanticipated record shape is `record_unreadable` for that check, not a traceback.
+
+| Check | Proves |
+|---|---|
+| `references` | Every dropped asset is a deliberate drop the record explains, or one the store proves unusable. |
+| `prompt` | The generator prompt equals the original unless an allowlisted lineage reason says otherwise. |
+| `verifier` | The recorded verifier block (`record.verifier`, written by the generation verifier route: provider, model, route, `calls_dispatched`, `calls_ok`, `arm_id`, `window_decision`, `ledger_calls`) matches the profile; a cloud verifier needs the profile's own window, no refusal and a ledger count covering its reports. |
+| `arm_window` | With a primary VLM arm declared, the job is in the arm's job manifest (edit jobs fail closed unless configured not applicable). |
+| `route_a` | With `retrieval.concept_selection` declared, `record.concept_selection` parses against `concept_selection_schema.parse_record`, equals the profile and this build's parser and pool contract, sits in the arm's window, counts no fewer calls than its rows and the ledger show, carries only `route_a_accepted_outcomes`, proves each outcome by its relations, picks inside its pool, binds only sent assets of the pick and binds at least `route_a_min_bound_keywords` keywords. Stage off or an edit job: `not_applicable` (and a block that exists there is a FAIL `route_a_unexpected`). |
+
+Route A is an experimental arm ([generation pipeline](../../docs/generation-pipeline.md#route-a-concept-selection-experimental-decisions-439-442)); `route_a_accepted_outcomes` (default policy `picked`, `picked_none`, `pick_ambiguous`, `pool_empty`) and `route_a_min_bound_keywords` (1; 0 disables the floor) are preflight-config values, not source constants.

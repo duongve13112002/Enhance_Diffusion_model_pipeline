@@ -147,6 +147,19 @@ def test_external_knowledge_embedding_retries_are_a_profile_value_that_fits_the_
     RuntimeSettings.model_validate(payload)
 
 
+def test_embedding_retries_without_any_concept_route_are_judged_against_the_api_deadline() -> None:
+    # Regression (R3 batch 3): with no concept route the deadline list held one float and
+    # ``min`` of a lone float raised a raw TypeError instead of a load decision.
+    payload = _profile_payload("configs/external-knowledge.example.yaml")
+    knowledge = payload["knowledge"]
+    assert knowledge.get("concept_retrieval") is None and knowledge.get("concept_pool") is None
+    knowledge["embedding"]["transport_retries"] = 1
+    RuntimeSettings.model_validate(payload)
+    knowledge["embedding"]["transport_retries"] = 2
+    with pytest.raises(ValueError, match="exceeds the enclosing knowledge deadline"):
+        RuntimeSettings.model_validate(payload)
+
+
 @pytest.mark.parametrize("value", [-1, 1.0, True, "1", None])
 def test_external_knowledge_embedding_retries_refuse_a_missing_or_invalid_value(
     value: object,

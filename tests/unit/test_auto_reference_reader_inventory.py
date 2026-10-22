@@ -63,6 +63,9 @@ GATE_EXPECTED = Counter(
         # response -> bounded bytes); the module imports no reference access and its request
         # carries concept text only (R3-CONCEPT-WIRING).
         ("concept_retrieval_client.py", "retrieve", "_read"): 1,
+        # Same collision, W1 pool client: ``_read`` bounds the response bytes and its JSON depth;
+        # it imports no reference access (R3-ROUTE-A W1).
+        ("concept_pool_client.py", "pool", "_read"): 1,
         ("openai_images_editor.py", "_invoke_transport", "release_to_transport_async"): 1,
         ("openai_images_editor.py", "_admitted_edit", "release_to_transport"): 1,
         ("gemini_editor.py", "_admitted_edit", "release_to_transport_async"): 1,
@@ -160,6 +163,8 @@ PRODUCER_EXPECTED = Counter(
         # response status and body checks); the module imports no reference access
         # (R3-CONCEPT-WIRING).
         ("concept_retrieval_client.py", "retrieve", "_read"): 1,
+        # Same collision, W1 pool client (HTTP response -> bounded bytes; no reference access).
+        ("concept_pool_client.py", "pool", "_read"): 1,
     }
 )
 RELEASE_METHODS = {"__init__", "_resolve", "hand_off", "clear", "retry_delays"}

@@ -6399,10 +6399,13 @@ class KnowledgeSettings(FrozenConfigModel):
             return
         concept = self.concept_retrieval
         pool = self.concept_pool
+        # One list argument: ``min(x)`` of a lone float raises, and no route is the base case.
         deadline = min(
-            self.api.request_timeout_seconds,
-            *([] if concept is None else [concept.retrieval_seconds]),
-            *([] if pool is None else [pool.pool_seconds]),
+            [
+                self.api.request_timeout_seconds,
+                *([] if concept is None else [concept.retrieval_seconds]),
+                *([] if pool is None else [pool.pool_seconds]),
+            ]
         )
         worst_case = (1 + embedding.transport_retries) * embedding.request_timeout_seconds
         if worst_case > deadline:

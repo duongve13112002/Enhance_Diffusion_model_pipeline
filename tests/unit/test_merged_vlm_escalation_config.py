@@ -37,6 +37,7 @@ pytestmark = pytest.mark.usefixtures("no_network")
 OVERLAY = ROOT / "configs/overlays/claude-merged-escalation.example.yaml"
 # Mode on needs the concept client block (R3-CONCEPT-WIRING), which only this overlay carries.
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
+ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
 H200_RETRIEVAL_SECONDS = 20.0
 
 
@@ -86,6 +87,11 @@ def test_every_committed_profile_with_a_claude_block_declares_the_role_off() -> 
         if not isinstance(block, dict) or "escalation" not in block:
             continue
         seen += 1
+        if path == ROUTE_A_OVERLAY:
+            # A fragment applied after the arm overlays (R3-ROUTE-A-W2): only the per-job budget,
+            # so it carries no role switch at all (and therefore never turns this role on).
+            assert set(block["escalation"]) == {"budget"}
+            continue
         switch = block["escalation"]["roles"].get("merged_vlm")
         assert switch == {"enabled": False}, path.name
     assert seen >= 6

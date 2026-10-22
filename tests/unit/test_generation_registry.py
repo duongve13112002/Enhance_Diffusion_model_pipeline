@@ -66,6 +66,7 @@ from tests.config_factories import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
 TURBO = "qwen-image-2.1-turbo"
 
 
@@ -849,6 +850,11 @@ def test_no_committed_profile_or_example_still_declares_the_root_block() -> None
         assert not any(line.startswith("generation:") for line in text.splitlines()), path
         loaded = yaml.safe_load(text)
         if isinstance(loaded, dict) and "generation_pipeline" in loaded:
+            if path == ROUTE_A_OVERLAY:
+                # A stacked fragment (R3-ROUTE-A-W2), not a profile: it never switches the
+                # pipeline on or off, so it must not carry the key at all.
+                assert "enabled" not in loaded["generation_pipeline"], path
+                continue
             assert loaded["generation_pipeline"]["enabled"] is False, path
 
 
