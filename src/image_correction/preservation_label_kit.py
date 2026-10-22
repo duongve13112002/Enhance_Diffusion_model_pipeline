@@ -115,11 +115,11 @@ class RouteRound(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     evidence_index: ProjectRelativePath
-    rows: StrictInt = Field(ge=1, le=MAX_INDEX_RECORDS)
+    rows: StrictInt = Field(ge=1)
     evaluation_fraction: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
     metric: PreservationMetricParameters
-    max_image_pixels: StrictInt = Field(ge=1, le=268_435_456)
-    max_image_bytes: StrictInt = Field(ge=1, le=536_870_912)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
 
 
 class LabelRoundConfig(BaseModel):

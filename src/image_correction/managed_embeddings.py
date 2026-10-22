@@ -32,10 +32,11 @@ from image_correction.gpu_lease import (
     GpuLeaseConflictError,
     LeasedBackendFactory,
 )
-from image_correction.openai_embeddings import MAX_EMBEDDING_DIMENSIONS, EmbeddingBatchResult
+from image_correction.openai_embeddings import EmbeddingBatchResult
 from image_correction.resource_settings import ResourceSettings
 from image_correction.resources import validate_inprocess_embedding_precision
 from image_correction.service_cold_start import LoadReading
+from image_correction.wait_limits import bounded_ssize
 
 QWEN3_EMBEDDING_MODEL: Literal["Qwen/Qwen3-Embedding-0.6B"] = "Qwen/Qwen3-Embedding-0.6B"
 QWEN3_EMBEDDING_REVISION: Literal["97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"] = (
@@ -79,7 +80,7 @@ class ManagedEmbeddingSettings(BaseModel):
     project_root: Path
     snapshot_path: Path
     allow_download: Literal[False]
-    dimensions: StrictInt = Field(ge=1, le=MAX_EMBEDDING_DIMENSIONS)
+    dimensions: StrictInt = Field(ge=1)
     instruction: str | None = Field(min_length=1, max_length=4_096)
     query_prompt_name: str | None = None
     document_prompt_name: str | None = None
@@ -96,16 +97,16 @@ class ManagedEmbeddingSettings(BaseModel):
     allow_tf32: StrictBool
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"]
     # Artifact-bound: the approved embedding models' context length (embedding_families).
-    max_length_tokens: StrictInt = Field(ge=1, le=32_768)
-    max_batch_inputs: StrictInt = Field(ge=1, le=2_048)
-    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
-    max_queue_requests: StrictInt = Field(ge=2, le=4_096)
-    max_input_characters: StrictInt = Field(ge=1, le=16_777_216)
-    max_total_characters: StrictInt = Field(ge=1, le=67_108_864)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    backend_close_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
+    max_length_tokens: StrictInt = Field(ge=1)
+    max_batch_inputs: StrictInt = Field(ge=1)
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    max_queue_requests: StrictInt = Field(ge=2)
+    max_input_characters: StrictInt = Field(ge=1)
+    max_total_characters: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    backend_close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    batch_window_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
     idle_ram_tolerance_bytes: StrictInt = Field(ge=0)
     resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0)
     cache_path: Path
@@ -431,7 +432,7 @@ class ManagedEmbeddingService:
                 "Embedding input must be a sequence of strings.",
             )
         try:
-            texts = tuple(islice(input_texts, self._settings.max_batch_inputs + 1))
+            texts = tuple(islice(input_texts, bounded_ssize(self._settings.max_batch_inputs + 1)))
         except Exception:
             raise ManagedEmbeddingError(
                 "managed_embedding_invalid_input",
@@ -471,7 +472,7 @@ class ManagedEmbeddingService:
                 "Embedding images must be a sequence of decoded images.",
             )
         try:
-            values = tuple(islice(images, self._settings.max_batch_inputs + 1))
+            values = tuple(islice(images, bounded_ssize(self._settings.max_batch_inputs + 1)))
         except Exception:
             raise ManagedEmbeddingError(
                 "managed_embedding_invalid_input",

@@ -17,6 +17,8 @@ from threading import Condition, Event, Lock, RLock, Timer
 from typing import Any, Protocol
 from uuid import uuid4
 
+from image_correction.wait_limits import bounded_wait
+
 LifecycleCallback = Callable[[], Awaitable[None] | None]
 
 
@@ -424,7 +426,7 @@ class ResourceManager:
             if remaining <= 0:
                 raise ResourceWaitError("deadline")
             timeout = remaining if timeout is None else min(timeout, remaining)
-        self._settled.wait(timeout)
+        self._settled.wait(bounded_wait(timeout))
 
     def _start(
         self, record: _ResourceRecord, start: LifecycleCallback, deadline: float | None
@@ -455,7 +457,7 @@ class ResourceManager:
         # A ``STARTING`` record keeps ``_drop_gpu_lease`` from releasing a lease taken here.
         assert self._shared is not None
         wait = -1.0 if deadline is None else max(0.0, deadline - time.monotonic())
-        if not self._gpu_gate.acquire(timeout=wait):
+        if not self._gpu_gate.acquire(timeout=bounded_wait(wait)):
             raise ResourceWaitError("deadline")
         try:
             with self._lock:
@@ -546,7 +548,7 @@ class ResourceManager:
         delay = max(0.0, deadline - time.monotonic())
         if self._shared is not None:
             delay = min(delay, self._shared.poll_seconds)
-        timer = Timer(delay, self._idle_expired, (name, generation, deadline))
+        timer = Timer(bounded_wait(delay), self._idle_expired, (name, generation, deadline))
         timer.daemon = True
         record.idle_timer = timer
         timer.start()

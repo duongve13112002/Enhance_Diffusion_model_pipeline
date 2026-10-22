@@ -33,6 +33,7 @@ from image_correction.correction_jobs import (
     CorrectionJobState,
     DurableCorrectionJob,
 )
+from image_correction.wait_limits import bounded_wait
 from image_correction.wp8_contracts import (
     STEP_BASELINE_SCHEMA,
     ResourceSettings,
@@ -691,7 +692,7 @@ def admit_resources(
             raise InfrastructureStopError(
                 RESOURCE_ADMISSION, "host RAM stayed below the admission minimum"
             )
-        clock.sleep(settings.resource_poll_interval_seconds)
+        clock.sleep(bounded_wait(settings.resource_poll_interval_seconds))
 
 
 @dataclass(frozen=True, slots=True)
@@ -745,7 +746,7 @@ def verify_release(
                 tuple(sorted(dict(after.devices))) if worst is not None else (),
                 clock.monotonic() - started,
             )
-        clock.sleep(settings.release_poll_interval_seconds)
+        clock.sleep(bounded_wait(settings.release_poll_interval_seconds))
 
 
 @dataclass(frozen=True, slots=True)
@@ -972,7 +973,7 @@ class ServiceSession:
                     raise InfrastructureStopError(
                         OWNED_SERVICE_NOT_READY, f"{spec.command.value} readiness expired"
                     )
-                self._clock.sleep(settings.progress_poll_interval_seconds)
+                self._clock.sleep(bounded_wait(settings.progress_poll_interval_seconds))
             self._launcher.verify_owned(spec, child)
 
     def alive(self) -> bool:

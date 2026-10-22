@@ -120,7 +120,8 @@ def prepare_device(config: dict[str, Any]) -> dict[str, Any]:
     """Pin the device, cap the allocator and refuse a GPU that cannot hold the budget."""
     import torch
 
-    torch.set_num_threads(config["cpu_threads"])
+    # C ``int`` cap (``wait_limits.INT32_MAX``); this module imports no package code.
+    torch.set_num_threads(min(config["cpu_threads"], 2**31 - 1))
     if config["device"] == "cpu":
         return {"device": "cpu", "cap_bytes": 0}
     gpu = config["gpu_id"]

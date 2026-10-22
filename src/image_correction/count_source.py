@@ -133,8 +133,6 @@ _SAM_QUERY_CANDIDATE_MAX: Final = 128
 _SAM_REQUEST_QUERY_MAX: Final = 64
 # Protocol-bound: ``SamQuery.text`` accepts at most 512 characters.
 _SAM_TEXT_MAX: Final = 512
-# Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 s.
-_SAM_REQUEST_TIMEOUT_MAX: Final = 600.0
 
 CountSourceStatus = Literal[
     # A clean detection whose candidate count is within the configured plural cap.
@@ -515,7 +513,7 @@ def _segment(
             )
             for index, (_, entity) in enumerate(targets)
         ),
-        timeout_seconds=min(remaining, _SAM_REQUEST_TIMEOUT_MAX),
+        timeout_seconds=remaining,
     )
     try:
         response = executor.segment(

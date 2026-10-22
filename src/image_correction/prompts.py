@@ -158,10 +158,10 @@ class PromptParseLimits(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    max_characters: StrictInt = Field(default=65_536, ge=1, le=65_536)
-    max_utf8_bytes: StrictInt = Field(default=262_144, ge=1, le=262_144)
+    max_characters: StrictInt = Field(default=65_536, ge=1)
+    max_utf8_bytes: StrictInt = Field(default=262_144, ge=1)
     max_nesting: StrictInt = Field(default=32, ge=1, le=256)
-    max_nodes: StrictInt = Field(default=4_096, ge=1, le=100_000)
+    max_nodes: StrictInt = Field(default=4_096, ge=1)
 
 
 _TAG_PATTERN = re.compile(r"[^,;\r\n]+")

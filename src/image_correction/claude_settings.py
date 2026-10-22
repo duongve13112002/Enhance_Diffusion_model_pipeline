@@ -240,7 +240,7 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     sqlite_minimum_version: str
     sqlite_accepted_risk: str | None
     path: str = Field(min_length=1, max_length=512)
-    busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
+    busy_timeout_ms: StrictInt = Field(ge=1)
     # Lifetime evaluation calls in total; ``null`` is no limit, every call is still counted. The
     # lifetime limits are part of the ledger budget hash: a ledger refuses a changed value.
     max_successful_calls: CallLimit
@@ -325,7 +325,10 @@ def _usd_amount(value: object) -> float:
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("Claude USD amounts must be numbers")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError("Claude USD amounts must be finite and not negative") from None
     if not math.isfinite(number) or number < 0:
         raise ValueError("Claude USD amounts must be finite and not negative")
     return number
@@ -687,12 +690,12 @@ class ClaudeSettings(ClaudeConfigModel):
     approved_model_ids: Annotated[tuple[str, ...], Field(min_length=1)]
     api_key_file: str = Field(min_length=1, max_length=512, repr=False)
     base_url: str | None
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Anthropic SDK retries per logical call (decision 321(2): configurable, default 0). The
     # ledger reserves 1 + this many calls and worst cases for every call before it is sent.
     sdk_max_retries: StrictInt = Field(ge=0)
-    max_response_bytes: StrictInt = Field(ge=1, le=1_048_576)
-    max_prompt_bytes: StrictInt = Field(ge=1, le=1_048_576)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_prompt_bytes: StrictInt = Field(ge=1)
     max_output_tokens: StrictInt = Field(ge=1)
     thinking_mode: Literal["default", "adaptive", "disabled", "enabled"]
     thinking_budget_tokens: StrictInt | None = Field(ge=1024)

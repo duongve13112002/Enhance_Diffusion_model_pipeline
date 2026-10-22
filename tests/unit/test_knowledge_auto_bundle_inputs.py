@@ -206,7 +206,9 @@ def _drop(name: str) -> Mutation:
         (_auto_set(min_dense_cosine=-1.5), "greater than or equal to -1"),
         (_auto_set(min_dense_cosine=math.nan), "min_dense_cosine"),
         (_auto_set(per_keyword_max_references=0), "greater than or equal to 1"),
-        (_auto_set(per_keyword_max_references=17), "less than or equal to 16"),
+        (_auto_set(per_keyword_max_references=-1), "greater than or equal to 1"),
+        # Decision 315: no source ceiling of 16; the index candidate limit is the relation.
+        (_auto_set(per_keyword_max_references=1_000_000), "exceeds the index candidate limit"),
         (_auto_set(per_keyword_max_references="2"), "valid integer"),
         (_auto_set(max_keywords=33), "one embedding batch"),
         (_auto_set(max_age_seconds=0), "greater than or equal to 1"),
@@ -261,9 +263,23 @@ def test_disabled_route_skips_the_cross_component_checks(project_root: Path) -> 
         RuntimeSettings.model_validate(_enabled(payload))
 
 
+@pytest.mark.parametrize("references", [17, 20])
+def test_per_keyword_k_above_the_former_ceiling_of_16_loads_within_the_candidate_limit(
+    project_root: Path, references: int
+) -> None:
+    # Decision 315: the source ceiling of 16 is gone; only the index candidate limit (the
+    # profile's own value, at least 20) bounds the field, so 17 and the limit itself load.
+    payload = _enabled(_payload(project_root))
+    payload["knowledge"]["auto_bundle"]["per_keyword_max_references"] = references
+    knowledge = RuntimeSettings.model_validate(payload).knowledge
+    assert knowledge is not None
+    assert knowledge.auto_bundle.per_keyword_max_references == references
+    assert references <= knowledge.index.candidate_limit
+
+
 def test_per_keyword_k_is_bounded_by_the_index_candidate_limit(project_root: Path) -> None:
-    # The field bounds keep k <= 16 < 20 <= candidate_limit today; the cross-check
-    # still guards a future change of either bound.
+    # The field has no source ceiling (decision 315); the cross-check against the profile's
+    # index candidate limit is the only upper bound.
     knowledge = RuntimeSettings.model_validate(_enabled(_payload(project_root))).knowledge
     assert knowledge is not None
     narrowed = knowledge.model_copy(

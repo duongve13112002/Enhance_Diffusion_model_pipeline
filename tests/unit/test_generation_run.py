@@ -232,6 +232,58 @@ async def test_a_profile_that_needs_the_correction_service_fails_closed_with_its
     assert composed["runtime"].closed == 1
 
 
+@pytest.mark.asyncio
+async def test_the_source_scope_is_frozen_before_the_service_is_composed(
+    tmp_path: Path, composed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+    monkeypatch.setattr(run_module, "freeze_source_scope", lambda: events.append("freeze"))
+    build = run_module.generation_service_from_runtime
+
+    def traced(*args: Any, **kwargs: Any) -> Any:
+        events.append("compose")
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(run_module, "generation_service_from_runtime", traced)
+    prompt = write_prompt(tmp_path, PROMPT_TAGS.encode())
+    code, _ = await run_generation(project(tmp_path), request(tmp_path, prompt))
+    assert code == 0 and events == ["freeze", "compose"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [OSError("read"), ValueError("scope"), SyntaxError("parse")])
+async def test_an_unhashable_source_scope_is_a_setup_error_and_starts_nothing(
+    tmp_path: Path,
+    composed: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+) -> None:
+    def refuse() -> None:
+        raise failure
+
+    monkeypatch.setattr(run_module, "freeze_source_scope", refuse)
+    prompt = write_prompt(tmp_path, PROMPT_TAGS.encode())
+    with pytest.raises(GenerationRunError) as raised:
+        await run_generation(project(tmp_path), request(tmp_path, prompt))
+    assert raised.value.code == "generation_run_setup"
+    assert composed["service"] is None and composed["runtime"].closed == 0
+    assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_disabled_pipeline_is_refused_before_the_source_scope_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden() -> None:
+        raise AssertionError("the scope was frozen for a disabled pipeline")
+
+    monkeypatch.setattr(run_module, "freeze_source_scope", forbidden)
+    resolved = project(tmp_path, settings=SimpleNamespace(enabled=False))
+    with pytest.raises(GenerationRunError) as raised:
+        await run_generation(resolved, request(tmp_path, Path("data/prompt.txt")))
+    assert raised.value.code == "generation_pipeline_disabled"
+
+
 # --- the argv surface -----------------------------------------------------------------------------
 
 

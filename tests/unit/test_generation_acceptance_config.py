@@ -190,7 +190,7 @@ def test_every_dino_client_field_must_be_declared_and_names_the_client(field: st
         ({"identity_metric": None}, "identity_metric"),
         ({"selection": "ask"}, "selection"),
         ({"selection_deadline_seconds": 0}, "greater than or equal to 1"),
-        ({"selection_deadline_seconds": 604_801}, "less than or equal to 604800"),
+        ({"selection_deadline_seconds": -1}, "greater than or equal to 1"),
         ({"selection_deadline_seconds": True}, "selection_deadline_seconds"),
         ({"selection_deadline_seconds": 60.0}, "selection_deadline_seconds"),
         ({"selection_deadline_seconds": "60"}, "selection_deadline_seconds"),
@@ -224,16 +224,16 @@ def test_acceptance_refuses_invalid_values(updates: dict[str, Any], message: str
         ({"tls_ca_bundle_file": "./.cache/ca.pem"}, "generation DINO client"),
         ({"model": ""}, "model"),
         ({"connect_timeout_seconds": 0.0}, "connect_timeout_seconds"),
-        ({"connect_timeout_seconds": 121.0}, "connect_timeout_seconds"),
+        ({"connect_timeout_seconds": float("nan")}, "connect_timeout_seconds"),
         ({"read_timeout_seconds": 0.0}, "read_timeout_seconds"),
-        ({"read_timeout_seconds": 601.0}, "read_timeout_seconds"),
-        ({"total_deadline_seconds": 3_601.0}, "total_deadline_seconds"),
+        ({"read_timeout_seconds": float("inf")}, "read_timeout_seconds"),
+        ({"total_deadline_seconds": 0.0}, "total_deadline_seconds"),
         ({"total_deadline_seconds": float("nan")}, "total_deadline_seconds"),
         ({"retry_backoff_seconds": -0.1}, "retry_backoff_seconds"),
         ({"max_attempts": 0}, "max_endpoint_attempts"),
         ({"max_attempts": True}, "max_endpoint_attempts"),
         ({"max_response_bytes": 1_023}, "max_response_bytes"),
-        ({"max_response_bytes": 268_435_457}, "max_response_bytes"),
+        ({"max_response_bytes": None}, "max_response_bytes"),
         (
             {"max_attempts": 5, "retry_backoff_seconds": 10.0, "total_deadline_seconds": 30.0},
             "deadline cannot cover its retries",
@@ -244,6 +244,26 @@ def test_acceptance_refuses_invalid_values(updates: dict[str, Any], message: str
 def test_dino_client_refuses_invalid_values(updates: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         GenerationDinoClientSettings.model_validate(generation_dino_client_payload(**updates))
+
+
+@pytest.mark.parametrize("seconds", [604_801, 10**9, 10**18])
+def test_the_selection_deadline_has_no_source_ceiling(seconds: int) -> None:
+    # Decision 315: the deadline is a deployment choice; its floor and type checks stay above.
+    parsed = GenerationAcceptanceSettings.model_validate(
+        generation_acceptance_payload(selection_deadline_seconds=seconds)
+    )
+    assert parsed.selection_deadline_seconds == seconds
+
+
+def test_the_dino_client_limits_have_no_source_ceiling() -> None:
+    values = {
+        "connect_timeout_seconds": 121.0,
+        "read_timeout_seconds": 601.0,
+        "total_deadline_seconds": 3_601.0,
+        "max_response_bytes": 268_435_457,
+    }
+    parsed = GenerationDinoClientSettings.model_validate(generation_dino_client_payload(**values))
+    assert {key: getattr(parsed, key) for key in values} == values
 
 
 # --- tracked profiles and the digest -----------------------------------------------------

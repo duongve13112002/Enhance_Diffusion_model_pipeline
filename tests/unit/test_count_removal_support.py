@@ -688,8 +688,8 @@ def test_a_non_default_override_reaches_the_settings() -> None:
     "field,value",
     [
         ("request_timeout_seconds", 0.0),
-        ("request_timeout_seconds", 600.5),
         ("request_timeout_seconds", float("nan")),
+        ("request_timeout_seconds", float("inf")),
         ("request_timeout_seconds", "30"),
         ("max_schema_repairs", 2),
         ("max_schema_repairs", -1),
@@ -703,6 +703,16 @@ def test_invalid_values_are_refused(field: str, value: object) -> None:
     payload["correction"]["review"]["automatic_count_removal"][field] = value
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("value", [600.5, 1e9, 1e18])
+def test_request_timeout_has_no_source_ceiling(value: float) -> None:
+    payload = _dev_review()
+    payload["correction"]["review"]["automatic_count_removal"]["request_timeout_seconds"] = value
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.correction is not None
+    count = settings.correction.review.automatic_count_removal
+    assert count is not None and count.request_timeout_seconds == value
 
 
 def test_missing_values_are_refused_never_defaulted() -> None:

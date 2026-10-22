@@ -27,6 +27,7 @@ from image_correction.concept_window_stage import WindowBest
 from image_correction.knowledge_text_projection import LEXICAL_FORM_COLUMNS
 from image_correction.reference_retrieval import lexical_match_expression
 from image_correction.sqlite_driver import SqliteDriver
+from image_correction.wait_limits import bounded_wait
 
 # Safety-bound: the largest raw-cosine difference allowed against the production scorer.
 # Summation order alone stays near 1e-16; a looser bound could hide a real divergence.
@@ -77,7 +78,7 @@ class WindowScorer:
         self._connection = SqliteDriver(settings.sqlite_policy).connect(
             f"{path.resolve().as_uri()}?mode=ro&immutable=1",
             uri=True,
-            timeout=settings.sqlite_timeout_seconds,
+            timeout=bounded_wait(settings.sqlite_timeout_seconds),
         )
         self._lexical: dict[str, dict[str, float]] = {}
 

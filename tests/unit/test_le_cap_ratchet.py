@@ -10,6 +10,7 @@ A new cap on a user value cannot be added by adding a row, because it raises the
 
 from __future__ import annotations
 
+import ast
 from collections import defaultdict
 from typing import Any
 
@@ -20,7 +21,7 @@ from tests.support import le_cap_scan as scan
 from tests.support.source_root import source_root
 
 # Lower these in the change that drops caps (A3/A4); the tests below fail when a ceiling is stale.
-CONFIGURABLE_CEILING = 410
+CONFIGURABLE_CEILING = 22
 DEFECT_CEILING = 0
 MIN_MODULES = 300  # coverage guard: a wrong source root must not pass with zero caps
 
@@ -110,3 +111,41 @@ def test_markdown_table_is_the_rendered_inventory(document: dict[str, Any]) -> N
         "tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md is stale: regenerate it from the JSON with "
         "tests.support.le_cap_inventory.render_markdown"
     )
+
+
+def _declaration(file: str, scope: str, field: str) -> ast.AnnAssign:
+    tree = ast.parse((source_root() / file).read_text(encoding="utf-8"), filename=file)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == scope:
+            for statement in node.body:
+                if (
+                    isinstance(statement, ast.AnnAssign)
+                    and isinstance(statement.target, ast.Name)
+                    and statement.target.id == field
+                ):
+                    return statement
+    raise AssertionError(f"{file}: {scope}.{field} is not declared")
+
+
+def test_ceiling_free_fields_have_no_cap_and_no_hidden_default(
+    found: list[scan.Cap], document: dict[str, Any]
+) -> None:
+    """PM rulings on the merge: the configured value is the guard, the field is required."""
+
+    sites = document["ceiling_free"]
+    assert sites, "the ruling table must not be empty"
+    capped = {(cap.file, cap.scope, cap.field) for cap in found}
+    for site in sites:
+        where = (site["file"], site["scope"], site["field"])
+        assert where not in capped, f"{where} gained an le= cap"
+        assert site["class"] in inventory.CLASSES
+        assert len(site["reason"]) >= inventory.MIN_REASON_LENGTH
+        declaration = _declaration(*where)
+        calls = [node for node in ast.walk(declaration) if isinstance(node, ast.Call)]
+        keywords = {kw.arg for call in calls for kw in call.keywords}
+        assert not keywords & {"le", "lt"}, f"{where} gained an upper bound"
+        has_default = declaration.value is not None and (
+            not calls or "default" in keywords or "default_factory" in keywords
+        )
+        if site["required"]:
+            assert not has_default, f"{where} gained a source default"

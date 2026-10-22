@@ -179,11 +179,16 @@ def test_the_sglang_contract_requires_a_null_scalar_and_the_default_policy() -> 
             _contract(condition_size_policy=policy)
 
 
-@pytest.mark.parametrize("resolution", [None, 100, 4096, 1000])
+@pytest.mark.parametrize("resolution", [None, 100, 255, 1000])
 def test_the_weellm_contract_still_requires_a_valid_scalar(resolution: int | None) -> None:
     with pytest.raises(ValueError, match="condition resolution"):
         _weellm_contract(condition_resolution=resolution)
     assert _weellm_contract().condition_resolution == 1024
+
+
+def test_the_weellm_condition_resolution_has_no_source_ceiling() -> None:
+    # Decision 315: the scalar is a profile value (floor 256, multiple of 32); 4096 loads.
+    assert _weellm_contract(condition_resolution=4096).condition_resolution == 4096
 
 
 def test_the_weellm_dump_keeps_its_exact_historical_keys() -> None:

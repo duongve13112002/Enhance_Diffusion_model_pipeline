@@ -38,6 +38,8 @@ from typing import Any, Literal, Protocol
 
 import httpx
 
+from image_correction.wait_limits import bounded_wait
+
 from .concurrency import ServiceBusyError
 from .json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from .service_signal_front import SignalCounters
@@ -251,7 +253,9 @@ def get_from_backend(url: str, *, timeout_seconds: float, max_bytes: int) -> tup
     began = time.monotonic()
     with (
         httpx.Client(
-            trust_env=False, follow_redirects=False, timeout=httpx.Timeout(timeout_seconds)
+            trust_env=False,
+            follow_redirects=False,
+            timeout=httpx.Timeout(bounded_wait(timeout_seconds)),
         ) as client,
         client.stream("GET", url) as response,
     ):

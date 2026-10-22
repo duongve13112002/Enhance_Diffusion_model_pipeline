@@ -46,7 +46,6 @@ from image_correction.auto_reference_access import (
     verify_material,
 )
 from image_correction.config import (
-    EDITOR_SOURCE_MAX_PIXELS_LIMIT,
     FLUX_IMAGES_MODEL_VARIANTS,
     FLUX_REFERENCE_MAX_PIXELS,
     OPENAI_IMAGES_EXTENSION_FIELDS,
@@ -62,8 +61,7 @@ from image_correction.edit_compiler import (
     compile_flux_correction_edit_instruction,
 )
 from image_correction.editor_contracts import (
-    MAX_CANDIDATE_IMAGE_BYTES,
-    MAX_SOURCE_IMAGE_BYTES,
+    MAX_REFERENCES,
     CancellationSupport,
     CanvasMode,
     CapabilityEvidenceBinding,
@@ -124,6 +122,7 @@ from image_correction.reference_prompt_compiler import (
     compile_flux_reference_edit_instruction,
     compile_qwen_indexed_instruction,
 )
+from image_correction.wait_limits import bounded_wait
 
 OPENAI_IMAGES_EDIT_PROTOCOL: Literal["openai_images_edit"] = "openai_images_edit"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
@@ -388,8 +387,8 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
             raise ValueError("OpenAI Images Edit evidence supports none or native-mask transport")
         if (self.mask_encoding == "none") != (self.mask_transport is MaskTransport.NONE):
             raise ValueError("mask encoding disagrees with the exercised mask transport")
-        if not 1 <= self.source_size_multiple <= 256:
-            raise ValueError("source_size_multiple is outside its finite supported range")
+        if self.source_size_multiple < 1:
+            raise ValueError("source_size_multiple is below its supported minimum 1")
         if self.production_qualified and (
             self.qualification_kind != "live_endpoint" or self.data_boundary != "self_hosted"
         ):
@@ -430,7 +429,7 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
                 raise ValueError("capacity-one evidence requires one request and a 429 refusal")
         elif (
             self.concurrency_mode is not ConcurrencyMode.REQUEST_OVERLAP
-            or not 2 <= self.observed_concurrent_requests <= 1_024
+            or self.observed_concurrent_requests < 2
             or self.capacity_rejection_observed
         ):
             raise ValueError("OpenAI Images Edit requires exercised request overlap")
@@ -524,34 +523,34 @@ class OpenAIImagesEditConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_operational_bounds(self) -> OpenAIImagesEditConfig:
-        integer_bounds = {
-            "max_reference_images": (self.max_reference_images, 0, 64),
-            "max_concurrent_requests": (self.max_concurrent_requests, 1, 1_024),
-            "max_input_image_bytes": (self.max_input_image_bytes, 1, MAX_SOURCE_IMAGE_BYTES),
-            "max_total_input_bytes": (self.max_total_input_bytes, 1, 536_870_912),
-            "max_input_pixels": (self.max_input_pixels, 1, 268_435_456),
-            "max_response_bytes": (self.max_response_bytes, 1, 268_435_456),
-            "max_candidate_bytes": (self.max_candidate_bytes, 1, MAX_CANDIDATE_IMAGE_BYTES),
-            "max_output_pixels": (self.max_output_pixels, 1, 268_435_456),
-            "max_prompt_characters": (self.max_prompt_characters, 1, 65_536),
+        # Wire-bound: the reference list length (``MAX_REFERENCES``, the editor contract).
+        if not 0 <= self.max_reference_images <= MAX_REFERENCES:
+            raise ValueError("max_reference_images is outside its finite supported range")
+        integer_floors = {
+            "max_concurrent_requests": (self.max_concurrent_requests, 1),
+            "max_input_image_bytes": (self.max_input_image_bytes, 1),
+            "max_total_input_bytes": (self.max_total_input_bytes, 1),
+            "max_input_pixels": (self.max_input_pixels, 1),
+            "max_response_bytes": (self.max_response_bytes, 1),
+            "max_candidate_bytes": (self.max_candidate_bytes, 1),
+            "max_output_pixels": (self.max_output_pixels, 1),
+            "max_prompt_characters": (self.max_prompt_characters, 1),
         }
-        for name, (value, lower, upper) in integer_bounds.items():
-            if not lower <= value <= upper:
-                raise ValueError(f"{name} is outside its finite supported range")
+        for name, (value, lower) in integer_floors.items():
+            if value < lower:
+                raise ValueError(f"{name} is below its supported minimum {lower}")
         if self.max_total_input_bytes < self.max_input_image_bytes:
             raise ValueError("total input budget cannot be smaller than the per-image budget")
-        if not math.isfinite(self.request_timeout_seconds) or not (
-            0.0 < self.request_timeout_seconds <= 3_600.0
-        ):
-            raise ValueError("request_timeout_seconds must be finite and in (0, 3600]")
+        if not math.isfinite(self.request_timeout_seconds) or self.request_timeout_seconds <= 0.0:
+            raise ValueError("request_timeout_seconds must be finite and positive")
         # The profile's ``transport_retries``: the SDK's ``max_retries`` (decision 369).
         if type(self.transport_retries) is not int or self.transport_retries < 0:
             raise ValueError("transport_retries must be a non-negative integer")
         # Safety-bound, as in the profile: an ambiguous paid third-party call is never re-sent.
         if self.data_boundary == "third_party" and self.transport_retries > 0:
             raise ValueError("a third-party Images Edit binding cannot set transport_retries")
-        if not 1 <= self.source_size_multiple <= 256:
-            raise ValueError("source_size_multiple is outside its finite supported range")
+        if self.source_size_multiple < 1:
+            raise ValueError("source_size_multiple is below its supported minimum 1")
         if not math.isfinite(self.reference_max_aspect_error) or not (
             0 < self.reference_max_aspect_error < 1
         ):
@@ -629,9 +628,7 @@ class OpenAIImagesEditConfig(BaseModel):
         if (self.max_raw_reference_pixels is None) != (self.reference_max_pixels is None) or (
             self.max_raw_reference_pixels is not None
             and self.reference_max_pixels is not None
-            and not self.reference_max_pixels
-            <= self.max_raw_reference_pixels
-            <= EDITOR_SOURCE_MAX_PIXELS_LIMIT
+            and not self.reference_max_pixels <= self.max_raw_reference_pixels
         ):
             raise ValueError("raw reference ceiling does not fit the Images Edit route")
 
@@ -819,7 +816,7 @@ class _OfficialImagesEditTransport:
             project="",
             webhook_secret="",
             base_url=config.base_url,
-            timeout=config.request_timeout_seconds,
+            timeout=bounded_wait(config.request_timeout_seconds),
             max_retries=config.transport_retries,
             default_headers={},
             default_query={},
@@ -886,7 +883,7 @@ class _OfficialAsyncImagesEditTransport:
             project="",
             webhook_secret="",
             base_url=config.base_url,
-            timeout=config.request_timeout_seconds,
+            timeout=bounded_wait(config.request_timeout_seconds),
             max_retries=config.transport_retries,
             default_headers={},
             default_query={},
@@ -1069,7 +1066,7 @@ class AsyncOpenAIImagesEditorAdapter:
             try:
                 # The transport phase runs under its own child admission; the owner's
                 # cancellation or the lapsed timeout revokes it synchronously.
-                done = await transport_task.wait(self._config.request_timeout_seconds)
+                done = await transport_task.wait(bounded_wait(self._config.request_timeout_seconds))
             except asyncio.CancelledError:
                 if not transport_task.done():
                     release_here = False

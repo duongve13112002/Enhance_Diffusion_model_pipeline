@@ -77,7 +77,8 @@ def render_markdown(document: dict[str, Any]) -> str:
         "in the same change as its setting. |",
         "| `protocol-bound` | Wire, schema, storage, mathematical or provider-documented range; "
         "implementation capability. | `keep` with the reason in the row. |",
-        "| `artifact-bound` | Property of the pinned model or provider model family. | `keep`. |",
+        "| `artifact-bound` | Property of the pinned model or provider model family, or the "
+        "SQLite INTEGER storage limit of a ledger column or evidence integer. | `keep`. |",
         "| `safety-bound` | Backstop against hostile or corrupt input (payload bytes, archive and "
         "parser bounds, connection counts, PIN policy); decision 457 Q4. | `keep` with the "
         "reason. |",
@@ -102,6 +103,28 @@ def render_markdown(document: dict[str, Any]) -> str:
             row["class"],
             row["action"],
             row["reason"],
+        ]
+        lines.append("| " + " | ".join(cell.replace("|", "\\|") for cell in cells) + " |")
+    lines += [
+        "",
+        "## Ceiling-free fields (PM rulings on the merge of the route-A line)",
+        "",
+        "Fields without any upper bound in source: the configured value is the guard on "
+        "untrusted input. `required` means the field has no source default. "
+        "`tests/unit/test_le_cap_ratchet.py` fails when one of them gains an `le=`/`lt=` or "
+        "a default.",
+        "",
+        "| File | Scope | Field | Required | Class | Reason |",
+        "|---|---|---|---|---|---|",
+    ]
+    for site in document["ceiling_free"]:
+        cells = [
+            f"`{site['file'].removeprefix('image_correction/')}`",
+            f"`{site['scope']}`",
+            f"`{site['field']}`",
+            "yes" if site["required"] else "no",
+            site["class"],
+            site["reason"],
         ]
         lines.append("| " + " | ".join(cell.replace("|", "\\|") for cell in cells) + " |")
     return "\n".join(lines) + "\n"

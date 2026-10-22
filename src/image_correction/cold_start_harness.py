@@ -59,6 +59,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader, SecretLoadError
 from image_correction.service_cold_start import COLD_START_BASIS, profile_identity_sha256
 from image_correction.service_drain import DRAIN_PATH, DRAIN_STOPPED_RESIDENT_EXIT_STATUS
+from image_correction.wait_limits import bounded_wait
 
 REPORT_SCHEMA = "service-cold-start-report/1"
 # Protocol-bound: the managed services that carry the keyed signal routes and the drain.
@@ -214,7 +215,7 @@ def owned_bounds(
         raise HarnessError("setup_refused")
     return OwnedBounds(
         startup_seconds=settings.startup_timeout_seconds,
-        shutdown_seconds=float(drain + graceful),
+        shutdown_seconds=float(bounded_wait(drain + graceful)),
         kill_seconds=settings.kill_timeout_seconds,
     )
 
@@ -615,7 +616,7 @@ def _end(runtime: Runtime, child: Child, kill_wait_seconds: float) -> None:
     try:
         if child.poll() is None:
             child.kill()
-            child.wait(kill_wait_seconds)
+            child.wait(bounded_wait(kill_wait_seconds))
     except Exception:
         # The cycle already has its reason and this runs in a ``finally``: an owner that refuses
         # the stop (a latched Linux owner) or a child that outlives the kill wait must not replace
@@ -670,7 +671,7 @@ def run_harness(
             running = 0
             cycles.append(record)
             if number < settings.cycles:
-                runtime.sleep(settings.pause_seconds)
+                runtime.sleep(bounded_wait(settings.pause_seconds))
         hardware = runtime.hardware()
     except KeyboardInterrupt:
         interrupted = True
@@ -717,7 +718,7 @@ class SystemRuntime:
         return time.monotonic()
 
     def sleep(self, seconds: float) -> None:
-        time.sleep(seconds)
+        time.sleep(bounded_wait(seconds))
 
     def spawn(self, argv: Sequence[str]) -> Child:
         from image_correction.process_origin import child_origin_environment
@@ -772,7 +773,10 @@ class SystemRuntime:
         import httpx
 
         return httpx.Client(
-            verify=self._verify, trust_env=False, follow_redirects=False, timeout=timeout
+            verify=self._verify,
+            trust_env=False,
+            follow_redirects=False,
+            timeout=bounded_wait(timeout),
         )
 
     def get(self, url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, Any]:
@@ -817,7 +821,7 @@ class SystemRuntime:
             completed = subprocess.run(
                 ["nvidia-smi", "--query-gpu=index,memory.used", "--format=csv,noheader,nounits"],
                 capture_output=True,
-                timeout=self._query_timeout,
+                timeout=bounded_wait(self._query_timeout),
                 check=True,
             )
         except (OSError, subprocess.SubprocessError):
@@ -845,7 +849,7 @@ class SystemRuntime:
                     "--format=csv,noheader,nounits",
                 ],
                 capture_output=True,
-                timeout=self._query_timeout,
+                timeout=bounded_wait(self._query_timeout),
                 check=True,
             )
             for line in completed.stdout.decode("ascii", "replace").splitlines():
@@ -876,7 +880,7 @@ class _JobChild:
         return self._process.poll()  # type: ignore[no-any-return]
 
     def wait(self, timeout: float | None = None) -> int:
-        return self._process.wait(timeout)  # type: ignore[no-any-return]
+        return self._process.wait(bounded_wait(timeout))  # type: ignore[no-any-return]
 
     def kill(self) -> None:
         self._process.kill()
@@ -901,7 +905,7 @@ class _LinuxChild:
         return self._owned.poll()  # type: ignore[no-any-return]
 
     def wait(self, timeout: float | None = None) -> int:
-        return self._owned.wait(timeout)  # type: ignore[no-any-return]
+        return self._owned.wait(bounded_wait(timeout))  # type: ignore[no-any-return]
 
     def kill(self) -> None:
         self._owned.kill()

@@ -640,6 +640,8 @@ def test_sdxl_allocator_cap_failures_are_typed_editor_errors(project_tmp: Path) 
     broken.get_device_properties = probe_raises
     probe_failure = _cap_failure(project_tmp, broken)
     assert probe_failure.code == "setup_required"
+    # The message names the failure class, never the raw error text.
+    assert str(probe_failure) == "SDXL runtime setup failed (RuntimeError)."
     # The generic setup error keeps the original failure as its cause, so a log names it.
     assert isinstance(probe_failure.__cause__, RuntimeError)
     assert "invalid device ordinal" in str(probe_failure.__cause__)

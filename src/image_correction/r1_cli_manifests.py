@@ -19,6 +19,7 @@ from typing import Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.safe_artifact_io import read_at_most
 
 from .audit_plan import (
     AuditPlan,
@@ -453,7 +454,7 @@ def _read_bounded_regular_file(
         current_stat = current.stat()
         if (current_stat.st_dev, current_stat.st_ino) != (opened.st_dev, opened.st_ino):
             raise ValueError("artifact path changed during validation")
-        data = stream.read(max_bytes + 1)
+        data = read_at_most(stream, max_bytes + 1)
         after = os.fstat(stream.fileno())
     if len(data) > max_bytes or after.st_size != opened.st_size:
         raise ValueError("artifact changed during bounded read")

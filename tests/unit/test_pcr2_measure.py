@@ -26,7 +26,7 @@ import shutil
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1086,17 +1086,90 @@ def test_the_tracked_measurement_stacks_hold_both_arms_in_one_day_and_no_third_r
         claude.escalation.model_id, upper, max_output, True, 1 + claude.sdk_max_retries
     )
     worst = usd_budget.worst_case_cost(price, call)
-    noon = datetime(2026, 10, 22, 12, tzinfo=usd_budget.resolve_time_zone(usd.time_zone))
+    zone = usd_budget.resolve_time_zone(usd.time_zone)
+    noon = datetime(2026, 10, 22, 12, tzinfo=zone)
     spends = [usd_budget.UsdSpend(noon.timestamp() - 60, worst) for _ in range(39)]
-    status_usd = usd_budget.evaluate_usd(
-        usd,
-        noon.tzinfo,
-        noon.timestamp(),
-        spends,
-        worst,
-        0,  # type: ignore[arg-type]
-    )
+    status_usd = usd_budget.evaluate_usd(usd, zone, noon.timestamp(), spends, worst)
     assert status_usd.refusal is None and worst > Fraction(0)
+
+
+def _arm_admission(decision: str, claude: Any) -> Any:
+    """The window admission the profile declares (the limit table, ledger file and grants bound)."""
+
+    from image_correction.claude_call_ledger import ClaudeArmAdmission
+    from image_correction.claude_settings import ArmLimits
+
+    arm = claude.escalation.primary_vlm_arm
+    assert arm.arm_id is not None and arm.job_manifest_sha256 is not None
+    limits = ArmLimits.of(claude)
+    return ClaudeArmAdmission(
+        decision,
+        arm.arm_id,
+        arm.max_window_calls,
+        limits.sha256(),
+        arm.job_manifest_sha256,
+        limits.ledger_path,
+        limits.granted_roles,
+    )
+
+
+def test_the_ledger_admits_forty_measurement_calls_refuses_the_41st_and_gates_run_439(
+    project_tmp: Path,
+) -> None:
+    # Decision 453 against the real ledger (the arithmetic above is not enough): the 40/40 stack
+    # admits 40 window-451 calls and refuses the 41st by the day cap, and the 30/30 run-439 stack
+    # is refused until those calls leave the rolling 24 h, then admitted.
+    from image_correction.claude_call_ledger import (
+        ClaudeArmAdmission,
+        ClaudeBudgetExhaustedError,
+    )
+    from image_correction.claude_usd_budget import ClaudeUsdCall
+    from tests.unit.test_claude_escalation import Clock
+
+    root = _root(project_tmp)
+    measurement = _settings(PC_R1).claude
+    run_439 = _settings(BASE).claude
+    assert measurement is not None and run_439 is not None
+    clock = Clock(datetime(2026, 10, 22, 12, tzinfo=UTC).timestamp())
+    ledger = ClaudeCallLedger(paths(root), measurement.ledger, clock=clock)
+    window = measurement.escalation.primary_vlm_arm
+    assert window.arm_id is not None and window.max_window_calls is not None
+    arm_451 = _arm_admission("451", measurement)
+    call = ClaudeUsdCall(measurement.escalation.model_id, 4000, 1024, True, 1)
+
+    def reserve(index: int, budget: Any, arm: ClaudeArmAdmission) -> None:
+        call_id = f"day-cap-probe-{index}"
+        slot = ledger.reserve_escalation(
+            call_id,
+            hashlib.sha256(call_id.encode()).hexdigest(),
+            "concept_select_primary",
+            f"job-{index}",
+            budget,
+            call,
+            arm=arm,
+        )
+        # Settled as a real call is, so only the day cap (not unsettled-call API-error holds) binds.
+        ledger.dispatch(slot)
+        ledger.settle(slot, "succeeded", {"escalation_trigger": "primary_vlm_route"})
+
+    for index in range(40):
+        reserve(index, measurement.escalation.budget, arm_451)
+    with pytest.raises(ClaudeBudgetExhaustedError) as refused:
+        reserve(40, measurement.escalation.budget, arm_451)
+    # The plain day-cap refusal, not the window, a USD or an API-error one.
+    assert type(refused.value) is ClaudeBudgetExhaustedError
+    assert ledger.escalation_counts()["consumed_or_held_24h"] == 40
+
+    arm_439_window = run_439.escalation.primary_vlm_arm
+    assert arm_439_window.arm_id is not None and arm_439_window.max_window_calls is not None
+    arm_439 = _arm_admission("439", run_439)
+    day = measurement.ledger.escalation_window_seconds
+    clock.now += day - 1
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(41, run_439.escalation.budget, arm_439)
+    clock.now += 2
+    reserve(42, run_439.escalation.budget, arm_439)
+    assert ledger.escalation_counts()["consumed_or_held_24h"] == 1
 
 
 def test_a_run_stops_at_a_spent_window_and_lists_the_items_it_never_sent(

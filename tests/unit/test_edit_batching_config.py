@@ -16,7 +16,6 @@ import pytest
 from pydantic import ValidationError
 
 from image_correction.config import (
-    MAX_EDITS_PER_EDITOR_REQUEST,
     CorrectionEditBatchingSettings,
     RuntimeSettings,
     load_runtime_settings,
@@ -111,13 +110,17 @@ def test_a_non_default_override_reaches_the_settings(mode: str) -> None:
     assert [batching.max_edits_for(route) for route in DEV_ROUTES] == [1, 2, 3, 4]
 
 
-def test_the_protocol_bound_is_accepted_and_one_above_it_refused() -> None:
+@pytest.mark.parametrize("edits", [64, 65, 10**9, 10**400])
+def test_a_route_maximum_has_no_source_ceiling(edits: int) -> None:
     payload = dumped()
-    block(payload)["max_edits_per_request_by_route"][DEV_ROUTES[0]] = MAX_EDITS_PER_EDITOR_REQUEST
+    block(payload)["max_edits_per_request_by_route"][DEV_ROUTES[0]] = edits
     RuntimeSettings.model_validate(payload)
-    block(payload)["max_edits_per_request_by_route"][DEV_ROUTES[0]] = (
-        MAX_EDITS_PER_EDITOR_REQUEST + 1
-    )
+
+
+@pytest.mark.parametrize("edits", [0, -1, True, 1.5])
+def test_a_route_maximum_below_its_floor_is_refused(edits: object) -> None:
+    payload = dumped()
+    block(payload)["max_edits_per_request_by_route"][DEV_ROUTES[0]] = edits
     refuse(payload, "max_edits_per_request_by_route")
 
 
@@ -141,7 +144,6 @@ def test_a_missing_timeout_is_refused_never_defaulted() -> None:
         ("mode", None, "mode"),
         ("pass_timeout_seconds", 0.0, "pass_timeout_seconds"),
         ("pass_timeout_seconds", -1.0, "pass_timeout_seconds"),
-        ("pass_timeout_seconds", 7_200.5, "pass_timeout_seconds"),
         ("pass_timeout_seconds", math.inf, "pass_timeout_seconds"),
         ("pass_timeout_seconds", math.nan, "pass_timeout_seconds"),
         ("pass_timeout_seconds", "270", "pass_timeout_seconds"),
@@ -154,6 +156,14 @@ def test_invalid_block_values_are_refused(field: str, value: object, match: str)
     payload = dumped()
     block(payload)[field] = value
     refuse(payload, match)
+
+
+@pytest.mark.parametrize("seconds", [7_200.5, 1e18])
+def test_a_pass_timeout_is_limited_only_by_the_candidate_deadline(seconds: float) -> None:
+    # No field ceiling: the profile relation (the shortest chain must fit) is the only refusal.
+    payload = dumped()
+    block(payload)["pass_timeout_seconds"] = seconds
+    refuse(payload, "cannot fit candidate deadline")
 
 
 @pytest.mark.parametrize("value", [0, -1, True, 5.0, "5", None])

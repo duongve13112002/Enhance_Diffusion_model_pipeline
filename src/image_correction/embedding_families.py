@@ -261,8 +261,8 @@ class EmbeddingRunIdentity(BaseModel):
     revision: str
     dtype: Literal["float32", "float16", "bfloat16"]
     allow_tf32: StrictBool
-    max_length_tokens: StrictInt = Field(ge=1, le=32_768)
-    dimensions: StrictInt = Field(ge=1, le=1_024)
+    max_length_tokens: StrictInt = Field(ge=1)
+    dimensions: StrictInt = Field(ge=1)
     modalities: tuple[EmbeddingModality, ...]
     prompt_template_id: Literal["qwen3-instruct-envelope-v1", "embeddinggemma2-prompt-v1"]
     query_prompt_sha256: Sha256Digest

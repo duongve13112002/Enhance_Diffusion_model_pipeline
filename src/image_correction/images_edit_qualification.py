@@ -79,6 +79,7 @@ import httpx
 from PIL import Image, ImageChops, ImageStat
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
@@ -205,7 +206,6 @@ from .reference_downscale import (
 from .reference_generation import (
     CANVAS_NONE,
     REFERENCE_GENERATION_CAPABILITY,
-    REFERENCE_TOTAL_PIXELS_LIMIT,
     REFERENCE_WIRE_MAX_IMAGES,
 )
 from .reference_prompt_compiler import QWEN_IMAGE_INDEXED_V1, compile_qwen_indexed_instruction
@@ -236,7 +236,6 @@ IMPLEMENTATION_FILES = MICRO_BATCH_IMPLEMENTATION_FILES
 # Protocol-bound parser limit of this driver's service-info reads.
 MAX_SERVICE_INFO_BYTES = 4 * 1024 * 1024
 MIN_POLL_MILLISECONDS = 50
-MAX_POLL_MILLISECONDS = 5_000
 MAX_CONCURRENT_ROUNDS = 8
 MAX_SEED = 0x7FFF_FFFF_FFFF_FFFF
 MAX_CPU_SAMPLES = 100_000
@@ -693,9 +692,7 @@ def plan_images_edit_qualification(
     paths = resolved.project_paths
     if type(concurrent_rounds) is not int or not 1 <= concurrent_rounds <= MAX_CONCURRENT_ROUNDS:
         raise ImagesEditQualificationError("concurrent round count is outside its bound")
-    if type(poll_milliseconds) is not int or not (
-        MIN_POLL_MILLISECONDS <= poll_milliseconds <= MAX_POLL_MILLISECONDS
-    ):
+    if type(poll_milliseconds) is not int or poll_milliseconds < MIN_POLL_MILLISECONDS:
         raise ImagesEditQualificationError("poll interval is outside its bound")
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
         raise ImagesEditQualificationError("seed is outside its bound")
@@ -872,7 +869,7 @@ def plan_images_edit_qualification(
         rounds=concurrent_rounds,
         request_timeout_seconds=binding.request_timeout_seconds,
         settle_timeout_seconds=teardown,
-        poll_seconds=poll_milliseconds / 1_000,
+        poll_seconds=milliseconds_to_seconds(poll_milliseconds),
         max_response_bytes=binding.max_response_bytes,
         max_image_pixels=min(binding.max_output_pixels, local.max_image_pixels),
         api_key=api_key,
@@ -1835,7 +1832,7 @@ def _open_connection(host: str, port: int, budget: Callable[[], float]) -> socke
     for family, kind, proto, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
         sock = socket.socket(family, kind, proto)
         try:
-            sock.settimeout(budget())
+            sock.settimeout(bounded_wait(budget()))
             sock.connect(address)
         except _TotalDeadlineError:
             sock.close()
@@ -1916,7 +1913,7 @@ def _owned_https_transport(http: Any, context: Any, *, total_timeout_seconds: fl
             event = connection.next_event()
             if event is not h11.NEED_DATA:
                 return event
-            sock.settimeout(_remaining(deadline, phase))
+            sock.settimeout(bounded_wait(_remaining(deadline, phase)))
             # An empty read is the end of the stream; h11 then decides if the body is complete.
             connection.receive_data(sock.recv(_RECEIVE_CHUNK_BYTES))
 
@@ -1927,7 +1924,7 @@ def _owned_https_transport(http: Any, context: Any, *, total_timeout_seconds: fl
         # owned here and every write waits only for what is left of the deadline.
         pending = memoryview(connection.send(event) or b"")
         while len(pending):
-            sock.settimeout(_remaining(deadline, phase))
+            sock.settimeout(bounded_wait(_remaining(deadline, phase)))
             pending = pending[sock.send(pending) :]
 
     class OwnedResponseStream(http.SyncByteStream):  # type: ignore[misc]
@@ -1987,7 +1984,7 @@ def _owned_https_transport(http: Any, context: Any, *, total_timeout_seconds: fl
                         url.host, url.port or 443, lambda: _remaining(deadline, connect)
                     )
                     # The handshake waits at most the connect phase within the deadline.
-                    sock.settimeout(_remaining(deadline, connect))
+                    sock.settimeout(bounded_wait(_remaining(deadline, connect)))
                     sock = context.wrap_socket(sock, server_hostname=url.host)
                     stage = "send"
                     head = h11.Request(
@@ -2095,7 +2092,7 @@ def _project_reference_generation(value: Any) -> dict[str, Any]:
         mode = _info_value(mode, _INFO_GENERATION_MODES, f"{field_name}.generation_mode")
     if not 1 <= projected["max_reference_images"] <= REFERENCE_WIRE_MAX_IMAGES:
         _refuse(f"{field_name}.max_reference_images")
-    if not 1 <= projected["max_total_pixels"] <= REFERENCE_TOTAL_PIXELS_LIMIT:
+    if projected["max_total_pixels"] < 1:
         _refuse(f"{field_name}.max_total_pixels")
     projected["declared_extension"] = {CANVAS_FIELD: CANVAS_NONE}
     projected["generation_mode"] = mode
@@ -2528,7 +2525,7 @@ def fetch_service_info(
             transport=transport,
             follow_redirects=False,
             trust_env=False,
-            timeout=timeout_seconds,
+            timeout=bounded_wait(timeout_seconds),
         ) as client,
         client.stream("GET", f"{service_base_url}/service-info", headers=headers) as response,
     ):
@@ -2588,7 +2585,7 @@ def _settled(
                 "served scheduler did not settle: " + ", ".join(failures),
                 failed_check=QualificationCheck(failures[0]),
             )
-        time.sleep(poll_seconds)
+        time.sleep(bounded_wait(poll_seconds))
 
 
 def _openai_client(probe: EndpointProbe, *, _inner_transport: Any = None) -> Any:
@@ -2635,7 +2632,7 @@ def _openai_client(probe: EndpointProbe, *, _inner_transport: Any = None) -> Any
         project="",
         webhook_secret="",
         base_url=probe.base_url,
-        timeout=probe.request_timeout_seconds,
+        timeout=bounded_wait(probe.request_timeout_seconds),
         max_retries=0,
         default_headers={"Accept-Encoding": _ACCEPT_ENCODING},
         default_query={},
@@ -3214,7 +3211,7 @@ def _concurrent_round(
     def caller(index: int) -> None:
         client = _openai_client(probe)
         try:
-            barrier.wait(timeout=probe.request_timeout_seconds)
+            barrier.wait(timeout=bounded_wait(probe.request_timeout_seconds))
             outcomes[index] = _call_edit(
                 client,
                 probe,
@@ -3234,7 +3231,9 @@ def _concurrent_round(
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(timeout=probe.request_timeout_seconds + probe.settle_timeout_seconds)
+        thread.join(
+            timeout=bounded_wait(probe.request_timeout_seconds + probe.settle_timeout_seconds)
+        )
     if any(thread.is_alive() for thread in threads):
         raise ImagesEditQualificationError("a concurrent caller did not finish in its bound")
     elapsed: list[float] = []
@@ -3648,10 +3647,10 @@ class _Sampler:
 
     def stop(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=max(10.0, 4 * self._interval))
+        self._thread.join(timeout=bounded_wait(max(10.0, 4 * self._interval)))
 
     def _run(self) -> None:
-        while not self._stop.wait(self._interval):
+        while not self._stop.wait(bounded_wait(self._interval)):
             try:
                 self.sample_once()
             except Exception:
@@ -3742,7 +3741,7 @@ def _probe_port(port: int, timeout_seconds: float, *, host: str = "127.0.0.1") -
     """Classify one loopback connect as ``refused``, ``accepted`` or an error class name."""
 
     try:
-        with socket.create_connection((host, port), timeout=timeout_seconds):
+        with socket.create_connection((host, port), timeout=bounded_wait(timeout_seconds)):
             return "accepted"
     except ConnectionRefusedError:
         return "refused"
@@ -3770,7 +3769,7 @@ def wait_for_port_release(
             return True, attempts, last
         if time.monotonic() + poll_seconds >= deadline:
             return False, attempts, last
-        time.sleep(poll_seconds)
+        time.sleep(bounded_wait(poll_seconds))
 
 
 @dataclass(frozen=True, slots=True)
@@ -4057,7 +4056,7 @@ def run_images_edit_qualification(
             except (httpx.HTTPError, ValueError) as error:
                 if time.monotonic() >= deadline:
                     raise ImagesEditQualificationError("editor-serve readiness expired") from error
-                time.sleep(plan.probe.poll_seconds)
+                time.sleep(bounded_wait(plan.probe.poll_seconds))
         mode.exercise(
             plan.probe,
             output,
@@ -4107,7 +4106,7 @@ def run_images_edit_qualification(
     after_gpu = _gpu_boards(plan.gpu_ids)
     return_deadline = time.monotonic() + plan.teardown_timeout_seconds
     while not _gpu_returned(baseline, after_gpu) and time.monotonic() < return_deadline:
-        time.sleep(plan.probe.poll_seconds)
+        time.sleep(bounded_wait(plan.probe.poll_seconds))
         after_gpu = _gpu_boards(plan.gpu_ids)
     returned = _gpu_returned(baseline, after_gpu)
     if (
@@ -4312,10 +4311,10 @@ def _stop_owned(
     deadline = time.monotonic() + timeout
     job.terminate()
     try:
-        process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        process.wait(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
     except subprocess.TimeoutExpired:
         job.terminate()
-        process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        process.wait(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
 
 
 def _json_bytes(payload: Mapping[str, Any]) -> bytes:

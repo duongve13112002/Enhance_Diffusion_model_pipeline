@@ -94,6 +94,7 @@ from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
 from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.reviewed_ledger import require_qwen_failure_proof
 from image_correction.reviewed_plan_lineage import ReviewedPlanSource
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.wp8_contracts import (
     CANONICAL_JSON_REVISION,
     DILATION_SELECTION_SCHEMA,
@@ -268,18 +269,18 @@ class ProfileRecord(_RecordModel):
     bytes_sha256: str = Field(pattern=_SHA256.pattern)
     config_sha256: str = Field(pattern=_SHA256.pattern)
     thinking_arm: ThinkingArm | None
-    mask_dilation_px: StrictInt = Field(ge=0, le=64)
+    mask_dilation_px: StrictInt = Field(ge=0)
     development_actor_id: str = Field(min_length=1, max_length=128)
     planning_identity_sha256: str = Field(pattern=_SHA256.pattern)
     # The profile's correction.service.max_metadata_bytes: the bound every reviewer file
     # for this profile is read with, so the harness and the operator CLI agree.
-    max_metadata_bytes: StrictInt = Field(ge=1, le=67_108_864)
+    max_metadata_bytes: StrictInt = Field(ge=1)
 
 
 class DebitRecord(_RecordModel):
     schema_version: Literal["r2-wp8-debit-v1"]
     run_id: str
-    sequence: StrictInt = Field(ge=1, le=1_000)
+    sequence: StrictInt = Field(ge=1)
     row_slug: str = Field(min_length=1, max_length=256)
     family: EditorFamily
     phase: GenerationPhase
@@ -541,7 +542,7 @@ class RunStore:
         target = self.path(relative)
         try:
             with target.open("rb") as handle:
-                data = handle.read(max_bytes + 1)
+                data = read_at_most(handle, max_bytes + 1)
         except OSError as error:
             raise WP8EvaluationError(f"WP8 record {relative} is unreadable") from error
         if len(data) > max_bytes:
@@ -616,7 +617,7 @@ def read_project_file(root: Path, relative: str, *, directories: set[str], max_b
         if not resolved.is_file():
             raise WP8EvaluationError(f"{relative} is not a file")
         with resolved.open("rb") as handle:
-            data = handle.read(max_bytes + 1)
+            data = read_at_most(handle, max_bytes + 1)
     except (ProjectPathError, OSError) as error:
         raise WP8EvaluationError(f"{relative} is missing or outside its directory") from error
     if len(data) > max_bytes:

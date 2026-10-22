@@ -46,8 +46,19 @@ from image_correction.deliverable_label import SHA256_HEX, failed_generation_rec
 from image_correction.image_generation import CANDIDATE_INDEX_DIGITS, MAX_CANDIDATES_PER_JOB
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
-from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError, publish_no_clobber
+from image_correction.safe_artifact_io import (
+    NoClobberPublishUnsupportedError,
+    publish_no_clobber,
+    read_at_most,
+)
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver, SqlitePolicy
+from image_correction.wait_limits import (
+    SQLITE_COUNT_LIMIT_MAX,
+    bounded_int32,
+    bounded_offset,
+    bounded_wait,
+    milliseconds_to_seconds,
+)
 
 if TYPE_CHECKING:
     from image_correction.generation_references import GenerationReferenceBundle
@@ -208,7 +219,7 @@ class GenerationStoreLimits:
             or type(self.retention_seconds) is not int
             or self.retention_seconds < 1
             or type(self.max_recovery_jobs) is not int
-            or self.max_recovery_jobs <= 0
+            or not 0 < self.max_recovery_jobs <= SQLITE_COUNT_LIMIT_MAX
             or self.interruption_policy not in INTERRUPTION_POLICIES
             or type(self.max_resumes_per_job) is not int
             or not 0 <= self.max_resumes_per_job <= MAX_RESUMES_BOUND
@@ -479,10 +490,14 @@ class GenerationJobStore:
         if path != self._database_path:
             raise GenerationJobStoreError("store_path_changed")
         connection = self._sqlite.connect(
-            path, timeout=self._limits.busy_timeout_ms / 1000.0, isolation_level=None
+            path,
+            timeout=bounded_wait(milliseconds_to_seconds(self._limits.busy_timeout_ms)),
+            isolation_level=None,
         )
         try:
-            connection.execute(f"PRAGMA busy_timeout = {self._limits.busy_timeout_ms}")
+            connection.execute(
+                f"PRAGMA busy_timeout = {bounded_int32(self._limits.busy_timeout_ms)}"
+            )
             connection.execute("PRAGMA foreign_keys = ON")
             yield connection
         finally:
@@ -566,7 +581,7 @@ class GenerationJobStore:
             ).fetchone()
             if prior is not None:
                 age = now - _parse(str(prior[2]))
-                if age < timedelta(seconds=self._limits.idempotency_ttl_seconds):
+                if age < timedelta(seconds=bounded_offset(self._limits.idempotency_ttl_seconds)):
                     if str(prior[0]) != request:
                         raise GenerationJobConflictError("idempotency_key_reused")
                     return self._load(connection, str(prior[1])), False
@@ -609,7 +624,7 @@ class GenerationJobStore:
             if prior is None:
                 return None
             if now - _parse(str(prior[2])) >= timedelta(
-                seconds=self._limits.idempotency_ttl_seconds
+                seconds=bounded_offset(self._limits.idempotency_ttl_seconds)
             ):
                 return None
             if str(prior[0]) != request:
@@ -926,7 +941,7 @@ class GenerationJobStore:
         """Set the purge time of a terminal job's image bytes and prompt text to
         ``now + retention``."""
 
-        stamp = _stamp(now + timedelta(seconds=self._limits.retention_seconds))
+        stamp = _stamp(now + timedelta(seconds=bounded_offset(self._limits.retention_seconds)))
         kinds = ", ".join(f"'{kind}'" for kind in sorted(PURGED_KINDS))
         connection.execute(
             "UPDATE generation_artifacts SET purge_at = ? WHERE job_id = ? AND "
@@ -1292,7 +1307,7 @@ class GenerationJobStore:
         if not stat.S_ISREG(status.st_mode) or status.st_size != expected_size:
             raise GenerationArtifactError("artifact_tampered")
         with path.open("rb") as handle:
-            data = handle.read(expected_size + 1)
+            data = read_at_most(handle, expected_size + 1)
         if len(data) != expected_size:
             raise GenerationArtifactError("artifact_tampered")
         return data

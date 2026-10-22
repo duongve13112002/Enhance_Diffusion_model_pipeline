@@ -13,6 +13,7 @@ from uuid import uuid4
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .endpoint_settings import refuse_endpoint_list
 from .image_generation import (
@@ -53,10 +54,10 @@ class GenerationClientSettings(GenerationModel):
         ...,
     ]
     request: GenerationSettings | FluxGenerationSettings
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=3600)
-    max_concurrent_requests: StrictInt = Field(ge=1, le=1024)
-    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
-    max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_concurrent_requests: StrictInt = Field(ge=1)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_candidate_bytes: StrictInt = Field(ge=1)
     # Optional ``reference_generation`` capability of the Images Edit endpoint (R3
     # GEN-WIRE). Absent or disabled means the capability is not advertised; it is outside
     # ``deployment()`` so the text-generation qualification bytes do not change.
@@ -209,7 +210,7 @@ class AsyncImageGenerationClient:
                 webhook_secret="",
                 base_url=settings.base_url,
                 max_retries=0,
-                timeout=settings.request_timeout_seconds,
+                timeout=bounded_wait(settings.request_timeout_seconds),
                 default_headers={"Accept-Encoding": "identity"},
                 default_query={},
                 http_client=openai.DefaultAsyncHttpxClient(

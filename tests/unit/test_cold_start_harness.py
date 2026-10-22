@@ -43,6 +43,7 @@ from image_correction.cold_start_probe import Probe
 from image_correction.images_edit_endpoint import IMAGES_EDIT_PATH
 from image_correction.service_cold_start import COLD_START_BASIS, profile_identity_sha256
 from image_correction.service_drain import DRAIN_STOPPED_RESIDENT_EXIT_STATUS
+from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = "a" * 64
@@ -711,6 +712,19 @@ def test_a_profile_without_a_stop_budget_is_refused(drain: int | None) -> None:
     with pytest.raises(HarnessError) as caught:
         owned_bounds("dino", changed, None, make_settings())
     assert caught.value.reason == "setup_refused"
+
+
+@pytest.mark.parametrize("drain", [10**9, 10**400])
+def test_a_drain_deadline_beyond_the_platform_wait_limit_reaches_the_harness_capped(
+    drain: int,
+) -> None:
+    """The drain deadline has no source ceiling; ``float(10**400)`` would overflow."""
+
+    resolved = load_profile("dino", Path("configs/services/dino.example.yaml"), ROOT)
+    scaling = resolved.settings.scaling.model_copy(update={"drain_deadline_seconds": drain})
+    changed = replace(resolved, settings=resolved.settings.model_copy(update={"scaling": scaling}))
+    bounds = owned_bounds("dino", changed, None, make_settings())
+    assert bounds.shutdown_seconds == WAIT_PLATFORM_MAX_SECONDS
 
 
 def test_a_profile_without_a_graceful_shutdown_value_is_refused() -> None:

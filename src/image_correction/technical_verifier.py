@@ -126,8 +126,8 @@ class TechnicalVerificationRequest(TechnicalModel):
     claimed_candidate_media_type: str = Field(min_length=1, max_length=64)
     expected_width: StrictInt = Field(gt=0)
     expected_height: StrictInt = Field(gt=0)
-    max_candidate_bytes: StrictInt = Field(gt=0, le=512 * 1024 * 1024)
-    max_image_pixels: StrictInt = Field(gt=0, le=268_435_456)
+    max_candidate_bytes: StrictInt = Field(gt=0)
+    max_image_pixels: StrictInt = Field(gt=0)
     support_mask_png: StrictBytes | None = Field(default=None, repr=False)
     protected_mask_png: StrictBytes | None = Field(default=None, repr=False)
     global_edit: StrictBool = False

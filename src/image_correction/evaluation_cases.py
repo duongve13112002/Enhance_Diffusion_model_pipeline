@@ -52,8 +52,8 @@ class AssetRecord(EvaluationModel):
     asset_id: RegistryId
     path: str = Field(min_length=1, max_length=512)
     sha256: Sha256Digest
-    width: StrictInt = Field(gt=0, le=32_768)
-    height: StrictInt = Field(gt=0, le=32_768)
+    width: StrictInt = Field(gt=0)
+    height: StrictInt = Field(gt=0)
     media_type: Literal["image/png", "image/jpeg", "image/webp"]
 
     @field_validator("path")

@@ -55,8 +55,8 @@ def test_knowledge_index_accepts_non_default_build_budget_and_rejects_zero_weigh
         RuntimeSettings.model_validate(payload)
 
 
-@pytest.mark.parametrize("timeout", [0.0, float("nan"), float("inf"), 86_400.5])
-def test_knowledge_index_rejects_nonfinite_or_out_of_range_build_deadlines(
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), float("inf")])
+def test_knowledge_index_rejects_nonfinite_or_non_positive_build_deadlines(
     timeout: float,
 ) -> None:
     payload = _profile_payload("configs/dev.yaml")
@@ -64,6 +64,17 @@ def test_knowledge_index_rejects_nonfinite_or_out_of_range_build_deadlines(
 
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("timeout", [86_400.5, 1e9, 1e18])
+def test_knowledge_index_build_deadline_has_no_source_ceiling(timeout: float) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["knowledge"]["index"]["build_timeout_seconds"] = timeout
+
+    settings = RuntimeSettings.model_validate(payload)
+
+    assert settings.knowledge is not None
+    assert settings.knowledge.index.build_timeout_seconds == timeout
 
 
 def test_managed_embedding_api_enforces_cross_component_admission_and_deadlines() -> None:
@@ -594,14 +605,6 @@ def test_gemini_editor_budget_and_retry_contracts_are_explicit(
         ({"provider_id": "bad provider"}, "provider_id is invalid"),
         ({"fixed_output_width": 1_024}, "must be configured together"),
         (
-            {"fixed_output_width": 16_385, "fixed_output_height": 1_024},
-            "width is outside its finite supported range",
-        ),
-        (
-            {"fixed_output_width": 1_024, "fixed_output_height": 16_385},
-            "height is outside its finite supported range",
-        ),
-        (
             {"fixed_output_width": 4_096, "fixed_output_height": 4_097},
             "geometry exceeds the output pixel budget",
         ),
@@ -695,7 +698,6 @@ def test_single_candidate_policy_refuses_a_fallback_list() -> None:
     [
         (0, "greater_than_equal"),
         (-1, "greater_than_equal"),
-        (101, "less_than_equal"),
         (3.0, "int_type"),
         (3.5, "int_type"),
         ("3", "int_type"),

@@ -23,6 +23,8 @@ from typing import Any, Final
 
 import httpx
 
+from image_correction.wait_limits import bounded_wait
+
 from .config import (
     ConfigurationError,
     OcrVlmSettings,
@@ -238,7 +240,9 @@ class VlmReaderBackend:
         }
         if self._authorization is not None:
             headers["Authorization"] = self._authorization.decode("ascii")
-        timeout = httpx.Timeout(seconds, connect=min(vlm.connect_timeout_seconds, seconds))
+        timeout = httpx.Timeout(
+            bounded_wait(seconds), connect=bounded_wait(min(vlm.connect_timeout_seconds, seconds))
+        )
         self._calls += 1
         try:
             # httpx limits each phase and chunk; this bounds the call as a whole.

@@ -56,7 +56,6 @@ GENERATOR_ID_PATTERN = r"[a-z0-9][a-z0-9.-]{0,63}"
 PRODUCT_N_SANITY_BOUND = MAX_CANDIDATES_PER_JOB
 # Protocol-bound parser bound of a generator's dispatch window (``batch.parallel_calls``),
 # the same bound as the client's ``max_concurrent_requests``.
-MAX_PARALLEL_CALLS = 1024
 # Protocol-bound registry size bound (parser sanity, not a product limit).
 MAX_GENERATORS = 16
 # Protocol-bound prompt-budget rule ids (R-245): each names one encoder template and one
@@ -235,8 +234,8 @@ class GeneratorBatchSettings(GenerationModel):
     status: Literal["provisional", "measured"]
     measurement_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
     measured_binding_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
-    parallel_calls: StrictInt = Field(ge=1, le=MAX_PARALLEL_CALLS)
-    seconds_per_call: StrictFloat | None = Field(gt=0, le=86_400, allow_inf_nan=False)
+    parallel_calls: StrictInt = Field(ge=1)
+    seconds_per_call: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -499,16 +498,16 @@ class GeminiGeneratorSettings(GenerationModel):
     call_ledger_path: StrictStr = Field(min_length=1, max_length=512)
     # Explicit safe retries of a rate-limited call (HTTP 429 only); 1 means no retry.
     max_transport_attempts: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
-    max_concurrent_requests: StrictInt = Field(ge=1, le=6)
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
-    max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
-    max_output_pixels: StrictInt = Field(ge=1, le=268_435_456)
+    max_concurrent_requests: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_candidate_bytes: StrictInt = Field(ge=1)
+    max_output_pixels: StrictInt = Field(ge=1)
     cloud_references: Literal["forbidden", "rights_checked"]
     # With ``rights_checked``: a reference also needs a retention grant when this is true.
     require_cloud_retention: StrictBool
     max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
-    max_reference_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
-    max_total_reference_bytes: StrictInt = Field(ge=1, le=536_870_912)
+    max_reference_image_bytes: StrictInt = Field(ge=1)
+    max_total_reference_bytes: StrictInt = Field(ge=1)
     # The model's documented input limit in tokens (65,536 for gemini-3.1-flash-lite-image,
     # https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image, 2026-10-10).
     # Gemini publishes no local tokenizer, so the prompt is gated by characters. The gate is a
@@ -518,8 +517,8 @@ class GeminiGeneratorSettings(GenerationModel):
     # R3-GEN-TOKENIZER a1 review). It is not a token count. Admission adds the sent reference
     # images (``max_tokens_per_reference_image``); the response budget is not in it.
     max_input_tokens: StrictInt = Field(ge=1, le=GEMINI_TOKEN_FIGURE_BOUND)
-    max_tokens_per_character: StrictInt = Field(ge=1, le=16)
-    max_prompt_characters: StrictInt = Field(ge=1, le=1_048_576)
+    max_tokens_per_character: StrictInt = Field(ge=1)
+    max_prompt_characters: StrictInt = Field(ge=1)
     # Tokens one sent reference image may cost at admission, an ASSUMPTION (PM decision under
     # decision 369): no exact rule is published for this model. Gemini 3 images are
     # "approximate" 1120 tokens at the default media resolution and 2240 at ultra_high

@@ -40,7 +40,9 @@ from image_correction.references import (
 )
 
 KNOWLEDGE_SCHEMA_VERSION: Literal["knowledge-v1"] = "knowledge-v1"
-# Protocol-bound parser ceilings; deployment limits may only tighten them.
+# Protocol-bound (R3-CEILING-SWEEP Q2): parser ceilings of the versioned knowledge-v1 records;
+# the publisher and every reader validate with the same values, so raising one needs a new
+# schema version. Deployment limits may only tighten them.
 MAX_REGION_LINKS = 256
 MAX_CONFLICT_MEMBERS = 256
 MAX_CONFLICT_SUMMARY_CHARS = 4_096

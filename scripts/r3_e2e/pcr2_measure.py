@@ -698,6 +698,8 @@ def plan_judge(
         raise ToolError("the_window_limit_changed_without_a_manifest_that_binds_it")
     counts = before["counts"]
     budget = claude.escalation.budget
+    # The ledger itself enforces only max_calls_per_day; the per-key ceiling (never below the day
+    # share by validation) is checked here too, so the plan refuses on both before any call.
     if (
         (left is not None and left < planned)
         or counts["in_flight"]

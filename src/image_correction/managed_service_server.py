@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from image_correction.wait_limits import bounded_int32, bounded_wait
+
 from .editor_service import (
     EditorManagedService,
     create_editor_app,
@@ -482,13 +484,15 @@ def _run_composition(
             host=_required_attr(api, "bind_host"),
             port=_required_attr(api, "port"),
             workers=LISTENER_SERVER_WORKERS,
-            backlog=_required_attr(api, "server_backlog"),
+            backlog=bounded_int32(_required_attr(api, "server_backlog")),
             # No ``limit_concurrency`` (S1, N037): uvicorn counts every open connection, so a
             # service at its cap would answer ``/ready`` with a plain-text 503. The endpoint
             # admission of each service refuses the request beyond its cap (429 ``overloaded``)
             # and the signal routes stay outside it; a capacity-one editor still admits one.
-            timeout_keep_alive=_required_attr(api, "keep_alive_timeout_seconds"),
-            timeout_graceful_shutdown=_required_attr(api, "graceful_shutdown_seconds"),
+            timeout_keep_alive=int(bounded_wait(_required_attr(api, "keep_alive_timeout_seconds"))),
+            timeout_graceful_shutdown=int(
+                bounded_wait(_required_attr(api, "graceful_shutdown_seconds"))
+            ),
             access_log=_required_attr(api, "access_log_enabled"),
             server_header=_required_attr(api, "server_header_enabled"),
             reload=False,
@@ -622,7 +626,8 @@ def generation_listener_digest(local: Any) -> str:
     values = local.model_dump(mode="json")
     material = {name: values[name] for name in fields}
     # The former offline-load and worker keys are safety-bound constants now; the digest still
-    # binds them under their old names, so recorded listener evidence keeps its bytes.
+    # binds them under their old names. The listener digest bytes changed with B3 (all four
+    # listeners), so recorded evidence from before B3 does not keep its bytes.
     material.update(OFFLINE_ARTIFACT_LOADING)
     material["qwen_image"] = (
         local.qwen_image.model_dump(

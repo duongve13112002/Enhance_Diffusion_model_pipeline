@@ -56,6 +56,7 @@ from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
 )
 from image_correction.support_assembly import SupportAssemblyRequest
+from image_correction.wait_limits import bounded_offset
 
 
 def prepare_auto_reference_support(
@@ -99,7 +100,7 @@ def prepare_auto_reference_support(
         raise AutoReferenceRevokedError("automatic reference route or reviewed support differs")
     # A reference whose rights end before this attempt's deadline is never sent (D4).
     horizon = registry.auto_reference_now() + timedelta(
-        seconds=max(0.0, deadline_monotonic - monotonic())
+        seconds=bounded_offset(max(0.0, deadline_monotonic - monotonic()))
     )
     prepared = allocate_references(
         material,

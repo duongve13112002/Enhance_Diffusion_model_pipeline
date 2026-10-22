@@ -41,6 +41,7 @@ from image_correction.config import (
     ConfigurationError,
     CountVerificationSettings,
     RuntimeSettings,
+    SamCountRouteSettings,
     load_runtime_settings,
     resolve_runtime_settings,
 )
@@ -145,13 +146,15 @@ def block(**changes: Any) -> dict[str, Any]:
         ({"route": "claude"}, "claude block belongs exactly"),
         ({"sam": SAM | {"max_count": SAM_COUNT_MAX + 1}}, "less than or equal"),
         ({"sam": SAM | {"max_count": 0}}, "greater than or equal"),
-        ({"sam": SAM | {"timeout_seconds": 600.5}}, "less than or equal"),
+        ({"sam": SAM | {"timeout_seconds": float("nan")}}, "finite"),
+        ({"sam": SAM | {"timeout_seconds": float("inf")}}, "finite"),
         ({"sam": SAM | {"timeout_seconds": 0.0}}, "greater than"),
         ({"sam": SAM_READING}, "concept_timeout_seconds belongs exactly"),
         ({"route": "sam", "relative_count": {"method": "unverified"}},
          "concept_timeout_seconds belongs exactly"),
         ({"sam": SAM_READING | {"concept_timeout_seconds": 0.0}}, "greater than"),
-        ({"sam": SAM_READING | {"concept_timeout_seconds": 600.5}}, "less than or equal"),
+        ({"sam": SAM_READING | {"concept_timeout_seconds": float("nan")}}, "finite"),
+        ({"sam": SAM_READING | {"concept_timeout_seconds": float("inf")}}, "finite"),
         ({"sam": SAM_READING | {"concept_copy_max_distance": -1}}, "greater than or equal"),
         ({"sam": SAM_READING | {"concept_copy_max_distance": 1.0}}, "valid integer"),
         ({"claude": CLAUDE | {"model_id": "gpt-5"}, "route": "claude"}, "pattern"),
@@ -202,6 +205,17 @@ def test_an_absent_claude_count_cap_is_refused_not_read_as_unlimited() -> None:
 
     with pytest.raises(ValidationError, match="max_calls_per_job"):
         CountVerificationSettings.model_validate(document)
+
+
+@pytest.mark.parametrize("seconds", [600.5, 3_600.0, 1e18])
+def test_the_sam_count_deadlines_are_profile_values_without_a_source_ceiling(
+    seconds: float,
+) -> None:
+    # Decision 315: the deployment chooses the deadline; only a non-positive or non-finite one
+    # is refused (rows above). The wait sinks cap the value they hand to the platform.
+    reading = SAM_READING | {"timeout_seconds": seconds, "concept_timeout_seconds": seconds}
+    parsed = SamCountRouteSettings.model_validate(reading)
+    assert (parsed.timeout_seconds, parsed.concept_timeout_seconds) == (seconds, seconds)
 
 
 @st.composite

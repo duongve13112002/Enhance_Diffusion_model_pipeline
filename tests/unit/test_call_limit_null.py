@@ -756,8 +756,9 @@ PINNED_FILES: dict[str, str] = {
     "configs/overlays/claude-haiku-primary-verifier.example.yaml": (
         "ff9cf0bb32cc769411bc63bc04d78ffe14f617e9c726ff518bf3e7a009a8cf25"
     ),
+    # Route-A tip f0deb25f: comment-only change on the day-cap paragraph (no value moved).
     "configs/overlays/route-a-measurement.example.yaml": (
-        "2bf96f83549f2e52e21fb2a434c7f18ef7b848507e500779c65a01e7f70b51aa"
+        "55469a19cf8107695f111b05ed10cb90d7c9df8b8f0bb9fe563332c92987b432"
     ),
     "configs/overlays/route-a-generation.example.yaml": (
         "7faebaf0e777ba12e7d7e1667248436a04e046fd89b1476bde9d7d4720fa00ae"

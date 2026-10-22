@@ -81,8 +81,6 @@ _CONCEPT_TOKEN: Final = re.compile(r"[a-z]+(?:-[a-z]+)*\Z")
 SAM_COUNT_QUERY_MAX: Final = 127
 # Protocol-bound: ``SamRequest.queries`` holds at most 64 queries.
 _SAM_REQUEST_QUERY_MAX: Final = 64
-# Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 s.
-_SAM_REQUEST_TIMEOUT_MAX: Final = 600.0
 # Protocol-bound: the reply bound of the concept call; a longer phrase is refused anyway.
 _CONCEPT_REPLY_MAX: Final = 256
 
@@ -637,7 +635,7 @@ def count_on_image(
             )
             for index, phrase in enumerate(concepts)
         ),
-        timeout_seconds=min(remaining, _SAM_REQUEST_TIMEOUT_MAX),
+        timeout_seconds=remaining,
     )
     try:
         response = executor.segment(
