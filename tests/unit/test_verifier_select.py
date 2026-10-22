@@ -49,7 +49,7 @@ from image_correction.visual_composition import (
     visual_verifier_settings_from_runtime,
 )
 from image_correction.visual_verifier import VisualVerifierSettings
-from tests.config_factories import verification_settings
+from tests.config_factories import verification_identity_problem, verification_settings
 from tests.unit.claude_fixtures import ROOT, profile
 from tests.unit.test_visual_composition import _editor_inputs, _review_bundle
 
@@ -590,8 +590,21 @@ def test_all_committed_profiles_declare_the_five_keys_and_no_legacy_key() -> Non
         # Decision 456: the committed profiles name the local provider and let only it attest.
         assert block["provider_id"] == "local", path
         assert block["attesting_providers"] == ["local"], path
-        assert block["model_id"] == APPROVED_QWEN_MODEL_ID, path
+        # The model is the profile's own VLM (the admin's choice, decisions 454/457).
+        assert verification_identity_problem(raw) is None, path
         assert "verification_protocol" not in (raw.get("vision") or {}), path
+
+
+def test_a_profile_whose_verification_identity_differs_from_its_vlm_is_refused() -> None:
+    served = ROOT / "configs" / "vlm-vllm-served-model.example.yaml"
+    raw = yaml.safe_load(served.read_text(encoding="utf-8"))
+    assert verification_identity_problem(raw) is None
+    # The served-model id is the declared identity; the wire alias does not replace it.
+    raw["vision"]["model_alias"] = "some-other-alias"
+    assert verification_identity_problem(raw) is None
+    raw["verification"]["model_id"] = APPROVED_QWEN_MODEL_ID
+    problem = verification_identity_problem(raw)
+    assert problem is not None and APPROVED_QWEN_MODEL_ID in problem
 
 
 @pytest.mark.parametrize(

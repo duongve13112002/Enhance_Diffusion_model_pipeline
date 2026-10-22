@@ -35,7 +35,7 @@ max_record_bytes: 4194304
 # (local | primary_cloud), calls_dispatched, calls_ok, arm_id, window_decision. When the block is
 # present it is the recorded route (checked against the profile). The local block (a Qwen
 # verifier) has arm_id and window_decision null and is proven by the verification timeline stage.
-# The primary_cloud block (the claude-api verifier) must carry the profile's own window
+# The primary_cloud block (the claude verifier) must carry the profile's own window
 # (claude.escalation.primary_vlm_arm arm_id and authorizing_decision, e.g. 439), no refusal,
 # calls_dispatched >= candidates, calls_ok >= 1 and a ledger_calls count (the arm ledger's own
 # per-job count) of at least calls_ok. Both bind environment.json config_file_sha256 to the

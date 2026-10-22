@@ -15,6 +15,7 @@ import yaml
 from image_correction.evaluation_cases import EvaluationSuite, load_evaluation_suite
 from image_correction.wp8_contracts import (
     C2_BLOCKED_REASON,
+    MAX_RELEASED_DEVICE_INDEX,
     NO_VERIFICATION_REPLAY_SEAM,
     QWEN_MAIN_ONLY_REASON,
     REFERENCE_EVIDENCE_STALE,
@@ -1130,3 +1131,12 @@ def test_release_evidence_refuses_contradictions(update: dict[str, Any], message
     )
     with pytest.raises(ValueError, match=message):
         ReleaseEvidence.model_validate(release(**update))
+
+
+def test_release_evidence_accepts_the_last_device_index_and_refuses_the_next() -> None:
+    # Safety-bound ingress limit of evidence a service reports (the sweep removed it by mistake).
+    last = MAX_RELEASED_DEVICE_INDEX
+
+    assert ReleaseEvidence.model_validate(release(devices=[last])).devices == (last,)
+    with pytest.raises(ValueError, match="devices"):
+        ReleaseEvidence.model_validate(release(devices=[last + 1]))

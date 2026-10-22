@@ -14,7 +14,7 @@
 #   1. manifest     free, offline: writes manifest_path (the 451 job manifest of the item prompts).
 #   2. build-items  free, needs the knowledge service (GPU): run only after the user says the GPU
 #                   is free; writes items_path, then the PM pins its printed sha256.
-#   3. smoke        free, local VLM (GPU), same signal; optional check of the vlm-role provider.
+#   3. smoke        free, local VLM (GPU), same signal; optional check of the local provider.
 #   4. judge        PAID, CPU, once per arm, behind --confirm-paid, --max-calls and
 #                   --items-sha256; refuses when the planned calls exceed min(--max-calls,
 #                   call_budget), the window or the day caps cannot hold them, or the runtime

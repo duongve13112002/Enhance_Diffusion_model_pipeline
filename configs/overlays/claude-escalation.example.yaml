@@ -6,7 +6,7 @@
 #
 # Each enabled role escalates to Claude only when policy.allow_cloud is true, when
 # claude.enabled and claude.escalation.enabled are true, and when the role switch is on.
-# Every escalated result is labelled (claude-api, claude-haiku-5-5, trigger) and keeps
+# Every escalated result is labelled (claude, claude-haiku-5-5, trigger) and keeps
 # the local failure evidence; R-237 asks for a Qwen-only first live run.
 policy:
   allow_cloud: true

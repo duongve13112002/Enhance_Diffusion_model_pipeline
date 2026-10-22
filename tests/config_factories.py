@@ -79,6 +79,29 @@ def verification_settings(scope: str = "model", **overrides: object) -> dict[str
     return block
 
 
+def declared_vlm_identity(raw: dict[str, Any]) -> str:
+    """The VLM id a raw runtime profile declares: its served-model id, else its vision alias.
+
+    A profile without a ``vision`` block declares the approved Qwen id (the settings default).
+    """
+
+    vision = raw.get("vision") or {}
+    served = vision.get("served_model")
+    if served is not None:
+        return str(served["served_model_id"])
+    return str(vision.get("model_alias", APPROVED_QWEN_MODEL_ID))
+
+
+def verification_identity_problem(raw: dict[str, Any]) -> str | None:
+    """Why the profile's verification identity is not its own VLM identity, else ``None``."""
+
+    block = raw["verification"]
+    declared = declared_vlm_identity(raw)
+    if block["model_id"] != declared:
+        return f"verification.model_id {block['model_id']!r} is not the declared VLM {declared!r}"
+    return None
+
+
 def vlm_evidence_sink(
     output_directory: Path,
     *,
