@@ -39,6 +39,12 @@ from image_correction.auto_reference_access import (
 from image_correction.client_dispatch import EndpointPool
 from image_correction.endpoint_identity import vlm_identity_of
 from image_correction.endpoint_settings import DispatchSettings
+from image_correction.image_transfer import (
+    ImageTransferError,
+    ImageTransferSettings,
+    TransferredImage,
+    fit_encoded_image,
+)
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import (
@@ -237,6 +243,8 @@ class QwenClientConfig:
     max_response_bytes: int
     max_image_bytes: int
     max_total_image_bytes: int
+    # The bound every wire image is fitted to (run 439); the profile's ``vision.image_transfer``.
+    image_transfer: ImageTransferSettings
     transport_retries: int
     allow_remote_endpoint: bool
     # Resolved, preflighted CA bundle (``vision.tls_ca_bundle_file``); None keeps the
@@ -488,6 +496,9 @@ class OwnedRawResponse:
     # Qualified application identity; model remains the observed wire alias.
     # None retains low-level/legacy response semantics, never inferred from an alias.
     model_identity: str | None = None
+    # One closed record per image sent (original and transfer size and sha256); empty when
+    # the call carried no fitted image.
+    image_transfers: tuple[Mapping[str, Any], ...] = ()
 
     def __repr__(self) -> str:
         return (
@@ -967,7 +978,8 @@ class QwenClient:
             raise QwenClientError(
                 "image_manifest_mismatch", "Inline image identities are duplicated."
             )
-        messages = self._inline_messages(system_text, user_text, attachments)
+        transfers: list[Mapping[str, Any]] = []
+        messages = self._inline_messages(system_text, user_text, attachments, transfers)
         try:
             response = release_to_transport(
                 messages,
@@ -989,7 +1001,10 @@ class QwenClient:
             if is_release_refusal(error):
                 raise
             raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
-        return self._normalize_response(response, owner_run_id=owner_run_id, stage=stage)
+        return replace(
+            self._normalize_response(response, owner_run_id=owner_run_id, stage=stage),
+            image_transfers=tuple(transfers),
+        )
 
     def _request(
         self,
@@ -1000,7 +1015,8 @@ class QwenClient:
         response_schema: Mapping[str, Any] | None,
         timeout_seconds: float,
     ) -> OwnedRawResponse:
-        messages = self._messages(prompt, images)
+        transfers: list[Mapping[str, Any]] = []
+        messages = self._messages(prompt, images, transfers)
         try:
             response = self._transport.create_completion(
                 messages=messages,
@@ -1017,12 +1033,16 @@ class QwenClient:
             raise
         except Exception as error:
             raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
-        return self._normalize_response(response, owner_run_id=owner_run_id, stage=prompt.stage)
+        return replace(
+            self._normalize_response(response, owner_run_id=owner_run_id, stage=prompt.stage),
+            image_transfers=tuple(transfers),
+        )
 
     def _messages(
         self,
         prompt: RenderedVlmPrompt,
         images: Sequence[LocalImageAttachment],
+        transfers: list[Mapping[str, Any]],
     ) -> list[dict[str, Any]]:
         attachments = tuple(images)
         expected = prompt.images
@@ -1033,11 +1053,14 @@ class QwenClient:
         content: list[dict[str, Any]] = []
         total_bytes = 0
         for attachment in attachments:
-            data, media_type = self._read_image(attachment)
-            total_bytes += len(data)
+            data, detected = self._read_image(attachment)
+            sent = _fit_wire_image(self._config, data, detected)
+            transfers.append(sent.record.as_dict() | {"image_id": attachment.manifest.image_id})
+            media_type = sent.media_type
+            total_bytes += len(sent.data)
             if total_bytes > self._config.max_total_image_bytes:
                 raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
-            encoded = base64.b64encode(data).decode("ascii")
+            encoded = base64.b64encode(sent.data).decode("ascii")
             content.append({"type": "text", "text": f"IMAGE_LABEL: {attachment.manifest.label}"})
             content.append(
                 {
@@ -1056,8 +1079,9 @@ class QwenClient:
         system_text: str,
         user_text: str,
         images: tuple[InlineImageAttachment, ...],
+        transfers: list[Mapping[str, Any]],
     ) -> list[dict[str, Any]]:
-        return _build_inline_messages(self._config, system_text, user_text, images)
+        return _build_inline_messages(self._config, system_text, user_text, images, transfers)
 
     def _read_image(self, attachment: LocalImageAttachment) -> tuple[bytes, str]:
         windows_path = PureWindowsPath(str(attachment.path))
@@ -1204,11 +1228,13 @@ class AsyncQwenClient:
             raise QwenClientError(
                 "image_manifest_mismatch", "Inline image identities are duplicated."
             )
+        transfers: list[Mapping[str, Any]] = []
         messages = _build_inline_messages(
             self._config,
             system_text,
             user_text,
             attachments,
+            transfers,
         )
         try:
             response = await release_to_transport_async(
@@ -1234,23 +1260,34 @@ class AsyncQwenClient:
                 raise
             raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
         if self._evidence_sink is None:
-            return _normalize_completion_response(
+            normalized = _normalize_completion_response(
                 self._config,
                 response,
                 owner_run_id=owner_run_id,
                 stage=stage,
                 evidence_sink=None,
             )
-        # The evidence record takes a lock, writes, fsyncs and prunes; run it off the
-        # event loop and let cancellation wait for the write instead of abandoning it.
-        return await run_non_abandonable_thread(
-            _normalize_completion_response,
-            self._config,
-            response,
-            owner_run_id=owner_run_id,
-            stage=stage,
-            evidence_sink=self._evidence_sink,
-        )
+        else:
+            # The evidence record takes a lock, writes, fsyncs and prunes; run it off the
+            # event loop and let cancellation wait for the write instead of abandoning it.
+            normalized = await run_non_abandonable_thread(
+                _normalize_completion_response,
+                self._config,
+                response,
+                owner_run_id=owner_run_id,
+                stage=stage,
+                evidence_sink=self._evidence_sink,
+            )
+        return replace(normalized, image_transfers=tuple(transfers))
+
+
+def _fit_wire_image(config: QwenClientConfig, data: bytes, media_type: str) -> TransferredImage:
+    """The image as it goes on the wire: unchanged when it fits the profile's transfer bound."""
+
+    try:
+        return fit_encoded_image(data, media_type, config.image_transfer)
+    except ImageTransferError as error:
+        raise QwenClientError(error.code, "Image cannot be fitted to the transfer bound.") from None
 
 
 def _build_inline_messages(
@@ -1258,21 +1295,26 @@ def _build_inline_messages(
     system_text: str,
     user_text: str,
     images: tuple[InlineImageAttachment, ...],
+    transfers: list[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     content: list[dict[str, Any]] = []
     total_bytes = 0
     for attachment in images:
         if attachment.byte_count > config.max_image_bytes:
             raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
-        total_bytes += attachment.byte_count
-        if total_bytes > config.max_total_image_bytes:
-            raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
         url: str | ReferenceWireValue
         if isinstance(attachment.content, AutomaticReferenceImage):
+            # Guarded bytes are released to the transport only; they are not re-encoded here.
+            total_bytes += attachment.byte_count
             url = ReferenceWireValue(attachment.content, "url")
         else:
-            encoded = base64.b64encode(attachment.content).decode("ascii")
-            url = f"data:{attachment.media_type};base64,{encoded}"
+            sent = _fit_wire_image(config, attachment.content, attachment.media_type)
+            transfers.append(sent.record.as_dict() | {"image_id": attachment.image_id})
+            total_bytes += len(sent.data)
+            encoded = base64.b64encode(sent.data).decode("ascii")
+            url = f"data:{sent.media_type};base64,{encoded}"
+        if total_bytes > config.max_total_image_bytes:
+            raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
         content.append({"type": "text", "text": f"IMAGE_LABEL: {attachment.label}"})
         content.append(
             {
@@ -1534,6 +1576,7 @@ def qwen_client_config_from_settings(
         max_response_bytes=vision.max_response_bytes,
         max_image_bytes=vision.max_image_bytes,
         max_total_image_bytes=vision.max_total_image_bytes,
+        image_transfer=vision.image_transfer,
         transport_retries=vision.transport_retries,
         allow_remote_endpoint=vision.allow_remote_endpoint,
     )

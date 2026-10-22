@@ -38,6 +38,7 @@ from image_correction.editor_contracts import (
     RegionBinding,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
+from image_correction.image_transfer import ImageTransferLog
 from image_correction.qwen_client import (
     InlineImageAttachment,
     ManagedQwenClientPool,
@@ -284,6 +285,7 @@ class QwenVisualVerifierTransport:
         self._client_context = client_context
         self._expected_model_id = expected_model_id
         self._evidence = evidence_store or VisualEvidenceStore()
+        self._transfers = ImageTransferLog()
         self._owned_clients = owned_clients
         self._closed = False
         self._lock = RLock()
@@ -292,6 +294,12 @@ class QwenVisualVerifierTransport:
     @property
     def evidence_store(self) -> VisualEvidenceStore:
         return self._evidence
+
+    @property
+    def image_transfers(self) -> ImageTransferLog:
+        """What each completed call sent per image, by owner (request) id."""
+
+        return self._transfers
 
     async def __call__(self, call: VisualVerifierCall) -> object:
         with self._lock:
@@ -348,6 +356,7 @@ class QwenVisualVerifierTransport:
                 "visual_qwen_failed", "Qwen visual verification failed."
             ) from error
         self._record(call, raw)
+        self._transfers.add(call.request_id, "visual_verification", raw.image_transfers)
         return raw.content
 
     def complete_inline(
@@ -382,6 +391,9 @@ class QwenVisualVerifierTransport:
                 owner_run_id=owner_run_id,
                 response_schema=response_schema,
                 deadline_monotonic=deadline_monotonic,
+                on_transfers=lambda records: self._transfers.add(
+                    owner_run_id, "identity_judgement", records
+                ),
             )
 
     def _record(self, call: VisualVerifierCall, response: OwnedRawResponse) -> None:

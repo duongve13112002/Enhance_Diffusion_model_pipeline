@@ -28,6 +28,7 @@ from image_correction.claude_call_ledger import (
     ClaudeUsdBudgetExhaustedError,
 )
 from image_correction.claude_capabilities import (
+    ClaudeImageTransferError,
     ClaudeModelCapabilities,
     ClaudeSetupError,
     ClaudeSpatialEvidenceError,
@@ -48,6 +49,13 @@ from image_correction.claude_settings import (
     escalation_label_admitted,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall
+from image_correction.image_transfer import (
+    IMAGE_TRANSFER_UNFITTABLE,
+    ImageTransferError,
+    ImageTransferSettings,
+    encode_png,
+    fit_decoded,
+)
 from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
@@ -405,15 +413,18 @@ def _canonical(value: object) -> bytes:
 def _normalise_image(
     image: ClaudeImage,
     model: ClaudeModelCapabilities,
+    transfer: ImageTransferSettings,
     image_count: int,
     *,
     spatial_evidence: bool = False,
 ) -> tuple[dict[str, object], dict[str, object]]:
-    if (
-        4 * ((len(image.data) + 2) // 3) > model.max_base64_image_bytes
-        or max(image.width, image.height) > model.max_image_edge
-    ):
-        raise ClaudeSetupError("Claude image exceeds the snapshot limits")
+    # Decode-safety bound (artifact-bound: the documented maximum edge). The original's byte
+    # size is not refused here: the transfer fit below brings its PNG derivative under the
+    # profile's bound, and the original bytes are bounded by ``max_total_image_bytes``.
+    if max(image.width, image.height) > model.max_image_edge:
+        raise ClaudeImageTransferError(
+            "Claude image exceeds the snapshot edge limit", code=IMAGE_TRANSFER_UNFITTABLE
+        )
     try:
         with Image.open(io.BytesIO(image.data)) as opened:
             if (
@@ -464,15 +475,27 @@ def _normalise_image(
                 else:
                     normalized = oriented.convert(output_mode)
                 try:
-                    with io.BytesIO() as output:
-                        # Protocol-bound lossless derivative encoding; preserve alpha.
-                        normalized.save(output, format="PNG", compress_level=6)
-                        data = output.getvalue()
-                    width, height = normalized.size
+                    # Lossless PNG derivative (alpha kept); a uniform downscale only when the
+                    # profile's byte or edge bound needs it, never a crop or an upscale.
+                    fitted = fit_decoded(
+                        normalized,
+                        transfer,
+                        encode=encode_png,
+                        edge_cap=(
+                            model.many_images_max_edge
+                            if image_count > model.many_images_threshold
+                            else None
+                        ),
+                    )
+                    data, width, height = fitted.data, fitted.width, fitted.height
                 finally:
                     normalized.close()
     except ClaudeSetupError:
         raise
+    except ImageTransferError as error:
+        raise ClaudeImageTransferError(
+            "Claude image cannot be fitted to the transfer bound", code=error.code
+        ) from None
     except (
         OSError,
         ValueError,
@@ -481,6 +504,8 @@ def _normalise_image(
         ImageCms.PyCMSError,
     ):
         raise ClaudeSetupError("Claude image could not be decoded safely") from None
+    # Integrity check of the fit against the documented limits (the profile is validated
+    # against the same snapshot, so this only fires on a defect).
     if (
         max(width, height) > model.max_image_edge
         or (
@@ -500,6 +525,8 @@ def _normalise_image(
         "original_media_type": image.media_type,
         "original_width": encoded_width,
         "original_height": encoded_height,
+        "original_bytes": len(image.data),
+        "transfer_scaled": (width, height) != oriented_geometry,
         "declared_width": image.width,
         "declared_height": image.height,
         "exif_orientation": orientation,
@@ -602,6 +629,7 @@ class ClaudeStageClient:
             block, manifest = _normalise_image(
                 image,
                 model,
+                self.settings.image_transfer,
                 len(request.images),
                 spatial_evidence=request.role
                 in {"audit", "verification", "verification_primary", "count"},

@@ -400,6 +400,19 @@ Two optional blocks, absent or `null` in every committed profile (every profile 
 
 Examples: `overlays/concept-pool-route-a.example.yaml` (service) and `overlays/route-a-generation.example.yaml` (caller; apply it after `claude-haiku-primary-arm`, `merged-concepts` and `claude-haiku-primary-verifier`). Their deadlines, admission and binding numbers are unmeasured proposals. The run gate's route-A values are `route_a_accepted_outcomes` and `route_a_min_bound_keywords` in [`evaluation/r3-preflight.example.yaml`](evaluation/r3-preflight.example.yaml) ([gate](../scripts/r3_e2e/README.md#run-preflight-gate-preflight_checkpy)).
 
+## VLM image transfer keys (R3-VLM-IMAGE-TRANSFER, run 439)
+
+Required block `claude.image_transfer` (Claude) and `vision.image_transfer` (local OpenAI-compatible VLM); a missing, unknown or invalid key is refused (decision 315). Every image sent to a VLM is passed through unchanged when it fits; otherwise it is re-encoded as a PNG scaled uniformly (Lanczos, never an upscale, never a crop) until it fits. Each transfer records the original and transfer sha256 and sizes; an image that cannot fit at or above `min_edge_px` is refused (`image_transfer_unfittable`), never dropped. Limits and design: [note](../docs/note/R3-vlm-image-transfer-limits.md).
+
+| Key | Effect | Committed value |
+|---|---|---|
+| `max_transfer_bytes` | largest encoded transfer image. Claude: `4 * ceil(n / 3)` must not exceed the capability snapshot's `max_base64_image_bytes` (10,000,000); vision: at most `vision.max_image_bytes` | Claude 7,500,000; vision = its `max_image_bytes` |
+| `max_edge_px` | largest long edge of a transfer image. Claude: at most the snapshot's `max_image_edge` (8000) | Claude 8000; vision 16384 (no effective cap) |
+| `min_edge_px` | smallest long edge a fit may reach; at most `max_edge_px` | 512 (pending PM review) |
+| `max_aspect_error` | relative error of the transfer width/height ratio against the original's, in (0, 1) | 0.01 |
+
+The Gemini diagnostic keeps its own inline request bound (`max_total_image_bytes`, at most 20 MiB) and sends identical images to every arm, so it is not fitted.
+
 ## Switching recipe
 
 Switching the managed editor route, or which routes durable correction tries and in what order, is configuration plus a restart; it never requires a code change. See the [capability table](../docs/editors.md#capability-table) for what each backend can do before switching to it.

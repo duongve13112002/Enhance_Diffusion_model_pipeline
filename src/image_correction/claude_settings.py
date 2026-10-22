@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.image_transfer import ImageTransferSettings
 from image_correction.sqlite_driver import SqlitePolicy
 
 # Artifact-bound SDK identity verified before every dispatch.
@@ -630,6 +631,8 @@ class ClaudeSettings(ClaudeConfigModel):
     response_format_mode: Literal["json_schema", "prompt_only"]
     max_images: StrictInt = Field(ge=1)
     max_total_image_bytes: StrictInt = Field(ge=1)
+    # The bound every image is fitted to before it is sent (run 439); never above the snapshot.
+    image_transfer: ImageTransferSettings
     inference_geo: Literal["us", "global"] | None
     prompt_cache: Literal["off", "system"]
     prompt_cache_ttl: Literal["5m", "1h"] | None

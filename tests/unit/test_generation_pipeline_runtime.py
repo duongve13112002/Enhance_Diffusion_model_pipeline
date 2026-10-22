@@ -142,8 +142,9 @@ def stages(
     reference: FakeReference | None = None,
     dino: Any = lambda: None,
     judge: Any = None,
-    transport: ScriptedTransport | None = None,
+    transport: Any = None,
     planner: Any = None,
+    verifier_source: Any = None,
 ) -> tuple[ProductionGenerationStages, FakeText, FakeReference]:
     text = text or FakeText()
     reference = reference or FakeReference()
@@ -156,6 +157,7 @@ def stages(
         clients=lambda _generator: GeneratorClients(text, reference),  # type: ignore[arg-type]
         retrieval_client_factory=lambda: None,
         verifier=real_verifier(transport or ScriptedTransport()),
+        verifier_source=verifier_source,
         judge=judge,
         dino_factory=dino,
         prompt_budgets=word_budget_factory(chosen),

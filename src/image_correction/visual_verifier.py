@@ -61,7 +61,7 @@ from image_correction.observation_verify import (
     verification_schema,
 )
 from image_correction.paths import resolve_project_root
-from image_correction.qwen_client import parse_single_json_object
+from image_correction.qwen_client import QwenClientError, parse_single_json_object
 from image_correction.structural_verification import STRUCTURAL_SYSTEM_TEXT
 from image_correction.verification_contracts import (
     LEGACY_VISUAL_REVISION,
@@ -85,12 +85,41 @@ _FENCE_PATTERN = re.compile(r"```text\r?\n(.*?)\r?\n```", re.DOTALL)
 _VARIABLE_PATTERN = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
 
 
-class VisualVerifierError(RuntimeError):
-    """Fixed, redacted verification failure safe for application handling."""
+# Closed vocabulary of a failure reason: a code attribute of an allowlisted exception class,
+# never its message (a message may carry text or pixels).
+_FAILURE_REASON = re.compile(r"[a-z][a-z0-9_]{0,63}")
+TRANSPORT_ERROR_REASON = "transport_error"
 
-    def __init__(self, code: str, message: str) -> None:
+
+class VisualVerifierError(RuntimeError):
+    """Fixed, redacted verification failure safe for application handling.
+
+    ``reason`` is the closed cause behind a generic ``code`` (for example the refusal code of
+    a Claude request that was never sent); it is ``None`` when there is none.
+    """
+
+    def __init__(self, code: str, message: str, *, reason: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.reason = reason
+
+
+def failure_reason(error: BaseException) -> str:
+    """The closed reason of a transport exception: an allowlisted code, else a generic label."""
+
+    from image_correction.requirement_planner import PlannerProviderError
+
+    if isinstance(error, ClaudeSetupError | QwenClientError):
+        code: object = error.code
+    elif isinstance(error, PlannerProviderError):
+        code = error.outcome.value
+    else:
+        return TRANSPORT_ERROR_REASON
+    return (
+        code
+        if isinstance(code, str) and _FAILURE_REASON.fullmatch(code)
+        else TRANSPORT_ERROR_REASON
+    )
 
 
 class VerificationRequirementInput(VerificationModel):
@@ -925,6 +954,14 @@ class VisualVerifier:
             raise
         except ClaudeSpatialEvidenceError as error:
             raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
+        except ClaudeSetupError as error:
+            # A Claude request refused locally, before credentials, ledger and network: not an
+            # outage, and the cause is a closed code, never the message.
+            raise VisualVerifierError(
+                "claude_request_refused",
+                "Claude request was refused before it was sent.",
+                reason=failure_reason(error),
+            ) from None
         except TimeoutError as error:
             raise VisualVerifierError(
                 "visual_verifier_timeout",
@@ -934,6 +971,7 @@ class VisualVerifier:
             raise VisualVerifierError(
                 "visual_verifier_unavailable",
                 "Visual verification service is unavailable.",
+                reason=failure_reason(error),
             ) from error
         return call, raw
 

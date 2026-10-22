@@ -136,6 +136,11 @@ claude:
   response_format_mode: json_schema
   max_images: 20
   max_total_image_bytes: 16000000
+  image_transfer:
+    max_transfer_bytes: 7500000
+    max_edge_px: 8000
+    min_edge_px: 512
+    max_aspect_error: 0.01
   inference_geo: null
   prompt_cache: 'off'
   prompt_cache_ttl: null

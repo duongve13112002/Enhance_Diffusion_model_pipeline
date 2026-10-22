@@ -1,0 +1,306 @@
+"""Run 439 ``req-gen-02``: a 4096x2430 reference through the real Claude verifier path.
+
+The original reference is a 2.5 MB JPEG whose lossless PNG derivative is 22.9 MB, over the
+Claude per-image limit. The Claude Messages client is the labelled in-process ``FakeClient``
+(replying from the request's own schema), the ledger is the real SQLite ledger under the test
+directory, and ``no_network`` fails any test that opens a socket. Nothing here is live evidence.
+"""
+
+from __future__ import annotations
+
+import ast
+import base64
+import hashlib
+import io
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from image_correction.claude_capabilities import ClaudeImageTransferError
+from image_correction.claude_client import CLAUDE_RUNTIME_REVISION, ClaudeImage
+from image_correction.claude_visual_transport import (
+    ClaudeVisualVerifierTransport,
+    local_verification_failed,
+)
+from image_correction.editor_contracts import (
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    ImageSize,
+)
+from image_correction.generation_acceptance import (
+    GenerationReferenceItem,
+    build_generation_verification_request,
+)
+from image_correction.generation_verifier_route import (
+    VERIFIER_ROUTE_PRIMARY_CLOUD,
+    VerifierJobRecord,
+    _CountingVerifier,
+)
+from image_correction.image_transfer import (
+    IMAGE_TRANSFER_UNDECODABLE,
+    IMAGE_TRANSFER_UNFITTABLE,
+)
+from image_correction.qwen_client import QwenClientError
+from image_correction.visual_verifier import VisualVerifier, VisualVerifierError
+from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.claude_fixtures import ROOT, FakeClient, client, message
+from tests.unit.claude_fixtures import request as claude_request
+from tests.unit.generation_acceptance_doubles import (
+    JOB_ID,
+    generation_candidate,
+    observation_reply,
+    tags_ledger,
+    verifier_settings,
+)
+
+pytestmark = pytest.mark.usefixtures("no_network")
+
+
+def photo_jpeg(width: int = 4096, height: int = 2430) -> bytes:
+    """A deterministic photograph-like JPEG: a gradient with sensor noise (no file read)."""
+
+    rng = np.random.default_rng(7)
+    base = np.linspace(0, 255, width, dtype=np.float32)[None, :, None] * np.ones(
+        (height, 1, 3), np.float32
+    )
+    noise = rng.normal(0, 12, (height, width, 3)).astype(np.float32)
+    pixels = np.clip(base + noise, 0, 255).astype(np.uint8)
+    with io.BytesIO() as output:
+        Image.fromarray(pixels, "RGB").save(output, format="JPEG", quality=85)
+        return output.getvalue()
+
+
+def jpeg_payload(image_id: str, data: bytes) -> ImagePayload:
+    with Image.open(io.BytesIO(data)) as opened:
+        width, height = opened.size
+    return ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=image_id,
+            role=ImageRole.REFERENCE,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=ImageMediaType.JPEG,
+            size=ImageSize(width=width, height=height),
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+
+
+class SchemaReplyClient(FakeClient):
+    """Replies to each call with a satisfied observation built from the request's schema."""
+
+    async def create(self, **kwargs: Any) -> Any:
+        schema = kwargs["output_config"]["format"]["schema"]
+        text = observation_reply(SimpleNamespace(response_schema=schema))  # type: ignore[arg-type]
+        self.reply = message(text)
+        return await super().create(**kwargs)
+
+
+def sent_images(fake: FakeClient) -> list[bytes]:
+    found: list[bytes] = []
+    for call in fake.calls:
+        for block in call["messages"][0]["content"]:
+            if block["type"] == "image":
+                found.append(base64.b64decode(block["source"]["data"]))
+    return found
+
+
+@pytest.mark.asyncio
+async def test_a_4096x2430_reference_is_fitted_and_the_report_binds_the_original(
+    tmp_path: Path,
+) -> None:
+    original = photo_jpeg()
+    reference = jpeg_payload("ref-G3", original)
+    fake = SchemaReplyClient()
+    stage, _, _ = client(tmp_path, fake=fake)
+    cloud = ClaudeVisualVerifierTransport(stage, allow_cloud=True)
+    verifier = VisualVerifier(
+        ROOT,
+        verifier_settings(
+            verifier_provider_id="claude-api",
+            verifier_model_id="claude-haiku-5-5",
+            verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
+        ),
+        cloud,
+    )
+    prompt, ledger = tags_ledger()
+    ids = tuple(item.id for item in ledger.requirements)
+    request = build_generation_verification_request(
+        job_id=JOB_ID,
+        candidate=generation_candidate(0, "red"),
+        ledger=ledger,
+        original_prompt=prompt,
+        references=(
+            GenerationReferenceItem(
+                keyword_id="G3", description="a horse", image=reference, requirement_ids=(ids[0],)
+            ),
+        ),
+        planner_provider_id="claude-api",
+        planner_model_id="claude-haiku-5-5",
+        allow_cloud=True,
+    )
+
+    report = await verifier.verify_generation_live(request)
+
+    assert report.provenance.verifier_provider_id == "claude-api"
+    transfers = sent_images(fake)
+    assert transfers, "the verification call must reach the Claude client"
+    largest = max(transfers, key=len)
+    assert 4 * ((len(largest) + 2) // 3) <= 10_000_000
+    with Image.open(io.BytesIO(largest)) as sent:
+        sent_width, sent_height = sent.size
+    assert max(sent_width, sent_height) < 4096
+    assert abs((sent_width / sent_height) / (4096 / 2430) - 1) <= 0.01
+    record = json.loads(next((tmp_path / "runs").rglob("claude-*.json")).read_text())
+    manifest = [
+        item
+        for item in record["receipt"]["images"]
+        if item["original_sha256"] == reference.descriptor.sha256
+    ]
+    assert manifest and manifest[0]["transfer_sha256"] == hashlib.sha256(largest).hexdigest()
+    assert manifest[0]["original_bytes"] == len(original)
+
+
+MARKER = "SECRET-MESSAGE-MARKER"
+
+
+def dispatching(error: BaseException) -> VisualVerifier:
+    async def transport(call: object) -> object:
+        raise error
+
+    return VisualVerifier(ROOT, verifier_settings(), transport)  # type: ignore[arg-type]
+
+
+async def refused(error: BaseException) -> VisualVerifierError:
+    with pytest.raises(VisualVerifierError) as caught:
+        await dispatching(error)._dispatch(SimpleNamespace(), None)  # type: ignore[arg-type]
+    return caught.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [IMAGE_TRANSFER_UNFITTABLE, IMAGE_TRANSFER_UNDECODABLE])
+async def test_a_refused_claude_transfer_keeps_a_closed_reason_and_no_text_or_bytes(
+    code: str,
+) -> None:
+    image_b64 = base64.b64encode(b"\x89PNG-IMAGE-BYTES").decode("ascii")
+    error = await refused(ClaudeImageTransferError(f"{MARKER} {image_b64}", code=code))
+    assert (error.code, error.reason) == ("claude_request_refused", code)
+    assert error.__cause__ is None
+    record = VerifierJobRecord("claude-api", "claude-haiku-5-5", VERIFIER_ROUTE_PRIMARY_CLOUD)
+    record.failures.append({"request_id": "r-1", "code": error.code, "reason": error.reason or ""})
+    dump = json.dumps(record.as_record()) + str(error) + repr(error.args)
+    assert MARKER not in dump and image_b64 not in dump
+    assert record.as_record()["failures"] == [
+        {"request_id": "r-1", "code": "claude_request_refused", "reason": code}
+    ]
+    # A refusal is not a local-VLM outage: it never reads as a local verification failure.
+    assert local_verification_failed(None, error) is None
+
+
+@pytest.mark.asyncio
+async def test_a_generic_transport_failure_keeps_a_generic_reason_and_no_message() -> None:
+    error = await refused(RuntimeError(f"{MARKER} provider text"))
+    assert (error.code, error.reason) == ("visual_verifier_unavailable", "transport_error")
+    assert MARKER not in str(error) + repr(error.args)
+
+
+@pytest.mark.asyncio
+async def test_a_local_client_code_is_kept_and_an_unsafe_code_is_not() -> None:
+    kept = await refused(QwenClientError("image_transfer_unfittable", MARKER))
+    assert (kept.code, kept.reason) == ("visual_verifier_unavailable", "image_transfer_unfittable")
+    unsafe = await refused(ClaudeImageTransferError("m", code=f"Bad Code {MARKER}"))
+    assert (unsafe.code, unsafe.reason) == ("claude_request_refused", "transport_error")
+    assert MARKER not in str(unsafe) + str(unsafe.reason)
+
+
+@pytest.mark.asyncio
+async def test_the_job_record_lists_each_failed_call_with_its_closed_reason() -> None:
+    error = VisualVerifierError(
+        "claude_request_refused", "refused", reason="image_transfer_unfittable"
+    )
+
+    class Failing:
+        async def verify_generation_live(self, request: Any, **_: Any) -> Any:
+            raise error
+
+    record = VerifierJobRecord("claude-api", "claude-haiku-5-5", VERIFIER_ROUTE_PRIMARY_CLOUD)
+    counting = _CountingVerifier(Failing(), record)  # type: ignore[arg-type]
+    with pytest.raises(VisualVerifierError):
+        await counting.verify_generation_live(SimpleNamespace(request_id="req-1"))  # type: ignore[arg-type]
+    assert (record.calls_dispatched, record.calls_ok) == (1, 0)
+    assert record.as_record()["failures"] == [
+        {
+            "request_id": "req-1",
+            "code": "claude_request_refused",
+            "reason": "image_transfer_unfittable",
+        }
+    ]
+    assert "failures" not in VerifierJobRecord("p", "m", "local").as_record()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["planner", "audit", "verification"])
+async def test_every_admitted_claude_role_fits_a_large_image_before_the_ledger(
+    tmp_path: Path, role: str
+) -> None:
+    stage, ledger, factory = client(tmp_path)
+    large = jpeg_payload("ref-G3", photo_jpeg(2600, 1500))
+    sent = ClaudeImage(
+        "REFERENCE:G3", "ref-G3", "image/jpeg", 2600, 1500, large.descriptor.sha256, large.data
+    )
+    kwargs, receipt = stage.prepare(claude_request(role=role, images=(sent,)))
+    block = next(item for item in kwargs["messages"][0]["content"] if item["type"] == "image")
+    assert 4 * ((len(base64.b64decode(block["source"]["data"])) + 2) // 3) <= 10_000_000
+    assert receipt["images"][0]["original_sha256"] == large.descriptor.sha256
+    assert not factory.calls and ledger.counts()["consumed_or_held"] == 0
+
+
+def _functions(path: Path) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [
+        node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    ]
+
+
+def _called_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    names: set[str] = set()
+    for child in ast.walk(function):
+        if isinstance(child, ast.Call):
+            target = child.func
+            names.add(
+                target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", "")
+            )
+    return names
+
+
+def test_every_claude_and_local_wire_image_goes_through_the_transfer_fit() -> None:
+    src = ROOT / "src/image_correction"
+    # The one Anthropic image block is built next to ``fit_decoded``, and its builder is
+    # called only by ``prepare``.
+    claude = _functions(src / "claude_client.py")
+    builders = [
+        function.name
+        for function in claude
+        if any(
+            isinstance(child, ast.Constant) and child.value == "image"
+            for child in ast.walk(function)
+        )
+    ]
+    assert builders == ["_normalise_image"]
+    callers = [
+        function.name for function in claude if "_normalise_image" in _called_names(function)
+    ]
+    assert callers == ["prepare"]
+    assert "fit_decoded" in _called_names(next(f for f in claude if f.name == "_normalise_image"))
+    # Every local function that base64-encodes an image first calls ``_fit_wire_image``.
+    for function in _functions(src / "qwen_client.py"):
+        names = _called_names(function)
+        if "b64encode" in names:
+            assert "_fit_wire_image" in names, function.name

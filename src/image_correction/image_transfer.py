@@ -1,0 +1,326 @@
+"""Provider-neutral transfer fit for images that go to a VLM (run 439, ``req-gen-02``).
+
+An image admitted by a local pixel bound can still be refused at a provider boundary by a
+byte bound that depends on its content: the 4096x2430 photograph of ``req-gen-02`` is a
+1.6 MB JPEG but an 11.9 MB lossless PNG derivative, over the Claude per-image limit. The
+fit brings every such image under the provider's validated ``image_transfer`` profile
+block (``max_transfer_bytes``, ``max_edge_px``, ``min_edge_px``, ``max_aspect_error``) by
+one uniform Lanczos downscale: never a crop, never an upscale, the relative aspect error
+within ``max_aspect_error``. An image that fits is passed through unchanged. An image that
+cannot be fitted at or above ``min_edge_px`` is refused with ``image_transfer_unfittable``;
+it is never dropped and never sent. Every transfer carries a record of the original and the
+transfer size and sha256 so a report can bind both.
+
+The limits themselves (the provider's documented per-image bound) stay in the provider's
+artifact (the Claude capability snapshot, the Gemini inline request limit); the profile
+states the bound the deployment works to and the provider adapter refuses a profile that
+exceeds the artifact. See ``docs/note/R3-vlm-image-transfer-limits.md``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import math
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from threading import Lock
+from typing import Any, Final, Self
+
+from PIL import Image, ImageOps, UnidentifiedImageError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    model_validator,
+)
+
+# Closed refusal codes (protocol-bound vocabulary of a refused transfer).
+IMAGE_TRANSFER_UNFITTABLE: Final = "image_transfer_unfittable"
+IMAGE_TRANSFER_UNDECODABLE: Final = "image_transfer_undecodable"
+# Lossless PNG container setting (protocol-bound): it changes only the compressed bytes,
+# never a decoded pixel, and is fixed so the transfer digest is reproducible.
+PNG_COMPRESS_LEVEL: Final = 6
+
+
+class ImageTransferError(ValueError):
+    """A refused transfer; ``code`` is the closed reason, the message carries no pixels."""
+
+    code: str = IMAGE_TRANSFER_UNFITTABLE
+
+    def __init__(self, message: str, *, code: str = IMAGE_TRANSFER_UNFITTABLE) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class ImageTransferSettings(BaseModel):
+    """One provider's validated transfer bound; every key is required (decision 315)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    # Largest encoded transfer image in bytes (before any base64 wrapping).
+    max_transfer_bytes: StrictInt = Field(ge=1)
+    # Largest long edge of a transfer image.
+    max_edge_px: StrictInt = Field(ge=1)
+    # Smallest long edge a fit may reach; a smaller fit is a refusal, not a degraded send.
+    min_edge_px: StrictInt = Field(ge=1)
+    # Relative error of the transfer width/height ratio against the original's.
+    max_aspect_error: StrictFloat = Field(gt=0, lt=1, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("image_transfer must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def coherent(self) -> Self:
+        if self.min_edge_px > self.max_edge_px:
+            raise ValueError("image_transfer min_edge_px cannot exceed max_edge_px")
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class ImageTransferRecord:
+    """What was reviewed and what was sent for one image (digests, sizes, scale)."""
+
+    original_sha256: str
+    original_bytes: int
+    original_width: int
+    original_height: int
+    transfer_sha256: str
+    transfer_bytes: int
+    transfer_width: int
+    transfer_height: int
+
+    @property
+    def scaled(self) -> bool:
+        return (self.transfer_width, self.transfer_height) != (
+            self.original_width,
+            self.original_height,
+        )
+
+    @property
+    def scale(self) -> float:
+        return max(self.transfer_width, self.transfer_height) / max(
+            self.original_width, self.original_height
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "original_sha256": self.original_sha256,
+            "original_bytes": self.original_bytes,
+            "original_width": self.original_width,
+            "original_height": self.original_height,
+            "transfer_sha256": self.transfer_sha256,
+            "transfer_bytes": self.transfer_bytes,
+            "transfer_width": self.transfer_width,
+            "transfer_height": self.transfer_height,
+            "transfer_scaled": self.scaled,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class FittedImage:
+    """The transfer bytes of a fitted decoded image and their size."""
+
+    data: bytes
+    width: int
+    height: int
+
+
+@dataclass(frozen=True, slots=True)
+class TransferredImage:
+    """An encoded image ready for the wire, with its record."""
+
+    data: bytes
+    media_type: str
+    width: int
+    height: int
+    record: ImageTransferRecord
+
+
+def transfer_entries(
+    stage: str, call_id: str, records: Iterable[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Job-record entries of one call's transfers: the stage and call id, then the record."""
+
+    return [{"stage": stage, "call_id": call_id, **record} for record in records]
+
+
+class ImageTransferLog:
+    """Memory-only transfer entries of local VLM calls by owner id, for the job record."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, list[dict[str, Any]]] = {}
+        self._lock = Lock()
+
+    def add(self, owner_id: str, stage: str, records: Iterable[Mapping[str, Any]]) -> None:
+        entries = transfer_entries(stage, owner_id, records)
+        if entries:
+            with self._lock:
+                self._entries.setdefault(owner_id, []).extend(entries)
+
+    def entries(self, owner_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(item) for item in self._entries.get(owner_id, ())]
+
+    def discard(self, owner_id: str) -> None:
+        with self._lock:
+            self._entries.pop(owner_id, None)
+
+
+def encode_png(image: Image.Image, *, icc_profile: bytes | None = None) -> bytes:
+    """The lossless PNG derivative encoding shared by every provider adapter."""
+
+    options: dict[str, Any] = {"format": "PNG", "compress_level": PNG_COMPRESS_LEVEL}
+    if icc_profile:
+        options["icc_profile"] = icc_profile
+    with io.BytesIO() as output:
+        image.save(output, **options)
+        return output.getvalue()
+
+
+def _scaled_size(
+    width: int, height: int, edge: int, max_aspect_error: float
+) -> tuple[int, int] | None:
+    """The size with long edge ``edge`` whose rounded short side keeps the aspect, or None."""
+
+    long_side, short_side = (width, height) if width >= height else (height, width)
+    exact = short_side * edge / long_side
+    best: tuple[float, int] | None = None
+    for short in {max(1, math.floor(exact)), max(1, math.ceil(exact))}:
+        error = abs((edge / short) / (long_side / short_side) - 1)
+        if best is None or error < best[0]:
+            best = (error, short)
+    assert best is not None
+    if best[0] > max_aspect_error:
+        return None
+    short = best[1]
+    return (edge, short) if width >= height else (short, edge)
+
+
+def fit_decoded(
+    image: Image.Image,
+    settings: ImageTransferSettings,
+    *,
+    encode: Callable[[Image.Image], bytes],
+    edge_cap: int | None = None,
+) -> FittedImage:
+    """Encode ``image`` under the bound, scaling it uniformly when it does not fit as is.
+
+    ``edge_cap`` is a provider ceiling below the profile's ``max_edge_px`` (for example the
+    Claude many-image edge). The scale search starts from the byte ratio of the last
+    encoding and moves the long edge strictly down, so it terminates at ``min_edge_px``.
+    """
+
+    width, height = image.size
+    long_edge = max(width, height)
+    cap = settings.max_edge_px if edge_cap is None else min(settings.max_edge_px, edge_cap)
+    bound = settings.max_transfer_bytes
+    edge = min(long_edge, cap)
+    if long_edge <= cap:
+        data = encode(image)
+        if len(data) <= bound:
+            return FittedImage(data, width, height)
+        edge = min(edge - 1, math.floor(edge * math.sqrt(bound / len(data))))
+    while edge >= settings.min_edge_px:
+        size = _scaled_size(width, height, edge, settings.max_aspect_error)
+        if size is None:
+            edge -= 1
+            continue
+        resized = image.resize(size, Image.Resampling.LANCZOS)
+        try:
+            data = encode(resized)
+        finally:
+            resized.close()
+        if len(data) <= bound:
+            return FittedImage(data, size[0], size[1])
+        edge = min(edge - 1, math.floor(edge * math.sqrt(bound / len(data))))
+    raise ImageTransferError("image cannot be fitted to the transfer bound")
+
+
+def _opaque_record(data: bytes) -> ImageTransferRecord:
+    digest = hashlib.sha256(data).hexdigest()
+    return ImageTransferRecord(digest, len(data), 0, 0, digest, len(data), 0, 0)
+
+
+def fit_encoded_image(
+    data: bytes,
+    media_type: str,
+    settings: ImageTransferSettings,
+    *,
+    edge_cap: int | None = None,
+) -> TransferredImage:
+    """Pass an encoded image through when it fits, else re-encode it as a scaled PNG.
+
+    ``media_type`` is the caller's already-verified type of ``data``. Bytes whose header
+    cannot be parsed but that are within the byte bound pass through unchanged (their size is
+    recorded as 0x0: the bytes were never decoded); bytes that would need re-encoding must decode.
+    """
+
+    original_sha256 = hashlib.sha256(data).hexdigest()
+    cap = settings.max_edge_px if edge_cap is None else min(settings.max_edge_px, edge_cap)
+    try:
+        with Image.open(io.BytesIO(data)) as opened:
+            original_width, original_height = opened.size
+            if (
+                len(data) <= settings.max_transfer_bytes
+                and max(original_width, original_height) <= cap
+            ):
+                return TransferredImage(
+                    data,
+                    media_type,
+                    original_width,
+                    original_height,
+                    ImageTransferRecord(
+                        original_sha256,
+                        len(data),
+                        original_width,
+                        original_height,
+                        original_sha256,
+                        len(data),
+                        original_width,
+                        original_height,
+                    ),
+                )
+            icc = opened.info.get("icc_profile")
+            icc_profile = icc if isinstance(icc, bytes) else None
+            with ImageOps.exif_transpose(opened) as oriented:
+                has_alpha = "A" in oriented.getbands() or "transparency" in oriented.info
+                mode = "RGBA" if has_alpha else "RGB"
+                converted = oriented.convert(mode)
+    except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError):
+        if len(data) <= settings.max_transfer_bytes:
+            return TransferredImage(data, media_type, 0, 0, _opaque_record(data))
+        raise ImageTransferError(
+            "image could not be decoded for transfer", code=IMAGE_TRANSFER_UNDECODABLE
+        ) from None
+    try:
+        fitted = fit_decoded(
+            converted,
+            settings,
+            encode=lambda candidate: encode_png(candidate, icc_profile=icc_profile),
+            edge_cap=edge_cap,
+        )
+    finally:
+        converted.close()
+    return TransferredImage(
+        fitted.data,
+        "image/png",
+        fitted.width,
+        fitted.height,
+        ImageTransferRecord(
+            original_sha256,
+            len(data),
+            original_width,
+            original_height,
+            hashlib.sha256(fitted.data).hexdigest(),
+            len(fitted.data),
+            fitted.width,
+            fitted.height,
+        ),
+    )

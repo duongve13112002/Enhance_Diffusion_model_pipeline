@@ -249,7 +249,9 @@ class ClaudeVisualVerifierTransport:
 
 
 # Decision 236 trigger (a) allowlist: the local verifier answered nothing usable.
-# Input, prompt and binding errors are not local VLM failures and never escalate.
+# Input, prompt and binding errors are not local VLM failures and never escalate. A request the
+# Claude client refused locally (``claude_request_refused``, for example an image that cannot be
+# fitted to the transfer bound) is deliberately absent: it says nothing about the local VLM.
 _LOCAL_FAILURE_CODES = frozenset(
     {
         "visual_verifier_unavailable",
