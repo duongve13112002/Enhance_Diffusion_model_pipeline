@@ -309,7 +309,9 @@ def test_the_identity_caps_refuse_invalid_values(updates: dict[str, Any], messag
 # --- the block, the profiles and the digest -------------------------------------------------------
 
 
-@pytest.mark.parametrize("section", ["deadlines", "store", "admission", "roster_style"])
+@pytest.mark.parametrize(
+    "section", ["deadlines", "store", "admission", "roster_style", "reference_send"]
+)
 def test_the_pipeline_block_requires_every_section(section: str) -> None:
     pipeline = load_runtime_settings("configs/dev.yaml", ROOT).settings.generation_pipeline
     assert pipeline is not None

@@ -119,6 +119,11 @@ class ScriptedStages:
     ) -> None:
         self.settings = settings
         self.reference_limit = reference_limit
+        # Labelled double: the reference family a real runtime names for a self-hosted
+        # generator; None keeps references as they are (hosted generator).
+        self.reference_family: str | None = None
+        # The real runtime decodes references up to the client ceiling, not the candidate bound.
+        self.reference_max_pixels: int | None = None
         self.transport = transport or ScriptedTransport()
         self.judge = judge or ScriptedJudge()
         self.retrieval_client_factory = retrieval_client_factory
@@ -181,8 +186,9 @@ class ScriptedStages:
             identity=dict(client.identity),
             reference_limit=self.reference_limit,
             candidate_max_pixels=client.request.max_pixels,
-            reference_max_pixels=client.request.max_pixels,
+            reference_max_pixels=self.reference_max_pixels or client.request.max_pixels,
             seed_range=(client.request.seed_minimum(), client.request.max_seed),
+            reference_family=self.reference_family,
         )
 
     def plan_calls(self, generator_id: str, n: int, seed: int | None) -> tuple[GenerationCall, ...]:

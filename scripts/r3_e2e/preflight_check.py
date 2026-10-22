@@ -73,7 +73,8 @@ from image_correction.concept_selection_schema import (
     assets_outside_pick,
     parse_record,
 )
-from image_correction.config import load_runtime_settings
+from image_correction.config import GenerationReferenceSendSettings, load_runtime_settings
+from image_correction.generation_reference_send import reference_send_problem
 from image_correction.generation_references import reference_trim_problem
 from image_correction.knowledge_contracts import (
     AssertionPayload,
@@ -306,6 +307,8 @@ class ProfileView:
     verifier_model: str
     arm: ArmView | None = None
     route_a: RouteAProfile | None = None
+    # The profile's `generation_pipeline.reference_send` block (`None`: not declared).
+    reference_send: GenerationReferenceSendSettings | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -566,6 +569,7 @@ def check_references(
     terminal: Mapping[str, Any],
     lookup: AssetLookup,
     expected_concepts: Sequence[str],
+    reference_send: GenerationReferenceSendSettings | None = None,
 ) -> dict[str, Any]:
     record = _need_type(job, dict, "record")
     retrieval = _need_type(record, dict, "retrieval")
@@ -598,6 +602,27 @@ def check_references(
         "references_sent": len(sent),
         "dropped": drops,
     }
+    # A job from before the send plan has no record; one that has it must bind the bundle's
+    # assets to the sent (downscaled) bytes and the closed reasons of the references left out.
+    send = record.get("reference_send")
+    if send is None:
+        detail["reference_send"] = "absent"
+    else:
+        send_problem = reference_send_problem(send, sent, reference_send)
+        if send_problem is not None:
+            raise _CheckError("reference_send_invalid", problem=send_problem, **detail)
+        detail["reference_send"] = {
+            "sha256": send["sha256"],
+            "family": send["family"],
+            "transmitted": send["transmitted"],
+            "sent": len(send["sent"]),
+            "downscaled": sum(1 for item in send["sent"] if item["downscaled"]),
+            "dropped": [
+                {"reference_asset_id": item["reference_asset_id"], "reason": item["reason"]}
+                for item in send["dropped"]
+            ],
+            "judged_against": send["judged_against"],
+        }
     # The record names a concept (keyword id) only on a dropped allocation; `sent` lists asset
     # ids alone, so a concept whose asset was sent is not provable as matched today.
     ttl = _bundle_ttl_detail(retrieval, drops)
@@ -1212,7 +1237,9 @@ def evaluate(
     except _CheckError as failure:
         findings.append(Finding("record", failure.code, failure.detail))
     runners: dict[str, Callable[[], dict[str, Any]]] = {
-        "references": lambda: check_references(job, terminal, lookup, config.expected_concepts),
+        "references": lambda: check_references(
+            job, terminal, lookup, config.expected_concepts, profile.reference_send
+        ),
         "prompt": lambda: check_prompt(job, config),
         "verifier": lambda: check_verifier(job, job_dir, config, profile),
         "arm_window": lambda: check_arm_window(job, resolved_kind, profile),
@@ -1371,6 +1398,9 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         verification.model_id,
         arm_view(resolved),
         route_a_profile(resolved),
+        None
+        if resolved.settings.generation_pipeline is None
+        else resolved.settings.generation_pipeline.reference_send,
     )
     return view, resolved
 

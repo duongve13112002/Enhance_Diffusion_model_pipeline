@@ -1795,6 +1795,15 @@ generation_pipeline:
     flux2: image_n
     qwen_image: qwen_angle
     gemini: image_n
+  # R3-GEN-REF-DOWNSCALE: a reference reaches a self-hosted generator as the correction path sends
+  # it (reference_downscale: Lanczos, never cropped or upscaled). max_pixels must not exceed the
+  # generator listener's source_max_pixels (a test checks every committed profile).
+  reference_send:
+    max_pixels: 1048576
+    size_multiple: 16
+    max_decode_pixels: 16777216
+    max_aspect_error: 0.02
+    size_policy: per_reference
   # GEN-CORRECT (R-008, R-165): optional correction of the selected candidate after
   # generation, with the job's own ledger and frozen reference bundle (no second plan or
   # retrieval). mode off runs generation alone (Q-3: run it alone first); after_generation also

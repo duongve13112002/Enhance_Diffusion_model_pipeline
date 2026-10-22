@@ -125,7 +125,11 @@ from .qwen_prompt_contract import (
     require_supported_condition_transport,
     require_supported_qwen_prompt_mapping,
 )
-from .reference_generation import REFERENCE_TOTAL_PIXELS_LIMIT, REFERENCE_WIRE_MAX_IMAGES
+from .reference_generation import (
+    REFERENCE_IMAGE_PIXELS_LIMIT,
+    REFERENCE_TOTAL_PIXELS_LIMIT,
+    REFERENCE_WIRE_MAX_IMAGES,
+)
 from .resource_admission import check_warm_binding
 from .resource_envelope import GIB_BYTES
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
@@ -9036,6 +9040,47 @@ class GenerationRosterStyleSettings(FrozenConfigModel):
         return value
 
 
+class GenerationReferenceSendSettings(FrozenConfigModel):
+    """How a retrieved reference is brought to a self-hosted generator's reference bound.
+
+    The same Lanczos downscale the correction path uses (``reference_downscale``, decisions
+    55 and 59): a reference above ``max_pixels``, or whose sides are not multiples of
+    ``size_multiple``, is resized down (never cropped, never upscaled) before it is sent,
+    and the original and the sent size and SHA-256 are recorded. ``max_pixels`` must not
+    exceed the generator listener's own ``source_max_pixels`` (a test checks every committed
+    profile); the range matches the correction cap, ``[size_multiple**2,
+    FLUX_REFERENCE_MAX_PIXELS]``. ``max_decode_pixels`` bounds the decode of one original
+    and ``max_aspect_error`` the relative width/height error the rounding may introduce.
+    ``size_policy`` is the one-size rule for generators whose pipeline forces every reference
+    to the first one's size: ``keep_first_size`` keeps the references, in send order, whose
+    sent size equals the first sent one and drops the others (``reference_size_mismatch``);
+    ``per_reference`` (the regular FLUX generation pipeline encodes each reference at its own
+    size, decision 447) downscales each reference on its own and drops none for its size.
+    """
+
+    max_pixels: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
+    size_multiple: StrictInt = Field(ge=1)
+    max_decode_pixels: StrictInt = Field(ge=1, le=REFERENCE_IMAGE_PIXELS_LIMIT)
+    max_aspect_error: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
+    size_policy: Literal["keep_first_size", "per_reference"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation reference_send must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_range(self) -> Self:
+        if not self.size_multiple**2 <= self.max_pixels <= self.max_decode_pixels:
+            raise ValueError(
+                "generation reference_send needs size_multiple**2 <= max_pixels <= "
+                "max_decode_pixels"
+            )
+        return self
+
+
 class GenerationCorrectionPermissions(FrozenConfigModel):
     """Permissions the generation-to-editing handoff may put into its correction request.
 
@@ -9183,6 +9228,8 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     store: GenerationStoreSettings
     admission: GenerationAdmissionSettings
     roster_style: GenerationRosterStyleSettings
+    # R3-GEN-REF-DOWNSCALE: how a reference reaches a self-hosted generator (required).
+    reference_send: GenerationReferenceSendSettings
     # GEN-CORRECT: absent means correction off (generation alone); omitted from dumps while
     # absent so the settings hash of an undeclared profile stays put.
     correction: GenerationCorrectionSettings | None = Field(
