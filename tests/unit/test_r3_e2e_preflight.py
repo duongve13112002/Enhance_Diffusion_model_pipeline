@@ -1977,3 +1977,130 @@ def test_arm_view_refuses_a_manifest_that_does_not_match_its_pin() -> None:
         pf.arm_view(resolved_with(arm_439(job_manifest_sha256="0" * 64)))
     with pytest.raises(ToolError, match="arm_manifest_unreadable"):
         pf.arm_view(resolved_with(arm_439(job_manifest_path="configs/evaluation/none.json")))
+
+
+# --- R3-GEN-REF-DOWNSCALE: the sent (downscaled) bytes are bound in the job record ---------------
+
+
+def with_send(job: dict[str, Any], *, width: int = 1600, height: int = 1200) -> dict[str, Any]:
+    """Give the good job the ``reference_send`` its one sent asset (ASSET_A) would record."""
+
+    from image_correction.generation_reference_send import plan_reference_send
+    from tests.unit.test_generation_reference_send import SEND, encode, gradient, record
+
+    data = encode(gradient(width, height))
+    made = record(1, data, width, height).model_copy(update={"reference_asset_id": ASSET_A})
+    plan = plan_reference_send([made], {made.blob_id: data}, SEND, family="flux2")
+    job["record"]["reference_send"] = {**plan.document, "transmitted": True}
+    return job["record"]["reference_send"]
+
+
+def test_a_recorded_send_plan_is_reported_and_an_older_job_without_one_still_passes(
+    tmp_path: Path,
+) -> None:
+    job = good_job()
+    verdict = run(make_tree(tmp_path / "old", job, good_terminal(job)))
+    assert verdict["checks"]["references"]["detail"]["reference_send"] == "absent"
+    job = good_job()
+    with_send(job)
+    verdict = run(make_tree(tmp_path / "new", job, good_terminal(job)))
+    assert verdict["verdict"] == "PASS"
+    detail = verdict["checks"]["references"]["detail"]["reference_send"]
+    assert detail["downscaled"] == 1 and detail["judged_against"] == "original"
+
+
+@pytest.mark.parametrize(
+    ("tamper", "problem"),
+    [
+        (lambda s: s["sent"][0].update(sent_sha256="f" * 64), "reference_send_digest_mismatch"),
+        (lambda s: s.update(judged_against="sent"), "reference_send_digest_mismatch"),
+        (lambda s: s.pop("transmitted"), "reference_send_malformed"),
+        (lambda s: s["sent"].append(dict(s["sent"][0])), "reference_send_digest_mismatch"),
+    ],
+)
+def test_a_tampered_send_record_is_refused(tmp_path: Path, tamper: Any, problem: str) -> None:
+    job = good_job()
+    tamper(with_send(job))
+    verdict = run(make_tree(tmp_path, job, good_terminal(job)))
+    assert ("references", "reference_send_invalid") in codes(verdict)
+    failure = next(item for item in verdict["failures"] if item["code"] == "reference_send_invalid")
+    assert failure["detail"]["problem"] == problem
+
+
+def test_a_send_record_that_does_not_account_for_the_bundles_assets_is_refused(
+    tmp_path: Path,
+) -> None:
+    from image_correction.generation_reference_send import reference_send_problem
+
+    job = good_job()
+    send = with_send(job)
+    assert reference_send_problem(send, [ASSET_A]) is None
+    assert reference_send_problem(send, [ASSET_A, ASSET_B]) == "reference_send_assets_mismatch"
+    assert reference_send_problem(send, [ASSET_B]) == "reference_send_assets_mismatch"
+    job["record"]["retrieval"]["reference_trim"] = reference_trim_record(
+        bundle_sha256=REAL_TRIM["bundle_sha256"], limit=4, sent=[ASSET_B], allocations=[]
+    )
+    verdict = run(make_tree(tmp_path, job, good_terminal(job)))
+    assert ("references", "reference_send_invalid") in codes(verdict)
+
+
+def test_a_send_record_with_a_size_above_its_cap_or_two_sizes_is_refused() -> None:
+    from image_correction.generation_reference_send import _digest, reference_send_problem
+
+    job = good_job()
+    send = with_send(job)
+
+    def resealed(**changes: Any) -> dict[str, Any]:
+        copied = copy.deepcopy(send)
+        copied.update(changes)
+        body = {k: v for k, v in copied.items() if k not in {"sha256", "transmitted"}}
+        copied["sha256"] = _digest(body)
+        return copied
+
+    assert (
+        reference_send_problem(resealed(max_pixels=1_000), [ASSET_A]) == "reference_send_over_cap"
+    )
+    two = copy.deepcopy(send["sent"][0])
+    two["roster_index"] = 2
+    two["sent_width"] = 16
+    two["sent_height"] = 16
+    assert (
+        reference_send_problem(resealed(sent=[send["sent"][0], two]), [ASSET_A, ASSET_A])
+        == "reference_send_sizes_differ"
+    )
+    # Two sizes are the point of ``per_reference``; a size-mismatch drop is not (decision 447).
+    assert (
+        reference_send_problem(
+            resealed(sent=[send["sent"][0], two], size_policy="per_reference"), [ASSET_A, ASSET_A]
+        )
+        is None
+    )
+    mismatch = {
+        "source_roster_index": 2,
+        "reference_asset_id": ASSET_B,
+        "original_sha256": "a" * 64,
+        "reason": "reference_size_mismatch",
+    }
+    assert (
+        reference_send_problem(
+            resealed(dropped=[mismatch], size_policy="per_reference"), [ASSET_A, ASSET_B]
+        )
+        == "reference_send_reason_unknown"
+    )
+    assert reference_send_problem(resealed(dropped=[mismatch]), [ASSET_A, ASSET_B]) is None
+    assert reference_send_problem(resealed(size_policy="send_none"), [ASSET_A]) == (
+        "reference_send_malformed"
+    )
+    odd = copy.deepcopy(send["sent"][0])
+    odd["sent_width"] = odd["sent_width"] - 1
+    assert reference_send_problem(resealed(sent=[odd]), [ASSET_A]) == "reference_send_over_cap"
+    unknown = {
+        "source_roster_index": 1,
+        "reference_asset_id": ASSET_B,
+        "original_sha256": "a" * 64,
+        "reason": "because",
+    }
+    assert (
+        reference_send_problem(resealed(dropped=[unknown]), [ASSET_A, ASSET_B])
+        == "reference_send_reason_unknown"
+    )

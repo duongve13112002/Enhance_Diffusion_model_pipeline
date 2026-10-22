@@ -74,6 +74,7 @@ from image_correction.concept_selection_schema import (
     parse_record,
 )
 from image_correction.config import load_runtime_settings
+from image_correction.generation_reference_send import reference_send_problem
 from image_correction.generation_references import reference_trim_problem
 from image_correction.knowledge_contracts import (
     AssertionPayload,
@@ -598,6 +599,27 @@ def check_references(
         "references_sent": len(sent),
         "dropped": drops,
     }
+    # A job from before the send plan has no record; one that has it must bind the bundle's
+    # assets to the sent (downscaled) bytes and the closed reasons of the references left out.
+    send = record.get("reference_send")
+    if send is None:
+        detail["reference_send"] = "absent"
+    else:
+        send_problem = reference_send_problem(send, sent)
+        if send_problem is not None:
+            raise _CheckError("reference_send_invalid", problem=send_problem, **detail)
+        detail["reference_send"] = {
+            "sha256": send["sha256"],
+            "family": send["family"],
+            "transmitted": send["transmitted"],
+            "sent": len(send["sent"]),
+            "downscaled": sum(1 for item in send["sent"] if item["downscaled"]),
+            "dropped": [
+                {"reference_asset_id": item["reference_asset_id"], "reason": item["reason"]}
+                for item in send["dropped"]
+            ],
+            "judged_against": send["judged_against"],
+        }
     # The record names a concept (keyword id) only on a dropped allocation; `sent` lists asset
     # ids alone, so a concept whose asset was sent is not provable as matched today.
     ttl = _bundle_ttl_detail(retrieval, drops)

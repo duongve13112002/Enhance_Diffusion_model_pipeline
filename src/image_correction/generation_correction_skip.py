@@ -32,6 +32,7 @@ CORRECTION_UNLIFTABLE_CAPS: Final = frozenset(
         "n_incomplete",
         "retrieval_unavailable",
         "reference_not_assignable",
+        "reference_send_dropped",
         "references_not_verified",
         "reference_verification_unavailable",
         "merged_vlm_unavailable",

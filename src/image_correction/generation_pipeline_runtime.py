@@ -420,6 +420,7 @@ class ProductionGenerationStages:
             candidate_max_pixels=binding.candidate_max_pixels,
             reference_max_pixels=binding.reference_max_pixels,
             cloud=binding.gemini is not None,
+            reference_family=None if binding.gemini is not None else binding.family,
             seed_range=(
                 None
                 if binding.request is None

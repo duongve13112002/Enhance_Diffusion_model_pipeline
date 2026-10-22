@@ -136,6 +136,13 @@ from image_correction.generation_planning import (
     generation_prompt_envelope,
     is_trusted_generation_ledger,
 )
+from image_correction.generation_reference_send import (
+    CAP_REFERENCE_SEND_DROPPED,
+    ReferenceSendBindingError,
+    ReferenceSendPlan,
+    plan_reference_send,
+    verify_sent_bytes,
+)
 from image_correction.generation_reference_verification import (
     ReferenceVerificationResult,
     apply_reference_verdicts,
@@ -729,6 +736,10 @@ class GeneratorLimits:
     # Inclusive seed bounds of a self-hosted generator (decision 295 F3 ``new_seed``); None
     # when unknown, which leaves a fresh-seed reseed round unplanned.
     seed_range: tuple[int, int] | None = None
+    # The family of a self-hosted generator that takes references (``flux2`` or
+    # ``qwen_image``): the orchestrator brings a reference to that family's bound before it is
+    # sent (R3-GEN-REF-DOWNSCALE). None: references travel as they are (hosted generator).
+    reference_family: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3126,6 +3137,16 @@ class GenerationPipelineService:
         references: tuple[GenerationReferenceRecord, ...] = (
             () if bundle is None else bundle.references
         )
+        # R3-GEN-REF-DOWNSCALE: a self-hosted generator receives each reference brought to its
+        # bound (the correction path's downscale), so the roster below names exactly what is sent.
+        reference_plan: ReferenceSendPlan | None = None
+        if references and limits.reference_family is not None:
+            reference_plan = await self._plan_reference_send(
+                run, limits.reference_family, references, images, resume
+            )
+            references = reference_plan.records
+            if reference_plan.dropped:
+                run.caps.add(CAP_REFERENCE_SEND_DROPPED)
 
         resumed_prompt = resume is not None and resume.prompt is not None
         prompt: PromptOutcome
@@ -3166,7 +3187,17 @@ class GenerationPipelineService:
                 await self._store_prompt(run, prompt)
         if len(sent_records) > limits.reference_limit:
             raise StageFailureError("reference_limit_exceeded")
-        sent_images = tuple(images[item.blob_id] for item in sent_records)
+        sent_images: tuple[bytes, ...]
+        if reference_plan is not None and send:
+            sent_images = reference_plan.payloads
+            try:
+                verify_sent_bytes(reference_plan, sent_images)
+            except ReferenceSendBindingError:
+                raise StageFailureError("reference_send_binding_mismatch") from None
+        else:
+            sent_images = tuple(images[item.blob_id] for item in sent_records)
+        if reference_plan is not None:
+            run.record["reference_send"]["transmitted"] = send
 
         if entry != "verifying":
             await self._advance(run, GenerationJobState.GENERATING)
@@ -3187,7 +3218,12 @@ class GenerationPipelineService:
         items: tuple[GenerationReferenceItem, ...] = ()
         if sent_records:
             assert bundle is not None
-            sent_bundle = bundle
+            # Acceptance judges the ORIGINAL bytes of the references that were sent.
+            sent_bundle = (
+                bundle
+                if reference_plan is None
+                else bundle.model_copy(update={"references": tuple(sent_records)})
+            )
             items, unassignable = reference_items(
                 sent_bundle,
                 images,
@@ -3255,6 +3291,45 @@ class GenerationPipelineService:
             await self._conclude(pending, selection)
             return
         await self._await_selection(pending)
+
+    async def _plan_reference_send(
+        self,
+        run: _Run,
+        family: str,
+        references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+        resume: _ResumePoint | None,
+    ) -> ReferenceSendPlan:
+        """Plan and record what the generator receives; a resumed job must plan the same.
+
+        The plan is deterministic in the stored original bytes and the profile block, so a
+        stored record must re-derive to the same digest. A job stored before the record
+        existed has none: it is refused when its stored prompt names a reference that would
+        now be left out, or when it already holds candidates made from references that would
+        now change.
+        """
+
+        try:
+            plan = await asyncio.to_thread(
+                plan_reference_send,
+                references,
+                images,
+                self._settings.reference_send,
+                family=family,
+            )
+        except ReferenceSendBindingError:
+            raise StageFailureError("reference_send_binding_mismatch") from None
+        stored = run.record.get("reference_send")
+        if resume is not None:
+            if isinstance(stored, Mapping):
+                if stored.get("sha256") != plan.sha256:
+                    raise StageFailureError("reference_send_changed")
+            elif resume.prompt is not None and (
+                plan.dropped or (bool(run.candidates) and plan.downscaled)
+            ):
+                raise StageFailureError("reference_send_unrecorded")
+        run.record["reference_send"] = {**plan.document, "transmitted": False}
+        return plan
 
     async def _generate_without_planner(self, run: _Run, limits: GeneratorLimits) -> NoReturn:
         """E3, planner down: no ledger exists, so retrieval, enhancement and verification
