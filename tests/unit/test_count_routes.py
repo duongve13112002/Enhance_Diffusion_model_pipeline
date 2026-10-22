@@ -636,7 +636,9 @@ def _generation_route(report: Any, **changes: Any) -> QualifiedCountRoute:
 
 def test_an_attested_generation_count_passes_on_the_qualified_route() -> None:
     _, report = _verdict(None)
-    gate = GenerationCountGate("qualified_route", "vlm", _generation_route(report))
+    gate = GenerationCountGate(
+        "qualified_route", "vlm", _generation_route(report), attesting_providers=("local",)
+    )
     verdict, _ = _verdict(gate)
     assert verdict.passed and verdict.count_basis == "qualified_route"
     assert verdict.count_unattested == 0
@@ -647,7 +649,7 @@ def test_an_attested_generation_count_passes_on_the_qualified_route() -> None:
     [
         (None, (COUNT_ROUTE_NOT_ATTESTED, COUNT_ROUTE_NONE)),
         (CLOSED_COUNT_GATE, (COUNT_ROUTE_NOT_ATTESTED, COUNT_ROUTE_NONE)),
-        (GenerationCountGate("qualified_route", "vlm"),
+        (GenerationCountGate("qualified_route", "vlm", attesting_providers=("local",)),
          (COUNT_ROUTE_NOT_ATTESTED, COUNT_ROUTE_UNQUALIFIED)),
         ("other_model", (COUNT_ROUTE_NOT_ATTESTED,)),
         ("other_revision", (COUNT_ROUTE_NOT_ATTESTED,)),
@@ -676,6 +678,7 @@ def test_an_unattested_generation_count_is_unverifiable_never_satisfied(
             "qualified_route",
             "sam" if gate == "other_route" else "vlm",
             _generation_route(report, **route_changes[gate]),
+            attesting_providers=("local",),
         )
     verdict, _ = _verdict(gate)
     assert not verdict.passed
@@ -697,7 +700,7 @@ def _count_key() -> str:
 
 
 def test_verifier_status_keeps_the_verifiers_status_and_labels_the_basis() -> None:
-    gate = GenerationCountGate("verifier_status", "none")
+    gate = GenerationCountGate("verifier_status", "none", attesting_providers=("local",))
     verdict, _ = _verdict(gate)
     assert verdict.passed and verdict.count_basis == "verifier_status_unqualified"
     violated, _ = _verdict(gate, {_count_key(): DIFFERENT})
@@ -706,7 +709,9 @@ def test_verifier_status_keeps_the_verifiers_status_and_labels_the_basis() -> No
 
 def test_a_violated_count_stays_violated_under_any_gate() -> None:
     _, report = _verdict(None)
-    gate = GenerationCountGate("qualified_route", "vlm", _generation_route(report))
+    gate = GenerationCountGate(
+        "qualified_route", "vlm", _generation_route(report), attesting_providers=("local",)
+    )
     verdict, _ = _verdict(gate, {_count_key(): DIFFERENT})
     assert not verdict.passed and verdict.violated_count == 1 and verdict.count_unattested == 0
 
@@ -717,6 +722,9 @@ def test_a_violated_count_stays_violated_under_any_gate() -> None:
         {"enforcement": "off", "route": "vlm"},
         {"enforcement": "qualified_route", "route": "gemini"},
         {"enforcement": "qualified_route", "route": "none", "qualification": "forged"},
+        {"enforcement": "qualified_route", "route": "vlm", "attesting_providers": ["local"]},
+        {"enforcement": "qualified_route", "route": "vlm", "attesting_providers": None},
+        {"enforcement": "qualified_route", "route": "vlm", "attesting_providers": (1,)},
     ],
 )
 def test_the_gate_is_validated(arguments: dict[str, Any]) -> None:
@@ -724,7 +732,14 @@ def test_the_gate_is_validated(arguments: dict[str, Any]) -> None:
         _, report = _verdict(None)
         arguments = arguments | {"qualification": _generation_route(report)}
     with pytest.raises(GenerationAcceptanceError, match="count_gate_invalid"):
-        GenerationCountGate(**arguments)
+        GenerationCountGate(**({"attesting_providers": ()} | arguments))
+
+
+def test_the_attesting_list_has_no_default_so_an_omitted_list_cannot_attest() -> None:
+    # R1 P3: ``None`` used to mean "unrestricted" (fail open); the field is now required.
+    with pytest.raises(TypeError, match="attesting_providers"):
+        GenerationCountGate("qualified_route", "vlm")  # type: ignore[call-arg]
+    assert CLOSED_COUNT_GATE.attesting_providers == ()
 
 
 def test_a_verdict_never_claims_an_unattested_count_without_its_basis() -> None:
@@ -784,6 +799,7 @@ def test_generation_never_attests_under_the_claude_route(revision: str) -> None:
             model_id="claude-haiku-5-5",
             kinds=(QualifiedKind("total", prompt_revision, 9),),
         ),
+        attesting_providers=("local", "claude"),
     )
     verdict, _ = _verdict(gate)
     assert not verdict.passed

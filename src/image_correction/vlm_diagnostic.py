@@ -108,6 +108,7 @@ from image_correction.verification_contracts import (
     VerificationValidationContext,
 )
 from image_correction.vlm_prompts import ImageManifestEntry
+from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 from image_correction.vlm_runtime import VlmStageRole
 
 # Artifact-bound: the SDK release whose request surface this client was checked against.
@@ -1497,7 +1498,9 @@ def run_qwen_stage(
     result = DiagnosticStageResult(
         case_id=case_id,
         arm=arm,
-        provider="qwen",
+        # Decision 456: the OpenAI-compatible family is ``local`` whatever model it serves (the
+        # model field names it); the retired ``qwen`` is never written by a new record.
+        provider=PROVIDER_LOCAL,
         model=model,
         stage_role=request.stage_role,
         stage_name=request.stage_name,

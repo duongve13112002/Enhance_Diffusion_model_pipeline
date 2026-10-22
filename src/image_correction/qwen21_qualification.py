@@ -548,6 +548,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "visual_verifier.py",
     "verifier_attestation.py",
     "vlm_provider_ids.py",
+    "vlm_served_identity.py",
     "vlm_evidence.py",
     "vlm_prompts.py",
     "vlm_runtime.py",

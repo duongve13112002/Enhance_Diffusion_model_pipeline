@@ -371,7 +371,12 @@ def test_the_route_a_block_takes_the_two_current_ids_and_refuses_the_retired_one
             GenerationConceptSelectionSettings.model_validate(
                 {**route_a_block(), "provider_id": retired}
             )
-    with pytest.raises(ValidationError):
+    # ``gemini`` is in the registry vocabulary but route A has no Gemini provider yet (S2): the
+    # refusal must name the route-A vocabulary, not fail for an unrelated reason.
+    with pytest.raises(
+        ValidationError,
+        match=r"concept_selection\.provider_id must be one of \('claude', 'local'\)",
+    ):
         GenerationConceptSelectionSettings.model_validate(
             {**route_a_block(), "provider_id": "gemini"}
         )

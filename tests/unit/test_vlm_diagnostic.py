@@ -1091,7 +1091,7 @@ def test_qwen_arm_records_failures_and_validation(tmp_path: Path) -> None:
     assert truncated.raw_text == '{"a":'
     record = read_record(truncated.evidence_path)
     assert record["request_settings"]["thinking_budget_tokens"] == 1024
-    assert record["provider"] == "qwen" and record["paid_call_dispatched"] is False
+    assert record["provider"] == "local" and record["paid_call_dispatched"] is False
     mismatch = run_qwen_stage(
         qwen(valid_payload(), model="other"), request, case_id="c", arm="qwen_thinking_on", **common
     )

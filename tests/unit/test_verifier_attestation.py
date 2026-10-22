@@ -279,19 +279,25 @@ def _drifted(report: Any, provider: str) -> Any:
 
 def test_a_qualified_local_report_attests_the_control_case() -> None:
     _, ledger, _, report, observation, row_id = _count_case()
-    gate = GenerationCountGate("qualified_route", "vlm", _route_of(report, "local"))
+    gate = GenerationCountGate(
+        "qualified_route", "vlm", _route_of(report, "local"), attesting_providers=LISTED
+    )
 
     assert _count_row_attested(gate, ledger, row_id, observation, report.provenance) is True
 
 
-@pytest.mark.parametrize("provider", ["gemini", "Qwen", "Local", "claude "])
-def test_a_report_of_a_provider_without_a_rule_never_attests_even_under_a_matching_route(
+@pytest.mark.parametrize("provider", ["gemini", "Qwen", "Local", "claude ", "claude", "claude-api"])
+def test_a_report_of_a_provider_that_may_not_attest_never_attests_even_under_a_matching_route(
     provider: str,
 ) -> None:
     _, ledger, _, report, observation, row_id = _count_case()
     # The qualification names this very provider and model, and the gate's own flag says "may
-    # attest": only the table stands between the report and an attestation.
-    gate = GenerationCountGate("qualified_route", "vlm", _route_of(report, provider))
+    # attest": only the table and the profile's list (``LISTED`` = local) stand between the
+    # report and an attestation. ``claude`` has a verifier rule but is not listed; ``claude-api``
+    # is its retired spelling and never lists either.
+    gate = GenerationCountGate(
+        "qualified_route", "vlm", _route_of(report, provider), attesting_providers=LISTED
+    )
     provenance = _drifted(report, provider).provenance
 
     assert gate.verifier_may_attest is True
@@ -329,7 +335,9 @@ def test_a_report_of_an_unnamed_provider_is_refused_at_the_verdict_binding(provi
     from tests.unit.generation_acceptance_doubles import JOB_ID
 
     _, ledger, candidate, report, _, _ = _count_case()
-    gate = GenerationCountGate("qualified_route", "vlm", _route_of(report, "local"))
+    gate = GenerationCountGate(
+        "qualified_route", "vlm", _route_of(report, "local"), attesting_providers=LISTED
+    )
 
     verdict = judge_candidate(
         job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=gate

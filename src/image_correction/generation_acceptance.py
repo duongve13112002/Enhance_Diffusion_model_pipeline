@@ -36,6 +36,7 @@ import re
 import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from enum import IntEnum
 from typing import TYPE_CHECKING, Final, Literal, Protocol
 
@@ -236,23 +237,18 @@ class GenerationCountGate:
     qualification: QualifiedCountRoute | None = None
     verifier_may_attest: bool = True
     primary_claude_arm: bool = False
-    # The profile's ``verification.attesting_providers``. Production always passes it; ``None`` is
-    # a direct construction (tests, tools) that relies on ``verifier_may_attest`` alone. When set,
-    # the report's own provider must also be listed (defence in depth, decision 457).
-    attesting_providers: tuple[str, ...] | None = None
+    # The profile's ``verification.attesting_providers`` (decision 457), required with no default:
+    # the report's own provider must be listed, so an omitted list can never attest by silence.
+    # Empty = nobody. Keyword-only so the positional route and qualification arguments stay.
+    attesting_providers: tuple[str, ...] = dataclass_field(kw_only=True)
 
     def __post_init__(self) -> None:
         if (
             self.enforcement not in ("qualified_route", "verifier_status")
             or type(self.verifier_may_attest) is not bool
             or type(self.primary_claude_arm) is not bool
-            or (
-                self.attesting_providers is not None
-                and (
-                    type(self.attesting_providers) is not tuple
-                    or not all(type(item) is str for item in self.attesting_providers)
-                )
-            )
+            or type(self.attesting_providers) is not tuple
+            or not all(type(item) is str for item in self.attesting_providers)
             or (not self.verifier_may_attest and self.enforcement != "qualified_route")
         ):
             # A verifier that may not attest cannot decide a COUNT row by its own status either.
@@ -275,7 +271,7 @@ class GenerationCountGate:
 
 # Fail closed: no configured gate is a qualified route with no bound report.
 CLOSED_COUNT_GATE: GenerationCountGate = GenerationCountGate(
-    enforcement="qualified_route", route="none"
+    enforcement="qualified_route", route="none", attesting_providers=()
 )
 
 
@@ -304,10 +300,7 @@ def _count_row_attested(
         # application has a verifier for, whatever flag the gate was built with. Whether the
         # profile lets that provider attest is the gate's flag (``attesting_providers``).
         or verifier_provider_rule(provenance.verifier_provider_id) is None
-        or (
-            gate.attesting_providers is not None
-            and not may_attest(provenance.verifier_provider_id, gate.attesting_providers)
-        )
+        or not may_attest(provenance.verifier_provider_id, gate.attesting_providers)
         or qualification is None
         or qualification.route_kind != gate.route
     ):

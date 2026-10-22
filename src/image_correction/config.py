@@ -177,6 +177,11 @@ from .vlm_selection import (
     VlmSelectionSettings,
     require_vision_registry_identity,
 )
+from .vlm_served_identity import (
+    IDENTITY_MISMATCH_CODE,
+    ServedModelExpectation,
+    served_text_matches,
+)
 
 MAX_CONFIG_BYTES = 262_144
 # Safety-bound: cap YAML container nesting, including paths through aliases,
@@ -190,7 +195,10 @@ MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
 _VLM_DIAGNOSTIC_PROFILE_DIRECTORY = "configs/evaluation"
 # Vision keys added after profiles were written (R2 WP12-A2); absent means null. The warm
 # footprint is null unless the execution warm pool is on, and then it is required.
-_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint"})
+_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint", "served_model"})
+# Parser-bound: the declared shape of a served model's source (owner/name, 40-hex revision).
+_DECLARED_REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+_DECLARED_REVISION = re.compile(r"[0-9a-f]{40}")
 # Safety-bound (section 6): the digest/CLI record of offline loading, read by
 # generation_listener_digest and the SAM 3 bootstrap in cli. Evidence that bound the former
 # profile keys records these values. The loaders do not read it: each hard-wires
@@ -1392,6 +1400,12 @@ class VisionSettings(FrozenConfigModel):
     warm_footprint: WarmFootprintSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R3-VLM-NEUTRAL R2: the admin's pinned expectation of a vLLM or SGLang model. Absent means
+    # the registry rule (the one registered Qwen3.5-2B identity); present, every field of the
+    # block is required. Omitted from the dump while absent so existing profiles keep their digest.
+    served_model: ServedModelExpectation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -1459,6 +1473,9 @@ class VisionSettings(FrozenConfigModel):
     def validate_weight_identity(self) -> VisionSettings:
         """Bind each runtime to the one Qwen3.5-2B identity it can serve (N038)."""
 
+        if self.served_model is not None:
+            # First: a llama.cpp or managed block must be refused before the GGUF branch returns.
+            self.served_model.require_fits(self.runtime, self.deployment_mode)
         expected_format = RUNTIME_WEIGHT_FORMAT[self.runtime]
         if self.required_weight_format != expected_format:
             if self.runtime == "llama_cpp":
@@ -1477,11 +1494,41 @@ class VisionSettings(FrozenConfigModel):
             raise ValueError(f"{self.runtime} requires an explicit weight_quantization")
         if self.quantization_variant is not None:
             raise ValueError("the safetensors identity has no GGUF quantization variant")
+        if self.served_model is not None:
+            return self._validate_served_model()
         if (
             self.artifact_repository != QWEN35_2B_SAFETENSORS_REPOSITORY
             or self.artifact_revision != QWEN35_2B_SAFETENSORS_REVISION
         ):
             raise ValueError("the safetensors identity must name the pinned repository revision")
+        return self
+
+    def _validate_served_model(self) -> VisionSettings:
+        """R3-VLM-NEUTRAL R2: the admin pins the served model instead of the 2B registry entry.
+
+        The repository and revision are the admin's declared claim (the runtime cannot prove
+        them; ``served_model.artifact_proof`` says so); they must still be present and well-formed.
+        """
+
+        expectation = self.served_model
+        assert expectation is not None
+        if not served_text_matches(expectation.served_model_id, self.model_alias):
+            raise ValueError(
+                f"{IDENTITY_MISMATCH_CODE}: vision.model_alias must equal "
+                "vision.served_model.served_model_id exactly"
+            )
+        if self.artifact_repository is None or not _DECLARED_REPOSITORY.fullmatch(
+            self.artifact_repository
+        ):
+            raise ValueError(
+                "vision.served_model needs a declared artifact_repository of the form owner/name"
+            )
+        if self.artifact_revision is None or not _DECLARED_REVISION.fullmatch(
+            self.artifact_revision
+        ):
+            raise ValueError(
+                "vision.served_model needs a declared artifact_revision of 40 lowercase hex digits"
+            )
         return self
 
     def expected_server_arguments(self) -> tuple[str, ...]:
@@ -10283,8 +10330,22 @@ class RuntimeSettings(FrozenConfigModel):
         self._validate_attesting_providers(selection)
         if selection.provider_id == PROVIDER_LOCAL:
             # The verifier is the host's selected VLM: its id must be a registered VLM
-            # identity (never inferred from a filename or alias).
-            if selection.model_id not in APPROVED_VLM_GGUF_IDENTITIES:
+            # identity, or the exact id the connection's ``served_model`` block pins (never
+            # inferred from a filename or alias). A settings object derived for one role call
+            # carries that role's connection, not the primary one, and its source profile was
+            # validated in full (``role_settings``), so only the underived object checks the id.
+            derived = (info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True
+            primary = self.vision
+            expectation = None if primary is None else primary.served_model
+            if derived:
+                pass
+            elif expectation is not None:
+                if not served_text_matches(expectation.served_model_id, selection.model_id):
+                    raise ValueError(
+                        f"{IDENTITY_MISMATCH_CODE}: verification.model_id must equal "
+                        "vision.served_model.served_model_id exactly"
+                    )
+            elif selection.model_id not in APPROVED_VLM_GGUF_IDENTITIES:
                 raise ValueError(
                     "verification.provider_id local requires verification.model_id to be an "
                     f"approved VLM id: {sorted(APPROVED_VLM_GGUF_IDENTITIES)}"
@@ -10327,10 +10388,15 @@ class RuntimeSettings(FrozenConfigModel):
                 # A settings object derived for one role call swaps in that role's
                 # connection (``role_settings``); the verifier binds the primary connection,
                 # which the validated source profile already checked in full.
-                derived = (info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True
-                if not derived:
+                # A ``served_model`` block replaces the registry identity: the descriptors
+                # are then checked against the declared expectation (any weight format).
+                if not derived and expectation is None:
                     require_vision_registry_identity(vision, selection.model_id)
-                if not derived and self.vlm is not None and vision.required_weight_format == "gguf":
+                if (
+                    not derived
+                    and self.vlm is not None
+                    and (vision.required_weight_format == "gguf" or expectation is not None)
+                ):
                     for descriptor in self.vlm.providers.values():
                         if descriptor.connection == "vision":
                             descriptor.require_supported(vision)
@@ -10770,7 +10836,7 @@ class RuntimeSettings(FrozenConfigModel):
         return self.model_setup
 
     @model_validator(mode="after")
-    def require_configured_qwen_profile(self) -> RuntimeSettings:
+    def require_configured_qwen_profile(self, info: ValidationInfo) -> RuntimeSettings:
         if self.vision is not None and self.vlm is None:
             raise ValueError("vision requires explicit vlm role descriptors; migrate the profile")
         if self.vlm is not None:
@@ -10778,6 +10844,17 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("VLM selection requires an explicit vision profile")
             for connection in self.vlm.connections.values():
                 VisionSettings.model_validate(connection)
+            # A role-derived object swaps the primary connection for the role's own, so only the
+            # underived (fully validated) source profile pairs descriptors with connections.
+            if (info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is not True:
+                for descriptor in self.vlm.providers.values():
+                    descriptor.require_hash_table_declared(
+                        self.vision
+                        if descriptor.connection == "vision"
+                        else VisionSettings.model_validate(
+                            self.vlm.connections[descriptor.connection]
+                        )
+                    )
             enhancement = self.vlm.enhancement
             if (
                 enhancement.mode == "vlm" or enhancement.verify_caller_supplied

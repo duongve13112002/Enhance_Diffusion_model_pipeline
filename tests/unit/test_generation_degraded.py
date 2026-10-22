@@ -488,7 +488,9 @@ async def test_e4_a_spent_budget_makes_no_cloud_call_and_delivers_unverified(
     scripted.transport = ScriptedTransport(answers={"r0": UNCLEAR})
     scripted.escalation_factory = lambda: escalation
     if count_route is not None:
-        scripted.count_gate = GenerationCountGate(enforcement="qualified_route", route=count_route)
+        scripted.count_gate = GenerationCountGate(
+            enforcement="qualified_route", route=count_route, attesting_providers=("local",)
+        )
     job = await finished(service, allow_cloud=True)
     assert job.state is State.NEEDS_REVIEW, job.record
     # The REAL ledger refuses the reservation before any dispatch (B2 fix round 1, F4): the

@@ -205,7 +205,9 @@ def test_neg02_count_requirement_is_judged_with_its_count_text() -> None:
     candidate = generation_candidate()
     # The verifier's own status decides here (decision 317(1) verifier_status); the
     # qualified-route gate is covered in test_count_routes.
-    gate = GenerationCountGate(enforcement="verifier_status", route="vlm")
+    gate = GenerationCountGate(
+        enforcement="verifier_status", route="vlm", attesting_providers=("local",)
+    )
     for statuses, passed in (({key: DIFFERENT}, False), ({}, True)):
         report = make_report(ledger, candidate, original_prompt=prompt, statuses=statuses)
         verdict = judge_candidate(

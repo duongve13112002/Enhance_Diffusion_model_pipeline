@@ -1048,10 +1048,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "evidence-identity",
         "route identity field bound into the count qualification fingerprint",
         "count_qualification.py|ROUTE_VISION_FIELDS",
-        (
-            "config.VisionSettings.required_quantization_bits",
-            "config.VisionSettings.weight_quantization",
-        ),
+        ("config.VisionSettings.required_quantization_bits",),
     ),
     *_exempt(
         "evidence-identity",

@@ -87,7 +87,12 @@ PROMPT, LEDGER = tags_ledger(PROMPT_TAGS)
 GENERATE = "generate"
 # What ``generation_count_gate`` builds for a Claude primary verifier: nothing it reports attests.
 PRIMARY_GATE = GenerationCountGate(
-    "qualified_route", "none", None, verifier_may_attest=False, primary_claude_arm=True
+    "qualified_route",
+    "none",
+    None,
+    verifier_may_attest=False,
+    primary_claude_arm=True,
+    attesting_providers=("local",),
 )
 # The PM contract of ``record["verifier"]`` in job.json: these seven keys on both routes.
 RECORD_KEYS = {
@@ -743,16 +748,25 @@ async def test_a10_haiku_planner_and_haiku_verifier_is_same_model_and_follows_th
 
 
 def test_a_gate_whose_verifier_may_not_attest_attests_nothing_and_says_unqualified() -> None:
-    gate = GenerationCountGate("qualified_route", "claude", None, verifier_may_attest=False)
+    gate = GenerationCountGate(
+        "qualified_route", "claude", None, verifier_may_attest=False, attesting_providers=("local",)
+    )
     assert gate.unattested_reasons() == (COUNT_ROUTE_NOT_ATTESTED, COUNT_ROUTE_UNQUALIFIED)
     with pytest.raises(GenerationAcceptanceError):
-        GenerationCountGate("verifier_status", "vlm", None, verifier_may_attest=False)
+        GenerationCountGate(
+            "verifier_status",
+            "vlm",
+            None,
+            verifier_may_attest=False,
+            attesting_providers=("local",),
+        )
     with pytest.raises(GenerationAcceptanceError):
         GenerationCountGate(
             "qualified_route",
             "vlm",
             None,
             verifier_may_attest="no",  # type: ignore[arg-type]
+            attesting_providers=("local",),
         )
 
 
@@ -761,9 +775,17 @@ def test_a_qualified_route_attests_a_local_count_row_but_never_a_primary_claude_
 
     _, report = _verdict(None)
     route = _generation_route(report)
-    attesting, _ = _verdict(GenerationCountGate("qualified_route", "vlm", route))
+    attesting, _ = _verdict(
+        GenerationCountGate("qualified_route", "vlm", route, attesting_providers=("local",))
+    )
     blocked, _ = _verdict(
-        GenerationCountGate("qualified_route", "vlm", route, verifier_may_attest=False)
+        GenerationCountGate(
+            "qualified_route",
+            "vlm",
+            route,
+            verifier_may_attest=False,
+            attesting_providers=("local",),
+        )
     )
 
     assert attesting.passed and attesting.count_unattested == 0 and not attesting.primary_verifier
@@ -822,8 +844,8 @@ async def test_a_primary_claude_report_is_marked_primary_only_under_the_primary_
     # An unescalated Claude report under a gate that may attest (either enforcement) is unlabelled.
     for gate in (
         None,
-        GenerationCountGate("qualified_route", "none"),
-        GenerationCountGate("verifier_status", "vlm"),
+        GenerationCountGate("qualified_route", "none", attesting_providers=("local",)),
+        GenerationCountGate("verifier_status", "vlm", attesting_providers=("local",)),
     ):
         with pytest.raises(GenerationAcceptanceError, match="verification_claude_unlabelled"):
             _judge(report, gate)
@@ -839,7 +861,7 @@ def test_only_an_unescalated_claude_report_under_the_primary_gate_is_primary() -
     claude = SimpleNamespace(verifier_provider_id="claude", escalation=None)
     # A stored report of an old run spells the same provider ``claude-api`` (decision 456).
     stored = SimpleNamespace(verifier_provider_id="claude-api", escalation=None)
-    attesting = GenerationCountGate("qualified_route", "none")
+    attesting = GenerationCountGate("qualified_route", "none", attesting_providers=("local",))
 
     for gate in (PRIMARY_GATE, attesting):
         # A labelled escalation and a local report are never the primary arm's, whatever the gate.
