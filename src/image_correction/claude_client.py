@@ -528,9 +528,7 @@ def _normalise_image(
     except ClaudeSetupError:
         raise
     except ImageTransferError as error:
-        raise ClaudeImageTransferError(
-            "Claude image cannot be fitted to the transfer bound", code=error.code
-        ) from None
+        raise ClaudeImageTransferError(f"Claude {error}", code=error.code) from None
     except Image.DecompressionBombError:
         raise ClaudeImageTransferError(
             "Claude image declares more pixels than can be decoded", code=IMAGE_TRANSFER_OVERSIZED
@@ -692,9 +690,7 @@ class ClaudeStageClient:
                 budget=self.settings.max_total_image_bytes,
             )
         except ImageTransferError as error:
-            raise ClaudeImageTransferError(
-                "Claude images cannot be fitted to the total transfer bound", code=error.code
-            ) from None
+            raise ClaudeImageTransferError(f"Claude {error}", code=error.code) from None
         blocks: list[dict[str, object]] = []
         manifests: list[dict[str, object]] = []
         for image, (block, manifest) in zip(request.images, fitted, strict=True):

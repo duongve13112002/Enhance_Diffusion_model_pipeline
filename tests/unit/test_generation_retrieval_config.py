@@ -698,6 +698,7 @@ def test_the_verification_stage_checks_the_primary_connection_and_audit_its_role
     limit = payload["generation_pipeline"]["retrieval"]["reference_verification"]["max_image_bytes"]
     side = copy.deepcopy(payload["vision"])
     side["max_image_bytes"] = limit - 1
+    side["image_transfer"]["max_transfer_bytes"] = limit - 1  # the bound cannot exceed the budget
     payload["vlm"]["connections"] = {"side": side}
     payload["vlm"]["providers"]["qwen-requirement-planner"]["connection"] = "side"
     RuntimeSettings.model_validate(copy.deepcopy(payload))

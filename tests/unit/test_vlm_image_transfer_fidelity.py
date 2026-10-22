@@ -338,13 +338,32 @@ def test_a_set_that_cannot_share_the_total_bound_is_refused_with_a_closed_code()
             [],
         )
     assert caught.value.code == IMAGE_TRANSFER_TOTAL_UNFITTABLE
+    assert "total transfer bound" in str(caught.value) and "per-image" not in str(caught.value)
 
 
-def claude_transfer_settings(total: int, floor: int) -> Any:
+def test_a_local_image_over_its_own_bound_names_the_per_image_bound() -> None:
+    config = local_config(
+        max_image_bytes=400_000,
+        max_total_image_bytes=10_000_000,
+        image_transfer=transfer(max_transfer_bytes=5_000, min_edge_px=380),
+    )
+    with pytest.raises(QwenClientError) as caught:
+        _build_inline_messages(
+            config,
+            "system",
+            "user",
+            (inline(noise_png(500, 400, 0), "ref-0", (500, 400)),),
+            [],
+        )
+    assert caught.value.code == IMAGE_TRANSFER_UNFITTABLE
+    assert "per-image transfer bound" in str(caught.value) and "total" not in str(caught.value)
+
+
+def claude_transfer_settings(total: int, floor: int, per_image: int = 400_000) -> Any:
     return settings(
         max_total_image_bytes=total,
         image_transfer={
-            "max_transfer_bytes": 400_000,
+            "max_transfer_bytes": per_image,
             "max_edge_px": 8000,
             "min_edge_px": floor,
             "max_aspect_error": 0.01,
@@ -378,6 +397,31 @@ def test_a_claude_set_that_cannot_share_the_total_bound_is_refused_with_a_closed
     with pytest.raises(ClaudeImageTransferError) as caught:
         stage.prepare(claude_request(images=images))
     assert caught.value.code == IMAGE_TRANSFER_TOTAL_UNFITTABLE
+    assert "total transfer bound" in str(caught.value) and "per-image" not in str(caught.value)
+    assert not factory.calls
+
+
+def test_a_claude_image_over_its_own_bound_names_the_per_image_bound(tmp_path: Path) -> None:
+    # One image, a roomy total: only the per-image bound (floor 380, 5 kB) can be the cause.
+    configured = claude_transfer_settings(10_000_000, 380, per_image=5_000)
+    stage, _, factory = client(tmp_path, configured=configured)
+    image = claude_png(noise_png(500, 400, 0), (500, 400))
+    with pytest.raises(ClaudeImageTransferError) as caught:
+        stage.prepare(claude_request(images=(image,)))
+    assert caught.value.code == IMAGE_TRANSFER_UNFITTABLE
+    assert "per-image transfer bound" in str(caught.value) and "total" not in str(caught.value)
+    assert not factory.calls
+
+
+def test_one_claude_image_within_its_bound_but_over_the_total_names_the_total_bound(
+    tmp_path: Path,
+) -> None:
+    stage, _, factory = client(tmp_path, configured=claude_transfer_settings(5_000, 380))
+    image = claude_png(noise_png(500, 400, 0), (500, 400))
+    with pytest.raises(ClaudeImageTransferError) as caught:
+        stage.prepare(claude_request(images=(image,)))
+    assert caught.value.code == IMAGE_TRANSFER_TOTAL_UNFITTABLE
+    assert "exceed the total transfer bound" in str(caught.value)
     assert not factory.calls
 
 
@@ -504,6 +548,7 @@ def test_a_guarded_reference_over_the_transfer_bound_is_refused_not_resent() -> 
             [],
         )
     assert caught.value.code == IMAGE_TRANSFER_UNFITTABLE
+    assert "per-image transfer bound" in str(caught.value)
 
 
 # --- reviewer mutants: every entry binds its own image, alpha survives the re-encode ----------

@@ -177,6 +177,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "openai_images_editor.py",
     "masking.py",
     "image_headers.py",
+    "image_transfer.py",
     "editor_contracts.py",
     "editor_process.py",
     "editor_progress.py",

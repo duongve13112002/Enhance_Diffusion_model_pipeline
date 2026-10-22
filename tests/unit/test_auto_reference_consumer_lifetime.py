@@ -223,6 +223,7 @@ def test_preparation_and_validation_inputs_do_not_retain_plain_bytes(tmp_path, c
                 "system",
                 "user",
                 (attachment,),
+                [],
             )
 
         def read():

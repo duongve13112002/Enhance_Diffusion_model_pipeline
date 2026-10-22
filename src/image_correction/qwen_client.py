@@ -1310,9 +1310,8 @@ def _fit_wire_set(
             fixed_bytes=fixed_bytes,
         )
     except ImageTransferError as error:
-        raise QwenClientError(
-            error.code, "Images cannot be fitted to the transfer bound."
-        ) from None
+        cause = str(error)
+        raise QwenClientError(error.code, f"{cause[:1].upper()}{cause[1:]}.") from None
     if any(len(item.data) > config.max_image_bytes for item in fitted):
         raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
     return fitted
@@ -1335,7 +1334,8 @@ def _build_inline_messages(
             or max(item.width, item.height) > config.image_transfer.max_edge_px
         ):
             raise QwenClientError(
-                IMAGE_TRANSFER_UNFITTABLE, "Image cannot be fitted to the transfer bound."
+                IMAGE_TRANSFER_UNFITTABLE,
+                "Image exceeds the per-image transfer bound and cannot be fitted.",
             )
     plain = [item for item in images if not isinstance(item.content, AutomaticReferenceImage)]
     sent_plain = iter(

@@ -470,3 +470,32 @@ No `defect` literal remains in the changed path. `not_run`: full unit suite, the
 - **What was already done:** sections 1-10b; failing-first test; `.tmp/s439/` removed; no process left running.
 - **What the next agent must do:** PM review; decide the open points (Gemini not wired, `min_edge_px` 512, the 412-baseline local profile edit, `tasks/R3_GPU_B4_TASK.md` line-ending side effect of `eol_check.py --fix`, no content diff); commit; then FLUX HTTP/Images Edit/global-edit requal and the `439d-` rerun of `req-gen-02` (and the remaining jobs) on the new bytes; per-job go from the PM.
 - **What must not be repeated:** the diagnosis (section 8a); the stale-scope probe unless `src` changes again; mutants on unchanged lines.
+
+## 10g CI fix of run 39864075944 (`9cd38d27`; implementer, fresh session, 2026-10-23)
+
+### Step 0 (decision 336; no edit made yet except this section)
+
+**Failures found in `.tmp/ci-u1.log`, `ci-w1.log`, `ci-w3.log`** (Ubuntu shard 3 not yet seen): 5 groups, 19 test ids.
+
+| Group | Test(s) | Evidence | Hypothesis (not yet verified in code) |
+|---|---|---|---|
+| A | `test_generation_retrieval_config::test_the_verification_stage_checks_the_primary_connection_and_audit_its_role` | `ValidationError ... RuntimeSettings` | test-built profile lacks required `image_transfer` block |
+| B | `test_text_encoding_guard` | `tests/unit/test_vlm_image_transfer_pipeline.py:161 read_text()` | missing `encoding="utf-8"` |
+| C | `test_auto_reference_consumer_lifetime[qwen]` | `_build_inline_messages() missing ... 'transfers'` | test calls the old signature; siblings: other callers |
+| D | `test_evidence_hash_scopes` (5 closure + 10 mutation ids) | `missing: ['image_transfer.py']` for capacity-one, flux-http, gemini-reference, qwen-http, served | add module to each scope list; stored `runs/` evidence is untouched |
+| E | `test_build_concept_cards::test_run_escalation_writes_a_card_the_client_refuses_without_a_call` | `'exceed'` not in `Claude images cannot be fitted to the total transfer bound` | code may give the wrong reason for one oversized image; decide from the code |
+
+**Failure modes:** D is evidence binding: the five qualifiers are already stale (requal pending), so I only edit scope lists, never `runs/`. E may be a real code defect, so the test is not simply loosened. Class sweep: other `_build_inline_messages` callers, other hash-scope manifests, other test-built profile factories without `image_transfer`. The shard-3 Ubuntu log may add more failures.
+
+**Questions (each with a proposed answer):** none blocking. Proposed answer for E: if the code reports "total bound" for a single image above the per-image bound, fix the code to say "exceed"; otherwise update the test.
+
+**Plan:** (1) fix A to D at the root and sweep siblings; (2) decide E from the code; (3) write the one-line "why the focused runs missed these"; (4) run each failing test and its file once through the slot limiter (2 workers, `ANTHROPIC_BASE_URL` removed, `PYTHONPATH=<root>/src`, `PYTHONNOUSERSITE=1`); (5) flake8 `src tests`, ruff check and format, mypy (win32, linux) once. Done check: all listed tests pass, linters clean, no commit, scratch removed.
+
+### Steps and result (PM approved the plan)
+
+- **A:** the test lowered `vision.max_image_bytes` below `image_transfer.max_transfer_bytes`, which the profile validator refuses (`config.py`: bound cannot exceed the per-image budget). The test now lowers both. **B:** `read_text(encoding="utf-8")` at `test_vlm_image_transfer_pipeline.py:161`. **C:** `_build_inline_messages(..., [])` in `test_auto_reference_consumer_lifetime.py`; every other caller already passes `transfers`.
+- **D:** `image_transfer.py` added after `image_headers.py` to the four lists `flux2_private_http.IMPLEMENTATION_FILES`, `gemini_reference_smoke.IMPLEMENTATION_FILES`, `images_edit_served_evidence.MICRO_BATCH_IMPLEMENTATION_FILES` (capacity-one extends it) and `qwen21_qualification.HTTP_IMPLEMENTATION_FILES` (the service scope did not need it). Stored `runs/` evidence untouched. These qualifiers (flux-http, qwen-http, served, capacity-one, gemini-reference) are already stale (requal pending); the hash change makes that explicit.
+- **E:** the test image fits its per-image bound (7.5 MB); the 20 kB total is the real cause, so "total transfer bound" was the right reason and the test's `"exceed"` was stale. The real defect was vaguer: the messages did not name the cause (the Claude per-image wrapper and the Qwen wrapper said "the transfer bound" for every code). Messages now come from the raised error: `image exceeds the per-image transfer bound and cannot be fitted` and `images exceed the total transfer bound and cannot be fitted`; both Claude wrappers and the Qwen set wrapper pass them through, and the Qwen guarded-reference refusal says per-image. The codes are unchanged. New tests: Claude and local single image over the per-image bound (code `image_transfer_unfittable`, "per-image", no "total"), Claude single image within its bound but over the total (code `..._total_unfittable`, "exceed the total transfer bound"); the existing total and guarded tests assert their message too.
+- **10g CI fix, why the focused runs missed these:** the focused runs of 10b to 10f covered only the transfer-fit test files, not the whole-repository guards (`test_text_encoding_guard`, `test_evidence_hash_scopes`) nor older test files that build profiles or call `_build_inline_messages` (the signature gained `transfers`; the profile validator gained a rule), and the concept-card test asserted a message nobody had re-read.
+- **Checks (once):** 10 touched or failing files through the slot limiter, 2 workers: 468 passed (then `test_text_encoding_guard` + `test_vlm_image_transfer_pipeline` again after `ruff format` of one file: 12 passed). flake8 `src tests` clean; `ruff check` all passed; `ruff format --check` 1264 files already formatted (after formatting one file); mypy `--platform win32` and `--platform linux`: no issues in 398 source files. `not_run`: the full suite and Ubuntu shard 3 (still running on CI; the PM forwards its log if it fails); no mutants (message-only change plus scope lists).
+- **Current status:** CI fix applied, uncommitted. **What the next agent must do:** PM commit and push; requal of the five stale qualifiers. **What must not be repeated:** the diagnosis above.

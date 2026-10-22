@@ -998,7 +998,8 @@ def test_run_escalation_writes_a_card_the_client_refuses_without_a_call(
     assert r1["route"] == "haiku_escalation" and r1["status"] == "failed"
     (attempt,) = r1["attempts"]
     assert attempt["error"] == cards.CLIENT_REFUSED_ERROR
-    assert "exceed" in attempt["detail"] and "usage" not in attempt
+    # r1 fits its own per-image bound; the 20 kB total is the cause, and the detail says so.
+    assert "exceed the total transfer bound" in attempt["detail"] and "usage" not in attempt
     assert m1["status"] == "parsed"
     assert manifest["settled_calls"] == 1 and manifest["refused_before_call"] == ["r1"]
     # Only m1 was sent and reserved.

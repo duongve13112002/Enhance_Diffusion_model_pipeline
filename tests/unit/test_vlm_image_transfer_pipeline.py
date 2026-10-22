@@ -158,7 +158,9 @@ async def test_a_4096x2430_reference_is_fitted_and_the_report_binds_the_original
         sent_width, sent_height = sent.size
     assert max(sent_width, sent_height) < 4096
     assert abs((sent_width / sent_height) / (4096 / 2430) - 1) <= 0.01
-    record = json.loads(next((tmp_path / "runs").rglob("claude-*.json")).read_text())
+    record = json.loads(
+        next((tmp_path / "runs").rglob("claude-*.json")).read_text(encoding="utf-8")
+    )
     manifest = [
         item
         for item in record["receipt"]["images"]

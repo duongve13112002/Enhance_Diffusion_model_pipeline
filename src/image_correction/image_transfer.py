@@ -312,7 +312,7 @@ def fit_total[T](
     if sum(size_of(item) for item in result) + fixed_bytes <= budget:
         return result
     refused = ImageTransferError(
-        "images cannot be fitted to the total transfer bound",
+        "images exceed the total transfer bound and cannot be fitted",
         code=IMAGE_TRANSFER_TOTAL_UNFITTABLE,
     )
     room = budget - fixed_bytes
@@ -386,7 +386,7 @@ def fit_decoded(
         if len(data) <= bound:
             return FittedImage(data, size[0], size[1])
         edge = min(edge - 1, math.floor(edge * math.sqrt(bound / len(data))))
-    raise ImageTransferError("image cannot be fitted to the transfer bound")
+    raise ImageTransferError("image exceeds the per-image transfer bound and cannot be fitted")
 
 
 def _opaque_record(data: bytes) -> ImageTransferRecord:
