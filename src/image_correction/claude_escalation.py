@@ -137,13 +137,16 @@ class ClaudeEscalationController:
         ):
             raise ClaudeSetupError("the primary VLM arm is not enabled by the profile")
         # ``max_window_calls`` may be ``None``: an explicit null is a window with no limit.
+        limits = ArmLimits.of(self._client.settings)
         try:
             return ClaudeArmAdmission(
                 arm.authorizing_decision,
                 arm.arm_id,
                 arm.max_window_calls,
-                ArmLimits.of(self._settings).sha256(),
+                limits.sha256(),
                 arm.job_manifest_sha256,
+                limits.ledger_path,
+                limits.granted_roles,
             )
         except ClaudeLedgerError:
             raise ClaudeSetupError("the primary VLM arm window is not authorized") from None

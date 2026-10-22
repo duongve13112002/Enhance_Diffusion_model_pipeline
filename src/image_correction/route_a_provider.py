@@ -30,6 +30,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar, cast
 
+from image_correction.call_limits import admits
 from image_correction.claude_arm_manifest import ArmJobManifest
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeStageRequest
@@ -159,7 +160,7 @@ class SelectionProvider(Protocol):
         *,
         job_id: str,
         deadline: float,
-        role_cap: int,
+        role_cap: int | None,
         seen: ReplyCapture,
     ) -> ProviderReply:
         """Run one call; raise ``PlannerProviderError`` (a reply failure fills ``seen``)."""
@@ -233,7 +234,7 @@ class ClaudeSelectionProvider:
         *,
         job_id: str,
         deadline: float,
-        role_cap: int,
+        role_cap: int | None,
         seen: ReplyCapture,
     ) -> ProviderReply:
         stage_request = ClaudeStageRequest(
@@ -333,7 +334,7 @@ class VlmRoleSelectionProvider:
         *,
         job_id: str,
         deadline: float,
-        role_cap: int,
+        role_cap: int | None,
         seen: ReplyCapture,
     ) -> ProviderReply:
         from image_correction.qwen_client import QwenClientError
@@ -344,9 +345,9 @@ class VlmRoleSelectionProvider:
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
-        if self._counts.get(job_id, 0) >= role_cap:
+        if not admits(self._counts.get(job_id, 0) + 1, role_cap):
             # The stage checks the cap first; this is the provider's own backstop (the ledger's
-            # role cap has no counterpart for an unmetered provider).
+            # role cap has no counterpart for an unmetered provider); ``None`` is no cap.
             raise SelectionSetupError("the route-A VLM role is at its per-job cap")
         self._counts[job_id] = self._counts.get(job_id, 0) + 1
         seen.code = seen.text = None

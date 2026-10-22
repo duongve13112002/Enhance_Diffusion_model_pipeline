@@ -45,6 +45,8 @@ PB_SHA = "d6ec5644a07e0f9e61b76700da98a83f2569e0fb9424e7fe06f76d6419d722be"
 # Unmeasured (decision 446): project-side prompt of the context-aware overlay.
 R2 = "concept_select_guard_pc_r2"
 R2_SHA = "8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2"
+# The roles a window's profile grants for route A to book into it.
+ARM_ROLES = ("merged_vlm_primary", "verification_primary", "concept_select_primary")
 
 
 def stack(names: tuple[str, ...] = OVERLAYS) -> dict[str, Any]:
@@ -163,7 +165,8 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
         ("same", "narrower"),
         (("same", "narrower", "same"), ("narrower",), ("same", "same"), (), "same", 7, None),
     ),
-    "max_calls_per_job": (7, (0, -1, 1.5, "3", True, None)),
+    # ``None`` is no per-job cap (decisions 315, 457): see the null test below, not a refusal.
+    "max_calls_per_job": (7, (0, -1, 1.5, "3", True, 2**63)),
     "repair_attempts": (0, (1, 2, -1, 0.5, "0", None)),
     "max_reason_characters": (50, (0, -1, 65_537, 1.5, "200", None)),
     "max_pool_candidates": (64, (0, -1, 257, 1.5, "32", None)),
@@ -224,6 +227,28 @@ def test_a_value_overrides_the_overlay_and_an_invalid_one_is_refused(field: str)
     for value in invalid:
         with pytest.raises(ValidationError):
             GenerationConceptSelectionSettings.model_validate({**values, field: value, **extra})
+
+
+def test_a_null_job_cap_is_unlimited_and_the_stage_deadline_holds_one_call_per_keyword() -> None:
+    values = {**overlay_values(), "max_calls_per_job": None}
+
+    configured = GenerationConceptSelectionSettings.model_validate(values)
+
+    assert configured.max_calls_per_job is None
+    # In the runtime profile an unlimited stage cap needs an unlimited job budget (null fits only
+    # under null) and a stage deadline for ``max_keywords`` one-call keywords.
+    raw = edited("generation_pipeline.retrieval.concept_selection.max_calls_per_job", None)
+    with pytest.raises(ValidationError, match="cannot hold the merged call"):
+        RuntimeSettings.model_validate(raw)
+    raw = edited("claude.escalation.budget.max_calls_per_job", None, raw)
+    raw = edited("claude.escalation.budget.max_calls_per_day", None, raw)
+    raw = edited("claude.escalation.budget.max_calls_per_key_per_day", None, raw)
+    # 4 keywords: 4 pool requests of 90 s plus 4 one-call keywords of 60 s is 600 s.
+    raw = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 600, raw)
+    assert RuntimeSettings.model_validate(raw).generation_pipeline is not None
+    short = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 599, raw)
+    with pytest.raises(ValidationError, match="stage_seconds"):
+        RuntimeSettings.model_validate(short)
 
 
 LOCAL_VALUES = {**LOCAL, "provider_id": "vlm-role", "vlm_stage": "planner"}
@@ -432,12 +457,27 @@ def test_route_a_books_into_the_window_the_profile_declares(decision: str) -> No
     # declares one window and the stage must name that same window.
     raw = edited("claude.escalation.primary_vlm_arm.authorizing_decision", decision)
     raw = edited("claude.escalation.primary_vlm_arm.max_window_calls", 60, raw)
+    raw = edited("claude.escalation.primary_vlm_arm.granted_roles", list(ARM_ROLES), raw)
     raw = edited("generation_pipeline.retrieval.concept_selection.window_key", decision, raw)
 
     configured = RuntimeSettings.model_validate(raw)
 
     arm = configured.claude.escalation.primary_vlm_arm
     assert (arm.authorizing_decision, arm.max_window_calls) == (decision, 60)
+    assert arm.grants("concept_select_primary")
+
+
+@pytest.mark.parametrize("decision", ["412", "429"])
+def test_route_a_is_refused_in_a_window_whose_profile_does_not_grant_it(decision: str) -> None:
+    # The legacy grants of windows 412 and 429 are the merged call and the verification (item 4 of
+    # the fix round): route A needs ``concept_select_primary`` in the profile's ``granted_roles``.
+    raw = edited("claude.escalation.primary_vlm_arm.authorizing_decision", decision)
+    raw = edited("claude.escalation.primary_vlm_arm.max_window_calls", 60, raw)
+    raw = edited("claude.escalation.primary_vlm_arm.granted_roles", None, raw)
+    raw = edited("generation_pipeline.retrieval.concept_selection.window_key", decision, raw)
+
+    with pytest.raises(ValidationError, match="primary Haiku VLM arm"):
+        RuntimeSettings.model_validate(raw)
 
 
 def test_route_a_in_another_window_than_the_declared_one_is_refused() -> None:

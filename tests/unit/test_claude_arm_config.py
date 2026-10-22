@@ -66,6 +66,7 @@ NULL_ARM = dict.fromkeys(
         "repair_attempts",
         "job_manifest_path",
         "job_manifest_sha256",
+        "granted_roles",
     )
 )
 
@@ -100,6 +101,7 @@ def arm_raw(**arm: Any) -> dict[str, Any]:
         "repair_attempts": 1,
         "job_manifest_path": "./configs/evaluation/haiku-arm-jobs.example.json",
         "job_manifest_sha256": hashlib.sha256(MANIFEST.read_bytes()).hexdigest(),
+        "granted_roles": ["merged_vlm_primary", "verification_primary", "concept_select_primary"],
         **arm,
     }
     return raw
@@ -340,6 +342,19 @@ def test_the_overlay_composes_with_another_contained_ledger_path() -> None:
     assert RuntimeSettings.model_validate(raw).claude is not None
 
 
+def test_the_limit_table_carries_the_profiles_own_normalized_ledger_file() -> None:
+    # Fix round 1, item 1: the file is part of the table the manifest binds, so a profile that
+    # names another file (a fresh window) has another table and another digest.
+    first = ClaudeSettings.model_validate(arm_raw())
+    other = arm_raw()
+    other["ledger"]["path"] = ".\\runs\\claude-provider\\second.sqlite3"
+    second = ClaudeSettings.model_validate(other)
+
+    assert ArmLimits.of(first).ledger_path == "runs/claude-provider/call-ledger.sqlite3"
+    assert ArmLimits.of(second).ledger_path == "runs/claude-provider/second.sqlite3"
+    assert ArmLimits.of(first).sha256() != ArmLimits.of(second).sha256()
+
+
 # ----------------------------------------------------------------------------- the leaf rows
 
 # key -> (a valid override, the values that must be refused)
@@ -372,6 +387,19 @@ ARM_VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
         "413",
         ("", "decision-412", "٤١٢", "1234567", "4 12", 412, None),
     ),
+    # Decision 461 item 4: the roles the window grants. ``null`` is refused for a new window; the
+    # four pinned windows resolve it to their legacy grants (test_call_limit_null).
+    "granted_roles": (
+        ("merged_vlm_primary", "concept_select_primary"),
+        (
+            (),
+            ("merged_vlm_primary", "merged_vlm_primary"),
+            ("verification_primary",),
+            ("planner",),
+            "merged_vlm_primary",
+            7,
+        ),
+    ),
 }
 
 
@@ -395,7 +423,7 @@ def test_the_window_limit_is_a_profile_value_with_no_source_ceiling(calls: int) 
     configured = ClaudeSettings.model_validate(arm_raw(max_window_calls=calls))
 
     assert configured.escalation.primary_vlm_arm.max_window_calls == calls
-    assert ArmLimits.of(configured.escalation).window_calls == calls
+    assert ArmLimits.of(configured).window_calls == calls
 
 
 def test_a_null_window_limit_is_an_unlimited_declared_window() -> None:
@@ -404,7 +432,7 @@ def test_a_null_window_limit_is_an_unlimited_declared_window() -> None:
     arm = configured.escalation.primary_vlm_arm
     assert arm.declared and arm.max_window_calls is None
     assert configured.escalation.allows(ARM_ROLE)
-    assert ArmLimits.of(configured.escalation).window_calls is None
+    assert ArmLimits.of(configured).window_calls is None
 
 
 def test_an_absent_window_limit_is_refused_not_read_as_unlimited() -> None:
@@ -435,17 +463,19 @@ def test_the_arm_limits_table_reads_the_profile_and_refuses_an_undeclared_arm() 
         ClaudeSettings.model_validate(raw)
     raw["escalation"]["budget"]["max_calls_per_key_per_day"] = None
 
-    limits = ArmLimits.of(ClaudeSettings.model_validate(raw).escalation)
+    limits = ArmLimits.of(ClaudeSettings.model_validate(raw))
 
     assert limits.as_record() == {
         "calls_per_day": None,
         "calls_per_job": None,
         "calls_per_key_per_day": None,
+        "granted_roles": ["concept_select_primary", "merged_vlm_primary", "verification_primary"],
+        "ledger_path": "runs/claude-provider/call-ledger.sqlite3",
         "window_calls": None,
     }
     undeclared = escalation_raw()
     with pytest.raises(ValueError, match="not declared"):
-        ArmLimits.of(ClaudeSettings.model_validate(undeclared).escalation)
+        ArmLimits.of(ClaudeSettings.model_validate(undeclared))
 
 
 def test_the_overlay_day_caps_follow_decision_423_and_are_profile_values() -> None:
@@ -484,8 +514,9 @@ def test_the_overlay_day_caps_follow_decision_423_and_are_profile_values() -> No
 
 @pytest.mark.parametrize("missing", sorted(set(NULL_ARM) - {"max_window_calls"}))
 def test_a_half_declared_window_is_refused(missing: str) -> None:
+    # Decision 413 has no legacy grants: a null ``granted_roles`` is not filled for it.
     with pytest.raises(ValidationError, match="every field or none"):
-        ClaudeSettings.model_validate(arm_raw(**{missing: None}))
+        ClaudeSettings.model_validate(arm_raw(**{"authorizing_decision": "413", missing: None}))
 
 
 def test_the_window_block_without_the_role_and_the_role_without_the_block_are_refused() -> None:
@@ -639,8 +670,10 @@ def test_changing_the_arm_id_alone_grants_no_calls(project_tmp: Path) -> None:
             arm.authorizing_decision,
             arm.arm_id,
             arm.max_window_calls,
-            ArmLimits.of(configured.escalation).sha256(),
+            ArmLimits.of(configured).sha256(),
             arm.job_manifest_sha256 or "",
+            ArmLimits.of(configured).ledger_path,
+            ArmLimits.of(configured).granted_roles,
         )
 
     for index in range(60):
@@ -717,7 +750,7 @@ def test_the_loader_reads_only_below_configs(project_tmp: Path) -> None:
     (project_tmp / "configs/evaluation").mkdir(parents=True)
     (project_tmp / "configs/evaluation" / MANIFEST.name).write_bytes(MANIFEST.read_bytes())
 
-    limits = ArmLimits.of(configured.escalation)
+    limits = ArmLimits.of(configured)
     manifest = load_arm_job_manifest(root, arm, limits)
     assert manifest.authorizing_decision == "412" and not manifest.limits_bound
     outside = copy.deepcopy(arm_raw())

@@ -48,6 +48,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.call_limits import CallLimitOrZero, fits_within
 from image_correction.concept_mentions import trigram_fold
 from image_correction.knowledge_text_projection import (
     MAX_PROJECTION_CHARACTERS,
@@ -143,8 +144,11 @@ class ConceptCardSettings(BaseModel):
     local_attempts: StrictInt = Field(ge=1)
     deadline_seconds: StrictFloat = Field(gt=0)
     cloud_route: CloudRoute
-    max_cloud_calls_per_run: StrictInt = Field(ge=0)
-    max_cloud_calls_per_calendar_day: StrictInt = Field(ge=0)
+    # Cloud call caps (decisions 315, 457): an integer, or an explicit ``null`` for no cap (every
+    # call is still counted by the ledger; absent is refused). 0 is the documented value of
+    # ``cloud_route: none`` (it allows no cloud call), so it stays valid here.
+    max_cloud_calls_per_run: CallLimitOrZero
+    max_cloud_calls_per_calendar_day: CallLimitOrZero
     calendar_day_zone: StrictStr
     escalation_seed: StrictInt
     card_store_path: StrictStr
@@ -209,7 +213,7 @@ class ConceptCardSettings(BaseModel):
             raise ValueError("folded_copy_languages must be card languages")
         if self.cloud_route == "none" and self.max_cloud_calls_per_run != 0:
             raise ValueError("cloud_route none cannot allow cloud calls")
-        if self.max_cloud_calls_per_run > self.max_cloud_calls_per_calendar_day:
+        if not fits_within(self.max_cloud_calls_per_run, self.max_cloud_calls_per_calendar_day):
             raise ValueError("a card run cannot plan more cloud calls than one calendar day")
         if self.source_rights_class not in self.rights_class_uses:
             raise ValueError("source_rights_class must be declared in rights_class_uses")

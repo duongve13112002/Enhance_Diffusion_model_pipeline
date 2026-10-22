@@ -395,7 +395,7 @@ class MeasuringProvider:
         *,
         job_id: str,
         deadline: float,
-        role_cap: int,
+        role_cap: int | None,
         seen: ReplyCapture,
     ) -> ProviderReply:
         started = time.perf_counter()
@@ -669,7 +669,7 @@ def plan_judge(
     planned = len(itemset.items)
     if max_calls < 1 or planned > max_calls or planned > profile.call_budget:
         raise ToolError("planned_calls_exceed_the_call_budget")
-    limits = ArmLimits.of(claude.escalation)
+    limits = ArmLimits.of(claude)
     manifest = load_arm_job_manifest(
         resolved.project_paths, claude.escalation.primary_vlm_arm, limits
     )
@@ -923,7 +923,7 @@ def command_manifest(arguments: argparse.Namespace) -> dict[str, Any]:
         or claude.escalation.primary_vlm_arm.authorizing_decision != profile.window_decision
     ):
         raise ToolError("runtime_profile_is_not_in_the_harness_window")
-    limits = ArmLimits.of(claude.escalation)
+    limits = ArmLimits.of(claude)
     jobs = sorted({("generate", sha256_hex(item.prompt.encode("utf-8"))) for item in spec.items})
     if limits.window_calls is not None and len(jobs) > limits.window_calls:
         raise ToolError("the_window_cannot_hold_the_manifest")

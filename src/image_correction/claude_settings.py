@@ -9,7 +9,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Annotated, Final, Literal, Self
+from types import MappingProxyType
+from typing import Annotated, Any, Final, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -24,7 +25,7 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.call_limits import CallLimit, admits, fits_within
+from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND, CallLimit, admits, fits_within
 from image_correction.sqlite_driver import SqlitePolicy
 
 # Artifact-bound SDK identity verified before every dispatch.
@@ -42,7 +43,7 @@ CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
 # guard is the spend cap.
 # Storage-bound: the failure-rate window sizes are bound as SQLite integer parameters, so the
 # upper limit is the signed 64-bit range, not a policy ceiling (decision 315).
-CLAUDE_ESCALATION_STORAGE_BOUND = 2**63 - 1
+CLAUDE_ESCALATION_STORAGE_BOUND = CALL_LIMIT_STORAGE_BOUND
 # ``count`` is the primary Claude count route (R-256, decision 316(3)): one labelled reading
 # per COUNT row, never a fallback of a local call. ``concept_card`` is the decision-236
 # escalation of a failed local concept card (R3-CONCEPT-RETRIEVAL, decision 372).
@@ -133,9 +134,25 @@ CLAUDE_ARM_ROLES: Final = (
 # and records the limit in force with each call (``claude_call_limits``) and every change to an
 # open window (``claude_arm_window_limits``). Which user decision granted which number is in
 # tasks/DECISIONS_INDEX.md (412, 423, 429, 439, 451); the committed overlays keep those numbers.
+# Which arm roles may book a window is the profile's ``primary_vlm_arm.granted_roles`` (a spend
+# authorization the administrator writes down; the ledger refuses a role the window does not grant).
+ClaudeArmRole = Literal["merged_vlm_primary", "verification_primary", "concept_select_primary"]
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
 CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
+# Artifact-bound: the committed overlays of windows 412, 429, 439 and 451 are byte-pinned and carry
+# no ``granted_roles`` key, so these four decisions resolve to the grants they had before the
+# grant became a profile value (the merged call and the generation verification in every window,
+# the route-A concept pick in 439 and 451). No other decision has a default; a new window lists
+# its roles.
+LEGACY_ARM_GRANTS: Final[Mapping[str, tuple[ClaudeArmRole, ...]]] = MappingProxyType(
+    {
+        "412": ("merged_vlm_primary", "verification_primary"),
+        "429": ("merged_vlm_primary", "verification_primary"),
+        "439": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
+        "451": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
+    }
+)
 
 
 def escalation_label_admitted(role: str, trigger: str) -> bool:
@@ -423,7 +440,10 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
     one, or an explicit ``null`` for no limit once the arm is declared (decisions 315, 457); the
     ledger counts every call either way. ``job_manifest_path`` and its digest bind the
     pre-registered jobs and, from manifest schema v2, the limits in force: a job outside the
-    manifest is refused before any call.
+    manifest is refused before any call. ``granted_roles`` lists the arm roles that may book the
+    window (the merged call, the generation verification, the route-A concept pick); the ledger
+    refuses any other role, and the committed overlays of windows 412, 429, 439 and 451 (which
+    cannot change) resolve to the grants they had (``LEGACY_ARM_GRANTS``).
     """
 
     authorizing_decision: StrictStr | None
@@ -432,10 +452,36 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
     repair_attempts: StrictInt | None
     job_manifest_path: StrictStr | None
     job_manifest_sha256: StrictStr | None
+    granted_roles: tuple[ClaudeArmRole, ...] | None
 
     @property
     def declared(self) -> bool:
         return self.authorizing_decision is not None
+
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_grants(cls, value: object) -> object:
+        """Fill the grants of a byte-pinned legacy window that predates the ``granted_roles`` key.
+
+        Only an absent or null ``granted_roles`` of one of the four legacy decisions is filled; an
+        explicit list is the profile's value, and any other decision must write its own.
+        """
+
+        if not isinstance(value, Mapping):
+            return value
+        decision = value.get("authorizing_decision")
+        if (
+            isinstance(decision, str)
+            and decision in LEGACY_ARM_GRANTS
+            and value.get("granted_roles") is None
+        ):
+            return {**value, "granted_roles": LEGACY_ARM_GRANTS[decision]}
+        return value
+
+    def grants(self, role: str) -> bool:
+        """Whether the window's profile lets ``role`` book it."""
+
+        return self.granted_roles is not None and role in self.granted_roles
 
     @model_validator(mode="after")
     def all_or_none(self) -> Self:
@@ -446,6 +492,7 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
             self.repair_attempts,
             self.job_manifest_path,
             self.job_manifest_sha256,
+            self.granted_roles,
         )
         if self.authorizing_decision is None:
             if self.max_window_calls is not None or any(value is not None for value in others):
@@ -455,6 +502,15 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
             raise ValueError("claude.escalation.primary_vlm_arm declares every field or none")
         assert self.arm_id is not None and self.repair_attempts is not None
         assert self.job_manifest_path is not None and self.job_manifest_sha256 is not None
+        assert self.granted_roles is not None
+        if (
+            len(set(self.granted_roles)) != len(self.granted_roles)
+            or CLAUDE_PRIMARY_VLM_ROLE not in self.granted_roles
+        ):
+            raise ValueError(
+                "claude.escalation.primary_vlm_arm.granted_roles lists each role once and "
+                "includes the merged call's role"
+            )
         if not CLAUDE_ARM_DECISION.fullmatch(self.authorizing_decision):
             raise ValueError(
                 "claude.escalation.primary_vlm_arm.authorizing_decision is not a decision number"
@@ -535,12 +591,14 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
             return False
         # The arm's verification and concept-pick roles have no switch of their own: it is the
         # arm switch.
-        switch = (
-            CLAUDE_PRIMARY_VLM_ROLE
-            if role in {CLAUDE_PRIMARY_VERIFY_ROLE, CLAUDE_CONCEPT_SELECT_ROLE}
-            else role
-        )
-        return self.enabled and bool(getattr(self.roles, switch).enabled)
+        # The window's profile grants each arm role by name (``primary_vlm_arm.granted_roles``).
+        if role in CLAUDE_ARM_ROLES:
+            return (
+                self.enabled
+                and self.roles.merged_vlm_primary.enabled
+                and self.primary_vlm_arm.grants(role)
+            )
+        return self.enabled and bool(getattr(self.roles, role).enabled)
 
 
 @dataclass(frozen=True, slots=True)
@@ -550,19 +608,25 @@ class ArmLimits:
     The anti-self-authorization record (decisions 412, 457): the table is written into the
     pre-registered job manifest (schema v2), so raising or removing a limit needs a new manifest
     and a new pinned digest, and the ledger stores the table's digest with every call and with
-    every change to an open window. Only call counts are bound; the monthly USD credit changes
-    with the calendar and is recorded per call instead.
+    every change to an open window. Only call counts, the ledger file and the role grants are
+    bound; the monthly USD credit changes with the calendar and is recorded per call instead.
+    ``ledger_path`` is the normalized ``claude.ledger.path``: a window is counted in one ledger
+    file, so a profile that names another file (which would open a fresh window) no longer
+    matches the manifest. ``granted_roles`` is the sorted list of arm roles allowed to book it.
     """
 
     window_calls: int | None
     calls_per_job: int | None
     calls_per_day: int | None
     calls_per_key_per_day: int | None
+    ledger_path: str
+    granted_roles: tuple[str, ...]
 
     @classmethod
-    def of(cls, escalation: ClaudeEscalationSettings) -> Self:
+    def of(cls, claude: ClaudeSettings) -> Self:
+        escalation = claude.escalation
         arm = escalation.primary_vlm_arm
-        if not arm.declared:
+        if not arm.declared or arm.granted_roles is None:
             raise ValueError("the primary VLM arm is not declared")
         budget = escalation.budget
         return cls(
@@ -570,19 +634,29 @@ class ArmLimits:
             calls_per_job=budget.max_calls_per_job,
             calls_per_day=budget.max_calls_per_day,
             calls_per_key_per_day=budget.max_calls_per_key_per_day,
+            ledger_path=normalized_ledger_path(claude.ledger.path),
+            granted_roles=tuple(sorted(arm.granted_roles)),
         )
 
-    def as_record(self) -> dict[str, int | None]:
+    def as_record(self) -> dict[str, Any]:
         return {
             "calls_per_day": self.calls_per_day,
             "calls_per_job": self.calls_per_job,
             "calls_per_key_per_day": self.calls_per_key_per_day,
+            "granted_roles": list(self.granted_roles),
+            "ledger_path": self.ledger_path,
             "window_calls": self.window_calls,
         }
 
     def sha256(self) -> str:
         raw = json.dumps(self.as_record(), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def normalized_ledger_path(value: str) -> str:
+    """The profile's ledger path in its one spelling (``/`` separators, no ``.`` or empty parts)."""
+
+    return PurePosixPath(value.replace("\\", "/")).as_posix()
 
 
 def _under(value: str, directory: str) -> None:

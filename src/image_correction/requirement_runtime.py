@@ -29,6 +29,7 @@ from image_correction.auto_reference_client import (
 from image_correction.auto_reference_negation_judge import qwen_negation_judge
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.auto_reference_synthesis import qwen_placement_transport
+from image_correction.call_limits import ledger_ceiling
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_audit import ClaudeAuditService
 from image_correction.claude_call_ledger import ClaudeCallLedger
@@ -194,13 +195,13 @@ def gemini_call_ledger_from_runtime(resolved: ResolvedRuntimeSettings) -> Gemini
         raise ValueError("requirement planning is not configured")
     gemini = resolved.settings.editor.gemini
     # Without a configured Gemini editor the image-edit role has no limit and is refused.
-    image_edit_limit = gemini.max_calls_per_run if gemini is not None else None
+    image_edit_limit = ledger_ceiling(gemini.max_calls_per_run) if gemini is not None else None
     return GeminiCallLedger(
         resolved.project_paths.root,
         planner.gemini_call_ledger_path,
         sqlite_policy=planner.sqlite_policy,
         image_edit_limit=image_edit_limit,
-        planner_limit=planner.gemini_planner_logical_call_limit,
+        planner_limit=ledger_ceiling(planner.gemini_planner_logical_call_limit),
         allow_inactive_planner_history=not planner.gemini_fallback.enabled,
         busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
     )
@@ -763,7 +764,7 @@ def _merged_claude_route(
         manifest = load_arm_job_manifest(
             resolved.project_paths,
             claude.escalation.primary_vlm_arm,
-            ArmLimits.of(claude.escalation),
+            ArmLimits.of(claude),
         )
         return ClaudeMergedPrimary(controller, manifest)
     return ClaudeMergedEscalation(controller)

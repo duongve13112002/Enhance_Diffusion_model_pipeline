@@ -47,6 +47,7 @@ from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
 
+from image_correction.call_limits import admits, ledger_ceiling
 from image_correction.gemini_call_ledger import (
     GeminiBudgetExhaustedError,
     GeminiCallAlreadyReservedError,
@@ -223,7 +224,9 @@ class GeminiGenerator:
             raise GeminiGeneratorError("gemini_model_unsupported") from error
         # The ledger's generation ceiling is the approved total budget; a larger ceiling
         # would let a stale ledger file outspend the configuration.
-        if call_ledger.limit_for(GeminiCallRole.GENERATION) != settings.max_calls_total:
+        if call_ledger.limit_for(GeminiCallRole.GENERATION) != ledger_ceiling(
+            settings.max_calls_total
+        ):
             raise GeminiGeneratorError("gemini_ledger_budget_mismatch")
         self._settings = settings
         self._secret_loader = secret_loader
@@ -276,7 +279,7 @@ class GeminiGenerator:
                 busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
                 image_edit_limit=None,
                 planner_limit=None,
-                generation_limit=generator.max_calls_total,
+                generation_limit=ledger_ceiling(generator.max_calls_total),
             )
         except GeminiBudgetExhaustedError:
             # The configured ceiling is below what the durable ledger already recorded.
@@ -391,7 +394,7 @@ class GeminiGenerator:
             settings.allowed_aspect_ratios
         ):
             raise GeminiGeneratorError("gemini_aspect_ratio_unsupported")
-        if n > settings.max_calls_per_job:
+        if not admits(n, settings.max_calls_per_job):
             raise GeminiGeneratorError("cloud_budget_exhausted")
         sent, withheld = self.partition_references(tuple(references))
         if len(sent) > settings.max_reference_images:

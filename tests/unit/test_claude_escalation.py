@@ -326,7 +326,8 @@ REFUSAL_ONLY_ROWS = {
     "roles.audit.enabled": (True,),
 }
 # Decision 412: the arm window is all-or-none (one leaf cannot be overridden alone), so its six
-# leaves have their override and refusal rows in test_claude_arm_config.py.
+# leaves (and the granted roles, fix round 1) have their override and refusal rows in
+# test_claude_arm_config.py.
 ARM_ROWS = (
     "primary_vlm_arm.authorizing_decision",
     "primary_vlm_arm.arm_id",
@@ -334,6 +335,7 @@ ARM_ROWS = (
     "primary_vlm_arm.repair_attempts",
     "primary_vlm_arm.job_manifest_path",
     "primary_vlm_arm.job_manifest_sha256",
+    "primary_vlm_arm.granted_roles",
 )
 ESCALATION_LEAVES = {*VALUE_ROWS, *SWITCH_ROWS, *REFUSAL_ONLY_ROWS, *ARM_ROWS}
 

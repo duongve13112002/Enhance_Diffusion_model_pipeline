@@ -244,6 +244,7 @@ claude:
       repair_attempts: null
       job_manifest_path: null
       job_manifest_sha256: null
+      granted_roles: null
     disagreement_directory: ./runs/claude-provider/escalation-disagreements
 
 # Explicit correction policy: semantic does not grant global permission.

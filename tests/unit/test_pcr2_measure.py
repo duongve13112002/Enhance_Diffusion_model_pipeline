@@ -889,7 +889,7 @@ def _claude_builder(root: Path, *steps: Any) -> Any:
             manifest=load_arm_job_manifest(
                 resolved.project_paths,
                 claude.escalation.primary_vlm_arm,
-                ArmLimits.of(claude.escalation),
+                ArmLimits.of(claude),
             ),
         )
         return ConceptSelectionStage(
@@ -970,6 +970,9 @@ def test_the_manifest_command_writes_the_pinned_manifest_create_only(project_tmp
         "calls_per_job": bound["limits"]["calls_per_job"],
         "calls_per_day": bound["limits"]["calls_per_day"],
         "calls_per_key_per_day": bound["limits"]["calls_per_key_per_day"],
+        # Fix round 1: the ledger file and the window's role grants (legacy 451 grants) are bound.
+        "ledger_path": "runs/claude-provider/call-ledger.sqlite3",
+        "granted_roles": ["concept_select_primary", "merged_vlm_primary", "verification_primary"],
     }
     with pytest.raises(FileExistsError):
         measure.command_manifest(_args(root, "manifest", "pc_r1"))
@@ -1821,7 +1824,7 @@ def test_the_manifest_must_be_exactly_the_item_prompts_not_a_set_that_admits_the
     arm_manifest = load_arm_job_manifest(
         resolved.project_paths,
         resolved.settings.claude.escalation.primary_vlm_arm,
-        ArmLimits.of(resolved.settings.claude.escalation),
+        ArmLimits.of(resolved.settings.claude),
     )
     # The probe: the items whose prompts the run-439 manifest admits (a subset of the 20) make an
     # item file that manifest admits whole, and it is the runtime arm's own pin.

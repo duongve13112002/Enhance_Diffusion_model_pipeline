@@ -8,10 +8,11 @@ than the window has calls, and ``admits`` answers only for a registered job, so 
 any other job is refused before the ledger is touched.
 
 Schema v2 (decisions 315, 457) also writes the call limits in force (``ArmLimits``: window, per
-job, per day, per key per day; ``null`` is unlimited). The loader refuses a v2 file whose table
-differs from the profile's, so raising or removing a limit needs a new manifest and a new pinned
-digest, never a profile edit alone. Schema v1 files (the decision 412 to 451 manifests) carry no
-table and stay valid; ``limits_bound`` tells a report which kind it holds.
+job, per day, per key per day; ``null`` is unlimited), the ledger file the window is counted in and
+the roles allowed to book it. The loader refuses a v2 file whose table differs from the profile's,
+so raising or removing a limit, naming another ledger file or widening the role grants needs a new
+manifest and a new pinned digest, never a profile edit alone. Schema v1 files (the decision 412 to
+451 manifests) carry no table and stay valid; ``limits_bound`` tells a report which kind it holds.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from typing import Any, Final
 
 from image_correction.call_limits import valid_limit
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_settings import ArmLimits, ClaudePrimaryVlmArm
+from image_correction.claude_settings import ArmLimits, ClaudePrimaryVlmArm, normalized_ledger_path
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 
@@ -32,7 +33,20 @@ from image_correction.paths import ProjectPaths
 ARM_MANIFEST_SCHEMA_V1: Final = "r3-haiku-arm-manifest-v1"
 ARM_MANIFEST_SCHEMA: Final = "r3-haiku-arm-manifest-v2"
 _LIMIT_KEYS: Final = frozenset(
-    {"window_calls", "calls_per_job", "calls_per_day", "calls_per_key_per_day"}
+    {
+        "window_calls",
+        "calls_per_job",
+        "calls_per_day",
+        "calls_per_key_per_day",
+        "ledger_path",
+        "granted_roles",
+    }
+)
+_CALL_LIMIT_KEYS: Final = (
+    "window_calls",
+    "calls_per_job",
+    "calls_per_day",
+    "calls_per_key_per_day",
 )
 ARM_JOB_MODES: Final = ("generate", "edit")
 # Parser bound of one manifest file (a hostile or wrong file stays small); not a policy cap.
@@ -78,14 +92,23 @@ def _bound_limits(raw: object) -> ArmLimits | None:
 
     if not isinstance(raw, dict) or set(raw) != _LIMIT_KEYS:
         return None
-    values = [raw[key] for key in sorted(_LIMIT_KEYS)]
-    if any(not valid_limit(value) for value in values):
+    path, roles = raw["ledger_path"], raw["granted_roles"]
+    if (
+        any(not valid_limit(raw[key]) for key in _CALL_LIMIT_KEYS)
+        or not isinstance(path, str)
+        or normalized_ledger_path(path) != path
+        or not isinstance(roles, list)
+        or any(not isinstance(role, str) for role in roles)
+        or roles != sorted(set(roles))
+    ):
         return None
     return ArmLimits(
         window_calls=raw["window_calls"],
         calls_per_job=raw["calls_per_job"],
         calls_per_day=raw["calls_per_day"],
         calls_per_key_per_day=raw["calls_per_key_per_day"],
+        ledger_path=path,
+        granted_roles=tuple(roles),
     )
 
 

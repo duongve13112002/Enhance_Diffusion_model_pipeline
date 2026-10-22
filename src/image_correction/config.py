@@ -32,7 +32,14 @@ from pydantic import (
     model_validator,
 )
 
-from .call_limits import CallLimit, admits, fits_within
+from .call_limits import (
+    CALL_LIMIT_KEYS,
+    CALL_LIMIT_MAPPING_KEYS,
+    UNLIMITED_WORDS,
+    CallLimit,
+    admits,
+    fits_within,
+)
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
@@ -173,6 +180,9 @@ MAX_CONFIG_BYTES = 262_144
 # Safety-bound: cap YAML container nesting, including paths through aliases,
 # before recursive composition/construction; JSON guards do not protect YAML.
 MAX_CONFIG_DEPTH = 64
+# Protocol-bound YAML 1.1 core tags the call-limit spelling rule reads off a scalar node.
+_YAML_STR_TAG = "tag:yaml.org,2002:str"
+_YAML_NULL_TAG = "tag:yaml.org,2002:null"
 # Safety-bound maximum for configured correction execution deadlines. Keep the
 # existing profile ceiling and share it with the API; defaults remain profile-owned.
 MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
@@ -516,8 +526,54 @@ class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
             raise yaml.constructor.ConstructorError(
                 None, None, "duplicate or conflicting configuration key", node.start_mark
             )
+        limit_scalars = self._call_limit_scalars(node)
         result: dict[Any, Any] = super().construct_mapping(node, deep=deep)
+        # An explicit ``None`` is no limit; PyYAML reads it as the text "None", mapped here.
+        result.update(limit_scalars)
         return result
+
+    @staticmethod
+    def _call_limit_scalars(node: Any) -> dict[str, None]:
+        """Apply the call-limit spelling rule (decisions 457, 461) to one mapping node.
+
+        Under a key of ``CALL_LIMIT_KEYS``, or below a key of ``CALL_LIMIT_MAPPING_KEYS``: an empty
+        value and ``~`` are refused (a forgotten value is not "no limit"); ``null`` and ``None`` in
+        any case, written plain, mean no limit. A quoted ``"None"`` stays text and an integer
+        stays for the model to judge. Returns the keys that were an explicit ``None`` text.
+        """
+
+        under_limit_mapping = bool(getattr(node, "_call_limit_children", False))
+        unlimited: dict[str, None] = {}
+        for key_node, value_node in node.value:
+            if (
+                not isinstance(key_node, yaml.ScalarNode)
+                or key_node.tag != _YAML_STR_TAG
+                or not isinstance(key_node.value, str)
+            ):
+                continue
+            name = key_node.value
+            if name in CALL_LIMIT_MAPPING_KEYS and isinstance(value_node, yaml.MappingNode):
+                value_node._call_limit_children = True
+            if not (under_limit_mapping or name in CALL_LIMIT_KEYS) or not isinstance(
+                value_node, yaml.ScalarNode
+            ):
+                continue
+            text = str(value_node.value)
+            if value_node.tag == _YAML_NULL_TAG:
+                if text.casefold() not in UNLIMITED_WORDS:
+                    raise yaml.constructor.ConstructorError(
+                        None,
+                        None,
+                        f"call limit {name!r} is empty or ~; write null or None for no limit",
+                        value_node.start_mark,
+                    )
+            elif (
+                value_node.tag == _YAML_STR_TAG
+                and value_node.style is None
+                and text.casefold() in UNLIMITED_WORDS
+            ):
+                unlimited[name] = None
+        return unlimited
 
 
 class ConfigurationError(ValueError):
@@ -2324,7 +2380,9 @@ class GeminiEditorSettings(FrozenConfigModel):
     thinking_level: Literal["minimal", "high"] = "minimal"
     # Required (decision 314(1), R-254): the image-edit call ceiling is the user's value; the
     # ledger's storage bound (signed 64-bit SQLite integer) is the only upper limit.
-    max_calls_per_run: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # ``null`` is no limit (decisions 315, 457); the ledger counts every call, and an absent key
+    # is refused.
+    max_calls_per_run: CallLimit
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=6)
     max_reference_images: StrictInt = Field(
         default=4, ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES
@@ -2364,7 +2422,7 @@ class GeminiEditorSettings(FrozenConfigModel):
     def validate_image_budgets(self) -> GeminiEditorSettings:
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("Gemini total image budget cannot be smaller than one image")
-        if self.transport_retries + 1 > self.max_calls_per_run:
+        if not admits(self.transport_retries + 1, self.max_calls_per_run):
             raise ValueError(
                 "Gemini editor max_calls_per_run cannot cover one call with its transport_retries"
             )
@@ -4931,12 +4989,11 @@ class RequirementPlannerSettings(SqliteSettings):
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
     gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
     gemini_ledger_busy_timeout_ms: StrictInt = Field(default=5_000, ge=1, le=60_000)
-    gemini_planner_logical_call_limit: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # Paid-call limits (decisions 315, 457): an integer, or an explicit ``null`` for no limit.
+    gemini_planner_logical_call_limit: CallLimit
     # Ceiling of the D2 reference-influence evidence role (decision 106 approved 6: the
     # five-call matrix plus one reserve call); required, no source default (decision 314(1)).
-    gemini_reference_evidence_logical_call_limit: StrictInt = Field(
-        ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND
-    )
+    gemini_reference_evidence_logical_call_limit: CallLimit
     # Most provider calls one planning request may make (normal, retry, escalation, repair).
     # Lowering it ends the sequence early into the review ledger; the evidence schema bounds it.
     max_attempts: StrictInt = Field(ge=1, le=PLANNER_ATTEMPT_PROTOCOL_LIMIT)
@@ -5052,8 +5109,9 @@ class VlmDiagnosticSettings(SqliteSettings):
     thinking_level: Literal["minimal", "low", "medium", "high"]
     api_key_file: str = Field(min_length=1, max_length=512)
     # The user's paid-call cap (decisions 18, 47, 48 approved 25); required, no source ceiling
-    # beyond the ledger's storage bound (decisions 314(1), 315; R-254).
-    max_paid_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # beyond the ledger's storage bound (decisions 314(1), 315; R-254). ``null`` is no cap: every
+    # call is still counted (decisions 457, 461).
+    max_paid_calls: CallLimit
     # Counted retries after a recorded 429 (decision 319(7)); ``max_attempts_per_call`` states
     # the same budget as paid dispatches per logical call and must equal 1 + transport_retries.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
@@ -5101,7 +5159,7 @@ class VlmDiagnosticSettings(SqliteSettings):
             raise ValueError(
                 "the VLM diagnostic max_attempts_per_call must equal 1 + transport_retries"
             )
-        if self.max_attempts_per_call > self.max_paid_calls:
+        if not admits(self.max_attempts_per_call, self.max_paid_calls):
             raise ValueError(
                 "the VLM diagnostic max_paid_calls cannot cover one call with its retries"
             )
@@ -8038,7 +8096,9 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     prompt_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     pick_relations: tuple[str, ...] = Field(max_length=2)
-    max_calls_per_job: StrictInt = Field(ge=1)
+    # ``null`` is no per-job cap (decisions 315, 457): at most one call per keyword is made
+    # (``repair_attempts`` is 0), and the ledger still counts every call.
+    max_calls_per_job: CallLimit
     # Capability-bound: the stage implements no repair call, so a value above 0 would be ignored.
     repair_attempts: StrictInt = Field(ge=0, le=0)
     max_reason_characters: StrictInt = Field(ge=1, le=65_536)
@@ -8253,9 +8313,15 @@ class GenerationRetrievalSettings(FrozenConfigModel):
             # The stage never cuts its own worst case short: one pool request per keyword (in
             # rounds of ``pool_concurrency``) and every call the job cap allows.
             pool_rounds = -(-self.max_keywords // selection.pool_concurrency)
+            # With no job cap the calls are bounded by the keywords: one call each, no repair.
+            worst_calls = (
+                self.max_keywords
+                if selection.max_calls_per_job is None
+                else selection.max_calls_per_job
+            )
             worst = (
                 pool_rounds * selection.pool_timeout_seconds
-                + selection.max_calls_per_job * selection.call_timeout_seconds
+                + worst_calls * selection.call_timeout_seconds
             )
             if selection.stage_seconds < worst:
                 raise ValueError(
@@ -10087,9 +10153,12 @@ class RuntimeSettings(FrozenConfigModel):
                 "and not SDK attempts: claude.sdk_max_retries must be 0"
             )
         merged_calls = 1 + (arm.repair_attempts or 0)
-        if not admits(
-            merged_calls + selection.max_calls_per_job, claude.escalation.budget.max_calls_per_job
-        ):
+        selection_calls = (
+            None
+            if selection.max_calls_per_job is None
+            else merged_calls + selection.max_calls_per_job
+        )
+        if not fits_within(selection_calls, claude.escalation.budget.max_calls_per_job):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold the merged call, its "
                 "repair and generation concept_selection.max_calls_per_job"

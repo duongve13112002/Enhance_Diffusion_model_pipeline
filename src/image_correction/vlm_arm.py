@@ -81,6 +81,8 @@ class VlmArm:
                 "authorizing_decision": self.authorizing_decision,
                 "arm_id": self.arm_id,
                 "window_ceiling": self.window_ceiling,
+                # Added with decisions 457/461 (older run reports lack it): the same limit as a
+                # string, ``unlimited`` for a ``null`` window limit (``window_ceiling`` is null).
                 "window_limit": limit_label(self.window_ceiling),
                 "banner": ARM_HAIKU_BANNER,
             }

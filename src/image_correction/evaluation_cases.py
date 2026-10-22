@@ -21,6 +21,7 @@ from pydantic import (
 
 from image_correction.audit_plan import ObservationType, RequirementKind, RequirementStatus
 from image_correction.audit_service import AuditInvocation
+from image_correction.call_limits import CallLimit, CallLimitOrZero, fits_within
 from image_correction.contracts import (
     CorrectionPolicy,
     CorrectionRequest,
@@ -175,13 +176,15 @@ class ProviderEligibility(EvaluationModel):
     luna_after_one_repair: StrictBool
     local_editor: StrictBool
     gemini: StrictBool
-    max_gemini_calls: StrictInt = Field(ge=0, le=6)
+    # Paid-call cap of the case (decisions 315, 457): 0 is "not Gemini-eligible", an integer is the
+    # case's cap, ``null`` is no cap; absent is refused.
+    max_gemini_calls: CallLimitOrZero
 
     @model_validator(mode="after")
     def cloud_budget_matches_eligibility(self) -> Self:
         if not self.qwen_audit or not self.luna_after_one_repair:
             raise ValueError("every case requires Qwen-first and Luna-after-repair eligibility")
-        if self.gemini != (self.max_gemini_calls > 0):
+        if self.gemini != (self.max_gemini_calls != 0):
             raise ValueError("Gemini eligibility must match its positive call budget")
         return self
 
@@ -278,7 +281,8 @@ class PlannerBoundary(EvaluationModel):
 class EvaluationSuite(EvaluationModel):
     schema_version: Literal["0.1"] = EVALUATION_SCHEMA_VERSION
     suite_id: Literal["sprint4-c01-c14"]
-    gemini_call_ceiling: Literal[6]
+    # The suite's total Gemini call cap: an integer, or ``null`` for no cap (decisions 315, 457).
+    gemini_call_ceiling: CallLimit
     planner_boundary: PlannerBoundary
     cases: Annotated[tuple[EvaluationCase, ...], Field(min_length=14, max_length=14)]
 
@@ -292,7 +296,11 @@ class EvaluationSuite(EvaluationModel):
         ]
         if len(requirement_ids) != len(set(requirement_ids)):
             raise ValueError("evaluation requirement IDs must be unique across cases")
-        if sum(item.providers.max_gemini_calls for item in self.cases) > self.gemini_call_ceiling:
+        case_caps = [item.providers.max_gemini_calls for item in self.cases]
+        total = (
+            None if any(cap is None for cap in case_caps) else sum(cap or 0 for cap in case_caps)
+        )
+        if not fits_within(total, self.gemini_call_ceiling):
             raise ValueError("case Gemini eligibility exceeds the Sprint 4 call ceiling")
         formats = {item.prompt.declared_format for item in self.cases}
         required_formats = {
@@ -359,7 +367,10 @@ def load_evaluation_suite(
     if not manifest.is_file() or manifest.stat().st_size > MAX_MANIFEST_BYTES:
         raise ValueError("evaluation manifest is missing or exceeds its byte bound")
     try:
-        raw: Any = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        # The profile loader applies the call-limit spelling rule (an empty cap is refused).
+        from image_correction.config import UniqueKeySafeLoader
+
+        raw: Any = yaml.load(manifest.read_text(encoding="utf-8"), Loader=UniqueKeySafeLoader)
     except (OSError, UnicodeError, yaml.YAMLError) as error:
         raise ValueError("evaluation manifest could not be loaded safely") from error
     suite = EvaluationSuite.model_validate(raw)

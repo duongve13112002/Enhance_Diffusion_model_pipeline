@@ -42,6 +42,7 @@ def arm_for(data: bytes, **updates: Any) -> ClaudePrimaryVlmArm:
         "repair_attempts": 1,
         "job_manifest_path": "./configs/evaluation/jobs.json",
         "job_manifest_sha256": hashlib.sha256(data).hexdigest(),
+        "granted_roles": ["merged_vlm_primary", "verification_primary"],
     }
     values.update(updates)
     return ClaudePrimaryVlmArm.model_validate(values)
@@ -53,6 +54,8 @@ def limits_for(window_calls: int | None = 60, **updates: Any) -> ArmLimits:
         "calls_per_job": 4,
         "calls_per_day": 80,
         "calls_per_key_per_day": 100,
+        "ledger_path": "runs/claude-provider/call-ledger.sqlite3",
+        "granted_roles": ("merged_vlm_primary", "verification_primary"),
     }
     values.update(updates)
     return ArmLimits(**values)
@@ -259,6 +262,7 @@ def test_a_profile_without_an_arm_declares_no_manifest() -> None:
                 "repair_attempts",
                 "job_manifest_path",
                 "job_manifest_sha256",
+                "granted_roles",
             )
         )
     )
@@ -379,6 +383,8 @@ def test_the_registration_document_writes_an_explicit_null_for_an_unlimited_limi
         "calls_per_job": None,
         "calls_per_day": 80,
         "calls_per_key_per_day": 100,
+        "ledger_path": "runs/claude-provider/call-ledger.sqlite3",
+        "granted_roles": ["merged_vlm_primary", "verification_primary"],
     }
     assert parse(data, table, max_window_calls=None).limits == table
 
@@ -393,11 +399,50 @@ def test_the_registration_document_writes_an_explicit_null_for_an_unlimited_limi
 def test_property_the_bound_table_equals_the_profile_table_exactly(
     window: int | None, job: int | None, day: int | None, key: int | None, other: int | None
 ) -> None:
-    table = ArmLimits(window, job, day, key)
+    table = limits_for(window, calls_per_job=job, calls_per_day=day, calls_per_key_per_day=key)
     data = manifest_document("412", [("generate", DIGEST_A)], table)
 
     assert parse(data, table, max_window_calls=window).limits == table
-    changed = ArmLimits(window, job, day, other)
+    changed = limits_for(window, calls_per_job=job, calls_per_day=day, calls_per_key_per_day=other)
     if changed != table:
         with pytest.raises(ClaudeSetupError, match="other call limits"):
             parse(data, changed, max_window_calls=window)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"ledger_path": "runs/claude-provider/other-ledger.sqlite3"},
+        {"granted_roles": ("concept_select_primary", "merged_vlm_primary")},
+        {"granted_roles": ("merged_vlm_primary",)},
+    ],
+    ids=["ledger-path", "widened-roles", "narrowed-roles"],
+)
+def test_a_manifest_binds_the_ledger_file_and_the_role_grants(changed: dict[str, Any]) -> None:
+    # Item 1 and 4 of the fix round: naming another ledger file (a fresh window) or widening the
+    # grants needs a new manifest, never a profile edit alone.
+    data = manifest_document("412", [("generate", DIGEST_A)], limits_for())
+
+    assert parse(data, limits_for()).limits == limits_for()
+    with pytest.raises(ClaudeSetupError, match="other call limits"):
+        parse(data, limits_for(**changed))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"ledger_path": "./runs/x.sqlite3"},
+        {"ledger_path": "runs//x.sqlite3"},
+        {"ledger_path": 7},
+        {"granted_roles": ["verification_primary", "merged_vlm_primary"]},
+        {"granted_roles": ["merged_vlm_primary", "merged_vlm_primary"]},
+        {"granted_roles": "merged_vlm_primary"},
+        {"granted_roles": [7]},
+    ],
+    ids=repr,
+)
+def test_a_v2_table_with_a_malformed_path_or_role_list_is_refused(bad: dict[str, Any]) -> None:
+    record = limits_for().as_record() | bad
+
+    with pytest.raises(ClaudeSetupError, match="invalid limit table"):
+        parse(document(limits=record))

@@ -53,7 +53,7 @@ def manifest_for(configured: ClaudeSettings) -> ArmJobManifest:
     return parse_arm_job_manifest(
         MANIFEST.read_bytes(),
         configured.escalation.primary_vlm_arm,
-        ArmLimits.of(configured.escalation),
+        ArmLimits.of(configured),
     )
 
 

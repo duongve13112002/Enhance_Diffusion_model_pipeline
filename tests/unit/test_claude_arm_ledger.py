@@ -54,6 +54,9 @@ WIDE = escalation_budget(
 
 LIMITS_SHA: Final = hashlib.sha256(b"limits").hexdigest()
 MANIFEST_SHA: Final = hashlib.sha256(b"manifest").hexdigest()
+# The tests' ledger path (``configs/claude-vlm.example.yaml``) and the roles a window may grant.
+LEDGER_PATH: Final = "runs/claude-provider/call-ledger.sqlite3"
+ALL_ARM_ROLES: Final = ("merged_vlm_primary", "verification_primary", "concept_select_primary")
 
 
 def admission(
@@ -63,8 +66,12 @@ def admission(
     *,
     limits_sha: str = LIMITS_SHA,
     manifest_sha: str = MANIFEST_SHA,
+    ledger_path: str = LEDGER_PATH,
+    granted_roles: tuple[str, ...] = ALL_ARM_ROLES,
 ) -> Any:
-    return ClaudeArmAdmission(decision, arm_id, ceiling, limits_sha, manifest_sha)
+    return ClaudeArmAdmission(
+        decision, arm_id, ceiling, limits_sha, manifest_sha, ledger_path, granted_roles
+    )
 
 
 def reserve(
@@ -365,7 +372,7 @@ def test_an_arm_id_bound_to_one_window_cannot_open_another_decision_window(
 )
 def test_a_malformed_decision_has_no_admission(decision: Any) -> None:
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission(decision, "arm-one", 1, LIMITS_SHA, MANIFEST_SHA)
+        admission(decision=decision)
 
 
 @pytest.mark.parametrize("decision", ["1", "411", "413", "0412", "999999"])
@@ -382,7 +389,7 @@ def test_a_ceiling_that_is_not_an_integer_of_at_least_one_or_null_has_no_admissi
 ) -> None:
     # Zero is never "unlimited": it is refused, so no call can be admitted under it.
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission("412", "arm-one", ceiling, LIMITS_SHA, MANIFEST_SHA)
+        admission(ceiling=ceiling)
 
 
 @pytest.mark.parametrize("ceiling", [1, 60, 61, 1000, 10**12, None])
@@ -403,7 +410,7 @@ def test_the_limit_table_and_manifest_digests_are_required(digest: Any) -> None:
 )
 def test_a_malformed_arm_id_has_no_admission(arm_id: Any) -> None:
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission("412", arm_id, 1, LIMITS_SHA, MANIFEST_SHA)
+        admission(arm_id=arm_id)
 
 
 def test_the_window_status_refuses_a_malformed_decision(project_tmp: Path) -> None:
@@ -522,16 +529,114 @@ def wipe(path: Path) -> None:
             sibling.unlink()
 
 
-def test_the_window_belongs_to_the_ledger_file_the_profile_names(project_tmp: Path) -> None:
+OTHER_LEDGER: Final = "runs/claude-provider/other-ledger.sqlite3"
+
+
+def test_a_second_ledger_file_cannot_open_a_fresh_window_for_a_decision_already_counted(
+    project_tmp: Path,
+) -> None:
+    # Fix round 1, item 1: the pin on the ledger path is gone, so the window is bound to its
+    # ledger file another way. A profile naming a second file beside the first (finite limit 3
+    # spent there) opens no window: the first file's witness for the decision refuses it.
     first = ledger_at(project_tmp)
     for index in range(3):
         reserve(first, index, admission(ceiling=3))
-    other = ledger_at(project_tmp, path="./runs/claude-provider/other-ledger.sqlite3")
+    other = ledger_at(project_tmp, path=f"./{OTHER_LEDGER}")
 
-    reserve(other, 3, admission(ceiling=3))
+    with pytest.raises(ClaudeLedgerError):
+        reserve(other, 3, admission(ceiling=3, ledger_path=OTHER_LEDGER))
 
-    assert reservation_count(other) == 1 and window_used(other) == 1
+    assert reservation_count(other) == 0 and other.arm_window_status("412") is None
     assert window_used(first) == 3
+    with pytest.raises(ClaudeArmWindowExhaustedError):
+        reserve(first, 4, admission(ceiling=3))
+
+
+def test_the_foreign_witness_guard_still_lets_the_first_ledger_keep_its_own_witness(
+    project_tmp: Path,
+) -> None:
+    store = ledger_at(project_tmp)
+    reserve(store, 0)
+    # Reopening the same file (a restart) finds only its own witness beside it.
+    reserve(ledger_at(project_tmp), 1)
+
+    assert window_used(store) == 2
+
+
+def test_a_different_decision_may_open_its_window_in_the_other_file(project_tmp: Path) -> None:
+    first = ledger_at(project_tmp)
+    reserve(first, 0)
+    other = ledger_at(project_tmp, path=f"./{OTHER_LEDGER}")
+
+    reserve(other, 1, admission(decision="413", arm_id="arm-413", ledger_path=OTHER_LEDGER))
+
+    assert other.arm_window_status("413") is not None
+
+
+def test_an_admission_for_another_ledger_path_than_the_ledgers_own_is_refused(
+    project_tmp: Path,
+) -> None:
+    store = ledger_at(project_tmp)
+
+    with pytest.raises(ClaudeLedgerError):
+        reserve(store, 0, admission(ledger_path=OTHER_LEDGER))
+
+    assert reservation_count(store) == 0
+
+
+def test_a_ledger_file_opened_under_another_profile_path_is_refused(project_tmp: Path) -> None:
+    # The ledger stores the profile path it was created for (beside the budget hash).
+    first = ledger_at(project_tmp)
+    reserve(first, 0)
+    copy = project_tmp / "runs/claude-provider/copied-ledger.sqlite3"
+    shutil.copyfile(first._path, copy)
+
+    with pytest.raises(ClaudeLedgerError):
+        ledger_at(project_tmp, path=f"./{OTHER_LEDGER.replace('other', 'copied')}")
+
+
+def test_a_ledger_written_before_the_path_pin_adopts_its_path_on_first_open(
+    project_tmp: Path,
+) -> None:
+    store = ledger_at(project_tmp)
+    with closing(sqlite3.connect(store._path)) as connection:
+        connection.execute("DELETE FROM claude_ledger_meta WHERE key='ledger_path'")
+        connection.commit()
+
+    reopened = ledger_at(project_tmp)
+
+    with closing(sqlite3.connect(reopened._path)) as connection:
+        assert connection.execute(
+            "SELECT value FROM claude_ledger_meta WHERE key='ledger_path'"
+        ).fetchall() == [(LEDGER_PATH,)]
+
+
+def test_the_day_cap_and_the_lifetime_budget_are_per_ledger_file_by_design(
+    project_tmp: Path,
+) -> None:
+    # Documented residual (fix round 1, item 1): the rolling day count and the lifetime evaluation
+    # budget are kept in one ledger file. A second file starts its own counts; only the arm window
+    # (the decision's grant) is guarded across files. The per-key cap is planned across hosts.
+    first = ledger_at(project_tmp)
+    tight = escalation_budget(
+        max_calls_per_job=2, max_calls_per_day=2, max_calls_per_key_per_day=2, max_api_errors=100
+    )
+    for index in range(2):
+        reserve(first, index, budget=tight)
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(first, 2, budget=tight)
+
+    other = ledger_at(project_tmp, path=f"./{OTHER_LEDGER}")
+    plain = other.reserve_escalation(
+        "plain-call:0",
+        hashlib.sha256(b"plain-call:0").hexdigest(),
+        "planner",
+        "job-plain",
+        tight,
+        USD_CALL,
+    )
+
+    assert plain.call_id == "plain-call:0"
 
 
 def test_the_witness_records_every_admission_beside_the_ledger(project_tmp: Path) -> None:
@@ -769,3 +874,97 @@ def test_admissions_never_exceed_the_ceiling_whatever_the_settlement_order(
         assert charged <= ceiling
         status = store.arm_window_status("412")
         assert status is not None and status.used == charged
+
+
+# ----------------------------------------------------------------------------- role grants
+
+
+def reserve_role(store: ClaudeCallLedger, role: str, arm: Any, name: str = "grant-call") -> Any:
+    return store.reserve_escalation(
+        f"{name}:0",
+        hashlib.sha256(name.encode()).hexdigest(),
+        role,  # type: ignore[arg-type]
+        f"job-{name}",
+        WIDE,
+        USD_CALL,
+        arm=arm,
+    )
+
+
+@pytest.mark.parametrize("role", ["verification_primary", "concept_select_primary"])
+def test_the_ledger_refuses_a_role_the_window_does_not_grant(project_tmp: Path, role: str) -> None:
+    # Fix round 1, item 4: the grant is the profile's ``granted_roles`` carried by the admission;
+    # a window that grants only the merged call books nothing for another arm role.
+    store = ledger_at(project_tmp)
+    arm = admission(granted_roles=("merged_vlm_primary",))
+
+    with pytest.raises(ClaudeLedgerError):
+        reserve_role(store, role, arm)
+
+    assert reservation_count(store) == 0 and store.arm_window_status("412") is None
+    assert reserve_role(store, "merged_vlm_primary", arm, "granted-call").role == (
+        "merged_vlm_primary"
+    )
+
+
+def test_each_granted_role_books_the_window(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    for index, role in enumerate(ALL_ARM_ROLES):
+        reserve_role(store, role, admission(), f"each-{index}")
+
+    assert window_used(store) == 3
+
+
+@pytest.mark.parametrize(
+    "roles",
+    [(), ("merged_vlm_primary", "merged_vlm_primary"), ("planner",), ["merged_vlm_primary"], None],
+    ids=repr,
+)
+def test_an_admission_needs_a_closed_unique_tuple_of_arm_roles(roles: Any) -> None:
+    with pytest.raises(ClaudeLedgerError):
+        admission(granted_roles=roles)
+
+
+@pytest.mark.parametrize(
+    "path", ["", "./runs/x.sqlite3", "runs//x.sqlite3", "runs\\x.sqlite3", None]
+)
+def test_an_admission_needs_the_normalized_ledger_path(path: Any) -> None:
+    with pytest.raises(ClaudeLedgerError):
+        admission(ledger_path=path)
+
+
+# ----------------------------------------------------------------------------- caps at admission
+
+
+def test_the_per_key_day_cap_is_enforced_at_admission_against_this_hosts_own_rows(
+    project_tmp: Path,
+) -> None:
+    # Fix round 1, item 7: a host ledger sees only its own rows, so its count can never exceed the
+    # key's cap; a budget that was not validated (the model copy skips the validator) is refused.
+    store = ledger_at(project_tmp)
+    low_key = WIDE.model_copy(update={"max_calls_per_key_per_day": 2})
+    reserve(store, 0, budget=low_key)
+    reserve(store, 1, budget=low_key)
+
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(store, 2, budget=low_key)
+
+    assert reservation_count(store) == 2
+    reserve(store, 2, budget=WIDE.model_copy(update={"max_calls_per_key_per_day": None}))
+
+
+@pytest.mark.parametrize("ceiling", [2**63, 2**70, 10**30])
+def test_a_window_limit_above_the_storage_bound_has_no_admission(ceiling: int) -> None:
+    # Fix round 1, item 6: the SQLite INTEGER maximum is the protocol-bound upper limit of a limit,
+    # so an oversized value is a typed refusal and never a raw OverflowError.
+    with pytest.raises(ClaudeLedgerError):
+        admission(ceiling=ceiling)
+
+
+def test_a_window_limit_at_the_storage_bound_books_and_counts(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+
+    reserve(store, 0, admission(ceiling=2**63 - 1))
+
+    status = store.arm_window_status("412")
+    assert status is not None and (status.ceiling, status.used) == (2**63 - 1, 1)

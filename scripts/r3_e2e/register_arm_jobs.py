@@ -48,7 +48,7 @@ def register(
     claude = load_runtime_settings(runtime_profile, paths.root).settings.claude
     if claude is None or claude.escalation.primary_vlm_arm.authorizing_decision != decision:
         raise ValueError("the runtime profile does not declare the arm window of the decision")
-    limits = ArmLimits.of(claude.escalation)
+    limits = ArmLimits.of(claude)
     ceiling = limits.window_calls
     jobs: list[tuple[str, str]] = []
     for plan_path in plans:

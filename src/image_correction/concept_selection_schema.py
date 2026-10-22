@@ -46,6 +46,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND
 from image_correction.route_a_credential_shape import credential_shaped
 
 # Protocol-bound: the evidence class written to the job record; the arm is never Qwen evidence.
@@ -377,7 +378,10 @@ class ConceptSelectionRecord(_Model):
     parser_version: StrictStr
     pick_relations: list[StrictStr]
     pool_contract: StrictStr
-    max_calls_per_job: Annotated[StrictInt, Field(ge=1)]
+    # The integer cap, or ``unlimited`` for a profile whose per-job cap is ``null`` (decision 457).
+    max_calls_per_job: (
+        Annotated[StrictInt, Field(ge=1, le=CALL_LIMIT_STORAGE_BOUND)] | Literal["unlimited"]
+    )
     calls_dispatched: Annotated[StrictInt, Field(ge=0)]
     calls_ok: Annotated[StrictInt, Field(ge=0)]
     ledger_calls: Annotated[StrictInt, Field(ge=0)] | None

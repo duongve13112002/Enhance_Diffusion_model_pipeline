@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import yaml
 from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, field_validator
 
+from image_correction.call_limits import record_limit
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import ArmLimits
@@ -335,7 +336,8 @@ class RouteAProfile:
     prompt_id: str
     prompt_sha256: str
     pick_relations: tuple[str, ...]
-    max_calls_per_job: int
+    # The record's value: the integer cap, or ``unlimited`` for a ``null`` profile cap.
+    max_calls_per_job: int | str
     # Decision 446: how the profile orders the cap's spend and which sentence it sends.
     order_policy: str
     context_mode: str
@@ -1269,7 +1271,7 @@ def _check_route_a_calls(
         "keyword_calls": by_keyword,
         "ledger_calls": block.ledger_calls,
     }
-    if dispatched > route.max_calls_per_job:
+    if isinstance(route.max_calls_per_job, int) and dispatched > route.max_calls_per_job:
         raise _CheckError("calls_over_cap", cap=route.max_calls_per_job, **detail)
     ledger = block.ledger_calls
     if ledger is None:
@@ -1797,7 +1799,7 @@ def route_a_profile(resolved: Any) -> RouteAProfile | None:
         prompt_id=selection.prompt_id,
         prompt_sha256=selection.prompt_sha256,
         pick_relations=tuple(selection.pick_relations),
-        max_calls_per_job=selection.max_calls_per_job,
+        max_calls_per_job=record_limit(selection.max_calls_per_job),
         order_policy=selection.order_policy,
         context_mode=selection.context_mode,
         context_max_characters=selection.context_max_characters,
@@ -1821,9 +1823,7 @@ def arm_view(resolved: Any) -> ArmView | None:
     if not arm.declared:
         return None
     try:
-        manifest = load_arm_job_manifest(
-            resolved.project_paths, arm, ArmLimits.of(claude.escalation)
-        )
+        manifest = load_arm_job_manifest(resolved.project_paths, arm, ArmLimits.of(claude))
     except (ClaudeSetupError, ProjectPathError, OSError) as error:
         raise ToolError("arm_manifest_unreadable") from error
     if arm.arm_id is None or arm.authorizing_decision is None:  # `declared` implies both

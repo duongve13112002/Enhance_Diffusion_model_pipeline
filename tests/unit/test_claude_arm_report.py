@@ -1038,7 +1038,8 @@ def test_registration_writes_a_manifest_the_loader_accepts_and_the_step_recognis
     data = (project_tmp / "configs/evaluation/jobs.json").read_bytes()
     assert result["jobs"] == 2 and result["window_limit"] == "60"
     assert result["job_manifest_sha256"] == hashlib.sha256(data).hexdigest()
-    limits = ArmLimits(**result["bound_limits"])
+    bound = result["bound_limits"]
+    limits = ArmLimits(**{**bound, "granted_roles": tuple(bound["granted_roles"])})
     assert limits.window_calls == 60
     manifest = parse_arm_job_manifest(data, pinned(data), limits)
     assert manifest.limits == limits and manifest.limits_bound

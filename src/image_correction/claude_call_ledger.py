@@ -42,6 +42,7 @@ from image_correction.claude_settings import (
     ClaudeLedgerSettings,
     ClaudeUsdBudget,
     escalation_label_admitted,
+    normalized_ledger_path,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall, UsdRefusal, UsdSpend, UsdStatus
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -128,7 +129,10 @@ class ClaudeArmAdmission:
     (decisions 315, 457): an integer of at least one or ``None`` for no limit; the ledger counts
     every call either way. ``limits_sha256`` (the profile's call-limit table, ``ArmLimits``) and
     ``manifest_sha256`` (the pinned job manifest) are stored with every call and with every
-    change to an open window, so a raised or removed limit leaves a trace.
+    change to an open window, so a raised or removed limit leaves a trace. ``ledger_path`` is the
+    normalized path the profile counts the window in (it must be this ledger's own) and
+    ``granted_roles`` the arm roles the profile lets book it; both are bound into
+    ``limits_sha256`` through ``ArmLimits``, and the ledger refuses a call of any other role.
     """
 
     authorizing_decision: str
@@ -136,6 +140,8 @@ class ClaudeArmAdmission:
     ceiling: int | None
     limits_sha256: str
     manifest_sha256: str
+    ledger_path: str
+    granted_roles: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if (
@@ -148,6 +154,13 @@ class ClaudeArmAdmission:
             or not _DIGEST.fullmatch(self.limits_sha256)
             or not isinstance(self.manifest_sha256, str)
             or not _DIGEST.fullmatch(self.manifest_sha256)
+            or not isinstance(self.ledger_path, str)
+            or not self.ledger_path
+            or normalized_ledger_path(self.ledger_path) != self.ledger_path
+            or not isinstance(self.granted_roles, tuple)
+            or not self.granted_roles
+            or len(set(self.granted_roles)) != len(self.granted_roles)
+            or any(role not in CLAUDE_ARM_ROLES for role in self.granted_roles)
         ):
             raise ClaudeLedgerError()
 
@@ -262,6 +275,7 @@ class ClaudeCallLedger:
                 ).fetchone()
                 if row is None or row[0] != self._budget_hash():
                     raise ClaudeLedgerError()
+            self._pin_ledger_path(connection)
             self._migrate(connection)
             # Additive, idempotent, no schema-version change: call ids of in-flight calls a
             # resumed generation job is not charged for (decision 246 (b)).
@@ -306,6 +320,27 @@ class ClaudeCallLedger:
                     "ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1"
                 )
         self._file_identity = self._identity(self._path)
+
+    def _pin_ledger_path(self, connection: SqliteConnection) -> None:
+        """Bind the ledger to the profile path it was created for, beside the budget hash.
+
+        The lifetime budget hash excludes ``path`` (a ledger written before the pin keeps opening),
+        so the path is stored on its own: a ledger file opened under another profile path is
+        refused, and a ledger written before the pin adopts the path it is first opened with. A
+        second ledger file still starts a fresh lifetime and day count; that is per-ledger by
+        design (the arm window has its own cross-file guard, ``_refuse_foreign_witness``).
+        """
+
+        pinned = normalized_ledger_path(self._settings.path)
+        row = connection.execute(
+            "SELECT value FROM claude_ledger_meta WHERE key='ledger_path'"
+        ).fetchone()
+        if row is None:
+            connection.execute(
+                "INSERT INTO claude_ledger_meta VALUES ('ledger_path', ?)", (pinned,)
+            )
+        elif row[0] != pinned:
+            raise ClaudeLedgerError()
 
     @staticmethod
     def _migrate(connection: SqliteConnection) -> None:
@@ -546,6 +581,15 @@ class ClaudeCallLedger:
             or not valid_limit(role_cap)
             or (role in CLAUDE_ARM_ROLES) != (arm is not None)
             or not (arm is None or isinstance(arm, ClaudeArmAdmission))
+            # The window's profile must grant this role (``primary_vlm_arm.granted_roles``), and
+            # it must count the window in this ledger's file.
+            or (
+                arm is not None
+                and (
+                    role not in arm.granted_roles
+                    or arm.ledger_path != normalized_ledger_path(self._settings.path)
+                )
+            )
         ):
             raise ClaudeLedgerError()
         now = self._now()
@@ -585,6 +629,10 @@ class ClaudeCallLedger:
             if (
                 not admits(job_spent + weight, budget.max_calls_per_job)
                 or not admits(day_spent + weight, budget.max_calls_per_day)
+                # Decision 296a: this host's own rolling-day rows can never exceed the key's cap.
+                # Other hosts' rows are not visible to this ledger, so their share of the key is
+                # kept inside it by the profiles' planning, not here.
+                or not admits(day_spent + weight, budget.max_calls_per_key_per_day)
                 or errors_held >= budget.max_api_errors
                 or not admits(role_spent + weight, role_cap)
             ):
@@ -674,6 +722,23 @@ class ClaudeCallLedger:
             or admitted < record["admitted"]
         ):
             raise ClaudeLedgerError()
+
+    def _refuse_foreign_witness(self, authorizing_decision: str) -> None:
+        """Refuse to open the decision's window when another ledger file already counted it.
+
+        A window is counted in one ledger file. A witness for the same decision beside a different
+        ledger name means a window was opened there, so this file would start a second, empty one
+        and let the limit be spent twice. Only the ledger's own directory is searched; a ledger in
+        another directory is caught by the path the manifest (schema v2) binds, not here.
+        """
+
+        own = self._arm_witness_path(authorizing_decision)
+        try:
+            for other in self._path.parent.glob(f"*.arm-{authorizing_decision}.witness"):
+                if other.name != own.name and not (own.exists() and os.path.samefile(other, own)):
+                    raise ClaudeLedgerError()
+        except OSError:
+            raise ClaudeLedgerError() from None
 
     def _write_arm_witness(self, arm: ClaudeArmAdmission, admitted: int) -> None:
         """Record the admissions made so far (called inside the reservation's transaction)."""
@@ -772,6 +837,7 @@ class ClaudeCallLedger:
                 "SELECT 1 FROM claude_arm_windows WHERE arm_id=?", (arm.arm_id,)
             ).fetchone():
                 raise ClaudeLedgerError()
+            self._refuse_foreign_witness(arm.authorizing_decision)
             # The legacy column is NOT NULL, so "no limit" opens at the storage bound; the
             # history row below holds the real value (NULL).
             opening = CLAUDE_ESCALATION_STORAGE_BOUND if arm.ceiling is None else arm.ceiling

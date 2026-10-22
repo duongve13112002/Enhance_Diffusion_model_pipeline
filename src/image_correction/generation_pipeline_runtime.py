@@ -44,6 +44,7 @@ from pydantic import ValidationError
 
 from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
+from image_correction.call_limits import admits
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_settings import CLAUDE_PROVIDER_ID
 from image_correction.concept_pool_client import KnowledgeConceptPoolClient
@@ -450,7 +451,7 @@ class ProductionGenerationStages:
             raise GenerationError("seed_unsupported", 400)
         if type(n) is not int or n < 1:
             raise GenerationError("inference_setting_out_of_bounds", 400)
-        if n > gemini.max_calls_per_job:
+        if not admits(n, gemini.max_calls_per_job):
             raise GenerationError("cloud_budget_exhausted", 400)
         return (GenerationCall(0, n),)
 
@@ -1502,7 +1503,7 @@ def concept_selection_stage_from_settings(
             manifest=load_arm_job_manifest(
                 resolved.project_paths,
                 claude.escalation.primary_vlm_arm,
-                ArmLimits.of(claude.escalation),
+                ArmLimits.of(claude),
             ),
         )
     if observe is not None:

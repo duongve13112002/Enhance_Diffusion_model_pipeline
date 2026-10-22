@@ -1947,7 +1947,8 @@ def resolved_with(arm: ClaudePrimaryVlmArm | None) -> Any:
         None
         if arm is None
         else SimpleNamespace(
-            escalation=SimpleNamespace(primary_vlm_arm=arm, budget=escalation_budget())
+            escalation=SimpleNamespace(primary_vlm_arm=arm, budget=escalation_budget()),
+            ledger=SimpleNamespace(path="./runs/claude-provider/call-ledger.sqlite3"),
         )
     )
     return SimpleNamespace(
@@ -1987,6 +1988,7 @@ def test_arm_view_is_none_without_an_arm() -> None:
                 "repair_attempts",
                 "job_manifest_path",
                 "job_manifest_sha256",
+                "granted_roles",
             )
         )
     )

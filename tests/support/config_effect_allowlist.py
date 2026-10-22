@@ -582,7 +582,6 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "claude_settings.ClaudeEscalationRoles.concept_card",
             "claude_settings.ClaudeEscalationRoles.count",
             "claude_settings.ClaudeEscalationRoles.merged_vlm",
-            "claude_settings.ClaudeEscalationRoles.merged_vlm_primary",
             "claude_settings.ClaudeEscalationRoles.planner",
             "claude_settings.ClaudeEscalationRoles.prompt_enhancement",
             "claude_settings.ClaudeEscalationRoles.verification",

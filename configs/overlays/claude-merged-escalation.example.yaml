@@ -109,5 +109,6 @@ claude:
       repair_attempts: null
       job_manifest_path: null
       job_manifest_sha256: null
+      granted_roles: null
     # Decision 242: one JSON record per local/Claude verification disagreement, for review.
     disagreement_directory: ./runs/claude-provider/escalation-disagreements

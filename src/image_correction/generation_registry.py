@@ -28,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from .call_limits import CallLimit, fits_within
 from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from .gemini_models import GEMINI_REVIEWED_MODELS, GeminiModelKind, require_reviewed_gemini_model
 from .image_generation import (
@@ -491,8 +492,10 @@ class GeminiGeneratorSettings(GenerationModel):
     # The aspect ratios a request may name (wire values, no duplicates); empty refuses all.
     allowed_aspect_ratios: tuple[GeminiAspectRatio, ...]
     thinking_level: Literal["minimal", "high"]
-    max_calls_per_job: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
-    max_calls_total: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
+    # Paid-call limits are the administrator's values (decisions 315, 457): an integer, or an
+    # explicit ``null`` for no limit (the ledger still counts every call; absent is refused).
+    max_calls_per_job: CallLimit
+    max_calls_total: CallLimit
     call_ledger_path: StrictStr = Field(min_length=1, max_length=512)
     # Explicit safe retries of a rate-limited call (HTTP 429 only); 1 means no retry.
     max_transport_attempts: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
@@ -553,7 +556,7 @@ class GeminiGeneratorSettings(GenerationModel):
             raise ValueError("gemini allowed_aspect_ratios has a duplicate")
         if self.aspect_ratio is not None and self.aspect_ratio not in self.allowed_aspect_ratios:
             raise ValueError("gemini aspect_ratio must be one of allowed_aspect_ratios")
-        if self.max_calls_per_job > self.max_calls_total:
+        if not fits_within(self.max_calls_per_job, self.max_calls_total):
             raise ValueError("gemini max_calls_per_job cannot exceed max_calls_total")
         if self.max_total_reference_bytes < self.max_reference_image_bytes:
             raise ValueError("gemini total reference bytes cannot be below one reference")

@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
+from image_correction.call_limits import admits, record_limit
 from image_correction.claude_arm_manifest import ArmJobManifest
 from image_correction.claude_call_ledger import ClaudeLedgerError
 from image_correction.claude_capabilities import ClaudeSetupError
@@ -249,7 +250,8 @@ class ConceptSelectionJobRecord:
     prompt_id: str
     prompt_sha256: str
     pick_relations: tuple[str, ...]
-    max_calls_per_job: int
+    # ``None``: the profile's per-job cap is ``null`` (no cap; every call is still counted).
+    max_calls_per_job: int | None
     order_policy: str
     context_mode: str
     context_max_characters: int
@@ -287,7 +289,7 @@ class ConceptSelectionJobRecord:
             "parser_version": PARSER_VERSION,
             "pick_relations": list(self.pick_relations),
             "pool_contract": CONCEPT_POOL_CONTRACT_VERSION,
-            "max_calls_per_job": self.max_calls_per_job,
+            "max_calls_per_job": record_limit(self.max_calls_per_job),
             "calls_dispatched": self.calls_dispatched,
             "calls_ok": self.calls_ok,
             "ledger_calls": self.ledger_calls,
@@ -575,7 +577,7 @@ class ConceptSelectionStage:
         segments: dict[str, tuple[PromptSegment, ...] | ContextFailure],
     ) -> ConceptPick | None:
         settings = self._settings
-        if record.calls_dispatched >= settings.max_calls_per_job:
+        if not admits(record.calls_dispatched + 1, settings.max_calls_per_job):
             row.outcome = JOB_CAP
             return None
         context_text: str | None = None

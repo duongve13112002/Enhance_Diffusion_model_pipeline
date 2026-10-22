@@ -49,6 +49,7 @@ from pydantic import (
 )
 
 from image_correction.auto_reference_access import explicit_bytes
+from image_correction.call_limits import ledger_ceiling
 from image_correction.config import (
     ResolvedRuntimeSettings,
     SqliteRuntimeIdentity,
@@ -1522,7 +1523,7 @@ def _reference_limit(resolved: ResolvedRuntimeSettings) -> int:
     planner = resolved.settings.requirement_planner
     if planner is None:
         raise GeminiReferenceError("reference evidence requires the requirement planner profile")
-    return planner.gemini_reference_evidence_logical_call_limit
+    return ledger_ceiling(planner.gemini_reference_evidence_logical_call_limit)
 
 
 def _open_ledger(resolved: ResolvedRuntimeSettings, instance_id: str) -> GeminiCallLedger:
@@ -1536,11 +1537,11 @@ def _open_ledger(resolved: ResolvedRuntimeSettings, instance_id: str) -> GeminiC
         resolved.project_paths.root,
         _canonical_ledger_path(resolved),
         sqlite_policy=planner.sqlite_policy,
-        image_edit_limit=gemini.max_calls_per_run,
-        planner_limit=planner.gemini_planner_logical_call_limit,
+        image_edit_limit=ledger_ceiling(gemini.max_calls_per_run),
+        planner_limit=ledger_ceiling(planner.gemini_planner_logical_call_limit),
         allow_inactive_planner_history=not planner.gemini_fallback.enabled,
         busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
-        reference_evidence_limit=planner.gemini_reference_evidence_logical_call_limit,
+        reference_evidence_limit=_reference_limit(resolved),
         require_existing=True,
         expected_instance_id=instance_id,
     )

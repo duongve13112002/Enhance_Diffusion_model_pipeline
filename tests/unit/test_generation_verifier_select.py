@@ -83,6 +83,9 @@ from tests.unit.test_generation_verification_escalation import (
 pytestmark = pytest.mark.usefixtures("no_network")
 
 MODEL = "claude-haiku-5-5"
+# The ledger file and the roles an arm admission names (the profile's ``granted_roles``).
+ARM_LEDGER_PATH = "runs/claude-provider/call-ledger.sqlite3"
+ROLES = ("merged_vlm_primary", "verification_primary")
 PROMPT, LEDGER = tags_ledger(PROMPT_TAGS)
 GENERATE = "generate"
 # What ``generation_count_gate`` builds for a Claude primary verifier: nothing it reports attests.
@@ -473,16 +476,22 @@ def test_a_window_limit_is_the_profiles_value_whatever_the_decision(
         raw = arm_raw(authorizing_decision=decision, max_window_calls=calls)
         arm = ClaudeSettings.model_validate(raw).escalation.primary_vlm_arm
         assert (arm.authorizing_decision, arm.max_window_calls) == (decision, calls)
-        assert ClaudeArmAdmission(decision, "arm-one", calls, digest, digest).ceiling == calls
+        assert (
+            ClaudeArmAdmission(
+                decision, "arm-one", calls, digest, digest, ARM_LEDGER_PATH, ROLES
+            ).ceiling
+            == calls
+        )
     unlimited = ClaudeSettings.model_validate(
         arm_raw(authorizing_decision=decision, max_window_calls=None)
     ).escalation.primary_vlm_arm
     assert unlimited.declared and unlimited.max_window_calls is None
-    assert ClaudeArmAdmission(decision, "arm-one", None, digest, digest).ceiling is None
+    admitted = ClaudeArmAdmission(decision, "arm-one", None, digest, digest, ARM_LEDGER_PATH, ROLES)
+    assert admitted.ceiling is None
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(arm_raw(authorizing_decision=decision, max_window_calls=0))
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission(decision, "arm-one", 0, digest, digest)
+        ClaudeArmAdmission(decision, "arm-one", 0, digest, digest, ARM_LEDGER_PATH, ROLES)
 
 
 @pytest.mark.parametrize("decision", ["", "decision-439", "4390000", "439 ", "٤٣٩"])
@@ -492,7 +501,7 @@ def test_a_malformed_decision_label_grants_no_window(decision: str) -> None:
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(arm_raw(authorizing_decision=decision))
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission(decision, "arm-one", 1, "a" * 64, "a" * 64)
+        ClaudeArmAdmission(decision, "arm-one", 1, "a" * 64, "a" * 64, ARM_LEDGER_PATH, ROLES)
 
 
 # --- A2, A15: refusals make no ledger access --------------------------------------------------

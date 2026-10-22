@@ -41,6 +41,7 @@ from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.call_limits import ledger_ceiling
 from image_correction.config import (
     GEMINI_INLINE_REQUEST_BYTE_LIMIT,
     VLM_DIAGNOSTIC_STAGES,
@@ -1077,7 +1078,7 @@ class GeminiDiagnosticStageClient:
             limit = ledger.limit_for(GeminiCallRole.DIAGNOSTIC)
         except GeminiCallLedgerError as error:
             raise VlmDiagnosticError("the ledger has no diagnostic role") from error
-        if limit != settings.max_paid_calls:
+        if limit != ledger_ceiling(settings.max_paid_calls):
             raise VlmDiagnosticError("the ledger limit differs from vlm_diagnostic.max_paid_calls")
         self._settings = settings
         self._ledger = ledger

@@ -310,7 +310,7 @@ def claude_arm_verifier_source_from_settings(
     )
     return ClaudeArmGenerationVerifierSource(
         controller,
-        load_arm_job_manifest(resolved.project_paths, arm, ArmLimits.of(claude.escalation)),
+        load_arm_job_manifest(resolved.project_paths, arm, ArmLimits.of(claude)),
         ClaudeArmVerifierSettings(
             verifier=verifier,
             arm_id=arm.arm_id,
