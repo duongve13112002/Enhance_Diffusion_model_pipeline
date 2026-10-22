@@ -70,6 +70,7 @@ SETTINGS: dict[str, Any] = {
     "reference_leak_min_span_bytes": 24,
     "candidate_check": "structured_only",
     "edit_check_timeout_seconds": 15.0,
+    "reply_excerpt_bytes": 512,
     "concepts": CONCEPTS_CLIENT,
 }
 PLANNING = MergedPlanningLimits(

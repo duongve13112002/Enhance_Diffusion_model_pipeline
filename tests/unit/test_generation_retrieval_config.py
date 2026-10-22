@@ -617,6 +617,7 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         max_references_per_call=5,
         max_image_pixels=640 * 480,
         max_image_bytes=1234,
+        reply_excerpt_bytes=2048,
     ).reference_verification
     assert settings.model_dump(mode="json") == {
         "mode": "off",
@@ -625,6 +626,7 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         "max_references_per_call": 5,
         "max_image_pixels": 640 * 480,
         "max_image_bytes": 1234,
+        "reply_excerpt_bytes": 2048,
     }
 
 
@@ -643,6 +645,9 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         ({"max_image_pixels": 32_768 * 32_768 + 1}, "less than or equal to"),
         ({"max_image_bytes": 0}, "greater than or equal to 1"),
         ({"max_image_bytes": 134_217_729}, "less than or equal to 134217728"),
+        ({"reply_excerpt_bytes": -1}, "greater than or equal to 0"),
+        ({"reply_excerpt_bytes": 512.0}, "valid integer"),
+        ({"reply_excerpt_bytes": True}, "valid integer"),
         ({"unexpected": 1}, "Extra inputs"),
     ],
 )

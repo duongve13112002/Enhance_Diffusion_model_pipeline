@@ -32,6 +32,9 @@ merged_vlm:
   local_attempts: null
   local_timeout_seconds: null
   candidate_check: structured_only
+  # Evidence size of a refused equivalence reply (decisions 449, 452); inert while candidate_check
+  # is structured_only. Measurement value, decision 452; choose the cap from observed lengths.
+  reply_excerpt_bytes: 16384
 claude:
   enabled: true
   model_id: claude-haiku-5-5

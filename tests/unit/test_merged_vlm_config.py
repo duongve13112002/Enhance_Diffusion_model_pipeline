@@ -48,6 +48,7 @@ BASE: dict[str, Any] = {
     "reference_leak_min_span_bytes": 24,
     "candidate_check": "structured_only",
     "edit_check_timeout_seconds": 15.0,
+    "reply_excerpt_bytes": 512,
 }
 
 
@@ -148,6 +149,7 @@ OVERRIDES: dict[str, Any] = {
     "reference_leak_min_span_bytes": 7,
     "candidate_check": "structured_then_vlm",
     "edit_check_timeout_seconds": 4.5,
+    "reply_excerpt_bytes": 16384,
 }
 
 
@@ -229,6 +231,11 @@ def test_a_missing_key_is_refused(key: str) -> None:
         ("edit_check_timeout_seconds", "15"),
         ("edit_check_timeout_seconds", None),
         ("edit_check_timeout_seconds", True),
+        ("reply_excerpt_bytes", -1),
+        ("reply_excerpt_bytes", 512.0),
+        ("reply_excerpt_bytes", "512"),
+        ("reply_excerpt_bytes", None),
+        ("reply_excerpt_bytes", True),
         ("mode", "auto"),
         ("mode", None),
     ],

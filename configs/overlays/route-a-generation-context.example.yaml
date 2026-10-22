@@ -26,7 +26,8 @@
 # - reply_excerpt_bytes 16384 (decision 452, measurement mode): byte cap of the redacted reply
 #   excerpt a reply_invalid keyword keeps with its closed failure code. The main overlay (run
 #   439) keeps 512; here a reply is kept whole up to 16 KiB so that the real length and cause of a
-#   truncated or invalid reply can be read. It only sizes evidence.
+#   truncated or invalid reply can be read. It only sizes evidence. The reference verifier's
+#   reply_excerpt_bytes is set to 16384 here for the same reason (decision 449 ii).
 #
 # The rerun uses new job ids (a job that already holds route-A ledger rows is skipped as
 # resumed_job); see docs/generation-pipeline.md. Any paid run needs the user's per-run go.
@@ -41,4 +42,10 @@ generation_pipeline:
       missing_context: keyword_only
       pool_concurrency: 1
       # Decision 452: measurement mode (the main overlay stays at 512).
+      # Measurement value, decision 452; choose the cap from observed lengths.
+      reply_excerpt_bytes: 16384
+    # The reference verifier keeps the same evidence for a refused reply (decisions 449, 452); the
+    # base profiles and the run-439 overlay keep 512.
+    # Measurement value, decision 452; choose the cap from observed lengths.
+    reference_verification:
       reply_excerpt_bytes: 16384
