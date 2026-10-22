@@ -59,6 +59,8 @@ from tests.unit.test_r3_e2e_preflight import (
 SELECTION = selection_settings()
 POOL_SHA = "d" * 64
 REPLY_SHA = "e" * 64
+# A called row of a profile that sends no sentence: the payload digest, no context.
+SENT_NOTHING = {"status": "not_requested", "user_text_sha256": "f" * 64}
 ACCEPTED = (PICKED, PICKED_NONE, PICK_AMBIGUOUS, POOL_EMPTY)
 ABSENT = object()
 
@@ -113,6 +115,7 @@ def picked_row() -> KeywordSelectionRecord:
         pick="concept-1",
         reply_sha256=REPLY_SHA,
         calls=1,
+        context=SENT_NOTHING,
         bound_records=["record-1"],
         reference_outcomes={ASSET_A: "sent"},
         bound_assets=[ASSET_A],
@@ -131,6 +134,7 @@ def none_row() -> KeywordSelectionRecord:
         reading="neither concept is the bridge",
         reply_sha256=REPLY_SHA,
         calls=1,
+        context=SENT_NOTHING,
     )
 
 
@@ -154,6 +158,12 @@ def real_record(
         "prompt_sha256": SELECTION.prompt_sha256,
         "pick_relations": tuple(SELECTION.pick_relations),
         "max_calls_per_job": SELECTION.max_calls_per_job,
+        "order_policy": SELECTION.order_policy,
+        "context_mode": SELECTION.context_mode,
+        "context_max_characters": SELECTION.context_max_characters,
+        "missing_context": SELECTION.missing_context,
+        "pool_concurrency": SELECTION.pool_concurrency,
+        "reply_excerpt_bytes": SELECTION.reply_excerpt_bytes,
         "calls_dispatched": 2,
         "calls_ok": 2,
         "ledger_calls": 2,
@@ -299,6 +309,9 @@ def test_a_wrong_window_decision_and_a_profile_window_that_differs_both_fail() -
 def test_every_outcome_outside_the_policy_fails_the_run(outcome: str) -> None:
     def edit(block: dict[str, Any]) -> None:
         block["keywords"][1]["outcome"] = outcome
+        if outcome == REPLY_INVALID:
+            # A version-2 reply_invalid row always names its cause.
+            block["keywords"][1]["reply_failure"] = {"code": "truncated"}
 
     assert direct(mutated(edit)) == "route_a_keyword_failed"
 
@@ -341,7 +354,13 @@ def test_a_dispatched_call_without_a_ledger_row_is_legitimate() -> None:
     # A duplicate call id the ledger refused, or a deadline that passed before the reservation,
     # leaves a dispatched call with no ledger row: the ledger may count fewer, never more.
     refused = KeywordSelectionRecord(
-        "k2", "R2", "x", outcome=LEDGER_REFUSED, candidates=candidate_rows(POOL), calls=1
+        "k2",
+        "R2",
+        "x",
+        outcome=LEDGER_REFUSED,
+        candidates=candidate_rows(POOL),
+        calls=1,
+        context=SENT_NOTHING,
     )
     block = real_record(
         [picked_row(), refused], calls_dispatched=2, calls_ok=1, ledger_calls=1
@@ -349,6 +368,7 @@ def test_a_dispatched_call_without_a_ledger_row_is_legitimate() -> None:
     cfg = config(route_a_accepted_outcomes=[*ACCEPTED, LEDGER_REFUSED])
     assert direct(block, cfg=cfg) == "pass"
     block["keywords"][1]["outcome"] = REPLY_INVALID
+    block["keywords"][1]["reply_failure"] = {"code": "truncated"}
     cfg = config(route_a_accepted_outcomes=[*ACCEPTED, REPLY_INVALID])
     assert direct(block, cfg=cfg) == "pass"
     block["ledger_calls"] = 3  # the ledger counts a call the block never claimed
@@ -730,6 +750,12 @@ def test_route_a_profile_is_read_from_the_real_settings_and_none_when_off() -> N
             prompt_sha256=SELECTION.prompt_sha256,
             pick_relations=tuple(SELECTION.pick_relations),
             max_calls_per_job=SELECTION.max_calls_per_job,
+            order_policy=SELECTION.order_policy,
+            context_mode=SELECTION.context_mode,
+            context_max_characters=SELECTION.context_max_characters,
+            missing_context=SELECTION.missing_context,
+            pool_concurrency=SELECTION.pool_concurrency,
+            reply_excerpt_bytes=SELECTION.reply_excerpt_bytes,
         )
         == ROUTE_A
     )

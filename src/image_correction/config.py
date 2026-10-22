@@ -8006,6 +8006,15 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     of one job (the ledger enforces it again as a role cap). ``max_pool_candidates`` is the
     largest pool the stage accepts; ``stage_seconds`` bounds the whole stage per job, and
     ``call_timeout_seconds`` / ``pool_timeout_seconds`` one Claude call / one pool request.
+
+    Decision 446: the stage fetches every keyword's pool first (``pool_concurrency`` at a time),
+    ranks the keywords by ``order_policy`` and spends ``max_calls_per_job`` from the top;
+    ``context_mode`` ``keyword_sentence`` sends the keyword's own sentence (at most
+    ``context_max_characters``) and needs a prompt that defines it; ``missing_context`` says what a
+    keyword whose sentence cannot be proven does (``keyword_only`` calls without it, ``skip`` makes
+    no call and spends no cap). Run 439's values are ``planner_order``, ``none``, ``keyword_only``.
+    ``reply_excerpt_bytes`` caps the redacted reply excerpt kept with the closed failure code of a
+    ``reply_invalid`` keyword.
     """
 
     # Protocol-bound prefix: the evidence label always says "experimental" (never a Qwen label).
@@ -8027,6 +8036,22 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     pool_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     stage_seconds: StrictInt = Field(ge=1, le=86_400)
     max_pool_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+    # Decision 446. ``order_policy``: ``planner_order`` spends the cap in the planner's keyword
+    # order, ``score_desc`` in descending order of each pool's top retrieval score (ties in planner
+    # order); every pool is fetched first either way. ``context_mode``: ``keyword_sentence`` sends
+    # the planner segment the keyword came from (at most ``context_max_characters`` characters),
+    # ``none`` sends no sentence. ``missing_context``: a keyword whose sentence is unavailable is
+    # skipped without a call (``skip``) or called with the keyword alone (``keyword_only``).
+    # ``pool_concurrency`` bounds the parallel pool requests. The vocabularies are what the stage
+    # implements; the chosen value is the profile's, and a missing field is refused.
+    order_policy: StrictStr
+    context_mode: StrictStr
+    context_max_characters: StrictInt = Field(ge=1)
+    missing_context: StrictStr
+    pool_concurrency: StrictInt = Field(ge=1)
+    # The byte cap of the redacted reply excerpt a ``reply_invalid`` row keeps (0: code and digest
+    # only); a deployment choice about evidence size, never a source constant.
+    reply_excerpt_bytes: StrictInt = Field(ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -8041,11 +8066,28 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             SelectionPromptError,
             resolve_prompt,
         )
+        from image_correction.concept_selection_schema import (
+            CONTEXT_MODES,
+            CONTEXT_NONE,
+            MISSING_CONTEXT_POLICIES,
+            ORDER_POLICIES,
+        )
 
         try:
-            resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
+            prompt, _ = resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
         except SelectionPromptError as error:
             raise ValueError(f"generation concept_selection: {error}") from None
+        for name, allowed in (
+            ("order_policy", ORDER_POLICIES),
+            ("context_mode", CONTEXT_MODES),
+            ("missing_context", MISSING_CONTEXT_POLICIES),
+        ):
+            if getattr(self, name) not in allowed:
+                raise ValueError(f"generation concept_selection.{name} must be one of {allowed}")
+        if self.context_mode != CONTEXT_NONE and not prompt.context:
+            raise ValueError(
+                "generation concept_selection sends a sentence only to a prompt that defines it"
+            )
         return self
 
 
@@ -8157,10 +8199,11 @@ class GenerationRetrievalSettings(FrozenConfigModel):
             raise ValueError("generation retrieval mode auto requires the knowledge client block")
         selection = self.concept_selection
         if selection is not None:
-            # The stage never cuts its own worst case short: one pool request per keyword and
-            # every call the job cap allows.
+            # The stage never cuts its own worst case short: one pool request per keyword (in
+            # rounds of ``pool_concurrency``) and every call the job cap allows.
+            pool_rounds = -(-self.max_keywords // selection.pool_concurrency)
             worst = (
-                self.max_keywords * selection.pool_timeout_seconds
+                pool_rounds * selection.pool_timeout_seconds
                 + selection.max_calls_per_job * selection.call_timeout_seconds
             )
             if selection.stage_seconds < worst:

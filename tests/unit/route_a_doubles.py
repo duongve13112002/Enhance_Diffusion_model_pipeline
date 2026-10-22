@@ -18,6 +18,8 @@ import yaml
 
 from image_correction.claude_arm_manifest import ArmJobManifest
 from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_client import ClaudeStageClient
+from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.concept_pool_client import ConceptPoolClientError
 from image_correction.concept_pool_contracts import (
@@ -32,9 +34,16 @@ from image_correction.concept_pool_contracts import (
 from image_correction.config import GenerationConceptSelectionSettings
 from image_correction.generation_concept_selection import ConceptSelectionStage
 from image_correction.generation_references import GenerationKeyword
-from tests.unit.claude_fixtures import ROOT, message
+from image_correction.route_a_reply_capture import capturing_client_factory
+from tests.unit.claude_fixtures import (
+    ROOT,
+    DummySecretLoader,
+    FakeFactory,
+    message,
+    paths,
+)
 from tests.unit.test_claude_arm_config import arm_raw
-from tests.unit.test_claude_escalation import ScriptedClaude, controller_for
+from tests.unit.test_claude_escalation import ScriptedClaude
 
 OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
 ORIGINAL_SHA = "a" * 64
@@ -81,7 +90,11 @@ class PoolDouble:
         error: str | None = None,
         failed: str | None = None,
         restored: str | None = None,
+        top_scores: dict[str, float] | None = None,
     ) -> None:
+        # ``top_scores``: the top retrieval score of a query's pool (default 0.89); each lower
+        # rank is 0.01 below the one before.
+        self.top_scores = top_scores or {}
         self.pools = pools or {}
         self.default = tuple(default)
         self.error = error
@@ -99,13 +112,14 @@ class PoolDouble:
         if self.failed is not None:
             return failed_pool_response(request, self.failed, seconds=0.01)
         entries = self.pools.get(request.text, self.default)
+        top = self.top_scores.get(request.text, 0.89)
         wires = tuple(
             PoolConceptWire(
                 concept_id=concept_id,
                 name=name,
                 description=f"{name} description.",
                 rank=rank,
-                score=round(0.9 - 0.01 * rank, 4),
+                score=round(top - 0.01 * (rank - 1), 4),
                 asset_ids=tuple(assets),
             )
             for rank, (concept_id, name, assets) in enumerate(entries, start=1)
@@ -145,6 +159,26 @@ def same(*wires: str, of: int) -> Any:
     """A reply that says ``same`` for the given wire ids and ``unrelated`` for the other ones."""
 
     return reply({f"C{i}": "same" if f"C{i}" in wires else "unrelated" for i in range(1, of + 1)})
+
+
+def controller_for(
+    root: Path, *steps: Any, configured: ClaudeSettings
+) -> tuple[ClaudeEscalationController, ClaudeCallLedger, FakeFactory]:
+    """The controller of a route-A stage as production composes it: the real client over the
+    scripted Messages double, behind the capture wrapper of ``route_a_reply_capture``."""
+
+    project_paths = paths(root)
+    ledger = ClaudeCallLedger(project_paths, configured.ledger)
+    factory = FakeFactory(ScriptedClaude(*steps))
+    transport = ClaudeStageClient(
+        project_paths,
+        configured,
+        ledger,
+        DummySecretLoader(),  # type: ignore[arg-type]
+        allow_cloud=True,
+        client_factory=capturing_client_factory(factory, configured.model_id),  # type: ignore[arg-type]
+    )
+    return ClaudeEscalationController(transport, ledger, allow_cloud=True), ledger, factory
 
 
 def stage_for(

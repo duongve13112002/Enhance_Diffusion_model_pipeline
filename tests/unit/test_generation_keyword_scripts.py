@@ -185,3 +185,19 @@ def test_the_configured_scripts_reach_the_keyword_set() -> None:
         ("แมว", "request"),
         ("cat", "query_unsupported"),
     ]
+
+
+def test_a_keyword_carries_the_planner_offsets_of_its_entity_in_the_prompt_it_came_from() -> None:
+    # Decision 446: route A cuts the keyword's sentence from these offsets (no tokenizer).
+    text = "nón lá. khăn đóng."
+    original, ledger = _prose(text, [("entity", "nón lá", []), ("entity", "khăn đóng", [])])
+
+    keyword_set = build_generation_keyword_set(
+        ledger, original=original, planner_settings=PLANNER, settings=retrieval_settings()
+    )
+
+    assert [item.query for item in keyword_set.requested] == ["nón lá", "khăn đóng"]
+    for item in keyword_set.requested:
+        assert item.source_span is not None
+        start, end = item.source_span
+        assert original.raw_content[start:end] == item.query

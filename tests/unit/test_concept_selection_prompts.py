@@ -22,6 +22,7 @@ from hypothesis import strategies as st
 
 from image_correction import concept_selection_prompts as shipped
 from image_correction.concept_selection_prompts import (
+    CONTEXT_REGISTRY,
     MAX_REPLY_BYTES,
     REGISTRY,
     SelectionPromptError,
@@ -90,6 +91,55 @@ def test_the_user_payload_equals_the_harness_payload() -> None:
     )
 
     assert ours == theirs
+
+
+# --- decision 446: the unmeasured project-side prompt that defines ``context`` --------------------
+
+R2 = "concept_select_guard_pc_r2"
+R2_SHA = "8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2"
+
+
+def test_the_context_prompt_is_beside_the_harness_set_not_in_it() -> None:
+    assert R2 not in REGISTRY and R2 not in harness.REGISTRY
+    assert set(REGISTRY) == set(harness.REGISTRY)  # the measured set is untouched
+    prompt = CONTEXT_REGISTRY[R2]
+    assert (
+        prompt.sha256 == R2_SHA and prompt.context is True and prompt.reply == "reading_relations"
+    )
+    assert all(not item.context for item in REGISTRY.values())
+
+
+def test_the_context_prompt_is_the_measured_text_plus_one_defined_field() -> None:
+    measured, extended = REGISTRY[GUARD_PC].system, CONTEXT_REGISTRY[R2].system
+
+    assert extended != measured and extended.count("context") >= 2
+    # Removing the one added paragraph gives back the measured text byte for byte.
+    assert extended.replace(shipped._CONTEXT_RULE, "") == measured
+    # The reply schema and parser are the measured pc_r1 ones.
+    assert CONTEXT_REGISTRY[R2].schema(("C1", "C2"), 50) == REGISTRY[GUARD_PC].schema(
+        ("C1", "C2"), 50
+    )
+
+
+def test_the_measured_prompt_digest_is_unchanged_and_both_resolve() -> None:
+    assert REGISTRY[GUARD_PC].sha256.startswith(GUARD_PC_SHA_PREFIX)
+    assert resolve_prompt(GUARD_PC, REGISTRY[GUARD_PC].sha256, ["same"])[0] is REGISTRY[GUARD_PC]
+    assert resolve_prompt(R2, R2_SHA, ["same"])[0] is CONTEXT_REGISTRY[R2]
+    with pytest.raises(SelectionPromptError):
+        resolve_prompt(R2, REGISTRY[GUARD_PC].sha256, ["same"])
+    with pytest.raises(SelectionPromptError):
+        resolve_prompt(R2, R2_SHA, ["narrower"])
+
+
+def test_the_payload_has_a_context_key_only_when_a_sentence_is_sent() -> None:
+    candidates = [("C1", "Conical hat", "A hat.")]
+    plain = selection_user_text("nón lá", None, candidates)
+
+    assert selection_user_text("nón lá", None, candidates, None) == plain
+    assert "context" not in json.loads(plain)
+    sent = json.loads(selection_user_text("nón lá", None, candidates, "Cô gái cầm nón lá."))
+    assert sent["context"] == "Cô gái cầm nón lá."
+    assert {key: value for key, value in sent.items() if key != "context"} == json.loads(plain)
 
 
 def _reply(prompt_id: str, ids: Sequence[str], relations: dict[str, Any], text: Any) -> str:

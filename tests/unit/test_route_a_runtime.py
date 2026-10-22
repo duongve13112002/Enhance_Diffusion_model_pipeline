@@ -252,6 +252,33 @@ async def test_a_pick_travels_with_the_merged_call_and_the_binding_is_noted(
     assert assets_outside_pick(parsed) == {}
 
 
+@pytest.mark.asyncio
+async def test_the_stage_is_handed_the_prompts_the_keyword_offsets_index_with_their_digests(
+    project_tmp: Path,
+) -> None:
+    _, ledger = tags_ledger(PAIR)
+    stage = pick_stage(project_tmp / "sources", ledger.original_prompt_sha256)
+    seen: dict[str, Any] = {}
+    real_select = stage.select
+
+    async def spy(**kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return await real_select(**kwargs)
+
+    stage.select = spy  # type: ignore[method-assign]
+    built = production(V3Service(_refs(_keyword_set(PAIR))), stage, MergedStub())
+    base = PlanOutcome(ledger, _keyword_set(PAIR), "qwen", "qwen-planner")
+
+    await built.select_concepts(context(), base)
+
+    sources = seen["sources"]
+    assert sources.texts == {"original": context().submission.prompt}
+    assert sources.sha256 == {
+        "original": base.keyword_set.original_prompt_sha256,  # type: ignore[union-attr]
+        "caller_enhanced": base.keyword_set.enhanced_prompt_sha256,  # type: ignore[union-attr]
+    }
+
+
 @pytest.mark.parametrize("merged_step", [False, True])
 @pytest.mark.asyncio
 async def test_a_pick_without_the_merged_call_never_travels_and_is_recorded_as_unbound(

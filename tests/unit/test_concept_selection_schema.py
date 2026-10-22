@@ -93,7 +93,7 @@ async def test_the_record_keys_are_the_schema_keys(project_tmp: Path) -> None:
     row = document["keywords"][0]
 
     assert RECORD_KEYS - set(document) == {"refusal", "stage_outcome"}
-    assert set(row) | {"detail"} == KEYWORD_KEYS
+    assert set(row) | {"detail", "reply_failure"} == KEYWORD_KEYS
     assert set(row["candidates"][0]) == CANDIDATE_KEYS
     assert isinstance(parse_record(document), ConceptSelectionRecord)
 
@@ -238,6 +238,12 @@ def _bound_record(requirement_ids: tuple[str, ...]) -> ConceptSelectionJobRecord
         prompt_sha256="0" * 64,
         pick_relations=("same",),
         max_calls_per_job=3,
+        order_policy="planner_order",
+        context_mode="none",
+        context_max_characters=400,
+        missing_context="keyword_only",
+        pool_concurrency=1,
+        reply_excerpt_bytes=512,
     )
     for index, requirement_id in enumerate(requirement_ids, start=1):
         row = KeywordSelectionRecord(

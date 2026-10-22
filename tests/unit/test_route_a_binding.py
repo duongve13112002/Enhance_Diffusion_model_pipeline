@@ -293,6 +293,12 @@ def _record(*requirement_ids: str) -> ConceptSelectionJobRecord:
         prompt_sha256="0" * 64,
         pick_relations=("same",),
         max_calls_per_job=3,
+        order_policy="planner_order",
+        context_mode="none",
+        context_max_characters=400,
+        missing_context="keyword_only",
+        pool_concurrency=1,
+        reply_excerpt_bytes=512,
     )
     for index, requirement_id in enumerate(requirement_ids, start=1):
         record.keywords.append(

@@ -16,10 +16,22 @@ Asset evidence (so a gate can prove that no sent reference asset lies outside th
 
 ``assets_outside_pick`` is the proof's other half: the bound assets that are not in the picked
 candidate's assets (empty when the invariant holds).
+
+Record versions (decision 446): version 1 (run 439) carries none of ``order_policy``,
+``context_mode``, ``context_max_characters``, ``missing_context``, ``pool_concurrency`` and, per
+keyword, ``pool_rank``, ``rank_score``, ``context``; version 2 requires all of them. A sent
+context records offsets and digests, never the sentence: a verifier recomputes it from the prompt.
+
+A ``reply_invalid`` row of a version-2 record carries ``reply_failure``: a closed code
+(``REPLY_FAILURE_CODES``) and, when the text exists, a redacted excerpt of at most the record's
+``reply_excerpt_bytes`` with its digest (the full reply's digest stays in ``reply_sha256``). A
+version-1 record carries no ``reply_failure`` at all, so no excerpt exists outside the cap; an
+excerpt of any version that still holds a credential shape is refused.
 """
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from typing import Annotated, Any, Final, Literal, Self
 
@@ -33,6 +45,8 @@ from pydantic import (
     StrictStr,
     model_validator,
 )
+
+from image_correction.route_a_credential_shape import credential_shaped
 
 # Protocol-bound: the evidence class written to the job record; the arm is never Qwen evidence.
 EVIDENCE_CLASS: Final = "experimental_claude_route_a"
@@ -71,6 +85,9 @@ RESUMED_JOB: Final = "resumed_job"
 # The stage was cut off (overrun or cancel) after this keyword was picked: the pick never
 # travelled, so the row no longer claims it (assets cleared).
 STAGE_OVERRUN: Final = "stage_overrun"
+# The profile's ``missing_context: skip`` took the keyword's sentence as a precondition and it was
+# unavailable: no call, no cap spent, the keyword takes the cosine path.
+CONTEXT_UNAVAILABLE: Final = "context_unavailable"
 # Protocol-bound detail of a pick whose concept left no sent reference to govern.
 NO_REFERENCE_BOUND: Final = "no_reference_bound"
 OUTCOMES: Final = (
@@ -100,7 +117,62 @@ OUTCOMES: Final = (
     BINDING_REFUSED,
     RESUMED_JOB,
     STAGE_OVERRUN,
+    CONTEXT_UNAVAILABLE,
 )
+
+# Protocol-bound closed vocabularies of the stage's profile values (what the stage implements; the
+# chosen value is a profile value). The record carries them so a reader can tell the behaviour.
+ORDER_PLANNER: Final = "planner_order"
+ORDER_SCORE: Final = "score_desc"
+ORDER_POLICIES: Final = (ORDER_PLANNER, ORDER_SCORE)
+CONTEXT_NONE: Final = "none"
+CONTEXT_SENTENCE: Final = "keyword_sentence"
+CONTEXT_MODES: Final = (CONTEXT_NONE, CONTEXT_SENTENCE)
+MISSING_SKIP: Final = "skip"
+MISSING_KEYWORD_ONLY: Final = "keyword_only"
+MISSING_CONTEXT_POLICIES: Final = (MISSING_SKIP, MISSING_KEYWORD_ONLY)
+# Record versions: 1 is the record before decision 446 (no ordering or context fields), 2 carries
+# them; both parse, so old jobs stay verifiable.
+RECORD_VERSION_1: Final = "1"
+RECORD_VERSION_2: Final = "2"
+# Protocol-bound statuses of a keyword's ``context`` block.
+CONTEXT_SENT: Final = "sent"
+CONTEXT_NOT_REQUESTED: Final = "not_requested"
+CONTEXT_UNAVAILABLE_KEYWORD_ONLY: Final = "context_unavailable_keyword_only"
+CONTEXT_STATUSES: Final = (
+    CONTEXT_SENT,
+    CONTEXT_NOT_REQUESTED,
+    CONTEXT_UNAVAILABLE_KEYWORD_ONLY,
+    CONTEXT_UNAVAILABLE,
+)
+_SHA256_PATTERN: Final = r"^[0-9a-f]{64}$"
+
+# Protocol-bound closed codes of why a route-A reply was invalid (decision 446 follow-up). Parser
+# codes come from ``SelectionPrompt.parse_with_code``, provider codes from the route-A capture
+# wrapper (``route_a_reply_capture.classify_message``, pinned against the client by a test).
+REPLY_SCHEMA_FIELDS: Final = ("keys", "picks", "reason", "reading", "relations")
+REPLY_PARSER_CODES: Final = (
+    "reply_too_large",
+    "not_json",
+    "json_too_deep",
+    "duplicate_key",
+    "non_finite_number",
+    "not_object",
+    *(f"schema_violation:{name}" for name in REPLY_SCHEMA_FIELDS),
+    "unknown_concept_id",
+)
+REPLY_PROVIDER_CODES: Final = (
+    "truncated",
+    "model_mismatch",
+    "stop_reason_unexpected",
+    "content_blocks_invalid",
+    "text_block_invalid",
+    "credential_in_reply",
+    "http200_unreadable",
+)
+# The client could say nothing about the cause (a test double, a provider failure without a code).
+REPLY_UNCLASSIFIED: Final = "response_unclassified"
+REPLY_FAILURE_CODES: Final = (*REPLY_PARSER_CODES, *REPLY_PROVIDER_CODES, REPLY_UNCLASSIFIED)
 # The codes the pipeline writes as ``stage_outcome`` when the whole stage fails or overruns.
 STAGE_OUTCOMES: Final = (STAGE_TIMEOUT, STAGE_ERROR)
 
@@ -137,6 +209,87 @@ class CandidateRecord(_Model):
         return self
 
 
+class ContextRecord(_Model):
+    """Which text a keyword's call carried (record version 2): the sentence is not stored, it is
+    ``raw[start:end]`` of the named source prompt; ``span_start``/``span_end`` are the keyword's
+    planner offsets it was cut around, so a verifier recomputes the cut and compares ``sha256``;
+    ``user_text_sha256`` binds the exact payload sent (``None``: no call)."""
+
+    status: Literal[
+        "sent", "not_requested", "context_unavailable_keyword_only", "context_unavailable"
+    ]
+    # Closed code of why no sentence was available (never free text); ``None`` otherwise.
+    reason: Annotated[StrictStr, Field(min_length=1, max_length=64)] | None = None
+    source: Literal["original", "caller_enhanced"] | None = None
+    start: Annotated[StrictInt, Field(ge=0)] | None = None
+    end: Annotated[StrictInt, Field(ge=0)] | None = None
+    span_start: Annotated[StrictInt, Field(ge=0)] | None = None
+    span_end: Annotated[StrictInt, Field(ge=0)] | None = None
+    sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)] | None = None
+    source_sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)] | None = None
+    user_text_sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)] | None = None
+
+    @model_validator(mode="after")
+    def validate_context(self) -> Self:
+        located = (
+            self.source,
+            self.start,
+            self.end,
+            self.span_start,
+            self.span_end,
+            self.sha256,
+            self.source_sha256,
+        )
+        if self.status == CONTEXT_SENT:
+            if any(item is None for item in located) or self.reason is not None:
+                raise ValueError("a sent context names its source, offsets and digests")
+            assert self.start is not None and self.end is not None
+            assert self.span_start is not None and self.span_end is not None
+            if not self.start <= self.span_start < self.span_end <= self.end:
+                raise ValueError("a sent context holds its keyword span")
+            return self
+        if any(item is not None for item in located):
+            raise ValueError("only a sent context carries a location")
+        unavailable = self.status in (CONTEXT_UNAVAILABLE, CONTEXT_UNAVAILABLE_KEYWORD_ONLY)
+        if unavailable != (self.reason is not None):
+            raise ValueError("an unavailable context carries its reason code, no other does")
+        if self.status == CONTEXT_UNAVAILABLE and self.user_text_sha256 is not None:
+            raise ValueError("a skipped keyword sent no payload")
+        return self
+
+
+class ReplyFailureRecord(_Model):
+    """Why a ``reply_invalid`` row was invalid: a closed ``code`` and, when the client kept the
+    text, a bounded redacted ``excerpt`` (UTF-8, at most the profile's ``reply_excerpt_bytes``) with
+    its digest. ``cut`` says the excerpt is shorter than the redacted reply; ``redactions`` counts
+    the spans replaced. No excerpt (``None``) when no text exists or the profile cap is 0."""
+
+    code: StrictStr
+    excerpt: StrictStr | None = None
+    excerpt_bytes: Annotated[StrictInt, Field(ge=0)] = 0
+    excerpt_sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)] | None = None
+    cut: StrictBool = False
+    redactions: Annotated[StrictInt, Field(ge=0)] = 0
+
+    @model_validator(mode="after")
+    def validate_failure(self) -> Self:
+        if self.code not in REPLY_FAILURE_CODES:
+            raise ValueError("unknown reply failure code")
+        if self.excerpt is None:
+            if self.excerpt_bytes or self.excerpt_sha256 is not None or self.cut:
+                raise ValueError("a failure without an excerpt carries no excerpt facts")
+            return self
+        data = self.excerpt.encode("utf-8")
+        if (
+            self.excerpt_bytes != len(data)
+            or self.excerpt_sha256 != hashlib.sha256(data).hexdigest()
+        ):
+            raise ValueError("the excerpt length and digest must match its text")
+        if credential_shaped(self.excerpt):
+            raise ValueError("an excerpt holds no credential shape")
+        return self
+
+
 class KeywordRecord(_Model):
     keyword_id: StrictStr
     requirement_id: StrictStr
@@ -154,11 +307,21 @@ class KeywordRecord(_Model):
     reference_outcomes: dict[StrictStr, StrictStr]
     bound_assets: AssetList
     detail: StrictStr | None = None
+    # Record version 2 only (decision 446): the keyword's place in the spend order, its pool's top
+    # score and which text its call carried. ``None`` on a version-1 record.
+    pool_rank: Annotated[StrictInt, Field(ge=1)] | None = None
+    rank_score: StrictFloat | StrictInt | None = None
+    context: ContextRecord | None = None
+    # Why a ``reply_invalid`` row was invalid; ``None`` on every other outcome and on rows written
+    # before the field existed.
+    reply_failure: ReplyFailureRecord | None = None
 
     @model_validator(mode="after")
     def validate_row(self) -> Self:
         if self.outcome not in OUTCOMES:
             raise ValueError("unknown outcome code")
+        if self.reply_failure is not None and self.outcome != REPLY_INVALID:
+            raise ValueError("only a reply_invalid row carries a reply failure")
         _sorted_unique(self.bound_assets, "bound_assets")
         picked = [item for item in self.candidates if item.asset_ids]
         if self.outcome != PICKED:
@@ -194,6 +357,16 @@ class ConceptSelectionRecord(_Model):
     keywords: Annotated[list[KeywordRecord], Field(max_length=MAX_RECORD_ROWS)]
     refusal: StrictStr | None = None
     stage_outcome: Literal["stage_timeout", "stage_error"] | None = None
+    # Decision 446. Version 1 (the default, every record written before) has none of the fields
+    # below; version 2 has all of them, copied from the profile that ran.
+    record_version: Literal["1", "2"] = RECORD_VERSION_1
+    order_policy: StrictStr | None = None
+    context_mode: StrictStr | None = None
+    context_max_characters: Annotated[StrictInt, Field(ge=1)] | None = None
+    missing_context: StrictStr | None = None
+    pool_concurrency: Annotated[StrictInt, Field(ge=1)] | None = None
+    # The profile's byte cap of a reply excerpt (version 2; a failure excerpt never exceeds it).
+    reply_excerpt_bytes: Annotated[StrictInt, Field(ge=0)] | None = None
 
     @model_validator(mode="after")
     def validate_calls(self) -> Self:
@@ -201,7 +374,46 @@ class ConceptSelectionRecord(_Model):
             raise ValueError("calls_ok cannot exceed calls_dispatched")
         if self.refusal is not None and self.refusal not in OUTCOMES:
             raise ValueError("unknown refusal code")
+        self._validate_version()
         return self
+
+    def _validate_version(self) -> None:
+        profile = (
+            self.order_policy,
+            self.context_mode,
+            self.context_max_characters,
+            self.missing_context,
+            self.pool_concurrency,
+        )
+        per_row = [
+            (row.pool_rank, row.rank_score, row.context, row.reply_failure) for row in self.keywords
+        ]
+        if self.record_version == RECORD_VERSION_1:
+            if (
+                any(item is not None for item in profile)
+                or self.reply_excerpt_bytes is not None
+                or any(item is not None for row in per_row for item in row)
+            ):
+                raise ValueError("a version-1 record carries no ordering or context field")
+            return
+        if (
+            any(item is None for item in profile)
+            or self.reply_excerpt_bytes is None
+            or any(row[2] is None for row in per_row)
+        ):
+            raise ValueError("a version-2 record carries every ordering and context field")
+        for row in self.keywords:
+            failure = row.reply_failure
+            if (row.outcome == REPLY_INVALID) != (failure is not None):
+                raise ValueError("a version-2 reply_invalid row carries its reply failure")
+            if failure is not None and failure.excerpt_bytes > self.reply_excerpt_bytes:
+                raise ValueError("a reply excerpt exceeds the recorded byte cap")
+        if (
+            self.order_policy not in ORDER_POLICIES
+            or self.context_mode not in CONTEXT_MODES
+            or self.missing_context not in MISSING_CONTEXT_POLICIES
+        ):
+            raise ValueError("a version-2 record names an unknown policy or mode")
 
 
 class StageFailureRecord(_Model):
@@ -262,6 +474,14 @@ __all__ = [
     "CLAUDE_REFUSAL",
     "CLAUDE_TIMEOUT",
     "CLOUD_NOT_ALLOWED",
+    "CONTEXT_MODES",
+    "CONTEXT_NONE",
+    "CONTEXT_NOT_REQUESTED",
+    "CONTEXT_SENT",
+    "CONTEXT_SENTENCE",
+    "CONTEXT_STATUSES",
+    "CONTEXT_UNAVAILABLE",
+    "CONTEXT_UNAVAILABLE_KEYWORD_ONLY",
     "EVIDENCE_CLASS",
     "JOB_CAP",
     "JOB_NOT_REGISTERED",
@@ -270,9 +490,15 @@ __all__ = [
     "MAX_RECORD_ASSETS",
     "MAX_RECORD_ROWS",
     "MAX_RECORD_TEXT",
+    "MISSING_CONTEXT_POLICIES",
+    "MISSING_KEYWORD_ONLY",
+    "MISSING_SKIP",
     "MODEL_UNVERIFIED",
     "NOT_ATTEMPTED",
     "NO_REFERENCE_BOUND",
+    "ORDER_PLANNER",
+    "ORDER_POLICIES",
+    "ORDER_SCORE",
     "OUTCOMES",
     "PICKED",
     "PICKED_NONE",
@@ -282,7 +508,14 @@ __all__ = [
     "POOL_TOO_LARGE",
     "POOL_UNAVAILABLE",
     "RECORD_KEYS",
+    "RECORD_VERSION_1",
+    "RECORD_VERSION_2",
+    "REPLY_FAILURE_CODES",
     "REPLY_INVALID",
+    "REPLY_PARSER_CODES",
+    "REPLY_PROVIDER_CODES",
+    "REPLY_SCHEMA_FIELDS",
+    "REPLY_UNCLASSIFIED",
     "RESUMED_JOB",
     "ROUTE_PRIMARY_CLOUD",
     "SETUP_REFUSED",
@@ -294,7 +527,9 @@ __all__ = [
     "WINDOW_EXHAUSTED",
     "CandidateRecord",
     "ConceptSelectionRecord",
+    "ContextRecord",
     "KeywordRecord",
+    "ReplyFailureRecord",
     "StageFailureRecord",
     "assets_outside_pick",
     "parse_record",

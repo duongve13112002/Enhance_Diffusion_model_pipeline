@@ -58,6 +58,7 @@ from image_correction.generation_concept_selection import (
     ConceptSelection,
     ConceptSelectionJobRecord,
     ConceptSelectionStage,
+    PromptSources,
 )
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import message
@@ -98,6 +99,13 @@ RECORD_KEYS = {
     "calls_ok",
     "ledger_calls",
     "keywords",
+    "record_version",
+    "order_policy",
+    "context_mode",
+    "context_max_characters",
+    "missing_context",
+    "pool_concurrency",
+    "reply_excerpt_bytes",
 }
 
 
@@ -118,6 +126,7 @@ async def run(
     *,
     job_id: str = JOB,
     allow_cloud: bool = True,
+    sources: PromptSources | None = None,
 ) -> tuple[ConceptSelection, ConceptSelectionJobRecord]:
     items = [keyword(i) for i in range(1, keywords + 1)] if isinstance(keywords, int) else keywords
     record = stage.new_record()
@@ -127,6 +136,7 @@ async def run(
         original_prompt_sha256=ORIGINAL_SHA,
         keywords=items,
         record=record,
+        sources=sources,
     )
     return selection, record
 
@@ -315,8 +325,11 @@ async def test_the_stage_never_dispatches_more_than_the_profile_cap_per_job(
 
     selection, record = await run(stage, 5)
 
-    assert len(fake.calls) == 3 and len(rows(store)) == 3 and len(pool.requests) == 3
+    # Every pool is fetched (free); only the cap's worth of calls is paid, and a capped keyword
+    # still records the pool it was ranked by.
+    assert len(fake.calls) == 3 and len(rows(store)) == 3 and len(pool.requests) == 5
     assert [row.outcome for row in record.keywords] == [PICKED] * 3 + [JOB_CAP] * 2
+    assert all(row.pool_sha256 and row.candidates for row in record.keywords)
     assert (record.calls_dispatched, record.ledger_calls) == (3, 3)
     assert sorted(selection.picks) == ["R1", "R2", "R3"]
 

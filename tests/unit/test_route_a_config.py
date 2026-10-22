@@ -42,6 +42,9 @@ PA = "concept_select_guard_pa_r1"
 PA_SHA = "11b3a3061174d70709c34df9eaf457cf6c65b838409a15e6caae658a4fa064c4"
 PB = "concept_select_guard_pb_r1"
 PB_SHA = "d6ec5644a07e0f9e61b76700da98a83f2569e0fb9424e7fe06f76d6419d722be"
+# Unmeasured (decision 446): project-side prompt of the context-aware overlay.
+R2 = "concept_select_guard_pc_r2"
+R2_SHA = "8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2"
 
 
 def stack(names: tuple[str, ...] = OVERLAYS) -> dict[str, Any]:
@@ -147,10 +150,22 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "pool_timeout_seconds": (45.0, (0.0, -1.0, float("inf"), float("nan"), "90", None)),
     "stage_seconds": (900, (0, -1, 86_401, 1.5, "600", None)),
     "max_pool_response_bytes": (2_048, (0, 1_023, 268_435_457, 1.5, "1", None)),
+    # Decision 446: closed vocabularies (what the stage implements) and bounded numbers.
+    "order_policy": ("score_desc", ("", "random", "SCORE_DESC", "score-desc", 7, None)),
+    "context_mode": ("keyword_sentence", ("", "sentence", "NONE", "keyword", 7, None)),
+    "context_max_characters": (80, (0, -1, 1.5, "400", True, None)),
+    "missing_context": ("skip", ("", "drop", "Skip", "keyword", 7, None)),
+    "pool_concurrency": (4, (0, -1, 1.5, "1", True, None)),
+    "reply_excerpt_bytes": (64, (-1, 1.5, "512", True, None)),
 }
 
 
-PAIRED = {"prompt_id": {"prompt_sha256": PB_SHA}, "prompt_sha256": {"prompt_id": PB}}
+PAIRED = {
+    "prompt_id": {"prompt_sha256": PB_SHA},
+    "prompt_sha256": {"prompt_id": PB},
+    # A sentence is sent only to a prompt that defines it.
+    "context_mode": {"prompt_id": R2, "prompt_sha256": R2_SHA},
+}
 
 
 def test_every_field_has_an_override_and_refusal_row() -> None:
@@ -233,6 +248,72 @@ def test_a_prompt_the_registry_does_not_hold_with_that_digest_and_relations_is_r
 
     with pytest.raises(ValidationError, match="concept_selection"):
         GenerationConceptSelectionSettings.model_validate(values)
+
+
+def test_a_sentence_is_refused_for_a_prompt_that_does_not_define_it() -> None:
+    with pytest.raises(ValidationError, match="defines it"):
+        GenerationConceptSelectionSettings.model_validate(
+            {**overlay_values(), "context_mode": "keyword_sentence"}
+        )
+    # The unchanged pc_r1 prompt with no sentence is run 439's behaviour and stays valid.
+    assert (
+        GenerationConceptSelectionSettings.model_validate(overlay_values()).context_mode == "none"
+    )
+
+
+def test_the_context_overlay_changes_only_the_context_values_of_the_main_overlay() -> None:
+    base = block(stack())
+    context = block(stack((*OVERLAYS, "route-a-generation-context")))
+
+    changed = {key for key in base if base[key] != context[key]}
+    assert changed == {
+        "prompt_id",
+        "prompt_sha256",
+        "order_policy",
+        "context_mode",
+    }
+    assert (context["order_policy"], context["context_mode"]) == ("score_desc", "keyword_sentence")
+    assert (context["missing_context"], context["pool_concurrency"]) == ("keyword_only", 1)
+    assert (context["prompt_id"], context["prompt_sha256"]) == (R2, R2_SHA)
+    # The window, the model and the cap are the main overlay's (no new grant).
+    assert all(context[key] == base[key] for key in ("window_key", "model_id", "max_calls_per_job"))
+    settings = RuntimeSettings.model_validate(stack((*OVERLAYS, "route-a-generation-context")))
+    selection = settings.generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    assert selection is not None and selection.context_mode == "keyword_sentence"
+
+
+def test_the_main_overlay_keeps_run_439s_behaviour() -> None:
+    values = block(stack())
+
+    assert (values["order_policy"], values["context_mode"]) == ("planner_order", "none")
+    assert values["prompt_id"] == "concept_select_guard_pc_r1"
+
+
+@pytest.mark.parametrize(
+    ("concurrency", "stage_seconds", "valid"),
+    [
+        pytest.param(1, 540, True, id="sequential-exact"),
+        pytest.param(1, 539, False, id="sequential-short"),
+        pytest.param(2, 360, True, id="two-rounds-of-two"),
+        pytest.param(2, 359, False, id="two-rounds-short"),
+        pytest.param(4, 270, True, id="one-round"),
+        pytest.param(4, 269, False, id="one-round-short"),
+    ],
+)
+def test_the_stage_deadline_holds_the_pool_rounds_of_the_profile_concurrency(
+    concurrency: int, stage_seconds: int, valid: bool
+) -> None:
+    raw = stack()
+    raw["generation_pipeline"]["retrieval"]["max_keywords"] = 4
+    selection = block(raw)
+    selection["pool_concurrency"] = concurrency
+    selection["stage_seconds"] = stage_seconds
+
+    if valid:
+        RuntimeSettings.model_validate(raw)
+    else:
+        with pytest.raises(ValidationError, match="stage_seconds"):
+            RuntimeSettings.model_validate(raw)
 
 
 # --- the cross-field rules ----------------------------------------------------------------------
@@ -390,8 +471,11 @@ def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> 
         if isinstance(pipeline, dict) and isinstance(pipeline.get("retrieval"), dict):
             assert "concept_selection" not in pipeline["retrieval"], path
 
-    assert declared == ["configs/overlays/route-a-generation.example.yaml"]
-    assert OVERLAY.relative_to(ROOT).as_posix() == declared[0]
+    assert declared == [
+        "configs/overlays/route-a-generation-context.example.yaml",
+        "configs/overlays/route-a-generation.example.yaml",
+    ]
+    assert OVERLAY.relative_to(ROOT).as_posix() == declared[1]
 
 
 @pytest.mark.parametrize("name", ["dev", "linux-h200"])

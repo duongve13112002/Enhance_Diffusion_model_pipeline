@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, JsonDepthError, loads_bounded
 
 # Protocol-bound: the closed relation vocabulary of the reply schema, the only pick sets a profile
 # may name and the parser revision recorded with every selection. A query broader than the
@@ -124,6 +124,16 @@ _PC: Final = (
     "object that gives one relation for every candidate id. " + _TAIL
 )
 
+# Unmeasured (decision 446): the sentence the query was taken from. The wording only adds the
+# ``context`` field to the measured pc_r1 text; no live measurement exists until the 446 rerun.
+_CONTEXT_RULE: Final = (
+    "The payload may also hold context, the sentence of the user's text that the query was "
+    "taken from. Use it only to understand what the query refers to there, for example which "
+    "sense of a word or which qualifier it carries; a candidate still fits only when the query "
+    "itself names it, and the context never makes another entry in it a fit. "
+)
+_PC_CONTEXT: Final = _HEAD + _CONTEXT_RULE + _PC[len(_HEAD) :]
+
 
 @dataclass(frozen=True)
 class ParsedReply:
@@ -134,33 +144,60 @@ class ParsedReply:
     relations: Mapping[str, str]
 
 
-def load_strict_reply(content: str) -> Any | None:
-    """The JSON value of a reply of at most ``MAX_REPLY_BYTES`` bytes with no duplicate key, no
-    non-finite number and a bounded depth, else ``None``."""
+class _DuplicateKeyError(ValueError):
+    pass
 
-    if not isinstance(content, str) or len(content.encode("utf-8")) > MAX_REPLY_BYTES:
-        return None
+
+class _NonFiniteError(ValueError):
+    pass
+
+
+def read_strict_reply(content: str) -> tuple[Any, str | None]:
+    """The JSON value of a reply of at most ``MAX_REPLY_BYTES`` bytes with no duplicate key, no
+    non-finite number and a bounded depth, as ``(value, None)``; else ``(None, code)`` with the
+    closed parser code of the first defect."""
+
+    if not isinstance(content, str):
+        return None, "not_json"
+    if len(content.encode("utf-8")) > MAX_REPLY_BYTES:
+        return None, "reply_too_large"
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         value: dict[str, Any] = {}
         for key, item in pairs:
             if key in value:
-                raise ValueError("duplicate key")
+                raise _DuplicateKeyError("duplicate key")
             value[key] = item
         return value
 
     def reject_constant(_: str) -> None:
-        raise ValueError("non-finite value")
+        raise _NonFiniteError("non-finite value")
 
     try:
-        return loads_bounded(
-            content,
-            max_depth=MAX_REQUEST_JSON_DEPTH,
-            object_pairs_hook=unique,
-            parse_constant=reject_constant,
+        return (
+            loads_bounded(
+                content,
+                max_depth=MAX_REQUEST_JSON_DEPTH,
+                object_pairs_hook=unique,
+                parse_constant=reject_constant,
+            ),
+            None,
         )
+    except _DuplicateKeyError:
+        return None, "duplicate_key"
+    except _NonFiniteError:
+        return None, "non_finite_number"
+    except JsonDepthError:
+        return None, "json_too_deep"
     except (ValueError, RecursionError):
-        return None
+        return None, "not_json"
+
+
+def load_strict_reply(content: str) -> Any | None:
+    """The JSON value of a strictly valid reply, else ``None`` (``read_strict_reply`` says why)."""
+
+    value, code = read_strict_reply(content)
+    return None if code is not None else value
 
 
 def wire_ids(count: int) -> list[str]:
@@ -194,24 +231,39 @@ def _relations_schema(ids: Sequence[str]) -> dict[str, Any]:
     }
 
 
+def _object_of(content: str, keys: set[str]) -> tuple[dict[str, Any] | None, str | None]:
+    """The reply's JSON object when it has exactly ``keys``, else the closed code of the defect."""
+
+    payload, code = read_strict_reply(content)
+    if code is not None:
+        return None, code
+    if not isinstance(payload, dict):
+        return None, "not_object"
+    if set(payload) != keys:
+        return None, "schema_violation:keys"
+    return payload, None
+
+
+def _text_defect(text: object, max_characters: int) -> bool:
+    return not isinstance(text, str) or not text.strip() or len(text) > max_characters
+
+
 def _parse_picks(
     content: str, ids: Sequence[str], max_reason_characters: int
-) -> tuple[tuple[str, ...], str] | None:
-    payload = load_strict_reply(content)
-    if not isinstance(payload, dict) or set(payload) != {"picks", "reason"}:
-        return None
+) -> tuple[tuple[tuple[str, ...], str] | None, str | None]:
+    payload, code = _object_of(content, {"picks", "reason"})
+    if payload is None:
+        return None, code
     picks, reason = payload["picks"], payload["reason"]
-    if (
-        not isinstance(picks, list)
-        or not isinstance(reason, str)
-        or not reason.strip()
-        or len(reason) > max_reason_characters
-        or len(picks) > len(ids)
-        or any(not isinstance(p, str) or p not in ids for p in picks)
-        or len(set(picks)) != len(picks)
-    ):
-        return None
-    return tuple(picks), reason
+    if not isinstance(picks, list) or len(picks) > len(ids):
+        return None, "schema_violation:picks"
+    if _text_defect(reason, max_reason_characters):
+        return None, "schema_violation:reason"
+    if any(not isinstance(p, str) for p in picks) or len(set(picks)) != len(picks):
+        return None, "schema_violation:picks"
+    if any(p not in ids for p in picks):
+        return None, "unknown_concept_id"
+    return (tuple(picks), reason), None
 
 
 @dataclass(frozen=True)
@@ -219,6 +271,9 @@ class SelectionPrompt:
     prompt_id: str
     system: str
     reply: ReplyKind
+    # Whether the system text defines the payload's ``context`` field; a profile may send a
+    # sentence only to a prompt that does.
+    context: bool = False
 
     @property
     def sha256(self) -> str:
@@ -264,25 +319,38 @@ class SelectionPrompt:
         """A strictly valid reply, else ``None``. A relation reply picks the ids (in pool order)
         whose relation is one of ``pick_relations``; it cannot carry a pick of its own."""
 
+        return self.parse_with_code(content, ids, max_reason_characters, pick_relations)[0]
+
+    def parse_with_code(
+        self,
+        content: str,
+        ids: Sequence[str],
+        max_reason_characters: int,
+        pick_relations: Sequence[str],
+    ) -> tuple[ParsedReply | None, str | None]:
+        """``parse`` plus the closed parser code (``REPLY_PARSER_CODES``) of the first defect:
+        ``(reply, None)`` for a valid reply, ``(None, code)`` for any other."""
+
         if self.reply == "picks":
-            parsed = _parse_picks(content, ids, max_reason_characters)
-            return None if parsed is None else ParsedReply(parsed[0], parsed[1], {})
-        payload = load_strict_reply(content)
+            parsed, code = _parse_picks(content, ids, max_reason_characters)
+            return (None, code) if parsed is None else (ParsedReply(parsed[0], parsed[1], {}), None)
         text_key = "reason" if self.reply == "relations" else "reading"
-        if not isinstance(payload, dict) or set(payload) != {"relations", text_key}:
-            return None
+        payload, code = _object_of(content, {"relations", text_key})
+        if payload is None:
+            return None, code
         relations, text = payload["relations"], payload[text_key]
-        if (
-            not isinstance(text, str)
-            or not text.strip()
-            or len(text) > max_reason_characters
-            or not isinstance(relations, dict)
-            or set(relations) != set(ids)
-            or any(not isinstance(v, str) or v not in RELATIONS for v in relations.values())
+        if _text_defect(text, max_reason_characters):
+            return None, f"schema_violation:{text_key}"
+        if not isinstance(relations, dict):
+            return None, "schema_violation:relations"
+        if any(wire not in ids for wire in relations):
+            return None, "unknown_concept_id"
+        if set(relations) != set(ids) or any(
+            not isinstance(v, str) or v not in RELATIONS for v in relations.values()
         ):
-            return None
+            return None, "schema_violation:relations"
         picks = tuple(wire for wire in ids if relations[wire] in pick_relations)
-        return ParsedReply(picks, text, dict(relations))
+        return ParsedReply(picks, text, dict(relations)), None
 
 
 V01: Final = SelectionPrompt(V01_ID, _V01_SYSTEM, "picks")
@@ -292,6 +360,12 @@ _CANDIDATES: Final = (
     SelectionPrompt("concept_select_guard_pc_r1", _PC, "reading_relations"),
 )
 REGISTRY: Final[Mapping[str, SelectionPrompt]] = {p.prompt_id: p for p in (V01, *_CANDIDATES)}
+# Project-side prompts the harness never measured: ``REGISTRY`` stays equal to the harness set
+# (a test pins it), these are resolved beside it.
+CONTEXT_PROMPT_ID: Final = "concept_select_guard_pc_r2"
+CONTEXT_REGISTRY: Final[Mapping[str, SelectionPrompt]] = {
+    CONTEXT_PROMPT_ID: SelectionPrompt(CONTEXT_PROMPT_ID, _PC_CONTEXT, "reading_relations", True)
+}
 
 
 def check_pick_relations(prompt: SelectionPrompt, pick_relations: Sequence[str]) -> tuple[str, ...]:
@@ -313,7 +387,11 @@ def resolve_prompt(
 ) -> tuple[SelectionPrompt, tuple[str, ...]]:
     """The registered prompt a profile names, only when its digest and relation set match."""
 
-    prompt = REGISTRY.get(prompt_id) if isinstance(prompt_id, str) else None
+    prompt = (
+        (REGISTRY.get(prompt_id) or CONTEXT_REGISTRY.get(prompt_id))
+        if isinstance(prompt_id, str)
+        else None
+    )
     if prompt is None:
         raise SelectionPromptError("the profile names an unregistered selection prompt")
     if prompt_sha256 != prompt.sha256:
@@ -325,11 +403,14 @@ def selection_user_text(
     query: str,
     restored_text: str | None,
     candidates: Sequence[tuple[str, str, str]],
+    context: str | None = None,
 ) -> str:
     """The payload: the keyword text, the restored guess (or null) and the candidates in pool
-    order as ``(wire id, label, description)``; an empty description is sent as null."""
+    order as ``(wire id, label, description)``; an empty description is sent as null. ``context``
+    (the keyword's sentence) is a key only when one is sent, so a context-less payload is
+    byte-identical to the measured one."""
 
-    payload = {
+    payload: dict[str, Any] = {
         "task": "concept_selection",
         "query": query,
         "restored_query": restored_text,
@@ -338,10 +419,14 @@ def selection_user_text(
             for wire, label, description in candidates
         ],
     }
+    if context is not None:
+        payload["context"] = context
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 __all__ = [
+    "CONTEXT_PROMPT_ID",
+    "CONTEXT_REGISTRY",
     "MAX_REPLY_BYTES",
     "PARSER_VERSION",
     "PICK_RELATION_SETS",
@@ -355,6 +440,7 @@ __all__ = [
     "SelectionPromptError",
     "check_pick_relations",
     "load_strict_reply",
+    "read_strict_reply",
     "resolve_prompt",
     "selection_user_text",
     "wire_ids",

@@ -543,7 +543,7 @@
   },
   {
     "file": "concept_selection_prompts.py",
-    "function": "load_strict_reply",
+    "function": "read_strict_reply",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",

@@ -23,6 +23,7 @@ produces a reference on its own and never raises into the pipeline.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -60,14 +61,21 @@ from image_correction.concept_selection_schema import (
     CLAUDE_REFUSAL,
     CLAUDE_TIMEOUT,
     CLOUD_NOT_ALLOWED,
+    CONTEXT_NONE,
+    CONTEXT_NOT_REQUESTED,
+    CONTEXT_SENT,
+    CONTEXT_UNAVAILABLE,
+    CONTEXT_UNAVAILABLE_KEYWORD_ONLY,
     EVIDENCE_CLASS,
     JOB_CAP,
     JOB_NOT_REGISTERED,
     LEDGER_REFUSED,
     MAX_RECORD_TEXT,
+    MISSING_SKIP,
     MODEL_UNVERIFIED,
     NO_REFERENCE_BOUND,
     NOT_ATTEMPTED,
+    ORDER_SCORE,
     OUTCOMES,
     PICK_AMBIGUOUS,
     PICKED,
@@ -76,7 +84,9 @@ from image_correction.concept_selection_schema import (
     POOL_FAILED,
     POOL_TOO_LARGE,
     POOL_UNAVAILABLE,
+    RECORD_VERSION_2,
     REPLY_INVALID,
+    REPLY_UNCLASSIFIED,
     RESUMED_JOB,
     ROUTE_PRIMARY_CLOUD,
     SETUP_REFUSED,
@@ -86,10 +96,20 @@ from image_correction.concept_selection_schema import (
     USD_BUDGET_EXHAUSTED,
     WINDOW_EXHAUSTED,
 )
+from image_correction.prompt_segments import PromptSegment
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.resources import run_non_abandonable_thread
+from image_correction.route_a_context import (
+    NO_SOURCE_TEXT,
+    ContextFailure,
+    KeywordContext,
+    cut_context,
+    segments_of,
+)
 from image_correction.route_a_evidence import RouteAPick
+from image_correction.route_a_reply_capture import ReplyCapture, capturing
+from image_correction.route_a_reply_failure import reply_failure_row
 from image_correction.secrets import SecretLoadError
 
 if TYPE_CHECKING:
@@ -106,6 +126,15 @@ _LEDGER_REFUSALS: Final = {
     PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED: USD_BUDGET_EXHAUSTED,
     PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED: WINDOW_EXHAUSTED,
 }
+
+
+@dataclass(frozen=True, slots=True)
+class PromptSources:
+    """The prompt texts the keywords were extracted from, keyed by keyword source (``original``,
+    ``caller_enhanced``), with the digest the keyword set recorded for each (``None``: none)."""
+
+    texts: Mapping[str, str]
+    sha256: Mapping[str, str | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +191,13 @@ class KeywordSelectionRecord:
     # Sorted, unique asset ids of the references that entered the bundle for the keyword; empty
     # unless the pick was bound (R3-PREFLIGHT-WIRE proves they lie inside the pick).
     bound_assets: list[str] = field(default_factory=list)
+    # Decision 446 (record version 2): the keyword's place in the spend order (1 = first; None
+    # without a usable pool), its pool's top score, and which text its call carried.
+    pool_rank: int | None = None
+    rank_score: float | None = None
+    context: dict[str, Any] = field(default_factory=lambda: {"status": CONTEXT_NOT_REQUESTED})
+    # Why a ``reply_invalid`` row was invalid: a closed code and a bounded redacted excerpt.
+    reply_failure: dict[str, Any] | None = None
 
     def as_record(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -180,9 +216,14 @@ class KeywordSelectionRecord:
             "bound_records": list(self.bound_records),
             "reference_outcomes": dict(self.reference_outcomes),
             "bound_assets": sorted(set(self.bound_assets)),
+            "pool_rank": self.pool_rank,
+            "rank_score": self.rank_score,
+            "context": dict(self.context),
         }
         if self.detail is not None:
             row["detail"] = self.detail
+        if self.reply_failure is not None:
+            row["reply_failure"] = dict(self.reply_failure)
         return row
 
 
@@ -205,6 +246,12 @@ class ConceptSelectionJobRecord:
     prompt_sha256: str
     pick_relations: tuple[str, ...]
     max_calls_per_job: int
+    order_policy: str
+    context_mode: str
+    context_max_characters: int
+    missing_context: str
+    pool_concurrency: int
+    reply_excerpt_bytes: int
     calls_dispatched: int = 0
     calls_ok: int = 0
     ledger_calls: int | None = None
@@ -238,6 +285,13 @@ class ConceptSelectionJobRecord:
             "calls_ok": self.calls_ok,
             "ledger_calls": self.ledger_calls,
             "keywords": [item.as_record() for item in self.keywords],
+            "record_version": RECORD_VERSION_2,
+            "order_policy": self.order_policy,
+            "context_mode": self.context_mode,
+            "context_max_characters": self.context_max_characters,
+            "missing_context": self.missing_context,
+            "pool_concurrency": self.pool_concurrency,
+            "reply_excerpt_bytes": self.reply_excerpt_bytes,
         }
         if self.refusal is not None:
             record["refusal"] = self.refusal
@@ -296,6 +350,12 @@ class ConceptSelectionStage:
             prompt_sha256=self._prompt.sha256,
             pick_relations=self._pick_relations,
             max_calls_per_job=settings.max_calls_per_job,
+            order_policy=settings.order_policy,
+            context_mode=settings.context_mode,
+            context_max_characters=settings.context_max_characters,
+            missing_context=settings.missing_context,
+            pool_concurrency=settings.pool_concurrency,
+            reply_excerpt_bytes=settings.reply_excerpt_bytes,
         )
 
     async def select(
@@ -306,8 +366,15 @@ class ConceptSelectionStage:
         original_prompt_sha256: str,
         keywords: Sequence[GenerationKeyword],
         record: ConceptSelectionJobRecord,
+        sources: PromptSources | None = None,
     ) -> ConceptSelection:
-        """The picks of one job's requested keywords; never raises, always leaves ``record``."""
+        """The picks of one job's requested keywords; never raises, always leaves ``record``.
+
+        Every keyword's pool is fetched first (retrieval only, no paid call, at most
+        ``pool_concurrency`` at a time); the keywords with a usable pool are then ranked by the
+        profile's ``order_policy`` and the cap is spent from the top. ``sources`` are the prompt
+        texts the keywords came from, needed only by ``context_mode: keyword_sentence``.
+        """
 
         picks: dict[str, ConceptPick] = {}
         refusal: str | None = None
@@ -330,13 +397,21 @@ class ConceptSelectionStage:
             record.ledger_calls = existing
             return ConceptSelection({})
         try:
+            rows = []
             for keyword in keywords:
                 row = KeywordSelectionRecord(
                     keyword.keyword_id, keyword.requirement_id, keyword.query
                 )
                 record.keywords.append(row)
+                rows.append((keyword, row))
+            pools = await self._fetch_pools(job_id, rows)
+            segments: dict[str, tuple[PromptSegment, ...] | ContextFailure] = {}
+            for index, pool in self._spend_order(rows, pools):
+                keyword, row = rows[index]
                 try:
-                    pick = await self._select_keyword(job_id, keyword, row, record)
+                    pick = await self._select_keyword(
+                        job_id, keyword, row, record, pool, sources, segments
+                    )
                 except Exception:
                     # A bug or an unforeseen failure of one keyword never reaches the pipeline.
                     row.outcome = STAGE_ERROR
@@ -379,40 +454,139 @@ class ConceptSelectionStage:
         except Exception:
             return None
 
+    async def _fetch_pools(
+        self, job_id: str, rows: Sequence[tuple[GenerationKeyword, KeywordSelectionRecord]]
+    ) -> list[ConceptPoolResponse | None]:
+        """Every keyword's pool, in keyword order; a row with no usable pool already says why.
+
+        A usable pool's candidates, digest and top score are recorded on its row here, so a keyword
+        the cap leaves out still shows the pool it was ranked by.
+        """
+
+        gate = asyncio.Semaphore(self._settings.pool_concurrency)
+
+        async def fetch(keyword: GenerationKeyword, row: KeywordSelectionRecord) -> Any:
+            async with gate:
+                try:
+                    return await self._pool(job_id, keyword, row)
+                except Exception:
+                    row.outcome = STAGE_ERROR
+                    return None
+
+        pools = list(await asyncio.gather(*(fetch(keyword, row) for keyword, row in rows)))
+        for (_, row), pool in zip(rows, pools, strict=True):
+            if pool is None:
+                continue
+            row.pool_sha256 = pool.pool_sha256
+            row.restoration = pool.restoration
+            row.rank_score = max(item.score for item in pool.pool)
+            row.candidates = [
+                {
+                    "wire_id": wire,
+                    "concept_id": item.concept_id,
+                    "name": item.name,
+                    "score": item.score,
+                    "asset_ids": [],
+                }
+                for wire, item in zip(wire_ids(len(pool.pool)), pool.pool, strict=True)
+            ]
+        return pools
+
+    def _spend_order(
+        self,
+        rows: Sequence[tuple[GenerationKeyword, KeywordSelectionRecord]],
+        pools: Sequence[ConceptPoolResponse | None],
+    ) -> list[tuple[int, ConceptPoolResponse]]:
+        """The keywords with a usable pool in the order the cap is spent, ranked 1..n on the rows.
+
+        ``planner_order`` keeps the keyword order; ``score_desc`` sorts by the pool's top score,
+        descending, with the keyword order breaking ties (so the order is total and stable).
+        """
+
+        usable = [(index, pool) for index, pool in enumerate(pools) if pool is not None]
+        if self._settings.order_policy == ORDER_SCORE:
+            usable.sort(key=lambda item: (-_top_score(rows[item[0]][1]), item[0]))
+        for rank, (index, _) in enumerate(usable, start=1):
+            rows[index][1].pool_rank = rank
+        return usable
+
+    def _context(
+        self,
+        keyword: GenerationKeyword,
+        sources: PromptSources | None,
+        segments: dict[str, tuple[PromptSegment, ...] | ContextFailure],
+    ) -> tuple[KeywordContext, str] | ContextFailure:
+        """The keyword's sentence cut from the prompt it came from, with the digest of that prompt
+        (``context_mode`` keyword_sentence)."""
+
+        texts = {} if sources is None else sources.texts
+        digests = {} if sources is None else sources.sha256
+        text, digest = texts.get(keyword.source), digests.get(keyword.source)
+        if keyword.source not in segments:
+            segments[keyword.source] = segments_of(text, digest)
+        held = segments[keyword.source]
+        if isinstance(held, ContextFailure):
+            return held
+        if text is None or digest is None:
+            return ContextFailure(NO_SOURCE_TEXT)
+        cut = cut_context(text, held, keyword.source_span, self._settings.context_max_characters)
+        return cut if isinstance(cut, ContextFailure) else (cut, digest)
+
     async def _select_keyword(
         self,
         job_id: str,
         keyword: GenerationKeyword,
         row: KeywordSelectionRecord,
         record: ConceptSelectionJobRecord,
+        pool: ConceptPoolResponse,
+        sources: PromptSources | None,
+        segments: dict[str, tuple[PromptSegment, ...] | ContextFailure],
     ) -> ConceptPick | None:
         settings = self._settings
         if record.calls_dispatched >= settings.max_calls_per_job:
             row.outcome = JOB_CAP
             return None
-        pool = await self._pool(job_id, keyword, row)
-        if pool is None:
-            return None
+        context_text: str | None = None
+        if settings.context_mode != CONTEXT_NONE:
+            cut = self._context(keyword, sources, segments)
+            if not isinstance(cut, ContextFailure):
+                sentence, source_sha256 = cut
+                context_text = sentence.text
+                row.context = {
+                    "status": CONTEXT_SENT,
+                    "source": keyword.source,
+                    "start": sentence.start,
+                    "end": sentence.end,
+                    "span_start": sentence.span_start,
+                    "span_end": sentence.span_end,
+                    "sha256": sentence.sha256,
+                    "source_sha256": source_sha256,
+                }
+            elif settings.missing_context == MISSING_SKIP:
+                # The profile makes the sentence a precondition: no call, no cap spent.
+                row.outcome, row.detail = CONTEXT_UNAVAILABLE, cut.code
+                row.context = {"status": CONTEXT_UNAVAILABLE, "reason": cut.code}
+                return None
+            else:
+                row.context = {"status": CONTEXT_UNAVAILABLE_KEYWORD_ONLY, "reason": cut.code}
         ids = wire_ids(len(pool.pool))
         wire_to_concept = dict(zip(ids, pool.pool, strict=True))
-        row.pool_sha256 = pool.pool_sha256
-        row.restoration = pool.restoration
-        row.candidates = [
-            {
-                "wire_id": wire,
-                "concept_id": item.concept_id,
-                "name": item.name,
-                "score": item.score,
-                "asset_ids": [],
-            }
-            for wire, item in wire_to_concept.items()
-        ]
         user_text = selection_user_text(
             keyword.query,
             pool.restored_text,
             [(wire, item.name, item.description) for wire, item in wire_to_concept.items()],
+            context_text,
         )
-        reply = await self._call(job_id, keyword, row, record, ids, user_text)
+        row.context["user_text_sha256"] = hashlib.sha256(user_text.encode("utf-8")).hexdigest()
+        # What a reply must not echo back into the evidence: the instructions and the payload.
+        echo = [self._prompt.system, user_text]
+        if context_text:
+            # Whatever its length: a sentence equal to the query is redacted like a longer one.
+            echo.append(context_text)
+        reply = await self._call(job_id, keyword, row, record, ids, user_text, echo)
+        if row.calls == 0:
+            # Nothing was sent (a setup refusal before the call): no payload is claimed.
+            row.context.pop("user_text_sha256", None)
         if reply is None:
             return None
         row.reading = reply.reason
@@ -476,23 +650,37 @@ class ConceptSelectionStage:
         record: ConceptSelectionJobRecord,
         ids: Sequence[str],
         user_text: str,
+        echo: Sequence[str],
     ) -> ParsedReply | None:
         settings = self._settings
         prompt = self._prompt
         max_reason = settings.max_reason_characters
         pick_relations = self._pick_relations
+        # The parser code of the dispatcher's own parse (the client only sees a ValueError).
+        rejected: list[str | None] = []
 
         def validated(payload: Mapping[str, Any]) -> ParsedReply:
-            parsed = prompt.parse(
+            parsed, code = prompt.parse_with_code(
                 json.dumps(payload, ensure_ascii=False), ids, max_reason, pick_relations
             )
             if parsed is None:
+                rejected.append(code)
                 raise ValueError("the reply is not a valid selection")
             return parsed
+
+        def note_failure(code: str | None, text: str | None) -> None:
+            if text is not None and code in (None, "not_json"):
+                # The client's "not a single JSON object" and a validator refusal are coarse: the
+                # strict parser, run on the same text, names the first defect.
+                code = prompt.parse_with_code(text, ids, max_reason, pick_relations)[1] or code
+            row.reply_failure = reply_failure_row(
+                code or REPLY_UNCLASSIFIED, text, settings.reply_excerpt_bytes, echo
+            )
 
         row.calls += 1
         record.calls_dispatched += 1
         sent = True
+        seen = ReplyCapture()
         try:
             request = ClaudeStageRequest(
                 role=CLAUDE_CONCEPT_SELECT_ROLE,
@@ -504,17 +692,21 @@ class ConceptSelectionStage:
                 user_text=user_text,
                 schema=prompt.schema(ids, max_reason),
             )
-            completion = await self._controller.complete(
-                request,
-                validated,
-                job_id=job_id,
-                trigger=CLAUDE_PRIMARY_VLM_TRIGGER,
-                deadline=asyncio.get_running_loop().time() + settings.call_timeout_seconds,
-                role_cap=settings.max_calls_per_job,
-            )
+            # The capture wrapper (route_a_reply_capture) keeps the raw reply the client discards.
+            with capturing(seen):
+                completion = await self._controller.complete(
+                    request,
+                    validated,
+                    job_id=job_id,
+                    trigger=CLAUDE_PRIMARY_VLM_TRIGGER,
+                    deadline=asyncio.get_running_loop().time() + settings.call_timeout_seconds,
+                    role_cap=settings.max_calls_per_job,
+                )
         except PlannerProviderError as error:
             row.outcome, sent = _classify(error)
             row.reply_sha256 = error.response_sha256
+            if row.outcome == REPLY_INVALID:
+                note_failure(_provider_code(error, seen, rejected), seen.text)
         except (ClaudeSetupError, SecretLoadError):
             row.outcome, sent = SETUP_REFUSED, False
         except ClaudeLedgerError:
@@ -533,9 +725,12 @@ class ConceptSelectionStage:
                 row.outcome = MODEL_UNVERIFIED
                 return None
             # The content, not the dispatcher's parse, is the truth: parse it again, strictly.
-            parsed = prompt.parse(completion.content, ids, max_reason, pick_relations)
+            parsed, code = prompt.parse_with_code(
+                completion.content, ids, max_reason, pick_relations
+            )
             if parsed is None:
                 row.outcome = REPLY_INVALID
+                note_failure(code, completion.content)
                 return None
             record.calls_ok += 1
             return parsed
@@ -543,6 +738,27 @@ class ConceptSelectionStage:
             row.calls -= 1
             record.calls_dispatched -= 1
         return None
+
+
+def _top_score(row: KeywordSelectionRecord) -> float:
+    """The pool's top retrieval score a row was ranked by (a row with a pool always has one)."""
+
+    return float("-inf") if row.rank_score is None else row.rank_score
+
+
+def _provider_code(
+    error: PlannerProviderError, seen: ReplyCapture, rejected: Sequence[str | None]
+) -> str | None:
+    """The real cause of a failed reply: the capture wrapper's code, else the dispatcher's parser
+    code, else the truncation the error carries; ``None`` when nothing names it."""
+
+    if seen.code is not None:
+        return seen.code
+    if rejected and rejected[-1] is not None:
+        return rejected[-1]
+    if error.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED:
+        return "truncated"
+    return None
 
 
 def _classify(error: PlannerProviderError) -> tuple[str, bool]:
@@ -669,6 +885,7 @@ __all__ = [
     "ConceptSelectionJobRecord",
     "ConceptSelectionStage",
     "KeywordSelectionRecord",
+    "PromptSources",
     "mark_stage_overrun",
     "mark_unbound",
     "record_binding",

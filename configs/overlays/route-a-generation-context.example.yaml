@@ -1,0 +1,41 @@
+# R3-ROUTEA-CONTEXT overlay example (decisions 445 A, 446 A): the context-aware, score-ordered
+# route-A stage for the 446 rerun of the jobs that ended with no reference.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply it
+# AFTER configs/overlays/route-a-generation.example.yaml (which declares the whole
+# concept_selection block at run 439's behaviour); it only changes the values below. The window,
+# the cap, the model and every deadline stay that overlay's.
+#
+# What changes against run 439:
+# - order_policy score_desc: every keyword's pool is fetched first (free, retrieval only), then
+#   the per-job cap is spent on the pools with the highest top retrieval score (ties keep the
+#   planner order). Cross-keyword comparability of the cosines is an ASSUMPTION, not a
+#   measurement; the rerun report shows per job whether the top-scored pools were the right ones.
+# - context_mode keyword_sentence: each call also carries the planner segment (the sentence, or
+#   the JSON/XML/tag leaf) the keyword came from, cut at most context_max_characters long around
+#   the keyword, from the planner's own source offsets (no per-language rule). job.json
+#   concept_selection records the offsets and digests of the text that was sent.
+# - prompt concept_select_guard_pc_r2: pc_r1 plus the definition of the context field. It is
+#   UNMEASURED; the rerun is its first live evidence (decision 446).
+# - missing_context keyword_only: a keyword whose sentence cannot be established is still called,
+#   without it, as in run 439, and the row says context_unavailable_keyword_only. `skip` instead
+#   records context_unavailable and spends no cap.
+# - pool_concurrency: parallel pool requests (the pool route only reads the catalogue); 1 keeps
+#   them sequential. stage_seconds must still hold ceil(max_keywords / pool_concurrency) pool
+#   requests plus max_calls_per_job Claude calls.
+# - reply_excerpt_bytes: byte cap of the redacted reply excerpt a reply_invalid keyword keeps with
+#   its closed failure code (see the main overlay).
+#
+# The rerun uses new job ids (a job that already holds route-A ledger rows is skipped as
+# resumed_job); see docs/generation-pipeline.md. Any paid run needs the user's per-run go.
+generation_pipeline:
+  retrieval:
+    concept_selection:
+      prompt_id: concept_select_guard_pc_r2
+      prompt_sha256: 8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2
+      order_policy: score_desc
+      context_mode: keyword_sentence
+      context_max_characters: 400
+      missing_context: keyword_only
+      pool_concurrency: 1
+      reply_excerpt_bytes: 512

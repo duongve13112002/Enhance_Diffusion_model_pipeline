@@ -71,6 +71,7 @@ from image_correction.generation_concept_selection import (
     ConceptSelection,
     ConceptSelectionJobRecord,
     ConceptSelectionStage,
+    PromptSources,
     mark_unbound,
     record_binding,
 )
@@ -546,12 +547,26 @@ class ProductionGenerationStages:
         record = stage.new_record()
         with self._job_lock:
             self._concept_records[context.job_id] = record
+        submission = context.submission
+        keyword_set = plan.keyword_set
+        texts = {"original": submission.prompt}
+        if submission.enhanced_prompt is not None:
+            texts["caller_enhanced"] = submission.enhanced_prompt
         return await stage.select(
             job_id=context.job_id,
-            allow_cloud=context.submission.allow_cloud,
+            allow_cloud=submission.allow_cloud,
             original_prompt_sha256=plan.ledger.original_prompt_sha256,
-            keywords=plan.keyword_set.requested,
+            keywords=keyword_set.requested,
             record=record,
+            # The prompts the keyword offsets index; each is checked against the digest the
+            # keyword set recorded before a sentence is cut from it.
+            sources=PromptSources(
+                texts=texts,
+                sha256={
+                    "original": keyword_set.original_prompt_sha256,
+                    "caller_enhanced": keyword_set.enhanced_prompt_sha256,
+                },
+            ),
         )
 
     def concept_selection_record(self, job_id: str) -> Mapping[str, Any] | None:
@@ -1415,6 +1430,7 @@ def concept_selection_stage_from_settings(
     from image_correction.auto_reference_client import knowledge_bearer_authorization
     from image_correction.claude_arm_manifest import load_arm_job_manifest
     from image_correction.claude_capabilities import ClaudeSetupError
+    from image_correction.claude_client import official_claude_client
     from image_correction.claude_escalation import escalation_controller_from_settings
     from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE
     from image_correction.concept_pool_client import KnowledgeConceptPoolClient
@@ -1423,6 +1439,7 @@ def concept_selection_stage_from_settings(
         project_service_secret_loader,
     )
     from image_correction.outbound_tls import resolve_ca_bundle
+    from image_correction.route_a_reply_capture import capturing_client_factory
 
     settings = resolved.settings
     pipeline = settings.generation_pipeline
@@ -1435,8 +1452,13 @@ def concept_selection_stage_from_settings(
         raise ClaudeSetupError(
             "the route-A concept pick needs the Claude profile, its ledger and the knowledge client"
         )
+    # The wrapper keeps the raw reply of a failed call for the evidence (route_a_reply_capture); the
+    # client itself, the transport and the ledger are the ones every Claude role uses.
     controller = escalation_controller_from_settings(
-        resolved, CLAUDE_CONCEPT_SELECT_ROLE, ledger=ledger
+        resolved,
+        CLAUDE_CONCEPT_SELECT_ROLE,
+        client_factory=capturing_client_factory(official_claude_client, claude.model_id),
+        ledger=ledger,
     )
     if controller is None:
         raise ClaudeSetupError("the route-A concept pick is not enabled by the profile")

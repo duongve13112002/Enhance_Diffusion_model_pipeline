@@ -270,6 +270,16 @@ def _subject(ledger: RequirementLedger, requirement_id: str) -> str | None:
     return reference_subject(ledger.requirements, (requirement_id,))
 
 
+def _source_span(ledger: RequirementLedger, requirement_id: str) -> tuple[int, int] | None:
+    """The requirement's planner offsets (``None`` when the ledger holds none for it)."""
+
+    for item in ledger.requirements:
+        if item.id == requirement_id:
+            start, end = item.source.start, item.source.end
+            return None if start is None or end is None else (start, end)
+    return None
+
+
 def _candidate_keyword(
     candidate: KeywordCandidate,
     ledger: RequirementLedger,
@@ -301,6 +311,7 @@ def _candidate_keyword(
         waived_cues=extraction.waived_cues.get(candidate.requirement_id, frozenset()),
         name_key=extraction.name_keys.get(candidate.requirement_id),
         waived_digits=extraction.waived_digits.get(candidate.requirement_id, frozenset()),
+        source_span=_source_span(ledger, candidate.requirement_id),
     )
 
 

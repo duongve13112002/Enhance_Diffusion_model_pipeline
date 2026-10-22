@@ -100,3 +100,14 @@ generation_pipeline:
       pool_timeout_seconds: 90.0
       stage_seconds: 600
       max_pool_response_bytes: 1048576
+      # Decision 446: today's behaviour of run 439 (planner order, no sentence). The context-aware
+      # values are in route-a-generation-context.example.yaml. context_max_characters and
+      # missing_context are required but unused while context_mode is none.
+      order_policy: planner_order
+      context_mode: none
+      context_max_characters: 400
+      missing_context: keyword_only
+      pool_concurrency: 1
+      # A reply_invalid keyword keeps its closed failure code and a redacted excerpt of the reply of
+      # at most this many UTF-8 bytes (0: code and digest only). It only sizes evidence.
+      reply_excerpt_bytes: 512

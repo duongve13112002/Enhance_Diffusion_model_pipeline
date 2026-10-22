@@ -209,6 +209,10 @@ class GenerationKeyword:
     # matched only when the service echoes the same key.
     name_key: str | None = None
     waived_digits: frozenset[str] = frozenset()
+    # Decision 446: the ENTITY requirement's source offsets into the prompt the keyword came from
+    # (the original or the caller-enhanced text, per ``source``); route A cuts the keyword's
+    # sentence from them. Never part of a bundle record or digest.
+    source_span: tuple[int, int] | None = None
 
     def __post_init__(self) -> None:
         if self.waived_digits and self.name_key is None:
