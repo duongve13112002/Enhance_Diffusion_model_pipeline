@@ -223,7 +223,8 @@ def test_a_16_bit_image_keeps_its_tone_through_the_claude_fit(
     block, _ = _normalise_image(
         claude_png(data, (300, 200)), model, stage.settings.image_transfer, 1
     )
-    assert abs(sent_mean(base64.b64decode(block["source"]["data"])) - expected) <= 3.0  # type: ignore[index]
+    sent = base64.b64decode(block["source"]["data"])  # type: ignore[index]
+    assert abs(sent_mean(sent) - expected) <= 3.0
 
 
 @pytest.mark.parametrize("mode", ["I", "F"])
@@ -547,7 +548,8 @@ def test_a_re_encode_keeps_the_alpha_channel_on_both_routes(tmp_path: Path) -> N
     block, _ = _normalise_image(
         claude_png(data, (300, 200)), model, stage.settings.image_transfer, 1
     )
-    with Image.open(io.BytesIO(base64.b64decode(block["source"]["data"]))) as decoded:  # type: ignore[index]
+    sent = base64.b64decode(block["source"]["data"])  # type: ignore[index]
+    with Image.open(io.BytesIO(sent)) as decoded:
         assert decoded.mode == "RGBA" and np.asarray(decoded.getchannel("A")).min() < 40
 
 

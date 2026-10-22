@@ -130,7 +130,9 @@ async def test_a_local_job_record_carries_the_transfers_of_an_oversized_referenc
     reference = jpeg_payload("ref-G3", original)
     bound = 300_000
     transport = SchemaCompletion(
-        lambda schema: observation_reply(SimpleNamespace(response_schema=schema))  # type: ignore[arg-type]
+        lambda schema: observation_reply(
+            SimpleNamespace(response_schema=schema)  # type: ignore[arg-type]
+        )
     )
     client = local_client(project_tmp / "visual", transport, bound=bound, floor=64)
     visual = QwenVisualVerifierTransport(

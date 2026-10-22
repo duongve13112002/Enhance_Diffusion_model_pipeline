@@ -241,7 +241,8 @@ async def test_the_job_record_lists_each_failed_call_with_its_closed_reason() ->
     record = VerifierJobRecord("claude-api", "claude-haiku-5-5", VERIFIER_ROUTE_PRIMARY_CLOUD)
     counting = _CountingVerifier(Failing(), record)  # type: ignore[arg-type]
     with pytest.raises(VisualVerifierError):
-        await counting.verify_generation_live(SimpleNamespace(request_id="req-1"))  # type: ignore[arg-type]
+        request = SimpleNamespace(request_id="req-1")
+        await counting.verify_generation_live(request)  # type: ignore[arg-type]
     assert (record.calls_dispatched, record.calls_ok) == (1, 0)
     assert record.as_record()["failures"] == [
         {
