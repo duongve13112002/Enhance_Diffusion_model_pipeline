@@ -64,6 +64,7 @@ from image_correction.verification_contracts import (
     NewIssueSeverity,
     VerificationRecommendation,
 )
+from image_correction.verifier_attestation import verifier_may_attest, verifier_provider_rule
 from image_correction.visual_verifier import (
     GenerationVerificationProvenance,
     GenerationVerificationReport,
@@ -278,6 +279,9 @@ def _count_row_attested(
     qualification = gate.qualification
     if (
         not gate.verifier_may_attest
+        # Defence in depth (R3-VLM-NEUTRAL R0): the report's own provider must be one the
+        # allowlist lets attest, whatever flag the gate was built with.
+        or not verifier_may_attest(provenance.verifier_provider_id)
         or qualification is None
         or qualification.route_kind != gate.route
     ):
@@ -527,6 +531,7 @@ class CandidateVerdict:
                 or provenance.requirements_sha256 != self.requirements_sha256
                 or provenance.original_prompt_sha256 != self.original_prompt_sha256
                 or provenance.references_sha256 != self.references_sha256
+                or verifier_provider_rule(provenance.verifier_provider_id) is None
                 or _unlabelled_claude(provenance, primary=self.primary_verifier)
             ):
                 raise GenerationAcceptanceError("verdict_binding_invalid")
@@ -1137,6 +1142,9 @@ def judge_candidate(
             or provenance.ledger_sha256 != ledger.sha256
         ):
             raise GenerationAcceptanceError("verification_binding_mismatch")
+        if verifier_provider_rule(provenance.verifier_provider_id) is None:
+            # An unnamed provider is neither the local verifier nor the labelled Claude arm.
+            raise GenerationAcceptanceError("verification_provider_unknown")
         primary_verifier = _primary_claude_report(provenance, gate)
         if _unlabelled_claude(provenance, primary=primary_verifier):
             raise GenerationAcceptanceError("verification_claude_unlabelled")

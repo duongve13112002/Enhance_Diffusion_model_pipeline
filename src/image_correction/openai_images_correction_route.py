@@ -80,6 +80,7 @@ from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
 )
 from image_correction.sam3_client import Sam3ExternalClient
+from image_correction.verifier_attestation import verifier_provider_rule
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
 
 # Called with the route's prompt token counter as a keyword only on a guarded FLUX route.
@@ -434,8 +435,10 @@ class OpenAIImagesCorrectionRouteExecutor:
             cloud_editor=self._cloud_editor,
             evaluated_at=datetime.now(UTC),
         )
-        cloud_verifier = self._resolved.settings.verification.provider_id == "claude-api"
-        if cloud_verifier and not assets.request.policy.allow_cloud:
+        verifier_rule = verifier_provider_rule(self._resolved.settings.verification.provider_id)
+        if verifier_rule is None:
+            raise OpenAIImagesCorrectionRouteError("Verification provider is not allowlisted")
+        if verifier_rule.cloud and not assets.request.policy.allow_cloud:
             raise OpenAIImagesCorrectionRouteError("Request policy forbids cloud verification")
         if (
             (self._cloud_editor and not assets.request.policy.allow_cloud)

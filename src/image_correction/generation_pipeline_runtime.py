@@ -45,7 +45,6 @@ from pydantic import ValidationError
 from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.claude_call_ledger import ClaudeCallLedger
-from image_correction.claude_settings import CLAUDE_PROVIDER_ID
 from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.config import (
     GenerationPipelineSettings,
@@ -175,6 +174,7 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
 )
 from image_correction.route_a_evidence import RouteAPick
+from image_correction.verifier_attestation import verifier_may_attest, verifier_provider_rule
 from image_correction.visual_verifier import VisualVerifier
 
 if TYPE_CHECKING:
@@ -1310,7 +1310,12 @@ def build_production_stages(
     vision = settings.require_vision()
     # R3-GEN-VERIFIER-SELECT: the profile's ``verification.provider_id`` picks the one route;
     # there is no implicit selection and no fallback to the other.
-    cloud_verifier = settings.verification.provider_id == CLAUDE_PROVIDER_ID
+    # Allowlist dispatch (R3-VLM-NEUTRAL R0): a provider the table does not name composes nothing,
+    # so it can never fall into the local Qwen branch below by not being Claude.
+    provider_rule = verifier_provider_rule(settings.verification.provider_id)
+    if provider_rule is None:
+        raise StageFailureError("verifier_provider_unsupported")
+    cloud_verifier = provider_rule.cloud
     if vision.deployment_mode == "managed_local":
         if managed is None:
             raise StageFailureError("managed_pool_missing")
@@ -1569,7 +1574,8 @@ def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountG
         route=block.route,
         qualification=qualification,
         # Decision 309: the primary Claude arm's verification never attests a count on its own.
-        verifier_may_attest=resolved.settings.verification.provider_id != CLAUDE_PROVIDER_ID,
+        # Allowlist, not deny-list: a provider the table does not name attests nothing.
+        verifier_may_attest=verifier_may_attest(resolved.settings.verification.provider_id),
     )
 
 

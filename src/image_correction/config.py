@@ -10280,6 +10280,10 @@ class RuntimeSettings(FrozenConfigModel):
                         "resolve to it through the vlm descriptors of the vision connection"
                     )
             return self
+        if selection.provider_id != "claude-api":
+            # Allowlist (R3-VLM-NEUTRAL R0): only the two named providers; never the Claude rules
+            # by elimination.
+            raise ValueError("verification.provider_id is not allowlisted")
         if not self.policy.allow_cloud:
             raise ValueError("verification.provider_id claude-api requires policy.allow_cloud")
         # Generation verifies through the primary arm's window (decision 412), which needs no

@@ -80,6 +80,11 @@ from image_correction.verification_contracts import (
     verification_relation,
     verification_trust,
 )
+from image_correction.verifier_attestation import (
+    VerifierEvidenceSource,
+    VerifierProviderRule,
+    verifier_provider_rule,
+)
 
 _FENCE_PATTERN = re.compile(r"```text\r?\n(.*?)\r?\n```", re.DOTALL)
 _VARIABLE_PATTERN = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
@@ -779,6 +784,7 @@ class VisualVerifier:
     ) -> VerificationReport:
         """Run one bounded configured-provider call with no automatic retry."""
 
+        self._provider_rule()
         if self._settings.verifier_provider_id == "claude-api":
             self._claude_preflight(
                 request.allow_cloud,
@@ -870,6 +876,20 @@ class VisualVerifier:
                 candidate_sha256=request.candidate.descriptor.sha256,
             ),
         )
+
+    def _provider_rule(self) -> VerifierProviderRule:
+        """The allowlist rule of the configured provider; an unnamed provider verifies nothing."""
+
+        rule = verifier_provider_rule(self._settings.verifier_provider_id)
+        if rule is None:
+            raise VisualVerifierError(
+                "verification_provider_unsupported",
+                "Verification is qualified only for the allowlisted providers.",
+            )
+        return rule
+
+    def _evidence_source(self) -> VerifierEvidenceSource:
+        return self._provider_rule().evidence_source
 
     def _claude_preflight(
         self, allow_cloud: bool, images: Sequence[ImagePayload | AutomaticReferenceImage]
@@ -990,9 +1010,7 @@ class VisualVerifier:
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
             prompt_revision=prompt.prompt_revision,
-            evidence_source="claude_live"
-            if self._settings.verifier_provider_id == "claude-api"
-            else "qwen_live",
+            evidence_source=self._evidence_source(),
             model_id=self._settings.verifier_model_id,
             system_text=prompt.system_text,
             user_text=prompt.user_text,
@@ -1064,9 +1082,7 @@ class VisualVerifier:
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
             prompt_revision=generation_revision(requirements),
-            evidence_source="claude_live"
-            if self._settings.verifier_provider_id == "claude-api"
-            else "qwen_live",
+            evidence_source=self._evidence_source(),
             model_id=self._settings.verifier_model_id,
             system_text=system_text,
             user_text=user_text,
@@ -1123,9 +1139,7 @@ class VisualVerifier:
         return VisualVerifierCall(
             allow_cloud=request.allow_cloud,
             request_id=request.request_id,
-            evidence_source="claude_live"
-            if self._settings.verifier_provider_id == "claude-api"
-            else "qwen_live",
+            evidence_source=self._evidence_source(),
             model_id=self._settings.verifier_model_id,
             system_text=system_text,
             user_text=user_text,
