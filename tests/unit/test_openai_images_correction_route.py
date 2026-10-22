@@ -524,6 +524,7 @@ def resolved_for(
             max_reference_images=0,
             reference_max_pixels=None,
             max_raw_reference_pixels=None,
+            reference_size_policy=None,
             prompt_projection="flux_correction_compact_v1",
         )
     route = payload["editor"]["services"][ROUTE]

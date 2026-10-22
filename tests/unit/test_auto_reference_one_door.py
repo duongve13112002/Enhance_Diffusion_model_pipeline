@@ -255,7 +255,13 @@ def test_async_consumer_inherits_only_the_live_scope(tmp_path):
 def test_transform_provenance_is_recreated_and_never_caches_bytes(tmp_path):
     attempt = attempt_for(tmp_path, OPERATIONS[0], composite=False)
     request = attempt.work.edit_request
-    cap = ReferenceCap(max_pixels=4, size_multiple=1, max_decode_pixels=4096, max_aspect_error=0.05)
+    cap = ReferenceCap(
+        max_pixels=4,
+        size_multiple=1,
+        max_decode_pixels=4096,
+        max_aspect_error=0.05,
+        size_policy="one_size",
+    )
     transformed, records = attempt.prepared.use.dispatch(cap_request_references, request, cap)
     assert all(record.downscaled for record in records)
     image = transformed.references[0].image
@@ -417,7 +423,11 @@ def test_composite_and_cap_transform_chain_recreates_each_bound_digest(tmp_path)
     assert sent.image.transforms[0].algorithm == "bicubic"
     request = work.edit_request.model_copy(update={"references": (sent,)})
     cap = ReferenceCap(
-        max_pixels=1024, size_multiple=1, max_decode_pixels=65_536, max_aspect_error=0.05
+        max_pixels=1024,
+        size_multiple=1,
+        max_decode_pixels=65_536,
+        max_aspect_error=0.05,
+        size_policy="one_size",
     )
     capped, _ = prepared.use.dispatch(cap_request_references, request, cap)
     image = capped.references[0].image

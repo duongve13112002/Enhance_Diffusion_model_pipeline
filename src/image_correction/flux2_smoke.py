@@ -912,6 +912,7 @@ def _backend_config(
         reference_soft_limit=0,
         reference_overflow_mode="strict",
         max_total_reference_pixels=1,
+        reference_size_policy=None,
         safetensors_package_json=None if selection is None else selection.model_dump_json(),
     )
 

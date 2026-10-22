@@ -2730,6 +2730,11 @@ class LocalEditorSettings(FrozenConfigModel):
     # never resized by the provider. Required key with no default; null on every other
     # listener (``validate_deployment_and_limits``).
     max_pixels_per_reference: StrictInt | None = Field(ge=1, le=EDITOR_SOURCE_MAX_PIXELS_LIMIT)
+    # Decision 447: whether that listener admits references of different sizes. Required
+    # key with no default; a value exactly where ``max_pixels_per_reference`` is set. Under
+    # ``per_reference`` the managed adapter installs its pinned-file-bound per-reference
+    # preprocessing; under ``one_size`` the listener refuses a differing size.
+    reference_size_policy: ReferenceSizePolicy | None = Field()
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_prompt_characters: StrictInt = Field(default=16_384, ge=1_024, le=65_536)
     # R3-A1: an optional negative prompt sent on every call of a managed SDXL
@@ -3133,14 +3138,16 @@ class LocalEditorSettings(FrozenConfigModel):
 
         cap = self.max_pixels_per_reference
         if not (self.reference_evaluation_enabled and self.backend == "flux2_klein_native_mask"):
-            if cap is not None:
+            if cap is not None or self.reference_size_policy is not None:
                 raise ValueError(
-                    "max_pixels_per_reference applies only to a managed FLUX.2 Klein listener "
-                    "with references"
+                    "max_pixels_per_reference and reference_size_policy apply only to a "
+                    "managed FLUX.2 Klein listener with references"
                 )
             return
         if cap is None:
             raise ValueError("a FLUX.2 Klein reference listener requires max_pixels_per_reference")
+        if self.reference_size_policy is None:
+            raise ValueError("a FLUX.2 Klein reference listener requires reference_size_policy")
         if self.source_size_multiple is None:
             raise ValueError("a FLUX.2 Klein reference listener requires source_size_multiple")
         if (
@@ -3694,6 +3701,13 @@ MANAGED_FLUX_LISTENER_BACKEND = "flux2_klein_native_mask"
 # unchanged, as for the source in N032), so on the managed route this correction-side
 # cap is what bounds the reference geometry the model sees (R2 WP12-B2b live finding).
 FLUX_REFERENCE_MAX_PIXELS = 1_048_576
+# Protocol-bound wire/profile values of a FLUX.2 Klein route's reference size policy
+# (decision 447). ``one_size`` refuses a reference set whose sent sizes differ from the
+# first one's (the pinned inpaint pipeline would centre-crop and black-pad the rest);
+# ``per_reference`` lets every reference keep its own size (the regular pipeline does so
+# natively; the managed inpaint adapter installs a pinned-file-bound hook). The choice is
+# an operator's per-route profile value: it is a required key, never defaulted.
+ReferenceSizePolicy = Literal["one_size", "per_reference"]
 # Protocol-bound SDK credential for an unauthenticated loopback Images Edit binding: the
 # OpenAI SDK needs a non-empty key, and such a listener checks none (it is not a secret).
 OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY = "loopback-no-service-key"
@@ -3842,6 +3856,9 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     # Required key with no default (WP12-B2c, QA P3-3): a FLUX.2 Klein route that sends
     # references sets it, and every other route declares null.
     reference_max_pixels: StrictInt | None
+    # Decision 447: whether the references this route sends may differ in size. Required
+    # key with no default: a value exactly where ``reference_max_pixels`` is set, else null.
+    reference_size_policy: ReferenceSizePolicy | None
     # Required on each binding; used when a reference cap is active.
     reference_max_aspect_error: StrictFloat = Field(gt=0, lt=1)
     # R2 WP12-B2c decision 63: the largest raw reference the correction pipeline admits and
@@ -3894,12 +3911,16 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             value.get("model_variant") in FLUX_IMAGES_MODEL_VARIANTS
             and type(references) is int
             and references >= 1
-            and not {"prompt_projection", "reference_max_pixels"}.issubset(value)
+            and not {
+                "prompt_projection",
+                "reference_max_pixels",
+                "reference_size_policy",
+            }.issubset(value)
         ):
             # Omission would silently change the prompt or the sent reference size.
             raise ValueError(
-                "a FLUX.2 Klein reference route must declare prompt_projection and "
-                "reference_max_pixels explicitly"
+                "a FLUX.2 Klein reference route must declare prompt_projection, "
+                "reference_max_pixels and reference_size_policy explicitly"
             )
         missing = set(cls.model_fields).difference(value) - _OPENAI_IMAGES_OPTIONAL_KEYS
         if missing:
@@ -4029,6 +4050,10 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             ):
                 # A sent reference must also pass the adapter's input pixel bound.
                 raise ValueError("reference_max_pixels is outside its supported range")
+        if (self.reference_size_policy is None) != (self.reference_max_pixels is None):
+            raise ValueError(
+                "reference_size_policy is required by, and only valid with, reference_max_pixels"
+            )
         if (self.max_raw_reference_pixels is None) != (self.reference_max_pixels is None):
             raise ValueError(
                 "max_raw_reference_pixels is required by, and only valid with, reference_max_pixels"
@@ -4667,6 +4692,16 @@ class EditorSettings(FrozenConfigModel):
                 # Decision 59: the listener refuses any larger reference, so the binding's
                 # client-side cap must bring every reference under it before transport.
                 raise ValueError("Images Edit binding reference cap exceeds its managed editor")
+            if (
+                local.max_pixels_per_reference is not None
+                and images.max_reference_images
+                and images.reference_size_policy != local.reference_size_policy
+            ):
+                # Decision 447: a binding that sends mixed sizes to a listener that refuses
+                # them (or the reverse) would fail, or pass unchecked, only at run time.
+                raise ValueError(
+                    "Images Edit binding reference size policy differs from its managed editor"
+                )
             served_references = (
                 global_policy.reference_hard_limit
                 if global_policy is not None

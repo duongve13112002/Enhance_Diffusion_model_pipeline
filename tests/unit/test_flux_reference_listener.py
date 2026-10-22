@@ -82,6 +82,7 @@ def _listener(
     references: bool = True,
     record: dict[str, Any] | None = None,
     multiple: Any = TEST_MULTIPLE,
+    policy: Any = "one_size",
 ) -> FluxReferenceListenerService:
     capabilities = _experimental_capabilities() if references else flux_capabilities()
     recorded = _record() if record is None else record
@@ -97,7 +98,14 @@ def _listener(
         factory,
         max_pixels_per_reference=cap,
         reference_size_multiple=multiple,
+        reference_size_policy=policy,
     )
+
+
+@pytest.mark.parametrize("policy", [None, "", "uniform", "per-reference", 1])
+def test_listener_refuses_a_missing_or_unknown_size_policy(policy: Any) -> None:
+    with pytest.raises(ValueError, match="reference size policy is invalid"):
+        _listener(REFERENCE_PIXELS, policy=policy)
 
 
 @pytest.mark.parametrize("cap", [0, -1, True, 1.5, "256", FLUX_REFERENCE_MAX_PIXELS + 1])
@@ -289,6 +297,26 @@ def test_listener_refuses_references_of_different_sizes_before_admission() -> No
     assert len(record["batches"]) == 1
 
 
+def test_per_reference_listener_admits_references_of_different_sizes() -> None:
+    """Decision 447: ``per_reference`` drops the geometry refusal, not the cap or multiple."""
+
+    record = _record()
+    listener = _listener(REFERENCE_PIXELS, record=record, policy="per_reference")
+    try:
+        assert listener.edit(_mismatched_request()).request_id
+        # The cap check still comes first, with its precise code.
+        tight = _listener(REFERENCE_PIXELS - 1, record=record, policy="per_reference")
+        try:
+            with pytest.raises(LocalEditorError) as oversized:
+                tight.edit(_mismatched_request())
+            assert oversized.value.code == REFERENCE_TOO_LARGE_CODE
+        finally:
+            tight.close()
+    finally:
+        listener.close()
+    assert len(record["batches"]) == 1
+
+
 @pytest.mark.asyncio
 async def test_both_endpoints_refuse_references_of_different_sizes_with_422() -> None:
     request = _mismatched_request()
@@ -416,6 +444,32 @@ def test_route_capability_binds_the_listener_cap(
     assert load_flux_route_binding(changed, "flux2-klein").capabilities.capability_id != first
 
 
+def test_route_capability_binds_the_reference_size_policy(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    _stubbed_reports(monkeypatch, resolved)
+    first = load_flux_route_binding(resolved, "flux2-klein").capabilities.capability_id
+    editor = resolved.settings.editor
+    local = editor.local_services["flux2-klein"].model_copy(
+        update={"reference_size_policy": "one_size"}
+    )
+    changed = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={
+                "editor": editor.model_copy(
+                    update={"local_services": {**editor.local_services, "flux2-klein": local}}
+                )
+            }
+        ),
+    )
+    _stubbed_reports(monkeypatch, changed)
+    assert load_flux_route_binding(changed, "flux2-klein").capabilities.capability_id != first
+
+
 @pytest.mark.parametrize("multiple", [16, 32])
 def test_the_route_listener_takes_its_size_multiple_from_the_route(
     project_root: Path, monkeypatch: pytest.MonkeyPatch, multiple: int
@@ -474,6 +528,13 @@ def test_the_route_listener_takes_its_size_multiple_from_the_route(
     flux_service_from_settings(route_with(source_size_multiple=multiple), "flux2-klein")
     assert captured["reference_size_multiple"] == multiple
     assert captured["max_pixels_per_reference"] == FLUX_REFERENCE_MAX_PIXELS
+    assert captured["reference_size_policy"] == "per_reference"
+    flux_service_from_settings(
+        route_with(source_size_multiple=multiple, reference_size_policy="one_size"), "flux2-klein"
+    )
+    assert captured["reference_size_policy"] == "one_size"
+    with pytest.raises(FluxRouteError, match="lacks its reference size policy"):
+        flux_service_from_settings(route_with(reference_size_policy=None), "flux2-klein")
     with pytest.raises(FluxRouteError, match="lacks its size multiple"):
         flux_service_from_settings(route_with(source_size_multiple=None), "flux2-klein")
     with pytest.raises(FluxRouteError, match="lacks its per-reference pixel cap"):

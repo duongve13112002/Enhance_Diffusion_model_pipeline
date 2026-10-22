@@ -336,6 +336,7 @@ def test_global_source_and_ordered_references_have_no_mask(project_tmp: Path) ->
         project_tmp,
         pipe,
         reference_evaluation_enabled=True,
+        reference_size_policy="one_size",
         reference_hard_limit=3,
         reference_soft_limit=3,
         max_total_reference_pixels=4096,

@@ -136,9 +136,13 @@ def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
         # WP12-B2c QA P3-3 and decision 63: no cap and no raw ceiling without references.
         "reference_max_pixels": None,
         "max_raw_reference_pixels": None,
+        "reference_size_policy": None,
         "reference_max_aspect_error": 0.02,
     }
     values.update(overrides)
+    if "reference_size_policy" not in overrides and values["reference_max_pixels"] is not None:
+        # Decision 447: the policy exists exactly with the cap.
+        values["reference_size_policy"] = "one_size"
     # Decision 64 and WP12-B2d: a FLUX.2 Klein binding names its approved tokenizer unless
     # the profile runs the managed FLUX listener it targets, which only the profile knows.
     flux = str(values["model_variant"]).startswith("flux2-klein-")
@@ -203,7 +207,27 @@ def test_raw_reference_ceiling_is_required_with_the_cap_and_bounded() -> None:
         image_settings(max_raw_reference_pixels=16_777_216)
 
 
-@pytest.mark.parametrize("key", ["reference_max_pixels", "max_raw_reference_pixels"])
+def test_reference_size_policy_exists_exactly_with_the_cap_and_is_a_known_value() -> None:
+    """Decision 447: ``one_size`` and ``per_reference`` are the only values, with the cap only."""
+
+    flux = {
+        "max_reference_images": 1,
+        "prompt_projection": "flux_reference_compact_v2",
+        "reference_max_pixels": 1_000,
+        "max_raw_reference_pixels": 16_777_216,
+    }
+    for policy in ("one_size", "per_reference"):
+        assert image_settings(**flux, reference_size_policy=policy).reference_size_policy == policy
+    for invalid in (None, "", "uniform", "per-reference"):
+        with pytest.raises(ValidationError):
+            image_settings(**flux, reference_size_policy=invalid)
+    with pytest.raises(ValidationError, match="required by, and only valid with"):
+        image_settings(reference_size_policy="per_reference")
+
+
+@pytest.mark.parametrize(
+    "key", ["reference_max_pixels", "max_raw_reference_pixels", "reference_size_policy"]
+)
 def test_reference_cap_keys_are_required_without_a_source_default(key: str) -> None:
     """QA P3-3 and decision 63: omitting either key fails; neither has a source default."""
 
@@ -214,6 +238,7 @@ def test_reference_cap_keys_are_required_without_a_source_default(key: str) -> N
             "prompt_projection": "flux_reference_compact_v2",
             "reference_max_pixels": 1_000,
             "max_raw_reference_pixels": 16_777_216,
+            "reference_size_policy": "per_reference",
         },
     ):
         values = image_settings(**overrides).model_dump(mode="python")

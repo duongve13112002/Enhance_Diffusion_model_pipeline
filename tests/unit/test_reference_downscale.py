@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ from image_correction.config import (
     FLUX_REFERENCE_MAX_PIXELS,
     LocalEditorSettings,
     OpenAIImagesEditorSettings,
+    ReferenceSizePolicy,
     load_runtime_settings,
 )
 from image_correction.contracts import ImageSize
@@ -95,12 +97,15 @@ def _png(size: tuple[int, int], mode: str = "RGB", color: Any = (10, 120, 200)) 
     return buffer.getvalue()
 
 
-def _cap(max_pixels: int, multiple: int = 16) -> ReferenceCap:
+def _cap(
+    max_pixels: int, multiple: int = 16, policy: ReferenceSizePolicy = "one_size"
+) -> ReferenceCap:
     return ReferenceCap(
         max_pixels=max_pixels,
         size_multiple=multiple,
         max_decode_pixels=1 << 24,
         max_aspect_error=0.02,
+        size_policy=policy,
     )
 
 
@@ -285,9 +290,16 @@ def test_cap_and_record_validate_their_bounds() -> None:
                 size_multiple=multiple,
                 max_decode_pixels=1,
                 max_aspect_error=0.02,
+                size_policy="one_size",
             )
     with pytest.raises(ValueError, match="positive integers"):
-        ReferenceCap(max_pixels=256, size_multiple=16, max_decode_pixels=0, max_aspect_error=0.02)
+        ReferenceCap(
+            max_pixels=256,
+            size_multiple=16,
+            max_decode_pixels=0,
+            max_aspect_error=0.02,
+            size_policy="one_size",
+        )
     for invalid in (0.0, 1.0, 1, float("nan")):
         with pytest.raises(ValueError, match="aspect tolerance"):
             ReferenceCap(
@@ -295,6 +307,7 @@ def test_cap_and_record_validate_their_bounds() -> None:
                 size_multiple=16,
                 max_decode_pixels=256,
                 max_aspect_error=invalid,  # type: ignore[arg-type]
+                size_policy="one_size",
             )
     record = {
         "reference_id": REFERENCE_ID,
@@ -566,37 +579,52 @@ def test_a_reference_that_cannot_be_capped_stops_before_the_editor() -> None:
     assert result.sent_references == ()
 
 
-def _two_reference_request(sizes: tuple[tuple[int, int], tuple[int, int]]) -> EditRequest:
-    """A two-reference request (MULTIPLE capability) at the given original sizes."""
+def _many_reference_request(sizes: Sequence[tuple[int, int]]) -> EditRequest:
+    """A request (MULTIPLE capability) with one reference per original size."""
 
     request = _reference_request(_reference_replay(), _png(sizes[0]), sizes[0])
+    if len(sizes) == 1:
+        return request
     first = request.references[0]
-    data = _png(sizes[1], color=(200, 10, 10))
-    second = first.model_copy(
-        update={
-            "reference_id": "reference-2",
-            "image": ImagePayload(
-                descriptor=ImageDescriptor(
-                    image_id="reference-image-2",
-                    role=ImageRole.REFERENCE,
-                    sha256=hashlib.sha256(data).hexdigest(),
-                    media_type=ImageMediaType.PNG,
-                    size=ImageSize(width=sizes[1][0], height=sizes[1][1]),
-                    byte_count=len(data),
-                ),
-                data=data,
-            ),
-        }
-    )
+    references = [first]
+    for index, size in enumerate(sizes[1:], start=2):
+        data = _png(size, color=(200, 10, 10 * index))
+        references.append(
+            first.model_copy(
+                update={
+                    "reference_id": f"reference-{index}",
+                    "image": ImagePayload(
+                        descriptor=ImageDescriptor(
+                            image_id=f"reference-image-{index}",
+                            role=ImageRole.REFERENCE,
+                            sha256=hashlib.sha256(data).hexdigest(),
+                            media_type=ImageMediaType.PNG,
+                            size=ImageSize(width=size[0], height=size[1]),
+                            byte_count=len(data),
+                        ),
+                        data=data,
+                    ),
+                }
+            )
+        )
     payload = request.model_dump(mode="python")
-    payload["references"] = (first, second)
-    payload["edits"][0]["reference_ids"] = (REFERENCE_ID, "reference-2")
+    payload["references"] = tuple(references)
+    payload["edits"][0]["reference_ids"] = (
+        REFERENCE_ID,
+        *(f"reference-{index}" for index in range(2, len(sizes) + 1)),
+    )
     payload["capabilities"] = {
         **_reference_capabilities().model_dump(mode="python"),
         "reference_support": ReferenceSupport.MULTIPLE,
-        "max_reference_images": 2,
+        "max_reference_images": len(sizes),
     }
     return EditRequest.model_validate(payload)
+
+
+def _two_reference_request(sizes: tuple[tuple[int, int], tuple[int, int]]) -> EditRequest:
+    """A two-reference request at the given original sizes."""
+
+    return _many_reference_request(sizes)
 
 
 @pytest.mark.parametrize(
@@ -699,3 +727,71 @@ def test_pipeline_and_request_cap_refuse_an_invalid_cap() -> None:
     sent, direct = cap_reference(request.references[0], _cap(256))
     assert direct == record and sent == capped.references[0]
     assert cap_request_references(edit_request(), _cap(256)) == (edit_request(), ())
+
+
+def _sent_sizes(
+    sizes: Sequence[tuple[int, int]], cap: int, policy: ReferenceSizePolicy
+) -> list[tuple[int, int]]:
+    capped, records = cap_request_references(_many_reference_request(sizes), _cap(cap, 16, policy))
+    sent = [(item.sent_width, item.sent_height) for item in records]
+    assert sent == [
+        (ref.image.descriptor.size.width, ref.image.descriptor.size.height)
+        for ref in capped.references
+    ]
+    return sent
+
+
+@pytest.mark.parametrize(
+    ("sizes", "expected"),
+    [
+        # Portrait then landscape, and the reverse: each keeps its own planned size.
+        (((32, 64), (64, 32)), [(32, 64), (64, 32)]),
+        (((64, 32), (32, 64)), [(64, 32), (32, 64)]),
+        # Same size, a single reference and three mixed references.
+        (((48, 48), (48, 48)), [(48, 48), (48, 48)]),
+        (((48, 80),), [(48, 80)]),
+        (((32, 64), (64, 32), (48, 48)), [(32, 64), (64, 32), (48, 48)]),
+        # A degenerate (16 x N) aspect that still fits keeps its shape beside a square one.
+        (((16, 256), (64, 64)), [(16, 256), (64, 64)]),
+    ],
+)
+def test_per_reference_policy_keeps_each_reference_size(
+    sizes: tuple[tuple[int, int], ...], expected: list[tuple[int, int]]
+) -> None:
+    assert _sent_sizes(sizes, FLUX_REFERENCE_MAX_PIXELS, "per_reference") == expected
+
+
+def test_per_reference_policy_caps_each_reference_on_its_own_and_keeps_shapes() -> None:
+    sent = _sent_sizes(((128, 256), (256, 128)), 8_192, "per_reference")
+    assert sent == [(64, 128), (128, 64)]
+    assert all(width * height <= 8_192 for width, height in sent)
+
+
+def test_one_size_policy_still_refuses_a_mixed_set_that_per_reference_admits() -> None:
+    sizes = ((32, 64), (64, 32), (48, 48))
+    with pytest.raises(ReferenceGeometryMismatchError):
+        _sent_sizes(sizes, FLUX_REFERENCE_MAX_PIXELS, "one_size")
+    assert len(_sent_sizes(sizes, FLUX_REFERENCE_MAX_PIXELS, "per_reference")) == 3
+    # The same-size set and a single reference pass under both policies.
+    for policy in ("one_size", "per_reference"):
+        assert _sent_sizes(((48, 48),) * 3, FLUX_REFERENCE_MAX_PIXELS, policy) == [(48, 48)] * 3
+        assert _sent_sizes(((48, 80),), FLUX_REFERENCE_MAX_PIXELS, policy) == [(48, 80)]
+
+
+def test_per_reference_policy_still_refuses_a_degenerate_reference_that_cannot_be_capped() -> None:
+    """The cap and aspect bounds stay per reference: 1024 x 16 has no admissible size."""
+
+    with pytest.raises(ReferenceDownscaleError):
+        _sent_sizes(((64, 64), (1_024, 16)), 256, "per_reference")
+
+
+def test_reference_cap_refuses_a_missing_or_unknown_size_policy() -> None:
+    for invalid in (None, "", "uniform", "per-reference"):
+        with pytest.raises(ValueError, match="size policy"):
+            ReferenceCap(
+                max_pixels=256,
+                size_multiple=16,
+                max_decode_pixels=256,
+                max_aspect_error=0.02,
+                size_policy=invalid,  # type: ignore[arg-type]
+            )

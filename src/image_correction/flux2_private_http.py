@@ -135,7 +135,7 @@ from .sam3_process_ownership import (
 REPORT_NAME = "flux2-http-qualification.json"
 # 0.4 (R2 WP12-B2c): capped references with retained files, the listener's per-reference
 # refusal and the memory-budget marker. 0.5 (R2 P4a, D3): the package identity.
-REPORT_SCHEMA_VERSION = "0.5"
+REPORT_SCHEMA_VERSION = "0.6"
 MAX_REPORT_BYTES = 4 * 1024 * 1024
 MAX_PROVENANCE_BYTES = 65_536
 CALLER_IDS = frozenset({"flux-http-a", "flux-http-b"})
@@ -601,6 +601,8 @@ class HttpReferenceCase(_Evidence):
     prompt_characters: StrictInt = Field(ge=1)
     # R2 WP12-B2c decision 59: the listener's cap and each reference under it.
     max_pixels_per_reference: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
+    # Decision 447: the listener's reference size policy the case ran under.
+    reference_size_policy: Literal["one_size", "per_reference"]
     sent_references: tuple[HttpSentReference, ...] = Field(min_length=1, max_length=3)
 
     @model_validator(mode="after")
@@ -627,7 +629,8 @@ class FluxHttpReport(_Evidence):
     # 0.3 (R2 WP12-B2b): the reference case records its compact transport prompt.
     # 0.4 (R2 WP12-B2c): capped references, the cap refusal and the memory-budget marker.
     # 0.5 (R2 P4a, D3): the package identity, GGUF or safetensors, the labels belong to.
-    schema_version: Literal["0.5"]
+    # 0.6 (R3-MULTIREF-SIZE, decision 447): the reference case records its size policy.
+    schema_version: Literal["0.6"]
     evidence_type: Literal["http_gpu_live"]
     test: Literal["flux2_two_http_callers"]
     passed: Literal[True]
@@ -1914,7 +1917,7 @@ def _capped_reference_request(
     """
 
     cap = local.max_pixels_per_reference
-    if cap is None or local.source_size_multiple is None:
+    if cap is None or local.source_size_multiple is None or local.reference_size_policy is None:
         raise FluxHttpError("FLUX HTTP reference route lacks its per-reference pixel cap")
     try:
         capped, records = cap_request_references(
@@ -1924,6 +1927,7 @@ def _capped_reference_request(
                 size_multiple=local.source_size_multiple,
                 max_decode_pixels=local.max_image_pixels,
                 max_aspect_error=local.reference_max_aspect_error,
+                size_policy=local.reference_size_policy,
             ),
         )
     except (ReferenceDownscaleError, ValueError) as error:
@@ -2037,6 +2041,7 @@ def _exercise_reference_request(
             "prompt_sha256": hashlib.sha256(request.transport_prompt.encode("utf-8")).hexdigest(),
             "prompt_characters": len(request.transport_prompt),
             "max_pixels_per_reference": capped.max_pixels_per_reference,
+            "reference_size_policy": local.reference_size_policy,
             "sent_references": tuple(sent_references),
         }
     )
@@ -2062,6 +2067,7 @@ def _validate_reference_case(
         or (case.width, case.height) != (binding.source_width, binding.source_height)
         or case.byte_count > local.max_output_bytes
         or case.max_pixels_per_reference != local.max_pixels_per_reference
+        or case.reference_size_policy != local.reference_size_policy
     ):
         raise ValueError("HTTP reference case identity changed")
     root = resolved.project_paths.root

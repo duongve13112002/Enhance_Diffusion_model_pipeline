@@ -15,6 +15,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bou
 
 from .config import (
     FLUX_REFERENCE_MAX_PIXELS,
+    ReferenceSizePolicy,
     ResolvedRuntimeSettings,
     resolve_runtime_settings,
 )
@@ -77,6 +78,11 @@ class FluxReferenceListenerService(EditorManagedService):
     multiple of ``reference_size_multiple`` is refused with ``reference_size_not_multiple``
     after the cap check and before the geometry check. Correction sends every reference
     already resized to the multiple (``reference_downscale``); nothing is cropped here.
+
+    Decision 447: the geometry check is the listener's ``reference_size_policy``
+    ``one_size``. Under ``per_reference`` the managed adapter encodes every reference at its
+    own size (pinned-file-bound hook), so a differing size is admitted; the cap and the
+    size-multiple refusals stay.
     """
 
     def __init__(
@@ -84,8 +90,11 @@ class FluxReferenceListenerService(EditorManagedService):
         *args: Any,
         max_pixels_per_reference: int,
         reference_size_multiple: int,
+        reference_size_policy: ReferenceSizePolicy,
         **kwargs: Any,
     ) -> None:
+        if reference_size_policy not in ("one_size", "per_reference"):
+            raise ValueError("FLUX listener reference size policy is invalid")
         if (
             type(max_pixels_per_reference) is not int
             or not 1 <= max_pixels_per_reference <= FLUX_REFERENCE_MAX_PIXELS
@@ -102,6 +111,7 @@ class FluxReferenceListenerService(EditorManagedService):
             raise ValueError("FLUX listener per-reference cap needs a reference route")
         self.max_pixels_per_reference = max_pixels_per_reference
         self.reference_size_multiple = reference_size_multiple
+        self.reference_size_policy = reference_size_policy
 
     def _validate_request(self, request: EditRequest) -> None:
         if request.capabilities == self.capabilities:
@@ -117,7 +127,9 @@ class FluxReferenceListenerService(EditorManagedService):
                     REFERENCE_SIZE_NOT_MULTIPLE,
                     "Editor reference sides must be multiples of the size multiple.",
                 )
-            if any(size != sizes[0] for size in sizes[1:]):
+            if self.reference_size_policy == "one_size" and any(
+                size != sizes[0] for size in sizes[1:]
+            ):
                 raise LocalEditorError(
                     REFERENCE_GEOMETRY_MISMATCH,
                     "Editor references must all have the first reference's size.",
@@ -266,6 +278,8 @@ def load_flux_route_binding(resolved: ResolvedRuntimeSettings, route_id: str) ->
             "max_total_pixels": local.max_total_reference_pixels,
             # Decision 59: the listener's refusal bound is part of the route capability.
             "max_pixels_per_reference": local.max_pixels_per_reference,
+            # Decision 447: whether mixed reference sizes are admitted is route identity too.
+            "reference_size_policy": local.reference_size_policy,
         }
     identity_sha256 = hashlib.sha256(
         json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -400,6 +414,8 @@ def flux_service_from_settings(
         raise FluxRouteError("FLUX reference route lacks its per-reference pixel cap")
     if local.source_size_multiple is None:
         raise FluxRouteError("FLUX reference route lacks its size multiple")
+    if local.reference_size_policy is None:
+        raise FluxRouteError("FLUX reference route lacks its reference size policy")
     return FluxReferenceListenerService(
         service_config,
         binding.capabilities,
@@ -407,4 +423,5 @@ def flux_service_from_settings(
         resource_envelope=resource_envelope,
         max_pixels_per_reference=local.max_pixels_per_reference,
         reference_size_multiple=local.source_size_multiple,
+        reference_size_policy=local.reference_size_policy,
     )

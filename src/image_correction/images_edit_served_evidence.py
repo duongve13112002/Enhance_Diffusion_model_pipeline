@@ -86,7 +86,9 @@ MAX_REPORT_BYTES: Final = 4 * 1024 * 1024
 # ``reference_geometry_mismatch`` refusals, and the import-closed file list. v5 (R2
 # WP12-B2e): the live ``reference_size_not_multiple`` refusal, every reference resized to
 # the size multiple, and the compared runtime identity. v6 binds Git install provenance.
-# v7 (R2 P4a, D3) records the listener's editor package identity.
+# v7 (R2 P4a, D3) records the listener's editor package identity. R3-MULTIREF-SIZE
+# (decision 447) adds the report's ``reference_size_policy``; a ``per_reference`` listener has
+# no ``reference_geometry_mismatch`` refusal, so that case is required only under ``one_size``.
 MICRO_BATCH_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v7"
 MICRO_BATCH_REPORT_TEST: Final = "managed_images_edit_endpoint"
 # v2 (R2 WP12-B2e): the compared runtime identity. v3 binds Git provenance. v4 (R2 P4a)

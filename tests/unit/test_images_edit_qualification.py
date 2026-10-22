@@ -247,6 +247,7 @@ def _managed_service(
     references: int = 0,
     max_pixels_per_reference: int | None = None,
     reference_size_multiple: int = 8,
+    reference_size_policy: str = "one_size",
     service_config: EditorServiceConfig | None = None,
 ) -> EditorManagedService:
     """``test_images_edit_endpoint._service`` with a chosen identity and batch size.
@@ -267,6 +268,7 @@ def _managed_service(
         else {
             "max_pixels_per_reference": max_pixels_per_reference,
             "reference_size_multiple": reference_size_multiple,
+            "reference_size_policy": reference_size_policy,
         }
     )
     service_class = EditorManagedService if not capped else FluxReferenceListenerService
@@ -305,6 +307,7 @@ def _served_app(
     references: int = 0,
     max_pixels_per_reference: int | None = None,
     reference_size_multiple: int = 8,
+    reference_size_policy: str = "one_size",
     service_config: EditorServiceConfig | None = None,
     authorization_value: str | None = None,
     gpu_leases: Any = None,
@@ -318,6 +321,7 @@ def _served_app(
         references=references,
         max_pixels_per_reference=max_pixels_per_reference,
         reference_size_multiple=reference_size_multiple,
+        reference_size_policy=reference_size_policy,
         service_config=service_config,
     )
     endpoint = images_edit or Settings("openai_alpha", ("seed", "strength"))
@@ -501,6 +505,7 @@ def _load_with_binding(tmp_path: Path, binding: Any, evidence: Any) -> OpenAIIma
         reference_max_pixels=binding.reference_max_pixels,
         reference_max_aspect_error=binding.reference_max_aspect_error,
         max_raw_reference_pixels=binding.max_raw_reference_pixels,
+        reference_size_policy=binding.reference_size_policy,
         max_concurrent_requests=binding.max_concurrent_requests,
         request_timeout_seconds=binding.request_timeout_seconds,
         max_input_image_bytes=binding.max_input_image_bytes,
@@ -680,6 +685,7 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
         reference_prompt_projection="flux_reference_compact_v2",
         listener_reference_cap=1_024,
         listener_size_multiple=8,
+        listener_reference_size_policy="one_size",
     )
     cases = {case["case"]: case for case in result.cases}
     # One 40 x 40 reference (the smallest multiple-of-8 square above 1,024 pixels), one
@@ -730,6 +736,7 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
             "prompt_projection": "flux_reference_compact_v2",
             "reference_max_pixels": 262_144,
             "max_raw_reference_pixels": served.max_input_pixels,
+            "reference_size_policy": "one_size",
         }
     )
     budget = managed_listener_budget(dev.settings.editor.local_services["flux2-klein"])
@@ -2321,6 +2328,7 @@ def _flux_with_references(
     cap: int | None,
     *,
     ceiling: int | None = 4_194_304,
+    size_policy: str = "one_size",
     **listener: Any,
 ) -> Any:
     """Dev settings whose FLUX.2 Klein route sends ``references`` under ``cap`` pixels.
@@ -2336,6 +2344,9 @@ def _flux_with_references(
             "reference_hard_limit": references,
             "reference_soft_limit": references,
             "max_total_reference_pixels": 1_000_000,
+            "reference_size_policy": (
+                size_policy if listener.get("max_pixels_per_reference") else None
+            ),
             **listener,
         }
     )
@@ -2345,6 +2356,7 @@ def _flux_with_references(
             "prompt_projection": "flux_reference_compact_v2",
             "reference_max_pixels": cap,
             "max_raw_reference_pixels": None if cap is None else ceiling,
+            "reference_size_policy": None if cap is None else size_policy,
         }
     )
     routes = {**editor.openai_images_routes, FLUX_ROUTE: binding}
@@ -2387,6 +2399,15 @@ def test_plan_sends_references_under_the_binding_cap(dev, tmp_path: Path) -> Non
     wide = dataclasses.replace(resolved, settings=_flux_with_references(dev, 2, 1024))
     with pytest.raises(ImagesEditQualificationError, match="reference_geometry_mismatch"):
         plan_images_edit_qualification(wide, **inputs)
+    # Decision 447: under per_reference the same two sizes are sent as they are.
+    mixed = dataclasses.replace(
+        resolved, settings=_flux_with_references(dev, 2, 1024, size_policy="per_reference")
+    )
+    mixed_plan = plan_images_edit_qualification(mixed, **inputs)
+    assert [(item.sent_width, item.sent_height) for item in mixed_plan.references] == [
+        (32, 32),
+        (16, 16),
+    ]
     # No cap: the originals are sent, and the listener budget then refuses them.
     uncapped = dataclasses.replace(
         resolved, settings=_flux_with_references(dev, 2, None, max_total_reference_pixels=512)
@@ -2478,6 +2499,33 @@ def test_plan_probes_a_capped_listener_s_three_reference_refusals(dev, tmp_path:
         ("reference_size_not_multiple", ((odd, odd),)),
         ("reference_geometry_mismatch", ((multiple, multiple), (multiple, 2 * multiple))),
     )
+    # Decision 447: a per_reference listener accepts mixed sizes, so it has no mismatch probe
+    # and needs neither two references nor room for one.
+    assert reference_refusal_probes(
+        dataclasses.replace(probe, listener_reference_size_policy="per_reference")
+    ) == (
+        ("reference_too_large", ((side, side),)),
+        ("reference_size_not_multiple", ((odd, odd),)),
+    )
+    relaxed = _flux_with_references(
+        dev, 1, 256, max_pixels_per_reference=256, size_policy="per_reference"
+    )
+    one_reference = _write_references(resolved, (same,))
+    relaxed_probe = plan_images_edit_qualification(
+        dataclasses.replace(resolved, settings=relaxed),
+        **_plan_inputs(sha256, route_id=FLUX_ROUTE, strength=0.37, references=one_reference),
+    ).probe
+    assert relaxed_probe.listener_reference_size_policy == "per_reference"
+    assert [name for name, _ in reference_refusal_probes(relaxed_probe)] == [
+        "reference_too_large",
+        "reference_size_not_multiple",
+    ]
+    # A capped listener without a known policy is refused, never probed as one_size.
+    for unknown in (None, "uniform"):
+        with pytest.raises(ImagesEditQualificationError, match="no reference size policy"):
+            reference_refusal_probes(
+                dataclasses.replace(probe, listener_reference_size_policy=unknown)
+            )
     # A size multiple of one has no non-multiple side: the probe and the plan refuse it.
     with pytest.raises(ImagesEditQualificationError, match="no non-multiple probe"):
         reference_refusal_probes(dataclasses.replace(probe, listener_size_multiple=1))

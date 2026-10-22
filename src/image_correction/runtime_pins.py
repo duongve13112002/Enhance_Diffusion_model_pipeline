@@ -11,10 +11,12 @@ every report bound to the old runtime label (R2 WP1, N031).
 
 from __future__ import annotations
 
+import hashlib
 import importlib.metadata
 import os
+from collections.abc import Mapping
 from pathlib import Path
-from types import ModuleType
+from types import MappingProxyType, ModuleType
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
@@ -25,8 +27,56 @@ DIFFUSERS_SOURCE_URL = "https://github.com/huggingface/diffusers"
 DIFFUSERS_RUNTIME_LABEL = "diffusers-0.41.0.dev0-e0118ade2f60"
 
 
+# Artifact-bound (decision 447): SHA-256 of the pinned Diffusers source files whose code the
+# per-reference preprocessing hook of the managed FLUX.2 Klein inpaint adapter depends on.
+# Paths are relative to the installed distribution; the digest is of the file with CRLF
+# folded to LF, so a Windows and a Linux install of the same commit agree. A Diffusers
+# re-pin changes these digests and the hook then refuses until it is re-reviewed.
+DIFFUSERS_REFERENCE_HOOK_FILES = MappingProxyType(
+    {
+        "diffusers/pipelines/flux2/pipeline_flux2_klein_inpaint.py": (
+            "6172f3ad4159c355b9fd59455a59dc78aeb428d4bc47eb0a266d09e83476d14c"
+        ),
+        "diffusers/pipelines/flux2/image_processor.py": (
+            "d2cdc003444c8599e89789dfede8636d2534697bb3fe60d4b48cc0656b3b4e83"
+        ),
+        "diffusers/image_processor.py": (
+            "d7558c34e9dfd36ea2a8721fc670615ca868de551ba232992a7f5382924b98f8"
+        ),
+    }
+)
+
+
 class RuntimePinError(RuntimeError):
     """The installed runtime does not match its approved exact identity."""
+
+
+def lf_normalised_sha256(path: Path) -> str:
+    """Return the SHA-256 of a source file with CRLF folded to LF."""
+
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def verify_pinned_diffusers_files(
+    expected: Mapping[str, str],
+    *,
+    distribution: importlib.metadata.Distribution | None = None,
+) -> None:
+    """Fail closed unless every listed Diffusers source file has its approved digest."""
+
+    if distribution is None:
+        try:
+            distribution = importlib.metadata.distribution(DIFFUSERS_DISTRIBUTION)
+        except importlib.metadata.PackageNotFoundError as error:
+            raise RuntimePinError("Pinned Diffusers is not installed.") from error
+    for relative, digest in expected.items():
+        path = Path(str(distribution.locate_file(relative)))
+        try:
+            actual = lf_normalised_sha256(path)
+        except OSError as error:
+            raise RuntimePinError("Pinned Diffusers source file is unreadable.") from error
+        if actual != digest:
+            raise RuntimePinError("Pinned Diffusers source file differs from its approved digest.")
 
 
 def normalized_source_url(url: str) -> str:

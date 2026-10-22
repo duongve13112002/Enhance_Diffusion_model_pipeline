@@ -175,6 +175,7 @@ def _child_launch(project_tmp: Path) -> tuple[Path, Path]:
         vram_reserve_bytes=1 << 28,
         ram_budget_bytes=4 << 30,
         reference_evaluation_enabled=True,
+        reference_size_policy="one_size",
         reference_hard_limit=2,
         reference_soft_limit=1,
         reference_overflow_mode="warning",
@@ -408,6 +409,7 @@ def test_probe_parent_closes_job_when_atomic_spawn_fails(
 class _ProbeBackendSettings:
     project_root: Path
     reference_evaluation_enabled: bool = False
+    reference_size_policy: str | None = None
     reference_hard_limit: int = 0
     reference_soft_limit: int = 0
     reference_overflow_mode: str = "strict"
@@ -456,6 +458,7 @@ def _probe_setup(
         deployment_mode="managed_local",
         device="cuda",
         reference_evaluation_enabled=True,
+        reference_size_policy="one_size",
         reference_hard_limit=2,
         reference_soft_limit=1,
         reference_overflow_mode="warning",

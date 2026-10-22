@@ -274,6 +274,10 @@ def config(**overrides: Any) -> OpenAIImagesEditConfig:
     values.setdefault(
         "max_raw_reference_pixels", values["max_input_pixels"] if flux_references else None
     )
+    # Decision 447: the size policy is declared exactly with the cap.
+    values.setdefault(
+        "reference_size_policy", None if values["reference_max_pixels"] is None else "one_size"
+    )
     return OpenAIImagesEditConfig.model_validate(values)
 
 
@@ -1022,10 +1026,34 @@ def test_raw_reference_ceiling_is_split_from_the_downscale_target() -> None:
         {"reference_max_pixels": 12, "max_raw_reference_pixels": 67_108_865},
         # The downscale target never exceeds what the route may send.
         {"reference_max_pixels": 101, "max_raw_reference_pixels": 200},
+        # Decision 447: the size policy exists exactly with the cap and is a known value.
+        {
+            "reference_max_pixels": 12,
+            "max_raw_reference_pixels": 100,
+            "reference_size_policy": None,
+        },
+        {
+            "reference_max_pixels": None,
+            "max_raw_reference_pixels": None,
+            "reference_size_policy": "one_size",
+        },
+        {
+            "reference_max_pixels": 12,
+            "max_raw_reference_pixels": 100,
+            "reference_size_policy": "uniform",
+        },
     ):
         with pytest.raises(ValidationError):
             config(**invalid)
-    for missing in ("reference_max_pixels", "max_raw_reference_pixels"):
+    for per_reference in (
+        config(
+            reference_max_pixels=12,
+            max_raw_reference_pixels=100,
+            reference_size_policy="per_reference",
+        ),
+    ):
+        assert per_reference.reference_size_policy == "per_reference"
+    for missing in ("reference_max_pixels", "max_raw_reference_pixels", "reference_size_policy"):
         values = config().model_dump(mode="python")
         del values[missing]
         with pytest.raises(ValidationError):

@@ -408,6 +408,7 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
         reference_soft_limit=local.reference_soft_limit,
         reference_overflow_mode=local.reference_overflow_mode,
         max_total_reference_pixels=local.max_total_reference_pixels,
+        reference_size_policy=local.reference_size_policy,
     )
     process = _process_config(root, backend, local)
     _validate_prompt_seed(args.prompt, args.seed, backend.max_prompt_characters)

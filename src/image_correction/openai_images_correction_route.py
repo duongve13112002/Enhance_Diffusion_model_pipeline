@@ -288,6 +288,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             or config.prompt_projection != images.prompt_projection
             or config.qwen_prompt_contract != images.qwen_prompt_contract
             or config.reference_max_pixels != images.reference_max_pixels
+            or config.reference_size_policy != images.reference_size_policy
             or config.reference_max_aspect_error != images.reference_max_aspect_error
             or config.max_raw_reference_pixels != images.max_raw_reference_pixels
             or config.production_qualification != images.production_qualification
@@ -335,12 +336,15 @@ class OpenAIImagesCorrectionRouteExecutor:
         # downscaling, and a higher one could never be reached.
         self._reference_cap = (
             None
-            if config.reference_max_pixels is None or config.max_raw_reference_pixels is None
+            if config.reference_max_pixels is None
+            or config.max_raw_reference_pixels is None
+            or config.reference_size_policy is None
             else ReferenceCap(
                 max_pixels=config.reference_max_pixels,
                 size_multiple=multiple,
                 max_decode_pixels=config.max_raw_reference_pixels,
                 max_aspect_error=config.reference_max_aspect_error,
+                size_policy=config.reference_size_policy,
             )
         )
         if not callable(credential_provider) or not callable(adapter_factory):

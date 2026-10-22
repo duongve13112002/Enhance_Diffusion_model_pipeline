@@ -1379,6 +1379,7 @@ def test_flux_config_binds_reference_enablement_to_a_positive_hard_limit(
     enabled = replace(
         config,
         reference_evaluation_enabled=True,
+        reference_size_policy="one_size",
         reference_hard_limit=3,
         reference_soft_limit=1,
         max_total_reference_pixels=4_096,

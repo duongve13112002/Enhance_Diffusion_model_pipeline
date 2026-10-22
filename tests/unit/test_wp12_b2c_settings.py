@@ -131,7 +131,7 @@ def test_listener_reference_cap_is_refused_where_it_does_not_apply(
         else payload["editor"]["local_services"][listener]
     )
     target["max_pixels_per_reference"] = 262_144
-    _refused(payload, "applies only to a managed FLUX.2 Klein listener with references")
+    _refused(payload, "apply only to a managed FLUX.2 Klein listener with references")
 
 
 def test_binding_cap_above_the_listener_cap_is_refused() -> None:
@@ -276,6 +276,7 @@ def test_reference_cap_and_composite_max_resolution_are_exclusive() -> None:
         max_reference_images=0,
         reference_max_pixels=None,
         max_raw_reference_pixels=None,
+        reference_size_policy=None,
         prompt_projection="flux_correction_compact_v1",
     )
     settings = _validate(payload)

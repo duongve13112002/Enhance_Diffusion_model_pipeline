@@ -53,6 +53,7 @@ from image_correction.config import (
     PROJECT_EDITOR_RUNTIME_ID,
     WEELLM_EDITOR_BACKENDS,
     WEELLM_RUNTIME_LABEL_PREFIX,
+    ReferenceSizePolicy,
 )
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.edit_compiler import (
@@ -484,6 +485,8 @@ class OpenAIImagesEditConfig(BaseModel):
     # Decision 55: the largest reference the client sends. Required, with no default
     # (WP12-B2c, QA P3-3): a FLUX.2 Klein reference route sets it, every other route None.
     reference_max_pixels: StrictInt | None
+    # Decision 447: required, with no default; a value exactly where the cap is set.
+    reference_size_policy: ReferenceSizePolicy | None
     reference_max_aspect_error: StrictFloat
     # Decision 63: the largest raw reference admitted and decoded before that downscale;
     # set exactly where ``reference_max_pixels`` is.
@@ -621,6 +624,8 @@ class OpenAIImagesEditConfig(BaseModel):
             <= min(FLUX_REFERENCE_MAX_PIXELS, self.max_input_pixels)
         ):
             raise ValueError("reference pixel cap does not fit the Images Edit route")
+        if (self.reference_size_policy is None) != (self.reference_max_pixels is None):
+            raise ValueError("reference size policy does not fit the Images Edit route")
         if (self.max_raw_reference_pixels is None) != (self.reference_max_pixels is None) or (
             self.max_raw_reference_pixels is not None
             and self.reference_max_pixels is not None

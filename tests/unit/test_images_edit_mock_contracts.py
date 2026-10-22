@@ -247,6 +247,7 @@ def route_config(
             # raw ceiling (here the whole 1 MP input budget); every other route declares null.
             "reference_max_pixels": flux_cap,
             "max_raw_reference_pixels": flux_cap,
+            "reference_size_policy": None if flux_cap is None else "one_size",
             "capability_evidence": evidence,
         }
     )
@@ -674,6 +675,7 @@ def supported_qwen_route(tag_style: str) -> OpenAIImagesEditConfig:
             **qwen_identity,
             "reference_max_pixels": None,
             "max_raw_reference_pixels": None,
+            "reference_size_policy": None,
             "capability_evidence": evidence,
         }
     )

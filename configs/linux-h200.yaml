@@ -259,6 +259,7 @@ editor:
       fixed_output_height: null
       max_reference_images: 0
       reference_max_pixels: null
+      reference_size_policy: null
       max_raw_reference_pixels: null
       prompt_tokenizer_path: null
       max_concurrent_requests: 16
@@ -323,6 +324,7 @@ editor:
       # must prove or lower it.
       max_reference_images: 2
       reference_max_pixels: null
+      reference_size_policy: null
       max_raw_reference_pixels: null
       prompt_tokenizer_path: ./models/external/qwen-image-2.1-diffusers/processor
       max_concurrent_requests: 2
@@ -382,6 +384,7 @@ editor:
       # vLLM-Omni accepts four input images including the source (N030): 3 references.
       max_reference_images: 3
       reference_max_pixels: 1048576
+      reference_size_policy: per_reference
       max_raw_reference_pixels: 16777216
       prompt_tokenizer_path: ./models/editors/flux2-klein/components/tokenizer
       max_concurrent_requests: 2
@@ -470,6 +473,7 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
     max_pixels_per_reference: null
+    reference_size_policy: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
@@ -667,6 +671,7 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
       max_pixels_per_reference: null
+      reference_size_policy: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16

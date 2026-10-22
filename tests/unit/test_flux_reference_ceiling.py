@@ -104,6 +104,7 @@ def test_worker_and_service_accept_four_and_refuse_five(project_tmp: Path) -> No
     base = replace(
         backend_config(project_tmp),
         reference_evaluation_enabled=True,
+        reference_size_policy="one_size",
         reference_hard_limit=1,
         reference_soft_limit=1,
         max_total_reference_pixels=1_048_576,
