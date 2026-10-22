@@ -49,6 +49,7 @@ _QWEN_FAMILY: Final = "qwen_image"
 # Protocol-bound value of ``GenerationReferenceSendSettings.size_policy``.
 _KEEP_FIRST_SIZE: Final = "keep_first_size"
 _SIZE_POLICIES: Final = frozenset({_KEEP_FIRST_SIZE, "per_reference"})
+_FAMILIES: Final = frozenset({_FLUX_FAMILY, _QWEN_FAMILY})
 
 
 # Protocol-bound field sets of the job-record document and its closed drop reasons.
@@ -219,15 +220,24 @@ def verify_sent_bytes(plan: ReferenceSendPlan, payloads: Sequence[bytes]) -> Non
         raise ReferenceSendBindingError("sent reference bytes differ from the record")
 
 
-def reference_send_problem(value: object, source_asset_ids: Sequence[str]) -> str | None:
+def reference_send_problem(
+    value: object,
+    source_asset_ids: Sequence[str],
+    expected: GenerationReferenceSendSettings | None = None,
+) -> str | None:
     """Why a job record's ``reference_send`` cannot be trusted, else ``None``.
 
-    Checked from the record alone: the known fields and types, the digest recomputed over the
-    body, a roster numbered 1..N in send order, every sent size within the stored cap and a
-    multiple of the stored size multiple (one size for a FLUX family), every dropped reason a
-    closed token and, together, exactly the bundle's assets (``source_asset_ids``)."""
+    Checked from the record: the known fields and exact types, the digest recomputed over the
+    body, a roster numbered 1..N in send order, every sent size within the stored cap and,
+    only for the FLUX family (the only one the planner rounds), a multiple of the stored size
+    multiple (one size too under ``keep_first_size``), every dropped reason a closed token
+    and, together, exactly the bundle's assets (``source_asset_ids``). With ``expected`` (the
+    loaded profile's block) the record's settings must equal it."""
 
     if not isinstance(value, Mapping) or set(value) != _RECORD_KEYS:
+        return "reference_send_malformed"
+    family, policy = value["family"], value["size_policy"]
+    if not _member(family, _FAMILIES) or not _member(policy, _SIZE_POLICIES):
         return "reference_send_malformed"
     body = {key: item for key, item in value.items() if key not in {"sha256", "transmitted"}}
     if (
@@ -242,43 +252,59 @@ def reference_send_problem(value: object, source_asset_ids: Sequence[str]) -> st
     if (
         not isinstance(sent, list)
         or not isinstance(dropped, list)
-        or not isinstance(cap, int)
-        or not isinstance(multiple, int)
+        or not _positive_int(cap)
+        or not _positive_int(multiple)
+        or not _positive_int(value["max_decode_pixels"])
+        or type(value["max_aspect_error"]) is not float
     ):
         return "reference_send_malformed"
+    if expected is not None and (
+        cap != expected.max_pixels
+        or multiple != expected.size_multiple
+        or value["max_decode_pixels"] != expected.max_decode_pixels
+        or value["max_aspect_error"] != expected.max_aspect_error
+        or policy != expected.size_policy
+    ):
+        return "reference_send_profile_mismatch"
     sizes: set[tuple[object, object]] = set()
     for position, item in enumerate(sent, start=1):
         if not isinstance(item, Mapping) or set(item) != _SENT_KEYS | {"roster_index"}:
             return "reference_send_malformed"
         width, height = item["sent_width"], item["sent_height"]
-        if item["roster_index"] != position or not (
-            isinstance(width, int) and isinstance(height, int)
-        ):
+        if item["roster_index"] != position or not (_positive_int(width) and _positive_int(height)):
             return "reference_send_roster_mismatch"
-        if width * height > cap or width % multiple or height % multiple:
+        if width * height > cap or (
+            family == _FLUX_FAMILY and (width % multiple or height % multiple)
+        ):
             return "reference_send_over_cap"
         if not _is_sha256(item["sent_sha256"]) or not _is_sha256(item["original_sha256"]):
             return "reference_send_malformed"
         if item["downscaled"] != (item["sent_sha256"] != item["original_sha256"]):
             return "reference_send_malformed"
         sizes.add((width, height))
-    policy = value["size_policy"]
-    if policy not in _SIZE_POLICIES:
-        return "reference_send_malformed"
-    if value["family"] == _FLUX_FAMILY and policy == _KEEP_FIRST_SIZE and len(sizes) > 1:
+    if family == _FLUX_FAMILY and policy == _KEEP_FIRST_SIZE and len(sizes) > 1:
         return "reference_send_sizes_differ"
     accounted: list[object] = [item.get("reference_asset_id") for item in sent]
     for item in dropped:
         if not isinstance(item, Mapping) or set(item) != _DROPPED_KEYS:
             return "reference_send_malformed"
-        if item["reason"] not in _DROP_REASONS or (
-            item["reason"] == REFERENCE_SIZE_MISMATCH and policy != _KEEP_FIRST_SIZE
+        reason = item["reason"]
+        if not _member(reason, _DROP_REASONS) or (
+            reason == REFERENCE_SIZE_MISMATCH and policy != _KEEP_FIRST_SIZE
         ):
             return "reference_send_reason_unknown"
         accounted.append(item["reference_asset_id"])
     if sorted(map(str, accounted)) != sorted(source_asset_ids):
         return "reference_send_assets_mismatch"
     return None
+
+
+def _positive_int(value: object) -> bool:
+    return type(value) is int and value >= 1
+
+
+def _member(value: object, allowed: frozenset[str]) -> bool:
+    return type(value) is str and value in allowed
 
 
 def _is_sha256(value: object) -> bool:

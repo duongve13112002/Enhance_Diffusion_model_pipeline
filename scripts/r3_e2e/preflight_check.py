@@ -73,7 +73,7 @@ from image_correction.concept_selection_schema import (
     assets_outside_pick,
     parse_record,
 )
-from image_correction.config import load_runtime_settings
+from image_correction.config import GenerationReferenceSendSettings, load_runtime_settings
 from image_correction.generation_reference_send import reference_send_problem
 from image_correction.generation_references import reference_trim_problem
 from image_correction.knowledge_contracts import (
@@ -307,6 +307,8 @@ class ProfileView:
     verifier_model: str
     arm: ArmView | None = None
     route_a: RouteAProfile | None = None
+    # The profile's `generation_pipeline.reference_send` block (`None`: not declared).
+    reference_send: GenerationReferenceSendSettings | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -567,6 +569,7 @@ def check_references(
     terminal: Mapping[str, Any],
     lookup: AssetLookup,
     expected_concepts: Sequence[str],
+    reference_send: GenerationReferenceSendSettings | None = None,
 ) -> dict[str, Any]:
     record = _need_type(job, dict, "record")
     retrieval = _need_type(record, dict, "retrieval")
@@ -605,7 +608,7 @@ def check_references(
     if send is None:
         detail["reference_send"] = "absent"
     else:
-        send_problem = reference_send_problem(send, sent)
+        send_problem = reference_send_problem(send, sent, reference_send)
         if send_problem is not None:
             raise _CheckError("reference_send_invalid", problem=send_problem, **detail)
         detail["reference_send"] = {
@@ -1234,7 +1237,9 @@ def evaluate(
     except _CheckError as failure:
         findings.append(Finding("record", failure.code, failure.detail))
     runners: dict[str, Callable[[], dict[str, Any]]] = {
-        "references": lambda: check_references(job, terminal, lookup, config.expected_concepts),
+        "references": lambda: check_references(
+            job, terminal, lookup, config.expected_concepts, profile.reference_send
+        ),
         "prompt": lambda: check_prompt(job, config),
         "verifier": lambda: check_verifier(job, job_dir, config, profile),
         "arm_window": lambda: check_arm_window(job, resolved_kind, profile),
@@ -1393,6 +1398,9 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         verification.model_id,
         arm_view(resolved),
         route_a_profile(resolved),
+        None
+        if resolved.settings.generation_pipeline is None
+        else resolved.settings.generation_pipeline.reference_send,
     )
     return view, resolved
 

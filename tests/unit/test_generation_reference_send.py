@@ -63,14 +63,30 @@ from tests.unit.test_generation_retrieval import _keyword_set
 
 ROOT = Path(__file__).resolve().parents[2]
 State = GenerationJobState
-PROFILES = (
-    "configs/dev.yaml",
-    "configs/linux-h200.yaml",
-    "configs/qwen-image-2-1.example.yaml",
-    "configs/external-sglang-qwen-image-2-1.example.yaml",
-    "configs/evaluation/r3-gen-8gb.example.yaml",
-    "configs/evaluation/r3-gen-8gb-correction.example.yaml",
-)
+
+
+def _profiles_with_a_pipeline() -> dict[str, dict[str, Any]]:
+    """Every committed profile or overlay that carries a ``generation_pipeline`` section."""
+
+    found: dict[str, dict[str, Any]] = {}
+    for path in sorted((ROOT / "configs").rglob("*.y*ml")):
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and "generation_pipeline" in raw:
+            found[path.relative_to(ROOT).as_posix()] = raw
+    return found
+
+
+# Exempt from the listener cross-check, each with its reason; any other profile must be checked.
+NO_LISTENER_PROFILES = {
+    "configs/external-sglang-qwen-image-2-1.example.yaml": (
+        "external SGLang server: no local listener profile; its own bound is not in this file"
+    ),
+}
+PARTIAL_OVERLAYS = {
+    "configs/overlays/gemini-generator.example.yaml": "overlay merged onto a base profile",
+    "configs/overlays/route-a-generation.example.yaml": "overlay merged onto a base profile",
+}
+PROFILES = tuple(name for name in _profiles_with_a_pipeline() if name not in PARTIAL_OVERLAYS)
 CAP = 1_048_576
 SEND = GenerationReferenceSendSettings(
     max_pixels=CAP,
@@ -484,8 +500,20 @@ def test_every_committed_profile_states_a_cap_its_generator_listeners_accept(pro
     )
     assert block.size_policy == "per_reference"
     assert _cap_violations(raw) == []
-    if profile != "configs/external-sglang-qwen-image-2-1.example.yaml":
+    if profile not in NO_LISTENER_PROFILES:
         assert _listeners(raw), "the profile names a generator listener to check against"
+
+
+def test_the_exempt_profiles_are_exactly_the_ones_that_need_it() -> None:
+    discovered = _profiles_with_a_pipeline()
+    assert set(NO_LISTENER_PROFILES) | set(PARTIAL_OVERLAYS) <= set(discovered)
+    assert len(PROFILES) >= 6  # a profile that moved out of the glob would shrink this
+    for name in NO_LISTENER_PROFILES:
+        assert not _listeners(discovered[name])
+    for name in PARTIAL_OVERLAYS:  # an overlay that gains its own block must be checked
+        assert "reference_send" not in (discovered[name]["generation_pipeline"] or {})
+    for name in set(PROFILES) - set(NO_LISTENER_PROFILES):
+        assert _listeners(discovered[name])
 
 
 def test_the_listener_cross_check_refuses_a_cap_above_a_listener_bound() -> None:

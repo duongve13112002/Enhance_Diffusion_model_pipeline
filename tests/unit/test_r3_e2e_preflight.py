@@ -1982,7 +1982,9 @@ def test_arm_view_refuses_a_manifest_that_does_not_match_its_pin() -> None:
 # --- R3-GEN-REF-DOWNSCALE: the sent (downscaled) bytes are bound in the job record ---------------
 
 
-def with_send(job: dict[str, Any], *, width: int = 1600, height: int = 1200) -> dict[str, Any]:
+def with_send(
+    job: dict[str, Any], *, width: int = 1600, height: int = 1200, family: str = "flux2"
+) -> dict[str, Any]:
     """Give the good job the ``reference_send`` its one sent asset (ASSET_A) would record."""
 
     from image_correction.generation_reference_send import plan_reference_send
@@ -1990,7 +1992,7 @@ def with_send(job: dict[str, Any], *, width: int = 1600, height: int = 1200) -> 
 
     data = encode(gradient(width, height))
     made = record(1, data, width, height).model_copy(update={"reference_asset_id": ASSET_A})
-    plan = plan_reference_send([made], {made.blob_id: data}, SEND, family="flux2")
+    plan = plan_reference_send([made], {made.blob_id: data}, SEND, family=family)
     job["record"]["reference_send"] = {**plan.document, "transmitted": True}
     return job["record"]["reference_send"]
 
@@ -2104,3 +2106,88 @@ def test_a_send_record_with_a_size_above_its_cap_or_two_sizes_is_refused() -> No
         reference_send_problem(resealed(dropped=[unknown]), [ASSET_A, ASSET_B])
         == "reference_send_reason_unknown"
     )
+
+
+def resealed_send(send: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    from image_correction.generation_reference_send import _digest
+
+    copied = copy.deepcopy(send)
+    copied.update(changes)
+    body = {k: v for k, v in copied.items() if k not in {"sha256", "transmitted"}}
+    copied["sha256"] = _digest(body)
+    return copied
+
+
+def test_a_qwen_record_with_a_size_that_is_no_multiple_passes_and_the_same_flux_record_fails(
+    tmp_path: Path,
+) -> None:
+    # Qwen-Image references are never resized, so 1000x700 is sent as it is (no multiple rule);
+    # the FLUX planner always rounds, so the same record under the FLUX family is not genuine.
+    job = good_job()
+    send = with_send(job, width=1000, height=700, family="qwen_image")
+    assert (send["sent"][0]["sent_width"], send["sent"][0]["sent_height"]) == (1000, 700)
+    verdict = run(make_tree(tmp_path / "qwen", job, good_terminal(job)))
+    assert verdict["verdict"] == "PASS", verdict["failures"]
+    job["record"]["reference_send"] = {**resealed_send(send, family="flux2"), "transmitted": True}
+    verdict = run(make_tree(tmp_path / "flux", job, good_terminal(job)))
+    failure = next(item for item in verdict["failures"] if item["code"] == "reference_send_invalid")
+    assert failure["detail"]["problem"] == "reference_send_over_cap"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"max_pixels": True},
+        {"max_pixels": "1048576"},
+        {"max_pixels": 0},
+        {"size_multiple": 0},
+        {"size_multiple": 16.0},
+        {"size_multiple": False},
+        {"max_decode_pixels": 0},
+        {"max_aspect_error": 1},
+        {"size_policy": ["per_reference"]},
+        {"size_policy": {"a": 1}},
+        {"size_policy": 7},
+        {"family": ["flux2"]},
+        {"family": "gemini"},
+    ],
+)
+def test_a_send_record_with_a_bad_type_is_refused_with_a_closed_code(
+    changes: dict[str, Any],
+) -> None:
+    from image_correction.generation_reference_send import reference_send_problem
+
+    send = with_send(good_job())
+    problem = reference_send_problem(resealed_send(send, **changes), [ASSET_A])
+    assert problem == "reference_send_malformed"
+
+
+def test_the_send_record_must_carry_the_loaded_profiles_settings(tmp_path: Path) -> None:
+    from image_correction.generation_reference_send import reference_send_problem
+    from tests.unit.test_generation_reference_send import SEND
+
+    send = with_send(good_job())
+    assert reference_send_problem(send, [ASSET_A], SEND) is None
+    for changed in (
+        SEND.model_copy(update={"max_pixels": SEND.max_pixels // 2}),
+        SEND.model_copy(update={"size_multiple": 32}),
+        SEND.model_copy(update={"max_decode_pixels": 4_194_304}),
+        SEND.model_copy(update={"max_aspect_error": 0.05}),
+        SEND.model_copy(update={"size_policy": "per_reference"}),
+    ):
+        assert reference_send_problem(send, [ASSET_A], changed) == "reference_send_profile_mismatch"
+    job = good_job()
+    with_send(job)
+    profile = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", reference_send=SEND)
+    assert run(make_tree(tmp_path / "ok", job, good_terminal(job)), profile=profile)["verdict"] == (
+        "PASS"
+    )
+    stale = pf.ProfileView(
+        PROFILE_SHA,
+        "qwen",
+        "qwen35-2b",
+        reference_send=SEND.model_copy(update={"max_pixels": 262_144}),
+    )
+    verdict = run(make_tree(tmp_path / "bad", job, good_terminal(job)), profile=stale)
+    failure = next(item for item in verdict["failures"] if item["code"] == "reference_send_invalid")
+    assert failure["detail"]["problem"] == "reference_send_profile_mismatch"

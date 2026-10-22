@@ -212,6 +212,23 @@ def test_limits_come_from_the_generator_settings_not_from_a_default() -> None:
     assert plain.limits(GENERATOR).reference_limit == 0
 
 
+def test_production_limits_name_the_reference_family_of_each_generator() -> None:
+    # R3-GEN-REF-DOWNSCALE: the send plan runs only for a family the limits name; ``None``
+    # (hosted) leaves the references as they are, so a wrong family here is a live failure.
+    gemini = GeminiGeneratorSettings.model_validate(gemini_generator_payload())
+    base = pipeline_settings()
+    generators = {**base.generators, "gemini": gemini}
+    built, _, _ = stages(settings=base.model_copy(update={"generators": generators}))
+    assert GENERATOR == "flux2-klein"
+    assert built.limits(GENERATOR).reference_family == "flux2" == runtime_module.FAMILY_FLUX2
+    assert (
+        built.limits("qwen-image-2.1").reference_family
+        == "qwen_image"
+        == runtime_module.FAMILY_QWEN_IMAGE
+    )
+    assert built.limits("gemini").reference_family is None
+
+
 def test_no_byte_or_character_estimate_budget_remains_in_the_runtime() -> None:
     """R-245: the UTF-8 byte proxy is gone; the only budget is the generator's tokenizer."""
 

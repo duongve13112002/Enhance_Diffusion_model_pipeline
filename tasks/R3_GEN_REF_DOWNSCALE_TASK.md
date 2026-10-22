@@ -149,3 +149,17 @@ Requalification: unchanged (same `config.py` change; the FLUX http report is the
 - **What was already done:** config block + six profiles, `generation_reference_send.py`, orchestrator wiring, `limits()` family, unliftable cap, preflight check, tests, Ruff, mypy, mutants, docs.
 - **What the next agent must do:** review the delta (single pass, 112); PM merges and runs the FLUX http requalification above; PM decides the Q5 policy.
 - **What must not be repeated:** the full suite in the worktree; re-running mutants M2, M4-M10; running `check_evidence_composition.py` in the worktree (no `runs/`).
+
+## PM fix round 1 (on `6defee46`; not committed)
+
+| Finding | Fix | Test |
+|---|---|---|
+| F1 P2 | `reference_send_problem` checks the size multiple only for `flux2` (the planner's rule); the cap check stays for all families | `test_a_qwen_record_with_a_size_that_is_no_multiple_passes_and_the_same_flux_record_fails` (preflight) |
+| F2 | source already gave `None` for Gemini; now pinned | `test_production_limits_name_the_reference_family_of_each_generator` (flux2, qwen_image, Gemini None) |
+| F3 | `cap`/`multiple`/`max_decode_pixels` need `type is int` and `>= 1`, `max_aspect_error` a float, family/policy/reasons are type-safe; a bad type gives `reference_send_malformed`; new `expected` argument compares all five settings with the loaded profile (`reference_send_profile_mismatch`); preflight passes `profile.reference_send` | parametrized bad-type test (no ZeroDivisionError/TypeError), `test_the_send_record_must_carry_the_loaded_profiles_settings` |
+| F4 | cross-check globs every committed profile with `generation_pipeline`; exempt with reason: external SGLang example (no local listener), two overlay examples (partial, merged onto a base); a guard test pins the exempt set | `test_every_committed_profile_states_a_cap_its_generator_listeners_accept`, `test_the_exempt_profiles_are_exactly_the_ones_that_need_it` |
+
+- Checks: focused run 588 passed; Ruff and mypy (396 files) clean, once.
+- Mutants (scratch copy, focused tests, `-n 2`): baseline survived; Q1 multiple on every family, Q2 multiple never, Q3/Q4 `limits()` family, Q5 profile never compared, Q6 `isinstance`, Q7 positive check dropped, Q8 unhashable membership, Q9 profile not passed, P3 one-size rule always, P4 mismatch reason anywhere: all 11 killed. Older mutants M2, M4-M10 not replayed (lines unchanged).
+- `not_run`: full suite (CI owns it), GPU/live FLUX run, `check_evidence_composition.py` (still fails by design, option 1; the FLUX http requalification above stays the PM's step).
+- Scratch removed; nothing running.
