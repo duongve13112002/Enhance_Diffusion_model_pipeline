@@ -487,6 +487,39 @@ async def test_a_zero_cap_refuses_every_call_and_counts_none() -> None:
     assert client.calls == [] and await provider.reservations("j") == 0
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cap", "prior", "callers"),
+    [(2, 1, 2), (3, 2, 5), (1, 0, 4), (4, 3, 2), (None, 3, 6)],
+    ids=["cap-minus-one-two", "cap-minus-one-five", "empty-four", "room-for-both", "no-cap"],
+)
+async def test_concurrent_callers_at_the_cap_admit_only_the_remaining_calls(
+    cap: int | None, prior: int, callers: int
+) -> None:
+    # MERGE-VLMN review P3-2: the call is booked before dispatch, with no await between the cap
+    # check and the increment, so callers that overlap at cap - 1 cannot over-admit. Booking
+    # after the dispatch awaits would let every overlapping caller pass the check.
+    client = VlmClientDouble(owned(good("C1")))
+    client.delay = 0.05
+    _, provider = local_stage(Lease(client))
+    request = SelectionRequest("call-1", "rev", "system", "user", {"type": "object"})
+
+    async with provider.session(30.0):
+        for _ in range(prior):
+            await _complete(provider, request, cap=cap)
+        outcomes = await asyncio.gather(
+            *(_complete(provider, request, cap=cap) for _ in range(callers)),
+            return_exceptions=True,
+        )
+
+    refused = [item for item in outcomes if isinstance(item, SelectionSetupError)]
+    assert len(refused) + len([o for o in outcomes if not isinstance(o, BaseException)]) == callers
+    admitted = callers - len(refused)
+    expected = callers if cap is None else min(callers, cap - prior)
+    assert admitted == expected
+    assert len(client.calls) == prior + admitted == await provider.reservations("j")
+
+
 @settings(max_examples=40, deadline=None)
 @given(cap=st.one_of(st.none(), st.integers(min_value=0, max_value=6)), attempts=st.integers(0, 8))
 def test_admitted_calls_never_exceed_the_cap_and_the_tally_equals_the_admitted_calls(

@@ -84,11 +84,8 @@ from image_correction.resources import wait_non_abandonable_task
 from image_correction.secrets import SecretLoader, SecretLoadError
 from image_correction.wait_limits import bounded_offset
 
-# Artifact-bound identity of the hosted model in delivery lineage (the editor's identity).
+# Artifact-bound identity of the hosted provider in delivery lineage (the editor's identity).
 GEMINI_GENERATOR_PROVIDER_ID: Literal["gemini"] = "gemini"
-GEMINI_GENERATOR_MODEL_REVISION: Literal["gemini-3.1-flash-lite-image-hosted"] = (
-    "gemini-3.1-flash-lite-image-hosted"
-)
 # Protocol-bound: the only image media type the Interactions image response format offers
 # (``ImageResponseFormatMimeType`` in google-genai 2.23.0).
 GEMINI_OUTPUT_MIME_TYPE: Literal["image/jpeg"] = "image/jpeg"
@@ -99,13 +96,23 @@ _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 _REFERENCE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 
 
+def gemini_generator_revision(settings: GeminiGeneratorSettings) -> str:
+    """The hosted revision the reviewed table (artifact-bound) records for the configured model.
+
+    Raises ``KeyError`` for a model the table does not list; approval by
+    ``gemini.approved_models`` is enforced on the runtime settings.
+    """
+
+    return GEMINI_REVIEWED_MODELS[settings.model].hosted_revision
+
+
 def gemini_generator_identity(settings: GeminiGeneratorSettings) -> dict[str, str]:
     """The delivery identity of a configured Gemini generator (no client or ledger needed)."""
 
     return {
         "provider_id": GEMINI_GENERATOR_PROVIDER_ID,
         "model": settings.model,
-        "model_revision": GEMINI_REVIEWED_MODELS[settings.model].hosted_revision,
+        "model_revision": gemini_generator_revision(settings),
         "runtime_revision": GEMINI_RUNTIME_REVISION,
     }
 

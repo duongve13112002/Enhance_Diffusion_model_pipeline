@@ -52,6 +52,7 @@ from image_correction.contracts import (
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.language_tables import language_data_bindings
+from image_correction.language_tag import LanguageTag
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     MAX_ADDED_INSTANCES,
@@ -1069,9 +1070,9 @@ class PlacementSourceAttestation(_PlacementData):
     schema_version: Literal["correction-placement-source-attestation-v1"]
     proposal_id: RegistryId
     proposal_sha256: Sha256Digest
-    # A language tag, so an unsupported language refuses explicitly instead of failing
-    # to decode.
-    prompt_language: str = Field(pattern=r"^[a-z]{2,3}$")
+    # A language tag (the shared RFC 5646 validator, case-folded), so an unsupported language
+    # refuses explicitly instead of failing to decode.
+    prompt_language: LanguageTag
     count_policy: Literal["physical-instances-v1"]
     required_total: int | None = Field(ge=1, le=MAX_EXISTING_INSTANCES + MAX_ADDED_INSTANCES)
     clause_verdicts: Annotated[
@@ -2098,7 +2099,9 @@ def _attestation_review_html(
         "<h2>Attestation checklist</h2>"
         + problem_html
         + _COUNT_SCOPE_HTML
-        + f"<p>Supported languages: {escaped(', '.join(guard.supported_languages))}. Counting "
+        + f"<p>Supported languages: {escaped(', '.join(guard.supported_languages))}. "
+        f"Veto table: {len(guard.veto_synonyms)} synonym groups, "
+        f"{len(guard.veto_hypernyms)} hypernym relations. Counting "
         f"policy {COUNT_POLICY_ID}: count only real, physically present, distinct "
         "instances; depictions, reflections and toys are excluded unless the prompt names "
         "them; an occluded instance counts only if it is distinct, otherwise mark it "

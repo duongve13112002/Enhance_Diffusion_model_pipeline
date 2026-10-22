@@ -96,6 +96,8 @@ def launch_config(root: Path) -> dict[str, object]:
         "cpu_threads": 2,
         "startup_timeout_seconds": 30.0,
         "request_timeout_seconds": 45.0,
+        "shutdown_seconds": 3.0,
+        "kill_seconds": 4.0,
         "persistent": False,
     }
 

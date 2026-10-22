@@ -41,6 +41,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+from image_correction.language_tag import require_canonical_language_tag
 from image_correction.paths import ProjectPathError, resolve_project_path
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,7 +58,6 @@ NUMERALS_SCHEMA: Final = "numeral-languages-v1"
 REQUIRED_GATE_LANGUAGE: Final = "en"
 
 # Protocol-bound: language codes are lowercase ISO 639 codes of two or three letters.
-_LANGUAGE_CODE: Final = re.compile(r"^[a-z]{2,3}$")
 _DIGEST: Final = re.compile(r"^[0-9a-f]{64}$")
 # Protocol-bound: a table word is at most this many characters; longer text is no head.
 _MAX_FORM_CHARACTERS: Final = 64
@@ -185,12 +185,21 @@ def _bounded_int(value: object, where: str, low: int, high: int) -> int:
     return value
 
 
+def _canonical_tag(value: object) -> bool:
+    """Whether ``value`` is a well-formed language tag already written case-folded."""
+
+    try:
+        return isinstance(value, str) and require_canonical_language_tag(value) == value
+    except ValueError:
+        return False
+
+
 def _languages(value: object, where: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not value:
         raise LanguageTablesError(f"{where} must be a non-empty list of language codes")
     codes: list[str] = []
     for item in value:
-        if not isinstance(item, str) or _LANGUAGE_CODE.fullmatch(item) is None:
+        if not _canonical_tag(item):
             raise LanguageTablesError(f"{where} holds an invalid language code: {item!r}")
         if item in codes:
             raise LanguageTablesError(f"{where} repeats language {item!r}")
@@ -279,7 +288,7 @@ def load_keyword_gate_tables(
         elif set(row) != set(languages):
             raise LanguageTablesError(f"index_concepts.{name} languages differ from the others")
         for language, entry in row.items():
-            if _LANGUAGE_CODE.fullmatch(language) is None or not isinstance(entry, str):
+            if not _canonical_tag(language) or not isinstance(entry, str):
                 raise LanguageTablesError(f"index_concepts.{name}.{language} is invalid")
             parse_forms(entry)
         concepts[name] = MappingProxyType(dict(row))

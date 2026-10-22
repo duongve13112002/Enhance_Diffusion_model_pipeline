@@ -41,7 +41,7 @@ from .flux_prompt_tokens import (
     FluxPromptTokenizerError,
     load_flux_prompt_token_counter,
 )
-from .gemini_generator import GEMINI_GENERATOR_MODEL_REVISION
+from .gemini_generator import gemini_generator_revision
 from .generation_registry import (
     PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B,
     PROMPT_BUDGET_RULE_QWEN_IMAGE21,
@@ -247,7 +247,11 @@ class GeminiCharacterBudget:
     """
 
     def __init__(self, settings: GeminiGeneratorSettings, identity: Mapping[str, str]) -> None:
-        if identity.get("model_revision") != GEMINI_GENERATOR_MODEL_REVISION:
+        try:
+            expected = gemini_generator_revision(settings)
+        except KeyError:
+            expected = None
+        if expected is None or identity.get("model_revision") != expected:
             raise PromptBudgetError(
                 PROMPT_TOKENIZER_SETUP_CODE, "the Gemini prompt gate is approved for another model"
             )

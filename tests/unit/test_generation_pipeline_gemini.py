@@ -20,13 +20,14 @@ import dataclasses
 import hashlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 from google.genai import errors as genai_errors
 
+from image_correction import gemini_generator
 from image_correction.config import GenerationRosterStyleSettings, RuntimeSettings
 from image_correction.gemini_call_ledger import GeminiCallRole
 from image_correction.gemini_generator import (
@@ -354,6 +355,47 @@ def test_a_non_text_prompt_and_another_model_revision_are_refused(harness_for: A
     assert refused.value.code == PROMPT_TOKENIZER_SETUP_CODE
     with pytest.raises(PromptBudgetError):
         GeminiCharacterBudget(harness.entry, {**identity, "model_revision": "other"})
+
+
+def test_the_character_gate_follows_the_revision_of_the_configured_reviewed_model(
+    harness_for: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D8 (decision 315): the gate compares with the reviewed-table entry of the configured model,
+    # not a constant. TEST-ONLY: a second reviewed image model with its own hosted revision.
+    harness = harness_for()
+    reviewed = gemini_generator.GEMINI_REVIEWED_MODELS
+    second = dataclasses.replace(
+        reviewed[harness.entry.model],
+        model_id="test-only-image-model",
+        hosted_revision="test-only-image-model-hosted",
+    )
+    monkeypatch.setattr(
+        gemini_generator,
+        "GEMINI_REVIEWED_MODELS",
+        MappingProxyType({**reviewed, second.model_id: second}),
+    )
+    entry = harness.entry.model_copy(update={"model": second.model_id})
+    identity = gemini_generator_identity(entry)
+    assert identity["model_revision"] == "test-only-image-model-hosted"
+    assert GeminiCharacterBudget(entry, identity).identity == identity
+    # The first model's revision is another model's gate now, and the reverse holds too.
+    with pytest.raises(PromptBudgetError) as other:
+        GeminiCharacterBudget(
+            entry, {**identity, "model_revision": reviewed[harness.entry.model].hosted_revision}
+        )
+    assert other.value.code == PROMPT_TOKENIZER_SETUP_CODE
+    with pytest.raises(PromptBudgetError):
+        GeminiCharacterBudget(
+            harness.entry, {**gemini_generator_identity(harness.entry), "model_revision": "x"}
+        )
+
+
+def test_the_character_gate_refuses_a_model_the_reviewed_table_lacks(harness_for: Any) -> None:
+    harness = harness_for()
+    entry = harness.entry.model_copy(update={"model": "not-a-reviewed-model"})
+    with pytest.raises(PromptBudgetError) as unreviewed:
+        GeminiCharacterBudget(entry, {**gemini_generator_identity(harness.entry)})
+    assert unreviewed.value.code == PROMPT_TOKENIZER_SETUP_CODE
 
 
 # --- the end to end rows --------------------------------------------------------------------

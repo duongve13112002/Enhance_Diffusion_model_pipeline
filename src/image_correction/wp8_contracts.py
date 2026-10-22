@@ -98,10 +98,6 @@ STEP_BASELINE_MISSING = "step_baseline_missing"
 # Decision 131: Qwen runs only the main cases, after its own fresh requalification.
 QWEN_MAIN_ONLY_REASON = "qwen_main_cases_only_decision_131"
 QWEN_REQUALIFICATION_FAILED = "requalification_failed"
-# Safety-bound: the largest device index a service may report in its release evidence (ingress
-# integrity of data received from another service; the ceiling sweep removed it by mistake).
-MAX_RELEASED_DEVICE_INDEX = 1_023
-
 # Bounded parser limits for WP8 input files (protocol-bound, not deployment choices).
 MAX_SETTINGS_BYTES = 262_144
 MAX_RUBRIC_BYTES = 262_144
@@ -1658,10 +1654,10 @@ class ReleaseEvidence(_Strict):
     resources_returned: StrictBool
     host_available_delta_bytes: StrictInt | None
     gpu_used_delta_mib: StrictInt | None
-    devices: Annotated[
-        tuple[Annotated[int, Field(strict=True, ge=0, le=MAX_RELEASED_DEVICE_INDEX)], ...],
-        Field(max_length=64),
-    ]
+    # Indices of the local NVIDIA inventory the harness probed (``InventoryProbe``); the
+    # integrity check is ``verify_release``, which refuses a device set that differs from the
+    # probed one, so the record carries no index ceiling (a record-shape bound, not a profile one).
+    devices: tuple[Annotated[int, Field(strict=True, ge=0)], ...]
     waited_seconds: StrictFloat
 
     @model_validator(mode="after")

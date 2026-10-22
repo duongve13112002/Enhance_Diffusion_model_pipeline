@@ -49,7 +49,11 @@ from image_correction.visual_composition import (
     visual_verifier_settings_from_runtime,
 )
 from image_correction.visual_verifier import VisualVerifierSettings
-from tests.config_factories import verification_identity_problem, verification_settings
+from tests.config_factories import (
+    declared_vlm_identity,
+    verification_identity_problem,
+    verification_settings,
+)
 from tests.unit.claude_fixtures import ROOT, profile
 from tests.unit.test_visual_composition import _editor_inputs, _review_bundle
 
@@ -605,6 +609,29 @@ def test_a_profile_whose_verification_identity_differs_from_its_vlm_is_refused()
     raw["verification"]["model_id"] = APPROVED_QWEN_MODEL_ID
     problem = verification_identity_problem(raw)
     assert problem is not None and APPROVED_QWEN_MODEL_ID in problem
+
+
+def test_a_profile_without_a_vision_block_must_name_an_approved_vlm_id() -> None:
+    # P3-4: it declares no VLM, so the loader's own rule applies (an approved identity).
+    raw = yaml.safe_load((ROOT / "configs" / "claude-vlm.example.yaml").read_text(encoding="utf-8"))
+    assert not raw.get("vision") and declared_vlm_identity(raw) is None
+    assert verification_identity_problem(raw) is None
+    raw["verification"]["model_id"] = "not-an-approved-vlm"
+    problem = verification_identity_problem(raw)
+    assert problem is not None and "not an approved VLM id" in problem
+
+
+def test_the_declared_identity_is_the_descriptor_bound_to_the_vision_connection() -> None:
+    raw = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    bound = [
+        item["model_id"]
+        for item in raw["vlm"]["providers"].values()
+        if item.get("connection") == "vision"
+    ]
+    assert declared_vlm_identity(raw) == bound[0]
+    # The wire alias only names the transport; changing it never changes the identity.
+    raw["vision"]["model_alias"] = "some-other-alias"
+    assert declared_vlm_identity(raw) == bound[0]
 
 
 @pytest.mark.parametrize(

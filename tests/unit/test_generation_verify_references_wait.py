@@ -2,13 +2,15 @@
 
 Labelled doubles only (a scripted verifier, no endpoint). ``timeout_seconds`` is a profile integer
 without a source ceiling (R3-CEILING-SWEEP, decision 315); the last hop that turns it into a
-clock reading is ``bounded_wait``. These tests pin that hop behaviourally: a timeout no float can
-hold neither crashes the stage nor reaches the verifier unbounded, and a verifier that stalls
-past the stage budget ends the stage with a closed failure code instead of waiting on.
+clock reading is ``bounded_wait``. The first test pins that hop behaviourally: a timeout no float
+can hold neither crashes the stage nor reaches the verifier unbounded. The second models a real
+stalled dependency (an event nobody sets) behind a short profile timeout and fails when the stage
+hands the verifier no bound.
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -18,6 +20,7 @@ from image_correction.generation_pipeline_runtime import (
     GeneratorClients,
     ProductionGenerationStages,
 )
+from image_correction.generation_reference_verification import ReferenceVerifierError
 from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
 from tests.unit.generation_acceptance_doubles import ScriptedTransport, real_verifier
 from tests.unit.generation_budget_doubles import word_budget_factory
@@ -30,7 +33,6 @@ from tests.unit.test_generation_pipeline_runtime import JOB, FakeReference, Fake
 from tests.unit.test_generation_reference_verification import (
     PAIR,
     ScriptedVerifier,
-    reply,
     retrieved,
 )
 from tests.unit.test_generation_retrieval import (
@@ -38,8 +40,6 @@ from tests.unit.test_generation_retrieval import (
     REFERENCE_VERIFICATION,
     retrieval_settings,
 )
-
-KEEP = ("keep", "shows the requested object")
 
 
 def verifying_stages(verifier: ScriptedVerifier, **verification: Any) -> ProductionGenerationStages:
@@ -93,17 +93,34 @@ def test_a_stage_timeout_no_float_can_hold_is_bounded_and_the_verifier_sees_a_fi
     assert timeouts and all(0 < value <= WAIT_PLATFORM_MAX_SECONDS for value in timeouts)
 
 
-def test_a_verifier_that_stalls_past_the_stage_budget_ends_the_stage_with_a_closed_code() -> None:
-    def stall(ids: list[str], index: int) -> Any:
-        if index == 0:
-            time.sleep(1.2)
-        return reply([(item, *KEEP) for item in ids])
+class StalledVerifier(ScriptedVerifier):
+    """A VLM endpoint that never answers: it blocks on an event nobody sets.
 
-    verifier = ScriptedVerifier(stall)
-    # One reference per call: the second call finds the 1 s stage budget spent.
-    built = verifying_stages(verifier, timeout_seconds=1, max_references_per_call=1)
+    Like an endpoint client it waits at most the ``timeout_seconds`` it is handed and then raises
+    ``timeout``. ``patience`` is the test's own watchdog: a stage that hands over no bound would
+    wait that long here instead of hanging the suite.
+    """
 
+    def __init__(self, patience: float) -> None:
+        super().__init__()
+        self.never_set = threading.Event()
+        self.patience = patience
+
+    def __call__(self, **kwargs: Any) -> Any:
+        self.calls.append({"timeout": kwargs["timeout_seconds"]})
+        self.never_set.wait(timeout=min(kwargs["timeout_seconds"], self.patience))
+        raise ReferenceVerifierError("timeout")
+
+
+def test_a_verifier_that_never_answers_is_cut_off_at_the_profile_stage_timeout() -> None:
+    verifier = StalledVerifier(patience=6.0)
+    # A short profile timeout; the job deadline is far away, so only the stage timeout can end it.
+    built = verifying_stages(verifier, timeout_seconds=1)
+
+    started = time.monotonic()
     result = run(built, deadline=time.monotonic() + 600)
+    elapsed = time.monotonic() - started
 
-    assert result.status == "unavailable" and result.failure == "stage_deadline"
+    assert result.status == "unavailable" and result.failure == "vlm_timeout"
     assert len(verifier.calls) == 1 and verifier.calls[0]["timeout"] <= 1.0
+    assert elapsed < 4.0, "the stage waited past its profile timeout"

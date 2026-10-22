@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **305** in 58 files. Classes: configurable 22, protocol-bound 224, artifact-bound 52, safety-bound 7.
+Total caps: **304** in 58 files. Classes: configurable 22, protocol-bound 224, artifact-bound 52, safety-bound 6.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -316,14 +316,13 @@ Total caps: **305** in 58 files. Classes: configurable 22, protocol-bound 224, a
 | 295 | `wp8_contracts.py` | `WP8Rubric` | `semantic_threshold` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
 | 296 | `wp8_contracts.py` | `WP8Rubric` | `preservation_threshold` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
 | 297 | `wp8_contracts.py` | `WP8Rubric` | `naturalness_threshold` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
-| 298 | `wp8_contracts.py` | `ReleaseEvidence` | `devices` | `MAX_RELEASED_DEVICE_INDEX` | `ge=0` | safety-bound | keep | largest device index a service may report in its release evidence: ingress integrity of data received from another service (the ceiling sweep removed it by mistake) |
-| 299 | `wp8_contracts.py` | `RowRecord` | `generation_calls` | `1` | `ge=0` | protocol-bound | keep | index or count field of an evidence record fixed by the qualification protocol |
-| 300 | `wp8_contracts.py` | `ScoreRecord` | `semantic` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
-| 301 | `wp8_contracts.py` | `ScoreRecord` | `preservation` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
-| 302 | `wp8_contracts.py` | `ScoreRecord` | `naturalness` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
-| 303 | `wp8_contracts.py` | `ScoreRecord` | `defect_severity` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
-| 304 | `wp8_grounding.py` | `GroundingAnnotation` | `expected_instances` | `MAX_PROPOSAL_INSTANCES` | `ge=1` | protocol-bound | keep | item-count bound of a versioned wire or record schema (changing it needs a schema version) |
-| 305 | `wp8_grounding.py` | `PlacementProposal` | `schema_repairs` | `16` | `ge=0` | protocol-bound | keep | index or count field of an evidence record fixed by the qualification protocol |
+| 298 | `wp8_contracts.py` | `RowRecord` | `generation_calls` | `1` | `ge=0` | protocol-bound | keep | index or count field of an evidence record fixed by the qualification protocol |
+| 299 | `wp8_contracts.py` | `ScoreRecord` | `semantic` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
+| 300 | `wp8_contracts.py` | `ScoreRecord` | `preservation` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
+| 301 | `wp8_contracts.py` | `ScoreRecord` | `naturalness` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
+| 302 | `wp8_contracts.py` | `ScoreRecord` | `defect_severity` | `4` | `ge=0` | protocol-bound | keep | mathematical or format domain of the quantity (unit interval, cosine, 8-bit value, quality scale, rubric scale) |
+| 303 | `wp8_grounding.py` | `GroundingAnnotation` | `expected_instances` | `MAX_PROPOSAL_INSTANCES` | `ge=1` | protocol-bound | keep | item-count bound of a versioned wire or record schema (changing it needs a schema version) |
+| 304 | `wp8_grounding.py` | `PlacementProposal` | `schema_repairs` | `16` | `ge=0` | protocol-bound | keep | index or count field of an evidence record fixed by the qualification protocol |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

@@ -160,7 +160,7 @@ def _attestation_attacks() -> list[tuple[str, Any]]:
         ("unknown-verdict-word", verdict(0, "unrelated")),
         ("language-vietnamese", lambda p: {"prompt_language": "vi"}),
         ("language-french", lambda p: {"prompt_language": "fr"}),
-        ("language-uppercase", lambda p: {"prompt_language": "EN"}),
+        ("language-regional-tag-not-configured", lambda p: {"prompt_language": "en-US"}),
         ("language-unresolved", lambda p: {"prompt_language": "unresolved"}),
         ("count-policy-other", lambda p: {"count_policy": "physical-instances-v2"}),
         ("total-unresolved", lambda p: {"required_total": None}),
@@ -919,7 +919,7 @@ def _guard(**changes: Any) -> dict[str, Any]:
     "changes",
     [
         {"supported_languages": []},
-        {"supported_languages": ["EN"]},
+        {"supported_languages": ["EN_us"]},
         {"supported_languages": ["english"]},
         {"supported_languages": ["e"]},
         {"supported_languages": [""]},
@@ -1019,7 +1019,7 @@ def test_r3_profile_override_and_absent_guard(tmp_path: Path, profile: str) -> N
     relative = c2._write_profile(tmp_path, "configs/guard-absent.yaml", payload)
     assert load_runtime_settings(relative, tmp_path).settings.placement_semantic_guard is None
     # A broken table fails the whole profile load.
-    payload["placement_semantic_guard"] = _guard(supported_languages=["EN"])
+    payload["placement_semantic_guard"] = _guard(supported_languages=["e"])
     relative = c2._write_profile(tmp_path, "configs/guard-broken.yaml", payload)
     with pytest.raises(ConfigurationError):
         load_runtime_settings(relative, tmp_path)

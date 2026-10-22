@@ -58,12 +58,12 @@ from image_correction.gemini_call_ledger import (
     GeminiCallRole,
 )
 from image_correction.gemini_generator import (
-    GEMINI_GENERATOR_MODEL_REVISION,
     GeminiGenerator,
     GeminiGeneratorError,
     GeminiProgress,
     GeminiReference,
 )
+from image_correction.gemini_models import GEMINI_REVIEWED_MODELS
 from image_correction.generation_registry import (
     GEMINI_CALL_BUDGET_STORAGE_BOUND,
     GeminiGeneratorSettings,
@@ -599,7 +599,9 @@ async def test_text_only_call_uses_the_verified_interactions_shape(ledger_path: 
     assert all(client.closed and client.aio.closed for client in factory.clients)
     (image,) = result["images"]
     assert result["image_sha256s"] == (hashlib.sha256(image).hexdigest(),)
-    assert result["identity"]["model_revision"] == GEMINI_GENERATOR_MODEL_REVISION
+    assert result["identity"]["model_revision"] == (
+        GEMINI_REVIEWED_MODELS["gemini-3.1-flash-lite-image"].hosted_revision
+    )
     assert result["qualified"] is False and result["quality_acceptance"] == "not_evaluated"
     assert result["cloud"]["cloud_references"] == {
         "policy": "forbidden",

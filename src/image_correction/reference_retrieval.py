@@ -20,7 +20,7 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal, Protocol
+from typing import Protocol
 
 from pydantic import (
     BaseModel,
@@ -40,6 +40,7 @@ from image_correction.knowledge_text_projection import (
     fold_lexical_text,
     validate_lexical_column_weights,
 )
+from image_correction.method_registry import DenseBackend, FusionAlgorithm, LexicalBackend
 from image_correction.openai_transport_safety import validate_openai_model_identifier
 from image_correction.references import (
     ApplicabilityGate,
@@ -116,15 +117,15 @@ class HybridRetrievalSettings(BaseModel):
     embedding_model: str
     embedding_revision: str
     dimensions: StrictInt = Field(ge=1)
-    lexical_backend: Literal["sqlite_fts5"]
+    lexical_backend: LexicalBackend
     text_projection: TextProjection
     lexical_form: LexicalForm
     # bm25 weight per lexical column; the keys are exactly the form's columns.
     lexical_column_weights: dict[LexicalColumn, StrictFloat]
     # Uses each rights class permits (``rights_classes``); a snapshot is projected under it.
     rights_class_uses: dict[str, frozenset[RightsClassUse]]
-    dense_backend: Literal["exact_cosine"]
-    fusion_algorithm: Literal["weighted_sum_v1"]
+    dense_backend: DenseBackend
+    fusion_algorithm: FusionAlgorithm
     lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
     dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
     candidate_limit: StrictInt = Field(ge=1, le=SQLITE_COUNT_LIMIT_MAX)

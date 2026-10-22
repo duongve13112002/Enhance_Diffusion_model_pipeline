@@ -18,6 +18,7 @@ from image_correction.claude_capabilities import (
 )
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from tests.config_factories import declared_vlm_identity, verification_settings
 from tests.unit.claude_fixtures import (
     ROOT,
@@ -426,9 +427,14 @@ def test_every_committed_runtime_profile_declares_verifier_trust() -> None:
         if isinstance(raw, dict) and raw.get("schema_version") == "0.5" and "profile" in raw:
             # The trust block is the same everywhere; the model is the profile's own VLM (the
             # admin's choice, decisions 454/457), never one id pinned across every profile.
-            assert raw["verification"] == verification_settings(
-                "trust_all", model_id=declared_vlm_identity(raw)
-            ), path
+            declared = declared_vlm_identity(raw)
+            if declared is None:
+                # No VLM declared: the loader's own rule, an approved VLM id.
+                assert raw["verification"]["model_id"] in APPROVED_VLM_GGUF_IDENTITIES, path
+                declared = raw["verification"]["model_id"]
+            assert raw["verification"] == verification_settings("trust_all", model_id=declared), (
+                path
+            )
 
 
 def test_fable_documented_fact_is_bound_but_incomplete_model_refuses(tmp_path: Path) -> None:

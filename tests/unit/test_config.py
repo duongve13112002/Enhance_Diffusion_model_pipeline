@@ -1126,6 +1126,7 @@ def test_profiles_added_with_source_defaults_keep_their_former_effective_values(
         "configs/qwen-image-2-1.example.yaml",
         "configs/vlm-llamacpp.example.yaml",
         "configs/vlm-sglang.example.yaml",
+        "configs/vlm-vllm-served-model.example.yaml",
         "configs/vlm-vllm.example.yaml",
     )
     former_sam_defaults = {

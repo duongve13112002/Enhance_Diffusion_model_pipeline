@@ -15,7 +15,6 @@ import yaml
 from image_correction.evaluation_cases import EvaluationSuite, load_evaluation_suite
 from image_correction.wp8_contracts import (
     C2_BLOCKED_REASON,
-    MAX_RELEASED_DEVICE_INDEX,
     NO_VERIFICATION_REPLAY_SEAM,
     QWEN_MAIN_ONLY_REASON,
     REFERENCE_EVIDENCE_STALE,
@@ -1110,7 +1109,7 @@ def release(**update: Any) -> dict[str, Any]:
         ({"gpu_used_delta_mib": None}, "exactly when devices"),
         ({"devices": [0, 0]}, "unique"),
         ({"waited_seconds": float("inf")}, "finite"),
-        ({"devices": [1024]}, "devices"),
+        ({"devices": [-1]}, "devices"),
     ],
     ids=[
         "ack-without-cancel",
@@ -1119,7 +1118,7 @@ def release(**update: Any) -> dict[str, Any]:
         "device-without-delta",
         "duplicate-device",
         "infinite-wait",
-        "device-out-of-range",
+        "negative-device",
     ],
 )
 def test_release_evidence_refuses_contradictions(update: dict[str, Any], message: str) -> None:
@@ -1133,10 +1132,13 @@ def test_release_evidence_refuses_contradictions(update: dict[str, Any], message
         ReleaseEvidence.model_validate(release(**update))
 
 
-def test_release_evidence_accepts_the_last_device_index_and_refuses_the_next() -> None:
-    # Safety-bound ingress limit of evidence a service reports (the sweep removed it by mistake).
-    last = MAX_RELEASED_DEVICE_INDEX
-
-    assert ReleaseEvidence.model_validate(release(devices=[last])).devices == (last,)
+def test_release_evidence_takes_any_non_negative_device_index_from_the_local_probe() -> None:
+    # The index comes from the local NVIDIA inventory (``InventoryProbe``), not from another
+    # service, so the record keeps no index ceiling; the integrity check is the producer's:
+    # ``verify_release`` refuses a device set that differs from the probed one.
+    for index in (0, 1_023, 1_024, 10**6):
+        assert ReleaseEvidence.model_validate(release(devices=[index])).devices == (index,)
+    many = list(range(65))
+    assert ReleaseEvidence.model_validate(release(devices=many)).devices == tuple(many)
     with pytest.raises(ValueError, match="devices"):
-        ReleaseEvidence.model_validate(release(devices=[last + 1]))
+        ReleaseEvidence.model_validate(release(devices=[True]))

@@ -53,7 +53,11 @@ from image_correction.gemini_flash_lite_planner import (
 )
 from image_correction.llama_build import LlamaBuildConfig
 from image_correction.local_editor import SdxlBackendConfig
-from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, ArtifactPlatform
+from image_correction.model_artifacts import (
+    APPROVED_QWEN_MODEL_ID,
+    APPROVED_VLM_GGUF_IDENTITIES,
+    ArtifactPlatform,
+)
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientConfig as RuntimeQwenClientConfig
 from image_correction.qwen_service import QwenServerConfig
@@ -79,26 +83,42 @@ def verification_settings(scope: str = "model", **overrides: object) -> dict[str
     return block
 
 
-def declared_vlm_identity(raw: dict[str, Any]) -> str:
-    """The VLM id a raw runtime profile declares: its served-model id, else its vision alias.
+def declared_vlm_identity(raw: dict[str, Any]) -> str | None:
+    """The VLM id the loader binds for a raw runtime profile, else ``None``.
 
-    A profile without a ``vision`` block declares the approved Qwen id (the settings default).
+    The loader's identity source is ``vlm.providers[*].model_id`` of the descriptors bound to
+    the ``vision`` connection (``RuntimeSettings.validate_verification_selection``); the wire
+    alias ``vision.model_alias`` only names the transport. A profile without a ``vision`` block
+    declares no VLM (``None``); with one, its bound descriptors must agree on one id.
     """
 
-    vision = raw.get("vision") or {}
-    served = vision.get("served_model")
-    if served is not None:
-        return str(served["served_model_id"])
-    return str(vision.get("model_alias", APPROVED_QWEN_MODEL_ID))
+    if not raw.get("vision"):
+        return None
+    providers = (raw.get("vlm") or {}).get("providers") or {}
+    bound = {
+        str(descriptor["model_id"])
+        for descriptor in providers.values()
+        if descriptor.get("connection") == "vision"
+    }
+    if len(bound) != 1:
+        raise AssertionError(f"vision connection binds {sorted(bound)} VLM ids, expected one")
+    return next(iter(bound))
 
 
 def verification_identity_problem(raw: dict[str, Any]) -> str | None:
-    """Why the profile's verification identity is not its own VLM identity, else ``None``."""
+    """Why the profile's verification identity is not its own VLM identity, else ``None``.
 
-    block = raw["verification"]
+    With no declared VLM the loader's own rule applies: an approved VLM id.
+    """
+
+    model_id = raw["verification"]["model_id"]
     declared = declared_vlm_identity(raw)
-    if block["model_id"] != declared:
-        return f"verification.model_id {block['model_id']!r} is not the declared VLM {declared!r}"
+    if declared is None:
+        if model_id in APPROVED_VLM_GGUF_IDENTITIES:
+            return None
+        return f"verification.model_id {model_id!r} is not an approved VLM id"
+    if model_id != declared:
+        return f"verification.model_id {model_id!r} is not the declared VLM {declared!r}"
     return None
 
 

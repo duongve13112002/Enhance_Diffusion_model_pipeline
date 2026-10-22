@@ -70,6 +70,8 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
             "cpu_threads",
             "startup_timeout_seconds",
             "request_timeout_seconds",
+            "shutdown_seconds",
+            "kill_seconds",
             "persistent",
         }:
             raise ValueError("invalid trusted worker launch")
@@ -85,24 +87,14 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         # The parent's code, not the venv's editable install of another source tree.
         if Path(__file__).resolve().parents[1] != Path(launch["package_root"]).resolve():
             raise WorkerSetupError("worker imports another image_correction than its parent")
-        from .sam3_adapter import Sam3Adapter, Sam3AdapterConfig
+        from .sam3_adapter import Sam3Adapter
         from .sam3_process import Sam3ProcessConfig, project_python
 
         project_python(root)
         raw_adapter = launch["adapter"]
         if raw_adapter.get("max_response_bytes") != launch["max_response_bytes"]:
             raise ValueError("worker adapter and IPC response budgets differ")
-        raw_adapter["snapshot_path"] = Path(raw_adapter["snapshot_path"])
-        config = Sam3ProcessConfig(
-            project_root=root,
-            adapter=Sam3AdapterConfig(**raw_adapter),
-            max_image_bytes=launch["max_image_bytes"],
-            max_frame_bytes=launch["max_frame_bytes"],
-            max_response_bytes=launch["max_response_bytes"],
-            cpu_threads=launch["cpu_threads"],
-            startup_timeout_seconds=launch["startup_timeout_seconds"],
-            request_timeout_seconds=launch["request_timeout_seconds"],
-        )
+        config = Sam3ProcessConfig.from_launch(launch, root)
         frame_limit = config.max_frame_bytes
         # Windows job assignment precedes this frame. EOF here exits before Torch.
         payload = read_frame(source, frame_limit)

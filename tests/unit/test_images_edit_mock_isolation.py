@@ -109,6 +109,7 @@ def test_tracked_vlm_profiles_are_managed_loopback_or_remote_https_placeholders(
         "external-qwen.example.yaml": "llama_cpp",
         "vlm-llamacpp.example.yaml": "llama_cpp",
         "vlm-sglang.example.yaml": "sglang",
+        "vlm-vllm-served-model.example.yaml": "vllm",
         "vlm-vllm.example.yaml": "vllm",
     }
 

@@ -115,7 +115,9 @@ from .language_tables import (
     configure_language_data_root_if_present,
     language_data_root_configured,
 )
-from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
+from .language_tag import LanguageTag
+from .method_registry import DenseBackend, DiagnosticProvider, FusionAlgorithm, LexicalBackend
+from .model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
@@ -1334,52 +1336,55 @@ class VisionBackendSettings(FrozenConfigModel):
 
 
 class VisionSettings(FrozenConfigModel):
+    """Every field except the optional keys (``_OPTIONAL_VISION_KEYS``) is a required profile value.
+
+    ``provider`` and ``protocol`` keep their single-value defaults here: owned by vlmn R3 (P4),
+    not classified as final by the config cleanup.
+    """
+
     provider: Literal["openai_compatible"] = "openai_compatible"
     protocol: Literal["openai_chat_completions"] = "openai_chat_completions"
     # Chat runtime identity; its request fields come only from the N030 adapter table.
     runtime: VlmRuntime
     # ``attached`` (S5): the gateway fronts a vLLM or SGLang server an operator started on
     # loopback; it owns no process and no artifact (``vlm_backend.py``).
-    deployment_mode: Literal["managed_local", "external", "attached"] = "managed_local"
+    deployment_mode: Literal["managed_local", "external", "attached"]
     # R3-SERVICE-RESOURCES S3: the replicas of the VLM service (``base_url`` is an input alias
     # for one URL). A managed-local deployment is one process, so exactly one endpoint.
     endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
     dispatch: DispatchSettings
-    allow_remote_endpoint: StrictBool = False
-    service_api_key_file: str | None = None
+    allow_remote_endpoint: StrictBool
+    service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
     tls_ca_bundle_file: str | None
-    # Artifact-bound default: the approved Qwen VLM's wire alias is its application id.
-    model_alias: str = APPROVED_QWEN_MODEL_ID
+    # The wire alias of the served model, a profile value; its identity is checked against the
+    # registry or the ``served_model`` expectation (``validate_weight_identity``).
+    model_alias: str
     # Weight identity per runtime (R2 WP12-A2 decisions 31-33; ``vlm_identity.py``):
     # llama.cpp serves the 2-bit GGUF; vLLM and SGLang serve the pinned BF16 safetensors
     # identity, optionally with online FP8 (``weight_quantization``) on that server.
-    required_weight_format: Literal["gguf", "safetensors"] = "gguf"
-    required_quantization_bits: Literal[2, 16] = 2
-    quantization_variant: str | None = "UD-Q2_K_XL"
+    required_weight_format: Literal["gguf", "safetensors"]
+    required_quantization_bits: Literal[2, 16]
+    quantization_variant: str | None
     # Optional key: absent means null, the only valid value for llama.cpp.
     weight_quantization: Literal["none", "fp8"] | None = None
-    artifact_repository: str | None = "unsloth/Qwen3.5-2B-GGUF"
-    artifact_revision: str | None = "f6d5376be1edb4d416d56da11e5397a961aca8ae"
-    gguf_filename: str | None = "Qwen3.5-2B-UD-Q2_K_XL.gguf"
-    gguf_sha256: str | None = "dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb"
-    mmproj_filename: str | None = "mmproj-F16.gguf"
-    mmproj_sha256: str | None = "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7"
-    artifact_manifest_path: str | None = "./models/qwen35-2b/.artifact-manifest.json"
-    gguf_model_path: str | None = "./models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf"
-    mmproj_path: str | None = "./models/qwen35-2b/mmproj-F16.gguf"
-    runtime_os: Literal["windows", "linux"] | None = "windows"
-    runtime_architecture: Literal["x86_64", "aarch64"] | None = "x86_64"
-    runtime_accelerator: Literal["cpu", "cuda", "rocm", "vulkan"] | None = "cuda"
-    runtime_distribution: Literal["release_archive", "source_build"] | None = "release_archive"
-    runtime_release: str | None = "b10883"
-    runtime_revision: str | None = "91f6a6cf361385700bbe15981f0f39909df77498"
-    runtime_artifact_manifest_path: str | None = (
-        "./configs/artifacts/llama-b10883-windows-x86_64-cuda13.json"
-    )
-    runtime_executable_path: str | None = (
-        "./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe"
-    )
+    artifact_repository: str | None
+    artifact_revision: str | None
+    gguf_filename: str | None
+    gguf_sha256: str | None
+    mmproj_filename: str | None
+    mmproj_sha256: str | None
+    artifact_manifest_path: str | None
+    gguf_model_path: str | None
+    mmproj_path: str | None
+    runtime_os: Literal["windows", "linux"] | None
+    runtime_architecture: Literal["x86_64", "aarch64"] | None
+    runtime_accelerator: Literal["cpu", "cuda", "rocm", "vulkan"] | None
+    runtime_distribution: Literal["release_archive", "source_build"] | None
+    runtime_release: str | None
+    runtime_revision: str | None
+    runtime_artifact_manifest_path: str | None
+    runtime_executable_path: str | None
     # Managed llama.cpp launch defaults (``--reasoning``/``--reasoning-budget``). They
     # only apply to a request that omits its own thinking fields, which this client
     # never does; they are kept distinct from the per-request ``thinking`` below.
@@ -1391,7 +1396,7 @@ class VisionSettings(FrozenConfigModel):
     structured_output: Literal["json_schema", "json_object"]
     # Artifact-bound ceiling (B3 R11): ``qwen35.context_length`` of the pinned GGUF header is
     # 262144, the trained context of the only approved VLM identity.
-    context_size: StrictInt | None = Field(default=16_384, ge=1_024)
+    context_size: StrictInt | None = Field(ge=1_024)
     max_output_tokens: StrictInt = Field(ge=1)
     sampling_temperature: StrictFloat = Field(ge=0.0, le=2.0)
     sampling_top_p: StrictFloat = Field(gt=0.0, le=1.0)
@@ -1404,36 +1409,32 @@ class VisionSettings(FrozenConfigModel):
     sampling_stop: tuple[str, ...]
     stage_overrides: VisionStageOverrideSet
     reasoning_evidence: VisionReasoningEvidenceSettings
-    max_response_bytes: StrictInt = Field(default=1_048_576, ge=1)
-    max_image_bytes: StrictInt = Field(default=16_777_216, ge=1)
-    max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1)
-    image_min_tokens: StrictInt | None = Field(default=1_024, ge=1)
-    image_max_tokens: StrictInt | None = Field(default=1_024, ge=1)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+    max_total_image_bytes: StrictInt = Field(ge=1)
+    image_min_tokens: StrictInt | None = Field(ge=1)
+    image_max_tokens: StrictInt | None = Field(ge=1)
     # User timeouts: a finite positive floor, no source ceiling (decision 315).
-    request_timeout_seconds: StrictFloat = Field(default=120.0, gt=0, allow_inf_nan=False)
-    startup_timeout_seconds: StrictFloat | None = Field(default=180.0, gt=0, allow_inf_nan=False)
-    shutdown_timeout_seconds: StrictFloat | None = Field(default=10.0, gt=0, allow_inf_nan=False)
-    readiness_poll_interval_seconds: StrictFloat | None = Field(
-        default=0.1, gt=0, allow_inf_nan=False
-    )
-    readiness_probe_timeout_seconds: StrictFloat | None = Field(
-        default=2.0, gt=0, allow_inf_nan=False
-    )
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    startup_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    shutdown_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    readiness_poll_interval_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    readiness_probe_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
     # Decision 369 (Q3): the OpenAI SDK's ``max_retries`` for every VLM request (openai 3.13.0
     # retries timeouts, connection errors, 408/409/429/5xx and ``x-should-retry``; each attempt
     # gets the full request timeout). Required; committed profiles state 0 (no retry).
     transport_retries: StrictInt = Field(ge=0)
     # Concurrent sequences per engine. A managed llama-server needs 2..16 slots (checked in
     # ``validate_deployment_and_artifacts``); an attached server declares its own count.
-    server_parallel_slots: StrictInt | None = Field(default=2, ge=1)
+    server_parallel_slots: StrictInt | None = Field(ge=1)
     # llama.cpp offloads at most the model's layers, so a larger value means "all" (no ceiling).
-    server_gpu_layers: StrictInt | None = Field(default=99, ge=0)
-    server_strategy: Literal["replicated", "sharded"] | None = None
-    server_split_mode: Literal["none", "layer", "row", "tensor"] | None = None
-    server_tensor_split: tuple[StrictFloat, ...] | None = None
-    server_main_gpu: StrictInt | None = Field(default=None, ge=0, le=INT32_MAX)
+    server_gpu_layers: StrictInt | None = Field(ge=0)
+    server_strategy: Literal["replicated", "sharded"] | None
+    server_split_mode: Literal["none", "layer", "row", "tensor"] | None
+    server_tensor_split: tuple[StrictFloat, ...] | None
+    server_main_gpu: StrictInt | None = Field(ge=0, le=INT32_MAX)
     server_failure_cooldown_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
-    mmproj_offload: StrictBool | None = True
+    mmproj_offload: StrictBool | None
     # B3 (decisions 364, 366): device, GPU ids (one llama-server replica per id, or one
     # sharded process over all of them, ``--device CUDA<id>``), ``--threads``, the
     # per-process VRAM budget and reserve, RAM, share, cap and lifecycle; null for an external
@@ -2420,27 +2421,25 @@ class GeminiSettings(FrozenConfigModel):
 
 
 class GeminiEditorSettings(FrozenConfigModel):
-    enabled: StrictBool = True
+    enabled: StrictBool
     # Valid iff in ``gemini.approved_models`` AND reviewed as an image model (checked on the
     # runtime settings); the model, not source, decides which output sizes are admitted.
     model: StrictStr
-    api_key_file: str = "./.secrets/gemini.api-key"
+    api_key_file: str
     output_resolution: StrictInt = Field(ge=1)
-    thinking_level: Literal["minimal", "high"] = "minimal"
+    thinking_level: Literal["minimal", "high"]
     # Required (decision 314(1), R-254): the image-edit call ceiling is the user's value; the
     # ledger's storage bound (signed 64-bit SQLite integer) is the only upper limit.
     # ``null`` is no limit (decisions 315, 457); the ledger counts every call, and an absent key
     # is refused.
     max_calls_per_run: CallLimit
-    max_concurrent_requests: StrictInt = Field(default=2, ge=2)
-    max_reference_images: StrictInt = Field(
-        default=4, ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES
-    )
-    max_image_bytes: StrictInt = Field(default=16_777_216, ge=1)
-    max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1)
-    max_output_bytes: StrictInt = Field(default=16_777_216, ge=1)
-    max_output_pixels: StrictInt = Field(default=4_194_304, ge=1)
-    request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, allow_inf_nan=False)
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
+    max_image_bytes: StrictInt = Field(ge=1)
+    max_total_image_bytes: StrictInt = Field(ge=1)
+    max_output_bytes: StrictInt = Field(ge=1)
+    max_output_pixels: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Counted retries after a durably recorded RATE_LIMITED response (decision 319(7)); the
     # profile states 0. Each retry is one more paid dispatch charged to ``max_calls_per_run``;
     # SDK-internal retries stay off (they are not countable before dispatch).
@@ -2732,7 +2731,7 @@ class LocalEditorSettings(FrozenConfigModel):
 
     # Omission retains the existing GGUF route. New layouts have no implicit choices.
     safetensors_package: SafetensorsEditorPackageSettings | None = None
-    backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None = None
+    backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None
     flux_prompt_contract: FluxPromptContract | None = None
     qwen_prompt_contract: QwenPromptContract | None = None
     # Projections a FLUX listener accepts. ``flux_reference_compact_v1`` stays valid here
@@ -2756,64 +2755,62 @@ class LocalEditorSettings(FrozenConfigModel):
             "qwen-image-2.1-safetensors-components-v1",
         ]
         | None
-    ) = None
+    )
     # Selection identities are separate from the verified package support check below.
-    model_family: StrictStr | None = Field(default=None, min_length=1, max_length=128)
-    model_variant: StrictStr | None = Field(default=None, min_length=1, max_length=128)
-    model_task: StrictStr | None = Field(default=None, min_length=1, max_length=128)
-    model_package_layout: (
-        Literal["architecture_components", "complete_diffusers_snapshot"] | None
-    ) = None
-    model_primary_format: StrictStr | None = Field(default=None, min_length=1, max_length=128)
-    model_quantization_profile: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    model_family: StrictStr | None = Field(min_length=1, max_length=128)
+    model_variant: StrictStr | None = Field(min_length=1, max_length=128)
+    model_task: StrictStr | None = Field(min_length=1, max_length=128)
+    model_package_layout: Literal["architecture_components", "complete_diffusers_snapshot"] | None
+    model_primary_format: StrictStr | None = Field(min_length=1, max_length=128)
+    model_quantization_profile: StrictStr | None = Field(min_length=1, max_length=128)
     model_source_key_convention: (
         Literal["bfl_flux2", "diffusers_qwen21_comfy_qwen3vl", "diffusers", "comfyui"] | None
-    ) = None
-    model_package_support_status: Literal["implemented"] | None = None
-    deployment_mode: Literal["managed_local", "external"] = "managed_local"
-    external_protocol: Literal["project_editor_v1"] | None = None
-    base_url: str = "http://127.0.0.1:8100/v1"
-    allow_remote_endpoint: StrictBool = False
-    service_api_key_file: str | None = None
+    )
+    model_package_support_status: Literal["implemented"] | None
+    deployment_mode: Literal["managed_local", "external"]
+    external_protocol: Literal["project_editor_v1"] | None
+    base_url: str
+    allow_remote_endpoint: StrictBool
+    service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
     tls_ca_bundle_file: str | None
-    artifact_repository: str | None = FLUX2_KLEIN_REPOSITORY
-    artifact_revision: str | None = FLUX2_KLEIN_REVISION
-    artifact_manifest_path: str | None = FLUX2_KLEIN_COMPONENT_MANIFEST_PATH
-    model_snapshot_path: str | None = FLUX2_KLEIN_COMPONENT_SNAPSHOT_PATH
-    transformer_artifact_repository: str | None = FLUX2_KLEIN_TRANSFORMER_REPOSITORY
-    transformer_artifact_revision: str | None = FLUX2_KLEIN_TRANSFORMER_REVISION
-    transformer_artifact_manifest_path: str | None = FLUX2_KLEIN_TRANSFORMER_MANIFEST_PATH
-    transformer_gguf_path: str | None = FLUX2_KLEIN_TRANSFORMER_PATH
-    text_encoder_artifact_repository: str | None = FLUX2_KLEIN_TEXT_ENCODER_REPOSITORY
-    text_encoder_artifact_revision: str | None = FLUX2_KLEIN_TEXT_ENCODER_REVISION
-    text_encoder_artifact_manifest_path: str | None = FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_PATH
-    text_encoder_gguf_path: str | None = FLUX2_KLEIN_TEXT_ENCODER_PATH
-    weellm_revision: str | None = WEELLM_REVISION
+    artifact_repository: str | None
+    artifact_revision: str | None
+    artifact_manifest_path: str | None
+    model_snapshot_path: str | None
+    transformer_artifact_repository: str | None
+    transformer_artifact_revision: str | None
+    transformer_artifact_manifest_path: str | None
+    transformer_gguf_path: str | None
+    text_encoder_artifact_repository: str | None
+    text_encoder_artifact_revision: str | None
+    text_encoder_artifact_manifest_path: str | None
+    text_encoder_gguf_path: str | None
+    weellm_revision: str | None
     # Qwen-Image-2.1-only component and inference settings; null for every other backend.
-    qwen_image: QwenImageRouteSettings | None = None
+    qwen_image: QwenImageRouteSettings | None
     # Protocol-bound: white mask pixels mark the edit region on the Images Edit wire, so
     # mask polarity is not a profile value.
-    dtype: Literal["float32", "float16", "bfloat16"] | None = None
-    allow_tf32: StrictBool = False
-    weights_variant: Literal["fp16", "none"] | None = None
-    artifact_manifest_sha256: str | None = None
-    source_min_side: StrictInt | None = Field(default=64, ge=8)
-    source_max_side: StrictInt | None = Field(default=1_536, ge=8)
-    source_max_pixels: StrictInt | None = Field(default=1_048_576, ge=64)
-    source_size_multiple: StrictInt | None = Field(default=16, ge=1)
+    dtype: Literal["float32", "float16", "bfloat16"] | None
+    allow_tf32: StrictBool
+    weights_variant: Literal["fp16", "none"] | None
+    artifact_manifest_sha256: str | None
+    source_min_side: StrictInt | None = Field(ge=8)
+    source_max_side: StrictInt | None = Field(ge=8)
+    source_max_pixels: StrictInt | None = Field(ge=64)
+    source_size_multiple: StrictInt | None = Field(ge=1)
     reference_max_aspect_error: StrictFloat = Field(gt=0, lt=1)
-    inference_steps: StrictInt | None = Field(default=4, ge=1)
-    guidance_scale: StrictFloat | None = Field(default=8.0, ge=0, allow_inf_nan=False)
-    strength: StrictFloat | None = Field(default=0.99, gt=0, lt=1)
-    enable_model_cpu_offload: StrictBool | None = False
-    enable_vae_tiling: StrictBool | None = True
-    enable_vae_slicing: StrictBool | None = True
-    weellm_prefetch: StrictBool | None = False
+    inference_steps: StrictInt | None = Field(ge=1)
+    guidance_scale: StrictFloat | None = Field(ge=0, allow_inf_nan=False)
+    strength: StrictFloat | None = Field(gt=0, lt=1)
+    enable_model_cpu_offload: StrictBool | None
+    enable_vae_tiling: StrictBool | None
+    enable_vae_slicing: StrictBool | None
+    weellm_prefetch: StrictBool | None
     # WeeLLM ``cache_to_ram``: hold the full safetensors shards in host RAM. True loads
     # only when ``resources.ram_budget_bytes`` covers those shards on disk; the worker
     # measures them and refuses otherwise (``resources.weellm_ram_cache_fits``, decision 369).
-    weellm_cache_to_ram: StrictBool | None = False
+    weellm_cache_to_ram: StrictBool | None
     # B3 (decisions 364, 366): device, GPU ids, workers, CPU threads, the per-worker VRAM
     # budget and reserve, the per-worker RAM budget, share, cap and lifecycle; null on an
     # external listener, ``gpu_lease`` null on the CPU. The VRAM budget is allocator-level and
@@ -2825,15 +2822,15 @@ class LocalEditorSettings(FrozenConfigModel):
     resources: ResourceSettings | None
     gpu_lease: GpuLeaseSettings | None
     # Deadline of the bounded host-memory and nvidia-smi probe (no source ceiling, 315).
-    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0)
-    max_image_bytes: StrictInt = Field(default=16_777_216, ge=1)
-    max_image_pixels: StrictInt = Field(default=16_777_216, ge=1)
-    max_request_body_bytes: StrictInt = Field(default=67_108_864, ge=1)
-    reference_evaluation_enabled: StrictBool = False
-    reference_hard_limit: StrictInt = Field(default=0, ge=0)
-    reference_soft_limit: StrictInt = Field(default=0, ge=0)
-    reference_overflow_mode: Literal["strict", "warning"] = "strict"
-    max_total_reference_pixels: StrictInt = Field(default=1, ge=1)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0)
+    max_image_bytes: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_request_body_bytes: StrictInt = Field(ge=1)
+    reference_evaluation_enabled: StrictBool
+    reference_hard_limit: StrictInt = Field(ge=0)
+    reference_soft_limit: StrictInt = Field(ge=0)
+    reference_overflow_mode: Literal["strict", "warning"]
+    max_total_reference_pixels: StrictInt = Field(ge=1)
     # R2 WP12-B2c decision 59: the largest single reference a managed FLUX.2 Klein
     # reference listener admits. A larger one is refused with ``reference_too_large`` and
     # never resized by the provider. Required key with no default; null on every other
@@ -2844,8 +2841,8 @@ class LocalEditorSettings(FrozenConfigModel):
     # ``per_reference`` the managed adapter installs its pinned-file-bound per-reference
     # preprocessing; under ``one_size`` the listener refuses a differing size.
     reference_size_policy: ReferenceSizePolicy | None = Field()
-    max_output_bytes: StrictInt = Field(default=16_777_216, ge=1)
-    max_prompt_characters: StrictInt = Field(default=16_384, ge=1_024)
+    max_output_bytes: StrictInt = Field(ge=1)
+    max_prompt_characters: StrictInt = Field(ge=1_024)
     # R3-A1: an optional negative prompt sent on every call of a managed SDXL
     # inpainting listener. Null or an empty string sends none, so the pipeline keeps
     # its zero negative embeddings (the earlier behaviour). Any other listener
@@ -2856,26 +2853,24 @@ class LocalEditorSettings(FrozenConfigModel):
         default=None, max_length=SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS
     )
     # At least 2 for a micro-batch listener, exactly 1 for ``capacity_one`` (validator).
-    max_queue_depth: StrictInt | None = Field(default=16, ge=1)
-    max_batch_size: StrictInt | None = Field(default=2, ge=1)
-    max_concurrent_requests: StrictInt = Field(default=2, ge=1)
-    batch_window_milliseconds: StrictInt | None = Field(default=10, ge=0)
-    request_deadline_seconds: StrictFloat = Field(default=300.0, gt=0, allow_inf_nan=False)
+    max_queue_depth: StrictInt | None = Field(ge=1)
+    max_batch_size: StrictInt | None = Field(ge=1)
+    max_concurrent_requests: StrictInt = Field(ge=1)
+    batch_window_milliseconds: StrictInt | None = Field(ge=0)
+    request_deadline_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Spawn-to-ready budget of one transient editor worker for this route. Every
     # profile declares it (``require_explicit_profile``); external routes use null.
-    worker_startup_timeout_seconds: StrictFloat | None = Field(
-        default=None, gt=0, allow_inf_nan=False
-    )
-    worker_shutdown_seconds: StrictFloat | None = Field(default=5.0, gt=0, allow_inf_nan=False)
-    worker_kill_seconds: StrictFloat | None = Field(default=5.0, gt=0, allow_inf_nan=False)
-    worker_max_frame_bytes: StrictInt | None = Field(default=134_217_728, ge=1, le=UINT32_MAX)
+    worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_shutdown_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_kill_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_max_frame_bytes: StrictInt | None = Field(ge=1, le=UINT32_MAX)
     # R3 POLICY (320): ``resources.lifecycle.unload: warm`` keeps a managed SDXL compute child
     # resident for ``idle_timeout_seconds`` under this approved block. Required key (315);
     # null on an external listener. FLUX and Qwen cores are single-use, so they refuse a warm
     # pool (``validate_editor_warm_pool``).
     warm_pool: WarmPoolSettings | None
     # Every profile declares ``service`` explicitly (``require_explicit_profile``).
-    service: ManagedServiceApiSettings | None = None
+    service: ManagedServiceApiSettings | None
     # R2 WP12-A2: the served ``POST /v1/images/edits`` endpoint; null serves none.
     images_generations: GenerationSettings | FluxGenerationSettings | None = Field(
         default=None, exclude_if=lambda v: v is None
@@ -5147,7 +5142,8 @@ class VlmDiagnosticSettings(SqliteSettings):
     enabled: StrictBool
     purpose: Literal["evaluation_only"]
     data_boundary: Literal["third_party"]
-    provider: Literal["gemini_developer_api"]
+    # A registry key (``method_registry``): the one diagnostic client in this build.
+    provider: DiagnosticProvider
     # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
     model: StrictStr
     thinking_level: Literal["minimal", "low", "medium", "high"]
@@ -5328,6 +5324,8 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     tls_ca_bundle_file: str | None
     capability_evidence_path: str | None
     capability_evidence_sha256: str | None
+    # Protocol-bound wire value: the client decodes float vectors only (``openai_embeddings``),
+    # so a second format needs a decoder, not a profile choice.
     encoding_format: Literal["float"] | None
     max_response_bytes: StrictInt | None = Field(default=None, ge=1)
     # External only (null when managed): the SDK retry count, a required profile value
@@ -5517,7 +5515,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 class KnowledgeIndexSettings(FrozenConfigModel):
     snapshot_path: str
     build_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    lexical_backend: Literal["sqlite_fts5"]
+    # Registry keys (``method_registry``): the implementation is a profile choice among the
+    # registered ones; each profile names today's value.
+    lexical_backend: LexicalBackend
     # Required, no default: the indexed text form changes retrieval quality and is bound
     # into the snapshot, the persisted manifest and the threshold-set digest (N076).
     text_projection: TextProjection
@@ -5527,8 +5527,8 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     lexical_form: LexicalForm
     lexical_column_weights: dict[LexicalColumn, StrictFloat]
     rights_class_uses: dict[str, frozenset[RightsClassUse]]
-    dense_backend: Literal["exact_cosine"]
-    fusion_algorithm: Literal["weighted_sum_v1"]
+    dense_backend: DenseBackend
+    fusion_algorithm: FusionAlgorithm
     lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
     dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
     candidate_limit: StrictInt = Field(ge=20, le=SQLITE_COUNT_LIMIT_MAX)
@@ -8977,14 +8977,13 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
     never proves that two words name unrelated objects (N056 invariant 2).
     """
 
-    # Language codes of the attested prompts (decision 148 starts with ``en``; the profile value
-    # stays ``[en]``). Each code must have rows in ``configs/languages/keyword_gate.json``
-    # whenever the profile loader has configured the language data root. The English script
-    # allowlist of the clause checklist is a separate safety-bound gate: a language whose text
-    # falls outside it still reviews.
-    supported_languages: tuple[Annotated[str, Field(pattern=r"^[a-z]{2,3}$")], ...] = Field(
-        min_length=1
-    )
+    # Language tags of the attested prompts (decision 462: any RFC 5646 well-formed tag, no
+    # registry in source; committed profiles say ``[en]``). A tag is stored case-folded and must
+    # have rows keyed by that exact tag in ``configs/languages/keyword_gate.json`` whenever the
+    # profile loader has configured the language data root (no fallback from ``pt-br`` to
+    # ``pt``). The English script allowlist of the clause checklist is a separate safety-bound
+    # gate: a language whose text falls outside it still reviews.
+    supported_languages: tuple[LanguageTag, ...] = Field(min_length=1)
     veto_hypernyms: tuple[SemanticHypernymRelation, ...] = Field(max_length=SEMANTIC_MAX_HYPERNYMS)
     veto_synonyms: tuple[tuple[str, ...], ...] = Field(max_length=SEMANTIC_MAX_SYNONYM_GROUPS)
 
@@ -9027,7 +9026,10 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
             known = active_keyword_gate_tables().languages
             unknown = [code for code in self.supported_languages if code not in known]
             if unknown:
-                raise ValueError(f"supported languages {unknown} have no keyword gate rows")
+                raise ValueError(
+                    f"supported languages {unknown} have no keyword gate rows "
+                    "keyed by that exact tag"
+                )
         canonical: dict[str, str] = {}
         for group in self.veto_synonyms:
             for term in group:

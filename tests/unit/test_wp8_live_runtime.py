@@ -1013,6 +1013,30 @@ def test_release_compares_host_and_device_memory_with_tolerances() -> None:
     assert host_only.returned and host_only.gpu_used_delta_mib is None
 
 
+@pytest.mark.parametrize(
+    "after_devices",
+    [
+        ((0, 1_000 * MIB), (1, 500 * MIB), (2, 0)),
+        ((0, 1_000 * MIB), (7, 500 * MIB)),
+        ((0, 1_000 * MIB),),
+        ((1_024, 1_000 * MIB), (1, 500 * MIB)),
+    ],
+    ids=["extra-device", "other-device", "missing-device", "index-outside-the-probed-set"],
+)
+def test_a_released_device_outside_the_probed_set_is_never_returned(
+    after_devices: tuple[tuple[int, int], ...],
+) -> None:
+    # The real integrity check of ``ReleaseEvidence.devices`` (no index ceiling on the record):
+    # the device set after the job must equal the set probed before it.
+    settings_ = example_resources()
+    before = sample(40, (0, 1_000 * MIB), (1, 500 * MIB))
+    check = verify_release(
+        SampleProbe(sample(40, *after_devices)), before, settings_, FakeClock().clock
+    )
+    assert not check.returned
+    assert check.gpu_used_delta_mib is None and check.devices == ()
+
+
 def test_non_default_resource_polls_and_release_tolerances_apply() -> None:
     settings_ = example_resources(
         minimum_free_host_ram_bytes=16 * GIB,
