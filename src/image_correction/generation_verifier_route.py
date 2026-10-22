@@ -86,9 +86,9 @@ class VerifierJobRecord:
     # One closed entry per call that ended in a ``VisualVerifierError`` (request id, code and the
     # closed reason behind it); never the exception message or any image bytes.
     failures: list[dict[str, str]] = field(default_factory=list)
-    # The local route's per-image transfer entries (stage, call id, original and transfer size
+    # The per-image transfer entries of both routes (stage, call id, original and transfer size
     # and sha256), read lazily from ``transfers`` for each request the job verified; the cloud
-    # route's equivalent is the Claude receipt ``images`` manifest.
+    # route's entries come from the Claude receipt ``images`` manifest.
     transfers: ImageTransferLog | None = field(default=None, repr=False, compare=False)
     request_ids: list[str] = field(default_factory=list, repr=False, compare=False)
 
@@ -262,6 +262,7 @@ class ClaudeArmGenerationVerifierSource:
         self._controller = controller
         self._manifest = manifest
         self._settings = settings
+        self._transfers = ImageTransferLog()
 
     def new_record(self) -> VerifierJobRecord:
         verifier = self._settings.verifier
@@ -271,6 +272,7 @@ class ClaudeArmGenerationVerifierSource:
             VERIFIER_ROUTE_PRIMARY_CLOUD,
             arm_id=self._settings.arm_id,
             window_decision=self._settings.authorizing_decision,
+            transfers=self._transfers,
         )
 
     @asynccontextmanager
@@ -301,6 +303,7 @@ class ClaudeArmGenerationVerifierSource:
             escalation=ClaudeVisualEscalationBinding(
                 self._controller, job_id, CLAUDE_PRIMARY_VLM_TRIGGER, CLAUDE_PRIMARY_VERIFY_ROLE
             ),
+            transfers=self._transfers,
         )
         try:
             verifier = VisualVerifier(

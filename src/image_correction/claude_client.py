@@ -12,7 +12,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
@@ -50,11 +50,17 @@ from image_correction.claude_settings import (
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.image_transfer import (
+    IMAGE_TRANSFER_MULTIFRAME,
+    IMAGE_TRANSFER_OVERSIZED,
     IMAGE_TRANSFER_UNFITTABLE,
     ImageTransferError,
+    ImageTransferRecord,
     ImageTransferSettings,
     encode_png,
     fit_decoded,
+    fit_total,
+    oriented_size,
+    to_eight_bit,
 )
 from image_correction.immutables import deep_freeze
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
@@ -404,6 +410,26 @@ class ClaudeStageCompletion[T]:
     receipt: Mapping[str, object]
 
 
+def transfer_entries(manifests: Sequence[Mapping[str, object]]) -> list[dict[str, Any]]:
+    """The receipt image manifests as job-record entries (the fields of the local route)."""
+
+    return [
+        {
+            "image_id": item["image_id"],
+            "original_sha256": item["original_sha256"],
+            "original_bytes": item["original_bytes"],
+            "original_width": item["original_width"],
+            "original_height": item["original_height"],
+            "transfer_sha256": item["transfer_sha256"],
+            "transfer_bytes": item["bytes"],
+            "transfer_width": item["width"],
+            "transfer_height": item["height"],
+            "transfer_scaled": item["transfer_scaled"],
+        }
+        for item in manifests
+    ]
+
+
 def _canonical(value: object) -> bytes:
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
@@ -419,20 +445,22 @@ def _normalise_image(
     spatial_evidence: bool = False,
 ) -> tuple[dict[str, object], dict[str, object]]:
     # Decode-safety bound (artifact-bound: the documented maximum edge). The original's byte
-    # size is not refused here: the transfer fit below brings its PNG derivative under the
-    # profile's bound, and the original bytes are bounded by ``max_total_image_bytes``.
+    # size is not refused anywhere before the fit: the fit below brings its PNG derivative under
+    # the profile bound, and the transfer bytes are bounded by ``max_total_image_bytes``.
     if max(image.width, image.height) > model.max_image_edge:
         raise ClaudeImageTransferError(
             "Claude image exceeds the snapshot edge limit", code=IMAGE_TRANSFER_UNFITTABLE
         )
     try:
         with Image.open(io.BytesIO(image.data)) as opened:
-            if (
-                opened.format != _MEDIA_FORMATS[image.media_type]
-                or getattr(opened, "n_frames", 1) != 1
-            ):
+            if opened.format != _MEDIA_FORMATS[image.media_type]:
                 raise ClaudeSetupError(
                     "Claude image format or geometry does not match its manifest"
+                )
+            if getattr(opened, "n_frames", 1) != 1:
+                raise ClaudeImageTransferError(
+                    "Claude image has several frames and would be cut to the first",
+                    code=IMAGE_TRANSFER_MULTIFRAME,
                 )
             exif = opened.getexif()
             orientation = exif.get(274, 1)  # Protocol-bound EXIF orientation tag/default.
@@ -441,9 +469,7 @@ def _normalise_image(
             if spatial_evidence and orientation != 1:
                 raise ClaudeSpatialEvidenceError()
             encoded_width, encoded_height = opened.size
-            oriented_geometry = (
-                (encoded_height, encoded_width) if orientation in (5, 6, 7, 8) else opened.size
-            )
+            oriented_geometry = oriented_size(opened.size, orientation)
             # Existing source registries can declare displayed EXIF geometry.
             # Both conventions bind the same bytes; only planner context may use it.
             permitted_geometry = {opened.size}
@@ -452,28 +478,34 @@ def _normalise_image(
             if (image.width, image.height) not in permitted_geometry:
                 raise ClaudeSetupError("Claude image geometry does not match its manifest")
             with ImageOps.exif_transpose(opened) as oriented:
+                # High-bit-depth samples are rescaled by value range (never clipped).
+                narrowed = to_eight_bit(oriented)
                 output_mode = (
                     "RGBA"
-                    if "A" in oriented.getbands() or "transparency" in oriented.info
+                    if "A" in narrowed.getbands() or "transparency" in oriented.info
                     else "RGB"
                 )
                 icc = oriented.info.get("icc_profile")
-                if icc:
-                    if not isinstance(icc, bytes):
-                        raise ValueError("Claude ICC profile is invalid")
-                    with io.BytesIO(icc) as profile_stream:
-                        source_profile = ImageCms.ImageCmsProfile(profile_stream)
-                        transformed = ImageCms.profileToProfile(
-                            oriented,
-                            source_profile,
-                            ImageCms.createProfile("sRGB"),
-                            outputMode=output_mode,
-                        )
-                    if transformed is None:
-                        raise ValueError("Claude ICC transformation failed")
-                    normalized = transformed
-                else:
-                    normalized = oriented.convert(output_mode)
+                try:
+                    if icc:
+                        if not isinstance(icc, bytes):
+                            raise ValueError("Claude ICC profile is invalid")
+                        with io.BytesIO(icc) as profile_stream:
+                            source_profile = ImageCms.ImageCmsProfile(profile_stream)
+                            transformed = ImageCms.profileToProfile(
+                                narrowed,
+                                source_profile,
+                                ImageCms.createProfile("sRGB"),
+                                outputMode=output_mode,
+                            )
+                        if transformed is None:
+                            raise ValueError("Claude ICC transformation failed")
+                        normalized = transformed
+                    else:
+                        normalized = narrowed.convert(output_mode)
+                finally:
+                    if narrowed is not oriented:
+                        narrowed.close()
                 try:
                     # Lossless PNG derivative (alpha kept); a uniform downscale only when the
                     # profile's byte or edge bound needs it, never a crop or an upscale.
@@ -496,13 +528,11 @@ def _normalise_image(
         raise ClaudeImageTransferError(
             "Claude image cannot be fitted to the transfer bound", code=error.code
         ) from None
-    except (
-        OSError,
-        ValueError,
-        UnidentifiedImageError,
-        Image.DecompressionBombError,
-        ImageCms.PyCMSError,
-    ):
+    except Image.DecompressionBombError:
+        raise ClaudeImageTransferError(
+            "Claude image declares more pixels than can be decoded", code=IMAGE_TRANSFER_OVERSIZED
+        ) from None
+    except (OSError, ValueError, UnidentifiedImageError, ImageCms.PyCMSError):
         raise ClaudeSetupError("Claude image could not be decoded safely") from None
     # Integrity check of the fit against the documented limits (the profile is validated
     # against the same snapshot, so this only fires on a defect).
@@ -515,18 +545,22 @@ def _normalise_image(
         or 4 * ((len(data) + 2) // 3) > model.max_base64_image_bytes
     ):
         raise ClaudeSetupError("Claude normalized image exceeds the snapshot limits")
+    # The one record both routes build: the original is in the oriented (displayed) frame.
+    record = ImageTransferRecord.of(image.data, oriented_geometry, data, (width, height))
     manifest: dict[str, object] = {
         "label": image.label,
         "image_id": image.image_id,
         "original_sha256": image.sha256,
-        "transfer_sha256": hashlib.sha256(data).hexdigest(),
+        "transfer_sha256": record.transfer_sha256,
         "width": width,
         "height": height,
         "original_media_type": image.media_type,
-        "original_width": encoded_width,
-        "original_height": encoded_height,
-        "original_bytes": len(image.data),
-        "transfer_scaled": (width, height) != oriented_geometry,
+        "original_width": record.original_width,
+        "original_height": record.original_height,
+        "encoded_width": encoded_width,
+        "encoded_height": encoded_height,
+        "original_bytes": record.original_bytes,
+        "transfer_scaled": record.scaled,
         "declared_width": image.width,
         "declared_height": image.height,
         "exif_orientation": orientation,
@@ -615,32 +649,53 @@ class ClaudeStageClient:
             or len({image.image_id for image in request.images}) != len(request.images)
         ):
             raise ClaudeSetupError("Claude stage inputs are invalid")
-        if sum(len(image.data) for image in request.images) > self.settings.max_total_image_bytes:
-            raise ClaudeSetupError("Claude original image bytes exceed the configured budget")
         if (
             len(request.system_text.encode()) + len(request.user_text.encode())
             > self.settings.max_prompt_bytes
         ):
             raise ClaudeSetupError("Claude prompt exceeds the configured byte budget")
         projected = project_claude_response_schema(request.schema)
-        blocks: list[dict[str, object]] = []
-        manifests: list[dict[str, object]] = []
-        for image in request.images:
-            block, manifest = _normalise_image(
+        spatial = request.role in {"audit", "verification", "verification_primary", "count"}
+        fitted = [
+            _normalise_image(
                 image,
                 model,
                 self.settings.image_transfer,
                 len(request.images),
-                spatial_evidence=request.role
-                in {"audit", "verification", "verification_primary", "count"},
+                spatial_evidence=spatial,
             )
+            for image in request.images
+        ]
+
+        def refit(index: int, share: int) -> tuple[dict[str, object], dict[str, object]]:
+            try:
+                return _normalise_image(
+                    request.images[index],
+                    model,
+                    self.settings.image_transfer.model_copy(update={"max_transfer_bytes": share}),
+                    len(request.images),
+                    spatial_evidence=spatial,
+                )
+            except ClaudeImageTransferError as error:
+                raise ImageTransferError("share unfittable", code=error.code) from None
+
+        # The total bound is on the transfer bytes: a set over it is scaled down, image by image.
+        try:
+            fitted = fit_total(
+                fitted,
+                size_of=lambda item: cast(int, item[1]["bytes"]),
+                refit=refit,
+                budget=self.settings.max_total_image_bytes,
+            )
+        except ImageTransferError as error:
+            raise ClaudeImageTransferError(
+                "Claude images cannot be fitted to the total transfer bound", code=error.code
+            ) from None
+        blocks: list[dict[str, object]] = []
+        manifests: list[dict[str, object]] = []
+        for image, (block, manifest) in zip(request.images, fitted, strict=True):
             blocks.extend(({"type": "text", "text": f"IMAGE_LABEL: {image.label}"}, block))
             manifests.append(manifest)
-        if (
-            sum(cast(int, image["bytes"]) for image in manifests)
-            > self.settings.max_total_image_bytes
-        ):
-            raise ClaudeSetupError("Claude transfer image bytes exceed the configured budget")
         blocks.append({"type": "text", "text": request.user_text})
         system: object = request.system_text
         if self.settings.prompt_cache == "system":

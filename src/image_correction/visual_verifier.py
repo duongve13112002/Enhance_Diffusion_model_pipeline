@@ -40,6 +40,7 @@ from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_transfer import IMAGE_TRANSFER_CODES
 from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.observation_verify import (
     COUNT_SYSTEM_TEXT,
@@ -638,19 +639,9 @@ class VisualVerifierSettings(VerificationModel):
     timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
     max_prompt_bytes: StrictInt = Field(default=294_912, ge=1, le=1_048_576)
-    max_image_bytes: StrictInt = Field(default=32 * 1024 * 1024, ge=1, le=134_217_728)
-    max_total_image_bytes: StrictInt = Field(
-        default=128 * 1024 * 1024,
-        ge=1,
-        le=536_870_912,
-    )
+    # No original-byte budget lives here: the bytes that count are the fitted transfer bytes,
+    # bounded by the provider client after the transfer fit (``image_transfer``).
     max_images: StrictInt = Field(default=66, ge=2, le=66)
-
-    @model_validator(mode="after")
-    def validate_image_budgets(self) -> Self:
-        if self.max_total_image_bytes < self.max_image_bytes:
-            raise ValueError("total image budget cannot be smaller than the per-image budget")
-        return self
 
     @model_validator(mode="after")
     def validate_provider_revision(self) -> Self:
@@ -924,8 +915,6 @@ class VisualVerifier:
                     )
                 spatial_images.append(image)
             for spatial in spatial_images:
-                if len(spatial.data) > self._settings.max_image_bytes:
-                    raise ClaudeSetupError("Claude spatial image bytes exceed their bound")
                 refuse_noncanonical_spatial_exif(spatial.data)
         except ClaudeSpatialEvidenceError as error:
             raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
@@ -968,10 +957,19 @@ class VisualVerifier:
                 "Visual verification exceeded its deadline.",
             ) from error
         except Exception as error:
+            reason = failure_reason(error)
+            if reason in IMAGE_TRANSFER_CODES:
+                # A local client refused to send an image it could not fit: a property of the
+                # input, not of the verifier, so it is not an outage and never escalates.
+                raise VisualVerifierError(
+                    "visual_image_transfer_refused",
+                    "A verification image could not be fitted to the transfer bound.",
+                    reason=reason,
+                ) from None
             raise VisualVerifierError(
                 "visual_verifier_unavailable",
                 "Visual verification service is unavailable.",
-                reason=failure_reason(error),
+                reason=reason,
             ) from error
         return call, raw
 
@@ -987,19 +985,6 @@ class VisualVerifier:
             raise VisualVerifierError(
                 "visual_image_count_exceeded",
                 "Visual verification image count exceeds its budget.",
-            )
-        total_image_bytes = 0
-        for image in images:
-            if image.byte_count > self._settings.max_image_bytes:
-                raise VisualVerifierError(
-                    "visual_image_too_large",
-                    "A visual verification image exceeds its byte budget.",
-                )
-            total_image_bytes += image.byte_count
-        if total_image_bytes > self._settings.max_total_image_bytes:
-            raise VisualVerifierError(
-                "visual_image_budget_exceeded",
-                "Visual verification images exceed the total byte budget.",
             )
         return images
 

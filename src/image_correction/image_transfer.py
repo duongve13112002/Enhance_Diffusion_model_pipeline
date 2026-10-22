@@ -22,11 +22,12 @@ from __future__ import annotations
 import hashlib
 import io
 import math
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from threading import Lock
 from typing import Any, Final, Self
 
+import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import (
     BaseModel,
@@ -40,6 +41,35 @@ from pydantic import (
 # Closed refusal codes (protocol-bound vocabulary of a refused transfer).
 IMAGE_TRANSFER_UNFITTABLE: Final = "image_transfer_unfittable"
 IMAGE_TRANSFER_UNDECODABLE: Final = "image_transfer_undecodable"
+# More than one frame would have to be cut to the first one to be re-encoded.
+IMAGE_TRANSFER_MULTIFRAME: Final = "image_transfer_multiframe"
+# A pixel mode with no defined 8-bit mapping (``I``, ``F``): converting it would clip.
+IMAGE_TRANSFER_UNSUPPORTED_MODE: Final = "image_transfer_unsupported_mode"
+# A header that declares more pixels than the decoder admits (decompression bomb).
+IMAGE_TRANSFER_OVERSIZED: Final = "image_transfer_oversized"
+# Every image fits alone but the set cannot be brought under the total bound.
+IMAGE_TRANSFER_TOTAL_UNFITTABLE: Final = "image_transfer_total_unfittable"
+# The closed vocabulary of a refused transfer: an input property, never a model failure, so it
+# never feeds a paid escalation (decision 456 6).
+IMAGE_TRANSFER_CODES: Final = frozenset(
+    {
+        IMAGE_TRANSFER_UNFITTABLE,
+        IMAGE_TRANSFER_UNDECODABLE,
+        IMAGE_TRANSFER_MULTIFRAME,
+        IMAGE_TRANSFER_UNSUPPORTED_MODE,
+        IMAGE_TRANSFER_OVERSIZED,
+        IMAGE_TRANSFER_TOTAL_UNFITTABLE,
+    }
+)
+# Safety-bound memory guard for reading one image file from disk (the ceiling of the profile
+# schema for one image): a read bound, not a transfer bound; the transfer fit has its own.
+MAX_SOURCE_READ_BYTES: Final = 134_217_728
+# Protocol-bound: the nominal range of a 16-bit sample and of its 8-bit target.
+_SIXTEEN_BIT_MAX: Final = 65_535
+_EIGHT_BIT_MAX: Final = 255
+# Protocol-bound EXIF orientation tag and the orientations that swap the axes.
+EXIF_ORIENTATION_TAG: Final = 274
+_AXIS_SWAPPING_ORIENTATIONS: Final = frozenset({5, 6, 7, 8})
 # Lossless PNG container setting (protocol-bound): it changes only the compressed bytes,
 # never a decoded pixel, and is fixed so the transfer digest is reproducible.
 PNG_COMPRESS_LEVEL: Final = 6
@@ -95,6 +125,27 @@ class ImageTransferRecord:
     transfer_bytes: int
     transfer_width: int
     transfer_height: int
+
+    @classmethod
+    def of(
+        cls,
+        original: bytes,
+        original_size: tuple[int, int],
+        transfer: bytes,
+        transfer_size: tuple[int, int],
+    ) -> Self:
+        """The record of one transfer; ``original_size`` is in the oriented (displayed) frame."""
+
+        return cls(
+            hashlib.sha256(original).hexdigest(),
+            len(original),
+            original_size[0],
+            original_size[1],
+            hashlib.sha256(transfer).hexdigest(),
+            len(transfer),
+            transfer_size[0],
+            transfer_size[1],
+        )
 
     @property
     def scaled(self) -> bool:
@@ -184,6 +235,77 @@ def encode_png(image: Image.Image, *, icc_profile: bytes | None = None) -> bytes
         return output.getvalue()
 
 
+def applied_orientation(exif: Mapping[int, Any]) -> int:
+    """The EXIF orientation a decoder applies: 1 for an absent or invalid value."""
+
+    value = exif.get(EXIF_ORIENTATION_TAG, 1)
+    return value if type(value) is int and value in range(1, 9) else 1
+
+
+def oriented_size(size: tuple[int, int], orientation: int) -> tuple[int, int]:
+    """The displayed size of an encoded image: the frame both routes record the original in."""
+
+    width, height = size
+    return (height, width) if orientation in _AXIS_SWAPPING_ORIENTATIONS else (width, height)
+
+
+def to_eight_bit(image: Image.Image) -> Image.Image:
+    """The image with 8-bit samples, scaled by value range; unchanged when it is not high-bit.
+
+    ``convert("RGB")`` clips a high-bit-depth sample to 255, which is not a uniform transform: a
+    near-black 16-bit image would come out mid-grey and a bright one saturated. ``I;16*`` has a
+    defined nominal range (0..65535), so it is rescaled linearly to 0..255 (rounded). ``I`` and
+    ``F`` have no nominal range, so any scale would be a guess: they are refused.
+    """
+
+    mode = image.mode
+    if mode.startswith("I;16"):
+        samples = np.asarray(image).astype(np.uint32)
+        scaled = (samples * _EIGHT_BIT_MAX + _SIXTEEN_BIT_MAX // 2) // _SIXTEEN_BIT_MAX
+        return Image.fromarray(scaled.astype(np.uint8), "L")
+    if mode in ("I", "F"):
+        raise ImageTransferError(
+            "image sample range is undefined for transfer", code=IMAGE_TRANSFER_UNSUPPORTED_MODE
+        )
+    return image
+
+
+def fit_total[T](
+    items: Sequence[T],
+    *,
+    size_of: Callable[[T], int],
+    refit: Callable[[int, int], T],
+    budget: int,
+    fixed_bytes: int = 0,
+) -> list[T]:
+    """Bring a fitted set under a total byte bound by scaling every too-large image uniformly.
+
+    Each image keeps its own uniform scale; none is dropped. Over the bound, every image larger
+    than an equal share of the room is refitted to that share (smaller ones keep their size and
+    leave their room unused), so the sum cannot exceed the bound. ``fixed_bytes`` is room taken by
+    images that cannot be refitted. If no share is feasible the set is refused with
+    ``image_transfer_total_unfittable``.
+    """
+
+    result = list(items)
+    if sum(size_of(item) for item in result) + fixed_bytes <= budget:
+        return result
+    share = (budget - fixed_bytes) // len(result) if result else 0
+    refused = ImageTransferError(
+        "images cannot be fitted to the total transfer bound",
+        code=IMAGE_TRANSFER_TOTAL_UNFITTABLE,
+    )
+    if share < 1:
+        raise refused
+    for index, item in enumerate(result):
+        if size_of(item) > share:
+            try:
+                result[index] = refit(index, share)
+            except ImageTransferError:
+                raise refused from None
+    return result
+
+
 def _scaled_size(
     width: int, height: int, edge: int, max_aspect_error: float
 ) -> tuple[int, int] | None:
@@ -262,38 +384,41 @@ def fit_encoded_image(
     recorded as 0x0: the bytes were never decoded); bytes that would need re-encoding must decode.
     """
 
-    original_sha256 = hashlib.sha256(data).hexdigest()
     cap = settings.max_edge_px if edge_cap is None else min(settings.max_edge_px, edge_cap)
     try:
         with Image.open(io.BytesIO(data)) as opened:
-            original_width, original_height = opened.size
-            if (
-                len(data) <= settings.max_transfer_bytes
-                and max(original_width, original_height) <= cap
-            ):
+            original_size = oriented_size(opened.size, applied_orientation(opened.getexif()))
+            if len(data) <= settings.max_transfer_bytes and max(original_size) <= cap:
                 return TransferredImage(
                     data,
                     media_type,
-                    original_width,
-                    original_height,
-                    ImageTransferRecord(
-                        original_sha256,
-                        len(data),
-                        original_width,
-                        original_height,
-                        original_sha256,
-                        len(data),
-                        original_width,
-                        original_height,
-                    ),
+                    original_size[0],
+                    original_size[1],
+                    ImageTransferRecord.of(data, original_size, data, original_size),
+                )
+            if getattr(opened, "n_frames", 1) != 1:
+                raise ImageTransferError(
+                    "image has several frames and would be cut to the first",
+                    code=IMAGE_TRANSFER_MULTIFRAME,
                 )
             icc = opened.info.get("icc_profile")
             icc_profile = icc if isinstance(icc, bytes) else None
             with ImageOps.exif_transpose(opened) as oriented:
-                has_alpha = "A" in oriented.getbands() or "transparency" in oriented.info
-                mode = "RGBA" if has_alpha else "RGB"
-                converted = oriented.convert(mode)
-    except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError):
+                narrowed = to_eight_bit(oriented)
+                try:
+                    has_alpha = "A" in narrowed.getbands() or "transparency" in oriented.info
+                    converted = narrowed.convert("RGBA" if has_alpha else "RGB")
+                finally:
+                    if narrowed is not oriented:
+                        narrowed.close()
+    except ImageTransferError:
+        raise
+    except Image.DecompressionBombError:
+        # A header that declares this many pixels is never passed on unread (a 0x0 record).
+        raise ImageTransferError(
+            "image declares more pixels than can be decoded", code=IMAGE_TRANSFER_OVERSIZED
+        ) from None
+    except (OSError, ValueError, UnidentifiedImageError):
         if len(data) <= settings.max_transfer_bytes:
             return TransferredImage(data, media_type, 0, 0, _opaque_record(data))
         raise ImageTransferError(
@@ -313,14 +438,5 @@ def fit_encoded_image(
         "image/png",
         fitted.width,
         fitted.height,
-        ImageTransferRecord(
-            original_sha256,
-            len(data),
-            original_width,
-            original_height,
-            hashlib.sha256(fitted.data).hexdigest(),
-            len(fitted.data),
-            fitted.width,
-            fitted.height,
-        ),
+        ImageTransferRecord.of(data, original_size, fitted.data, (fitted.width, fitted.height)),
     )

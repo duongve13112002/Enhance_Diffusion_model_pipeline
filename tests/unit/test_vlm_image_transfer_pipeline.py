@@ -214,7 +214,15 @@ async def test_a_generic_transport_failure_keeps_a_generic_reason_and_no_message
 @pytest.mark.asyncio
 async def test_a_local_client_code_is_kept_and_an_unsafe_code_is_not() -> None:
     kept = await refused(QwenClientError("image_transfer_unfittable", MARKER))
-    assert (kept.code, kept.reason) == ("visual_verifier_unavailable", "image_transfer_unfittable")
+    # An image refusal is an input property: its own code, outside the escalation allowlist.
+    assert (kept.code, kept.reason) == (
+        "visual_image_transfer_refused",
+        "image_transfer_unfittable",
+    )
+    assert local_verification_failed(None, kept) is None
+    other = await refused(QwenClientError("service_unavailable", MARKER))
+    assert (other.code, other.reason) == ("visual_verifier_unavailable", "service_unavailable")
+    assert local_verification_failed(None, other) is True
     unsafe = await refused(ClaudeImageTransferError("m", code=f"Bad Code {MARKER}"))
     assert (unsafe.code, unsafe.reason) == ("claude_request_refused", "transport_error")
     assert MARKER not in str(unsafe) + str(unsafe.reason)
@@ -297,10 +305,11 @@ def test_every_claude_and_local_wire_image_goes_through_the_transfer_fit() -> No
     callers = [
         function.name for function in claude if "_normalise_image" in _called_names(function)
     ]
-    assert callers == ["prepare"]
+    # ``refit`` is the joint-fit closure nested in ``prepare``.
+    assert callers == ["prepare", "refit"]
     assert "fit_decoded" in _called_names(next(f for f in claude if f.name == "_normalise_image"))
-    # Every local function that base64-encodes an image first calls ``_fit_wire_image``.
+    # Every local function that base64-encodes an image first fits the set.
     for function in _functions(src / "qwen_client.py"):
         names = _called_names(function)
         if "b64encode" in names:
-            assert "_fit_wire_image" in names, function.name
+            assert "_fit_wire_set" in names, function.name

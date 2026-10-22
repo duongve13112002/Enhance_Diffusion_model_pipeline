@@ -184,6 +184,66 @@ def test_exif_orientation_is_applied_when_an_image_is_re_encoded() -> None:
             data = output.getvalue()
     sent = fit_encoded_image(data, "image/jpeg", bound(max_transfer_bytes=30_000))
     assert sent.height > sent.width
+    # The record binds the original in the oriented (displayed) frame, so its aspect is derivable.
+    record = sent.record
+    assert (record.original_width, record.original_height) == (200, 300)
+    assert (record.transfer_width, record.transfer_height) == (sent.width, sent.height)
+    assert aspect_error((200, 300), (sent.width, sent.height)) <= 0.01
+    assert record.scaled is True and 0 < record.scale < 1
+
+
+def _mode_array(mode: str, width: int, height: int, seed: int) -> Image.Image:
+    rng = np.random.default_rng(seed)
+    if mode == "I;16":
+        values = rng.integers(0, 65_536, size=(height, width), dtype=np.uint16)
+        return Image.fromarray(values)
+    if mode == "P":
+        return noisy(width, height, seed).convert("P", palette=Image.Palette.ADAPTIVE, colors=64)
+    channels = {"L": 1, "LA": 2, "RGBA": 4, "CMYK": 4}[mode]
+    shape = (height, width) if channels == 1 else (height, width, channels)
+    return Image.fromarray(rng.integers(0, 256, size=shape, dtype=np.uint8), mode)
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    mode=st.sampled_from(["L", "LA", "P", "RGBA", "I;16", "CMYK"]),
+    orientation=st.integers(1, 8),
+    width=st.integers(8, 400),
+    height=st.integers(8, 400),
+    limit=st.integers(400, 40_000),
+    seed=st.integers(0, 3),
+)
+def test_every_mode_and_orientation_keeps_the_record_aspect_and_tone(
+    mode: str, orientation: int, width: int, height: int, limit: int, seed: int
+) -> None:
+    exif = Image.Exif()
+    exif[274] = orientation
+    # Only the admitted media types: PNG, and JPEG for CMYK (PNG cannot store it).
+    format_name = "JPEG" if mode == "CMYK" else "PNG"
+    with _mode_array(mode, width, height, seed) as image, io.BytesIO() as output:
+        image.save(output, format=format_name, exif=exif)
+        data = output.getvalue()
+    expected = (height, width) if orientation in (5, 6, 7, 8) else (width, height)
+    configured = bound(max_transfer_bytes=limit, min_edge_px=1, max_edge_px=1200)
+    try:
+        sent = fit_encoded_image(data, f"image/{format_name.lower()}", configured)
+    except ImageTransferError as error:
+        assert error.code == IMAGE_TRANSFER_UNFITTABLE
+        return
+    record = sent.record
+    assert (record.original_width, record.original_height) == expected
+    assert (record.transfer_width, record.transfer_height) == (sent.width, sent.height)
+    assert record.original_bytes == len(data) and record.transfer_bytes == len(sent.data)
+    if sent.data == data:
+        return  # Passed through unchanged: nothing was re-encoded or oriented.
+    assert len(sent.data) <= limit
+    assert aspect_error(expected, (sent.width, sent.height)) <= 0.01
+    with Image.open(io.BytesIO(sent.data)) as decoded:
+        assert decoded.size == (sent.width, sent.height)
+        assert ("A" in decoded.getbands()) == (mode in {"LA", "RGBA"})
+        if mode == "I;16":
+            # A value-range rescale, not a clip: the mean of a uniform 16-bit image stays mid-scale.
+            assert 100 <= float(np.asarray(decoded.convert("L")).mean()) <= 155
 
 
 @settings(max_examples=40, deadline=None)

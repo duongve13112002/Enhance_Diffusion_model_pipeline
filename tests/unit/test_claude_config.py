@@ -268,6 +268,8 @@ def test_committed_snapshot_model_coverage(tmp_path: Path, model: str) -> None:
         {"max_images": 601},
         {"max_total_image_bytes": 32000001},
         {"image_transfer": {**profile()["image_transfer"], "max_transfer_bytes": 8_000_000}},
+        # One byte over the base64 bound: 4 * ceil(7_500_001 / 3) = 10_000_004 > 10_000_000.
+        {"image_transfer": {**profile()["image_transfer"], "max_transfer_bytes": 7_500_001}},
         {"image_transfer": {**profile()["image_transfer"], "max_edge_px": 8001}},
         {"thinking_mode": "enabled", "thinking_budget_tokens": 1024},
         {"effort": "xhigh"},
@@ -280,6 +282,13 @@ def test_capability_mismatch_refuses_before_client_creation(
 ) -> None:
     with pytest.raises(ClaudeSetupError):
         client(tmp_path, configured=priced_settings(**change))
+
+
+def test_the_base64_bound_accepts_exactly_7_500_000_transfer_bytes(tmp_path: Path) -> None:
+    # 4 * ceil(7_500_000 / 3) = 10_000_000 is the documented base64 maximum (inclusive).
+    bounded = {**profile()["image_transfer"], "max_transfer_bytes": 7_500_000}
+    stage, _, _ = client(tmp_path, configured=priced_settings(image_transfer=bounded))
+    assert stage.settings.image_transfer.max_transfer_bytes == 7_500_000
 
 
 @pytest.mark.parametrize(

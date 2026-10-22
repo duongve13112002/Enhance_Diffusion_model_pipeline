@@ -38,7 +38,7 @@ from image_correction.editor_contracts import (
     RegionBinding,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
-from image_correction.image_transfer import ImageTransferLog
+from image_correction.image_transfer import IMAGE_TRANSFER_CODES, ImageTransferLog
 from image_correction.qwen_client import (
     InlineImageAttachment,
     ManagedQwenClientPool,
@@ -352,6 +352,10 @@ class QwenVisualVerifierTransport:
                 self._record(call, response)
             if error.code == "deadline_exceeded":
                 raise TimeoutError("Qwen visual verification timed out") from error
+            if error.code in IMAGE_TRANSFER_CODES:
+                # The closed refusal of an image that cannot be fitted: kept as it is so the
+                # verifier reports it as an input property, never as an outage.
+                raise
             raise VisualCompositionError(
                 "visual_qwen_failed", "Qwen visual verification failed."
             ) from error
@@ -847,8 +851,6 @@ def visual_verifier_settings_from_runtime(
             timeout_seconds=selection.timeout_seconds,
             max_response_bytes=claude.max_response_bytes,
             max_prompt_bytes=claude.max_prompt_bytes,
-            max_image_bytes=claude.max_total_image_bytes,
-            max_total_image_bytes=claude.max_total_image_bytes,
             max_images=claude.max_images,
         )
     if selection.provider_id == "qwen":
@@ -860,8 +862,6 @@ def visual_verifier_settings_from_runtime(
             protocol=selected_protocol,
             timeout_seconds=selection.timeout_seconds,
             max_response_bytes=vision.max_response_bytes,
-            max_image_bytes=vision.max_image_bytes,
-            max_total_image_bytes=vision.max_total_image_bytes,
         )
     raise ValueError("verification provider is not allowlisted")
 
@@ -995,8 +995,6 @@ def claude_verifier_settings_from_runtime(
         timeout_seconds=claude.request_timeout_seconds,
         max_response_bytes=claude.max_response_bytes,
         max_prompt_bytes=claude.max_prompt_bytes,
-        max_image_bytes=claude.max_total_image_bytes,
-        max_total_image_bytes=claude.max_total_image_bytes,
         max_images=claude.max_images,
     )
 

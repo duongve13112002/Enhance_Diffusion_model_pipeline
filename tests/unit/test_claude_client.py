@@ -754,7 +754,10 @@ def test_planner_context_accepts_displayed_exif_geometry_and_binds_both_conventi
     transport, budget, _ = client(tmp_path)
     _, receipt = transport.prepare(request(images=(supplied,)))
     record = receipt["images"][0]
-    assert (record["original_width"], record["original_height"]) == (8, 4)
+    # The original is recorded in the oriented (displayed) frame; the stored size is kept apart.
+    expected = (4, 8) if orientation in (5, 6, 7, 8) else (8, 4)
+    assert (record["original_width"], record["original_height"]) == expected
+    assert (record["encoded_width"], record["encoded_height"]) == (8, 4)
     assert (record["declared_width"], record["declared_height"]) == (
         supplied.width,
         supplied.height,
