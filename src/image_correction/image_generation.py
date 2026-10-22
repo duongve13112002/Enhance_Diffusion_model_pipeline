@@ -827,6 +827,16 @@ def _source_scope() -> tuple[tuple[Path, ...], dict[str, str]]:
         return _frozen_scope
 
 
+def freeze_source_scope() -> None:
+    """Compute the scope now (idempotent), so a service hashes the code it starts with.
+
+    A service entry point calls this before it serves or checks any evidence; a failed walk or
+    read raises as ``implementation_digest`` does and caches nothing.
+    """
+
+    _source_scope()
+
+
 def reset_source_scope_for_tests() -> None:
     """Test-only: drop the frozen scope so the next call recomputes it."""
 

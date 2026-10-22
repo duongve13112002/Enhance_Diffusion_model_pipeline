@@ -94,6 +94,7 @@ from .image_generation import (
     GenerationResult,
     GenerationSettings,
     GenerationWorkItem,
+    freeze_source_scope,
     generation_calls_response,
     limit_detail,
     normalize_generation_calls,
@@ -1933,6 +1934,10 @@ def create_editor_app(
         or service.capabilities.supports_pixel_exact
     ):
         raise ValueError("WeeLLM service requires its evidence-bound managed capability")
+    if images_generations is not None or flux_global_edit is not None:
+        # Decision 449: the served-code identity is taken at start, before any evidence check or
+        # request, whichever mode the settings are in.
+        freeze_source_scope()
 
     def bound_generation_deployment() -> dict[str, Any]:
         assert generation_deployment is not None

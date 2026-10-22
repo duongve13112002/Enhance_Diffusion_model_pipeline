@@ -156,8 +156,9 @@ class ArmAuthorization:
 # total", option A; PM answer: a separate window, window 439 keeps its own ceiling) is a fourth
 # window of 1000 in the same ledger, again a new key because the opened 439 window cannot be
 # widened. It covers the pc_r2 measurement (about 40 calls, first), the decision-446 rerun and any
-# run-439 remainder the PM re-registers under it with a new job manifest; the day cap of decision
-# 422 (the profile's max_calls_per_day) is unchanged and still sets the pacing.
+# run-439 remainder the PM re-registers under it with a new job manifest. The day caps are profile
+# values counted over the ledger's shared rolling 24 h, not a window property: decision 453 sets
+# them to 40 in the measurement overlay only; every other profile keeps its own.
 _ARM_LEDGER_PATH: Final = "runs/claude-provider/call-ledger.sqlite3"
 AUTHORIZED_ARM_WINDOWS: Final[Mapping[str, ArmAuthorization]] = MappingProxyType(
     {
