@@ -102,6 +102,11 @@ from image_correction.generation_prompt_budget import (
     build_generator_budget,
     gemini_prompt_limit,
 )
+from image_correction.generation_prompt_composition import (
+    ROSTER_LINEAGE_KEY,
+    compose_prompt,
+    roster_basis,
+)
 from image_correction.generation_reference_verification import (
     ReferenceVerificationResult,
     ReferenceVerifierError,
@@ -832,7 +837,7 @@ class ProductionGenerationStages:
         )
 
         def compose(candidate: str) -> str:
-            return f"{candidate}\n{roster_text}" if roster_text else candidate
+            return compose_prompt(candidate, roster_text)
 
         enhanced: str | None = None
         lineage: dict[str, Any] = {"mode": "off"}
@@ -931,6 +936,9 @@ class ProductionGenerationStages:
                 caps.append("roster_over_budget")
                 lineage["roster_refusal"] = refusal
         final = compose(candidate) if send else candidate
+        # Evidence for a reader that recomputes the composition (the run preflight): the
+        # references whose roster `final` carries, none when it is the bare candidate.
+        lineage[ROSTER_LINEAGE_KEY] = roster_basis(references if send else (), binding.roster_style)
         # The plain or enhanced candidate is the last text no check covered: measure what the
         # generator receives, and fail the job when it would be truncated or rejected.
         lineage["prompt_budget"] = {

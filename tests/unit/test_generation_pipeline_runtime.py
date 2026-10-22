@@ -36,6 +36,7 @@ from image_correction.generation_pipeline_runtime import (
 )
 from image_correction.generation_planning import GenerationPlanningError
 from image_correction.generation_prompt_budget import PromptBudgetError
+from image_correction.generation_prompt_composition import compose_prompt, recompute_roster
 from image_correction.generation_registry import GeminiGeneratorSettings, GenerationCall
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.prompt_enhancement import EnhancementResult
@@ -604,6 +605,63 @@ async def test_ft12_a_roster_over_the_generator_budget_drops_the_references_and_
     outcome = await built.prepare_prompt(context(long_prompt), tags_plan(), records, images)
     assert not outcome.send_references and outcome.generator_prompt == long_prompt
     assert outcome.cap_reasons == ("roster_over_budget",)
+
+
+@pytest.mark.asyncio
+async def test_the_lineage_records_the_roster_basis_that_reproduces_the_generator_prompt() -> None:
+    built, _, _ = stages()
+    records, images = references_and_images()
+    outcome = await built.prepare_prompt(context(), tags_plan(), records, images)
+    assert outcome.lineage["roster"] == {
+        "style": "image_n",
+        "sent": [
+            {"reference_asset_id": "asset-1", "subject": "hat1"},
+            {"reference_asset_id": "asset-2", "subject": "hat2"},
+        ],
+    }
+    ids, text = recompute_roster(outcome.lineage["roster"])
+    assert ids == ("asset-1", "asset-2")
+    assert compose_prompt(PROMPT_TAGS, text) == outcome.generator_prompt
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_with_a_reference_is_the_plain_prompt_plus_the_roster() -> None:
+    # The smoke req-gen-08 shape: the rewrite fell back, the plain prompt was used, and the
+    # roster was still appended because a reference was sent.
+    enhancer = FakeEnhancer(result=EnhancementResult(None, {"reason": "candidate_x"}))
+    built, _, _ = stages(enhancer=enhancer)
+    records, images = references_and_images(1)
+    outcome = await built.prepare_prompt(context(), tags_plan(), records, images)
+    assert outcome.enhanced_prompt is None and outcome.send_references
+    assert "enhancement_unavailable" in outcome.cap_reasons
+    _, text = recompute_roster(outcome.lineage["roster"])
+    assert compose_prompt(PROMPT_TAGS, text) == outcome.generator_prompt != PROMPT_TAGS
+
+
+@pytest.mark.parametrize(
+    "prompt", ["entity:hat, put it in image 2", "entity:hat, " + "word " * 505]
+)
+@pytest.mark.asyncio
+async def test_references_that_are_not_sent_leave_an_empty_roster_record(prompt: str) -> None:
+    built, _, _ = stages()
+    records, images = references_and_images()
+    outcome = await built.prepare_prompt(context(prompt), tags_plan(), records, images)
+    assert not outcome.send_references and outcome.generator_prompt == prompt
+    assert outcome.lineage["roster"] == {"style": "image_n", "sent": []}
+
+
+@pytest.mark.asyncio
+async def test_a_qwen_generator_records_its_own_roster_style() -> None:
+    settings = enabled_references(pipeline_settings(), "qwen-image-2.1")
+    settings = settings.model_copy(update={"default_generator": "qwen-image-2.1"})
+    built, _, _ = stages(settings=settings)
+    records, images = references_and_images(1)
+    outcome = await built.prepare_prompt(
+        context(generator="qwen-image-2.1"), tags_plan(), records, images
+    )
+    assert outcome.lineage["roster"]["style"] == "qwen_angle"
+    _, text = recompute_roster(outcome.lineage["roster"])
+    assert compose_prompt(PROMPT_TAGS, text) == outcome.generator_prompt
 
 
 # ``None``: an enhancer that did not measure the composed prompt is never trusted to fit.
