@@ -439,7 +439,7 @@ async def test_an_arm_verification_is_labelled_counted_in_the_window_and_recorde
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("decision", "ceiling"), [("429", 60), ("439", 300)])
+@pytest.mark.parametrize(("decision", "ceiling"), [("429", 60), ("439", 300), ("451", 1000)])
 async def test_a_later_decision_is_its_own_window_beside_412(
     project_tmp: Path, decision: str, ceiling: int
 ) -> None:
@@ -459,7 +459,9 @@ async def test_a_later_decision_is_its_own_window_beside_412(
     assert store.arm_window_status("412") is None
 
 
-@pytest.mark.parametrize(("decision", "ceiling"), [("412", 60), ("429", 60), ("439", 300)])
+@pytest.mark.parametrize(
+    ("decision", "ceiling"), [("412", 60), ("429", 60), ("439", 300), ("451", 1000)]
+)
 def test_a_window_is_accepted_up_to_its_registry_ceiling_and_refused_above_it(
     decision: str, ceiling: int
 ) -> None:
@@ -1121,7 +1123,8 @@ def test_the_tracked_overlay_pins_a_manifest_of_its_own_decision() -> None:
         assert json.loads(data)["authorizing_decision"] == arm["authorizing_decision"], path.name
         assert hashlib.sha256(data).hexdigest() == arm["job_manifest_sha256"], path.name
         checked += 1
-    assert checked == 2  # the arm overlay (412) and the verifier overlay (439)
+    # The arm overlay (412), the verifier overlay (439) and the measurement overlay (451).
+    assert checked == 3
 
 
 def test_claude_arm_verifier_source_from_settings_composes_the_tracked_overlay(

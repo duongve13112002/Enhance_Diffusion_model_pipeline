@@ -23,8 +23,10 @@
 # - pool_concurrency: parallel pool requests (the pool route only reads the catalogue); 1 keeps
 #   them sequential. stage_seconds must still hold ceil(max_keywords / pool_concurrency) pool
 #   requests plus max_calls_per_job Claude calls.
-# - reply_excerpt_bytes: byte cap of the redacted reply excerpt a reply_invalid keyword keeps with
-#   its closed failure code (see the main overlay).
+# - reply_excerpt_bytes 16384 (decision 452, measurement mode): byte cap of the redacted reply
+#   excerpt a reply_invalid keyword keeps with its closed failure code. The main overlay (run
+#   439) keeps 512; here a reply is kept whole up to 16 KiB so that the real length and cause of a
+#   truncated or invalid reply can be read. It only sizes evidence.
 #
 # The rerun uses new job ids (a job that already holds route-A ledger rows is skipped as
 # resumed_job); see docs/generation-pipeline.md. Any paid run needs the user's per-run go.
@@ -38,4 +40,5 @@ generation_pipeline:
       context_max_characters: 400
       missing_context: keyword_only
       pool_concurrency: 1
-      reply_excerpt_bytes: 512
+      # Decision 452: measurement mode (the main overlay stays at 512).
+      reply_excerpt_bytes: 16384

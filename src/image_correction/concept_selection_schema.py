@@ -51,6 +51,20 @@ from image_correction.route_a_credential_shape import credential_shaped
 # Protocol-bound: the evidence class written to the job record; the arm is never Qwen evidence.
 EVIDENCE_CLASS: Final = "experimental_claude_route_a"
 ROUTE_PRIMARY_CLOUD: Final = "primary_cloud"
+# Decision 450: the provider is a profile value, not a property of the stage. ``claude-api`` is the
+# metered cloud arm (window, ledger, USD guard); ``vlm-role`` is a configured VLM role of the
+# profile's ``vlm`` selection (any OpenAI-compatible model: a local Qwen today, a larger one later).
+# The route vocabulary is the verifier route's (``local`` / ``primary_cloud``); a local record has
+# no arm, window or arm role. Neither class is ever R-261 Qwen 2B primary evidence.
+EVIDENCE_CLASS_LOCAL: Final = "experimental_local_route_a"
+ROUTE_LOCAL: Final = "local"
+PROVIDER_CLAUDE: Final = "claude-api"
+PROVIDER_VLM_ROLE: Final = "vlm-role"
+PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_VLM_ROLE)
+# Protocol-bound: the VLM stage roles a ``vlm-role`` provider implements (their client
+# configuration is used as the role defines it; ``verification`` has no call identity and
+# ``prompt_enhancer`` overrides the request budget, so neither is a selection stage).
+LOCAL_VLM_STAGES: Final = ("planner", "concept_cards")
 
 # Protocol-bound closed outcome codes of a keyword's selection. ``picked`` is the only code that
 # yields a pick; ``binding_refused`` is set after the freeze when the knowledge service refused
@@ -71,6 +85,10 @@ USD_BUDGET_EXHAUSTED: Final = "usd_budget_exhausted"
 CLAUDE_ERROR: Final = "claude_error"
 CLAUDE_TIMEOUT: Final = "claude_timeout"
 CLAUDE_REFUSAL: Final = "claude_refusal"
+# The neutral failures of a non-Claude provider (a transport failure, a deadline): the ``claude_*``
+# codes stay the Claude provider's, so a reader never sees a local failure named after a cloud one.
+PROVIDER_ERROR: Final = "provider_error"
+PROVIDER_TIMEOUT: Final = "provider_timeout"
 REPLY_INVALID: Final = "reply_invalid"
 MODEL_UNVERIFIED: Final = "model_unverified"
 SETUP_REFUSED: Final = "setup_refused"
@@ -107,6 +125,8 @@ OUTCOMES: Final = (
     CLAUDE_ERROR,
     CLAUDE_TIMEOUT,
     CLAUDE_REFUSAL,
+    PROVIDER_ERROR,
+    PROVIDER_TIMEOUT,
     REPLY_INVALID,
     MODEL_UNVERIFIED,
     SETUP_REFUSED,
@@ -169,6 +189,9 @@ REPLY_PROVIDER_CODES: Final = (
     "text_block_invalid",
     "credential_in_reply",
     "http200_unreadable",
+    # An OpenAI-compatible reply carrying reasoning text the profile did not enable, or the
+    # reasoning field of another runtime (the local client refuses both).
+    "reasoning_unexpected",
 )
 # The client could say nothing about the cause (a test double, a provider failure without a code).
 REPLY_UNCLASSIFIED: Final = "response_unclassified"
@@ -337,14 +360,16 @@ class ConceptSelectionRecord(_Model):
     """The full ``record["concept_selection"]`` block of a job whose stage ran."""
 
     label: StrictStr
-    evidence_class: Literal["experimental_claude_route_a"]
+    evidence_class: Literal["experimental_claude_route_a", "experimental_local_route_a"]
     qwen_2b_evidence: Literal[False]
-    route: Literal["primary_cloud"]
+    route: Literal["primary_cloud", "local"]
     provider_id: StrictStr
     model_id: StrictStr
-    arm_id: StrictStr
-    window_decision: StrictStr
-    arm_role: StrictStr
+    # The arm, window and arm role exist only on the metered Claude provider (``None`` on a local
+    # one, as on the verifier's local route).
+    arm_id: StrictStr | None
+    window_decision: StrictStr | None
+    arm_role: StrictStr | None
     prompt_id: StrictStr
     prompt_sha256: StrictStr
     parser_version: StrictStr
@@ -367,6 +392,9 @@ class ConceptSelectionRecord(_Model):
     pool_concurrency: Annotated[StrictInt, Field(ge=1)] | None = None
     # The profile's byte cap of a reply excerpt (version 2; a failure excerpt never exceeds it).
     reply_excerpt_bytes: Annotated[StrictInt, Field(ge=0)] | None = None
+    # Decision 450: the VLM role a ``vlm-role`` provider served the calls through (``None`` on the
+    # Claude provider, and on every record written before the field existed).
+    vlm_stage: StrictStr | None = None
 
     @model_validator(mode="after")
     def validate_calls(self) -> Self:
@@ -374,8 +402,32 @@ class ConceptSelectionRecord(_Model):
             raise ValueError("calls_ok cannot exceed calls_dispatched")
         if self.refusal is not None and self.refusal not in OUTCOMES:
             raise ValueError("unknown refusal code")
+        self._validate_provider()
         self._validate_version()
         return self
+
+    def _validate_provider(self) -> None:
+        """The provider decides the whole metered/unmetered shape: no mixed record parses."""
+
+        arm = (self.arm_id, self.window_decision, self.arm_role)
+        if self.provider_id == PROVIDER_CLAUDE:
+            if (
+                self.evidence_class != EVIDENCE_CLASS
+                or self.route != ROUTE_PRIMARY_CLOUD
+                or any(item is None for item in arm)
+                or self.vlm_stage is not None
+            ):
+                raise ValueError("a Claude route-A record names its arm and no VLM role")
+        elif self.provider_id == PROVIDER_VLM_ROLE:
+            if (
+                self.evidence_class != EVIDENCE_CLASS_LOCAL
+                or self.route != ROUTE_LOCAL
+                or any(item is not None for item in arm)
+                or not self.vlm_stage
+            ):
+                raise ValueError("a local route-A record names its VLM role and no arm")
+        else:
+            raise ValueError("unknown route-A provider")
 
     def _validate_version(self) -> None:
         profile = (
@@ -420,16 +472,22 @@ class StageFailureRecord(_Model):
     """The block of a job whose stage failed or overran before it left a record."""
 
     label: StrictStr
-    evidence_class: Literal["experimental_claude_route_a"]
+    evidence_class: Literal["experimental_claude_route_a", "experimental_local_route_a"]
     qwen_2b_evidence: StrictBool
-    arm_role: StrictStr
-    window_decision: StrictStr
+    arm_role: StrictStr | None
+    window_decision: StrictStr | None
     stage_outcome: Literal["stage_timeout", "stage_error"]
 
     @model_validator(mode="after")
     def validate_label(self) -> Self:
         if self.qwen_2b_evidence is not False:
             raise ValueError("a route-A record is never Qwen 2B evidence")
+        has_arm = self.arm_role is not None and self.window_decision is not None
+        has_none = self.arm_role is None and self.window_decision is None
+        if (self.evidence_class == EVIDENCE_CLASS and not has_arm) or (
+            self.evidence_class == EVIDENCE_CLASS_LOCAL and not has_none
+        ):
+            raise ValueError("a failure block names an arm exactly when its provider is metered")
         return self
 
 
@@ -483,10 +541,12 @@ __all__ = [
     "CONTEXT_UNAVAILABLE",
     "CONTEXT_UNAVAILABLE_KEYWORD_ONLY",
     "EVIDENCE_CLASS",
+    "EVIDENCE_CLASS_LOCAL",
     "JOB_CAP",
     "JOB_NOT_REGISTERED",
     "KEYWORD_KEYS",
     "LEDGER_REFUSED",
+    "LOCAL_VLM_STAGES",
     "MAX_RECORD_ASSETS",
     "MAX_RECORD_ROWS",
     "MAX_RECORD_TEXT",
@@ -507,6 +567,11 @@ __all__ = [
     "POOL_FAILED",
     "POOL_TOO_LARGE",
     "POOL_UNAVAILABLE",
+    "PROVIDERS",
+    "PROVIDER_CLAUDE",
+    "PROVIDER_ERROR",
+    "PROVIDER_TIMEOUT",
+    "PROVIDER_VLM_ROLE",
     "RECORD_KEYS",
     "RECORD_VERSION_1",
     "RECORD_VERSION_2",
@@ -517,6 +582,7 @@ __all__ = [
     "REPLY_SCHEMA_FIELDS",
     "REPLY_UNCLASSIFIED",
     "RESUMED_JOB",
+    "ROUTE_LOCAL",
     "ROUTE_PRIMARY_CLOUD",
     "SETUP_REFUSED",
     "STAGE_ERROR",

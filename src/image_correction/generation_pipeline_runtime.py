@@ -38,7 +38,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -46,6 +46,7 @@ from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_settings import CLAUDE_PROVIDER_ID
+from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.config import (
     GenerationPipelineSettings,
     RequirementPlannerSettings,
@@ -175,6 +176,9 @@ from image_correction.requirement_planner import (
 )
 from image_correction.route_a_evidence import RouteAPick
 from image_correction.visual_verifier import VisualVerifier
+
+if TYPE_CHECKING:
+    from image_correction.route_a_provider import SelectionProvider
 
 # Protocol-bound: the generator families of the enhancer templates and roster styles.
 FAMILY_FLUX2 = "flux2"
@@ -1211,6 +1215,8 @@ class ProductionGenerationStages:
             self._concept_records.pop(job_id, None)
         if self._enhancer is not None:
             await self._enhancer.close()
+        if self._concept_stage is not None:
+            await self._concept_stage.close()
 
     async def aclose(self) -> None:
         for clients in self._clients.values():
@@ -1218,6 +1224,8 @@ class ProductionGenerationStages:
         self._clients.clear()
         if self._enhancer is not None:
             await self._enhancer.close()
+        if self._concept_stage is not None:
+            await self._concept_stage.close()
 
 
 def merged_generation_step(
@@ -1356,7 +1364,9 @@ def build_production_stages(
         )
 
     concept_stage = concept_selection_stage_from_settings(
-        resolved, ledger=getattr(requirement_runtime, "claude_call_ledger", None)
+        resolved,
+        ledger=getattr(requirement_runtime, "claude_call_ledger", None),
+        managed_clients=managed,
     )
 
     def clients(generator_id: str) -> GeneratorClients:
@@ -1418,27 +1428,37 @@ def build_production_stages(
 
 
 def concept_selection_stage_from_settings(
-    resolved: ResolvedRuntimeSettings, *, ledger: ClaudeCallLedger | None
+    resolved: ResolvedRuntimeSettings,
+    *,
+    ledger: ClaudeCallLedger | None,
+    managed_clients: Any = None,
+    pool_client: Callable[[], Any] | None = None,
+    observe: Callable[[SelectionProvider], SelectionProvider] | None = None,
 ) -> ConceptSelectionStage | None:
     """The experimental route-A stage of a profile that carries ``retrieval.concept_selection``.
+
+    ``pool_client`` and ``observe`` are the measurement harness's seams (``scripts/r3_e2e/
+    pcr2_measure.py``): a labelled replay of frozen pools instead of the knowledge service, and a
+    wrapper that records what the provider returned. Production passes neither.
 
     None when the block is absent (route A off: nothing is composed, read or sent). Inert: no
     credential is read and nothing is sent here; a profile that does not admit the arm role, or a
     missing shared ledger, fails the composition (never a silent skip, never an unwindowed path).
+    The provider is the profile's (decision 450): ``claude-api`` composes the metered arm,
+    ``vlm-role`` leases the profile's own VLM role (``managed_clients`` is the shared managed
+    pool of the planner when that role is managed).
     """
 
-    from image_correction.auto_reference_client import knowledge_bearer_authorization
     from image_correction.claude_arm_manifest import load_arm_job_manifest
     from image_correction.claude_capabilities import ClaudeSetupError
     from image_correction.claude_client import official_claude_client
     from image_correction.claude_escalation import escalation_controller_from_settings
     from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE
-    from image_correction.concept_pool_client import KnowledgeConceptPoolClient
-    from image_correction.config import (
-        outbound_ca_forbidden_secret_root,
-        project_service_secret_loader,
+    from image_correction.concept_selection_schema import PROVIDER_CLAUDE
+    from image_correction.route_a_provider import (
+        ClaudeSelectionProvider,
+        vlm_role_provider_from_settings,
     )
-    from image_correction.outbound_tls import resolve_ca_bundle
     from image_correction.route_a_reply_capture import capturing_client_factory
 
     settings = resolved.settings
@@ -1447,21 +1467,66 @@ def concept_selection_stage_from_settings(
     selection = None if pipeline is None else pipeline.retrieval.concept_selection
     if pipeline is None or selection is None:
         return None
-    knowledge = pipeline.retrieval.knowledge
-    if claude is None or ledger is None or knowledge is None:
-        raise ClaudeSetupError(
-            "the route-A concept pick needs the Claude profile, its ledger and the knowledge client"
+    if pipeline.retrieval.knowledge is None:
+        raise ClaudeSetupError("the route-A concept pick needs the knowledge client")
+    provider: SelectionProvider | None = None
+    controller = None
+    if selection.provider_id != PROVIDER_CLAUDE:
+        provider = vlm_role_provider_from_settings(
+            resolved, selection, managed_clients=managed_clients
         )
-    # The wrapper keeps the raw reply of a failed call for the evidence (route_a_reply_capture); the
-    # client itself, the transport and the ledger are the ones every Claude role uses.
-    controller = escalation_controller_from_settings(
-        resolved,
-        CLAUDE_CONCEPT_SELECT_ROLE,
-        client_factory=capturing_client_factory(official_claude_client, claude.model_id),
-        ledger=ledger,
+    else:
+        if claude is None or ledger is None:
+            raise ClaudeSetupError(
+                "the route-A concept pick needs the Claude profile, its ledger and the "
+                "knowledge client"
+            )
+        # The wrapper keeps the raw reply of a failed call for the evidence
+        # (route_a_reply_capture); the client itself, the transport and the ledger are the ones
+        # every Claude role uses.
+        controller = escalation_controller_from_settings(
+            resolved,
+            CLAUDE_CONCEPT_SELECT_ROLE,
+            client_factory=capturing_client_factory(official_claude_client, claude.model_id),
+            ledger=ledger,
+        )
+        if controller is None:
+            raise ClaudeSetupError("the route-A concept pick is not enabled by the profile")
+
+    pools = pool_client if pool_client is not None else concept_pool_client_factory(resolved)
+    if provider is None:
+        assert claude is not None and controller is not None
+        provider = ClaudeSelectionProvider(
+            settings=selection,
+            controller=controller,
+            manifest=load_arm_job_manifest(
+                resolved.project_paths, claude.escalation.primary_vlm_arm
+            ),
+        )
+    if observe is not None:
+        provider = observe(provider)
+    return ConceptSelectionStage(settings=selection, provider=provider, pool_client=pools)
+
+
+def concept_pool_client_factory(
+    resolved: ResolvedRuntimeSettings,
+) -> Callable[[], KnowledgeConceptPoolClient]:
+    """The knowledge ``concept-pool-v1`` client of the profile, built per call (the key is read
+    only then, by project Python, and handed straight to the client)."""
+
+    from image_correction.auto_reference_client import knowledge_bearer_authorization
+    from image_correction.claude_capabilities import ClaudeSetupError
+    from image_correction.config import (
+        outbound_ca_forbidden_secret_root,
+        project_service_secret_loader,
     )
-    if controller is None:
-        raise ClaudeSetupError("the route-A concept pick is not enabled by the profile")
+    from image_correction.outbound_tls import resolve_ca_bundle
+
+    pipeline = resolved.settings.generation_pipeline
+    selection = None if pipeline is None else pipeline.retrieval.concept_selection
+    knowledge = None if pipeline is None else pipeline.retrieval.knowledge
+    if selection is None or knowledge is None:
+        raise ClaudeSetupError("the route-A concept pick needs the knowledge client")
 
     def pool_client() -> KnowledgeConceptPoolClient:
         secret = project_service_secret_loader(resolved).load(knowledge.api_key_file)
@@ -1478,12 +1543,7 @@ def concept_selection_stage_from_settings(
             max_response_bytes=selection.max_pool_response_bytes,
         )
 
-    return ConceptSelectionStage(
-        settings=selection,
-        controller=controller,
-        manifest=load_arm_job_manifest(resolved.project_paths, claude.escalation.primary_vlm_arm),
-        pool_client=pool_client,
-    )
+    return pool_client
 
 
 def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountGate:

@@ -26,6 +26,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
@@ -33,13 +34,7 @@ from typing import TYPE_CHECKING, Any, Final
 from image_correction.claude_arm_manifest import ArmJobManifest
 from image_correction.claude_call_ledger import ClaudeLedgerError
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_client import ClaudeStageRequest
-from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
-from image_correction.claude_settings import (
-    CLAUDE_CONCEPT_SELECT_ROLE,
-    CLAUDE_PRIMARY_VLM_TRIGGER,
-    CLAUDE_PROVIDER_ID,
-)
+from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.concept_pool_client import ConceptPoolClientError, KnowledgeConceptPoolClient
 from image_correction.concept_pool_contracts import (
     CONCEPT_POOL_CONTRACT_VERSION,
@@ -67,6 +62,7 @@ from image_correction.concept_selection_schema import (
     CONTEXT_UNAVAILABLE,
     CONTEXT_UNAVAILABLE_KEYWORD_ONLY,
     EVIDENCE_CLASS,
+    EVIDENCE_CLASS_LOCAL,
     JOB_CAP,
     JOB_NOT_REGISTERED,
     LEDGER_REFUSED,
@@ -84,10 +80,13 @@ from image_correction.concept_selection_schema import (
     POOL_FAILED,
     POOL_TOO_LARGE,
     POOL_UNAVAILABLE,
+    PROVIDER_ERROR,
+    PROVIDER_TIMEOUT,
     RECORD_VERSION_2,
     REPLY_INVALID,
     REPLY_UNCLASSIFIED,
     RESUMED_JOB,
+    ROUTE_LOCAL,
     ROUTE_PRIMARY_CLOUD,
     SETUP_REFUSED,
     STAGE_ERROR,
@@ -99,7 +98,6 @@ from image_correction.concept_selection_schema import (
 from image_correction.prompt_segments import PromptSegment
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
-from image_correction.resources import run_non_abandonable_thread
 from image_correction.route_a_context import (
     NO_SOURCE_TEXT,
     ContextFailure,
@@ -108,7 +106,13 @@ from image_correction.route_a_context import (
     segments_of,
 )
 from image_correction.route_a_evidence import RouteAPick
-from image_correction.route_a_reply_capture import CREDENTIAL_IN_REPLY, ReplyCapture, capturing
+from image_correction.route_a_provider import (
+    ClaudeSelectionProvider,
+    SelectionProvider,
+    SelectionRequest,
+    SelectionSetupError,
+)
+from image_correction.route_a_reply_capture import CREDENTIAL_IN_REPLY, ReplyCapture
 from image_correction.route_a_reply_failure import reply_failure_row
 from image_correction.secrets import SecretLoadError
 
@@ -116,10 +120,9 @@ if TYPE_CHECKING:
     from image_correction.config import GenerationConceptSelectionSettings
     from image_correction.generation_references import GenerationKeyword, GenerationReferenceBundle
 
-# Protocol-bound: the ledger call-id prefix (one call per job and keyword; no repair exists).
-_CALL_PREFIX: Final = "claude-concept-select"
-# Protocol-bound: the manifest job mode of a generation job.
-_ARM_GENERATION_MODE: Final = "generate"
+# Protocol-bound detail of a keyword that took no call because the provider's session (a leased VLM
+# server) could not be opened.
+SESSION_FAILED: Final = "provider_session_failed"
 
 _LEDGER_REFUSALS: Final = {
     PlannerEscalationFailureCode.BUDGET_EXHAUSTED: BUDGET_EXHAUSTED,
@@ -239,9 +242,10 @@ class ConceptSelectionJobRecord:
     label: str
     provider_id: str
     model_id: str
-    arm_id: str
-    window_decision: str
-    arm_role: str
+    # The window of a metered provider (``None``: an unmetered provider has no arm).
+    arm_id: str | None
+    window_decision: str | None
+    arm_role: str | None
     prompt_id: str
     prompt_sha256: str
     pick_relations: tuple[str, ...]
@@ -252,6 +256,8 @@ class ConceptSelectionJobRecord:
     missing_context: str
     pool_concurrency: int
     reply_excerpt_bytes: int
+    # The VLM role a ``vlm-role`` provider served the calls through (``None`` on Claude).
+    vlm_stage: str | None = None
     calls_dispatched: int = 0
     calls_ok: int = 0
     ledger_calls: int | None = None
@@ -265,11 +271,12 @@ class ConceptSelectionJobRecord:
         return None
 
     def as_record(self) -> dict[str, Any]:
+        local = self.vlm_stage is not None
         record: dict[str, Any] = {
             "label": self.label,
-            "evidence_class": EVIDENCE_CLASS,
+            "evidence_class": EVIDENCE_CLASS_LOCAL if local else EVIDENCE_CLASS,
             "qwen_2b_evidence": False,
-            "route": ROUTE_PRIMARY_CLOUD,
+            "route": ROUTE_LOCAL if local else ROUTE_PRIMARY_CLOUD,
             "provider_id": self.provider_id,
             "model_id": self.model_id,
             "arm_id": self.arm_id,
@@ -293,33 +300,40 @@ class ConceptSelectionJobRecord:
             "pool_concurrency": self.pool_concurrency,
             "reply_excerpt_bytes": self.reply_excerpt_bytes,
         }
+        if local:
+            # Only a local record names its role; the Claude record keeps run 439's exact keys.
+            record["vlm_stage"] = self.vlm_stage
         if self.refusal is not None:
             record["refusal"] = self.refusal
         return record
 
 
 class ConceptSelectionStage:
-    """The route-A stage of one deployment: pool client, arm controller, manifest and prompt."""
+    """The route-A stage of one deployment: pool client, provider and prompt.
+
+    The provider (decision 450) is the profile's choice: pass ``provider`` directly, or the Claude
+    ``controller`` and ``manifest`` of the metered arm (the pre-seam call, kept for run 439).
+    """
 
     def __init__(
         self,
         *,
         settings: GenerationConceptSelectionSettings,
-        controller: ClaudeEscalationController,
-        manifest: ArmJobManifest,
         pool_client: Callable[[], KnowledgeConceptPoolClient],
+        provider: SelectionProvider | None = None,
+        controller: ClaudeEscalationController | None = None,
+        manifest: ArmJobManifest | None = None,
     ) -> None:
-        if not controller.allows(CLAUDE_CONCEPT_SELECT_ROLE):
-            raise ClaudeSetupError("the route-A concept pick is not enabled by the Claude profile")
-        arm = controller.arm_admission()
-        if (
-            manifest.authorizing_decision != arm.authorizing_decision
-            or settings.window_key != arm.authorizing_decision
-            or settings.arm_role != CLAUDE_CONCEPT_SELECT_ROLE
-            or settings.provider_id != CLAUDE_PROVIDER_ID
-            or settings.model_id != controller.model_id
-        ):
-            raise ClaudeSetupError("the route-A settings name another window, role or model")
+        if provider is None:
+            if controller is None or manifest is None:
+                raise ClaudeSetupError("the route-A stage needs a provider")
+            provider = ClaudeSelectionProvider(
+                settings=settings, controller=controller, manifest=manifest
+            )
+        elif controller is not None or manifest is not None:
+            raise ClaudeSetupError("the route-A stage takes a provider or an arm, not both")
+        if settings.provider_id != provider.provider_id or settings.model_id != provider.model_id:
+            raise ClaudeSetupError("the route-A settings name another provider or model")
         if settings.repair_attempts != 0:
             # Capability-bound: the stage has no repair call, so a value above 0 would be ignored.
             raise ClaudeSetupError("the route-A stage implements no repair call")
@@ -327,25 +341,31 @@ class ConceptSelectionStage:
             settings.prompt_id, settings.prompt_sha256, settings.pick_relations
         )
         self._settings = settings
-        self._controller = controller
-        self._manifest = manifest
-        self._arm_id = arm.arm_id
-        self._decision = arm.authorizing_decision
+        self._provider = provider
         self._pool_client = pool_client
 
     @property
     def prompt(self) -> SelectionPrompt:
         return self._prompt
 
+    async def close(self) -> None:
+        """Drain the provider's cancellation cleanup (a leased VLM server); a no-op for Claude."""
+
+        closer = getattr(self._provider, "close", None)
+        if closer is not None:
+            await closer()
+
     def new_record(self) -> ConceptSelectionJobRecord:
         settings = self._settings
+        arm = self._provider.arm
         return ConceptSelectionJobRecord(
             label=settings.label,
             provider_id=settings.provider_id,
             model_id=settings.model_id,
-            arm_id=self._arm_id,
-            window_decision=self._decision,
-            arm_role=settings.arm_role,
+            arm_id=None if arm is None else arm.arm_id,
+            window_decision=None if arm is None else arm.window_decision,
+            arm_role=None if arm is None else arm.arm_role,
+            vlm_stage=self._provider.vlm_stage,
             prompt_id=self._prompt.prompt_id,
             prompt_sha256=self._prompt.sha256,
             pick_relations=self._pick_relations,
@@ -377,13 +397,9 @@ class ConceptSelectionStage:
         """
 
         picks: dict[str, ConceptPick] = {}
-        refusal: str | None = None
-        if allow_cloud is not True:
-            refusal = CLOUD_NOT_ALLOWED
-        elif not self._manifest.admits(
-            mode=_ARM_GENERATION_MODE, original_sha256=original_prompt_sha256
-        ):
-            refusal = JOB_NOT_REGISTERED
+        refusal = self._provider.admission_refusal(
+            allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256
+        )
         if refusal is not None:
             # Before any pool request, ledger access or transport: nothing is reserved or sent.
             return self._refuse(record, keywords, refusal)
@@ -406,18 +422,28 @@ class ConceptSelectionStage:
                 rows.append((keyword, row))
             pools = await self._fetch_pools(job_id, rows)
             segments: dict[str, tuple[PromptSegment, ...] | ContextFailure] = {}
-            for index, pool in self._spend_order(rows, pools):
-                keyword, row = rows[index]
-                try:
-                    pick = await self._select_keyword(
-                        job_id, keyword, row, record, pool, sources, segments
-                    )
-                except Exception:
-                    # A bug or an unforeseen failure of one keyword never reaches the pipeline.
-                    row.outcome = STAGE_ERROR
-                    pick = None
-                if pick is not None:
-                    picks[keyword.requirement_id] = pick
+            order = self._spend_order(rows, pools)
+            # One provider session holds the calls of the job together (a leased VLM server is
+            # started once and released when they end; the Claude provider holds nothing). A job
+            # with nothing to call opens none.
+            async with AsyncExitStack() as stack:
+                opened = await self._open_session(stack, bool(order))
+                for index, pool in order:
+                    keyword, row = rows[index]
+                    if not opened:
+                        row.outcome, row.detail = SETUP_REFUSED, SESSION_FAILED
+                        continue
+                    try:
+                        pick = await self._select_keyword(
+                            job_id, keyword, row, record, pool, sources, segments
+                        )
+                    except Exception:
+                        # A bug or an unforeseen failure of one keyword never reaches the
+                        # pipeline.
+                        row.outcome = STAGE_ERROR
+                        pick = None
+                    if pick is not None:
+                        picks[keyword.requirement_id] = pick
         except BaseException:
             # An overrun, a job cancel or an unforeseen failure drops every pick (the pipeline
             # retrieves without any), so no row may still claim one.
@@ -441,18 +467,24 @@ class ConceptSelectionStage:
         return ConceptSelection({})
 
     async def _reservations(self, job_id: str) -> int | None:
-        """The ledger's count of the job's route-A reservations (``None``: unreadable)."""
+        """The provider's count of the job's route-A calls: the ledger's reservations for the
+        metered arm, the provider's own tally otherwise (``None``: unreadable)."""
 
+        return await self._provider.reservations(job_id)
+
+    async def _open_session(self, stack: AsyncExitStack, needed: bool) -> bool:
+        """Open the provider session on ``stack``; ``False`` when it cannot be opened (the keywords
+        then end ``setup_refused`` with no call; a cancel still propagates)."""
+
+        if not needed:
+            return True
         try:
-            return int(
-                await run_non_abandonable_thread(
-                    self._controller.ledger.escalation_role_reservations,
-                    job_id,
-                    CLAUDE_CONCEPT_SELECT_ROLE,
-                )
+            await stack.enter_async_context(
+                self._provider.session(float(self._settings.stage_seconds))
             )
         except Exception:
-            return None
+            return False
+        return True
 
     async def _fetch_pools(
         self, job_id: str, rows: Sequence[tuple[GenerationKeyword, KeywordSelectionRecord]]
@@ -689,32 +721,27 @@ class ConceptSelectionStage:
         sent = True
         seen = ReplyCapture()
         try:
-            request = ClaudeStageRequest(
-                role=CLAUDE_CONCEPT_SELECT_ROLE,
-                call_id=await self._controller.resumed_call_id(
-                    escalation_call_id(_CALL_PREFIX, job_id, keyword.keyword_id)
-                ),
+            request = SelectionRequest(
+                call_id=await self._provider.call_id(job_id, keyword.keyword_id),
                 prompt_revision=prompt.prompt_id,
                 system_text=prompt.system,
                 user_text=user_text,
                 schema=prompt.schema(ids, max_reason),
             )
-            # The capture wrapper (route_a_reply_capture) keeps the raw reply the client discards.
-            with capturing(seen):
-                completion = await self._controller.complete(
-                    request,
-                    validated,
-                    job_id=job_id,
-                    trigger=CLAUDE_PRIMARY_VLM_TRIGGER,
-                    deadline=asyncio.get_running_loop().time() + settings.call_timeout_seconds,
-                    role_cap=settings.max_calls_per_job,
-                )
+            completion = await self._provider.complete(
+                request,
+                validated,
+                job_id=job_id,
+                deadline=asyncio.get_running_loop().time() + settings.call_timeout_seconds,
+                role_cap=settings.max_calls_per_job,
+                seen=seen,
+            )
         except PlannerProviderError as error:
-            row.outcome, sent = _classify(error)
+            row.outcome, sent = _classify(error, metered=self._provider.metered)
             row.reply_sha256 = error.response_sha256
             if row.outcome == REPLY_INVALID:
                 note_failure(_provider_code(error, seen, rejected), seen.text)
-        except (ClaudeSetupError, SecretLoadError):
+        except (ClaudeSetupError, SecretLoadError, SelectionSetupError):
             row.outcome, sent = SETUP_REFUSED, False
         except ClaudeLedgerError:
             # A ledger failure may follow a reservation, so it counts as a call (never undercounts).
@@ -728,7 +755,7 @@ class ConceptSelectionStage:
             raise
         else:
             row.reply_sha256 = completion.sha256
-            if completion.receipt.get("response_identity_verified") is not True:
+            if not completion.identity_verified:
                 row.outcome = MODEL_UNVERIFIED
                 return None
             # The content, not the dispatcher's parse, is the truth: parse it again, strictly.
@@ -768,8 +795,12 @@ def _provider_code(
     return None
 
 
-def _classify(error: PlannerProviderError) -> tuple[str, bool]:
-    """The closed outcome of a failed call and whether the ledger admitted (sent) it."""
+def _classify(error: PlannerProviderError, *, metered: bool) -> tuple[str, bool]:
+    """The closed outcome of a failed call and whether the provider admitted (sent) it.
+
+    The metered Claude arm keeps its ``claude_*`` codes (run 439's vocabulary); any other provider
+    reports the neutral ``provider_*`` ones, so a local failure is never named after a cloud one.
+    """
 
     refused = (
         None
@@ -781,12 +812,12 @@ def _classify(error: PlannerProviderError) -> tuple[str, bool]:
         return refused, False
     outcome = error.outcome
     if outcome is PlannerAttemptOutcome.SAFETY_BLOCKED:
-        return CLAUDE_REFUSAL, True
+        return (CLAUDE_REFUSAL if metered else PROVIDER_ERROR), True
     if outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED:
-        return CLAUDE_TIMEOUT, True
+        return (CLAUDE_TIMEOUT if metered else PROVIDER_TIMEOUT), True
     if outcome is PlannerAttemptOutcome.RESPONSE_FAILURE:
         return REPLY_INVALID, True
-    return CLAUDE_ERROR, True
+    return (CLAUDE_ERROR if metered else PROVIDER_ERROR), True
 
 
 def mark_unbound(record: ConceptSelectionJobRecord, detail: str) -> None:

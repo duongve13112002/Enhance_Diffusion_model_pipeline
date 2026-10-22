@@ -118,10 +118,11 @@ def arm_rows(store: ClaudeCallLedger) -> int:
 # ----------------------------------------------------------------------------- the ceiling
 
 
-def test_the_registry_grants_exactly_the_windows_of_decisions_412_429_and_439() -> None:
-    # Decision 423 widened the decision-412 window from 40 to 60 calls; decisions 429 (60) and 439
-    # (300) are separate windows (an opened window cannot be widened).
-    assert dict(AUTHORIZED_ARM_CEILINGS) == {"412": 60, "429": 60, "439": 300}
+def test_the_registry_grants_exactly_the_windows_of_decisions_412_429_439_and_451() -> None:
+    # Decision 423 widened the decision-412 window from 40 to 60 calls; decisions 429 (60), 439
+    # (300) and 451 (1000, the pc_r2 measurement) are separate windows (an opened window cannot
+    # be widened).
+    assert dict(AUTHORIZED_ARM_CEILINGS) == {"412": 60, "429": 60, "439": 300, "451": 1000}
 
 
 def test_sixty_calls_are_admitted_and_the_sixty_first_leaves_no_row(project_tmp: Path) -> None:

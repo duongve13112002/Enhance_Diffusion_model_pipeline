@@ -370,12 +370,13 @@ def test_the_arm_registry_is_read_only_and_names_one_pinned_ledger() -> None:
         AUTHORIZED_ARM_WINDOWS["413"] = ArmAuthorization(1, "runs/x.sqlite3")  # type: ignore[index]
     with pytest.raises(TypeError):
         AUTHORIZED_ARM_CEILINGS["412"] = 400  # type: ignore[index]
-    # Decisions 429 (60) and 439 (300) are further windows in the same pinned ledger (412 is
-    # already opened at 60 and cannot be widened).
+    # Decisions 429 (60), 439 (300) and 451 (1000) are further windows in the same pinned ledger
+    # (412 is already opened at 60 and cannot be widened).
     assert dict(AUTHORIZED_ARM_WINDOWS) == {
         "412": ArmAuthorization(60, "runs/claude-provider/call-ledger.sqlite3"),
         "429": ArmAuthorization(60, "runs/claude-provider/call-ledger.sqlite3"),
         "439": ArmAuthorization(300, "runs/claude-provider/call-ledger.sqlite3"),
+        "451": ArmAuthorization(1000, "runs/claude-provider/call-ledger.sqlite3"),
     }
     assert {key: grant.ceiling for key, grant in AUTHORIZED_ARM_WINDOWS.items()} == dict(
         AUTHORIZED_ARM_CEILINGS

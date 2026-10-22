@@ -53,8 +53,10 @@ def book(store: ClaudeCallLedger, index: int, role: str, job: str) -> Any:
 def test_the_role_window_map_covers_exactly_the_arm_roles_and_only_granted_windows() -> None:
     assert set(ARM_ROLE_WINDOWS) == set(CLAUDE_ARM_ROLES)
     assert all(windows <= set(AUTHORIZED_ARM_WINDOWS) for windows in ARM_ROLE_WINDOWS.values())
-    assert ARM_ROLE_WINDOWS[ROUTE_A] == {"439"}
-    # The merged call and the verification keep every window they were granted (no change).
+    # Decision 451 adds the pc_r2 measurement window (ceiling 1000) beside 439 for route A.
+    assert ARM_ROLE_WINDOWS[ROUTE_A] == {"439", "451"}
+    # The merged call and the verification keep every window they were granted and gain 451
+    # (the measurement overlay applies to the same stack).
     assert (
         ARM_ROLE_WINDOWS[MERGED]
         == ARM_ROLE_WINDOWS["verification_primary"]
@@ -62,6 +64,7 @@ def test_the_role_window_map_covers_exactly_the_arm_roles_and_only_granted_windo
             "412",
             "429",
             "439",
+            "451",
         }
     )
 

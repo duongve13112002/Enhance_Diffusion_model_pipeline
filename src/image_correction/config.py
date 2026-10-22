@@ -7998,8 +7998,10 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     Every value is a profile value: a missing field is refused, and nothing here is clamped in
     source except what the stage physically implements (``repair_attempts``: no repair path).
 
-    ``label`` names the evidence class written to the job record and the report; the arm is a
-    labelled Claude arm and is never Qwen evidence. ``provider_id``, ``model_id``, ``arm_role``
+    ``label`` names the evidence class written to the job record and the report and must equal the
+    class of ``provider_id`` (``experimental_claude_route_a`` for ``claude-api``,
+    ``experimental_local_route_a`` for ``vlm-role``); the arm is a labelled arm and is never Qwen
+    2B evidence. ``provider_id``, ``model_id``, ``arm_role``
     and ``window_key`` must equal the Claude profile's escalation model, the arm role of the
     stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
     (``RuntimeSettings.validate_claude_boundary``). ``max_calls_per_job`` bounds the route-A calls
@@ -8017,12 +8019,18 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     ``reply_invalid`` keyword.
     """
 
-    # Protocol-bound prefix: the evidence label always says "experimental" (never a Qwen label).
+    # Protocol-bound prefix: the evidence label always says "experimental" (never a Qwen label);
+    # ``validate_selection`` pins it to the evidence class of ``provider_id``.
     label: str = Field(min_length=14, max_length=64, pattern=r"^experimental_[a-z0-9_]+$")
+    # Decision 450: the provider is a profile value (``concept_selection_schema.PROVIDERS``).
+    # ``claude-api`` is the metered arm (``model_id`` a ``claude-*`` id, ``arm_role`` and
+    # ``window_key`` set, ``vlm_stage`` null); ``vlm-role`` serves the calls through the profile's
+    # ``vlm`` role ``vlm_stage`` (``model_id`` is that role's model; no arm, window or role).
     provider_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
-    model_id: str = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
-    arm_role: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
-    window_key: str = Field(pattern=r"^[0-9]{1,6}$")
+    model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9._/-]{2,255}$")
+    arm_role: str | None = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    window_key: str | None = Field(pattern=r"^[0-9]{1,6}$")
+    vlm_stage: str | None = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
     prompt_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     pick_relations: tuple[str, ...] = Field(max_length=2)
@@ -8069,10 +8077,49 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
         from image_correction.concept_selection_schema import (
             CONTEXT_MODES,
             CONTEXT_NONE,
+            EVIDENCE_CLASS,
+            EVIDENCE_CLASS_LOCAL,
+            LOCAL_VLM_STAGES,
             MISSING_CONTEXT_POLICIES,
             ORDER_POLICIES,
+            PROVIDER_CLAUDE,
+            PROVIDER_VLM_ROLE,
+            PROVIDERS,
         )
 
+        if self.provider_id not in PROVIDERS:
+            raise ValueError(f"generation concept_selection.provider_id must be one of {PROVIDERS}")
+        # The label is the evidence class of the provider, so a local block can never carry the
+        # metered arm's label (or the reverse) into a job record or a report.
+        evidence_class = (
+            EVIDENCE_CLASS if self.provider_id == PROVIDER_CLAUDE else EVIDENCE_CLASS_LOCAL
+        )
+        if self.label != evidence_class:
+            raise ValueError(
+                f"generation concept_selection.label must be {evidence_class} for provider "
+                f"{self.provider_id}"
+            )
+        if self.provider_id == PROVIDER_CLAUDE:
+            if (
+                not re.fullmatch(r"claude-[a-z0-9.-]{3,64}", self.model_id)
+                or self.arm_role is None
+                or self.window_key is None
+                or self.vlm_stage is not None
+            ):
+                raise ValueError(
+                    "generation concept_selection with provider claude-api needs a claude-* "
+                    "model_id, arm_role and window_key, and vlm_stage null"
+                )
+        elif self.provider_id == PROVIDER_VLM_ROLE and (
+            self.arm_role is not None
+            or self.window_key is not None
+            or self.vlm_stage is None
+            or self.vlm_stage not in LOCAL_VLM_STAGES
+        ):
+            raise ValueError(
+                "generation concept_selection with provider vlm-role needs vlm_stage "
+                f"(one of {LOCAL_VLM_STAGES}) and arm_role and window_key null"
+            )
         try:
             prompt, _ = resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
         except SelectionPromptError as error:
@@ -9996,6 +10043,8 @@ class RuntimeSettings(FrozenConfigModel):
         selection = None if pipeline is None else pipeline.retrieval.concept_selection
         if selection is None:
             return self
+        if selection.provider_id != CLAUDE_PROVIDER_ID:
+            return self._validate_vlm_role_selection(selection)
         claude = self.claude
         if (
             claude is None
@@ -10030,7 +10079,10 @@ class RuntimeSettings(FrozenConfigModel):
                 "generation concept_selection books calls in the arm window, which counts calls "
                 "and not SDK attempts: claude.sdk_max_retries must be 0"
             )
-        if selection.window_key not in ARM_ROLE_WINDOWS[CLAUDE_CONCEPT_SELECT_ROLE]:
+        if (
+            selection.window_key is None
+            or selection.window_key not in ARM_ROLE_WINDOWS[CLAUDE_CONCEPT_SELECT_ROLE]
+        ):
             raise ValueError(
                 "generation concept_selection may be booked only in the window the user granted "
                 "to route A (decision 439): window_key and "
@@ -10041,6 +10093,36 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold the merged call, its "
                 "repair and generation concept_selection.max_calls_per_job"
+            )
+        return self
+
+    def _validate_vlm_role_selection(
+        self, selection: GenerationConceptSelectionSettings
+    ) -> RuntimeSettings:
+        """Decision 450: a ``vlm-role`` route A needs the profile's own VLM role and its model.
+
+        The calls go to the role's endpoint, so no Claude block, cloud policy or window is needed
+        or read; the record's ``model_id`` must be the model the role is configured with, so the
+        evidence never names a model the profile does not run.
+        """
+
+        if self.merged_vlm is None or self.merged_vlm.mode != "on":
+            raise ValueError(
+                "generation concept_selection requires merged_vlm.mode on (its excluded verdict "
+                "vetoes a pick)"
+            )
+        if self.vlm is None or selection.vlm_stage is None:
+            raise ValueError("generation concept_selection with provider vlm-role needs vlm")
+        try:
+            descriptor = self.vlm.descriptor(selection.vlm_stage)
+        except Exception:
+            raise ValueError(
+                f"generation concept_selection.vlm_stage {selection.vlm_stage} is not a "
+                "configured vlm role"
+            ) from None
+        if descriptor.model_id != selection.model_id:
+            raise ValueError(
+                "generation concept_selection.model_id must equal the model of its vlm role"
             )
         return self
 

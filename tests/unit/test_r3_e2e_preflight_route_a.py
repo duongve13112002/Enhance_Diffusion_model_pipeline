@@ -305,6 +305,58 @@ def test_a_wrong_window_decision_and_a_profile_window_that_differs_both_fail() -
     assert direct(good_block(), profile=keyed) == "window_mismatch"
 
 
+LOCAL_SELECTION = selection_settings(
+    provider_id="vlm-role",
+    arm_role=None,
+    window_key=None,
+    vlm_stage="planner",
+    label="experimental_local_route_a",
+)
+LOCAL_ROUTE = route_profile(LOCAL_SELECTION)
+LOCAL_PROFILE = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", None, LOCAL_ROUTE)
+
+
+def local_block(**changes: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "provider_id": "vlm-role",
+        "arm_id": None,
+        "window_decision": None,
+        "arm_role": None,
+        "vlm_stage": "planner",
+        "label": LOCAL_SELECTION.label,
+    }
+    return real_record(**(values | changes)).as_record()
+
+
+def test_a_local_vlm_role_block_passes_without_an_arm_or_a_window() -> None:
+    block = local_block()
+    assert block["route"] == "local"
+    assert block["evidence_class"] == "experimental_local_route_a"
+    assert LOCAL_ROUTE.vlm_stage == "planner"
+    assert direct(block, profile=LOCAL_PROFILE) == "pass"
+
+
+def test_a_local_block_naming_a_window_or_the_wrong_role_fails() -> None:
+    # An arm value on a vlm-role record is a record of another provider: the schema refuses it.
+    named = local_block()
+    named["window_decision"] = "451"
+    assert direct(named, profile=LOCAL_PROFILE) == "route_a_record_invalid"
+    # The provider is a closed vocabulary in the record: an unknown one never parses.
+    unknown = good_block()
+    unknown["provider_id"] = "other-provider"
+    assert direct(unknown) == "route_a_record_invalid"
+    # A local profile that still carries a window key is refused by the check itself.
+    keyed = dataclasses.replace(LOCAL_ROUTE, window_key="451")
+    keyed_profile = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", None, keyed)
+    assert direct(local_block(), profile=keyed_profile) == "window_mismatch"
+    # The VLM role the calls ran through must equal the profile's.
+    assert direct(local_block(vlm_stage="concept_cards"), profile=LOCAL_PROFILE) == (
+        "route_a_profile_mismatch"
+    )
+    # A Claude block is never a local profile's block.
+    assert direct(good_block(), profile=LOCAL_PROFILE) == "route_a_profile_mismatch"
+
+
 @pytest.mark.parametrize("outcome", [item for item in OUTCOMES if item not in ACCEPTED])
 def test_every_outcome_outside_the_policy_fails_the_run(outcome: str) -> None:
     def edit(block: dict[str, Any]) -> None:
@@ -408,7 +460,6 @@ def test_the_call_count_is_proven_against_the_rows_the_cap_and_the_ledger(
     "field",
     [
         "label",
-        "provider_id",
         "model_id",
         "arm_role",
         "prompt_id",
@@ -420,7 +471,6 @@ def test_the_call_count_is_proven_against_the_rows_the_cap_and_the_ledger(
 def test_the_block_must_equal_the_profile_it_ran_under(field: str) -> None:
     other: dict[str, Any] = {
         "label": "another_label",
-        "provider_id": "other-provider",
         "model_id": "claude-other-9",
         "arm_role": "other_role",
         "prompt_id": "other_prompt",

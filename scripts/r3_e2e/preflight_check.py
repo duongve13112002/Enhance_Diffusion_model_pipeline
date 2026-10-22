@@ -80,6 +80,7 @@ from image_correction.concept_selection_schema import (
     PICKED,
     PICKED_NONE,
     POOL_EMPTY,
+    PROVIDER_CLAUDE,
     RECORD_VERSION_2,
     ConceptSelectionRecord,
     KeywordRecord,
@@ -326,8 +327,10 @@ class RouteAProfile:
     label: str
     provider_id: str
     model_id: str
-    arm_role: str
-    window_key: str
+    # Decision 450: the arm values belong to the claude-api provider; a vlm-role profile has none
+    # (``None``) and names the VLM role that served the calls instead.
+    arm_role: str | None
+    window_key: str | None
     prompt_id: str
     prompt_sha256: str
     pick_relations: tuple[str, ...]
@@ -339,6 +342,7 @@ class RouteAProfile:
     missing_context: str
     pool_concurrency: int
     reply_excerpt_bytes: int
+    vlm_stage: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1219,6 +1223,7 @@ def _route_a_profile_differences(block: ConceptSelectionRecord, route: RouteAPro
         "provider_id": block.provider_id,
         "model_id": block.model_id,
         "arm_role": block.arm_role,
+        "vlm_stage": block.vlm_stage,
         "prompt_id": block.prompt_id,
         "prompt_sha256": block.prompt_sha256,
         "pick_relations": tuple(block.pick_relations),
@@ -1494,14 +1499,21 @@ def check_route_a(
     differences = _route_a_profile_differences(block, route)
     if differences:
         raise _CheckError("route_a_profile_mismatch", fields=differences, **detail)
-    arm = profile.arm
-    if arm is None:
-        raise _CheckError("window_mismatch", reason="profile_declares_no_arm", **detail)
-    expected = {"arm_id": arm.arm_id, "window_decision": arm.authorizing_decision}
-    if (block.arm_id, block.window_decision) != (arm.arm_id, arm.authorizing_decision) or (
-        route.window_key != arm.authorizing_decision
+    if route.provider_id == PROVIDER_CLAUDE:
+        arm = profile.arm
+        if arm is None:
+            raise _CheckError("window_mismatch", reason="profile_declares_no_arm", **detail)
+        expected = {"arm_id": arm.arm_id, "window_decision": arm.authorizing_decision}
+        if (block.arm_id, block.window_decision) != (arm.arm_id, arm.authorizing_decision) or (
+            route.window_key != arm.authorizing_decision
+        ):
+            raise _CheckError("window_mismatch", expected=expected, **detail)
+    elif (block.arm_id, block.window_decision, block.arm_role) != (None, None, None) or (
+        route.window_key is not None
     ):
-        raise _CheckError("window_mismatch", expected=expected, **detail)
+        # A vlm-role block books no window (decision 450): any arm value is a record from another
+        # provider, never a window to prove.
+        raise _CheckError("window_mismatch", reason="local_provider_names_a_window", **detail)
     detail["window_decision"] = block.window_decision
     accepted = set(config.route_a_accepted_outcomes)
     failed = [
@@ -1791,6 +1803,7 @@ def route_a_profile(resolved: Any) -> RouteAProfile | None:
         missing_context=selection.missing_context,
         pool_concurrency=selection.pool_concurrency,
         reply_excerpt_bytes=selection.reply_excerpt_bytes,
+        vlm_stage=selection.vlm_stage,
     )
 
 

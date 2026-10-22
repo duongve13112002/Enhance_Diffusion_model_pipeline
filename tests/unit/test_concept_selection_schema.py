@@ -92,7 +92,8 @@ async def test_the_record_keys_are_the_schema_keys(project_tmp: Path) -> None:
     document = record.as_record()
     row = document["keywords"][0]
 
-    assert RECORD_KEYS - set(document) == {"refusal", "stage_outcome"}
+    # A Claude record keeps run 439's keys: vlm_stage appears on a local-provider record only.
+    assert RECORD_KEYS - set(document) == {"refusal", "stage_outcome", "vlm_stage"}
     assert set(row) | {"detail", "reply_failure"} == KEYWORD_KEYS
     assert set(row["candidates"][0]) == CANDIDATE_KEYS
     assert isinstance(parse_record(document), ConceptSelectionRecord)
@@ -383,7 +384,7 @@ def test_assets_outside_the_pick_are_named_per_keyword() -> None:
         "evidence_class": "experimental_claude_route_a",
         "qwen_2b_evidence": False,
         "route": "primary_cloud",
-        "provider_id": "p",
+        "provider_id": "claude-api",
         "model_id": "m",
         "arm_id": "a",
         "window_decision": "439",

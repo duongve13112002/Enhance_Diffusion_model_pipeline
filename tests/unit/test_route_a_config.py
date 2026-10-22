@@ -108,8 +108,11 @@ def test_without_the_route_a_overlay_the_stack_has_no_block() -> None:
 # --- every leaf: declared, overridable, refused when invalid -----------------------------------
 
 ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
+    # The label is the evidence class of the provider (one valid value per provider; the
+    # provider rows below pair the local one), so the "override" is the overlay value itself and
+    # the label-specific refusals are in the tests after this table.
     "label": (
-        "experimental_arm_two",
+        "experimental_claude_route_a",
         (
             "",
             "Upper",
@@ -123,9 +126,11 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
             "experimental_Upper",
         ),
     ),
+    # Decision 450: a closed vocabulary; the vlm-role override also nulls the arm values and names
+    # a VLM role (PAIRED).
     "provider_id": (
-        "claude-other",
-        ("", "Claude", "1claude", "claude api", "claude-api\uff41", 7, None),
+        "vlm-role",
+        ("", "Claude", "1claude", "claude api", "claude-api\uff41", 7, None, "claude-other", "gpt"),
     ),
     "model_id": (
         "claude-haiku-5-6",
@@ -136,6 +141,22 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
         ("", "Concept", "1role", "a b", "concept_select_primar\uff59", 7, None),
     ),
     "window_key": ("440", ("", "abc", "٣٩", "1234567", "-1", 439, None)),
+    # A claude-api block has no VLM role; the vlm-role switch (PAIRED) takes one of the two
+    # selection stages; verification and the enhancer are no selection stage.
+    "vlm_stage": (
+        "planner",
+        (
+            "",
+            "Planner",
+            "1planner",
+            "a b",
+            7,
+            "verification",
+            "prompt_enhancer",
+            "base",
+            "planner" + chr(0xFF41),
+        ),
+    ),
     "prompt_id": (PB, ("", "-x", "has space", "x" * 129, 7, None)),
     "prompt_sha256": (PB_SHA, ("", "0" * 63, "0" * 65, "G" * 64, "A" * 64, 7, None)),
     "pick_relations": (
@@ -160,7 +181,10 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
 }
 
 
+LOCAL = {"arm_role": None, "window_key": None, "label": "experimental_local_route_a"}
 PAIRED = {
+    "provider_id": {**LOCAL, "vlm_stage": "planner"},
+    "vlm_stage": {**LOCAL, "provider_id": "vlm-role"},
     "prompt_id": {"prompt_sha256": PB_SHA},
     "prompt_sha256": {"prompt_id": PB},
     # A sentence is sent only to a prompt that defines it.
@@ -200,6 +224,40 @@ def test_a_value_overrides_the_overlay_and_an_invalid_one_is_refused(field: str)
     for value in invalid:
         with pytest.raises(ValidationError):
             GenerationConceptSelectionSettings.model_validate({**values, field: value, **extra})
+
+
+LOCAL_VALUES = {**LOCAL, "provider_id": "vlm-role", "vlm_stage": "planner"}
+
+
+@pytest.mark.parametrize(
+    ("values", "match"),
+    [
+        pytest.param(
+            {"label": "experimental_local_route_a"},
+            "experimental_claude_route_a for provider claude-api",
+            id="claude-with-the-local-label",
+        ),
+        pytest.param(
+            {"label": "experimental_arm_two"}, "label must be", id="claude-with-another-label"
+        ),
+        pytest.param(
+            {**LOCAL_VALUES, "label": "experimental_claude_route_a"},
+            "experimental_local_route_a for provider vlm-role",
+            id="local-with-the-claude-label",
+        ),
+        pytest.param(
+            {**LOCAL_VALUES, "label": "experimental_arm_two"}, "label must be", id="local-other"
+        ),
+    ],
+)
+def test_the_label_must_be_the_evidence_class_of_the_provider(
+    values: dict[str, Any], match: str
+) -> None:
+    with pytest.raises(ValidationError, match=match):
+        GenerationConceptSelectionSettings.model_validate({**overlay_values(), **values})
+
+    local = GenerationConceptSelectionSettings.model_validate({**overlay_values(), **LOCAL_VALUES})
+    assert local.label == "experimental_local_route_a"
 
 
 @pytest.mark.parametrize(
@@ -271,7 +329,10 @@ def test_the_context_overlay_changes_only_the_context_values_of_the_main_overlay
         "prompt_sha256",
         "order_policy",
         "context_mode",
+        "reply_excerpt_bytes",
     }
+    # Decision 452: the rerun overlay reads up to 16 KiB of an invalid reply; run 439 kept 512.
+    assert (base["reply_excerpt_bytes"], context["reply_excerpt_bytes"]) == (512, 16384)
     assert (context["order_policy"], context["context_mode"]) == ("score_desc", "keyword_sentence")
     assert (context["missing_context"], context["pool_concurrency"]) == ("keyword_only", 1)
     assert (context["prompt_id"], context["prompt_sha256"]) == (R2, R2_SHA)
@@ -343,7 +404,7 @@ def test_the_stage_deadline_holds_the_pool_rounds_of_the_profile_concurrency(
         pytest.param(
             "generation_pipeline.retrieval.concept_selection.provider_id",
             "claude-other",
-            "must equal the Claude arm",
+            "provider_id must be one of",
             id="provider",
         ),
         pytest.param("claude.sdk_max_retries", 1, "sdk_max_retries must be 0", id="sdk-retries"),
@@ -474,6 +535,8 @@ def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> 
     assert declared == [
         "configs/overlays/route-a-generation-context.example.yaml",
         "configs/overlays/route-a-generation.example.yaml",
+        "configs/overlays/route-a-local-vlm.example.yaml",
+        "configs/overlays/route-a-measurement.example.yaml",
     ]
     assert OVERLAY.relative_to(ROOT).as_posix() == declared[1]
 

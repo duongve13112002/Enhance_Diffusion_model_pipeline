@@ -792,8 +792,7 @@ def test_a_stage_built_with_a_repair_count_it_cannot_honour_is_refused(
     with pytest.raises(ClaudeSetupError, match="no repair"):
         ConceptSelectionStage(
             settings=unvalidated,
-            controller=stage._controller,
-            manifest=stage._manifest,
+            provider=stage._provider,
             pool_client=stage._pool_client,
         )
 

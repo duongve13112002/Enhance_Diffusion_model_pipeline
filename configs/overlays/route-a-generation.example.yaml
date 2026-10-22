@@ -86,6 +86,9 @@ generation_pipeline:
       # Must equal the stage's internal arm role and the arm's authorizing decision.
       arm_role: concept_select_primary
       window_key: '439'
+      # Decision 450: the provider is a profile value; claude-api (this overlay) has no VLM role.
+      # A vlm-role overlay (route-a-local-vlm.example.yaml) sets vlm_stage and nulls the arm values.
+      vlm_stage: null
       # The measured guard prompt (decision 441): pc_r1 with only `same` as a pick.
       prompt_id: concept_select_guard_pc_r1
       prompt_sha256: f9e0d77664933467b515e638baf7ba630520274bcabc11f734bde644c2ee6f0c

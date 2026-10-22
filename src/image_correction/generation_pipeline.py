@@ -75,6 +75,12 @@ from typing import Any, Final, NoReturn, Protocol, TypeVar
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
+from image_correction.concept_selection_schema import (
+    EVIDENCE_CLASS_LOCAL as CONCEPT_EVIDENCE_CLASS_LOCAL,
+)
+from image_correction.concept_selection_schema import (
+    PROVIDER_CLAUDE as CONCEPT_PROVIDER_CLAUDE,
+)
 from image_correction.config import (
     GenerationPipelineSettings,
 )
@@ -3617,7 +3623,11 @@ class GenerationPipelineService:
                     **(
                         {
                             "label": selection.label,
-                            "evidence_class": CONCEPT_EVIDENCE_CLASS,
+                            "evidence_class": (
+                                CONCEPT_EVIDENCE_CLASS
+                                if selection.provider_id == CONCEPT_PROVIDER_CLAUDE
+                                else CONCEPT_EVIDENCE_CLASS_LOCAL
+                            ),
                             "qwen_2b_evidence": False,
                             "arm_role": selection.arm_role,
                             "window_decision": selection.window_key,

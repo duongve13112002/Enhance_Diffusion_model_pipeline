@@ -201,7 +201,9 @@ def pick_stage(
         same("C1", of=1),
         pool=pool or PoolDouble(default=[concept(1)]),
     )
-    stage._manifest = ArmJobManifest("439", "0" * 64, frozenset({("generate", original_sha)}))
+    stage._provider._manifest = ArmJobManifest(  # type: ignore[attr-defined]
+        "439", "0" * 64, frozenset({("generate", original_sha)})
+    )
     return stage
 
 

@@ -152,12 +152,19 @@ class ArmAuthorization:
 # limit for this to 300 calls for all") is a third window of 300 in the same ledger, again a new
 # key because an opened window cannot be widened; a profile sets its max_window_calls at run time
 # (at most 300), to what remains after the other paid calls.
+# Decision 451 (user "3 B nha tui tăng thêm total cho bạn 1000 call nha", "I add 1000 calls to your
+# total", option A; PM answer: a separate window, window 439 keeps its own ceiling) is a fourth
+# window of 1000 in the same ledger, again a new key because the opened 439 window cannot be
+# widened. It covers the pc_r2 measurement (about 40 calls, first), the decision-446 rerun and any
+# run-439 remainder the PM re-registers under it with a new job manifest; the day cap of decision
+# 422 (the profile's max_calls_per_day) is unchanged and still sets the pacing.
 _ARM_LEDGER_PATH: Final = "runs/claude-provider/call-ledger.sqlite3"
 AUTHORIZED_ARM_WINDOWS: Final[Mapping[str, ArmAuthorization]] = MappingProxyType(
     {
         "412": ArmAuthorization(ceiling=60, ledger_path=_ARM_LEDGER_PATH),
         "429": ArmAuthorization(ceiling=60, ledger_path=_ARM_LEDGER_PATH),
         "439": ArmAuthorization(ceiling=300, ledger_path=_ARM_LEDGER_PATH),
+        "451": ArmAuthorization(ceiling=1000, ledger_path=_ARM_LEDGER_PATH),
     }
 )
 AUTHORIZED_ARM_CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
@@ -165,15 +172,17 @@ AUTHORIZED_ARM_CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
 )
 # Safety-bound spend authorization (user grants, not a deployment choice): which windows each arm
 # role may be booked into. The merged call and the generation verification were granted windows
-# 412, 429 and 439; the experimental route-A concept pick only decision 439 (decisions 440-442),
-# so a profile or a caller cannot spend it out of a window the user did not grant to it. A role
-# absent here, or a window absent for it, is refused at profile validation and at ledger
-# admission; a new pairing needs a new user decision and an edit here.
+# 412, 429 and 439; the experimental route-A concept pick decision 439 (decisions 440-442), so a
+# profile or a caller cannot spend it out of a window the user did not grant to it. Decision 451
+# grants its window to all three roles (the rerun and the measurement book route A, the merged
+# call and the verification of the same jobs). A role absent here, or a window absent for it, is
+# refused at profile validation and at ledger admission; a new pairing needs a new user decision
+# and an edit here.
 ARM_ROLE_WINDOWS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
-        CLAUDE_PRIMARY_VLM_ROLE: frozenset({"412", "429", "439"}),
-        CLAUDE_PRIMARY_VERIFY_ROLE: frozenset({"412", "429", "439"}),
-        CLAUDE_CONCEPT_SELECT_ROLE: frozenset({"439"}),
+        CLAUDE_PRIMARY_VLM_ROLE: frozenset({"412", "429", "439", "451"}),
+        CLAUDE_PRIMARY_VERIFY_ROLE: frozenset({"412", "429", "439", "451"}),
+        CLAUDE_CONCEPT_SELECT_ROLE: frozenset({"439", "451"}),
     }
 )
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
