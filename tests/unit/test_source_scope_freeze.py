@@ -63,8 +63,8 @@ def test_scope_is_walked_and_hashed_once_across_many_calls(
     assert len(parses) == parsed_at_startup
 
 
-def test_digest_describes_the_startup_code_not_a_later_edit(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_frozen_digest_serves_without_rereading_any_source_file(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first = generation.implementation_digest()
     reads: list[Path] = []
@@ -72,6 +72,52 @@ def test_digest_describes_the_startup_code_not_a_later_edit(
     monkeypatch.setattr(Path, "read_bytes", lambda self: reads.append(self) or real_read(self))
     assert generation.implementation_digest() == first
     assert reads == []
+
+
+def test_freeze_source_scope_computes_the_scope_once_at_the_call() -> None:
+    assert generation._frozen_scope is None
+    generation.freeze_source_scope()
+    frozen = generation._frozen_scope
+    assert frozen is not None
+    generation.freeze_source_scope()
+    assert generation._frozen_scope is frozen
+    assert generation.implementation_files() == frozen[0]
+
+
+def test_freeze_source_scope_fails_closed_and_caches_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing() -> tuple[Path, ...]:
+        raise GenerationError("generation_scope_missing", 503)
+
+    monkeypatch.setattr(generation, "_walk_implementation_files", missing)
+    with pytest.raises(GenerationError):
+        generation.freeze_source_scope()
+    assert generation._frozen_scope is None
+
+
+def test_hash_stage_failure_raises_caches_nothing_and_a_retry_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The walk reads with read_text; only the hash stage uses read_bytes, so this fails the hash.
+    real_read = Path.read_bytes
+    failures: list[Path] = []
+
+    def flaky(self: Path) -> bytes:
+        if not failures:
+            failures.append(self)
+            raise OSError("simulated read failure")
+        return real_read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky)
+    with pytest.raises(OSError, match="simulated read failure"):
+        generation.implementation_digest()
+    assert len(failures) == 1
+    assert generation._frozen_scope is None
+
+    walked = generation._walk_implementation_files()
+    assert generation.implementation_digest() == _original_digest(walked)
+    assert generation._frozen_scope is not None
 
 
 def test_missing_scope_file_fails_closed_and_is_not_cached(

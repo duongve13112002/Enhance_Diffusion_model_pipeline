@@ -12,8 +12,16 @@
 # - The window: every call is booked in the separate decision-451 window (ceiling 1000, the same
 #   ledger; window 439 keeps its own 300). An opened window cannot be widened, so max_window_calls
 #   is the whole grant; the harness's own call_budget (40: 20 items x 2 arms, no repair) is the
-#   stop that applies to this measurement. The day caps of decision 423 are unchanged and pace
-#   the two arms (run one arm per day).
+#   stop that applies to this measurement.
+# - The day caps: 40 per host and per API key in a rolling 24 h (decision 453, user "Tui cho chạy
+#   1 ngày với cái này nha" to "raise the day cap for window 451 only to 40"), so both 20-call
+#   arms may run on one day. Decision 423's 30/30 stays in every other profile (run 439 included).
+#   The count is shared: it covers every escalation call in the ledger's rolling 24 h, whatever
+#   its window, role or job. So the measurement needs a 24 h window with no other escalation
+#   call (any call in it takes room from the 40), and once the 40 calls are booked a 30/30
+#   profile such as run 439's is refused until they are older than 24 h. Route A makes no repair
+#   call (the concept-selection stage refuses repair_attempts above 0) and the profile has no SDK
+#   retries, so the 40 planned calls are the 40 booked ones.
 # - The job manifest lists the item prompts as generate jobs (configs/evaluation/
 #   pcr2-measure-jobs-451.json, written by `pcr2_measure.py manifest`).
 # - reply_excerpt_bytes 16384 (decision 452, measurement mode): a reply_invalid keyword keeps up to
@@ -23,6 +31,11 @@
 # Any paid run needs the user's per-run go (decision 365). Never evidence for Qwen 2B.
 claude:
   escalation:
+    budget:
+      # Decision 453: window 451 only. The per-day share may not exceed the per-key ceiling, so
+      # both move; max_calls_per_job, max_api_errors and the USD guard keep the arm overlay's values.
+      max_calls_per_key_per_day: 40
+      max_calls_per_day: 40
     primary_vlm_arm:
       authorizing_decision: '451'
       arm_id: haiku-pcr2-measure-20261022

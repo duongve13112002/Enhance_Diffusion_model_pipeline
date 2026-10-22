@@ -433,6 +433,69 @@ def test_service_info_and_edit_requests_do_not_reparse_the_source_scope(
     assert len(parses) == parsed_by_startup
 
 
+@pytest.fixture
+def clean_scope():
+    from image_correction import image_generation
+
+    image_generation.reset_source_scope_for_tests()
+    yield image_generation
+    image_generation.reset_source_scope_for_tests()
+
+
+def _global_app(project_tmp: Path, managed, **updates):
+    return create_editor_app(
+        managed,
+        images_edit=SimpleNamespace(mask_encoding="openai_alpha", extension_fields=("seed",)),
+        images_generations=None,
+        generation_root=project_tmp,
+        generation_deployment={},
+        flux_global_edit=global_policy(**updates),
+        global_configuration={},
+    )
+
+
+def test_editor_app_with_global_edit_settings_freezes_the_scope_at_start(
+    project_tmp: Path, clean_scope
+):
+    """Decision 449: the qualification mode never hashes at start, so the app does it."""
+
+    managed = service(backend(project_tmp, RegularPipeline()))
+    try:
+        assert clean_scope._frozen_scope is None
+        _global_app(project_tmp, managed)  # mode "qualification": no evidence digest needed
+        assert clean_scope._frozen_scope is not None
+    finally:
+        managed.close(timeout_seconds=30)
+
+
+def test_editor_app_without_generation_or_global_settings_walks_no_scope(
+    project_tmp: Path, clean_scope
+):
+    managed = service(backend(project_tmp, RegularPipeline()))
+    try:
+        create_editor_app(managed)
+        assert clean_scope._frozen_scope is None
+    finally:
+        managed.close(timeout_seconds=30)
+
+
+def test_editor_app_fails_closed_when_the_scope_cannot_be_frozen(
+    project_tmp: Path, clean_scope, monkeypatch
+):
+    def missing():
+        raise GenerationError("generation_scope_missing", 503)
+
+    monkeypatch.setattr(clean_scope, "_walk_implementation_files", missing)
+    managed = service(backend(project_tmp, RegularPipeline()))
+    try:
+        with pytest.raises(GenerationError) as caught:
+            _global_app(project_tmp, managed)
+        assert caught.value.code == "generation_scope_missing"
+        assert clean_scope._frozen_scope is None
+    finally:
+        managed.close(timeout_seconds=30)
+
+
 @pytest.mark.parametrize("flux", [False, True])
 def test_no_listener_generation_identity_check(flux):
     values = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
