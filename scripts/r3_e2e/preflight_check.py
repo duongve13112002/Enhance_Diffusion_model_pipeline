@@ -745,6 +745,29 @@ def _plan_original_text(job_dir: Path | None, config: PreflightConfig, original:
     raise _CheckError("prompt_plan_unbound", reason="plan_prompt_not_found")
 
 
+def _bind_roster_to_trim(
+    record: Mapping[str, Any], sent_ids: Sequence[str], detail: Mapping[str, Any]
+) -> None:
+    """The recorded roster ids equal the digest-bound `reference_trim.sent`, also when empty.
+
+    A record with no retrieval stage binds only an empty roster; one that has it must carry a
+    verifying trim, so references sent without a roster (or a roster without them) cannot pass."""
+
+    retrieval = record.get("retrieval")
+    if retrieval is None:
+        trim_sent: object = []
+    elif (
+        not isinstance(retrieval, Mapping)
+        or "bundle_sha256" not in retrieval
+        or reference_trim_problem(retrieval) is not None
+    ):
+        raise _CheckError("prompt_roster_unbound", field="reference_trim", **detail)
+    else:
+        trim_sent = retrieval["reference_trim"]["sent"]
+    if list(sent_ids) != trim_sent:
+        raise _CheckError("prompt_roster_unbound", field="reference_trim.sent", **detail)
+
+
 def _check_fallback_prompt(
     record: Mapping[str, Any],
     prompt: Mapping[str, Any],
@@ -762,7 +785,9 @@ def _check_fallback_prompt(
     Invariant: the reason is allowlisted, the job is capped `enhancement_unavailable`, no
     enhanced prompt exists, and the generator prompt is proven to be the original text or exactly
     `compose_prompt(original, roster)` with the roster recomputed from the recorded references of
-    the digest-bound trim; anything else FAILs with a named code."""
+    the digest-bound trim; `send_references` is a bool equal to "the roster is non-empty", and the
+    roster ids equal `reference_trim.sent` even when both are empty; anything else FAILs with a
+    named code."""
 
     if detail["reason"] not in config.allowed_fallback_reasons:
         raise _CheckError("prompt_fallback_reason_not_allowed", **detail)
@@ -775,24 +800,26 @@ def _check_fallback_prompt(
         raise _CheckError("prompt_fallback_enhanced_present", **detail)
     roster = lineage.get(ROSTER_LINEAGE_KEY)
     if roster is None:
-        if generator == original:
-            return {**detail, "outcome": "prompt_fallback_plain"}
-        raise _CheckError("prompt_roster_unrecorded", **detail)
-    try:
-        sent_ids, roster_text = recompute_roster(roster)
-    except RosterBasisError as error:
-        raise _CheckError("prompt_roster_invalid", problem=str(error), **detail) from error
+        # A job written before the roster record: only the bare original is provable.
+        if generator != original:
+            raise _CheckError("prompt_roster_unrecorded", **detail)
+        sent_ids: tuple[str, ...] = ()
+        roster_text = ""
+    else:
+        try:
+            sent_ids, roster_text = recompute_roster(roster)
+        except RosterBasisError as error:
+            raise _CheckError("prompt_roster_invalid", problem=str(error), **detail) from error
+    # The references were sent exactly when the prompt carries their roster.
+    sent = prompt.get("send_references")
+    if type(sent) is not bool or sent != bool(roster_text) or sent != bool(sent_ids):
+        raise _CheckError("prompt_binding_mismatch", field="send_references", **detail)
+    _bind_roster_to_trim(record, sent_ids, detail)
     if not roster_text:
         # Nothing was sent, so the generator prompt is the original and nothing else.
         if generator != original:
             raise _CheckError("prompt_binding_mismatch", field="generator_prompt_sha256", **detail)
         return {**detail, "outcome": "prompt_fallback_plain"}
-    retrieval = _need_type(record, dict, "retrieval")
-    trim = _need_type(retrieval, dict, "reference_trim")
-    if reference_trim_problem(retrieval) is not None or list(sent_ids) != _need_type(
-        trim, list, "sent"
-    ):
-        raise _CheckError("prompt_roster_unbound", field="reference_trim.sent", **detail)
     text = _plan_original_text(job_dir, config, original)
     if _sha256_text(compose_prompt(text, roster_text)) != generator:
         raise _CheckError("prompt_binding_mismatch", field="generator_prompt_sha256", **detail)

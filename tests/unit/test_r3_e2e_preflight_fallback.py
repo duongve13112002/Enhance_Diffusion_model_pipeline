@@ -84,6 +84,7 @@ def fallback_dir(
     caps: list[str] | None = None,
     reason: str = REASON,
     enhanced: str | None = None,
+    send: Any = "default",
 ) -> Path:
     """A fallback job whose generator prompt is the original plus its recorded roster."""
 
@@ -97,6 +98,10 @@ def fallback_dir(
     prompt = record["prompt"]
     prompt["generator_prompt_sha256"] = sha(text)
     prompt["enhanced_prompt_sha256"] = enhanced
+    # The runtime stores `send_references` true exactly when the roster is in the prompt.
+    prompt["send_references"] = bool(subjects) if send == "default" else send
+    if send is None:
+        del prompt["send_references"]
     lineage = prompt["lineage"]
     lineage.update(
         enhancement_status="fallback",
@@ -462,6 +467,142 @@ def test_a_style_changed_after_the_fact_no_longer_reproduces_the_prompt(tmp_path
     job = pf._read_json(job_dir / "job.json", 1 << 20)
     job["record"]["prompt"]["lineage"]["roster"]["style"] = "caption"
     write_json(job_dir / "job.json", job)
+    failed_with(job_dir, "prompt_binding_mismatch")
+
+
+# --- send / roster / trim consistency (fix round 1), also when the roster is empty -----------
+
+
+def failed_send(job_dir: Path) -> None:
+    result = failed_with(job_dir, "prompt_binding_mismatch")
+    assert result["detail"]["field"] == "send_references"
+
+
+def test_references_sent_without_any_roster_record_fail(tmp_path: Path) -> None:
+    # Sonnet probe 1: send true, no `lineage.roster`, generator equal to the original.
+    failed_send(fallback_dir(tmp_path, subjects=(), ids=(), basis=None, send=True))
+
+
+def test_references_sent_with_an_empty_roster_record_and_a_sent_trim_fail(tmp_path: Path) -> None:
+    # Sonnet probe 2: send true, `roster.sent == []`, a two-asset trim, generator = original.
+    job_dir = fallback_dir(tmp_path, subjects=(), ids=(), trim_ids=IDS, send=True)
+    failed_send(job_dir)
+
+
+@pytest.mark.parametrize("roster", ["absent", "empty"])
+def test_a_sent_trim_with_send_true_and_no_roster_fails(tmp_path: Path, roster: str) -> None:
+    # Gemini F-02: `reference_trim.sent` non-empty, `send_references` true, generator = original.
+    job_dir = fallback_dir(
+        tmp_path,
+        subjects=(),
+        ids=(),
+        trim_ids=("asset-1",),
+        send=True,
+        basis=None if roster == "absent" else basis_of((), ()),
+    )
+    failed_send(job_dir)
+
+
+@pytest.mark.parametrize("roster", ["absent", "empty"])
+def test_retrieved_references_that_were_not_sent_do_not_bind_an_empty_roster(
+    tmp_path: Path, roster: str
+) -> None:
+    # Sibling: send false, a non-empty trim, nothing in the roster -> the trim is not the roster.
+    job_dir = fallback_dir(
+        tmp_path,
+        subjects=(),
+        ids=(),
+        trim_ids=("asset-1",),
+        basis=None if roster == "absent" else basis_of((), ()),
+    )
+    failed_with(job_dir, "prompt_roster_unbound")
+
+
+def test_a_corrupted_trim_digest_fails_even_when_the_roster_is_empty(tmp_path: Path) -> None:
+    # Gemini F-03: plain fallback, `sent: []`, generator = original, trim digest no longer verifies.
+    job_dir = fallback_dir(tmp_path, subjects=(), ids=())
+    job = pf._read_json(job_dir / "job.json", 1 << 20)
+    job["record"]["retrieval"]["reference_trim"]["limit"] = 99
+    write_json(job_dir / "job.json", job)
+    failed_with(job_dir, "prompt_roster_unbound")
+
+
+def test_a_retrieval_block_without_a_stored_bundle_cannot_bind_an_empty_roster(
+    tmp_path: Path,
+) -> None:
+    job_dir = fallback_dir(tmp_path, subjects=(), ids=())
+    job = pf._read_json(job_dir / "job.json", 1 << 20)
+    del job["record"]["retrieval"]["bundle_sha256"]
+    write_json(job_dir / "job.json", job)
+    failed_with(job_dir, "prompt_roster_unbound")
+
+
+def test_a_record_with_no_retrieval_stage_binds_only_an_empty_roster(tmp_path: Path) -> None:
+    plain = fallback_dir(tmp_path, subjects=(), ids=())
+    job = pf._read_json(plain / "job.json", 1 << 20)
+    del job["record"]["retrieval"]
+    write_json(plain / "job.json", job)
+    assert prompt_of(plain)["detail"]["outcome"] == "prompt_fallback_plain"
+    composed = fallback_dir(tmp_path / "c")
+    job = pf._read_json(composed / "job.json", 1 << 20)
+    del job["record"]["retrieval"]
+    write_json(composed / "job.json", job)
+    failed_with(composed, "prompt_roster_unbound")
+
+
+def test_send_false_with_a_roster_in_the_prompt_fails(tmp_path: Path) -> None:
+    failed_send(fallback_dir(tmp_path, send=False))
+
+
+def test_send_true_with_an_empty_roster_and_an_empty_trim_fails(tmp_path: Path) -> None:
+    failed_send(fallback_dir(tmp_path, subjects=(), ids=(), send=True))
+
+
+def test_a_roster_with_an_empty_trim_fails(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, trim_ids=())
+    failed_with(job_dir, "prompt_roster_unbound")
+
+
+@pytest.mark.parametrize("send", [None, "true", 1, 0, [], {}])
+def test_send_references_that_is_not_a_bool_fails(tmp_path: Path, send: Any) -> None:
+    for subjects, ids in (((), ()), (("hat1", "hat2"), IDS)):
+        job_dir = fallback_dir(tmp_path / str(len(ids)), subjects=subjects, ids=ids, send=send)
+        failed_send(job_dir)
+
+
+def test_a_pre_change_plain_job_needs_send_false_and_an_empty_trim(tmp_path: Path) -> None:
+    ok = fallback_dir(tmp_path, subjects=(), ids=(), basis=None, plan_text=None)
+    assert prompt_of(ok)["detail"]["outcome"] == "prompt_fallback_plain"
+    sent = fallback_dir(tmp_path / "s", subjects=(), ids=(), basis=None, trim_ids=("asset-1",))
+    failed_with(sent, "prompt_roster_unbound")
+
+
+# --- PM ruling: a plain fallback is proven by the three equal hashes, not by the plan --------
+
+
+def test_a_plain_fallback_passes_without_a_plan_only_when_the_three_hashes_are_equal(
+    tmp_path: Path,
+) -> None:
+    for name, plan in (("missing", None), ("foreign", "another job's prompt")):
+        job_dir = fallback_dir(tmp_path / name, subjects=(), ids=(), plan_text=plan)
+        assert prompt_of(job_dir)["detail"]["outcome"] == "prompt_fallback_plain"
+    for field, path in (
+        ("request", ("request", "prompt_sha256")),
+        ("original", ("original_prompt_sha256",)),
+        ("lineage", ("prompt", "lineage", "original_prompt_sha256")),
+    ):
+        job_dir = fallback_dir(tmp_path / field, subjects=(), ids=(), plan_text=None)
+        job = pf._read_json(job_dir / "job.json", 1 << 20)
+        holder = job["record"]
+        for key in path[:-1]:
+            holder = holder[key]
+        holder[path[-1]] = "d" * 64
+        write_json(job_dir / "job.json", job)
+        failed_with(job_dir, "prompt_binding_mismatch")
+    # The generator hash must be the original's too.
+    job_dir = fallback_dir(
+        tmp_path / "gen", subjects=(), ids=(), plan_text=None, generator_text="something else"
+    )
     failed_with(job_dir, "prompt_binding_mismatch")
 
 

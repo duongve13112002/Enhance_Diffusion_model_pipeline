@@ -123,6 +123,7 @@ def real_job() -> dict[str, Any]:
             "prompt": {
                 "enhanced_prompt_sha256": None,
                 "generator_prompt_sha256": ORIGINAL,
+                "send_references": False,
                 "lineage": {
                     "enhancement_status": "fallback",
                     "origin": "merged_vlm",
@@ -167,6 +168,7 @@ def good_job() -> dict[str, Any]:
     record["retrieval"]["status"] = "references"
     record["prompt"]["generator_prompt_sha256"] = ENHANCED
     record["prompt"]["enhanced_prompt_sha256"] = ENHANCED
+    record["prompt"]["send_references"] = True
     record["prompt"]["lineage"]["enhancement_status"] = "accepted"
     record["prompt"]["lineage"]["reason"] = "enhanced"
     return job
