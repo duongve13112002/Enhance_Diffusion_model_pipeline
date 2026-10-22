@@ -195,6 +195,7 @@ def test_reference_order_and_warning_reach_exact_native_call(project_tmp: Path) 
         replace(
             backend_config(project_tmp),
             reference_evaluation_enabled=True,
+            reference_size_policy="one_size",
             reference_hard_limit=3,
             reference_soft_limit=1,
             reference_overflow_mode="warning",
@@ -222,6 +223,7 @@ def test_strict_hard_pixel_and_runtime_signature_stop_before_inference(project_t
     base = backend_config(project_tmp)
     policy = {
         "reference_evaluation_enabled": True,
+        "reference_size_policy": "one_size",
         "reference_hard_limit": 3,
         "reference_soft_limit": 1,
         "max_total_reference_pixels": 16 * 16 * 3,
@@ -267,6 +269,7 @@ def test_reference_batch_count_hazards_fail_before_model_load(
         replace(
             backend_config(project_tmp),
             reference_evaluation_enabled=True,
+            reference_size_policy="one_size",
             reference_hard_limit=3,
             reference_soft_limit=3,
             max_total_reference_pixels=16 * 16 * 3,
@@ -573,6 +576,7 @@ def test_direct_flux_service_and_backend_reject_non_editor_reference_role(
         replace(
             backend_config(project_tmp),
             reference_evaluation_enabled=True,
+            reference_size_policy="one_size",
             reference_hard_limit=3,
             reference_soft_limit=1,
             max_total_reference_pixels=16 * 16 * 3,
@@ -599,6 +603,7 @@ def test_empty_property_copy_scope_is_valid_for_operator_evaluation(
         replace(
             backend_config(project_tmp),
             reference_evaluation_enabled=True,
+            reference_size_policy="one_size",
             reference_hard_limit=3,
             reference_soft_limit=1,
             max_total_reference_pixels=16 * 16 * 3,

@@ -46,7 +46,7 @@ def _report_payload() -> dict[str, object]:
     first = "flux-http-a"
     second = "flux-http-b"
     return {
-        "schema_version": "0.5",
+        "schema_version": "0.6",
         "evidence_type": "http_gpu_live",
         "test": "flux2_two_http_callers",
         "passed": True,
@@ -2621,6 +2621,7 @@ def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
         "prompt_sha256": "8" * 64,
         "prompt_characters": 900,
         "max_pixels_per_reference": 1_048_576,
+        "reference_size_policy": "one_size",
         "sent_references": [
             {
                 "order_index": index,
@@ -2677,6 +2678,7 @@ def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
         {"schema_version": "0.2"},
         # R2 P4a (D3): the package and labels are the recorded identity's.
         {"schema_version": "0.4"},
+        {"schema_version": "0.5"},
         {"package_id": "flux2-klein-4b-distilled-safetensors-snapshot-v1"},
         {
             "package_identity": safetensors_package_identity("flux2_klein_native_mask").model_dump(
@@ -2690,6 +2692,9 @@ def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
         {"reference_cap_refusal": {**refusal, "reference_width": 1024, "reference_height": 1024}},
         {"reference_cap_refusal": {**refusal, "code": "invalid_request"}},
         {"reference_case": {**reference_case, "max_pixels_per_reference": 262_144}},
+        # Decision 447: the case records a known policy; none and an unknown one are refused.
+        {"reference_case": {**reference_case, "reference_size_policy": "uniform"}},
+        {"reference_case": {**reference_case, "reference_size_policy": None}},
         {
             "reference_case": {
                 **reference_case,

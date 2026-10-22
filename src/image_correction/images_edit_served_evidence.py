@@ -86,23 +86,26 @@ MAX_REPORT_BYTES: Final = 4 * 1024 * 1024
 # ``reference_geometry_mismatch`` refusals, and the import-closed file list. v5 (R2
 # WP12-B2e): the live ``reference_size_not_multiple`` refusal, every reference resized to
 # the size multiple, and the compared runtime identity. v6 binds Git install provenance.
-# v7 (R2 P4a, D3) records the listener's editor package identity.
-MICRO_BATCH_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v7"
+# v7 (R2 P4a, D3) records the listener's editor package identity. v8 (R3-MULTIREF-SIZE,
+# decision 447) records the report's ``reference_size_policy``; a ``per_reference`` listener has
+# no ``reference_geometry_mismatch`` refusal, so that case is required only under ``one_size``.
+MICRO_BATCH_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v8"
 MICRO_BATCH_REPORT_TEST: Final = "managed_images_edit_endpoint"
 # v2 (R2 WP12-B2e): the compared runtime identity. v3 binds Git provenance. v4 (R2 P4a)
-# records the listener's editor package identity.
-CAPACITY_ONE_REPORT_SCHEMA_VERSION: Final = "images_edit_capacity_one_qualification_v4"
+# records the listener's editor package identity. v5 (R3-MULTIREF-SIZE) records the policy.
+CAPACITY_ONE_REPORT_SCHEMA_VERSION: Final = "images_edit_capacity_one_qualification_v5"
 CAPACITY_ONE_REPORT_TEST: Final = "managed_images_edit_capacity_one_endpoint"
 # Protocol-bound: TLS/key-aware B3 reports never use the anonymous normal schemas. Each
-# is one version above its normal schema (R2 P4a moved both with the package identity).
-MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v8_loopback_tls_v1"
+# is one version above its normal schema (R2 P4a and R3-MULTIREF-SIZE moved both).
+MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v9_loopback_tls_v1"
 CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION: Final = (
-    "images_edit_capacity_one_qualification_v5_loopback_tls_v1"
+    "images_edit_capacity_one_qualification_v6_loopback_tls_v1"
 )
 LOOPBACK_SERVED_SECURITY_SCHEMA: Final = "images_edit_loopback_security_v1"
 # Protocol-bound: the FLUX.2 global-edit driver (decisions 299c, 300) has no TLS/key-aware
-# variant and refuses loopback test security, so it has only this normal schema.
-GLOBAL_EDIT_REPORT_SCHEMA_VERSION: Final = "flux2_global_edit_qualification_v1"
+# variant and refuses loopback test security, so it has only this normal schema. v2
+# (R3-MULTIREF-SIZE) records the reference size policy its shared report builder writes.
+GLOBAL_EDIT_REPORT_SCHEMA_VERSION: Final = "flux2_global_edit_qualification_v2"
 GLOBAL_EDIT_REPORT_TEST: Final = "managed_flux2_global_edit_endpoint"
 # Protocol-bound: the served report's evidence type and passing flag.
 _REPORT_EVIDENCE_TYPE: Final = "http_gpu_live"
@@ -1136,6 +1139,12 @@ def _require_route_identity(
         or resolved_dump != current
     ):
         raise ServedReportError("it was recorded with other binding settings")
+    # The report's own top-level record must also match the binding it was qualified for.
+    if (
+        "reference_size_policy" not in report
+        or report["reference_size_policy"] != resolved.reference_size_policy
+    ):
+        raise ServedReportError("it was recorded with another reference size policy")
 
 
 def _served_capabilities(

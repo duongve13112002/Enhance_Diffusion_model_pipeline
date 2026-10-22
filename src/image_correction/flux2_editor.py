@@ -29,6 +29,7 @@ from .config import (
     FLUX2_KLEIN_MAX_REFERENCE_IMAGES,
     FLUX2_KLEIN_REVISION,
     WEELLM_REVISION,
+    ReferenceSizePolicy,
 )
 from .contracts import ImageSize
 from .editor_contracts import (
@@ -72,10 +73,13 @@ from .resources import (
     weellm_ram_cache_fits,
 )
 from .runtime_pins import (
+    DIFFUSERS_DISTRIBUTION,
+    DIFFUSERS_REFERENCE_HOOK_FILES,
     RuntimePinError,
     module_is_from_distribution,
     normalized_source_url,
     verify_pinned_diffusers,
+    verify_pinned_diffusers_files,
 )
 
 FLUX2_BACKEND_ID = "flux2_klein_native_mask"
@@ -168,6 +172,10 @@ class Flux2BackendConfig:
     reference_soft_limit: int
     reference_overflow_mode: str
     max_total_reference_pixels: int
+    # Decision 447: required; null exactly when references are off. ``one_size`` refuses a
+    # reference set whose sizes differ; ``per_reference`` installs the pinned-file-bound
+    # per-reference preprocessing on the native inpaint pipeline.
+    reference_size_policy: ReferenceSizePolicy | None
 
     safetensors_package_json: str | None = None
     generation_settings_json: str | None = None
@@ -294,6 +302,11 @@ class Flux2BackendConfig:
             or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
         ):
             raise ValueError("FLUX reference evaluation policy is invalid")
+        if (
+            self.reference_size_policy not in (None, "one_size", "per_reference")
+            or (self.reference_size_policy is None) == self.reference_evaluation_enabled
+        ):
+            raise ValueError("FLUX reference size policy is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,6 +423,7 @@ class Flux2KleinNativeMaskBackend:
                 "FLUX reference conditioning is limited to one request per inference call.",
             )
         self._validate_geometry(*first_size)
+        self._validate_reference_sizes(items[0].references)
         strength = batch_strength(tuple(item.strength for item in items), self.config.strength)
         pipeline, torch = self._load()
         generators = [
@@ -498,6 +512,8 @@ class Flux2KleinNativeMaskBackend:
             _validate_native_inpaint_call(
                 pipeline, require_references=self.config.reference_evaluation_enabled
             )
+            if self.config.reference_size_policy == "per_reference":
+                install_per_reference_hook(pipeline, multiple=self.config.source_size_multiple)
             _install_finite_guards(pipeline, torch)
             self._pipeline = pipeline
             self._torch = torch
@@ -582,6 +598,32 @@ class Flux2KleinNativeMaskBackend:
             > self.config.max_total_reference_pixels
         ):
             raise LocalEditorError("resource_limited", "FLUX reference pixels exceed budget.")
+
+    def _validate_reference_sizes(self, references: Sequence[Image.Image]) -> None:
+        """Honour ``reference_size_policy`` before compute (decision 447).
+
+        ``one_size``: the pinned pipeline would centre-crop and black-pad every later
+        reference to the first one's size, so a differing size is refused. ``per_reference``:
+        the hook floors nothing, so a side that is not a size multiple is refused instead
+        of being cropped.
+        """
+
+        if not references:
+            return
+        policy = self.config.reference_size_policy
+        if policy == "one_size" and any(ref.size != references[0].size for ref in references[1:]):
+            raise LocalEditorError(
+                "reference_geometry_mismatch",
+                "FLUX references must all have the first reference's size.",
+            )
+        multiple = self.config.source_size_multiple
+        if policy == "per_reference" and any(
+            side % multiple for ref in references for side in ref.size
+        ):
+            raise LocalEditorError(
+                "reference_size_not_multiple",
+                "FLUX reference sides must be multiples of the size multiple.",
+            )
 
     def _validate_geometry(self, width: int, height: int) -> None:
         if (
@@ -727,6 +769,115 @@ def _validate_native_inpaint_call(pipeline: object, *, require_references: bool 
         raise LocalEditorError(
             "unsupported_runtime", "FLUX pipeline lacks native reference conditioning."
         )
+
+
+class _ReferenceSet(list[Any]):
+    """Per-reference preprocessed tensors, flattened into one latent entry each."""
+
+
+# Protocol-bound: the call shape the pinned inpaint pipeline uses for its reference
+# preprocessing (``pipeline_flux2_klein_inpaint.py:1051-1056``): two positional sizes and
+# ``resize_mode="crop"``. Any other shape in crop mode is refused, never guessed.
+_REFERENCE_CROP_ARGUMENT_COUNT = 2
+
+
+def verify_per_reference_hook_points(pipeline: Any) -> None:
+    """Refuse unless the hook's pinned Diffusers code is exactly the reviewed code.
+
+    Decision 447: the hook replaces the reference preprocessing of the upstream inpaint
+    pipeline from outside, so it binds the class identity and the SHA-256 of the three
+    source files it depends on (``runtime_pins.DIFFUSERS_REFERENCE_HOOK_FILES``). A
+    Diffusers re-pin changes a digest and fails here until the hook is re-reviewed.
+    """
+
+    allowed = {
+        "diffusers.pipelines.flux2.pipeline_flux2_klein_inpaint": (
+            "diffusers/pipelines/flux2/pipeline_flux2_klein_inpaint.py"
+        ),
+        "diffusers.pipelines.flux2.image_processor": "diffusers/pipelines/flux2/image_processor.py",
+        "diffusers.image_processor": "diffusers/image_processor.py",
+    }
+    processor = getattr(pipeline, "image_processor", None)
+    try:
+        distribution = importlib.metadata.distribution(DIFFUSERS_DISTRIBUTION)
+        if (
+            type(pipeline).__name__ != "Flux2KleinInpaintPipeline"
+            or type(pipeline).__module__ != "diffusers.pipelines.flux2.pipeline_flux2_klein_inpaint"
+            or type(processor).__name__ != "Flux2ImageProcessor"
+            or type(processor).__module__ != "diffusers.pipelines.flux2.image_processor"
+            or not callable(getattr(processor, "preprocess", None))
+            or not callable(getattr(pipeline, "prepare_image_latents", None))
+        ):
+            raise RuntimePinError("FLUX per-reference hook points are not the pinned classes.")
+        classes = (
+            type(pipeline),
+            type(processor),
+            *(cls for cls in type(processor).__mro__ if cls.__name__ == "VaeImageProcessor"),
+        )
+        for cls in classes:
+            relative = allowed.get(cls.__module__)
+            module = importlib.import_module(cls.__module__)
+            if relative is None or not module_is_from_distribution(module, distribution, relative):
+                raise RuntimePinError("FLUX per-reference hook class is not from the pin.")
+        verify_pinned_diffusers_files(DIFFUSERS_REFERENCE_HOOK_FILES, distribution=distribution)
+    except (RuntimePinError, importlib.metadata.PackageNotFoundError, ImportError) as error:
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX per-reference hook does not match the pinned Diffusers."
+        ) from error
+
+
+def install_per_reference_hook(pipeline: Any, *, multiple: int) -> None:
+    """Make the native inpaint pipeline encode each reference at its own size.
+
+    The upstream pipeline sizes the whole reference list from the first reference and
+    centre-crops (black-pads) the rest. The hook intercepts only the reference call
+    (``resize_mode="crop"`` on a list of PIL images), preprocesses every reference at its
+    own size, and flattens the result into one latent entry per reference, which the
+    pipeline's own ``prepare_image_latents`` already encodes with a distinct time
+    coordinate and its own height and width. Source preprocessing is untouched.
+    """
+
+    if getattr(pipeline, "_image_correction_per_reference", False):
+        return
+    verify_per_reference_hook_points(pipeline)
+    processor = pipeline.image_processor
+    original_preprocess = processor.preprocess
+    original_prepare = pipeline.prepare_image_latents
+
+    def preprocess(image: Any, *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("resize_mode") != "crop":
+            return original_preprocess(image, *args, **kwargs)
+        if (
+            not isinstance(image, list)
+            or not image
+            or any(not isinstance(item, Image.Image) for item in image)
+            or len(args) != _REFERENCE_CROP_ARGUMENT_COUNT
+            or set(kwargs) != {"resize_mode"}
+        ):
+            raise LocalEditorError(
+                "unsupported_runtime", "FLUX reference preprocessing call shape changed."
+            )
+        if any(side % multiple for item in image for side in item.size):
+            raise LocalEditorError(
+                "reference_size_not_multiple",
+                "FLUX reference sides must be multiples of the size multiple.",
+            )
+        return _ReferenceSet(
+            original_preprocess(item, item.height, item.width, resize_mode="crop") for item in image
+        )
+
+    def prepare_image_latents(images: Any, *args: Any, **kwargs: Any) -> Any:
+        flat: list[Any] = []
+        for entry in images:
+            if isinstance(entry, _ReferenceSet):
+                flat.extend(entry)
+            else:
+                flat.append(entry)
+        return original_prepare(flat, *args, **kwargs)
+
+    processor.preprocess = preprocess
+    pipeline.prepare_image_latents = prepare_image_latents
+    pipeline._image_correction_per_reference = True
 
 
 def _finite_denoise_callback(

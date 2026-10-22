@@ -238,7 +238,10 @@ def make_editor_service_config(**kwargs: Any) -> EditorServiceConfig:
 
 def make_flux2_backend_config(**kwargs: Any) -> Flux2BackendConfig:
     return Flux2BackendConfig(
-        **_filled(kwargs, {"max_prompt_characters": 16_384, **_REFERENCE_FREE})
+        **_filled(
+            kwargs,
+            {"max_prompt_characters": 16_384, "reference_size_policy": None, **_REFERENCE_FREE},
+        )
     )
 
 

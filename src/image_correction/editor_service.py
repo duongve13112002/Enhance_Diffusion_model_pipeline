@@ -1777,6 +1777,7 @@ def _registry_factory_from_settings(
                 reference_soft_limit=settings.reference_soft_limit,
                 reference_overflow_mode=settings.reference_overflow_mode,
                 max_total_reference_pixels=settings.max_total_reference_pixels,
+                reference_size_policy=settings.reference_size_policy,
                 safetensors_package_json=settings.safetensors_package.model_dump_json()
                 if getattr(settings, "safetensors_package", None) is not None
                 else None,

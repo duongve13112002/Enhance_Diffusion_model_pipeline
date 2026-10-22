@@ -294,6 +294,7 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
     max_pixels_per_reference: null
+    reference_size_policy: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     max_queue_depth: null

@@ -293,6 +293,7 @@ editor:
     # advertises no references until live evidence proves a limit.
     max_reference_images: 0
     reference_max_pixels: null
+    reference_size_policy: null
     max_raw_reference_pixels: null
     # The processor/ folder of the Diffusers snapshot the Vast kit downloads for SGLang; it is
     # verified file by file against the approved processor manifest before any count.

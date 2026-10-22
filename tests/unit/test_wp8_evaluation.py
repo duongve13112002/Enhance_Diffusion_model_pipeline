@@ -241,6 +241,7 @@ def single_route(
             max_reference_images=1,
             prompt_projection="flux_reference_compact_v2",
             reference_max_pixels=65_536,
+            reference_size_policy="one_size",
             max_raw_reference_pixels=1_048_576,
         )
         # R3-A1: a route's projection must be one its managed listener accepts; dev's
@@ -256,6 +257,7 @@ def single_route(
             reference_soft_limit=1,
             max_total_reference_pixels=65_536,
             max_pixels_per_reference=65_536,
+            reference_size_policy="one_size",
             worker_max_frame_bytes=536_870_912,
         )
         editor["services"]["flux2-klein"]["reference_evaluation_enabled"] = True

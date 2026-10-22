@@ -229,6 +229,7 @@ def openai_images_config_from_settings(
         fixed_output_size=fixed_size,
         max_reference_images=settings.max_reference_images,
         reference_max_pixels=settings.reference_max_pixels,
+        reference_size_policy=settings.reference_size_policy,
         reference_max_aspect_error=settings.reference_max_aspect_error,
         max_raw_reference_pixels=settings.max_raw_reference_pixels,
         max_concurrent_requests=settings.max_concurrent_requests,

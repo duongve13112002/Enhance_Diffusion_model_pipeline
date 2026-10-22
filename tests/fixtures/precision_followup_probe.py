@@ -99,6 +99,7 @@ elif case == "flux2_reference_smoke":
             _backend(scratch),
             allow_tf32=policy,
             reference_evaluation_enabled=True,
+            reference_size_policy="one_size",
             reference_hard_limit=2,
         )
         root = config.project_root

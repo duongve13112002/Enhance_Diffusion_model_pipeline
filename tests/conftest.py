@@ -115,6 +115,7 @@ def labelled_precision_unit_ownership(
         "test_image_generation.py",
         "test_image_generation_fix_round.py",
         "test_flux2_multireference.py",
+        "test_flux2_per_reference_hook.py",
         "test_flux2_generation.py",
         "test_flux2_generation_a2.py",
         "test_flux_global_listener_admission.py",

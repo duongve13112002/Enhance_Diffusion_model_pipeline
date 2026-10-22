@@ -31,6 +31,12 @@ later reference to the first one's size, a reference set whose sent sizes are no
 exactly the first reference's sent size is refused with ``reference_geometry_mismatch``
 before any decode. There is no common-canvas transform. The managed listener refuses such
 a set as well.
+
+Decision 447 (R3-MULTIREF-SIZE): that refusal is the route's ``reference_size_policy``
+``one_size``. Under ``per_reference`` every sent reference keeps its own planned size (the
+regular pipeline encodes each at its own size natively; the managed inpaint adapter does
+so through its pinned-file-bound hook), and only the per-reference cap, the size multiple
+and the aspect tolerance apply. There is still no common-canvas transform.
 """
 
 from __future__ import annotations
@@ -48,7 +54,7 @@ from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
     transformed_reference,
 )
-from image_correction.config import FLUX_REFERENCE_MAX_PIXELS
+from image_correction.config import FLUX_REFERENCE_MAX_PIXELS, ReferenceSizePolicy
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.deterministic_composite import (
     CompositeRefusalError,
@@ -137,14 +143,17 @@ def require_uniform_reference_sizes(sizes: Sequence[tuple[int, int]]) -> None:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceCap:
-    """One route's validated cap: pixels, size multiple and the decode bound."""
+    """One route's validated cap: pixels, size multiple, decode bound and size policy."""
 
     max_pixels: int
     size_multiple: int
     max_decode_pixels: int
     max_aspect_error: float
+    size_policy: ReferenceSizePolicy
 
     def __post_init__(self) -> None:
+        if self.size_policy not in ("one_size", "per_reference"):
+            raise ValueError("reference size policy is invalid")
         values = (self.max_pixels, self.size_multiple, self.max_decode_pixels)
         if any(type(value) is not int or value < 1 for value in values):
             raise ValueError("reference cap values must be positive integers")
@@ -352,17 +361,18 @@ def cap_request_references(
 ) -> tuple[EditRequest, tuple[SentReferenceRecord, ...]]:
     """Return the request with every reference under ``cap`` and one record per reference.
 
-    The planned sent sizes are checked first: a set that would not share the first
-    reference's exact size is refused before any reference is decoded (WP12-B2d).
+    The planned sent sizes are checked first: under ``one_size`` a set that would not
+    share the first reference's exact size is refused before any reference is decoded
+    (WP12-B2d); under ``per_reference`` each size is planned on its own and kept.
     """
 
     if not isinstance(cap, ReferenceCap):
         raise TypeError("reference cap is invalid")
     if not request.references:
         return request, ()
-    require_uniform_reference_sizes(
-        [_planned_bound_reference(reference, cap) for reference in request.references]
-    )
+    planned = [_planned_bound_reference(reference, cap) for reference in request.references]
+    if cap.size_policy == "one_size":
+        require_uniform_reference_sizes(planned)
     pairs = [cap_reference(reference, cap) for reference in request.references]
     records = tuple(record for _, record in pairs)
     if not any(record.downscaled for record in records):

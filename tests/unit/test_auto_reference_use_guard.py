@@ -105,7 +105,11 @@ STAGES = {
 }
 # A cap far above the 4x4 labelled references: the cap reader runs and resizes nothing.
 REFERENCE_CAP = ReferenceCap(
-    max_pixels=1024, size_multiple=1, max_decode_pixels=4096, max_aspect_error=0.05
+    max_pixels=1024,
+    size_multiple=1,
+    max_decode_pixels=4096,
+    max_aspect_error=0.05,
+    size_policy="one_size",
 )
 
 

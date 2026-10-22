@@ -84,11 +84,16 @@ def test_r1_private_reference_cap_refuses_an_invalid_value(value: Any, message: 
     _refused(payload, message)
 
 
-@pytest.mark.parametrize("key", ["reference_max_pixels", "prompt_projection"])
+@pytest.mark.parametrize(
+    "key", ["reference_max_pixels", "prompt_projection", "reference_size_policy"]
+)
 def test_a_flux_reference_route_must_declare_projection_and_cap(key: str) -> None:
     payload = _raw(R1_PRIVATE)
     del _r1_route(payload)[key]
-    _refused(payload, "must declare prompt_projection and reference_max_pixels explicitly")
+    _refused(
+        payload,
+        "must declare prompt_projection, reference_max_pixels and reference_size_policy explicitly",
+    )
 
 
 def test_a_flux_reference_route_refuses_the_v06_projection() -> None:

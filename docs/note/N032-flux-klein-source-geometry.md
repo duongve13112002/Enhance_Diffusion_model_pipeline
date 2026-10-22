@@ -43,6 +43,8 @@ The upstream generator emits 1536x1024 images (1,572,864 pixels). The FLUX route
 
 ## Addendum (2026-09-27, R2 WP12-B2c QA P3-6): reference geometry
 
+> Update (2026-10-22, decision 447): findings 1 and the one-size rule below describe the pinned native-mask inpaint pipeline as shipped. They are no longer a route-wide limit: a route may state `reference_size_policy: per_reference`, and the managed adapter then installs a pinned-hash-bound hook ([R3-multiref-size](R3-multiref-size.md)).
+
 Question: after the pipeline's own 1 MP reference branch, what geometry does each ordered reference reach the transformer at?
 
 Evidence: pinned Diffusers `e0118ade2f60234c41bacf40330a7e2f61108849` (`0.41.0.dev0`, read from the installed `.venv` and its `direct_url.json`), plus one Pillow 12.3.0 check in the same environment. Source inspection only; no live run.

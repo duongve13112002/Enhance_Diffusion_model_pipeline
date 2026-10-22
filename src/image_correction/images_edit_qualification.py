@@ -366,6 +366,9 @@ class EndpointProbe:
     # and its ``reference_size_not_multiple`` refusal (WP12-B2e).
     listener_reference_cap: int | None = None
     listener_size_multiple: int | None = None
+    # ``one_size`` listeners also prove the ``reference_geometry_mismatch`` refusal; a
+    # ``per_reference`` listener accepts mixed sizes, so that probe does not exist for it.
+    listener_reference_size_policy: str | None = None
     tls_ca_bundle: Path | None = None
 
     @property
@@ -757,9 +760,10 @@ def plan_images_edit_qualification(
             )
         )
         reference_bytes.append(sent)
-    if binding.reference_max_pixels is not None:
-        # R2 WP12-B2d: a capped FLUX route sends only references that all share the first
-        # one's size, as correction does; the pinned pipeline would crop any other.
+    if binding.reference_size_policy == "one_size":
+        # R2 WP12-B2d: a one_size FLUX route sends only references that all share the
+        # first one's size, as correction does; the pinned inpaint pipeline would crop any
+        # other. A per_reference route keeps each reference's own size (decision 447).
         try:
             require_uniform_reference_sizes(
                 [(item.sent_width, item.sent_height) for item in reference_inputs]
@@ -782,13 +786,20 @@ def plan_images_edit_qualification(
         if local.source_size_multiple is None or local.source_size_multiple < 2:
             # The size-multiple refusal probe needs a multiple that some side can miss.
             raise ImagesEditQualificationError("capped listener has no usable size multiple")
-        if local.max_pixels_per_reference < 2 * local.source_size_multiple**2:
+        if (
+            local.reference_size_policy == "one_size"
+            and local.max_pixels_per_reference < 2 * local.source_size_multiple**2
+        ):
             raise ImagesEditQualificationError(
                 "capped listener cannot fit the reference geometry-mismatch probe"
             )
         side = reference_cap_probe_side(local.max_pixels_per_reference, local.source_size_multiple)
-        if side * side > local.max_image_pixels or served_reference_limit(local) < len(
-            GEOMETRY_PROBE_MULTIPLES
+        mismatch_probe_references = (
+            len(GEOMETRY_PROBE_MULTIPLES) if local.reference_size_policy == "one_size" else 1
+        )
+        if (
+            side * side > local.max_image_pixels
+            or served_reference_limit(local) < mismatch_probe_references
         ):
             raise ImagesEditQualificationError(
                 "the listener's reference refusal probes exceed another listener bound"
@@ -849,6 +860,7 @@ def plan_images_edit_qualification(
         reference_tag_style=binding.reference_tag_style,
         listener_reference_cap=local.max_pixels_per_reference if capped_listener else None,
         listener_size_multiple=local.source_size_multiple if capped_listener else None,
+        listener_reference_size_policy=local.reference_size_policy if capped_listener else None,
     )
     return ImagesEditQualificationPlan(
         route_id=route_id,
@@ -1015,18 +1027,25 @@ def reference_refusal_probes(
         return ()
     if multiple < 2:
         raise ImagesEditQualificationError("a size multiple of one admits no non-multiple probe")
+    if probe.listener_reference_size_policy not in ("one_size", "per_reference"):
+        raise ImagesEditQualificationError("a capped listener has no reference size policy")
     side = reference_cap_probe_side(cap, multiple)
     odd = multiple - NON_MULTIPLE_PROBE_SHORTFALL_PIXELS
-    return (
+    probes: tuple[tuple[str, tuple[tuple[int, int], ...]], ...] = (
         ("reference_too_large", ((side, side),)),
         ("reference_size_not_multiple", ((odd, odd),)),
-        (
-            "reference_geometry_mismatch",
-            tuple(
-                (width * multiple, height * multiple) for width, height in GEOMETRY_PROBE_MULTIPLES
-            ),
-        ),
     )
+    if probe.listener_reference_size_policy == "one_size":
+        probes += (
+            (
+                "reference_geometry_mismatch",
+                tuple(
+                    (width * multiple, height * multiple)
+                    for width, height in GEOMETRY_PROBE_MULTIPLES
+                ),
+            ),
+        )
+    return probes
 
 
 def partial_box(width: int, height: int) -> tuple[int, int, int, int]:
@@ -3196,11 +3215,9 @@ def build_capability_evidence(
         required.add("reference")
     if references and plan_binding.reference_max_pixels is not None:
         # R2 WP12-B2d and B2e: a capped route's listener proved its reference refusals live.
-        required |= {
-            "reference_too_large",
-            "reference_size_not_multiple",
-            "reference_geometry_mismatch",
-        }
+        required |= {"reference_too_large", "reference_size_not_multiple"}
+        if plan_binding.reference_size_policy == "one_size":
+            required.add("reference_geometry_mismatch")
     if not required.issubset(names):
         raise ImagesEditQualificationError("the exercise is missing a required case")
     if exercise.observed_reference_images != references:
@@ -4102,6 +4119,7 @@ def run_images_edit_qualification(
             "byte_count": len(plan.probe.source),
         },
         "reference_max_pixels": plan.binding.reference_max_pixels,
+        "reference_size_policy": plan.binding.reference_size_policy,
         # ``file`` is the retained sent image; ``path`` and ``sha256`` name the original.
         "references": [
             {

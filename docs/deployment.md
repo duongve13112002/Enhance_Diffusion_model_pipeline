@@ -528,10 +528,10 @@ Authorization value for the project-editor service-info endpoint,
 verifies the CA and hostname, disables redirects/environment proxies, and owns teardown.
 It uses only the selected run's credentials and never falls back to normal credentials.
 
-Test mode emits `images_edit_served_qualification_v8_loopback_tls_v1` (micro-batch)
-or `images_edit_capacity_one_qualification_v5_loopback_tls_v1` (capacity-one); R2 P4a
-moved both one version up with the normal v7/v4 schemas, which record the listener's
-editor package identity. Their
+Test mode emits `images_edit_served_qualification_v9_loopback_tls_v1` (micro-batch)
+or `images_edit_capacity_one_qualification_v6_loopback_tls_v1` (capacity-one); R2 P4a and
+R3-MULTIREF-SIZE moved both one version up with the normal v8/v5 schemas, which record the
+listener's editor package identity and the route's `reference_size_policy`. Their
 `loopback_test_security` object uses `images_edit_loopback_security_v1` and separate
 `producer` and `consumer` records. Each records the mode, service ID, exact normalized
 endpoint URL, sorted SHA-256 fingerprints of the complete trusted DER CA certificate
@@ -557,7 +557,7 @@ Separate run IDs, CA paths, credential filenames and machine paths
 do not prevent a match; other settings, runtime/source hashes and report bytes still must match.
 Only security filenames are omitted from test-mode binding/listener settings comparisons.
 SDK error codes are allowlisted; any other value becomes `unrecognized_error_code` before
-exceptions or failure records retain it. B3 failure records carry the v7/v4 TLS schema.
+exceptions or failure records retain it. B3 failure records carry the v9/v6 TLS schema.
 The qualifier treats the listener's answer as untrusted text that may echo the key it
 received, and it sanitises that answer at the data boundary instead of policing third-party
 logging. Both of its HTTP clients (the SDK client and the service-info client) run over one

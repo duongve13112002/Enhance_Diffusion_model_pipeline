@@ -675,6 +675,7 @@ async def test_oversized_reference_is_an_advanceable_refusal_before_transport(
             size_multiple=1,
             max_decode_pixels=100,
             max_aspect_error=0.02,
+            size_policy="one_size",  # the committed vLLM-Omni example (decision 447)
         )
         authorization = registry.for_job_route("reference-job", ROUTE)
         authorization.support_request = _with_reference(

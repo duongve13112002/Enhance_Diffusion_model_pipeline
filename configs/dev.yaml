@@ -263,6 +263,7 @@ editor:
       fixed_output_height: null
       max_reference_images: 0
       reference_max_pixels: null
+      reference_size_policy: null
       max_raw_reference_pixels: null
       prompt_tokenizer_path: null
       max_concurrent_requests: 2
@@ -318,6 +319,7 @@ editor:
       fixed_output_height: null
       max_reference_images: 0
       reference_max_pixels: null
+      reference_size_policy: null
       max_raw_reference_pixels: null
       prompt_tokenizer_path: ./models/editors/flux2-klein-native-mask/components/tokenizer
       max_concurrent_requests: 2
@@ -378,6 +380,7 @@ editor:
       fixed_output_height: null
       max_reference_images: 0
       reference_max_pixels: null
+      reference_size_policy: null
       max_raw_reference_pixels: null
       prompt_tokenizer_path: ./models/editors/flux2-klein-native-mask/components/tokenizer
       max_concurrent_requests: 1
@@ -435,6 +438,7 @@ editor:
       # client-side reference cap, so each reference is sent at its own size.
       max_reference_images: 2
       reference_max_pixels: null
+      reference_size_policy: null
       max_raw_reference_pixels: null
       prompt_tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
       max_concurrent_requests: 2
@@ -496,6 +500,7 @@ editor:
       fixed_output_height: null
       max_reference_images: 0
       reference_max_pixels: null
+      reference_size_policy: null
       max_raw_reference_pixels: null
       prompt_tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
       max_concurrent_requests: 2
@@ -553,6 +558,7 @@ editor:
       fixed_output_height: null
       max_reference_images: 0
       reference_max_pixels: null
+      reference_size_policy: null
       max_raw_reference_pixels: null
       prompt_tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
       max_concurrent_requests: 1
@@ -643,6 +649,7 @@ editor:
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
     max_pixels_per_reference: null
+    reference_size_policy: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     # R3-A1: an optional negative prompt sent on every SDXL call. Null sends
@@ -836,6 +843,7 @@ editor:
       # N086 proposal 2: the largest reference_hard_limit this listener accepts
       # (1..4, BFL documents 4). 3 is the default; a higher limit needs a live report.
       max_pixels_per_reference: null
+      reference_size_policy: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -987,6 +995,7 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 3145728
       max_pixels_per_reference: null
+      reference_size_policy: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -1175,6 +1184,7 @@ editor:
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
       max_pixels_per_reference: null
+      reference_size_policy: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       # Capacity one (decision 56): one admitted request, no queue beyond it, no batch
