@@ -162,10 +162,11 @@ def same(*wires: str, of: int) -> Any:
 
 
 def controller_for(
-    root: Path, *steps: Any, configured: ClaudeSettings
+    root: Path, *steps: Any, configured: ClaudeSettings, capture: bool = True
 ) -> tuple[ClaudeEscalationController, ClaudeCallLedger, FakeFactory]:
     """The controller of a route-A stage as production composes it: the real client over the
-    scripted Messages double, behind the capture wrapper of ``route_a_reply_capture``."""
+    scripted Messages double, behind the capture wrapper of ``route_a_reply_capture`` (``capture``
+    false: no wrapper, to prove what the stage stores when nothing vouched for a reply)."""
 
     project_paths = paths(root)
     ledger = ClaudeCallLedger(project_paths, configured.ledger)
@@ -176,7 +177,9 @@ def controller_for(
         ledger,
         DummySecretLoader(),  # type: ignore[arg-type]
         allow_cloud=True,
-        client_factory=capturing_client_factory(factory, configured.model_id),  # type: ignore[arg-type]
+        client_factory=(
+            capturing_client_factory(factory, configured.model_id) if capture else factory  # type: ignore[arg-type]
+        ),
     )
     return ClaudeEscalationController(transport, ledger, allow_cloud=True), ledger, factory
 
@@ -190,6 +193,7 @@ def stage_for(
     arm: dict[str, Any] | None = None,
     job_cap: int = 8,
     day_cap: int = 1000,
+    capture: bool = True,
 ) -> tuple[ConceptSelectionStage, ClaudeCallLedger, ScriptedClaude, PoolDouble]:
     raw = arm_raw(
         **{
@@ -205,7 +209,9 @@ def stage_for(
     # The day caps (decision 423) are the run's pacing, not under test here.
     budget["max_calls_per_day"] = budget["max_calls_per_key_per_day"] = day_cap
     configured = ClaudeSettings.model_validate(raw)
-    controller, store, factory = controller_for(root, *steps, configured=configured)
+    controller, store, factory = controller_for(
+        root, *steps, configured=configured, capture=capture
+    )
     manifest = ArmJobManifest(
         "439",
         "0" * 64,

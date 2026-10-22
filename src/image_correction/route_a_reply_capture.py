@@ -16,14 +16,18 @@ split forms). The key is read from the factory call and goes nowhere else.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Final
 
 from image_correction.claude_client import ClaudeClientFactory, ClaudeHttp200Error
 from image_correction.route_a_credential_shape import contains_key
+
+# Protocol-bound: the closed reply-failure code (a member of ``REPLY_PROVIDER_CODES``, pinned by a
+# test) for a reply that held a form of the configured key.
+CREDENTIAL_IN_REPLY: Final = "credential_in_reply"
 
 
 @dataclass(slots=True)
@@ -33,7 +37,8 @@ class ReplyCapture:
     key)."""
 
     code: str | None = None
-    text: str | None = None
+    # Kept out of the repr so a logged capture never echoes a reply.
+    text: str | None = field(default=None, repr=False)
 
 
 _CAPTURE: ContextVar[ReplyCapture | None] = ContextVar("route_a_reply_capture", default=None)
@@ -84,7 +89,7 @@ def classify_message(
     ):
         return "text_block_invalid", None
     if contains_key(texts[0], api_key):
-        return "credential_in_reply", None
+        return CREDENTIAL_IN_REPLY, None
     return None, texts[0]
 
 
@@ -103,9 +108,10 @@ def _unreadable_200(error: Exception) -> bool:
 class _CapturingMessages:
     def __init__(self, inner: Any, model_id: str, max_response_bytes: int, api_key: str) -> None:
         self._inner = inner
-        self._model_id = model_id
-        self._max_response_bytes = max_response_bytes
-        self._api_key = api_key
+        # The key lives only in this closure, so ``vars()``, ``repr`` and a pickle never reach it.
+        self._classify: Callable[[Any], tuple[str | None, str | None]] = lambda message: (
+            classify_message(message, model_id, max_response_bytes, api_key)
+        )
 
     async def create(self, **kwargs: Any) -> Any:
         capture = _CAPTURE.get()
@@ -118,9 +124,7 @@ class _CapturingMessages:
                 capture.code = "http200_unreadable"
             raise
         if capture is not None:
-            capture.code, capture.text = classify_message(
-                message, self._model_id, self._max_response_bytes, self._api_key
-            )
+            capture.code, capture.text = self._classify(message)
         return message
 
     def __repr__(self) -> str:
@@ -167,6 +171,7 @@ def capturing_client_factory(inner: ClaudeClientFactory, model_id: str) -> Claud
 
 
 __all__ = [
+    "CREDENTIAL_IN_REPLY",
     "ReplyCapture",
     "capturing",
     "capturing_client_factory",

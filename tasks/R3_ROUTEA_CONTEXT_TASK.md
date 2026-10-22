@@ -262,3 +262,39 @@ No new user or deployment value. Retained literals: `_DECODE_ROUNDS` (4), the ke
 - **What was already done:** items 1-7, tests, mutants, docs once (`docs/generation-pipeline.md`, `scripts/r3_e2e/README.md`, `docs/note/R3-route-a.md`, `implementation-notes.md`).
 - **What the next agent must do:** review the delta only; decide the merge timing against the five stale reports; commit.
 - **What must not be repeated:** the mutant run, the focused test run, the scope scan on these bytes.
+
+## P3 hardening (decisions 445, 446; user "Ok làm cả 4 luôn nha"; R-261)
+
+### Step 0
+
+- **Unknowns:** `evaluation_cases.py:98` is `RequirementExpectation`, an evaluation-case type. The `plan.json` the gate reads has strict generation case keys (`run_generation_e2e._CASE_KEYS`: `case_id, prompt, n, generator_id, seed, allow_cloud, aspect_ratio, size`): no requirements, no `source_span` (which is a text there, not offsets). The brief's premise "plan cases carry it" does not hold for real plans. Conservative choice: the gate reads an optional `requirements[].source_span` text on the plan case whose prompt hash equals the original digest; absent or different means refusal (`context_span_unverified`). The driver's plan grammar is untouched. PM decision pending user review: extend the plan case with the requirement spans, otherwise every sent-sentence row is refused by the gate.
+- **Plan (each fail-closed, each with a test):** (1) `_CapturingMessages` keeps no key attribute (a closure over the key); (2) the success-path `note_failure` stores text only when the capture wrapper vouched for that exact text (`seen.text`), and records `credential_in_reply` when the wrapper saw the key; (3) `ReplyCapture.text` is `field(repr=False)`; (4) a test that kills "remove the reset at the start of `create`"; (5) the span check above, only in `_check_route_a_context` for `source == "original"` and `status == sent`.
+- **Run-439 invariance:** the gate returns early for v1 rows and `continue`s for any row whose status is not `sent` (run 439 is `context_mode: none`, so `not_requested`); item 5 never runs on it. `claude_client.py` and `requirement_planner.py` stay byte-identical to `78ff1049`; the hash-scope test runs once.
+- **Finish line:** focused tests, Ruff and mypy once; 3-6 mutants on changed lines.
+
+### Configuration impact
+
+No new user or deployment value. `context_span_unverified` is a `protocol-bound` gate code; the capture and guard changes add no literal.
+
+### Result (each check run once on the final bytes)
+
+- **Changes:** `route_a_reply_capture.py` (key only in a closure; `ReplyCapture.text` `repr=False`; `CREDENTIAL_IN_REPLY` constant, pinned to `REPLY_PROVIDER_CODES`); `generation_concept_selection.py` (`note_failure` stores text only when `seen.text` equals it, and records `credential_in_reply` with no text when the wrapper saw the key; the key stays in the wrapper, so the stage needs no key); `preflight_check.py` (`_plan_original_case`, `_plan_requirement_spans`, the `context_span_unverified` check with reasons `plan_has_no_span` and `span_not_in_plan`; exact equality with a plan requirement text, bounds checked).
+- **Item 5 premise:** `plan.json` cases carry no requirements (the generation driver refuses extra case keys), so with real plans every `sent` original-source row is refused until the plan case carries `requirements[].source_span`. Only `v2` rows with status `sent` and source `original` are affected; v1 rows, `not_requested` (run 439), `context_unavailable_keyword_only` and enhanced-source rows are not (tests: `test_rows_that_sent_no_sentence_need_no_plan_span`, `test_the_span_check_binds_the_original_prompt_only`). The record schema already refuses a span inconsistent with its offsets; the bounds guard is redundant with the non-empty filter for a slice past the end.
+- **Tests:** 7 new capture/stage tests, 12 new gate cases; wider focused set (route_a_*, preflight route_a/fallback/context, concept selection schema/prompts/stage, hash scopes, generation runtime) 813 passed once; after the typing/format edit the four key files were rerun: 247 passed. `claude_client.py` and `requirement_planner.py` diff to `78ff1049` is empty; `test_evidence_hash_scopes.py` passes.
+- **Ruff/mypy:** `ruff format --check` on the six changed Python files: `6 files already formatted`; `ruff check`: `All checks passed!`; project `mypy` (401 files): `Success: no issues found`. mypy found one `no-untyped-call` on the new lambda; fixed with a typed attribute.
+- **Mutants (scratch copy, all killed):** M1 remove capture reset (2 fail), M2 text back in repr (1), M3 success path stores unvouched text (1), M4 success path ignores the wrapper's key verdict (2), M5 span check inverted (9), M6 wrapper keeps `_api_key` (1), M7 empty plan span list skips the check (2). Equivalent/not run: bounds guard variants (equivalent, see above).
+
+### Configuration audit (P3)
+
+No new user or deployment value; no overlay or config changed, so no overlay digest is re-pinned. Retained literals in the changed path: `CREDENTIAL_IN_REPLY` and `context_span_unverified` with its two reason strings are `protocol-bound`; the plan field names `requirements` and `source_span` are `protocol-bound` (the evaluation-case vocabulary). No `defect`.
+
+### Handoff (P3)
+
+- **Current status:** done and checked on the worktree, uncommitted; the branch still merges only after run 439 and the next requalification.
+- **What was already done:** items 1-5, tests, mutants, Ruff/mypy; docs not updated (docs once, at acceptance).
+- **What the next agent must do:** decide whether the plan case carries `requirements[].source_span` (driver `_CASE_KEYS` change, separate task) before any `keyword_sentence` requalification, else the gate refuses every sent sentence; document the new code in `scripts/r3_e2e/README.md` at acceptance; commit.
+- **What must not be repeated:** the mutant run, the focused and wider test runs, Ruff and mypy on these bytes.
+
+### Item 5 reverted (PM decision, decisions 445/446)
+
+Pre-registered `plan.json` cases cannot carry spans (the planner derives them at run time), so item 5 would refuse every `keyword_sentence` row and block the 446 rerun. Removed: the `context_span_unverified` gate code, `_plan_original_case`, `_plan_requirement_spans`, the optional plan-span reading, their 12 gate cases and the M5 and M7 mutants (the gate is back to `_plan_original_text` as at `1fafbf6b`; `preflight_check.py` has no diff). Items 1-4 are unchanged (M1-M4, M6 stand). **Limit, stated once:** the keyword span is self-declared; the gate recomputes the sentence from the plan's prompt text, the span and the limit, and the span can be checked only against the job-store ledger. That check is a follow-up for a gate that can read the ledger. The Result, Configuration impact and Handoff (P3) lines above that name item 5, `context_span_unverified` or its tests are superseded by this section.

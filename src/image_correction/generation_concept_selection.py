@@ -108,7 +108,7 @@ from image_correction.route_a_context import (
     segments_of,
 )
 from image_correction.route_a_evidence import RouteAPick
-from image_correction.route_a_reply_capture import ReplyCapture, capturing
+from image_correction.route_a_reply_capture import CREDENTIAL_IN_REPLY, ReplyCapture, capturing
 from image_correction.route_a_reply_failure import reply_failure_row
 from image_correction.secrets import SecretLoadError
 
@@ -669,6 +669,13 @@ class ConceptSelectionStage:
             return parsed
 
         def note_failure(code: str | None, text: str | None) -> None:
+            # Only the reply the capture wrapper read and found free of the configured key is
+            # stored: a reply that held the key (the client's own check misses escaped forms), or
+            # one the wrapper never saw, leaves no text.
+            if seen.code == CREDENTIAL_IN_REPLY:
+                code, text = CREDENTIAL_IN_REPLY, None
+            elif text != seen.text:
+                text = None
             if text is not None and code in (None, "not_json"):
                 # The client's "not a single JSON object" and a validator refusal are coarse: the
                 # strict parser, run on the same text, names the first defect.

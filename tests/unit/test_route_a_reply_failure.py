@@ -50,6 +50,7 @@ from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEs
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.route_a_credential_shape import contains_key, credential_shaped
 from image_correction.route_a_reply_capture import (
+    CREDENTIAL_IN_REPLY,
     ReplyCapture,
     capturing,
     capturing_client_factory,
@@ -867,3 +868,123 @@ async def test_a_sentence_no_longer_than_the_query_is_redacted_from_the_excerpt(
     assert sent["context"] == sent["query"] == text  # the case: the sentence is the query
     failure = failure_of(record)
     assert failure["excerpt"] == f"I read {REDACTED} in the prompt"
+
+
+# Hardening after the delta reviews (decision 446 follow-up, P3).
+
+
+def padded(reading: str) -> str:
+    """A reply the client and the dispatcher's validator accept (the padding is only whitespace)
+    that the strict parser refuses as ``reply_too_large``: noted on the stage's success path."""
+
+    return with_(reading=reading) + " " * (MAX_REPLY_BYTES + 1)
+
+
+@pytest.mark.asyncio
+async def test_neither_the_wrapper_nor_the_capture_holds_or_shows_the_key() -> None:
+    fake, factory = wrapped(message(f"leak {DUMMY_KEY}"))
+    client = await made(factory)
+    with capturing() as seen:
+        await client.messages.create()
+
+    assert seen.code == CREDENTIAL_IN_REPLY and seen.text is None
+    shown = (repr(client.messages), repr(vars(client.messages)), repr(vars(client)), repr(seen))
+    assert all(DUMMY_KEY not in form for form in shown)
+    # The check still works from the closure: a clean reply is read, a key reply is not.
+    fake.reply = message("plain")
+    with capturing() as clean:
+        await client.messages.create()
+    assert (clean.code, clean.text) == (None, "plain")
+
+
+@pytest.mark.asyncio
+async def test_the_capture_text_stays_out_of_its_repr() -> None:
+    _, factory = wrapped(message("a reply that must not be logged"))
+    client = await made(factory)
+    with capturing() as seen:
+        await client.messages.create()
+
+    assert seen.text == "a reply that must not be logged"
+    assert "must not be logged" not in repr(seen) and "ReplyCapture(code=None" in repr(seen)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first",
+    [
+        pytest.param(message("first reply"), id="a-readable-reply-leaves-text"),
+        pytest.param(message("cut", stop="max_tokens"), id="a-refused-reply-leaves-a-code"),
+    ],
+)
+async def test_every_call_starts_from_an_empty_capture(first: Any) -> None:
+    # One capture over two calls: the second call fails before any reply, so nothing of the first
+    # may remain (a stale reply or code would be attributed to the wrong call).
+    fake, factory = wrapped(first)
+    client = await made(factory)
+    with capturing() as seen:
+        await client.messages.create()
+        assert (seen.code, seen.text) != (None, None)
+        fake.error = ValueError("the second call fails")
+        with pytest.raises(ValueError):
+            await client.messages.create()
+
+    assert (seen.code, seen.text) == (None, None)
+
+
+def test_the_credential_code_is_a_member_of_the_closed_vocabulary() -> None:
+    assert CREDENTIAL_IN_REPLY in REPLY_PROVIDER_CODES
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        pytest.param(lambda key: key.upper(), id="upper-case"),
+        pytest.param(lambda key: key[:10] + " " + key[10:], id="space-split"),
+    ],
+)
+async def test_a_key_in_a_reply_the_client_accepted_is_never_stored(
+    project_tmp: Path, spelling: Any
+) -> None:
+    # The client's own check misses these spellings, so the call succeeds and the stage notes the
+    # strict parser's refusal on its success path.
+    content = padded(spelling(DUMMY_KEY))
+    pool = PoolDouble(default=[concept(1), concept(2)])
+    stage, _, fake, _ = stage_for(project_tmp, message(content), pool=pool)
+
+    _, record = await run(stage)
+
+    failure = failure_of(record)
+    assert len(fake.calls) == 1 and record.keywords[0].reply_sha256 is not None
+    assert failure["code"] == CREDENTIAL_IN_REPLY and failure["excerpt"] is None
+    assert failure["excerpt_sha256"] is None and failure["excerpt_bytes"] == 0
+    assert spelling(DUMMY_KEY) not in json.dumps(record.as_record())
+    parse_record(record.as_record())
+
+
+@pytest.mark.asyncio
+async def test_a_padded_clean_reply_with_the_wrapper_keeps_its_excerpt(project_tmp: Path) -> None:
+    # The same success-path failure, vouched for by the wrapper: the excerpt is kept (the guard
+    # drops text only when it is unvouched or holds the key).
+    pool = PoolDouble(default=[concept(1), concept(2)])
+    stage, _, _, _ = stage_for(project_tmp, message(padded("an ordinary reading")), pool=pool)
+
+    _, record = await run(stage)
+
+    failure = failure_of(record)
+    assert failure["code"] == "reply_too_large"
+    assert failure["excerpt"] is not None and failure["excerpt"].startswith('{"reading"')
+
+
+@pytest.mark.asyncio
+async def test_a_reply_nothing_vouched_for_keeps_its_code_and_no_text(project_tmp: Path) -> None:
+    # Without the capture wrapper the stage cannot know the reply holds no key: it stores no text.
+    content = padded("an ordinary reading")
+    pool = PoolDouble(default=[concept(1), concept(2)])
+    stage, _, _, _ = stage_for(project_tmp, message(content), pool=pool, capture=False)
+
+    _, record = await run(stage)
+
+    failure = failure_of(record)
+    assert failure["code"] == "reply_too_large" and failure["excerpt"] is None
+    assert failure["excerpt_bytes"] == 0 and failure["excerpt_sha256"] is None
