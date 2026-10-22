@@ -1453,7 +1453,7 @@ def concept_selection_stage_from_settings(
     from image_correction.claude_capabilities import ClaudeSetupError
     from image_correction.claude_client import official_claude_client
     from image_correction.claude_escalation import escalation_controller_from_settings
-    from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE
+    from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE, ArmLimits
     from image_correction.concept_selection_schema import PROVIDER_CLAUDE
     from image_correction.route_a_provider import (
         ClaudeSelectionProvider,
@@ -1500,7 +1500,9 @@ def concept_selection_stage_from_settings(
             settings=selection,
             controller=controller,
             manifest=load_arm_job_manifest(
-                resolved.project_paths, claude.escalation.primary_vlm_arm
+                resolved.project_paths,
+                claude.escalation.primary_vlm_arm,
+                ArmLimits.of(claude.escalation),
             ),
         )
     if observe is not None:

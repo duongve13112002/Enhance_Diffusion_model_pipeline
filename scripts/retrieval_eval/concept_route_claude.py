@@ -18,6 +18,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from image_correction.call_limits import admits, remaining
+
 from . import concept_route as route
 from . import concept_route_cli as base
 from . import concept_route_prompts as prompts
@@ -111,7 +113,7 @@ def command_claude_preregister(arguments: argparse.Namespace) -> dict[str, Any]:
     facts = _route_facts(claude)
     rights = _require_cloud_rights(root, arguments.card_profile)
     _, calls, _ = base.selection_plan(arguments, items, concepts, parent)
-    if len(calls) > facts["max_calls_per_job"]:
+    if not admits(len(calls), facts["max_calls_per_job"]):
         raise route.RouteError("the planned calls exceed the profile's per-job cap")
     output = Path(arguments.output)
     if output.exists():
@@ -143,7 +145,7 @@ def command_claude_preregister(arguments: argparse.Namespace) -> dict[str, Any]:
     base._write_json(output, prereg)
     return {
         "planned_calls": len(calls),
-        "repair_headroom": facts["max_calls_per_job"] - len(calls),
+        "repair_headroom": remaining(len(calls), facts["max_calls_per_job"]),
         "sha256": sha256_bytes(output.read_bytes()),
     }
 
@@ -246,7 +248,7 @@ async def run_arm(
     prompt: prompts.SelectionPrompt,
     pick_relations: Sequence[str],
     max_reason: int,
-    max_calls: int,
+    max_calls: int | None,
     repair_attempts: int,
     max_consecutive_failures: int,
     timeout: float,
@@ -278,7 +280,7 @@ async def run_arm(
         if state["stop"] is not None:
             row["failure_reason"] = state["stop"]
             return
-        if state["made"] >= max_calls:
+        if max_calls is not None and state["made"] >= max_calls:
             state["stop"] = "cap_reached"
             row["failure_reason"] = "cap_reached"
             return
@@ -382,7 +384,7 @@ def command_claude_select(arguments: argparse.Namespace) -> dict[str, Any]:
     if (
         counts["job_consumed_or_held"]
         or counts["in_flight"]
-        or counts["consumed_or_held_24h"] + len(calls) > facts["max_calls_per_day"]
+        or not admits(counts["consumed_or_held_24h"] + len(calls), facts["max_calls_per_day"])
     ):
         raise route.RouteError("the ledger has no clean window for this job")
     client = claude_stage_client_from_settings(resolved, ledger=ledger)
@@ -467,7 +469,7 @@ def ledger_summary(
         "api_errors": new["api_errors_24h"],
         "no_response": new["no_response_24h"],
         "per_key_ceiling": ceiling,
-        "remaining_of_ceiling": ceiling - dispatched,
+        "remaining_of_ceiling": remaining(dispatched, ceiling),
     }
 
 

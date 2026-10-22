@@ -62,6 +62,7 @@ from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, f
 
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_settings import ArmLimits
 from image_correction.concept_pool_contracts import CONCEPT_POOL_CONTRACT_VERSION
 from image_correction.concept_selection_prompts import PARSER_VERSION, RELATIONS
 from image_correction.concept_selection_schema import (
@@ -1820,7 +1821,9 @@ def arm_view(resolved: Any) -> ArmView | None:
     if not arm.declared:
         return None
     try:
-        manifest = load_arm_job_manifest(resolved.project_paths, arm)
+        manifest = load_arm_job_manifest(
+            resolved.project_paths, arm, ArmLimits.of(claude.escalation)
+        )
     except (ClaudeSetupError, ProjectPathError, OSError) as error:
         raise ToolError("arm_manifest_unreadable") from error
     if arm.arm_id is None or arm.authorizing_decision is None:  # `declared` implies both

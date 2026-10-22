@@ -288,6 +288,7 @@ def claude_arm_verifier_source_from_settings(
 
     from image_correction.claude_arm_manifest import load_arm_job_manifest
     from image_correction.claude_escalation import escalation_controller_from_settings
+    from image_correction.claude_settings import ArmLimits
     from image_correction.visual_composition import claude_verifier_settings_from_runtime
 
     settings = resolved.settings
@@ -309,7 +310,7 @@ def claude_arm_verifier_source_from_settings(
     )
     return ClaudeArmGenerationVerifierSource(
         controller,
-        load_arm_job_manifest(resolved.project_paths, arm),
+        load_arm_job_manifest(resolved.project_paths, arm, ArmLimits.of(claude.escalation)),
         ClaudeArmVerifierSettings(
             verifier=verifier,
             arm_id=arm.arm_id,

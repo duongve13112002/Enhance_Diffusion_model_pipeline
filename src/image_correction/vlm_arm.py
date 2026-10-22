@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from image_correction.call_limits import limit_label
 from image_correction.claude_settings import CLAUDE_PRIMARY_VLM_ROLE, CLAUDE_PROVIDER_ID
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
@@ -56,6 +57,7 @@ class VlmArm:
     arm: str
     authorizing_decision: str | None
     arm_id: str | None
+    # The window's call limit; for the Haiku arm ``None`` is an explicit no-limit window.
     window_ceiling: int | None
     roles: tuple[tuple[str, str, str | None], ...]
 
@@ -79,6 +81,7 @@ class VlmArm:
                 "authorizing_decision": self.authorizing_decision,
                 "arm_id": self.arm_id,
                 "window_ceiling": self.window_ceiling,
+                "window_limit": limit_label(self.window_ceiling),
                 "banner": ARM_HAIKU_BANNER,
             }
         return record

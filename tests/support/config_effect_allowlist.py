@@ -1157,14 +1157,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "claude_settings.py|ClaudeSettings.coherent_profile",
         _TESTS + "test_claude_config.py::test_approved_model_ids_override_and_refusals",
     ),
-    # Decisions 296a, 312c: the user's per-key day ceiling bounds this host's share.
-    *_gates(
-        "claude_settings.ClaudeEscalationBudget",
-        "max_calls_per_key_per_day",
-        "claude_settings.py|ClaudeEscalationBudget.job_fits_day",
-        _TESTS
-        + "test_claude_escalation.py::test_per_key_day_ceiling_is_required_and_bounds_the_share",
-    ),
     # Decision 433 (R3-BUNDLE-TTL): both auto-bundle lifetimes must reach the longest protected job
     # deadline plus this margin; the validator refuses less, runtime never reads the margin.
     *_gates(

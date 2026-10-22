@@ -426,14 +426,24 @@ def test_a_block_that_does_not_match_the_arm_it_books_into_is_refused(
         RuntimeSettings.model_validate(edited(path, value))
 
 
-@pytest.mark.parametrize("decision", ["412", "429"])
-def test_route_a_is_refused_in_a_window_the_user_granted_to_another_arm(decision: str) -> None:
-    # Both windows are authorized for the merged call and the verification, never for route A.
+@pytest.mark.parametrize("decision", ["412", "429", "999"])
+def test_route_a_books_into_the_window_the_profile_declares(decision: str) -> None:
+    # Decisions 315, 457: no source table says which decision may host route A; the profile
+    # declares one window and the stage must name that same window.
     raw = edited("claude.escalation.primary_vlm_arm.authorizing_decision", decision)
     raw = edited("claude.escalation.primary_vlm_arm.max_window_calls", 60, raw)
     raw = edited("generation_pipeline.retrieval.concept_selection.window_key", decision, raw)
 
-    with pytest.raises(ValidationError, match="granted to route A"):
+    configured = RuntimeSettings.model_validate(raw)
+
+    arm = configured.claude.escalation.primary_vlm_arm
+    assert (arm.authorizing_decision, arm.max_window_calls) == (decision, 60)
+
+
+def test_route_a_in_another_window_than_the_declared_one_is_refused() -> None:
+    raw = edited("generation_pipeline.retrieval.concept_selection.window_key", "999")
+
+    with pytest.raises(ValidationError, match="window_key"):
         RuntimeSettings.model_validate(raw)
 
 

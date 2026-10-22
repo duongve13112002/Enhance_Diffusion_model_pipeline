@@ -1682,7 +1682,12 @@ class ClaudeLedgerCounter:
             window = self._ledger.arm_window_status(self._arm_decision)
             merged["arm_window_used"] = 0 if window is None else window.used
             if window is not None:
-                merged["arm_window_ceiling"] = window.ceiling
+                # An explicit no-limit window (decision 457) has no ceiling to print: the
+                # snapshot holds integers only, so it carries a flag instead.
+                if window.ceiling is None:
+                    merged["arm_window_unlimited"] = 1
+                else:
+                    merged["arm_window_ceiling"] = window.ceiling
         return merged
 
     def job(self, job_id: str) -> Mapping[str, int]:

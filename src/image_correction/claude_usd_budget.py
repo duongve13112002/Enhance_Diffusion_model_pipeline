@@ -19,6 +19,7 @@ from fractions import Fraction
 from typing import Final, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from image_correction.call_limits import UNLIMITED_LABEL
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import ClaudeUsdBudget, ClaudeUsdModelPrice, ClaudeUsdTier
 
@@ -91,6 +92,8 @@ class UsdStatus:
     """
 
     month: str
+    # ``None`` with ``unlimited`` is an explicit ``null`` credit (no USD cap, spend still
+    # counted); ``None`` without it is a month the profile does not name (every call refused).
     credit: Fraction | None
     month_spend: Fraction
     spend_before_today: Fraction
@@ -102,10 +105,19 @@ class UsdStatus:
     # Evaluation rows written before the guard priced them whose cost the ledger cannot know
     # (no admission bound, no usable usage): counted at USD 0 and reported, never invented.
     unpriced_history_rows: int = 0
+    unlimited: bool = False
 
     @property
     def remaining(self) -> Fraction | None:
         return None if self.credit is None else self.credit - self.month_spend
+
+    @property
+    def credit_label(self) -> str:
+        """The credit in force: decimal USD, ``unlimited`` or ``none`` (month not configured)."""
+
+        if self.unlimited:
+            return UNLIMITED_LABEL
+        return "none" if self.credit is None else f"{float(self.credit):.6f}"
 
     def as_record(self) -> dict[str, object]:
         """Content-free read-out; amounts are decimal USD strings."""
@@ -116,6 +128,7 @@ class UsdStatus:
         return {
             "month": self.month,
             "credit_usd": usd(self.credit),
+            "credit_limit": self.credit_label,
             "month_to_date_usd": usd(self.month_spend),
             "remaining_usd": usd(self.remaining),
             "todays_spend_usd": usd(self.today_spend),
@@ -259,13 +272,17 @@ def evaluate_usd(
             if row.reserved_at is None or row.reserved_at >= today_start:
                 today_spend += row.cost
     before = month_spend - today_spend
+    # An absent month refuses every call; an explicit ``null`` month is unlimited (decisions
+    # 315, 457): no hard cap and no pacing allowance, the spend above is still summed.
+    named = month in usd.monthly_credit_usd
     configured = usd.monthly_credit_usd.get(month)
     credit = None if configured is None else _fraction(configured)
+    unlimited = named and configured is None
     allowance = None
     refusal: UsdRefusal | None = None
-    if credit is None:
+    if not named:
         refusal = "usd_no_credit_for_month"
-    else:
+    elif credit is not None:
         if usd.pacing == "even_daily":
             allowance = (credit - before) / days_left
         if month_spend + worst_case > credit:
@@ -283,4 +300,5 @@ def evaluate_usd(
         worst_case,
         refusal,
         unpriced_history_rows,
+        unlimited,
     )

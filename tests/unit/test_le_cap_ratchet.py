@@ -21,7 +21,7 @@ from tests.support.source_root import source_root
 
 # Lower these in the change that drops caps (A3/A4); the tests below fail when a ceiling is stale.
 CONFIGURABLE_CEILING = 411
-DEFECT_CEILING = 2
+DEFECT_CEILING = 0
 MIN_MODULES = 300  # coverage guard: a wrong source root must not pass with zero caps
 
 

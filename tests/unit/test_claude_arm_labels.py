@@ -8,7 +8,6 @@ fallback, a count or a Qwen outcome, and the arm vocabulary is closed.
 
 from __future__ import annotations
 
-from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -18,8 +17,6 @@ from pydantic import ValidationError
 
 from image_correction.claude_merged_escalation import _BUDGET_CODES
 from image_correction.claude_settings import (
-    AUTHORIZED_ARM_CEILINGS,
-    AUTHORIZED_ARM_WINDOWS,
     CLAUDE_ARM_ROLES,
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_COUNT_ROLE,
@@ -29,7 +26,6 @@ from image_correction.claude_settings import (
     CLAUDE_PRIMARY_VERIFY_ROLE,
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VLM_TRIGGER,
-    ArmAuthorization,
     escalation_label_admitted,
 )
 from image_correction.merged_concept_evidence import MergedEscalation, check_escalation_label
@@ -361,26 +357,6 @@ def test_the_arm_call_is_a_normal_attempt_and_no_other_label_may_be() -> None:
             evidence(kind, trigger)
         with pytest.raises(ValidationError):
             evidence(PlannerAttemptKind.NORMAL, trigger)
-
-
-def test_the_arm_registry_is_read_only_and_names_one_pinned_ledger() -> None:
-    assert isinstance(AUTHORIZED_ARM_WINDOWS, MappingProxyType)
-    assert isinstance(AUTHORIZED_ARM_CEILINGS, MappingProxyType)
-    with pytest.raises(TypeError):
-        AUTHORIZED_ARM_WINDOWS["413"] = ArmAuthorization(1, "runs/x.sqlite3")  # type: ignore[index]
-    with pytest.raises(TypeError):
-        AUTHORIZED_ARM_CEILINGS["412"] = 400  # type: ignore[index]
-    # Decisions 429 (60), 439 (300) and 451 (1000) are further windows in the same pinned ledger
-    # (412 is already opened at 60 and cannot be widened).
-    assert dict(AUTHORIZED_ARM_WINDOWS) == {
-        "412": ArmAuthorization(60, "runs/claude-provider/call-ledger.sqlite3"),
-        "429": ArmAuthorization(60, "runs/claude-provider/call-ledger.sqlite3"),
-        "439": ArmAuthorization(300, "runs/claude-provider/call-ledger.sqlite3"),
-        "451": ArmAuthorization(1000, "runs/claude-provider/call-ledger.sqlite3"),
-    }
-    assert {key: grant.ceiling for key, grant in AUTHORIZED_ARM_WINDOWS.items()} == dict(
-        AUTHORIZED_ARM_CEILINGS
-    )
 
 
 # ----------------------------------------------------------------------------- the role table

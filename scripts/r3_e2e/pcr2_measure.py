@@ -43,9 +43,10 @@ from typing import Any, Final
 
 import yaml
 
+from image_correction.call_limits import admits, limit_label
 from image_correction.claude_arm_manifest import load_arm_job_manifest, manifest_document
 from image_correction.claude_call_ledger import ClaudeCallLedger
-from image_correction.claude_settings import AUTHORIZED_ARM_CEILINGS, CLAUDE_ARM_DECISION
+from image_correction.claude_settings import CLAUDE_ARM_DECISION, ArmLimits
 from image_correction.concept_pool_contracts import (
     CONCEPT_POOL_CONTRACT_VERSION,
     ConceptPoolRequest,
@@ -633,7 +634,12 @@ def _ledger_view(ledger: ClaudeCallLedger, claude: Any, window: str) -> dict[str
     return {
         "window": None
         if status is None
-        else {"ceiling": status.ceiling, "used": status.used, "arm_id": status.arm_id},
+        else {
+            "ceiling": status.ceiling,
+            "limit": status.limit_label,
+            "used": status.used,
+            "arm_id": status.arm_id,
+        },
         "counts": ledger.escalation_counts(),
         "usd": ledger.usd_status(claude.escalation.budget).as_record(),
     }
@@ -658,13 +664,15 @@ def plan_judge(
     if (
         selection.window_key != window
         or claude.escalation.primary_vlm_arm.authorizing_decision != window
-        or window not in AUTHORIZED_ARM_CEILINGS
     ):
         raise ToolError("runtime_profile_is_not_in_the_harness_window")
     planned = len(itemset.items)
     if max_calls < 1 or planned > max_calls or planned > profile.call_budget:
         raise ToolError("planned_calls_exceed_the_call_budget")
-    manifest = load_arm_job_manifest(resolved.project_paths, claude.escalation.primary_vlm_arm)
+    limits = ArmLimits.of(claude.escalation)
+    manifest = load_arm_job_manifest(
+        resolved.project_paths, claude.escalation.primary_vlm_arm, limits
+    )
     # The harness window is the one its own item manifest names: the manifest the profile points
     # at must be the very file the runtime arm pins (its decision is the window checked above).
     harness_manifest = _read(resolved.project_paths, profile.manifest_path)
@@ -681,18 +689,20 @@ def plan_judge(
         raise ToolError("harness_manifest_is_not_the_item_set")
     before = _ledger_view(ledger, claude, window)
     window_state = before["window"]
-    left = (
-        AUTHORIZED_ARM_CEILINGS[window]
-        if window_state is None
-        else window_state["ceiling"] - window_state["used"]
-    )
+    # The limit is the profile's (decisions 315, 457); the ledger counts every call whatever it is.
+    limit = limits.window_calls
+    used = 0 if window_state is None else window_state["used"]
+    left = None if limit is None else max(0, limit - used)
+    if window_state is not None and window_state["ceiling"] != limit and not manifest.limits_bound:
+        # A raised or removed limit on an open window needs a manifest that binds it (schema v2).
+        raise ToolError("the_window_limit_changed_without_a_manifest_that_binds_it")
     counts = before["counts"]
     budget = claude.escalation.budget
     if (
-        left < planned
+        (left is not None and left < planned)
         or counts["in_flight"]
-        or counts["consumed_or_held_24h"] + planned > budget.max_calls_per_day
-        or counts["consumed_or_held_24h"] + planned > budget.max_calls_per_key_per_day
+        or not admits(counts["consumed_or_held_24h"] + planned, budget.max_calls_per_day)
+        or not admits(counts["consumed_or_held_24h"] + planned, budget.max_calls_per_key_per_day)
     ):
         raise ToolError("the_ledger_has_no_clean_window")
     # The call budget is the harness's whole allowance, across runs and arms: the calls the jobs
@@ -714,7 +724,9 @@ def plan_judge(
         "planned_calls_at_most": planned,
         "call_budget": profile.call_budget,
         "max_calls": max_calls,
+        "window_limit": limit_label(limit),
         "window_calls_left": left,
+        "limits_bound_by_manifest": manifest.limits_bound,
         "items_sha256": itemset.sha256,
         "ledger_before": before,
     }
@@ -905,11 +917,17 @@ def command_manifest(arguments: argparse.Namespace) -> dict[str, Any]:
     paths = ProjectPaths(Path(arguments.project_root))
     profile = load_harness_profile(_read(paths, arguments.harness_profile))
     spec = parse_spec(_read(paths, profile.spec_path))
-    ceiling = AUTHORIZED_ARM_CEILINGS.get(profile.window_decision)
+    claude = load_runtime_settings(arguments.runtime_profile, paths.root).settings.claude
+    if (
+        claude is None
+        or claude.escalation.primary_vlm_arm.authorizing_decision != profile.window_decision
+    ):
+        raise ToolError("runtime_profile_is_not_in_the_harness_window")
+    limits = ArmLimits.of(claude.escalation)
     jobs = sorted({("generate", sha256_hex(item.prompt.encode("utf-8"))) for item in spec.items})
-    if ceiling is None or len(jobs) > ceiling:
+    if limits.window_calls is not None and len(jobs) > limits.window_calls:
         raise ToolError("the_window_cannot_hold_the_manifest")
-    data = manifest_document(profile.window_decision, jobs)
+    data = manifest_document(profile.window_decision, jobs, limits)
     written = _write_new(paths, profile.manifest_path, data)
     return {"written": written, "jobs": len(jobs), "job_manifest_sha256": sha256_hex(data)}
 
@@ -1229,7 +1247,7 @@ def _parser() -> argparse.ArgumentParser:
     common(build)
     build.add_argument("--confirm-live", action="store_true")
     manifest = commands.add_parser("manifest")
-    common(manifest, runtime=False)
+    common(manifest)
     plan = commands.add_parser("plan")
     common(plan)
     plan.add_argument("--items-sha256", required=True)

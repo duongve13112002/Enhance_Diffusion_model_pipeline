@@ -39,9 +39,9 @@ from hypothesis import strategies as st
 from image_correction.claude_arm_manifest import (
     ArmJobManifest,
     load_arm_job_manifest,
-    manifest_document,
 )
 from image_correction.claude_call_ledger import ArmWindowStatus, ClaudeCallLedger
+from image_correction.claude_settings import ArmLimits
 from image_correction.concept_pool_client import ConceptPoolClientError
 from image_correction.concept_pool_contracts import (
     CONCEPT_POOL_CONTRACT_VERSION,
@@ -209,7 +209,15 @@ def test_the_manifest_file_admits_exactly_the_item_prompts_and_matches_the_overl
     document = json.loads(data)
 
     assert {(entry["mode"], entry["original_sha256"]) for entry in document["jobs"]} == jobs
-    assert data == manifest_document("451", sorted(jobs))
+    # The committed 451 manifest is the legacy v1 file (it binds no limits; byte-identical
+    # since decision 451): same canonical layout as today's writer, minus the limit table.
+    legacy = {
+        "schema": "r3-haiku-arm-manifest-v1",
+        "authorizing_decision": "451",
+        "jobs": [{"mode": mode, "original_sha256": digest} for mode, digest in sorted(jobs)],
+    }
+    assert data == (json.dumps(legacy, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    assert document["schema"] == "r3-haiku-arm-manifest-v1" and "limits" not in document
     arm = overlay("route-a-measurement")["claude"]["escalation"]["primary_vlm_arm"]
     assert hashlib.sha256(data).hexdigest() == arm["job_manifest_sha256"]
     assert arm["authorizing_decision"] == "451" and arm["max_window_calls"] == 1000
@@ -879,7 +887,9 @@ def _claude_builder(root: Path, *steps: Any) -> Any:
             settings=selection,
             controller=controller,
             manifest=load_arm_job_manifest(
-                resolved.project_paths, claude.escalation.primary_vlm_arm
+                resolved.project_paths,
+                claude.escalation.primary_vlm_arm,
+                ArmLimits.of(claude.escalation),
             ),
         )
         return ConceptSelectionStage(
@@ -947,12 +957,22 @@ def test_the_manifest_command_writes_the_pinned_manifest_create_only(project_tmp
     raw["manifest_path"] = "configs/evaluation/scratch-manifest.json"
     profile.write_text(yaml.safe_dump(raw), encoding="utf-8")
 
-    result = measure.command_manifest(_args(root, "manifest"))
+    result = measure.command_manifest(_args(root, "manifest", "pc_r1"))
 
     assert result["jobs"] == 17
-    assert result["job_manifest_sha256"] == hashlib.sha256(MANIFEST_FILE.read_bytes()).hexdigest()
+    written = (root / "configs/evaluation/scratch-manifest.json").read_bytes()
+    assert result["job_manifest_sha256"] == hashlib.sha256(written).hexdigest()
+    # The new manifest is schema v2: it binds the runtime profile's call limits.
+    bound = json.loads(written)
+    assert bound["schema"] == "r3-haiku-arm-manifest-v2"
+    assert bound["limits"] == {
+        "window_calls": 1000,
+        "calls_per_job": bound["limits"]["calls_per_job"],
+        "calls_per_day": bound["limits"]["calls_per_day"],
+        "calls_per_key_per_day": bound["limits"]["calls_per_key_per_day"],
+    }
     with pytest.raises(FileExistsError):
-        measure.command_manifest(_args(root, "manifest"))
+        measure.command_manifest(_args(root, "manifest", "pc_r1"))
 
 
 def test_judge_runs_the_arm_books_every_call_in_451_and_writes_the_run(
@@ -1799,7 +1819,9 @@ def test_the_manifest_must_be_exactly_the_item_prompts_not_a_set_that_admits_the
     window_439 = replace(HARNESS, window_decision="439", manifest_path=manifest_439)
     resolved = _resolved(BASE)
     arm_manifest = load_arm_job_manifest(
-        resolved.project_paths, resolved.settings.claude.escalation.primary_vlm_arm
+        resolved.project_paths,
+        resolved.settings.claude.escalation.primary_vlm_arm,
+        ArmLimits.of(resolved.settings.claude.escalation),
     )
     # The probe: the items whose prompts the run-439 manifest admits (a subset of the 20) make an
     # item file that manifest admits whole, and it is the runtime arm's own pin.

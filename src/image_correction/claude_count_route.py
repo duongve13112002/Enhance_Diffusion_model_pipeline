@@ -20,6 +20,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from image_correction.call_limits import valid_limit
 from image_correction.claude_call_ledger import ClaudeLedgerError, EscalationBatchCapacity
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_escalation import ClaudeEscalationController
@@ -164,12 +165,12 @@ class ClaudeCountReader:
         settings: VisualVerifierSettings,
         evidence_store: VisualEvidenceStore,
         job_id_of: Callable[[VisualVerificationRequest], str],
-        max_calls_per_job: int,
+        max_calls_per_job: int | None,
     ) -> None:
         if not controller.allows(CLAUDE_COUNT_ROLE):
             raise ValueError("the Claude count role is not enabled by the profile")
-        if type(max_calls_per_job) is not int or max_calls_per_job < 1:
-            raise ValueError("the Claude count per-job cap must be a positive integer")
+        if not valid_limit(max_calls_per_job):
+            raise ValueError("the Claude count per-job cap must be a positive integer or null")
         if (
             settings.verifier_provider_id != "claude-api"
             or settings.verifier_model_id != controller.model_id
@@ -188,7 +189,7 @@ class ClaudeCountReader:
         return self._settings
 
     @property
-    def max_calls_per_job(self) -> int:
+    def max_calls_per_job(self) -> int | None:
         return self._max_calls_per_job
 
     @property
@@ -322,7 +323,7 @@ def claude_count_reader_from_settings(
     )
 
 
-def claude_count_cap(settings: RuntimeSettings) -> int:
+def claude_count_cap(settings: RuntimeSettings) -> int | None:
     """``count_verification.claude.max_calls_per_job`` (validated <= the escalation cap)."""
 
     block = settings.count_verification

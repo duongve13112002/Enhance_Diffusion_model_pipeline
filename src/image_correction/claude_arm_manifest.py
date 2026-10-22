@@ -6,6 +6,12 @@ digest of its original prompt text, the identity the merged step sees. The loade
 that does not match the pinned digest, repeats a job, names another decision or lists more jobs
 than the window has calls, and ``admits`` answers only for a registered job, so an arm call for
 any other job is refused before the ledger is touched.
+
+Schema v2 (decisions 315, 457) also writes the call limits in force (``ArmLimits``: window, per
+job, per day, per key per day; ``null`` is unlimited). The loader refuses a v2 file whose table
+differs from the profile's, so raising or removing a limit needs a new manifest and a new pinned
+digest, never a profile edit alone. Schema v1 files (the decision 412 to 451 manifests) carry no
+table and stay valid; ``limits_bound`` tells a report which kind it holds.
 """
 
 from __future__ import annotations
@@ -16,13 +22,18 @@ import re
 from dataclasses import dataclass
 from typing import Any, Final
 
+from image_correction.call_limits import valid_limit
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_settings import ClaudePrimaryVlmArm
+from image_correction.claude_settings import ArmLimits, ClaudePrimaryVlmArm
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 
 # Protocol-bound manifest schema revision and job modes (the merged step's ``MergedMode`` values).
-ARM_MANIFEST_SCHEMA: Final = "r3-haiku-arm-manifest-v1"
+ARM_MANIFEST_SCHEMA_V1: Final = "r3-haiku-arm-manifest-v1"
+ARM_MANIFEST_SCHEMA: Final = "r3-haiku-arm-manifest-v2"
+_LIMIT_KEYS: Final = frozenset(
+    {"window_calls", "calls_per_job", "calls_per_day", "calls_per_key_per_day"}
+)
 ARM_JOB_MODES: Final = ("generate", "edit")
 # Parser bound of one manifest file (a hostile or wrong file stays small); not a policy cap.
 _MAX_MANIFEST_BYTES: Final = 1_048_576
@@ -49,6 +60,12 @@ class ArmJobManifest:
     authorizing_decision: str
     sha256: str
     jobs: frozenset[tuple[str, str]]
+    # The call limits the file binds (schema v2), or ``None`` for a legacy v1 file.
+    limits: ArmLimits | None = None
+
+    @property
+    def limits_bound(self) -> bool:
+        return self.limits is not None
 
     def admits(self, *, mode: str, original_sha256: str) -> bool:
         """Whether a job of ``mode`` whose original prompt has this digest is registered."""
@@ -56,14 +73,33 @@ class ArmJobManifest:
         return (mode, original_sha256) in self.jobs
 
 
-def parse_arm_job_manifest(data: bytes, arm: ClaudePrimaryVlmArm) -> ArmJobManifest:
-    """Parse and bind manifest bytes to the profile's pinned digest, decision and window size."""
+def _bound_limits(raw: object) -> ArmLimits | None:
+    """The v2 limit table of a document, or ``None`` when it is malformed."""
+
+    if not isinstance(raw, dict) or set(raw) != _LIMIT_KEYS:
+        return None
+    values = [raw[key] for key in sorted(_LIMIT_KEYS)]
+    if any(not valid_limit(value) for value in values):
+        return None
+    return ArmLimits(
+        window_calls=raw["window_calls"],
+        calls_per_job=raw["calls_per_job"],
+        calls_per_day=raw["calls_per_day"],
+        calls_per_key_per_day=raw["calls_per_key_per_day"],
+    )
+
+
+def parse_arm_job_manifest(
+    data: bytes, arm: ClaudePrimaryVlmArm, limits: ArmLimits
+) -> ArmJobManifest:
+    """Parse and bind manifest bytes to the profile's pinned digest, decision, window size and
+    (schema v2) call limits; ``limits`` is the profile's table (``ArmLimits.of``)."""
 
     if (
         not arm.declared
         or arm.job_manifest_sha256 is None
         or arm.authorizing_decision is None
-        or arm.max_window_calls is None
+        or limits.window_calls != arm.max_window_calls
     ):
         raise ClaudeSetupError("the primary VLM arm declares no job manifest")
     if len(data) > _MAX_MANIFEST_BYTES:
@@ -80,14 +116,27 @@ def parse_arm_job_manifest(data: bytes, arm: ClaudePrimaryVlmArm) -> ArmJobManif
         )
     except (ValueError, RecursionError):
         raise ClaudeSetupError("the arm job manifest is not valid JSON") from None
+    if not isinstance(document, dict):
+        raise ClaudeSetupError("the arm job manifest has the wrong shape or decision")
+    schema = document.get("schema")
+    keys = {"schema", "authorizing_decision", "jobs"}
+    if schema == ARM_MANIFEST_SCHEMA:
+        keys = keys | {"limits"}
     if (
-        not isinstance(document, dict)
-        or set(document) != {"schema", "authorizing_decision", "jobs"}
-        or document["schema"] != ARM_MANIFEST_SCHEMA
+        schema not in {ARM_MANIFEST_SCHEMA, ARM_MANIFEST_SCHEMA_V1}
+        or set(document) != keys
         or document["authorizing_decision"] != arm.authorizing_decision
         or not isinstance(document["jobs"], list)
     ):
         raise ClaudeSetupError("the arm job manifest has the wrong shape or decision")
+    bound: ArmLimits | None = None
+    if schema == ARM_MANIFEST_SCHEMA:
+        bound = _bound_limits(document["limits"])
+        if bound is None:
+            raise ClaudeSetupError("the arm job manifest has an invalid limit table")
+        if bound != limits:
+            # The profile's limits are not the ones the pre-registered manifest bound.
+            raise ClaudeSetupError("the arm job manifest binds other call limits than the profile")
     jobs: set[tuple[str, str]] = set()
     for entry in document["jobs"]:
         if (
@@ -102,13 +151,15 @@ def parse_arm_job_manifest(data: bytes, arm: ClaudePrimaryVlmArm) -> ArmJobManif
         if job in jobs:
             raise ClaudeSetupError("the arm job manifest repeats a job")
         jobs.add(job)
-    if not jobs or len(jobs) > arm.max_window_calls:
+    if not jobs or (arm.max_window_calls is not None and len(jobs) > arm.max_window_calls):
         # A job needs at least one call, so more jobs than calls could never all run.
         raise ClaudeSetupError("the arm job manifest must list between one job and the window size")
-    return ArmJobManifest(arm.authorizing_decision, digest, frozenset(jobs))
+    return ArmJobManifest(arm.authorizing_decision, digest, frozenset(jobs), bound)
 
 
-def load_arm_job_manifest(paths: ProjectPaths, arm: ClaudePrimaryVlmArm) -> ArmJobManifest:
+def load_arm_job_manifest(
+    paths: ProjectPaths, arm: ClaudePrimaryVlmArm, limits: ArmLimits
+) -> ArmJobManifest:
     """Read the pinned manifest from ``configs/`` (project-contained) and parse it."""
 
     if arm.job_manifest_path is None:
@@ -122,17 +173,21 @@ def load_arm_job_manifest(paths: ProjectPaths, arm: ClaudePrimaryVlmArm) -> ArmJ
         data = path.read_bytes()
     except OSError:
         raise ClaudeSetupError("the arm job manifest cannot be read") from None
-    return parse_arm_job_manifest(data, arm)
+    return parse_arm_job_manifest(data, arm, limits)
 
 
-def manifest_document(authorizing_decision: str, jobs: list[tuple[str, str]]) -> bytes:
-    """Canonical manifest bytes for the PM's registration step (sorted, deterministic)."""
+def manifest_document(
+    authorizing_decision: str, jobs: list[tuple[str, str]], limits: ArmLimits
+) -> bytes:
+    """Canonical manifest bytes (schema v2) for the PM's registration step (sorted,
+    deterministic); ``limits`` is the profile's call-limit table the file binds."""
 
     return (
         json.dumps(
             {
                 "schema": ARM_MANIFEST_SCHEMA,
                 "authorizing_decision": authorizing_decision,
+                "limits": limits.as_record(),
                 "jobs": [
                     {"mode": mode, "original_sha256": digest} for mode, digest in sorted(jobs)
                 ],
@@ -147,6 +202,7 @@ def manifest_document(authorizing_decision: str, jobs: list[tuple[str, str]]) ->
 __all__ = [
     "ARM_JOB_MODES",
     "ARM_MANIFEST_SCHEMA",
+    "ARM_MANIFEST_SCHEMA_V1",
     "ArmJobManifest",
     "load_arm_job_manifest",
     "manifest_document",

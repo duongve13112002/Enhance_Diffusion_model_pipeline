@@ -41,6 +41,7 @@ from image_correction.claude_requirement_provider import (
     ClaudeRequirementPlannerProvider,
 )
 from image_correction.claude_runtime import claude_stage_client_from_settings
+from image_correction.claude_settings import ArmLimits
 from image_correction.concept_retrieval_client import KnowledgeConceptClient
 from image_correction.config import (
     PlacementPlanningSettings,
@@ -759,7 +760,11 @@ def _merged_claude_route(
         claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
     )
     if primary:
-        manifest = load_arm_job_manifest(resolved.project_paths, claude.escalation.primary_vlm_arm)
+        manifest = load_arm_job_manifest(
+            resolved.project_paths,
+            claude.escalation.primary_vlm_arm,
+            ArmLimits.of(claude.escalation),
+        )
         return ClaudeMergedPrimary(controller, manifest)
     return ClaudeMergedEscalation(controller)
 

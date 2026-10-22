@@ -218,7 +218,9 @@ class PromptEnhancementSettings(SelectionModel):
     # configured role rewrites the prompt and the R-187 ledger check must pass.
     mode: EnhancementMode
     verify_caller_supplied: StrictBool
-    # Safety-bound ceilings: one rewrite call, one ledger-extraction call, no repair.
+    # Capability-bound (protocol-bound in the le= inventory): the enhancer makes exactly one rewrite
+    # call and one ledger-extraction call and has no repair loop, so the declared budget cannot
+    # honestly be anything else. Not a user choice; the call budget the user sets is the ledger's.
     calls_per_request: StrictInt = Field(ge=1, le=1)
     verification_calls_per_request: StrictInt = Field(ge=1, le=1)
     # One call; the whole enhancement (all calls) must fit timeout_seconds.

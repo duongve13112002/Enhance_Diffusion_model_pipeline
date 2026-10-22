@@ -6,19 +6,18 @@ SQLite ledger under the test's project directory, no client or network is involv
 
 Fail-closed invariant under test: no reservation of role ``merged_vlm_primary`` exists unless, in
 the same ``BEGIN IMMEDIATE`` transaction, the ledger found the decision's window bound to this
-arm id and ceiling and counted fewer than the ceiling of non-cancelled arm calls.
+arm id and counted fewer than the window's limit of non-cancelled arm calls. The limit is the
+profile's (decisions 315, 457): an integer, or ``None`` for no limit, and every call is counted
+either way; a change of an open window keeps its id and count and is appended to the history.
 """
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import itertools
 import json
 import shutil
 import sqlite3
-import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
@@ -39,7 +38,6 @@ from image_correction.claude_call_ledger import (
     ClaudeCallState,
     ClaudeLedgerError,
 )
-from image_correction.claude_settings import AUTHORIZED_ARM_CEILINGS, arm_ledger_path_pinned
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import USD_CALL, escalation_budget
 from tests.unit.test_claude_escalation import Clock, ledger_at
@@ -54,8 +52,19 @@ WIDE = escalation_budget(
 )
 
 
-def admission(arm_id: str = "arm-one", ceiling: int = 60, decision: str = "412") -> Any:
-    return ClaudeArmAdmission(decision, arm_id, ceiling)
+LIMITS_SHA: Final = hashlib.sha256(b"limits").hexdigest()
+MANIFEST_SHA: Final = hashlib.sha256(b"manifest").hexdigest()
+
+
+def admission(
+    arm_id: str = "arm-one",
+    ceiling: int | None = 60,
+    decision: str = "412",
+    *,
+    limits_sha: str = LIMITS_SHA,
+    manifest_sha: str = MANIFEST_SHA,
+) -> Any:
+    return ClaudeArmAdmission(decision, arm_id, ceiling, limits_sha, manifest_sha)
 
 
 def reserve(
@@ -102,7 +111,7 @@ def window_used(store: ClaudeCallLedger) -> int:
     return window(store).used
 
 
-def window_remaining(store: ClaudeCallLedger) -> int:
+def window_remaining(store: ClaudeCallLedger) -> int | None:
     return window(store).remaining
 
 
@@ -118,11 +127,18 @@ def arm_rows(store: ClaudeCallLedger) -> int:
 # ----------------------------------------------------------------------------- the ceiling
 
 
-def test_the_registry_grants_exactly_the_windows_of_decisions_412_429_439_and_451() -> None:
-    # Decision 423 widened the decision-412 window from 40 to 60 calls; decisions 429 (60), 439
-    # (300) and 451 (1000, the pc_r2 measurement) are separate windows (an opened window cannot
-    # be widened).
-    assert dict(AUTHORIZED_ARM_CEILINGS) == {"412": 60, "429": 60, "439": 300, "451": 1000}
+def test_no_source_table_grants_or_caps_a_window() -> None:
+    # Decisions 315, 457: the windows and their numbers are profile values, not a source table.
+    import image_correction.claude_settings as claude_settings
+
+    for name in (
+        "AUTHORIZED_ARM_WINDOWS",
+        "AUTHORIZED_ARM_CEILINGS",
+        "ARM_ROLE_WINDOWS",
+        "ArmAuthorization",
+        "arm_ledger_path_pinned",
+    ):
+        assert not hasattr(claude_settings, name)
 
 
 def test_sixty_calls_are_admitted_and_the_sixty_first_leaves_no_row(project_tmp: Path) -> None:
@@ -279,15 +295,54 @@ def test_changing_the_arm_id_after_the_window_is_spent_does_not_reopen_it(
     assert reservation_count(store) == 3
 
 
-def test_a_changed_ceiling_for_an_open_window_is_refused(project_tmp: Path) -> None:
+def test_a_changed_limit_keeps_the_window_and_its_count_and_is_appended_to_the_history(
+    project_tmp: Path,
+) -> None:
+    store = ledger_at(project_tmp)
+    for index in range(7):
+        reserve(store, index, admission("arm-one", 7))
+    with pytest.raises(ClaudeArmWindowExhaustedError):
+        reserve(store, 7, admission("arm-one", 7))
+
+    raised = admission("arm-one", 9, limits_sha=hashlib.sha256(b"raised").hexdigest())
+    reserve(store, 7, raised)
+
+    assert store.arm_window_status("412") == ArmWindowStatus("412", "arm-one", 9, 8)
+    assert [
+        (row["event"], row["limit"], row["previous"]) for row in store.arm_limit_history("412")
+    ] == [
+        ("opened", "7", None),
+        ("changed", "9", "7"),
+    ]
+    changed = store.arm_limit_history("412")[1]
+    assert changed["used_calls"] == 7
+    assert changed["profile_limits_sha256"] == raised.limits_sha256
+    assert changed["manifest_sha256"] == MANIFEST_SHA
+    assert reservation_count(store) == 8 and arm_rows(store) == 8
+
+
+def test_a_lowered_limit_below_the_count_refuses_the_next_call_and_changes_no_count(
+    project_tmp: Path,
+) -> None:
+    store = ledger_at(project_tmp)
+    for index in range(5):
+        reserve(store, index, admission("arm-one", 10))
+
+    with pytest.raises(ClaudeArmWindowExhaustedError):
+        reserve(store, 5, admission("arm-one", 3))
+
+    # The refusal rolled back with its transaction: nothing was admitted and the count is intact.
+    assert window_used(store) == 5 and reservation_count(store) == 5
+
+
+def test_a_changed_limit_cannot_change_the_window_identity(project_tmp: Path) -> None:
     store = ledger_at(project_tmp)
     reserve(store, 0, admission("arm-one", 5))
 
-    for ceiling in (4, 6, 40, 60):
-        with pytest.raises(ClaudeLedgerError):
-            reserve(store, 1, admission("arm-one", ceiling))
+    with pytest.raises(ClaudeLedgerError):
+        reserve(store, 1, admission("arm-two", 9))
 
-    assert reservation_count(store) == 1
+    assert reservation_count(store) == 1 and len(store.arm_limit_history("412")) == 1
 
 
 def test_an_arm_id_bound_to_one_window_cannot_open_another_decision_window(
@@ -305,22 +360,42 @@ def test_an_arm_id_bound_to_one_window_cannot_open_another_decision_window(
             )
 
 
-@pytest.mark.parametrize("decision", ["411", "413", "", "0412", "412 ", "decision-412", "٤١٢"])
-def test_an_unregistered_decision_has_no_admission(decision: str) -> None:
+@pytest.mark.parametrize(
+    "decision", ["", "412 ", "decision-412", "٤١٢", "1234567", "-1", "4.1", None, 412]
+)
+def test_a_malformed_decision_has_no_admission(decision: Any) -> None:
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission(decision, "arm-one", 1)
+        ClaudeArmAdmission(decision, "arm-one", 1, LIMITS_SHA, MANIFEST_SHA)
 
 
-@pytest.mark.parametrize("ceiling", [0, -1, 61, 1000, True, 1.0, "60", None])
-def test_a_ceiling_beyond_the_registry_or_not_an_int_has_no_admission(ceiling: Any) -> None:
+@pytest.mark.parametrize("decision", ["1", "411", "413", "0412", "999999"])
+def test_any_well_formed_decision_number_is_a_window_label(decision: str) -> None:
+    # The grant is the profile's, not a source registry: the label only has to be well formed.
+    assert admission(decision=decision).authorizing_decision == decision
+
+
+@pytest.mark.parametrize(
+    "ceiling", [0, -1, True, False, 1.0, 60.5, "60", "unlimited", "none", float("nan"), [60]]
+)
+def test_a_ceiling_that_is_not_an_integer_of_at_least_one_or_null_has_no_admission(
+    ceiling: Any,
+) -> None:
+    # Zero is never "unlimited": it is refused, so no call can be admitted under it.
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission("412", "arm-one", ceiling)
+        ClaudeArmAdmission("412", "arm-one", ceiling, LIMITS_SHA, MANIFEST_SHA)
 
 
-def test_the_decision_412_ceiling_admits_sixty_and_refuses_sixty_one() -> None:
-    assert ClaudeArmAdmission("412", "arm-one", 60).ceiling == 60
+@pytest.mark.parametrize("ceiling", [1, 60, 61, 1000, 10**12, None])
+def test_a_ceiling_is_a_positive_integer_or_an_explicit_null(ceiling: int | None) -> None:
+    assert admission(ceiling=ceiling).ceiling == ceiling
+
+
+@pytest.mark.parametrize("digest", ["", "x" * 64, "A" * 64, "a" * 63, None, 7])
+def test_the_limit_table_and_manifest_digests_are_required(digest: Any) -> None:
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission("412", "arm-one", 61)
+        admission(limits_sha=digest)
+    with pytest.raises(ClaudeLedgerError):
+        admission(manifest_sha=digest)
 
 
 @pytest.mark.parametrize(
@@ -328,7 +403,7 @@ def test_the_decision_412_ceiling_admits_sixty_and_refuses_sixty_one() -> None:
 )
 def test_a_malformed_arm_id_has_no_admission(arm_id: Any) -> None:
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission("412", arm_id, 1)
+        ClaudeArmAdmission("412", arm_id, 1, LIMITS_SHA, MANIFEST_SHA)
 
 
 def test_the_window_status_refuses_a_malformed_decision(project_tmp: Path) -> None:
@@ -429,15 +504,11 @@ def test_the_window_survives_a_restart_of_the_process(project_tmp: Path) -> None
         reserve(ledger_at(project_tmp), 1, arm)
 
 
-# One window, one ledger.
-# F1 (bug class: a second place to count the same grant). Invariant: calls of the decision are
-# counted only in the ledger file the registry names, and a ledger that was deleted, replaced or
-# rolled back is refused by the witness instead of opening a fresh window. Sibling forms swept:
-# another path, another spelling of the path, a redirected directory, a copy of the ledger, a
-# deleted or restored ledger, a tampered or unwritable witness. No setting or environment value
-# selects a window table or file: the table names and the path are source constants.
-
-PINNED = "runs/claude-provider/call-ledger.sqlite3"
+# One window, one ledger file (decisions 315, 457). The ledger path is the profile's
+# ``claude.ledger.path`` and no source registry pins it any more: the window is the file's, and a
+# deleted, replaced or rolled-back ledger is still refused by the witness instead of opening a fresh
+# window. Residual (named in the task report): a profile that names another ledger path opens a
+# window of its own, which only the run report and the history of the original file can show.
 
 
 def witness_of(store: ClaudeCallLedger) -> Path:
@@ -451,114 +522,16 @@ def wipe(path: Path) -> None:
             sibling.unlink()
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "./runs/claude-provider/other-ledger.sqlite3",
-        "runs/other/call-ledger.sqlite3",
-        "runs/call-ledger.sqlite3",
-        "Runs/claude-provider/call-ledger.sqlite3",
-        "runs/claude-provider/Call-Ledger.sqlite3",
-        "runs/claude-provider/call-ledger.sqlite3.",
-        "runs/claude-provider/call-ledger.sqlite3 ",
-        "runs/claude-provider/../claude-provider/call-ledger.sqlite3",
-    ],
-)
-def test_a_ledger_at_another_path_cannot_open_a_window_for_the_decision(
-    project_tmp: Path, path: str
-) -> None:
-    try:
-        store = ledger_at(project_tmp, path=path)
-    except Exception:  # the settings or the path check refused the spelling outright
-        return
-
-    with pytest.raises(ClaudeLedgerError):
-        reserve(store, 0)
-    assert reservation_count(store) == 0 and arm_rows(store) == 0
-    with contextlib.suppress(ClaudeLedgerError):  # a path the ledger itself cannot keep stable
-        assert store.arm_window_status("412") is None
-
-
-def test_a_second_ledger_path_does_not_grant_a_second_window(project_tmp: Path) -> None:
-    # The Sonnet probe of the first review: 40 calls on the default ledger, then another path.
+def test_the_window_belongs_to_the_ledger_file_the_profile_names(project_tmp: Path) -> None:
     first = ledger_at(project_tmp)
     for index in range(3):
         reserve(first, index, admission(ceiling=3))
     other = ledger_at(project_tmp, path="./runs/claude-provider/other-ledger.sqlite3")
 
-    with pytest.raises(ClaudeLedgerError):
-        reserve(other, 3, admission(ceiling=3))
-    assert reservation_count(other) == 0 and window_used(first) == 3
+    reserve(other, 3, admission(ceiling=3))
 
-
-@pytest.mark.parametrize(
-    ("path", "pinned"),
-    [
-        ("runs/claude-provider/call-ledger.sqlite3", True),
-        ("./runs/claude-provider/call-ledger.sqlite3", True),
-        ("runs//claude-provider/./call-ledger.sqlite3", True),
-        ("runs\\claude-provider\\call-ledger.sqlite3", True),
-        ("runs/claude-provider/call-ledger.sqlite3/", True),
-        ("RUNS/claude-provider/call-ledger.sqlite3", False),
-        ("runs/claude-provider/call-ledger.sqlite3.", False),
-        ("runs/claude-provider/call-ledger.sqlite3:stream", False),
-        ("runs/claude-provider/other.sqlite3", False),
-        ("", False),
-    ],
-)
-def test_only_the_registered_ledger_path_is_the_pinned_one(path: str, pinned: bool) -> None:
-    assert arm_ledger_path_pinned("412", path) is pinned
-
-
-def test_an_unregistered_decision_pins_no_ledger() -> None:
-    assert not arm_ledger_path_pinned("413", PINNED)
-    assert not arm_ledger_path_pinned("", PINNED)
-    assert not arm_ledger_path_pinned("412", None)  # type: ignore[arg-type]
-
-
-def test_a_redirected_ledger_directory_is_refused(project_tmp: Path) -> None:
-    # The path string is the pinned one, but the directory is a link elsewhere: another file,
-    # hence another window. The ledger must be the pinned path under the root, link-free.
-    target = project_tmp / "runs" / "elsewhere"
-    target.mkdir(parents=True)
-    link = project_tmp / "runs" / "claude-provider"
-    try:
-        link.symlink_to(target, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        # Windows without the symlink privilege: a junction redirects a directory the same way.
-        junction = (
-            subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(link), str(target)],
-                capture_output=True,
-                check=False,
-            )
-            if sys.platform == "win32"
-            else None
-        )
-        if junction is None or junction.returncode != 0:
-            pytest.skip("this host cannot create a directory link")
-    try:
-        store = ledger_at(project_tmp)
-    except Exception:  # the project path check may refuse the link first; both are refusals
-        return
-
-    with pytest.raises(ClaudeLedgerError):
-        reserve(store, 0)
-    assert not (target / "call-ledger.sqlite3").exists() or arm_rows(store) == 0
-
-
-def test_the_file_really_opened_must_be_the_pinned_path_under_the_root(project_tmp: Path) -> None:
-    # Defence in depth behind the path checks of the project: even with the settings string
-    # pinned, a ledger whose resolved file is anywhere else (a link target) admits nothing.
-    store = ledger_at(project_tmp)
-    pinned = store._path
-    store._require_pinned_ledger(admission())
-
-    store._path = project_tmp / "runs" / "elsewhere" / "call-ledger.sqlite3"
-    with pytest.raises(ClaudeLedgerError):
-        store._require_pinned_ledger(admission())
-    store._path = pinned
-    store._require_pinned_ledger(admission())
+    assert reservation_count(other) == 1 and window_used(other) == 1
+    assert window_used(first) == 3
 
 
 def test_the_witness_records_every_admission_beside_the_ledger(project_tmp: Path) -> None:

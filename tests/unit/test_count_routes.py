@@ -168,6 +168,42 @@ def test_the_block_refuses_every_inconsistent_choice_by_name(
         CountVerificationSettings.model_validate(block(**changes))
 
 
+def claude_block(**claude: Any) -> dict[str, Any]:
+    return block(
+        route="claude",
+        claude=CLAUDE | claude,
+        relative_count={"method": "unverified"},
+        sam=None,
+    )
+
+
+@pytest.mark.parametrize("calls", [1, 3, 40])
+def test_the_claude_count_cap_is_the_profiles_value(calls: int) -> None:
+    configured = CountVerificationSettings.model_validate(claude_block(max_calls_per_job=calls))
+
+    assert configured.claude is not None and configured.claude.max_calls_per_job == calls
+
+
+def test_an_explicit_null_claude_count_cap_is_unlimited() -> None:
+    configured = CountVerificationSettings.model_validate(claude_block(max_calls_per_job=None))
+
+    assert configured.claude is not None and configured.claude.max_calls_per_job is None
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5, "1"])
+def test_an_invalid_claude_count_cap_is_refused(bad: Any) -> None:
+    with pytest.raises(ValidationError):
+        CountVerificationSettings.model_validate(claude_block(max_calls_per_job=bad))
+
+
+def test_an_absent_claude_count_cap_is_refused_not_read_as_unlimited() -> None:
+    document = claude_block()
+    del document["claude"]["max_calls_per_job"]
+
+    with pytest.raises(ValidationError, match="max_calls_per_job"):
+        CountVerificationSettings.model_validate(document)
+
+
 @st.composite
 def documents(draw: st.DrawFn) -> dict[str, Any]:
     route = draw(st.sampled_from(["vlm", "claude", "sam", "agreement", "none"]))

@@ -27,7 +27,7 @@ from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_merged_primary import ClaudeMergedPrimary
-from image_correction.claude_settings import ClaudeSettings
+from image_correction.claude_settings import ArmLimits, ClaudeSettings
 from image_correction.merged_vlm_service import (
     CLAUDE_ARM_WINDOW_EXHAUSTED,
     CLAUDE_SETUP_REFUSED,
@@ -50,7 +50,11 @@ def arm_settings(**arm: Any) -> ClaudeSettings:
 
 
 def manifest_for(configured: ClaudeSettings) -> ArmJobManifest:
-    return parse_arm_job_manifest(MANIFEST.read_bytes(), configured.escalation.primary_vlm_arm)
+    return parse_arm_job_manifest(
+        MANIFEST.read_bytes(),
+        configured.escalation.primary_vlm_arm,
+        ArmLimits.of(configured.escalation),
+    )
 
 
 def stack(

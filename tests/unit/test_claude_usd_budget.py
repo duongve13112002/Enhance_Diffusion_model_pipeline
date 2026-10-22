@@ -141,7 +141,7 @@ def example_usd() -> dict[str, Any]:
 USD_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "time_zone": ("America/New_York", ("", "../x", "a b", "/UTC", 5, None, "x" * 65)),
     "pacing": ("off", ("daily", "EVEN_DAILY", True, None)),
-    "monthly_credit_usd.2026-10": (250.5, (-1.0, math.nan, math.inf, True, "100", None)),
+    "monthly_credit_usd.2026-10": (250.5, (-1.0, math.nan, math.inf, True, "100")),
     "prices_usd_per_mtok.claude-haiku-5-5.standard.input": (0.25, (-0.1, math.nan, True, "x")),
     "prices_usd_per_mtok.claude-haiku-5-5.standard.cache_write_5m": (0.3, (-0.1, math.inf)),
     "prices_usd_per_mtok.claude-haiku-5-5.standard.cache_write_1h": (0.4, (-0.1, False)),
@@ -528,6 +528,7 @@ def test_the_read_out_is_content_free_decimal_strings() -> None:
     assert record == {
         "month": "2026-10",
         "credit_usd": "31.000000",
+        "credit_limit": "31.000000",
         "month_to_date_usd": "0.250000",
         "remaining_usd": "30.750000",
         "todays_spend_usd": "0.250000",

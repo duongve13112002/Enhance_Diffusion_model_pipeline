@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **815** in 74 files. Classes: configurable 411, protocol-bound 301, artifact-bound 10, safety-bound 91, defect 2.
+Total caps: **815** in 74 files. Classes: configurable 411, protocol-bound 303, artifact-bound 10, safety-bound 91.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -776,8 +776,8 @@ Total caps: **815** in 74 files. Classes: configurable 411, protocol-bound 301, 
 | 755 | `visual_verifier.py` | `VisualVerifierSettings` | `max_image_bytes` | `134217728` | `ge=1` | safety-bound | keep | byte backstop on a payload from a peer, a provider reply or a parsed file; the profile value is validated below it (decision 457 Q4: guards on untrusted input stay in source) |
 | 756 | `visual_verifier.py` | `VisualVerifierSettings` | `max_total_image_bytes` | `536870912` | `ge=1` | safety-bound | keep | byte backstop on a payload from a peer, a provider reply or a parsed file; the profile value is validated below it (decision 457 Q4: guards on untrusted input stay in source) |
 | 757 | `visual_verifier.py` | `VisualVerifierSettings` | `max_images` | `66` | `ge=2` | configurable | drop | retrieval, selection, reference or quality limit chosen by the user |
-| 758 | `vlm_selection.py` | `PromptEnhancementSettings` | `calls_per_request` | `1` | `ge=1` | defect | decide | single-value pin on a call count; the source comment calls it safety-bound but it clamps a user choice (decision 315) |
-| 759 | `vlm_selection.py` | `PromptEnhancementSettings` | `verification_calls_per_request` | `1` | `ge=1` | defect | decide | single-value pin on a call count; the source comment calls it safety-bound but it clamps a user choice (decision 315) |
+| 758 | `vlm_selection.py` | `PromptEnhancementSettings` | `calls_per_request` | `1` | `ge=1` | protocol-bound | keep | implementation capability: the enhancer issues exactly one rewrite call and one ledger-extraction call and has no repair loop, so another value would misstate the call and time budget (A1: proven, not a user choice) |
+| 759 | `vlm_selection.py` | `PromptEnhancementSettings` | `verification_calls_per_request` | `1` | `ge=1` | protocol-bound | keep | implementation capability: the enhancer issues exactly one rewrite call and one ledger-extraction call and has no repair loop, so another value would misstate the call and time budget (A1: proven, not a user choice) |
 | 760 | `vlm_selection.py` | `PromptEnhancementSettings` | `call_timeout_seconds` | `600` | `gt=0` | configurable | drop | timeout, deadline, interval, backoff or retention chosen by the deployment |
 | 761 | `vlm_selection.py` | `PromptEnhancementSettings` | `timeout_seconds` | `1800` | `gt=0` | configurable | drop | timeout, deadline, interval, backoff or retention chosen by the deployment |
 | 762 | `vlm_selection.py` | `PromptEnhancementSettings` | `deadline_margin_seconds` | `600` | `gt=0` | configurable | drop | timeout, deadline, interval, backoff or retention chosen by the deployment |

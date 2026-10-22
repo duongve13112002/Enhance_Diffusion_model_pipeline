@@ -460,34 +460,39 @@ async def test_a_later_decision_is_its_own_window_beside_412(
 
 
 @pytest.mark.parametrize(
-    ("decision", "ceiling"), [("412", 60), ("429", 60), ("439", 300), ("451", 1000)]
+    ("decision", "limit"), [("412", 60), ("429", 60), ("439", 300), ("451", 1000), ("999", 5)]
 )
-def test_a_window_is_accepted_up_to_its_registry_ceiling_and_refused_above_it(
-    decision: str, ceiling: int
+def test_a_window_limit_is_the_profiles_value_whatever_the_decision(
+    decision: str, limit: int
 ) -> None:
     from image_correction.claude_call_ledger import ClaudeArmAdmission
 
-    for calls in (1, ceiling - 1, ceiling):
+    digest = "a" * 64
+    # Decisions 315, 457: no registry caps a window; the profile's number is the number.
+    for calls in (1, limit - 1 or 1, limit, limit + 1, limit * 10):
         raw = arm_raw(authorizing_decision=decision, max_window_calls=calls)
         arm = ClaudeSettings.model_validate(raw).escalation.primary_vlm_arm
         assert (arm.authorizing_decision, arm.max_window_calls) == (decision, calls)
-    assert ClaudeArmAdmission(decision, "arm-one", ceiling).ceiling == ceiling
+        assert ClaudeArmAdmission(decision, "arm-one", calls, digest, digest).ceiling == calls
+    unlimited = ClaudeSettings.model_validate(
+        arm_raw(authorizing_decision=decision, max_window_calls=None)
+    ).escalation.primary_vlm_arm
+    assert unlimited.declared and unlimited.max_window_calls is None
+    assert ClaudeArmAdmission(decision, "arm-one", None, digest, digest).ceiling is None
     with pytest.raises(ValidationError):
-        ClaudeSettings.model_validate(
-            arm_raw(authorizing_decision=decision, max_window_calls=ceiling + 1)
-        )
+        ClaudeSettings.model_validate(arm_raw(authorizing_decision=decision, max_window_calls=0))
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission(decision, "arm-one", ceiling + 1)
+        ClaudeArmAdmission(decision, "arm-one", 0, digest, digest)
 
 
-@pytest.mark.parametrize("decision", ["411", "413", "428", "430", "438", "440", "0439", "439 "])
-def test_an_unknown_decision_key_grants_no_window(decision: str) -> None:
+@pytest.mark.parametrize("decision", ["", "decision-439", "4390000", "439 ", "٤٣٩"])
+def test_a_malformed_decision_label_grants_no_window(decision: str) -> None:
     from image_correction.claude_call_ledger import ClaudeArmAdmission
 
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(arm_raw(authorizing_decision=decision))
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission(decision, "arm-one", 1)
+        ClaudeArmAdmission(decision, "arm-one", 1, "a" * 64, "a" * 64)
 
 
 # --- A2, A15: refusals make no ledger access --------------------------------------------------
@@ -554,22 +559,6 @@ async def test_a_per_job_cap_leaves_the_later_candidates_unverified(project_tmp:
 
     assert [isinstance(item, VisualVerifierError) for item in outcomes] == [False, False, True]
     assert len(factory.client.calls) == 2 and len(rows(store)) == 2
-
-
-@pytest.mark.asyncio
-async def test_a_ledger_not_pinned_to_the_decision_refuses_before_any_send(
-    project_tmp: Path,
-) -> None:
-    source, store, fake = source_for(project_tmp, claude_reply(request_of()))
-    # Tampered pin: another file name would open a second, empty window for decision 412.
-    source._controller.ledger._settings = source._controller.ledger._settings.model_copy(
-        update={"path": "./runs/claude-provider/other.sqlite3"}
-    )
-
-    _, outcomes = await verify(source)
-
-    assert isinstance(outcomes[0], VisualVerifierError)
-    assert fake.calls == [] and rows(store) == []
 
 
 # --- A7: no fallback to Qwen, never a pass ----------------------------------------------------

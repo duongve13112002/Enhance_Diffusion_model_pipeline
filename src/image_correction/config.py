@@ -32,9 +32,9 @@ from pydantic import (
     model_validator,
 )
 
+from .call_limits import CallLimit, admits, fits_within
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
-    ARM_ROLE_WINDOWS,
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_PROVIDER_ID,
     ClaudeSettings,
@@ -7120,8 +7120,9 @@ class ClaudeCountRouteSettings(FrozenConfigModel):
     # The configured Claude client model; it must be ``claude.model_id`` and priced.
     model_id: StrictStr = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
     # Paid count attempts of one job (each call reserves 1 + claude.sdk_max_retries,
-    # decision 321(2)); also bounded by the escalation ledger's per-job cap.
-    max_calls_per_job: StrictInt = Field(ge=1)
+    # decision 321(2)); also bounded by the escalation ledger's per-job cap. ``null`` is no
+    # per-role cap (decisions 315, 457): the calls are still counted by the ledger.
+    max_calls_per_job: CallLimit
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
 
@@ -10085,17 +10086,10 @@ class RuntimeSettings(FrozenConfigModel):
                 "generation concept_selection books calls in the arm window, which counts calls "
                 "and not SDK attempts: claude.sdk_max_retries must be 0"
             )
-        if (
-            selection.window_key is None
-            or selection.window_key not in ARM_ROLE_WINDOWS[CLAUDE_CONCEPT_SELECT_ROLE]
-        ):
-            raise ValueError(
-                "generation concept_selection may be booked only in the window the user granted "
-                "to route A (decision 439): window_key and "
-                "claude.escalation.primary_vlm_arm.authorizing_decision are not that window"
-            )
         merged_calls = 1 + (arm.repair_attempts or 0)
-        if claude.escalation.budget.max_calls_per_job < merged_calls + selection.max_calls_per_job:
+        if not admits(
+            merged_calls + selection.max_calls_per_job, claude.escalation.budget.max_calls_per_job
+        ):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold the merged call, its "
                 "repair and generation concept_selection.max_calls_per_job"
@@ -10803,13 +10797,13 @@ class RuntimeSettings(FrozenConfigModel):
                     "a claude count counter needs claude.escalation enabled with "
                     "roles.count (the labelled primary_count_route budget)"
                 )
-            if block.claude.max_calls_per_job > escalation.budget.max_calls_per_job:
+            if not fits_within(block.claude.max_calls_per_job, escalation.budget.max_calls_per_job):
                 raise ValueError(
                     "count_verification.claude.max_calls_per_job exceeds the Claude ledger's "
                     "per-job cap"
                 )
             # Decision 321(2): the ledger reserves 1 + sdk_max_retries attempts per call.
-            if block.claude.max_calls_per_job < claude.attempts_per_call:
+            if not admits(claude.attempts_per_call, block.claude.max_calls_per_job):
                 raise ValueError(
                     "count_verification.claude.max_calls_per_job cannot hold one call with "
                     "claude.sdk_max_retries"
@@ -10905,7 +10899,7 @@ class RuntimeSettings(FrozenConfigModel):
         # The job's planning call, its repair and at least one verification call are all ledger
         # calls of the one job.
         needed_calls = (2 + arm.repair_attempts) * claude.attempts_per_call
-        if escalation.budget.max_calls_per_job < needed_calls:
+        if not admits(needed_calls, escalation.budget.max_calls_per_job):
             raise ValueError(
                 f"{GENERATION_CLAUDE_VERIFIER_CODE}: claude.escalation.budget.max_calls_per_job "
                 "cannot hold the arm planning call, its repair and one verification call"

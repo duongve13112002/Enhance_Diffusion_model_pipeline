@@ -285,16 +285,13 @@ def budget_remaining(resolved: Any) -> int:
         if role == "verification" and state in _SPEND_STATES
     )
     errors_held = sum(count for (_, state), count in rows.items() if state in _ERROR_HELD_STATES)
-    return int(
-        max(
-            0,
-            min(
-                settings.ledger.max_successful_calls - global_spent,
-                settings.ledger.role_limits.verification - role_spent,
-                settings.ledger.max_api_errors - errors_held,
-            ),
-        )
-    )
+    # A ``null`` limit (decision 457) leaves only the other terms; the API-error stop is finite.
+    left = [settings.ledger.max_api_errors - errors_held]
+    if settings.ledger.max_successful_calls is not None:
+        left.append(settings.ledger.max_successful_calls - global_spent)
+    if settings.ledger.role_limits.verification is not None:
+        left.append(settings.ledger.role_limits.verification - role_spent)
+    return int(max(0, min(left)))
 
 
 def review_selection(
@@ -607,6 +604,7 @@ async def review(
             or settings.model_id != config.review.model_id
             or settings.response_format_mode != "json_schema"
             or not settings.roles.allows("verification")
+            or settings.ledger.max_successful_calls is None
             or settings.ledger.max_successful_calls > 60
             or settings.ledger.max_api_errors > 20
         ):

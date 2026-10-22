@@ -41,7 +41,8 @@ from typing import Any
 
 import yaml
 
-from image_correction.claude_settings import ClaudeLedgerSettings
+from image_correction.call_limits import UNLIMITED_LABEL
+from image_correction.claude_settings import ClaudeLedgerSettings, ClaudeUsdBudget
 from image_correction.concept_cards import (
     FAIL_NO_VALID_RESPONSE,
     REJECT_SELF_RETRIEVAL,
@@ -604,12 +605,24 @@ def _escalation_order(failed: Sequence[str], categories: Mapping[str, str], seed
     return sorted(failed, key=key)
 
 
+def _month_credit(usd: ClaudeUsdBudget, now: float) -> float | str | None:
+    """The month's credit: USD, ``unlimited`` for an explicit null, ``None`` when the month
+    is not in the profile (the guard then refuses every call)."""
+
+    from image_correction.claude_usd_budget import resolve_time_zone
+
+    month = dt.datetime.fromtimestamp(now, resolve_time_zone(usd.time_zone)).strftime("%Y-%m")
+    if month not in usd.monthly_credit_usd:
+        return None
+    credit = usd.monthly_credit_usd[month]
+    return UNLIMITED_LABEL if credit is None else credit
+
+
 def command_plan_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
     from image_correction.claude_usd_budget import (
         ClaudeUsdCall,
         attempt_worst_case,
         price_for,
-        resolve_time_zone,
     )
     from image_correction.config import load_runtime_settings
 
@@ -721,11 +734,7 @@ def command_plan_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
         "max_cloud_calls_per_calendar_day": settings.max_cloud_calls_per_calendar_day,
         "worst_case_usd_total": f"{float(total):.6f}",
         # The USD guard refuses every call of a month whose credit is absent or too small.
-        "monthly_credit_usd": claude.escalation.budget.usd.monthly_credit_usd.get(
-            dt.datetime.fromtimestamp(
-                now, resolve_time_zone(claude.escalation.budget.usd.time_zone)
-            ).strftime("%Y-%m")
-        ),
+        "monthly_credit_usd": _month_credit(claude.escalation.budget.usd, now),
         "planned_at": dt.datetime.fromtimestamp(now, dt.UTC).isoformat(),
         "calls": calls,
     }
