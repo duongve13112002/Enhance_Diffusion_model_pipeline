@@ -626,10 +626,14 @@ def check_references(
         "references_sent": len(sent),
         "dropped": drops,
     }
-    # A job from before the send plan has no record; one that has it must bind the bundle's
-    # assets to the sent (downscaled) bytes and the closed reasons of the references left out.
+    # The pipeline plans every bundle sent to a self-hosted generator, so under a profile that
+    # declares the block a missing record means the plan was bypassed (or the job predates it);
+    # a cloud generator, or a profile without the block, has none. A record that exists must
+    # bind the bundle's assets to the sent (downscaled) bytes and the reasons of the left-out.
     send = record.get("reference_send")
     if send is None:
+        if sent and reference_send is not None and record.get("generator_route") != CLOUD_ROUTE:
+            raise _CheckError("reference_send_absent", **detail)
         detail["reference_send"] = "absent"
     else:
         send_problem = reference_send_problem(send, sent, reference_send)
@@ -789,8 +793,32 @@ def _bind_roster_to_trim(
         raise _CheckError("prompt_roster_unbound", field="reference_trim", **detail)
     else:
         trim_sent = retrieval["reference_trim"]["sent"]
+    trim_sent = _send_plan_survivors(record, trim_sent, detail)
     if list(sent_ids) != trim_sent:
         raise _CheckError("prompt_roster_unbound", field="reference_trim.sent", **detail)
+
+
+def _send_plan_survivors(
+    record: Mapping[str, Any], trim_sent: Any, detail: Mapping[str, Any]
+) -> Any:
+    """The trim's `sent` ids less the references the send plan left out, in send order.
+
+    The runtime composes the roster from the renumbered survivors of `reference_send`, while the
+    digest-bound trim still lists every retrieved reference; a record without a plan (an older
+    job, a hosted generator) keeps the trim as it is. The plan must verify against the trim."""
+
+    send = record.get("reference_send")
+    if send is None:
+        return trim_sent
+    problem = reference_send_problem(send, trim_sent)
+    if problem is not None:
+        raise _CheckError(
+            "prompt_roster_unbound", field="reference_send", problem=problem, **detail
+        )
+    kept = [item["reference_asset_id"] for item in send["sent"]]
+    if [asset for asset in trim_sent if asset in kept] != kept:
+        raise _CheckError("prompt_roster_unbound", field="reference_send.sent", **detail)
+    return kept
 
 
 def _check_fallback_prompt(

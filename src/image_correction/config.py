@@ -9304,6 +9304,25 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
         return self
 
     @model_validator(mode="after")
+    def reference_send_decode_fits_clients(self) -> Self:
+        """An original the send plan decodes must also decode in the client and in acceptance.
+
+        Acceptance decodes the ORIGINAL bytes of a sent reference up to the client's
+        ``max_reference_pixels``; a plan bound above it would send an original between the two
+        and fail the job after generation."""
+
+        bound = self.reference_send.max_decode_pixels
+        for generator_id, generator in self.generators.items():
+            client = generator.client if isinstance(generator, GeneratorSettings) else None
+            block = None if client is None else client.reference_generation
+            if block is not None and block.enabled and bound > block.max_reference_pixels:
+                raise ValueError(
+                    "generation reference_send max_decode_pixels exceeds generator "
+                    f"{generator_id!r} reference_generation.max_reference_pixels"
+                )
+        return self
+
+    @model_validator(mode="after")
     def validate_correction_output_location(self) -> Self:
         if self.correction is not None and self.correction.mode == "after_generation":
             generation_correction_output_root(self.store.artifact_root)

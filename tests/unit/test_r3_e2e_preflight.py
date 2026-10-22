@@ -2028,6 +2028,35 @@ def test_a_recorded_send_plan_is_reported_and_an_older_job_without_one_still_pas
     assert detail["downscaled"] == 1 and detail["judged_against"] == "original"
 
 
+def test_a_missing_send_plan_fails_when_references_went_to_a_self_hosted_generator(
+    tmp_path: Path,
+) -> None:
+    from tests.unit.test_generation_reference_send import SEND
+
+    declared = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", reference_send=SEND)
+    job = good_job()
+    assert job["record"]["generator_route"] == "self_hosted"
+    verdict = run(make_tree(tmp_path / "bypassed", job, good_terminal(job)), profile=declared)
+    assert ("references", "reference_send_absent") in codes(verdict)
+    # A profile without the block cannot expect a record (an older profile, a hosted route).
+    assert run(make_tree(tmp_path / "undeclared", job, good_terminal(job)))["verdict"] == "PASS"
+    # A cloud generator has no plan, and nothing sent means nothing to plan.
+    cloud = good_job()
+    cloud["record"]["generator_route"] = "cloud"
+    verdict = run(make_tree(tmp_path / "cloud", cloud, good_terminal(cloud)), profile=declared)
+    assert ("references", "reference_send_absent") not in codes(verdict)
+    nothing_sent, terminal = trimmed([], [])
+    verdict = run(make_tree(tmp_path / "none", nothing_sent, terminal), profile=declared)
+    assert ("references", "reference_send_absent") not in codes(verdict)
+    # The record present and valid passes under the same profile.
+    sent = good_job()
+    with_send(sent)
+    assert (
+        run(make_tree(tmp_path / "planned", sent, good_terminal(sent)), profile=declared)["verdict"]
+        == "PASS"
+    )
+
+
 @pytest.mark.parametrize(
     ("tamper", "problem"),
     [

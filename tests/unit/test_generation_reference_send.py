@@ -25,11 +25,13 @@ from pydantic import ValidationError
 from image_correction import generation_pipeline
 from image_correction.config import (
     FLUX_REFERENCE_MAX_PIXELS,
+    GenerationCountReseedSettings,
     GenerationPipelineSettings,
     GenerationReferenceSendSettings,
 )
 from image_correction.generation_correction_skip import CORRECTION_UNLIFTABLE_CAPS
 from image_correction.generation_jobs import GenerationJobState
+from image_correction.generation_pipeline import PlanOutcome, PromptOutcome
 from image_correction.generation_reference_send import (
     CAP_REFERENCE_SEND_DROPPED,
     REFERENCE_SIZE_MISMATCH,
@@ -38,14 +40,18 @@ from image_correction.generation_reference_send import (
     verify_sent_bytes,
 )
 from image_correction.generation_references import GenerationReferenceRecord
+from image_correction.generation_retrieval import build_generation_keyword_set
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.reference_downscale import (
     REFERENCE_ASPECT_DISTORTED,
     REFERENCE_DOWNSCALE_UNSUPPORTED,
     downscale_reference_png,
 )
 from tests.unit.auto_reference_doubles import Ref
-from tests.unit.generation_pipeline_doubles import pipeline_settings
+from tests.unit.generation_acceptance_doubles import count_ledger
+from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
+from tests.unit.test_generation_count_reseed import RESEED, VERIFIER_STATUS_GATE, count_miss
 from tests.unit.test_generation_pipeline_failures import (
     PAIR,
     dated,
@@ -59,7 +65,7 @@ from tests.unit.test_generation_resume_pipeline import (
     job_of,
     restart,
 )
-from tests.unit.test_generation_retrieval import _keyword_set
+from tests.unit.test_generation_retrieval import PLANNER, _keyword_set, retrieval_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 State = GenerationJobState
@@ -524,6 +530,101 @@ def test_the_listener_cross_check_refuses_a_cap_above_a_listener_bound() -> None
 
 def test_the_dropped_reference_cap_is_one_a_correction_cannot_lift() -> None:
     assert CAP_REFERENCE_SEND_DROPPED in CORRECTION_UNLIFTABLE_CAPS
+
+
+def _with_client_decode_bound(bound: int, *, enabled: bool = True) -> dict[str, Any]:
+    values = pipeline_settings().model_dump(mode="python")
+    block = values["generators"][GENERATOR]["client"]["reference_generation"]
+    block["enabled"], block["max_reference_pixels"] = enabled, bound
+    return values
+
+
+def test_the_plan_decode_bound_cannot_exceed_a_clients_reference_decode_bound() -> None:
+    # Acceptance decodes the ORIGINAL of a sent reference up to the client's bound: a plan that
+    # decodes (and sends) a larger original would fail the job after generation.
+    plan = SEND.max_decode_pixels
+    values = _with_client_decode_bound(plan - 1)
+    with pytest.raises(ValidationError, match="max_decode_pixels exceeds generator"):
+        GenerationPipelineSettings.model_validate(values)
+    for bound in (plan, plan + 1):
+        accepted = GenerationPipelineSettings.model_validate(_with_client_decode_bound(bound))
+        assert accepted.reference_send.max_decode_pixels == plan
+    # A generator that cannot receive references has no decode to bound.
+    off = GenerationPipelineSettings.model_validate(_with_client_decode_bound(1, enabled=False))
+    assert off.reference_send.max_decode_pixels == plan
+
+
+@pytest.mark.asyncio
+async def test_a_text_only_call_records_that_no_reference_was_transmitted(tmp_path: Path) -> None:
+    sizes = {"cat-1": (2000, 1500), "hat-1": (2000, 1500), "cat-2": (2000, 1500)}
+    settings_, stages, _ = sized_setup(sizes)
+    stages.prompt_override = PromptOutcome(
+        generator_prompt=PAIR,
+        enhanced_prompt=None,
+        send_references=False,
+        cap_reasons=("roster_over_budget",),
+        enhancer_saw=(),
+        lineage={},
+    )
+    service, _, _ = dated(tmp_path, settings_, stages)
+    job = await finished(service, n=1)
+    document = job.record["reference_send"]
+    assert document["transmitted"] is False and len(document["sent"]) == 3
+    assert stages.calls["generate_args"][0][2] == ()  # nothing reached the generator
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_count_reseed_round_sends_the_recorded_downscaled_bytes(tmp_path: Path) -> None:
+    prompt, ledger = count_ledger()
+    envelope = build_prompt_envelope(
+        prompt_id="original-prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=prompt,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    keyword_set = build_generation_keyword_set(
+        ledger,
+        original=envelope,
+        planner_settings=PLANNER,
+        settings=retrieval_settings(),
+        enhanced=None,
+    )
+    horses = keyword_set.keywords[0].requirement_id
+    refs = {
+        horses: [
+            Ref("h-1", raw=0.9, width=2000, height=1500),
+            Ref("h-2", raw=0.8, width=1000, height=1000),
+        ]
+    }
+    settings_, stages, _ = retrieval_setup(refs)
+    stages.reference_family = "flux2"
+    stages.reference_max_pixels = SEND.max_decode_pixels
+    settings_ = settings_.model_copy(
+        update={"count_reseed": GenerationCountReseedSettings.model_validate(RESEED)}
+    )
+    stages.settings = settings_
+    stages.transport = count_miss(below=2)  # candidates 0 and 1 miss only the count
+    stages.count_gate = VERIFIER_STATUS_GATE
+    stages.plan_override = PlanOutcome(ledger, keyword_set, "qwen", "qwen-planner")
+    service, _, _ = dated(tmp_path, settings_, stages)
+    job = await finished(service, prompt=prompt, n=2, seed=0)
+    assert job.state is State.COMPLETED, job.record
+    assert len(stages.calls["accept_args"]) == 2  # the first round, then one reseed round
+    document = job.record["reference_send"]
+    expected = [entry["sent_sha256"] for entry in document["sent"]]
+    assert len(expected) == 2 and document["transmitted"] is True
+    assert all(entry["downscaled"] for entry in document["sent"])
+    calls = stages.calls["generate_args"]
+    assert len(calls) >= 2  # the reseed round called the generator again
+    for _call, _prompt, sent in calls:
+        # Every round, the retried one included, hands over the recorded downscaled bytes.
+        assert [hashlib.sha256(item).hexdigest() for item in sent] == expected
+        assert all(
+            hashlib.sha256(item).hexdigest() != entry["original_sha256"]
+            for item, entry in zip(sent, document["sent"], strict=True)
+        )
+    await service.aclose()
 
 
 # --- the pipeline (end to end, labelled doubles) -------------------------------------------------

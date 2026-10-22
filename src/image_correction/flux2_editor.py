@@ -816,8 +816,15 @@ def verify_per_reference_hook_points(pipeline: Any) -> None:
         )
         for cls in classes:
             relative = allowed.get(cls.__module__)
-            module = importlib.import_module(cls.__module__)
-            if relative is None or not module_is_from_distribution(module, distribution, relative):
+            # The class is already imported, so its module is loaded; a dynamic import or a
+            # sys.modules lookup here would be an unprovable capability for the closed parser
+            # inventory.
+            module = inspect.getmodule(cls)
+            if (
+                relative is None
+                or module is None
+                or not module_is_from_distribution(module, distribution, relative)
+            ):
                 raise RuntimePinError("FLUX per-reference hook class is not from the pin.")
         verify_pinned_diffusers_files(DIFFUSERS_REFERENCE_HOOK_FILES, distribution=distribution)
     except (RuntimePinError, importlib.metadata.PackageNotFoundError, ImportError) as error:
