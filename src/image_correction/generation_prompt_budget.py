@@ -249,7 +249,8 @@ class GeminiCharacterBudget:
     def __init__(self, settings: GeminiGeneratorSettings, identity: Mapping[str, str]) -> None:
         try:
             expected = gemini_generator_revision(settings)
-        except KeyError:
+        except ValueError:
+            # A model the reviewed table lacks, or one that is not an image model.
             expected = None
         if expected is None or identity.get("model_revision") != expected:
             raise PromptBudgetError(

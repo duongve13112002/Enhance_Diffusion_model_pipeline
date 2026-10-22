@@ -1037,6 +1037,30 @@ def test_a_released_device_outside_the_probed_set_is_never_returned(
     assert check.gpu_used_delta_mib is None and check.devices == ()
 
 
+@pytest.mark.parametrize(
+    ("before_devices", "after_devices"),
+    [
+        (((0, 5 * MIB),), ((0, 900 * MIB), (0, 5 * MIB))),
+        (((0, 5 * MIB), (0, 900 * MIB)), ((0, 5 * MIB),)),
+        (((0, 5 * MIB), (0, 5 * MIB)), ((0, 5 * MIB), (0, 5 * MIB))),
+    ],
+    ids=["duplicate-after", "duplicate-before", "duplicate-in-both"],
+)
+def test_a_sample_that_lists_one_device_twice_is_never_returned(
+    before_devices: tuple[tuple[int, int], ...], after_devices: tuple[tuple[int, int], ...]
+) -> None:
+    # A2 review B finding 2: ``dict(devices)`` would keep the last reading of a repeated id and
+    # hide a device that kept memory; a repeated id is an invalid sample, refused.
+    check = verify_release(
+        SampleProbe(sample(40, *after_devices)),
+        sample(40, *before_devices),
+        example_resources(),
+        FakeClock().clock,
+    )
+    assert not check.returned
+    assert check.gpu_used_delta_mib is None and check.devices == ()
+
+
 def test_non_default_resource_polls_and_release_tolerances_apply() -> None:
     settings_ = example_resources(
         minimum_free_host_ram_bytes=16 * GIB,

@@ -122,6 +122,21 @@ def test_a_row_without_the_data_root_is_not_checked_but_the_syntax_still_is(
         PlacementSemanticGuardSettings.model_validate(guard(supported_languages=["zz_Latn"]))
 
 
+@pytest.mark.parametrize("tag", ["zz", "pt-BR", "i-klingon"])
+def test_the_row_check_runs_only_with_a_data_root_and_nothing_else_reads_a_row(
+    monkeypatch: pytest.MonkeyPatch, tag: str
+) -> None:
+    """A2 review A finding 1, decided to stay: the same list is refused with a configured data
+    root (no row of that exact tag) and loads without one. The guard's gate is membership in
+    ``supported_languages``; no guard path reads a per-language row, so nothing turns off."""
+
+    with pytest.raises(ValidationError, match="have no keyword gate rows"):
+        PlacementSemanticGuardSettings.model_validate(guard(supported_languages=[tag]))
+    monkeypatch.setattr(language_tables, "_ROOT", None)
+    loaded = PlacementSemanticGuardSettings.model_validate(guard(supported_languages=[tag]))
+    assert loaded.supported_languages == (tag.lower(),)
+
+
 def hyphenated_data_root(tmp_path: Path, key: str) -> Path:
     """A project root whose keyword-gate file also holds rows for ``key`` (digest recomputed)."""
 

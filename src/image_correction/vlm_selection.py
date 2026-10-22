@@ -20,6 +20,7 @@ from pydantic import (
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 
+from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
 from .model_artifacts import (
     APPROVED_LLAMA_CPP_REVISION,
     APPROVED_QWEN_MODEL_ID,
@@ -273,9 +274,13 @@ class PromptEnhancementSettings(SelectionModel):
     verify_caller_supplied: StrictBool
     # Capability-bound (protocol-bound in the le= inventory): the enhancer makes exactly one rewrite
     # call and one ledger-extraction call and has no repair loop, so the declared budget cannot
-    # honestly be anything else. Not a user choice; the call budget the user sets is the ledger's.
-    calls_per_request: StrictInt = Field(ge=1, le=1)
-    verification_calls_per_request: StrictInt = Field(ge=1, le=1)
+    # honestly be anything else. The bounds are the constants the call site uses
+    # (``contracts.ENHANCER_*_CALLS``). Not a user choice; the call budget the user sets is the
+    # ledger's.
+    calls_per_request: StrictInt = Field(ge=ENHANCER_REWRITE_CALLS, le=ENHANCER_REWRITE_CALLS)
+    verification_calls_per_request: StrictInt = Field(
+        ge=ENHANCER_LEDGER_CALLS, le=ENHANCER_LEDGER_CALLS
+    )
     # One call; the whole enhancement (all calls) must fit timeout_seconds.
     call_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)

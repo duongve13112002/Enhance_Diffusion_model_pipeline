@@ -568,6 +568,12 @@ def test_every_field_takes_a_non_default_override() -> None:
     assert fresh is not None and fresh.seed_policy == "new_seed"
 
 
+def test_the_seed_draw_budget_has_no_source_ceiling() -> None:
+    above_the_old_cap = MAX_CANDIDATES_PER_JOB + 1
+    reseed = reseed_settings({"max_seed_draws": above_the_old_cap}).count_reseed
+    assert reseed is not None and reseed.max_seed_draws == above_the_old_cap
+
+
 @pytest.mark.parametrize("field", list(RESEED))
 def test_a_missing_field_is_refused(field: str) -> None:
     payload = {key: value for key, value in RESEED.items() if key != field}
@@ -587,7 +593,7 @@ def test_a_missing_field_is_refused(field: str) -> None:
         ("candidates_per_round", 0),
         ("candidates_per_round", MAX_CANDIDATES_PER_JOB + 1),
         ("max_seed_draws", 0),
-        ("max_seed_draws", MAX_CANDIDATES_PER_JOB + 1),
+        ("max_seed_draws", -1),
         ("max_seed_draws", True),
         ("max_seed_draws", 1.0),
         ("deadline_share", 0.0),

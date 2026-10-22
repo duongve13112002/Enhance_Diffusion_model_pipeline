@@ -98,6 +98,7 @@ MODEL_CHECK_READERS = {
     "merged_vlm_equivalence.py": "the contract itself",
     "merged_vlm_generation.py": "passes the configured check to the planner",
     "prompt_enhancement.py": "extracts the candidate ledger and its lineage digest",
+    "reply_failure_evidence.py": "names the equivalence reply codes it records",
     # Evidence-hash manifests list the module file name.
     "flux2_private_http.py": "evidence-hash manifest",
     "gemini_reference_smoke.py": "evidence-hash manifest",

@@ -35,6 +35,7 @@ from image_correction.gemini_generator import (
     GeminiGeneratorError,
     gemini_generator_identity,
 )
+from image_correction.gemini_models import GeminiModelKind
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
     OPTIONAL_REQUEST_FIELDS,
@@ -388,6 +389,26 @@ def test_the_character_gate_follows_the_revision_of_the_configured_reviewed_mode
         GeminiCharacterBudget(
             harness.entry, {**gemini_generator_identity(harness.entry), "model_revision": "x"}
         )
+
+
+def test_the_character_gate_refuses_a_reviewed_text_model_at_construction(harness_for: Any) -> None:
+    # A2 review A finding 3: the gate is approved for image models only, whatever the identity
+    # claims; the text model's own hosted revision must not open it.
+    harness = harness_for()
+    text_model = next(
+        model
+        for model in gemini_generator.GEMINI_REVIEWED_MODELS.values()
+        if model.kind is GeminiModelKind.TEXT
+    )
+    entry = harness.entry.model_copy(update={"model": text_model.model_id})
+    identity = {
+        **gemini_generator_identity(harness.entry),
+        "model": text_model.model_id,
+        "model_revision": text_model.hosted_revision,
+    }
+    with pytest.raises(PromptBudgetError) as refused:
+        GeminiCharacterBudget(entry, identity)
+    assert refused.value.code == PROMPT_TOKENIZER_SETUP_CODE
 
 
 def test_the_character_gate_refuses_a_model_the_reviewed_table_lacks(harness_for: Any) -> None:

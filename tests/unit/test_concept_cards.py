@@ -42,6 +42,7 @@ from image_correction.knowledge_text_projection import (
     MAX_PROJECTION_CHARACTERS,
     TextProjectionError,
 )
+from image_correction.language_tag import normalize_language_tag
 from image_correction.rights_classes import RightsClassUse
 from image_correction.vlm_selection import UnsupportedVlmSetupError, VlmSelectionSettings
 
@@ -117,6 +118,54 @@ def test_every_missing_card_setting_is_refused(field: str) -> None:
 def test_invalid_card_settings_are_refused(field: str, value: Any) -> None:
     with pytest.raises(ValidationError):
         settings(**{field: value})
+
+
+@pytest.mark.parametrize(
+    ("tag", "stored"),
+    [
+        ("vi", "vi"),
+        ("EN", "en"),
+        ("zh-Hant", "zh-hant"),
+        ("pt-BR", "pt-br"),
+        ("en-Latn-US-posix", "en-latn-us-posix"),
+        ("sr-Latn-RS-x-private", "sr-latn-rs-x-private"),
+    ],
+)
+def test_a_card_language_is_a_well_formed_rfc_5646_tag_stored_case_folded(
+    tag: str, stored: str
+) -> None:
+    assert settings(language_list=[tag], folded_copy_languages=[]).language_list == (stored,)
+
+
+@pytest.mark.parametrize(
+    "tag",
+    ["ab-12", "e", "en_US", "en-", "", " en", "en ", "en-" + "a" * 9, chr(0x212A) + "a", "x-"],
+)
+def test_a_card_language_that_is_not_well_formed_is_refused(tag: str) -> None:
+    with pytest.raises(ValidationError):
+        settings(language_list=[tag], folded_copy_languages=[])
+
+
+def test_two_spellings_of_one_card_language_are_a_duplicate() -> None:
+    with pytest.raises(ValidationError, match="unique"):
+        settings(language_list=["en", "EN"], folded_copy_languages=[])
+
+
+@given(tag=st.text(max_size=12))
+def test_the_card_language_grammar_is_the_shared_one_for_any_text(tag: str) -> None:
+    """Two tag grammars for one concept is a defect class: the card list uses the shared one."""
+
+    try:
+        shared: str | None = normalize_language_tag(tag)
+    except ValueError:
+        shared = None
+    if shared is not None and shared.endswith("-folded"):
+        shared = None  # Folded copies are derived, never listed.
+    try:
+        card: str | None = settings(language_list=[tag], folded_copy_languages=[]).language_list[0]
+    except ValidationError:
+        card = None
+    assert card == shared
 
 
 def test_cloud_route_none_refuses_cloud_calls_and_accepts_zero() -> None:

@@ -49,7 +49,11 @@ from .claude_settings import (
     CLAUDE_PROVIDER_ID,
     ClaudeSettings,
 )
-from .contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, Sha256Digest
+from .contracts import (
+    CONCEPT_SELECTION_REPAIR_CALLS,
+    PLANNER_ATTEMPT_PROTOCOL_LIMIT,
+    Sha256Digest,
+)
 from .deterministic_composite import (
     MAX_PNG_COMPRESS_LEVEL,
     MIN_ROUTE_RESOLUTION,
@@ -741,7 +745,7 @@ class GpuSharingSettings(FrozenConfigModel):
 
     mode: Literal["dedicated", "host_lease", "budgeted"]
     lease_directory: str = Field(min_length=1, max_length=512)
-    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0)
+    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
     host_service_set: str | None = Field(min_length=1, max_length=512)
 
     @model_validator(mode="after")
@@ -794,7 +798,7 @@ class GpuLeaseSettings(FrozenConfigModel):
     """
 
     lease_directory: str = Field(min_length=1, max_length=512)
-    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0)
+    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
     host_service_set: str | None = Field(min_length=1, max_length=512)
 
 
@@ -878,7 +882,7 @@ class WarmPoolSettings(FrozenConfigModel):
     vram_budget_bytes: StrictInt | None = Field(ge=1)
     cpu_threads_budget: StrictInt = Field(ge=1)
     shared_gpu_residency: Literal["refuse", "allow"]
-    contention_poll_seconds: StrictFloat | None = Field(gt=0.0)
+    contention_poll_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_contention_poll(self) -> WarmPoolSettings:
@@ -1131,6 +1135,7 @@ class VisionStageOverrides(FrozenConfigModel):
     sampling_repetition_penalty: StrictFloat | None = Field(
         default=None, gt=0.0, allow_inf_nan=False
     )
+    # Protocol-bound: the seed range valid on all three runtimes (``vlm_runtime.MAX_SEED``).
     sampling_seed: StrictInt | None = Field(default=None, ge=0, le=MAX_SEED)
     sampling_stop: tuple[str, ...] | None = None
 
@@ -1405,6 +1410,7 @@ class VisionSettings(FrozenConfigModel):
     sampling_presence_penalty: StrictFloat = Field(ge=-2.0, le=2.0)
     sampling_frequency_penalty: StrictFloat = Field(ge=-2.0, le=2.0)
     sampling_repetition_penalty: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
+    # Protocol-bound: the seed range valid on all three runtimes (``vlm_runtime.MAX_SEED``).
     sampling_seed: StrictInt | None = Field(ge=0, le=MAX_SEED)
     sampling_stop: tuple[str, ...]
     stage_overrides: VisionStageOverrideSet
@@ -1445,7 +1451,7 @@ class VisionSettings(FrozenConfigModel):
     resources: ResourceSettings | None
     gpu_lease: GpuLeaseSettings | None
     # Deadline of the bounded host-memory and nvidia-smi probe behind that sizing check.
-    resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
     # S5: the declared sizing of an attached server; null for managed llama.cpp and external.
     backend: VisionBackendSettings | None
     # R2 WP12-A1: the optional authenticated gateway used by ``vlm-serve``.
@@ -2442,7 +2448,8 @@ class GeminiEditorSettings(FrozenConfigModel):
     request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Counted retries after a durably recorded RATE_LIMITED response (decision 319(7)); the
     # profile states 0. Each retry is one more paid dispatch charged to ``max_calls_per_run``;
-    # SDK-internal retries stay off (they are not countable before dispatch).
+    # SDK-internal retries stay off (they are not countable before dispatch). Artifact-bound: the
+    # SQLite INTEGER storage limit of the ledger count, not a deployment ceiling.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
 
     @model_validator(mode="before")
@@ -2822,7 +2829,7 @@ class LocalEditorSettings(FrozenConfigModel):
     resources: ResourceSettings | None
     gpu_lease: GpuLeaseSettings | None
     # Deadline of the bounded host-memory and nvidia-smi probe (no source ceiling, 315).
-    resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
     max_image_bytes: StrictInt = Field(ge=1)
     max_image_pixels: StrictInt = Field(ge=1)
     max_request_body_bytes: StrictInt = Field(ge=1)
@@ -4875,11 +4882,13 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
     # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
     model: StrictStr
     # Counted retries after a recorded RATE_LIMITED response (decision 319(7)); each is one more
-    # paid dispatch under the PLANNER call limit. 0 = none.
+    # paid dispatch under the PLANNER call limit. 0 = none. Artifact-bound: the SQLite INTEGER
+    # storage limit of the ledger count, not a deployment ceiling.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     # One strict repair of a readable but untrusted reply is a further planner attempt (a
-    # distinct paid call). Artifact-bound (R3-CEILING-SWEEP Q3): the provider implements at most
-    # one repair (``claude_requirement_provider``, ``claude_merged_escalation.py:95``).
+    # distinct paid call). Protocol-bound capability (R3-CEILING-SWEEP Q3): the provider
+    # implements at most one repair (``claude_requirement_provider``,
+    # ``claude_merged_escalation.py:95``).
     repair_attempts: StrictInt = Field(ge=0, le=1)
     sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
@@ -4913,7 +4922,9 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
 PlannerChainMemberKind = Literal["local_vlm", "gemini", "claude", "claude_escalation"]
 # Protocol-bound: the planner service runs one primary and at most one fallback.
 PLANNER_CHAIN_MAX_MEMBERS = 2
-# Capability-bound: the local planner makes one normal call and at most one retry.
+# Artifact-bound: the local planner makes one normal call and at most one re-evaluation; the
+# ledger refuses two attempts of one kind per provider (``requirement_ledger.py:458``), so a
+# third local attempt could not be recorded. Also the bound of ``MergedVlmSettings.local_attempts``.
 PLANNER_LOCAL_MAX_ATTEMPTS = 2
 # Allowlist of orderings the planner service can execute; any other order is refused by name.
 PLANNER_CHAIN_COMBINATIONS: frozenset[tuple[PlannerChainMemberKind, ...]] = frozenset(
@@ -5034,7 +5045,9 @@ class RequirementPlannerSettings(SqliteSettings):
     # five-call matrix plus one reserve call); required, no source default (decision 314(1)).
     gemini_reference_evidence_logical_call_limit: CallLimit
     # Most provider calls one planning request may make (normal, retry, escalation, repair).
-    # Lowering it ends the sequence early into the review ledger; the evidence schema bounds it.
+    # Lowering it ends the sequence early into the review ledger; the evidence schema bounds it
+    # (protocol-bound: ``PLANNER_ATTEMPT_PROTOCOL_LIMIT`` is the longest attempt sequence the
+    # ledger evidence can carry).
     max_attempts: StrictInt = Field(ge=1, le=PLANNER_ATTEMPT_PROTOCOL_LIMIT)
     # The only source of planner order (decision 319(4)): one primary, at most one fallback.
     chain: tuple[PlannerChainMember, ...] = Field(
@@ -5154,6 +5167,7 @@ class VlmDiagnosticSettings(SqliteSettings):
     max_paid_calls: CallLimit
     # Counted retries after a recorded 429 (decision 319(7)); ``max_attempts_per_call`` states
     # the same budget as paid dispatches per logical call and must equal 1 + transport_retries.
+    # Artifact-bound: both fields stop at the SQLite INTEGER storage limit of the ledger count.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     max_attempts_per_call: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     call_ledger_path: str = Field(min_length=1, max_length=512)
@@ -5293,7 +5307,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     max_input_characters: StrictInt = Field(ge=1)
     max_total_characters: StrictInt = Field(ge=1)
     request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    close_timeout_seconds: StrictFloat = Field(gt=0.0)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     revision: str | None
     snapshot_path: str | None
     # No ``allow_download`` key: a served embedding model always loads offline from the verified
@@ -5308,7 +5322,9 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     )
     batch_window_seconds: StrictFloat | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     idle_ram_tolerance_bytes: StrictInt | None = Field(default=None, ge=0)
-    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(
+        default=None, gt=0.0, allow_inf_nan=False
+    )
     cache_path: str | None
     temp_path: str | None
     protocol_revision: Literal["openai-3.13.0"] | None
@@ -5789,13 +5805,13 @@ class DinoSettings(FrozenConfigModel):
     # Deployment choices (decision 315; B2): required profile values with no source ceiling.
     # The owned loader refuses non-finite deadlines and windows.
     max_batch_size: StrictInt = Field(ge=1)
-    batch_window_seconds: StrictFloat = Field(ge=0.0)
+    batch_window_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
     max_queue_depth: StrictInt = Field(ge=2)
     max_images_per_request: StrictInt = Field(ge=1)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0)
-    close_timeout_seconds: StrictFloat = Field(gt=0.0)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_staging_bytes_per_worker: StrictInt = Field(ge=1)
-    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_image_pixels: StrictInt = Field(ge=1)
     max_patch_tokens: StrictInt = Field(ge=1)
     max_image_bytes: StrictInt = Field(ge=1)
@@ -5871,7 +5887,7 @@ class OcrApiSettings(FrozenConfigModel):
     max_request_bytes: StrictInt = Field(ge=1)
     max_response_bytes: StrictInt = Field(ge=1)
     max_concurrent_requests: StrictInt = Field(ge=2)
-    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     server_backlog: StrictInt = Field(ge=16)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
@@ -5912,7 +5928,7 @@ class OcrPaddleSettings(FrozenConfigModel):
     task: Literal["ocr", "spotting", "table", "formula", "chart", "seal"]
     max_new_tokens: StrictInt = Field(ge=1)
     # Soft per-image decode deadline handed to ``generate(max_time=...)``.
-    max_time_seconds: StrictFloat = Field(gt=0.0)
+    max_time_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     use_cache: StrictBool
     do_sample: StrictBool
     min_pixels: StrictInt = Field(ge=1)
@@ -5944,8 +5960,8 @@ class OcrVlmSettings(FrozenConfigModel):
     max_output_tokens: StrictInt = Field(ge=1)
     # The reply's ``bbox_2d`` values run 0..coordinate_scale across the image that was sent.
     coordinate_scale: StrictFloat = Field(gt=0.0)
-    connect_timeout_seconds: StrictFloat = Field(gt=0.0)
-    call_timeout_seconds: StrictFloat = Field(gt=0.0)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(ge=1)
 
     @field_validator("api_key_file")
@@ -6020,11 +6036,11 @@ class OcrSettings(FrozenConfigModel):
     max_image_bytes: StrictInt = Field(ge=1)
     allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
     max_queue_depth: StrictInt = Field(ge=1)
-    batch_window_seconds: StrictFloat = Field(ge=0.0)
+    batch_window_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
     max_batch_images: StrictInt = Field(ge=1)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0)
-    worker_start_timeout_seconds: StrictFloat = Field(gt=0.0)
-    worker_close_timeout_seconds: StrictFloat = Field(gt=0.0)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    worker_start_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    worker_close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     worker_frame_max_bytes: StrictInt | None = Field(ge=1, le=WORKER_MAX_FRAME_BYTES)
     cache_path: str | None = Field(min_length=1, max_length=512)
     temp_path: str | None = Field(min_length=1, max_length=512)
@@ -6857,7 +6873,7 @@ class CorrectionServiceSettings(FrozenConfigModel):
     gateway_actor_id: str | None = Field(min_length=1, max_length=128)
     server_backlog: StrictInt = Field(ge=16)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1)
-    graceful_shutdown_seconds: StrictFloat = Field(gt=0.0)
+    graceful_shutdown_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
@@ -6954,6 +6970,7 @@ class CorrectionStoreSettings(SqliteSettings):
     handoff_max_attempts: StrictInt = Field(ge=1)
     handoff_retry_backoff_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_transaction_records: StrictInt = Field(gt=0)
+    # Artifact-bound: the SQLite INTEGER storage limit of a count parameter.
     max_recovery_jobs: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
     retention_seconds: StrictInt = Field(ge=0)
     # Safety-bound, not a profile key: on restart an interrupted job is never re-dispatched;
@@ -7128,9 +7145,9 @@ class AutomaticCountRemovalSettings(FrozenConfigModel):
     enabled: StrictBool
     # One selection call; also capped by the remaining job deadline.
     request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    # The client spends at most one structural repair (``request_validated``). Artifact-bound
-    # (R3-CEILING-SWEEP Q3): ``QwenClient.request_validated`` and ``count_removal`` run a
-    # one-shot repair, not a loop.
+    # The client spends at most one structural repair (``request_validated``). Protocol-bound
+    # capability (R3-CEILING-SWEEP Q3): ``QwenClient.request_validated`` and ``count_removal``
+    # run a one-shot repair, not a loop.
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
 
 
@@ -7374,11 +7391,18 @@ class CountVerificationSettings(FrozenConfigModel):
         return self
 
 
+# Protocol-bound: the largest seed the editor wire carries (``EditRequest.seed``) and the
+# stored placement record accepts (``AutomaticPlacementRecord.editor_seed``,
+# ``OperatorReviewDecisionFile.editor_seed``): a non-negative signed 64-bit integer. It is not
+# the VLM sampler's int32 seed (``MAX_SEED``); a unit test keeps the three equal.
+EDITOR_SEED_WIRE_MAX: Final = 0x7FFF_FFFF_FFFF_FFFF
+
+
 class CorrectionReviewSettings(FrozenConfigModel):
     mode: Literal["always_review", "policy_selectable", "automatic"]
     # Frozen before the human sees an F4 proposal; null explicitly delegates seed
     # selection to the chosen editor. Shipped correction profiles declare it.
-    placement_editor_seed: StrictInt | None = Field(default=None, ge=0, le=MAX_SEED)
+    placement_editor_seed: StrictInt | None = Field(default=None, ge=0, le=EDITOR_SEED_WIRE_MAX)
     # R3-AUTO-MODE: both keys exist only in automatic mode and must then be explicit.
     # ``refuse`` keeps the runtime from attesting protected-evidence completeness for a
     # plan (PM rule 2); ``deployment_attests_no_masks`` is the deployment owner's own
@@ -8134,14 +8158,20 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     # ``null`` is no per-job cap (decisions 315, 457): at most one call per keyword is made
     # (``repair_attempts`` is 0), and the ledger still counts every call.
     max_calls_per_job: CallLimit
-    # Capability-bound: the stage implements no repair call, so a value above 0 would be ignored.
-    repair_attempts: StrictInt = Field(ge=0, le=0)
+    # Capability-bound (protocol-bound in the le= inventory): the stage implements no repair call,
+    # so a value above 0 would be ignored. The bound is the constant the stage checks
+    # (``contracts.CONCEPT_SELECTION_REPAIR_CALLS``).
+    repair_attempts: StrictInt = Field(
+        ge=CONCEPT_SELECTION_REPAIR_CALLS, le=CONCEPT_SELECTION_REPAIR_CALLS
+    )
     max_reason_characters: StrictInt = Field(ge=1, le=65_536)
     # Protocol-bound ceiling: the pool wire carries at most 256 concepts.
     max_pool_candidates: StrictInt = Field(ge=1, le=256)
     call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     pool_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    stage_seconds: StrictInt = Field(ge=1, le=86_400)
+    # No source ceiling (decision 315): the upper bound is the job deadline, which must hold the
+    # sum of every stage deadline (``GenerationPipelineSettings.concept_selection_fits_in_job``).
+    stage_seconds: StrictInt = Field(ge=1)
     max_pool_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
     # Decision 446. ``order_policy``: ``planner_order`` spends the cap in the planner's keyword
     # order, ``score_desc`` in descending order of each pool's top retrieval score (ties in planner
@@ -8879,8 +8909,8 @@ class PlacementPlanningSettings(FrozenConfigModel):
     max_adjacency_gap_fraction: StrictFloat = Field(ge=0.0, le=1.0)
     # Largest area ratio between a new instance and the mean visible instance.
     max_instance_scale_ratio: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
-    # Schema repairs per placement call; the request policy may lower it further. Artifact-bound
-    # (R3-CEILING-SWEEP Q3): the one-shot repair of ``audit_service`` and
+    # Schema repairs per placement call; the request policy may lower it further. Protocol-bound
+    # capability (R3-CEILING-SWEEP Q3): the one-shot repair of ``audit_service`` and
     # ``auto_reference_synthesis`` (``min(limits.max_schema_repairs, ...)``) is not a loop.
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
     # Cap for each placement call and its repair, never above the vision timeout.
@@ -9022,6 +9052,10 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
     def validate_table(self) -> PlacementSemanticGuardSettings:
         if len(set(self.supported_languages)) != len(self.supported_languages):
             raise ValueError("supported languages must be unique")
+        # The row check needs the language data root: a process without one (CI, a tool that
+        # only reads profiles) cannot know the rows, and no guard path reads a per-language row,
+        # so membership in ``supported_languages`` is the whole gate either way. Syntax is always
+        # checked (``LanguageTag``).
         if language_data_root_configured():
             known = active_keyword_gate_tables().languages
             unknown = [code for code in self.supported_languages if code not in known]
@@ -9234,6 +9268,7 @@ class GenerationStoreSettings(SqliteSettings):
     busy_timeout_ms: StrictInt = Field(gt=0)
     idempotency_ttl_seconds: StrictInt = Field(ge=1)
     retention_seconds: StrictInt = Field(ge=1)
+    # Artifact-bound: the SQLite INTEGER storage limit of a count parameter.
     max_recovery_jobs: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
     interruption_policy: Literal["fail", "resume"]
     # Restarts one job may be resumed by (decision 246 d); the next one ends it failed. The
@@ -9466,16 +9501,20 @@ class GenerationCountReseedSettings(FrozenConfigModel):
     enabled: StrictBool
     # The material values live in the profile (R3-DAY-CEILING G2): the round count and the
     # round size are cost choices bounded by ``deadline_share`` and the job's candidate
-    # limit. The parser bound is the protocol-bound candidate index space of one job
-    # (``MAX_CANDIDATES_PER_JOB``), the same bound the request parser uses for ``n``.
+    # limit. Protocol-bound: a round yields at least one candidate and the candidate index
+    # space of one job is ``MAX_CANDIDATES_PER_JOB`` (the bound the request parser uses for
+    # ``n``), so more rounds or a larger round could never run.
     max_rounds: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
     candidates_per_round: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
+    # Protocol-bound (mathematical domain): a share of ``job_seconds``; above 1 no round could
+    # fit the job deadline, which the start rule already checks.
     deadline_share: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
     seed_policy: Literal["next_candidate", "new_seed"]
     # Random draws a ``new_seed`` round makes for a start disjoint from the planned seeds
-    # before it stops ``seed_range_exhausted``. A draw costs no model call. Safety-bound, not a
-    # candidate index: the upper bound only keeps the synchronous CPU loop finite.
-    max_seed_draws: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
+    # before it stops ``seed_range_exhausted``. A draw costs no model call. A retry-style choice
+    # with no source ceiling (decision 315); the integer is finite, so the loop ends, and each
+    # draw is CPU work only (a very large value is the admin's own choice).
+    max_seed_draws: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -9751,8 +9790,10 @@ class MergedVlmSettings(FrozenConfigModel):
 
     mode: Literal["off", "on"]
     # Artifact-bound, like the planner's: the ledger's attempt-kind vocabulary (normal, repair,
-    # re-evaluation, fallback; unique per provider) leaves one normal and one re-evaluation
-    # attempt for a local call, so a third could not be recorded without mislabelling evidence.
+    # re-evaluation, fallback; unique per provider and kind, ``requirement_ledger.py:458``)
+    # leaves one normal and one re-evaluation attempt for a local call, so a third could not be
+    # recorded without mislabelling evidence. The stage labels every attempt after the first
+    # ``reevaluation`` (``merged_vlm_service.py``).
     local_attempts: StrictInt | None = Field(ge=1, le=PLANNER_LOCAL_MAX_ATTEMPTS)
     local_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
     escalation_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)

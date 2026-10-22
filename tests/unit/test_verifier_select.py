@@ -634,6 +634,47 @@ def test_the_declared_identity_is_the_descriptor_bound_to_the_vision_connection(
     assert declared_vlm_identity(raw) == bound[0]
 
 
+def test_the_declared_identity_is_the_served_model_id_before_any_descriptor() -> None:
+    # A2 review A finding 4: the loader checks ``vision.served_model`` first (and only then
+    # the bound descriptors), so the helper reads it first too.
+    raw = yaml.safe_load(
+        (ROOT / "configs" / "vlm-vllm-served-model.example.yaml").read_text(encoding="utf-8")
+    )
+    served = raw["vision"]["served_model"]["served_model_id"]
+    for descriptor in raw["vlm"]["providers"].values():
+        if descriptor.get("connection") == "vision":
+            descriptor["model_id"] = "a-descriptor-id-the-loader-checks-separately"
+    assert declared_vlm_identity(raw) == served
+
+
+def test_a_vision_block_with_no_bound_descriptor_declares_its_model_alias() -> None:
+    # A2 review A finding 4: with no descriptor bound to the vision connection the loader
+    # (``bound == []``) falls back to the wire alias, which must equal verification.model_id.
+    raw = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    raw["vlm"]["providers"] = {
+        name: item
+        for name, item in raw["vlm"]["providers"].items()
+        if item.get("connection") != "vision"
+    }
+    assert declared_vlm_identity(raw) == raw["vision"]["model_alias"]
+    del raw["vlm"]
+    assert declared_vlm_identity(raw) == raw["vision"]["model_alias"]
+    assert verification_identity_problem(raw) is None
+
+
+def test_descriptors_that_disagree_on_the_vision_identity_are_a_test_error() -> None:
+    raw = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    bound = [i for i in raw["vlm"]["providers"].values() if i.get("connection") == "vision"]
+    bound[0]["model_id"] = "first-id"
+    if len(bound) == 1:
+        extra = dict(bound[0], model_id="second-id")
+        raw["vlm"]["providers"]["extra-for-this-test"] = extra
+    else:
+        bound[1]["model_id"] = "second-id"
+    with pytest.raises(AssertionError, match="expected one"):
+        declared_vlm_identity(raw)
+
+
 @pytest.mark.parametrize(
     "name", ["dev", "linux-h200", "claude-vlm.example", "external-qwen.example"]
 )

@@ -99,11 +99,17 @@ _REFERENCE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 def gemini_generator_revision(settings: GeminiGeneratorSettings) -> str:
     """The hosted revision the reviewed table (artifact-bound) records for the configured model.
 
-    Raises ``KeyError`` for a model the table does not list; approval by
-    ``gemini.approved_models`` is enforced on the runtime settings.
+    Raises ``ValueError`` for a model the table does not list or that is not an image model
+    (the generator is approved for image models only); approval by ``gemini.approved_models`` is
+    enforced on the runtime settings.
     """
 
-    return GEMINI_REVIEWED_MODELS[settings.model].hosted_revision
+    reviewed = GEMINI_REVIEWED_MODELS.get(settings.model)
+    if reviewed is None:
+        raise ValueError(f"Gemini generator model {settings.model!r} is not a reviewed model")
+    if reviewed.kind is not GeminiModelKind.IMAGE:
+        raise ValueError(f"Gemini generator model {settings.model!r} is not an image model")
+    return reviewed.hosted_revision
 
 
 def gemini_generator_identity(settings: GeminiGeneratorSettings) -> dict[str, str]:

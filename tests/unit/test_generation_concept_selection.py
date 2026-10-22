@@ -29,6 +29,7 @@ from hypothesis import strategies as st
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE, ClaudeSettings
+from image_correction.contracts import CONCEPT_SELECTION_REPAIR_CALLS
 from image_correction.generation_concept_selection import (
     BINDING_REFUSED,
     BUDGET_EXHAUSTED,
@@ -787,7 +788,9 @@ def test_a_stage_built_with_a_repair_count_it_cannot_honour_is_refused(
     project_tmp: Path,
 ) -> None:
     stage, _, _, _ = stage_for(project_tmp, same("C1", of=1))
-    unvalidated = stage._settings.model_copy(update={"repair_attempts": 1})
+    unvalidated = stage._settings.model_copy(
+        update={"repair_attempts": CONCEPT_SELECTION_REPAIR_CALLS + 1}
+    )
 
     with pytest.raises(ClaudeSetupError, match="no repair"):
         ConceptSelectionStage(

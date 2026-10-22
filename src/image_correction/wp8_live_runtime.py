@@ -713,6 +713,10 @@ def _returned(
     )
     before_devices = dict(before.devices)
     after_devices = dict(after.devices)
+    # A repeated id collapses in ``dict`` and would keep only its last reading, hiding a device
+    # that kept memory; such a sample is invalid, so the release is not proven.
+    if len(before_devices) != len(before.devices) or len(after_devices) != len(after.devices):
+        return False, None
     if set(before_devices) != set(after_devices):
         return False, None
     if not before_devices:

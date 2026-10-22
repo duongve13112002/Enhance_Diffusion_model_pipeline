@@ -86,20 +86,27 @@ def verification_settings(scope: str = "model", **overrides: object) -> dict[str
 def declared_vlm_identity(raw: dict[str, Any]) -> str | None:
     """The VLM id the loader binds for a raw runtime profile, else ``None``.
 
-    The loader's identity source is ``vlm.providers[*].model_id`` of the descriptors bound to
-    the ``vision`` connection (``RuntimeSettings.validate_verification_selection``); the wire
-    alias ``vision.model_alias`` only names the transport. A profile without a ``vision`` block
-    declares no VLM (``None``); with one, its bound descriptors must agree on one id.
+    The same order as ``RuntimeSettings.validate_verification_selection``: a ``vision.served_model``
+    block pins the id first; otherwise the ``vlm.providers[*].model_id`` of the descriptors bound
+    to the ``vision`` connection (which must agree on one id); with none bound the loader falls
+    back to the wire alias ``vision.model_alias``. A profile without a ``vision`` block declares
+    no VLM (``None``).
     """
 
-    if not raw.get("vision"):
+    vision = raw.get("vision")
+    if not vision:
         return None
+    served = vision.get("served_model")
+    if served:
+        return str(served["served_model_id"])
     providers = (raw.get("vlm") or {}).get("providers") or {}
     bound = {
         str(descriptor["model_id"])
         for descriptor in providers.values()
         if descriptor.get("connection") == "vision"
     }
+    if not bound:
+        return str(vision["model_alias"])
     if len(bound) != 1:
         raise AssertionError(f"vision connection binds {sorted(bound)} VLM ids, expected one")
     return next(iter(bound))

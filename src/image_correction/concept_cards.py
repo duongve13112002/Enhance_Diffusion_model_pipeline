@@ -54,6 +54,7 @@ from image_correction.knowledge_text_projection import (
     MAX_PROJECTION_CHARACTERS,
     TextProjectionError,
 )
+from image_correction.language_tag import normalize_language_tag
 from image_correction.rights_classes import (
     RightsClassUse,
     RightsClassUses,
@@ -69,8 +70,6 @@ _IMAGE_FRAME: Final = "Image: "
 _NAME_SEPARATOR: Final = "; "
 # Protocol-bound label of a deterministic diacritic-free copy of one language's names.
 FOLDED_SUFFIX: Final = "-folded"
-# Protocol-bound: BCP 47 language tags restricted to language and subtags.
-_LANGUAGE_TAG: Final = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}")
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 # Protocol-bound: the knowledge registry id grammar (``scripts/retrieval_eval/store.py``).
 _IDENTIFIER: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -163,13 +162,19 @@ class ConceptCardSettings(BaseModel):
     @field_validator("language_list", "folded_copy_languages")
     @classmethod
     def language_tags(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if len(value) != len(set(value)):
+        # The shared RFC 5646 validator (R3-CONFIG-CLEANUP D6): a card language is a content
+        # language like the placement guard's, stored in the one case-folded form.
+        try:
+            folded = tuple(normalize_language_tag(item) for item in value)
+        except ValueError as error:
+            raise ValueError(
+                f"card language codes must be RFC 5646 language tags: {error}"
+            ) from None
+        if len(folded) != len(set(folded)):
             raise ValueError("card language codes must be unique")
-        if any(_LANGUAGE_TAG.fullmatch(item) is None for item in value):
-            raise ValueError("card language codes must be BCP 47 language tags")
-        if any(item.endswith(FOLDED_SUFFIX) for item in value):
+        if any(item.endswith(FOLDED_SUFFIX) for item in folded):
             raise ValueError("folded copies are derived; name the source language instead")
-        return value
+        return folded
 
     @field_validator("acceptance_rules")
     @classmethod

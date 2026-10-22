@@ -104,6 +104,10 @@ def test_a_well_formed_tag_is_accepted_and_case_folded(tag: str) -> None:
         " en", "en ", "en\n", "x", "x-", "en-a", "en-x", "i-unknown", "abcdefghi", "en-1",
         "en-US-US", "en-Latn-Latn", "tiếng", "én", chr(0xFF45) + chr(0xFF4E),
         "en-" + chr(0x17F), "en\x00",
+        # Kelvin sign: str.lower() folds it to ASCII k, so only the isascii() check refuses it.
+        chr(0x212A) + "a", "en-" + chr(0x212A) + "aa", chr(0x212A) + "o",
+        # Dotted capital I folds to "i" plus a combining dot, outside the grammar either way.
+        chr(0x130) + "d",
         "a" * (MAX_LANGUAGE_TAG_CHARACTERS + 1), "en-abcd-abcd", "de-1901-1901-x",
     ],
 )  # fmt: skip

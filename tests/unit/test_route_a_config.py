@@ -188,7 +188,9 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "max_pool_candidates": (64, (0, -1, 257, 1.5, "32", None)),
     "call_timeout_seconds": (30.0, (0.0, -1.0, float("inf"), float("nan"), "60", None)),
     "pool_timeout_seconds": (45.0, (0.0, -1.0, float("inf"), float("nan"), "90", None)),
-    "stage_seconds": (900, (0, -1, 86_401, 1.5, "600", None)),
+    # No source ceiling (decision 315): the job deadline is the only upper bound, see
+    # ``test_the_stage_deadline_has_no_source_ceiling_only_the_job_deadline``.
+    "stage_seconds": (900, (0, -1, 1.5, "600", None, True, float("inf"), float("nan"))),
     "max_pool_response_bytes": (2_048, (0, 1_023, 268_435_457, 1.5, "1", None)),
     # Decision 446: closed vocabularies (what the stage implements) and bounded numbers.
     "order_policy": ("score_desc", ("", "random", "SCORE_DESC", "score-desc", 7, None)),
@@ -570,6 +572,34 @@ def test_the_stage_counts_against_the_job_deadline() -> None:
         RuntimeSettings.model_validate(
             edited("generation_pipeline.deadlines.job_seconds", total - 1, raw)
         )
+
+
+def test_the_stage_deadline_has_no_source_ceiling_only_the_job_deadline() -> None:
+    above_the_old_ceiling = 86_401 * 3
+    assert GenerationConceptSelectionSettings.model_validate(
+        {**overlay_values(), "stage_seconds": above_the_old_ceiling}
+    ).stage_seconds == (above_the_old_ceiling)
+
+    raw = stack()
+    deadlines = raw["generation_pipeline"]["deadlines"]
+    verification = raw["generation_pipeline"]["retrieval"]["reference_verification"]
+    others = sum(
+        deadlines[key]
+        for key in (
+            "planning_seconds",
+            "retrieval_seconds",
+            "enhancement_seconds",
+            "generation_seconds",
+            "verification_seconds",
+        )
+    ) + (0 if verification["mode"] == "off" else verification["timeout_seconds"])
+    raw = edited(
+        "generation_pipeline.retrieval.concept_selection.stage_seconds", above_the_old_ceiling, raw
+    )
+    with pytest.raises(ValidationError, match="cannot exceed generation_pipeline job_seconds"):
+        RuntimeSettings.model_validate(raw)
+    fits = edited("generation_pipeline.deadlines.job_seconds", others + above_the_old_ceiling, raw)
+    assert RuntimeSettings.model_validate(fits).generation_pipeline is not None
 
 
 def test_retrieval_off_cannot_claim_the_block() -> None:
