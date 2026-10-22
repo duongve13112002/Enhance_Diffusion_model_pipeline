@@ -190,6 +190,8 @@ def _report(
         "implementation_sha256": implementation_sha256(kind.implementation_files),
         "route_id": route_id,
         "binding": binding.model_dump(mode="json"),
+        # v8 (R3-MULTIREF-SIZE): the policy the route was qualified under (null without a cap).
+        "reference_size_policy": binding.reference_size_policy,
         "listener": listener.edit_evidence_projection(),
         "service_id": listener.service.service_id,
         "service_base_url": validate_base_url(listener.base_url, allow_remote_endpoint=True),
@@ -452,6 +454,16 @@ def _set_first_lease_counter(report: dict[str, Any]) -> None:
             lambda r: r.update(schema_version="images_edit_served_qualification_v6"),
             "report kind or schema is not the current one",
         ),
+        # R3-MULTIREF-SIZE (decision 447): a v7 report predates the recorded size policy.
+        (
+            lambda r: r.update(schema_version="images_edit_served_qualification_v7"),
+            "report kind or schema is not the current one",
+        ),
+        (
+            lambda r: r.update(reference_size_policy="per_reference"),
+            "another reference size policy",
+        ),
+        (lambda r: r.pop("reference_size_policy"), "another reference size policy"),
         (lambda r: r.pop("package_identity"), "records no package identity"),
         (lambda r: r.update(package_identity=None), "package identity differs"),
         (lambda r: r.update(package_identity="gguf"), "package identity is not an object"),

@@ -2005,7 +2005,7 @@ def test_live_runner_publishes_weellm_evidence_with_the_listener_budget(
     assert job.spawned[0]["argv"][-1] == "qwen-image-editor"
     root = resolved.project_paths.root
     report = json.loads((root / summary["report"]).read_text(encoding="utf-8"))
-    assert report["schema_version"] == "images_edit_served_qualification_v7"
+    assert report["schema_version"] == "images_edit_served_qualification_v8"
     assert report["test"] == "managed_images_edit_endpoint"
     assert report["listener_mode"] == "micro_batch"
     # WP12-B2e QA P3-1: the compared runtime identity and the served listener URL.
@@ -2207,7 +2207,7 @@ def test_live_runner_refuses_to_publish_while_the_endpoint_still_accepts(
     assert partial["candidate_check_passed"] is True and partial["outside_mae"] == 0.0
     assert [item["size"] for item in partial["batches"]] == [1]
     assert len(failure["rounds"]) == 1 and failure["rounds"][0]["micro_batched"] is True
-    assert failure["schema_version"] == "images_edit_served_qualification_v7"
+    assert failure["schema_version"] == "images_edit_served_qualification_v8"
     assert failure["timings"]["inference_steps"] == plan.local.inference_steps
     assert failure["reference_prompt"] is None
     assert not (plan.output_directory / "images-edit-qualification.json").exists()

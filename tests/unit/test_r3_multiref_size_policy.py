@@ -56,9 +56,21 @@ def test_committed_profiles_state_the_policy_they_were_qualified_for() -> None:
     settings = _validate(_raw(R1_PRIVATE))
     assert settings.editor.local_services[FLUX_LISTENER].reference_size_policy == "per_reference"
     assert settings.editor.openai_images_routes[FLUX_ROUTE].reference_size_policy == "per_reference"
+    # External vLLM-Omni stays fail-closed until its per-reference handling is verified.
     omni = _validate(_raw(VLLM_OMNI))
     assert omni.editor.openai_images is not None
-    assert omni.editor.openai_images.reference_size_policy == "per_reference"
+    assert omni.editor.openai_images.reference_size_policy == "one_size"
+    for profile in ("configs/external-vllm-omni-flux2-klein-9b.example.yaml",):
+        nine_b = _validate(_raw(profile))
+        assert nine_b.editor.openai_images is not None
+        assert nine_b.editor.openai_images.reference_size_policy == "one_size"
+    h200 = _raw("configs/linux-h200.yaml")
+    external = [
+        block
+        for block in h200["editor"]["openai_images_routes"].values()
+        if block["reference_max_pixels"] is not None
+    ]
+    assert external and all(block["reference_size_policy"] == "one_size" for block in external)
 
 
 @pytest.mark.parametrize("policy", ["one_size", "per_reference"])

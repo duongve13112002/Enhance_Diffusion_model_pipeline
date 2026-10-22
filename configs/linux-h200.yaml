@@ -384,7 +384,8 @@ editor:
       # vLLM-Omni accepts four input images including the source (N030): 3 references.
       max_reference_images: 3
       reference_max_pixels: 1048576
-      reference_size_policy: per_reference
+      # R3-MULTIREF-SIZE (decision 447): one_size until vLLM-Omni's per-reference handling is verified from its source (open item, docs/note/R3-multiref-size.md).
+      reference_size_policy: one_size
       max_raw_reference_pixels: 16777216
       prompt_tokenizer_path: ./models/editors/flux2-klein/components/tokenizer
       max_concurrent_requests: 2

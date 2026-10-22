@@ -9,7 +9,7 @@ Runtime read: `.venv` Diffusers `0.41.0.dev0`, commit `e0118ade2f60234c41bacf403
 | # | Question | Answer |
 |---|---|---|
 | 1 | FLUX model level | Yes. The transformer takes every reference as its own token block. Each block has its own height and width and a distinct time coordinate (`10, 20, 30, ...`), so differently sized references are native. |
-| 2 | Where one size is forced | Only in the **native-mask inpaint pipeline** (`Flux2KleinInpaintPipeline`), which is upstream Diffusers code, not ours. It sizes the whole reference list from `image_reference[0]` and crops the rest to it. The regular `Flux2KleinPipeline` (generation with references, global edit, vLLM-Omni) loops per image at each image's own size. |
+| 2 | Where one size is forced | Only in the **native-mask inpaint pipeline** (`Flux2KleinInpaintPipeline`), which is upstream Diffusers code, not ours. It sizes the whole reference list from `image_reference[0]` and crops the rest to it. The regular `Flux2KleinPipeline` (generation with references, global edit) loops per image at each image's own size (read in the pinned source). vLLM-Omni is reported to do the same (N041), but that was not re-read from its source. |
 | 3 | Qwen | No forcing. Each condition image is resized to its own aspect-preserving size from one area target, never cropped, padded or refused for being a different size. |
 | 4 | Our guard | `require_uniform_reference_sizes` (`reference_downscale.py:129`) is route-agnostic: it refuses mixed sizes on every FLUX route that declares `reference_max_pixels`, including routes whose pipeline would handle them. |
 
@@ -51,7 +51,7 @@ The Qwen-Image-2.1 pipeline never forces one size. For a portrait plus a landsca
 ## What is actually wrong
 
 1. **Only the native-mask inpaint pipeline** crops. Today it never happens in production: correction, the private HTTP harness, the served harness and the listener all refuse mixed sizes first (`reference_geometry_mismatch`). The fail-closed rule is therefore the whole protection, and it removes real functionality: a portrait plus a landscape reference cannot be used on the mask route at all.
-2. **The same refusal is too strict on the regular routes.** Global edit, generation and vLLM-Omni already encode each reference at its own size. Refusing mixed sizes there (correction applies it to every FLUX route with a cap) blocks inputs the model accepts. This is a guard whose reason ("the pipeline would crop") does not hold on those routes.
+2. **The same refusal is too strict on the regular routes.** Global edit and generation already encode each reference at its own size (vLLM-Omni is reported to; see the open item). Refusing mixed sizes there (correction applies it to every FLUX route with a cap) blocks inputs the model accepts. This is a guard whose reason ("the pipeline would crop") does not hold on those routes.
 3. **The sibling generation branch** writes the false premise into a new config enum (`keep_first_size`). Generation uses the regular pipeline, so it can get `per_reference` immediately, with no adapter change.
 
 ## Proposed fix (smallest change that keeps the pin)
@@ -80,12 +80,32 @@ Effect:
 
 ## Requalification
 
-Yes, GPU requalification of the FLUX evidence, for these reasons:
+Yes, GPU requalification of the FLUX evidence, and a wider set of stored reports goes stale than FLUX alone. Method: every module that holds a hash scope was imported and intersected with the 14 changed `src/image_correction` modules (`config.py`, `editor_service.py`, `external_openai_services.py`, `flux2_editor.py`, `flux2_private_http.py`, `flux2_reference_smoke.py`, `flux2_smoke.py`, `images_edit_qualification.py`, `images_edit_served_evidence.py`, `openai_images_correction_route.py`, `openai_images_editor.py`, `private_flux_evaluation.py`, `reference_downscale.py`, `runtime_pins.py`). Stale reports are refused at load (hash and schema checks), so this list is a planning matter, not a silent-acceptance risk.
 
-1. `flux2_private_http.IMPLEMENTATION_FILES` includes `flux2_editor.py`, `reference_downscale.py`, `private_flux_evaluation.py`, `correction_pipeline.py`, `config.py`, `images_edit_qualification.py` and `flux2_private_http.py` (lines 156-230). Any byte change to them changes `implementation_sha256`, so every FLUX report bound to the old hash is stale (private-HTTP base and service reports, the served report, the global-edit report via `GLOBAL_EDIT_IMPLEMENTATION_FILES`). `tests/unit/test_evidence_hash_scopes.py` also fails if a new module is missing from a list, so the fix should add no new module.
-2. The pinned-pipeline hash is **not** affected, because the Diffusers file is untouched and `verify_pinned_diffusers` pins the commit.
-3. The qualified geometry is same-size references only, so the new path is not covered by existing reports.
-4. The Qwen reports are not affected unless a shared listed file changes; a Qwen change is not proposed. (Sibling branches already edit `config.py`, so the integration batch will rehash anyway; this change adds its own files to that.)
+| Scope (hash set) | Changed files it hashes | Stale | Required for the 8 GB FLUX generation route? |
+|---|---|---|---|
+| `images_edit_served_evidence` micro-batch (served report v8) | 13 of 14 (all but `flux2_reference_smoke.py`) | yes | **yes**: the FLUX Images Edit binding of the generation profile binds this report |
+| same module, global-edit kind (v2) | the same 13 | yes | **yes**: the mask-free FLUX route (`flux2-klein-global-images-edit`) |
+| `flux2_smoke._implementation_sha256` (FLUX base) | `flux2_smoke.py`, `flux2_editor.py` | yes | **yes**: bound by the served report |
+| `flux2_service_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES` (FLUX service) | `editor_service.py`, `flux2_editor.py`, `flux2_smoke.py` | yes | **yes**: bound by the served report |
+| `flux2_private_http.IMPLEMENTATION_FILES` (FLUX private HTTP, 0.6) | 13 (all but `flux2_reference_smoke.py`) | yes | no for the generation profile (its routes bind served reports only); **yes** for the r1-private reference route |
+| `flux2_reference_smoke.py` backend and probe digests | `flux2_editor.py`, itself | yes | no (reference route evidence only) |
+| `images_edit_served_evidence` capacity-one (v5) | the same 13 | yes | no (Qwen capacity-one routes) |
+| `qwen21_qualification` `HTTP_IMPLEMENTATION_FILES` | the same 13 | yes | no (Qwen routes) |
+| `qwen21_qualification` `BASE_IMPLEMENTATION_FILES` | `flux2_editor.py`, `runtime_pins.py` | yes | no (Qwen routes) |
+| `qwen21_qualification` `SERVICE_IMPLEMENTATION_FILES` | `editor_service.py` | yes | no (Qwen routes) |
+| `editor_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES` (SDXL service) | `editor_service.py` | yes | no (SDXL route; bound by the served report of an SDXL binding) |
+| `gemini_reference_smoke.IMPLEMENTATION_FILES` | the same 13 | yes | no (hosted Gemini reference route) |
+| `gemini_smoke._implementation_sha256` | `config.py` | yes | no (hosted Gemini editor) |
+| `embedding_live_smoke._IMPLEMENTATION_FILES` | `config.py` | yes | no (embedding service) |
+| SDXL base (`editor_smoke.py`, `local_editor.py`, `resources.py`, `editor_contracts.py`) | none | no | no |
+
+A Qwen, SDXL, Gemini or embedding report that is still wanted on the same checkout must be re-run too; none of that is needed for the FLUX generation route. Other points:
+
+1. The pinned Diffusers files are untouched (the hook only reads their digests), so the commit pin itself is unaffected.
+2. The qualified geometry was same-size references only; the new path is not covered by any existing report.
+3. `tests/unit/test_evidence_hash_scopes.py` fails if a new module is missing from a scope, so the change adds no module.
+4. Integration with the sibling branches rehashes the same scopes again (they edit `config.py` too); one requalification after the merge covers all.
 
 Not needed: Diffusers re-pin, WeeLLM re-pin, model artifacts.
 
@@ -139,8 +159,12 @@ As built (CPU-tested; nothing run on a GPU):
 | Adapter | `_validate_reference_sizes`: `one_size` refuses mixed sizes, `per_reference` refuses a side that is not a multiple (would be floor-cropped) |
 | Hook | `flux2_editor.install_per_reference_hook`, installed in `_load` only for `per_reference` on the native-mask pipeline; `verify_per_reference_hook_points` checks the class names and modules, `module_is_from_distribution`, and the LF-normalised SHA-256 of three Diffusers files (`runtime_pins.DIFFUSERS_REFERENCE_HOOK_FILES`) |
 | Harnesses | HTTP report schema 0.6 records the policy; `images_edit_qualification` requires the mismatch probe only under `one_size` and refuses a capped listener without a known policy |
-| Profiles | 19 YAML files; `per_reference` on the r1-private listener and binding, the `linux-h200.yaml` vLLM-Omni binding and both vLLM-Omni examples; null where the cap is null |
+| Profiles | 19 YAML files; `per_reference` only on the r1-private listener and binding (our own code path, proven by the CPU tests); the EXTERNAL vLLM-Omni bindings (`linux-h200.yaml`, both examples) stay `one_size` (PM decision, fix round 1); null where the cap is null |
 
 Findings during the build: (a) the first pinned digests were raw CRLF digests while the check normalises to LF; a test caught it and the values were recomputed LF-normalised (a Linux install of the same commit has LF files). (b) The hook leaves the source call alone and refuses any other `resize_mode="crop"` call shape. (c) The regular pipeline backend (`Flux2ImageBackend`) never installs the hook.
 
 Not verified: GPU numerics (VAE batch of N versus N batches of one), real VRAM and latency with mixed sizes, Qwen upscaling, vLLM-Omni behaviour with mixed sizes (only N041 and code inspection).
+
+## Open item: external vLLM-Omni per-reference handling
+
+Status: open. The three external vLLM-Omni bindings keep `reference_size_policy: one_size` (the previous behaviour: correction refuses mixed sizes before transport). Reason: the claim that vLLM-Omni encodes each reference at its own size rests only on our summary note N041 (`pipeline_flux2_klein.py:1624-1650` @ vLLM-Omni `59db6a4285e9`), which this task did not re-read from the upstream source. To move any external binding to `per_reference`: read that file at the pinned revision (resize/crop per image, position ids, any server-side size forcing in the request path), record file:line here, then change the profile value; a live H200 mixed-size run on the vLLM-Omni server is a separate step.

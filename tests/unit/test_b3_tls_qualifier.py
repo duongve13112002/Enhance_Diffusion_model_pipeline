@@ -272,8 +272,8 @@ def test_normal_schema_and_report_bytes_remain_unchanged(
     binding, listener = _route(normal.settings.editor, FLUX_ROUTE)
     payload = _evidence_payload(binding, listener)
     report = _report(normal.settings.editor, payload, project_root=tmp_path)
-    assert report["schema_version"] == "images_edit_served_qualification_v7"
-    assert CAPACITY_ONE_REPORT_KIND.schema_version == "images_edit_capacity_one_qualification_v4"
+    assert report["schema_version"] == "images_edit_served_qualification_v8"
+    assert CAPACITY_ONE_REPORT_KIND.schema_version == "images_edit_capacity_one_qualification_v5"
     encoded = json.dumps(report, indent=3).encode() + b"\n\n"
     path, evidence = _bind(tmp_path, encoded, payload)
     assert _validate(normal, path, evidence) == report

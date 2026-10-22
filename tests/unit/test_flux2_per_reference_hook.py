@@ -133,9 +133,17 @@ def test_prepare_image_latents_receives_one_entry_per_reference(
     prepared = _reference_call(pipeline, references, references[0])
     plain = torch.zeros(1, 3, 16, 16)
 
-    assert pipeline.prepare_image_latents(prepared, 1, None, "cpu", None) == "latents"
+    # The pinned call passes ``[source_latents, processed_reference]`` (``...inpaint.py:1136``),
+    # so the reference set is one entry among others and must be spliced in, in order.
+    assert pipeline.prepare_image_latents([plain, prepared], 1, None, "cpu", None) == "latents"
     assert pipeline.prepare_image_latents([plain], 1, None, "cpu", None) == "latents"
-    assert [tuple(item.shape) for item in seen[0]] == [(1, 3, 64, 32), (1, 3, 32, 64)]
+    assert all(type(item) is torch.Tensor for item in seen[0])
+    assert [tuple(item.shape) for item in seen[0]] == [
+        (1, 3, 16, 16),
+        (1, 3, 64, 32),
+        (1, 3, 32, 64),
+    ]
+    assert seen[0][0] is plain
     assert seen[1] == [plain]
 
 
@@ -151,12 +159,91 @@ def test_pinned_position_ids_give_each_reference_its_own_time_and_grid() -> None
     assert times[48:].unique().tolist() == [30]
     assert ids[0, :24, 1].max() == 3 and ids[0, :24, 2].max() == 5
     assert ids[0, 24:48, 1].max() == 5 and ids[0, 24:48, 2].max() == 3
-    # Same-size references: the flattened set equals today's entry-per-reference ids.
-    same = [torch.zeros(1, 128, 4, 4), torch.zeros(1, 128, 4, 4)]
-    assert torch.equal(
-        Flux2KleinInpaintPipeline._prepare_image_ids(same, 1),
-        Flux2KleinInpaintPipeline._prepare_image_ids([*same], 1),
+
+
+def _pipeline_with_stub_encoder() -> Any:
+    """Real pinned ``prepare_image_latents`` with a deterministic pixel-dependent VAE stand-in.
+
+    Only the VAE forward is replaced (a labelled double): the 16x average pool keeps every
+    pixel's influence on the latent, so a pad or crop would change the result.
+    """
+
+    pipeline = _real_pipeline()
+    object.__setattr__(pipeline, "vae", torch.nn.Linear(1, 1))
+    object.__setattr__(pipeline, "latent_channels", 32)
+
+    def encode(image: Any, generator: Any = None) -> Any:
+        pooled = torch.nn.functional.avg_pool2d(image, 16)
+        channels = torch.arange(1, 129, dtype=pooled.dtype).view(1, 128, 1, 1)
+        return pooled.repeat(1, 43, 1, 1)[:, :128] * channels
+
+    object.__setattr__(pipeline, "_encode_vae_image", encode)
+    return pipeline
+
+
+def _gradient(size: tuple[int, int], seed: int) -> Image.Image:
+    width, height = size
+    image = Image.new("RGB", size)
+    image.putdata(
+        [
+            ((x * 7 + seed) % 256, (y * 5 + 3 * seed) % 256, (x + y + seed) % 256)
+            for y in range(height)
+            for x in range(width)
+        ]
     )
+    return image
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_same_size_references_match_the_unhooked_upstream_path(count: int) -> None:
+    """Hooked tokens and position ids equal the pinned batched path for same-size references."""
+
+    references = [_gradient((48, 80), seed) for seed in range(count)]
+    source = torch.arange(128 * 3 * 2, dtype=torch.float32).view(1, 128, 3, 2)
+
+    plain = _pipeline_with_stub_encoder()
+    batched = _reference_call(plain, references, references[0])
+    assert tuple(batched.shape) == (count, 3, 80, 48)
+    expected = plain.prepare_image_latents([source, batched], 1, None, "cpu", None)
+
+    hooked = _pipeline_with_stub_encoder()
+    install_per_reference_hook(hooked, multiple=MULTIPLE)
+    actual = hooked.prepare_image_latents(
+        [source, _reference_call(hooked, references, references[0])], 1, None, "cpu", None
+    )
+
+    assert torch.equal(actual[0], expected[0])
+    assert torch.equal(actual[1], expected[1])
+    assert actual[1][0, :, 0].unique().tolist() == [10 * (1 + index) for index in range(count + 1)]
+
+
+def test_mixed_size_references_are_encoded_at_their_own_size_in_order() -> None:
+    sizes = [(32, 64), (64, 32), (48, 48)]
+    references = [_gradient(size, seed) for seed, size in enumerate(sizes)]
+    source = torch.arange(128 * 2 * 2, dtype=torch.float32).view(1, 128, 2, 2)
+
+    hooked = _pipeline_with_stub_encoder()
+    install_per_reference_hook(hooked, multiple=MULTIPLE)
+    tokens, ids = hooked.prepare_image_latents(
+        [source, _reference_call(hooked, references, references[0])], 1, None, "cpu", None
+    )
+
+    # Each reference alone through the unhooked pinned path is the per-reference oracle.
+    expected_tokens, expected_ids = [], []
+    for index, reference in enumerate(references):
+        alone = _pipeline_with_stub_encoder()
+        single = _reference_call(alone, [reference], reference)
+        one_tokens, one_ids = alone.prepare_image_latents([source, single], 1, None, "cpu", None)
+        offset = source.shape[2] * source.shape[3]
+        expected_tokens.append(one_tokens[:, offset:])
+        shifted = one_ids[:, offset:].clone()
+        shifted[..., 0] = 20 + 10 * index
+        expected_ids.append(shifted)
+
+    offset = source.shape[2] * source.shape[3]
+    assert torch.equal(tokens[:, offset:], torch.cat(expected_tokens, dim=1))
+    assert torch.equal(ids[:, offset:], torch.cat(expected_ids, dim=1))
+    assert tokens.shape[1] == offset + sum(w * h // 256 for w, h in sizes)
 
 
 def test_install_is_idempotent_and_marks_the_pipeline() -> None:

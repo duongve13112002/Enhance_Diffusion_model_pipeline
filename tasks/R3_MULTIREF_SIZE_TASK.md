@@ -50,7 +50,7 @@ See the note. Added by this step: generation route pipeline proof (below), pinne
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 |---|---|---|---|---|---|
-| `reference_size_policy` on the Images Edit binding | `editor.openai_images[_routes].*.reference_size_policy` | `OpenAIImagesEditBinding`: required key, `one_size`/`per_reference`, null iff cap null | r1-private, linux-h200, both vLLM-Omni examples = `per_reference`; others null | override: `test_both_policies_are_accepted_when_listener_and_binding_agree`; refusal: `test_an_invalid_policy_*`, `test_a_missing_policy_key_is_refused_*`, `test_a_policy_without_a_cap_*` | the two literals are the schema of a configurable value: configurable |
+| `reference_size_policy` on the Images Edit binding | `editor.openai_images[_routes].*.reference_size_policy` | `OpenAIImagesEditBinding`: required key, `one_size`/`per_reference`, null iff cap null | r1-private = `per_reference`; linux-h200 and both vLLM-Omni examples = `one_size` (fix round 1, item 5); others null | override: `test_both_policies_are_accepted_when_listener_and_binding_agree`; refusal: `test_an_invalid_policy_*`, `test_a_missing_policy_key_is_refused_*`, `test_a_policy_without_a_cap_*` | the two literals are the schema of a configurable value: configurable |
 | same value on the managed listener | `editor.local_services.*.reference_size_policy` | `LocalEditorSettings`; binding must equal listener | r1-private listener `per_reference` | override: same test; refusal: `test_a_binding_that_differs_from_its_listener_is_refused_both_ways`, missing key refused | configurable |
 | worker/backend value | `Flux2BackendConfig.reference_size_policy` (from the listener) | required, null iff references off | built in `editor_service.py` | adapter policy matrix in `test_flux2_per_reference_hook.py` (override); backend config refusal test | configurable |
 | cap policy | `ReferenceCap.size_policy` (from the binding) | required field | built per route | `test_reference_downscale.py` per-policy tests (override and `one_size` mixed refusal) | configurable |
@@ -68,13 +68,25 @@ No `defect` literal remains in the changed path.
 ## not_run
 
 - GPU: every run of the note's plan (same-size parity, mixed portrait+landscape on the native-mask and on the generation route, VRAM, latency, numerics).
-- Qwen live (upscaling a small reference is upstream behaviour, code inspection only); vLLM-Omni live; FLUX requalification (reports are stale by design).
+- Qwen live (upscaling a small reference is upstream behaviour, code inspection only); vLLM-Omni live and its source re-read (open item in the note); FLUX requalification (reports are stale by design, scope table in the note).
 - Full suite and Windows+Ubuntu CI (PM runs them).
 - Mutants beyond the 8 above; Hypothesis explore profile (no new grammar or parser).
 
+## Fix round 1 (PM, from the Sonnet review: READY, 5 x P3)
+
+| # | Finding | Fix | Evidence |
+|---|---|---|---|
+| 1 | flatten branch never ran (mutant M2 survived) | `test_prepare_image_latents_receives_one_entry_per_reference` now passes `[source, _ReferenceSet]` like the pinned call (`...inpaint.py:1136`) and asserts plain tensors in order | M2 `extend` -> `append` killed; new N1 (reversed order) killed |
+| 2 | same-size id check compared a list with itself | two new tests run the real pinned `prepare_image_latents` with a labelled VAE stand-in (16x pooling, pixel-dependent): same-size 1, 2, 3 references hooked vs the unhooked batched upstream path, `torch.equal` on tokens and position ids; mixed sizes vs each reference through the unhooked path alone | pass; the stand-in replaces only the VAE forward |
+| 3 | stale-evidence list too narrow | note "Requalification" now has a scope table (13 scopes, each computed by importing the hash sets, marked required or not for the 8 GB FLUX generation route) | `scopes.py` probe output; Qwen base/service/HTTP, Gemini reference and smoke, embedding smoke, SDXL service and capacity-one all stale, not required |
+| 4 | served report gained a key at v7 | served v7 -> v8, capacity-one v4 -> v5, global edit v1 -> v2, TLS forms v8 -> v9 and v5 -> v6 (one above the normal schema, the R2 P4a convention); the reader refuses an older schema as not current and a report that lacks `reference_size_policy` or records another policy than its binding's | rows in `test_a_report_that_does_not_describe_the_current_route_is_refused` (v7, wrong policy, missing key); N2, N3, N4 killed |
+| 5 | external vLLM-Omni moved to `per_reference` on a summary | `linux-h200.yaml`, both vLLM-Omni examples back to `one_size` with a comment; open item recorded in the note; docs and tests updated (`test_r3_multiref_size_policy`, `test_openai_images_production_and_geometry`) | profile test covers all three files |
+
+Checks once on this round's bytes: hook and policy files 54 passed; served/TLS/route/global-edit/capacity-one/hash-scope slice 723 passed, 4 skipped; config/profile slice 749 passed, 37 skipped, 1 failed (the production-geometry test that read the vLLM-Omni example policy; fixed and rerun: 26 passed); `ruff format --check` and `ruff check` clean; `mypy src` clean (395 files). Mutants on a scratch copy, 5/5 killed: M2, N1 (flatten order), N2 (policy check dropped), N3 (schema reverted to v7), N4 (key presence not required).
+
 ## Handoff
 
-- **Current status:** implemented and CPU-verified on branch `r3-multiref-size-20261022` (base `20eb51fd`), uncommitted in the worktree. Awaiting PM acceptance and review.
-- **What was already done:** steps 1-4 above, the checks and 8 mutants; the note and `implementation-notes.md` updated once.
+- **Current status:** implemented and CPU-verified on branch `r3-multiref-size-20261022` (base `20eb51fd`, PM commit `50ca2801`); fix round 1 is uncommitted in the worktree. Awaiting the Gemini review.
+- **What was already done:** steps 1-4 above, the checks and 8 mutants; fix round 1 (five P3 items above, five more mutants killed); the note and `implementation-notes.md` updated.
 - **What the next agent must do:** the PM merges `r3-gen-ref-downscale-20261022` first, then this branch is rebased (both touch `config.py`; the generation profile there must carry `per_reference` for the FLUX generation route, and every YAML needs `reference_size_policy` next to its cap). Then schedule the single FLUX requalification with the note's GPU plan, including the mixed portrait+landscape run on the generation route and the H200 Qwen small-reference check.
 - **What must not be repeated:** the full suite in this worktree; re-deriving the generation-route class proof (`flux2_image_backend.py:216-226`); the CRLF digest mistake (digests are LF-normalised); any site-packages edit or Diffusers re-pin.
