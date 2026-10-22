@@ -1204,17 +1204,26 @@ STACKS: dict[str, Callable[[], Any]] = {
     "dev": lambda: resolved_stack("dev", ()),
     "linux-h200": lambda: resolved_stack("linux-h200", ()),
 }
-# model_dump_json sha256 of each resolved stack, minus the new ``granted_roles`` leaf. The values
-# are those of the tree before this change (5eaaeb8c), measured once: moving a limit into the
-# profile, a null spelling or a grant did not change a single resolved value of a shipped stack.
+# model_dump_json sha256 of each resolved stack, minus the new ``granted_roles`` leaf. Before the
+# R3-VLM-NEUTRAL merge the values were those of the tree before this change (5eaaeb8c): moving a
+# limit into the profile, a null spelling or a grant did not change a single resolved value of a
+# shipped stack (4ff452a2 412, d198a03f 429, d7b012c1 439, a403ac39 451, dd15d09f
+# claude-escalation, 306a61d9 dev, 4b315177 linux-h200).
+# MERGE-VLMN (decisions 456, 457): the merge moved every stack by the VLM-NEUTRAL R1 keys alone,
+# proven key by key on dumps of the A1 parent de9874ff and the vlmn parent ceadc330 (set-stable,
+# PYTHONHASHSEED=0): A1 -> merged differs in ``verification.provider_id`` (qwen -> local; the
+# legacy-window stacks 439 and 451 claude-api -> claude through the pinned-window alias),
+# ``verification.attesting_providers`` (new, ["local"]) and, in the 451 stack,
+# ``concept_selection.provider_id`` (claude-api -> claude); vlmn -> merged differs in the
+# ``granted_roles`` leaf only, which this dump excludes. R2 ``served_model`` moved no stack.
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "4ff452a239ff93ac60c27412de1e38fcbcb234892835bd270c45b9680d320a9b",
-    "429": "d198a03ff843d307e71718f8fdfe935069b51786c52361506b15119e628b2959",
-    "439": "d7b012c1933ef67ace3c54247967faa06bd8cef7b0f27e090a17178e56358a32",
-    "451": "a403ac39861f57fc32727060009cefa5eff974d74fceb098819b74190bb5ebfb",
-    "claude-escalation": "dd15d09f09fb847f111265285c45fd1f1fed370e050dce54cef36c5ffa201755",
-    "dev": "306a61d9c5d8cccdec7fb071bdd5c31b5d2004082b3c05e3d6cdea01372bda91",
-    "linux-h200": "4b315177a66a5e8873c5e435f336bb2ef9e86ff0d8db15ca3af3683b3993d37a",
+    "412": "5e951eea95f61f8e6beffb77a9c63a6cfe8d9303957ca818c795a11d7bfc69f7",
+    "429": "729c70fc9f559eb1f6af8e9ce0a61778edf5c102b94c75b457eca624a521ab99",
+    "439": "ceceb8d9d8614a262c602239f4da0d0bd8b7bc0f7526361226ab478109c7ca08",
+    "451": "d37d51aed22b18272b5920bacd73c73442ab52aa45a041825cf9f325143a7a31",
+    "claude-escalation": "ca866095158246d70896fda232810642a00392055ac8f6dd16da7f218259082c",
+    "dev": "52ec48bf05d59c6e4bb6bb9fcec24ba9b32e662e5b0111f31d17da666bc5c596",
+    "linux-h200": "a3a08d5e1cd9feaa0d20b54d0521ddaf4008344f4f71c3fa73f941fc2cbfe15d",
 }
 
 

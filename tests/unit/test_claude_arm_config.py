@@ -164,7 +164,7 @@ def test_the_arm_is_labelled_by_its_profile() -> None:
     assert on.authorizing_decision == "412" and on.window_ceiling == 60
     assert off.authorizing_decision is None and off.window_ceiling is None
     providers = {role: provider for role, provider, _ in on.roles}
-    assert providers["merged_vlm"] == "claude-api" and providers["verification"] != "claude-api"
+    assert providers["merged_vlm"] == "claude" and providers["verification"] != "claude"
 
 
 # Every VLM role of the pipeline a profile can serve; the table must name each (F6c), so "only the
@@ -192,7 +192,7 @@ def test_the_role_table_reads_each_role_from_the_settings_that_serve_it() -> Non
     served = {role: provider for role, provider, _ in vlm_arm_from_settings(_settings()).roles}
     assert served == {
         "merged_vlm": "profile_vlm",
-        "verification": "qwen",
+        "verification": "local",
         "count": "none",
         "placement": "none",
         "candidate_check": "profile_vlm",
@@ -214,7 +214,7 @@ def _settings(
 
     return SimpleNamespace(
         claude=None,
-        verification=SimpleNamespace(provider_id="qwen", model_id="qwen35-2b"),
+        verification=SimpleNamespace(provider_id="local", model_id="qwen35-2b"),
         count_verification=None,
         merged_vlm=SimpleNamespace(mode="on", candidate_check=check),
         vlm_diagnostic=SimpleNamespace(

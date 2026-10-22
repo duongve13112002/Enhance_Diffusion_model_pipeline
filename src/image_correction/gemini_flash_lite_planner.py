@@ -319,7 +319,7 @@ def _validate_descriptor(
     descriptor: PlannerProviderDescriptor,
     settings: GeminiFlashLitePlannerSettings,
 ) -> None:
-    if descriptor.provider_kind is not PlannerProviderKind.GEMINI_FLASH_LITE:
+    if descriptor.provider_kind is not PlannerProviderKind.GEMINI:
         raise ValueError("Gemini Flash-Lite planner provider kind is required")
     if descriptor.model_id != settings.model_id:
         raise ValueError("Gemini Flash-Lite planner model binding is invalid")

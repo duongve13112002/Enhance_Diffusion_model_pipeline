@@ -97,7 +97,7 @@ from image_correction.qwen_client import (
 from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
 from image_correction.qwen_service import QwenSupervisorPool
 from image_correction.region_replan import RegionReplanHook
-from image_correction.requirement_ledger import QWEN_PLANNER_PROVIDER_ID
+from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID
 from image_correction.requirement_planner import (
     PlannerDeploymentMode,
     PlannerProvider,
@@ -108,6 +108,7 @@ from image_correction.requirement_planner import (
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import VlmPromptRenderer
+from image_correction.vlm_provider_ids import PROVIDER_GEMINI
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
 AsyncClientContextFactory = Callable[
@@ -780,16 +781,16 @@ def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescri
     descriptor = selected.descriptor("planner")
     if vision.deployment_mode == "managed_local":
         return PlannerProviderDescriptor(
-            provider_id=QWEN_PLANNER_PROVIDER_ID,
-            provider_kind=PlannerProviderKind.QWEN,
+            provider_id=LOCAL_PLANNER_PROVIDER_ID,
+            provider_kind=PlannerProviderKind.LOCAL,
             model_id=descriptor.model_id,
             runtime_revision=descriptor.runtime_revision,
             deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
             production_eligible=True,
         )
     return PlannerProviderDescriptor(
-        provider_id=QWEN_PLANNER_PROVIDER_ID,
-        provider_kind=PlannerProviderKind.QWEN,
+        provider_id=LOCAL_PLANNER_PROVIDER_ID,
+        provider_kind=PlannerProviderKind.LOCAL,
         model_id=descriptor.model_id,
         runtime_revision=descriptor.runtime_revision,
         deployment_mode=PlannerDeploymentMode.EXTERNAL,
@@ -803,8 +804,8 @@ def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescri
 
 def _gemini_descriptor(model_id: str) -> PlannerProviderDescriptor:
     return PlannerProviderDescriptor(
-        provider_id="gemini-flash-lite-planner",
-        provider_kind=PlannerProviderKind.GEMINI_FLASH_LITE,
+        provider_id=PROVIDER_GEMINI,
+        provider_kind=PlannerProviderKind.GEMINI,
         model_id=model_id,
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
         production_eligible=True,

@@ -36,6 +36,7 @@ import re
 import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from enum import IntEnum
 from typing import TYPE_CHECKING, Final, Literal, Protocol
 
@@ -64,6 +65,7 @@ from image_correction.verification_contracts import (
     NewIssueSeverity,
     VerificationRecommendation,
 )
+from image_correction.verifier_attestation import verifier_provider_rule
 from image_correction.visual_verifier import (
     GenerationVerificationProvenance,
     GenerationVerificationReport,
@@ -75,6 +77,7 @@ from image_correction.visual_verifier import (
     generation_references_sha256,
     generation_requirements_sha256,
 )
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, may_attest, same_provider
 
 if TYPE_CHECKING:
     from image_correction.count_qualification import QualifiedCountRoute
@@ -184,7 +187,10 @@ def _is_digest(value: object) -> bool:
 
 
 def _unescalated_claude(provenance: GenerationVerificationProvenance) -> bool:
-    return provenance.verifier_provider_id == "claude-api" and provenance.escalation is None
+    return (
+        same_provider(provenance.verifier_provider_id, PROVIDER_CLAUDE)
+        and provenance.escalation is None
+    )
 
 
 def _unlabelled_claude(
@@ -204,7 +210,7 @@ def _primary_claude_report(
     and the job's gate is the primary-arm gate. The gate alone never marks a report, so a local
     report under that gate is not a primary one."""
 
-    return _unescalated_claude(provenance) and not gate.verifier_may_attest
+    return _unescalated_claude(provenance) and gate.primary_claude_arm
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,21 +223,33 @@ class GenerationCountGate:
     ``verifier_status``: the verifier's own status decides and the verdict records
     ``count_basis: verifier_status_unqualified``. ``judge_candidate`` without a gate uses
     ``CLOSED_COUNT_GATE`` (qualified route, none bound: nothing attests).
-    ``verifier_may_attest`` is false when the job's verifier is the primary Claude arm (decision
-    309, R3-GEN-VERIFIER-SELECT): its report is never a count attestation, whatever a route's
-    qualification says, so a COUNT row stays unverifiable instead of passing on Claude alone.
+    ``primary_claude_arm`` says the job's verifier is the profile-selected primary Claude arm
+    (decision 412/429): only then may an unescalated Claude report be bound. ``verifier_may_attest``
+    is the profile's ``verification.attesting_providers`` verdict for the job's verifier (decisions
+    309, 457). It is false for the primary Claude arm of the committed overlays (decision 309,
+    R3-GEN-VERIFIER-SELECT): its report is never a count attestation, whatever a route's
+    qualification says, so a COUNT row stays unverifiable instead of passing on Claude alone. A
+    profile that lists ``claude`` lets it attest under the same rules as the local verifier.
     """
 
     enforcement: Literal["qualified_route", "verifier_status"]
     route: str
     qualification: QualifiedCountRoute | None = None
     verifier_may_attest: bool = True
+    primary_claude_arm: bool = False
+    # The profile's ``verification.attesting_providers`` (decision 457), required with no default:
+    # the report's own provider must be listed, so an omitted list can never attest by silence.
+    # Empty = nobody. Keyword-only so the positional route and qualification arguments stay.
+    attesting_providers: tuple[str, ...] = dataclass_field(kw_only=True)
 
     def __post_init__(self) -> None:
-        if self.enforcement not in ("qualified_route", "verifier_status"):
-            raise GenerationAcceptanceError("count_gate_invalid")
-        if type(self.verifier_may_attest) is not bool or (
-            not self.verifier_may_attest and self.enforcement != "qualified_route"
+        if (
+            self.enforcement not in ("qualified_route", "verifier_status")
+            or type(self.verifier_may_attest) is not bool
+            or type(self.primary_claude_arm) is not bool
+            or type(self.attesting_providers) is not tuple
+            or not all(type(item) is str for item in self.attesting_providers)
+            or (not self.verifier_may_attest and self.enforcement != "qualified_route")
         ):
             # A verifier that may not attest cannot decide a COUNT row by its own status either.
             raise GenerationAcceptanceError("count_gate_invalid")
@@ -253,7 +271,7 @@ class GenerationCountGate:
 
 # Fail closed: no configured gate is a qualified route with no bound report.
 CLOSED_COUNT_GATE: GenerationCountGate = GenerationCountGate(
-    enforcement="qualified_route", route="none"
+    enforcement="qualified_route", route="none", attesting_providers=()
 )
 
 
@@ -278,6 +296,11 @@ def _count_row_attested(
     qualification = gate.qualification
     if (
         not gate.verifier_may_attest
+        # Defence in depth (R3-VLM-NEUTRAL R0/R1): the report's own provider must be one the
+        # application has a verifier for, whatever flag the gate was built with. Whether the
+        # profile lets that provider attest is the gate's flag (``attesting_providers``).
+        or verifier_provider_rule(provenance.verifier_provider_id) is None
+        or not may_attest(provenance.verifier_provider_id, gate.attesting_providers)
         or qualification is None
         or qualification.route_kind != gate.route
     ):
@@ -445,7 +468,7 @@ class CandidateVerdict:
     count_basis: CountBasis = "qualified_route"
     count_unattested: int = 0
     # True when the profile-selected primary Claude arm verified this candidate; only then may an
-    # unescalated ``claude-api`` report be bound, and its COUNT rows are never attested. It
+    # unescalated ``claude`` report be bound, and its COUNT rows are never attested. It
     # describes the bound report, so it needs one (and only a Claude one): a local or absent
     # report is never marked primary.
     primary_verifier: bool = False
@@ -527,6 +550,7 @@ class CandidateVerdict:
                 or provenance.requirements_sha256 != self.requirements_sha256
                 or provenance.original_prompt_sha256 != self.original_prompt_sha256
                 or provenance.references_sha256 != self.references_sha256
+                or verifier_provider_rule(provenance.verifier_provider_id) is None
                 or _unlabelled_claude(provenance, primary=self.primary_verifier)
             ):
                 raise GenerationAcceptanceError("verdict_binding_invalid")
@@ -1137,6 +1161,9 @@ def judge_candidate(
             or provenance.ledger_sha256 != ledger.sha256
         ):
             raise GenerationAcceptanceError("verification_binding_mismatch")
+        if verifier_provider_rule(provenance.verifier_provider_id) is None:
+            # An unnamed provider is neither the local verifier nor the labelled Claude arm.
+            raise GenerationAcceptanceError("verification_provider_unknown")
         primary_verifier = _primary_claude_report(provenance, gate)
         if _unlabelled_claude(provenance, primary=primary_verifier):
             raise GenerationAcceptanceError("verification_claude_unlabelled")

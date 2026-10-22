@@ -3,7 +3,7 @@
 CPU only. The stage under test is the real ``ConceptSelectionStage`` with the real prompt, strict
 parser, ``missing_context`` handling and ``reply_failure`` capture; only the provider differs. The
 Claude provider runs over the labelled ``ScriptedClaude`` double and the real ledger; the
-``vlm-role`` provider runs over a labelled ``VlmClientDouble`` that stands in for the leased
+``local`` provider runs over a labelled ``VlmClientDouble`` that stands in for the leased
 ``AsyncQwenClient`` (it returns real ``OwnedRawResponse`` values or raises the client's real
 ``QwenClientError``). Nothing here is live evidence of what a model does.
 
@@ -28,14 +28,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.concept_selection_schema import (
     EVIDENCE_CLASS_LOCAL,
     PROVIDER_ERROR,
+    PROVIDER_LOCAL,
     PROVIDER_TIMEOUT,
-    PROVIDER_VLM_ROLE,
     REPLY_INVALID,
     ROUTE_LOCAL,
     ConceptSelectionRecord,
@@ -139,7 +141,7 @@ def local_settings(**updates: Any) -> Any:
     return selection_settings(
         **{
             "label": EVIDENCE_CLASS_LOCAL,
-            "provider_id": PROVIDER_VLM_ROLE,
+            "provider_id": PROVIDER_LOCAL,
             "model_id": LOCAL_MODEL,
             "arm_role": None,
             "window_key": None,
@@ -181,7 +183,7 @@ async def test_a_local_pick_is_recorded_as_a_vlm_role_record_without_an_arm() ->
     document = record.as_record()
     assert document["evidence_class"] == EVIDENCE_CLASS_LOCAL
     assert (document["route"], document["qwen_2b_evidence"]) == (ROUTE_LOCAL, False)
-    assert (document["provider_id"], document["model_id"]) == (PROVIDER_VLM_ROLE, LOCAL_MODEL)
+    assert (document["provider_id"], document["model_id"]) == (PROVIDER_LOCAL, LOCAL_MODEL)
     assert document["vlm_stage"] == "planner"
     assert (document["arm_id"], document["window_decision"], document["arm_role"]) == (
         None,
@@ -458,13 +460,67 @@ async def test_concurrent_jobs_use_their_own_leased_client() -> None:
     }
 
 
-async def _complete(provider: VlmRoleSelectionProvider, request: SelectionRequest) -> Any:
+@pytest.mark.asyncio
+async def test_a_null_cap_never_refuses_and_every_call_is_still_counted() -> None:
+    # MERGE-VLMN (decisions 315, 457): ``None`` is unlimited, never a type error or a refusal.
+    client = VlmClientDouble(owned(good("C1")))
+    _, provider = local_stage(Lease(client))
+    request = SelectionRequest("call-1", "rev", "system", "user", {"type": "object"})
+
+    async with provider.session(30.0):
+        for _ in range(5):
+            await _complete(provider, request, cap=None)
+
+    assert len(client.calls) == 5 == await provider.reservations("j")
+
+
+@pytest.mark.asyncio
+async def test_a_zero_cap_refuses_every_call_and_counts_none() -> None:
+    client = VlmClientDouble(owned(good("C1")))
+    _, provider = local_stage(Lease(client))
+    request = SelectionRequest("call-1", "rev", "system", "user", {"type": "object"})
+
+    async with provider.session(30.0):
+        with pytest.raises(SelectionSetupError, match="cap"):
+            await _complete(provider, request, cap=0)
+
+    assert client.calls == [] and await provider.reservations("j") == 0
+
+
+@settings(max_examples=40, deadline=None)
+@given(cap=st.one_of(st.none(), st.integers(min_value=0, max_value=6)), attempts=st.integers(0, 8))
+def test_admitted_calls_never_exceed_the_cap_and_the_tally_equals_the_admitted_calls(
+    cap: int | None, attempts: int
+) -> None:
+    async def scenario() -> tuple[int, int, int | None]:
+        client = VlmClientDouble(owned(good("C1")))
+        _, provider = local_stage(Lease(client))
+        request = SelectionRequest("call-1", "rev", "system", "user", {"type": "object"})
+        admitted = 0
+        async with provider.session(30.0):
+            for _ in range(attempts):
+                try:
+                    await _complete(provider, request, cap=cap)
+                except SelectionSetupError:
+                    continue
+                admitted += 1
+        return admitted, len(client.calls), await provider.reservations("j")
+
+    admitted, sent, counted = asyncio.run(scenario())
+
+    expected = attempts if cap is None else min(attempts, cap)
+    assert admitted == sent == counted == expected
+
+
+async def _complete(
+    provider: VlmRoleSelectionProvider, request: SelectionRequest, *, cap: int | None = 1
+) -> Any:
     return await provider.complete(
         request,
         lambda payload: payload,
         job_id="j",
         deadline=asyncio.get_running_loop().time() + 30.0,
-        role_cap=1,
+        role_cap=cap,
         seen=ReplyCapture(),
     )
 
@@ -542,7 +598,10 @@ async def test_a_local_record_cannot_name_an_arm_and_a_claude_record_cannot_name
         {"arm_id": None},
         {"window_decision": None},
         {"arm_role": None},
+        {"provider_id": "local"},
+        # A v3 record takes current ids only: the retired spellings are for v1/v2 records.
         {"provider_id": "vlm-role"},
+        {"provider_id": "claude-api"},
         {"provider_id": "other"},
         {"evidence_class": EVIDENCE_CLASS_LOCAL},
         {"route": ROUTE_LOCAL},

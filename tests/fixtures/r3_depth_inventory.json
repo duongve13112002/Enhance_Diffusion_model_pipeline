@@ -2788,16 +2788,6 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
-    "file": "route_a_provider.py",
-    "function": "complete",
-    "parser": "loads_bounded",
-    "ordinal": 1,
-    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)",
-    "bounded": true,
-    "class": "BOUNDED",
-    "reason": "Route-A reply of the profile's own VLM role (the vlm-role provider): one bounded reply, checked for a credential shape first, decoded at the request-wire depth and required to be an object before the stage's strict parser validates it; any failure is a response failure. Decisions 450-452."
-  },
-  {
     "file": "runtime_pins.py",
     "function": "verify_vcs_distribution",
     "parser": "loads_bounded",
@@ -3020,6 +3010,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "vlm_providers.py",
+    "function": "complete",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Reply of the profile's own VLM role (the local provider): one bounded reply, checked for a credential shape first, decoded at the request-wire depth and required to be an object before the stage's strict parser validates it; any failure is a response failure. Decisions 450-452."
   },
   {
     "file": "vlm_selection.py",

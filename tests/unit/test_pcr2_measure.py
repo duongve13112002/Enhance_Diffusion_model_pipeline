@@ -58,7 +58,13 @@ from scripts.r3_e2e import pcr2_measure as measure
 from scripts.r3_e2e.tool_config import ToolError
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT, message, paths
-from tests.unit.route_a_doubles import PoolDouble, controller_for, overlay_values, reply
+from tests.unit.route_a_doubles import (
+    PoolDouble,
+    controller_for,
+    overlay_file_values,
+    overlay_values,
+    reply,
+)
 from tests.unit.test_route_a_config import stack
 from tests.unit.test_route_a_provider import Lease, VlmClientDouble, owned
 
@@ -578,14 +584,16 @@ def test_a_runtime_profile_that_matches_no_arm_is_refused() -> None:
 
 
 def test_the_run_439_overlay_keeps_every_value_of_the_run() -> None:
-    assert overlay_values() == RUN_439_BLOCK
+    # The byte-frozen file still spells the retired id; the loader resolves it (decision 456).
+    assert overlay_file_values() == RUN_439_BLOCK
+    assert overlay_values() == {**RUN_439_BLOCK, "provider_id": "claude"}
 
 
 def test_the_run_439_overlay_stack_still_loads_in_its_own_window() -> None:
     selection = _settings(BASE).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
 
     assert (selection.window_key, selection.reply_excerpt_bytes) == ("439", 512)
-    assert selection.provider_id == "claude-api" and selection.vlm_stage is None
+    assert selection.provider_id == "claude" and selection.vlm_stage is None
 
 
 def test_measurement_mode_is_only_in_the_rerun_and_the_measurement_overlays() -> None:
@@ -646,11 +654,11 @@ def test_the_measurement_day_caps_bound_the_plan_at_forty() -> None:
         _plan_with_caps(per_day=30, per_key=30, consumed=11)
 
 
-def test_the_local_stack_is_a_vlm_role_block_without_claude_values() -> None:
+def test_the_local_stack_is_a_local_block_without_claude_values() -> None:
     selection = _settings(LOCAL).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
 
     assert (selection.provider_id, selection.model_id, selection.vlm_stage) == (
-        "vlm-role",
+        "local",
         "qwen35-2b",
         "planner",
     )
@@ -674,8 +682,8 @@ def test_a_local_stack_whose_model_is_not_the_role_model_is_refused() -> None:
     [
         pytest.param("vlm_stage", "verification", "vlm_stage", id="stage-not-a-selection-stage"),
         pytest.param("vlm_stage", None, "vlm_stage", id="no-stage"),
-        pytest.param("window_key", "451", "vlm-role", id="window-on-a-local-provider"),
-        pytest.param("arm_role", "concept_select_primary", "vlm-role", id="arm-on-a-local-one"),
+        pytest.param("window_key", "451", "local", id="window-on-a-local-provider"),
+        pytest.param("arm_role", "concept_select_primary", "local", id="arm-on-a-local-one"),
     ],
 )
 def test_a_local_block_that_names_a_cloud_value_or_another_stage_is_refused(
@@ -1291,7 +1299,7 @@ def test_smoke_runs_the_same_items_through_the_vlm_role_without_a_ledger(
     )
 
     run = json.loads((root / result["written"]).read_text("utf-8"))
-    assert (run["kind"], run["provider_id"], run["model_id"]) == ("smoke", "vlm-role", "qwen35-2b")
+    assert (run["kind"], run["provider_id"], run["model_id"]) == ("smoke", "local", "qwen35-2b")
     assert run["calls_dispatched"] == 20 and "ledger_before" not in run
     assert run["summary"]["verdicts"]["correct"] == 20
     assert result["written"].startswith("runs/r3-pcr2/smoke-pc_r1-")
@@ -1648,7 +1656,7 @@ IDS = tuple(item.item_id for item in ITEMSET.items)
 
 def _header(arm_name: str = "pc_r1") -> dict[str, Any]:
     selection = SimpleNamespace(
-        provider_id="claude-api", model_id="claude-haiku-5-5", reply_excerpt_bytes=16384
+        provider_id="claude", model_id="claude-haiku-5-5", reply_excerpt_bytes=16384
     )
     arm = measure.ArmSpec(arm_name, "concept_select_guard_pc_r1", "0" * 64, ("same",), "none")
     return measure.run_header(
@@ -1691,7 +1699,7 @@ def test_two_runs_of_one_kind_provider_model_and_window_are_paired() -> None:
     ("field", "value"),
     [
         pytest.param("kind", "smoke", id="kind"),
-        pytest.param("provider_id", "vlm-role", id="provider"),
+        pytest.param("provider_id", "local", id="provider"),
         pytest.param("model_id", "qwen35-2b", id="model"),
         pytest.param("window_decision", "439", id="window"),
         pytest.param("window_decision", None, id="no-window"),

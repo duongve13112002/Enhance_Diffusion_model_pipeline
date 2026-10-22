@@ -24,7 +24,7 @@ from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.prompts import PromptFormat
 from image_correction.qwen_requirement_provider import _map_qwen_failure
 from image_correction.requirement_ledger import (
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     ExtractionMethod,
     LedgerStatus,
@@ -357,8 +357,8 @@ def test_property_terminal_proof_binds_exact_untrusted_ledger(
             original=original,
             enhanced=None,
             payload=payload,
-            extraction_method=ExtractionMethod.QWEN,
-            provider_id=QWEN_PLANNER_PROVIDER_ID,
+            extraction_method=ExtractionMethod.LOCAL,
+            provider_id=LOCAL_PLANNER_PROVIDER_ID,
             attempts=attempts,
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,
@@ -433,7 +433,7 @@ async def test_real_planner_terminal_sequences_match_admission(shape: str) -> No
                 qwen_failure_code=PlannerQwenFailureCode.INVALID_COMPLETION,
             ),
         )
-    provider = ScriptedProvider(PlannerProviderKind.QWEN, outputs)
+    provider = ScriptedProvider(PlannerProviderKind.LOCAL, outputs)
     service = make_requirement_planner_service(
         qwen=provider,
         fallback=None,
@@ -467,7 +467,7 @@ async def test_real_planner_does_not_relabel_foreign_completion_identity(field: 
             completion = await super().complete(**kwargs)
             return completion.model_copy(update={field: "foreign-model-or-provider"})
 
-    provider = ForeignCompletionProvider(PlannerProviderKind.QWEN, ["{}", "{}"])
+    provider = ForeignCompletionProvider(PlannerProviderKind.LOCAL, ["{}", "{}"])
     service = make_requirement_planner_service(
         qwen=provider,
         fallback=None,
@@ -505,7 +505,7 @@ async def test_real_planner_infrastructure_never_proves_qwen_output(code: str) -
         if code == "service_unavailable"
         else None,
     )
-    provider = ScriptedProvider(PlannerProviderKind.QWEN, [failure, failure])
+    provider = ScriptedProvider(PlannerProviderKind.LOCAL, [failure, failure])
     service = make_requirement_planner_service(
         qwen=provider,
         fallback=None,

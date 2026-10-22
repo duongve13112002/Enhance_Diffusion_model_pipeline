@@ -12,7 +12,7 @@ decision-412 primary Haiku arm (Claude and its escalation enabled, role ``merged
 on with a declared window, merged step on), (b) has ``policy.allow_cloud`` true, and (c) enables
 no hosted surface but ledgered Claude ones: no Gemini or third-party editor route, no
 ``editor.gemini``, no Gemini planner member or fallback, no VLM diagnostic, no generation
-pipeline, and a verifier of ``qwen`` or ``claude-api``. Every other combination, and every field
+pipeline, and a verifier of ``local`` or ``claude``. Every other combination, and every field
 that is missing, unreadable or unknown, refuses with ``plan_cloud_edit_unsupported`` before any
 service is built. The flag never opens a cloud editor, a fallback or another provider.
 """
@@ -933,7 +933,7 @@ def _ok_profile() -> SimpleNamespace:
             gemini_fallback=SimpleNamespace(enabled=False),
             chain=(SimpleNamespace(member="local_vlm"),),
         ),
-        verification=SimpleNamespace(provider_id="qwen"),
+        verification=SimpleNamespace(provider_id="local"),
     )
 
 
@@ -1014,7 +1014,7 @@ def test_the_double_profile_passes_and_a_disabled_hosted_surface_is_ignored() ->
         ("editor.services.local", _route(enabled=False, protocol="gemini_interactions")),
         ("editor.gemini", SimpleNamespace(enabled=False)),
         ("vlm_diagnostic", SimpleNamespace(enabled=False)),
-        ("verification.provider_id", "claude-api"),
+        ("verification.provider_id", "claude"),
         ("editor.route_data_boundary", lambda _id: "self_hosted"),
         (
             "requirement_planner.chain",

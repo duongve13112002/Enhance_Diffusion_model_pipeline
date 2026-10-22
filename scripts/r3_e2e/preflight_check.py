@@ -84,6 +84,7 @@ from image_correction.concept_selection_schema import (
     POOL_EMPTY,
     PROVIDER_CLAUDE,
     RECORD_VERSION_2,
+    RECORD_VERSION_3,
     ConceptSelectionRecord,
     KeywordRecord,
     StageFailureRecord,
@@ -115,6 +116,7 @@ from image_correction.knowledge_store import (
 from image_correction.paths import ProjectPathError
 from image_correction.references import AssertionStatus, RightsAction, RightsDecision
 from image_correction.route_a_context import ContextFailure, recompute_context
+from image_correction.vlm_provider_ids import stored_provider_id
 
 if TYPE_CHECKING or __package__:
     from .tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
@@ -139,7 +141,12 @@ ACCEPTED_STATUS: Final = "accepted"
 FALLBACK_STATUS: Final = "fallback"
 # Protocol-bound: the Claude verifier provider id (`VerificationSettings.provider_id`). A
 # verifier of this provider is billed through the ledger, so its calls need an attributed count.
-CLAUDE_VERIFIER: Final = "claude-api"
+# Records written before the rename (decision 456) spell it `claude-api`; they are read through
+# `stored_provider_id`, so both spellings name this provider.
+CLAUDE_VERIFIER: Final = PROVIDER_CLAUDE
+# Protocol-bound: the route-A record versions that carry the ordering and context fields (decision
+# 446); version 3 (decision 456) only renames the provider ids.
+CONTEXT_RECORD_VERSIONS: Final = (RECORD_VERSION_2, RECORD_VERSION_3)
 # Protocol-bound: scratch files of the knowledge store copy (SQLite database, WAL, shared memory).
 STORE_DATABASE: Final = "knowledge.sqlite3"
 STORE_BLOBS: Final = "blobs"
@@ -329,7 +336,7 @@ class RouteAProfile:
     label: str
     provider_id: str
     model_id: str
-    # Decision 450: the arm values belong to the claude-api provider; a vlm-role profile has none
+    # Decision 450: the arm values belong to the claude provider; a local profile has none
     # (``None``) and names the VLM role that served the calls instead.
     arm_role: str | None
     window_key: str | None
@@ -1008,7 +1015,7 @@ def _checked_block(block: object, where: str) -> Mapping[str, Any]:
             "field_inconsistent", field=f"{where}.calls_ok", calls_ok=ok, dispatched=dispatched
         )
     # The cloud route is the Claude verifier and only that one (`CLAUDE_VERIFIER`).
-    if (route == ROUTE_PRIMARY_CLOUD) != (provider == CLAUDE_VERIFIER):
+    if (route == ROUTE_PRIMARY_CLOUD) != (stored_provider_id(provider) == CLAUDE_VERIFIER):
         raise _CheckError(
             "field_inconsistent", field=f"{where}.route", route=route, provider=provider
         )
@@ -1049,7 +1056,11 @@ def _recorded_identity(
         if env_file is None:
             raise _CheckError("verifier_identity_unrecorded", missing=config.environment_file_name)
         _bind_run_profile(env_file, config, profile)
-        return {"provider": block["provider_id"], "model": block["model_id"]}, block, "job_record"
+        return (
+            {"provider": _current_provider(block["provider_id"]), "model": block["model_id"]},
+            block,
+            "job_record",
+        )
     if arm_file is None:
         raise _CheckError("verifier_identity_unrecorded", missing=config.arm_file_name)
     if env_file is None:
@@ -1064,10 +1075,17 @@ def _recorded_identity(
     if len(roles) != 1:
         raise _CheckError("verifier_identity_unrecorded", roles_found=len(roles))
     recorded = {
-        "provider": _need_type(roles[0], str, "provider"),
+        "provider": _current_provider(_need_type(roles[0], str, "provider")),
         "model": _need_type(roles[0], str, "model"),
     }
     return recorded, None, "arm_file"
+
+
+def _current_provider(recorded: str) -> str:
+    """A recorded provider id read as the current id (a pre-rename record keeps its old spelling
+    on disk); an id the vocabulary does not know stays as written and fails the comparison."""
+
+    return stored_provider_id(recorded) or recorded
 
 
 def _check_cloud_block(
@@ -1223,7 +1241,8 @@ def _route_a_problems(error: ValidationError) -> list[dict[str, str]]:
 def _route_a_profile_differences(block: ConceptSelectionRecord, route: RouteAProfile) -> list[str]:
     recorded = {
         "label": block.label,
-        "provider_id": block.provider_id,
+        # A version 1 or 2 record spells the provider as it was before the rename.
+        "provider_id": _current_provider(block.provider_id),
         "model_id": block.model_id,
         "arm_role": block.arm_role,
         "vlm_stage": block.vlm_stage,
@@ -1240,7 +1259,7 @@ def _route_a_profile_differences(block: ConceptSelectionRecord, route: RouteAPro
         "parser_version": PARSER_VERSION,
         "pool_contract": CONCEPT_POOL_CONTRACT_VERSION,
     }
-    if block.record_version == RECORD_VERSION_2:
+    if block.record_version in CONTEXT_RECORD_VERSIONS:
         names = (
             "order_policy",
             "context_mode",
@@ -1362,7 +1381,7 @@ def _check_route_a_context(
 
     Version-1 records carry none of this and are checked by the profile equality alone."""
 
-    if block.record_version != RECORD_VERSION_2:
+    if block.record_version not in CONTEXT_RECORD_VERSIONS:
         return
     texts: dict[str, str] = {}
     for row in block.keywords:
@@ -1514,7 +1533,7 @@ def check_route_a(
     elif (block.arm_id, block.window_decision, block.arm_role) != (None, None, None) or (
         route.window_key is not None
     ):
-        # A vlm-role block books no window (decision 450): any arm value is a record from another
+        # A local block books no window (decision 450): any arm value is a record from another
         # provider, never a window to prove.
         raise _CheckError("window_mismatch", reason="local_provider_names_a_window", **detail)
     detail["window_decision"] = block.window_decision

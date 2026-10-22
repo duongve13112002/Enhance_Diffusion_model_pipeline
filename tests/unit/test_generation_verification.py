@@ -165,7 +165,7 @@ def test_generation_call_has_candidate_and_references_but_no_source() -> None:
     assert GEN_VERIFY_SYSTEM_TEXT != VERIFY_SYSTEM_TEXT
     assert "SOURCE" in GEN_VERIFY_SYSTEM_TEXT and "no SOURCE image" in GEN_VERIFY_SYSTEM_TEXT
     assert call.request_id == request.request_id == f"{JOB_ID}-c0"
-    assert call.evidence_source == "qwen_live"
+    assert call.evidence_source == "local_live"
     body = json.loads(call.user_text)
     assert body["protocol_revision"] == GEN_OBSERVATION_VERIFY_REVISION
     assert body["original_prompt"] == PROMPT
@@ -230,7 +230,7 @@ def test_generation_call_refuses_unqualified_protocols_and_providers() -> None:
     assert protocol.value.code == "generation_verification_protocol_unsupported"
     claude = real_verifier(
         ScriptedTransport(),
-        verifier_provider_id="claude-api",
+        verifier_provider_id="claude",
         verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
     )
     # Decision 248: Claude is admitted only for a request that allows the cloud (the labelled
@@ -301,7 +301,7 @@ async def test_live_report_binds_request_ledger_bytes_and_revision() -> None:
     assert provenance.candidate_sha256 == candidate.image.descriptor.sha256
     assert provenance.prompt_revision == GEN_OBSERVATION_VERIFY_REVISION
     assert provenance.prompt_sha256 == transport.calls[0].prompt_sha256
-    assert provenance.verifier_provider_id == "qwen" and provenance.is_trusted_verifier
+    assert provenance.verifier_provider_id == "local" and provenance.is_trusted_verifier
     assert [item.status.value for item in report.payload.checks] == ["satisfied"] * 4
     assert len(transport.calls) == 1
 

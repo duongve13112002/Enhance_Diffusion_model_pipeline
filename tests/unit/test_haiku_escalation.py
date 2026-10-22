@@ -135,7 +135,7 @@ def reservations(store: ClaudeCallLedger) -> list[tuple[str, str]]:
 
 
 async def plan(controller: ClaudeEscalationController, local: list[Any] | None = None):
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"] if local is None else local)
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"] if local is None else local)
     return await planner_service(controller, qwen).plan(plain()), qwen
 
 
@@ -257,7 +257,7 @@ async def test_repair_counts_toward_the_job_cap(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_no_cloud_permission_suppresses_the_whole_sequence(tmp_path: Path) -> None:
     controller, store, factory = repair_controller(tmp_path, message(valid_payload()))
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await planner_service(controller, qwen).plan(plain(allow_cloud=False))
     assert not is_trusted_generation_ledger(result.ledger)
     assert factory.calls == [] and reservations(store) == []

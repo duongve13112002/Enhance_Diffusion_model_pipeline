@@ -167,7 +167,7 @@ async def test_a_pick_is_booked_in_the_439_window_under_the_stage_role_and_recor
     assert document["evidence_class"] == EVIDENCE_CLASS == "experimental_claude_route_a"
     assert document["qwen_2b_evidence"] is False and document["route"] == "primary_cloud"
     assert (document["window_decision"], document["arm_id"]) == ("439", "haiku-test-arm-439")
-    assert (document["provider_id"], document["model_id"]) == ("claude-api", MODEL)
+    assert (document["provider_id"], document["model_id"]) == ("claude", MODEL)
     assert document["arm_role"] == CLAUDE_CONCEPT_SELECT_ROLE and document["prompt_id"] == GUARD
     assert document["prompt_sha256"].startswith("f9e0d776") and document["pick_relations"] == [
         "same"
@@ -844,7 +844,7 @@ async def test_a_record_is_json_serialisable_and_payload_free(project_tmp: Path)
 
     text = json.dumps(record.as_record(), ensure_ascii=False)
     assert "Concept 1 description" not in text  # candidate descriptions are not recorded
-    assert "api" not in text.casefold().replace("claude-api", "")
+    assert "api" not in text.casefold()
 
 
 def test_the_outcome_vocabulary_is_closed_and_has_no_duplicates() -> None:

@@ -76,7 +76,7 @@ def attribution_of(result: Any) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_two_local_schema_failures_without_escalation_are_a_model_failure() -> None:
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await planner_service(None, qwen).plan(plain())
     record = attribution_of(result)
     assert record["untrusted_reason"] == "local_schema_failure", record
@@ -86,7 +86,7 @@ async def test_two_local_schema_failures_without_escalation_are_a_model_failure(
 @pytest.mark.asyncio
 async def test_opt_out_of_the_cloud_keeps_the_local_cause(tmp_path: Path) -> None:
     controller, _, factory = repair_controller(tmp_path)
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await planner_service(controller, qwen).plan(plain(allow_cloud=False))
     record = attribution_of(result)
     assert factory.calls == []
@@ -102,7 +102,7 @@ async def test_local_truncation_without_rescue_is_a_system_failure() -> None:
         PlannerAttemptOutcome.RESPONSE_FAILURE,
         qwen_failure_code=PlannerQwenFailureCode.TRUNCATED_RESPONSE,
     )
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, [failure, failure])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [failure, failure])
     result = await planner_service(None, qwen).plan(plain())
     record = attribution_of(result)
     assert record["untrusted_reason"] == "local_truncated_response", record
@@ -114,7 +114,7 @@ async def test_local_truncation_without_rescue_is_a_system_failure() -> None:
 
 class _Hanging(ScriptedProvider):
     def __init__(self) -> None:
-        super().__init__(PlannerProviderKind.QWEN, [])
+        super().__init__(PlannerProviderKind.LOCAL, [])
         self.entered = asyncio.Event()
 
     async def complete(self, **kwargs: Any) -> PlannerProviderCompletion:
@@ -170,7 +170,7 @@ class _Silent(ScriptedProvider):
 
 @pytest.mark.asyncio
 async def test_a_planner_timeout_is_a_system_failure() -> None:
-    qwen = _Silent(PlannerProviderKind.QWEN, [])
+    qwen = _Silent(PlannerProviderKind.LOCAL, [])
     service = make_requirement_planner_service(
         min_blocking_uncovered_run_units=1,
         max_uncovered_unit_fraction=0.34,
@@ -232,7 +232,7 @@ def _short_service(
 async def test_a_deadline_after_a_local_attempt_keeps_that_attempts_cause(
     first_reply: str, outcome: str, reason: str
 ) -> None:
-    qwen = _SlowSecondCall(PlannerProviderKind.QWEN, [first_reply])
+    qwen = _SlowSecondCall(PlannerProviderKind.LOCAL, [first_reply])
     result = await _short_service(qwen).plan(plain(allow_cloud=False))
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
@@ -281,7 +281,7 @@ async def test_a_deadline_after_an_escalation_attempt_keeps_that_attempts_cause(
     tmp_path: Path, reply: str, outcome: str, reason: str | None, cause: str
 ) -> None:
     controller, _, factory = repair_controller(tmp_path, message(reply))
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     service = _short_service(qwen, escalation=_SlowRepairEscalation(controller))
     result = await service.plan(plain())
     assert len(factory.client.calls) == 1

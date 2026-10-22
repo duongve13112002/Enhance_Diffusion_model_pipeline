@@ -83,7 +83,7 @@ def _prompt(
 def _descriptor() -> PlannerProviderDescriptor:
     return PlannerProviderDescriptor(
         provider_id="qwen-requirement-provider",
-        provider_kind=PlannerProviderKind.QWEN,
+        provider_kind=PlannerProviderKind.LOCAL,
         model_id="qwen35-test",
         deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
         production_eligible=True,

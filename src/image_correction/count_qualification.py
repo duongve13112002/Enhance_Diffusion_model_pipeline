@@ -153,6 +153,11 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     observation_prompt,
 )
+from image_correction.vlm_provider_ids import (
+    LEGACY_PROVIDER_ALIASES,
+    PROVIDER_LOCAL,
+    same_provider,
+)
 from image_correction.vlm_selection import identity_digest
 
 SET_SCHEMA: Final = "count-verifier-set/1"
@@ -1573,9 +1578,9 @@ def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     verification request parameters (the call leases the verification client)."""
 
     selection = settings.verification
-    if selection.provider_id != "qwen":
+    if selection.provider_id != PROVIDER_LOCAL:
         raise CountQualificationError(
-            "the sam route's English concept is converted by the local qwen verifier only"
+            "the sam route's English concept is converted by the local verifier only"
         )
     try:
         vision = settings.require_vision()
@@ -1745,15 +1750,15 @@ def reader_identity(route: Mapping[str, Any]) -> tuple[str, str]:
 def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """The local VLM counter: every value that changes the reading, plus the prompt fingerprints.
 
-    Only the Qwen observation-first verifier reads typed counts that F4 can attest; claude-api
-    (route ``claude``) and the full-payload protocol are refused by name.
+    Only the local observation-first verifier reads typed counts that F4 can attest; the claude
+    verifier (route ``claude``) and the full-payload protocol are refused by name.
     """
 
     selection = settings.verification
-    if selection.provider_id != "qwen":
+    if selection.provider_id != PROVIDER_LOCAL:
         raise CountQualificationError(
             f"verification provider {selection.provider_id} cannot be qualified; "
-            "only the qwen observation-first route can"
+            "only the local observation-first route can"
         )
     if selection.protocol != "observation_first_v1":
         raise CountQualificationError(
@@ -1763,7 +1768,7 @@ def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     try:
         vision = settings.require_vision()
     except ConfigurationError as error:
-        raise CountQualificationError("the qwen verifier route needs a vision profile") from error
+        raise CountQualificationError("the local verifier route needs a vision profile") from error
     parameters = asdict(vision.request_parameters("verification"))
     parameters["stop"] = list(parameters["stop"])
     return {
@@ -1790,6 +1795,40 @@ def _flatten(value: Any, path: tuple[str, ...] = ()) -> dict[tuple[str, ...], st
             flat.update(_flatten(item, (*path, str(key))))
         return flat
     return {path: json.dumps(value, sort_keys=True)}
+
+
+# Protocol-bound stable code (decision 456 Q4): a report measured before the provider ids were
+# renamed carries ``qwen`` / ``claude-api`` in its route identity, so its ``route_sha256`` is not
+# the current route's. It is refused by this code, never accepted and never rewritten; the routes
+# are requalified (>= 60 images, at most one false attestation) in the GPU/Vast round.
+REQUALIFICATION_CODE: Final = "count_route_requalification_required"
+
+
+def _retired_provider_ids(node: Any) -> tuple[str, ...]:
+    """The retired provider spellings a stored route identity names (``provider_id`` values)."""
+
+    found: list[str] = []
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            if key == "provider_id" and type(value) is str and value in LEGACY_PROVIDER_ALIASES:
+                found.append(value)
+            else:
+                found.extend(_retired_provider_ids(value))
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            found.extend(_retired_provider_ids(item))
+    return tuple(sorted(set(found)))
+
+
+def refuse_stale_route(stored: Mapping[str, Any], *, what: str) -> None:
+    """Refuse a stored route identity that names a retired provider id (requalification code)."""
+
+    retired = _retired_provider_ids(stored)
+    if retired:
+        raise CountQualificationError(
+            f"{REQUALIFICATION_CODE}: {what} was measured before the provider rename "
+            f"(it names {', '.join(retired)}); qualify the route again"
+        )
 
 
 def route_differences(stored: Mapping[str, Any], current: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1897,7 +1936,7 @@ class QualifiedCountRoute:
         return (
             reader is not None
             and counter in VERIFIER_CALL_ROUTES
-            and provenance.verifier_provider_id == reader[0]
+            and same_provider(provenance.verifier_provider_id, reader[0])
             and provenance.verifier_model_id == reader[1]
             and provenance.escalation is None
             and provenance.prompt_revision == KIND_REVISIONS.get(kind)
@@ -1940,7 +1979,7 @@ class QualifiedCountRoute:
         if (
             not values
             or self.route_kind not in VERIFIER_CALL_ROUTES
-            or provenance.verifier_provider_id != self.provider_id
+            or not same_provider(provenance.verifier_provider_id, self.provider_id)
             or provenance.verifier_model_id != self.model_id
             or provenance.escalation is not None
         ):
@@ -2040,6 +2079,7 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
         raise CountQualificationError(
             f"the report qualified route {kind}, not the configured route {count_block.route}"
         )
+    refuse_stale_route(comparable_route(report), what="the bound report")
     differing = route_differences(comparable_route(report), route_identity(settings))
     if differing:
         raise CountQualificationError(
@@ -2253,7 +2293,7 @@ async def _run_trial(
     latency = clock() - started
     provenance = report.provenance
     if (
-        provenance.verifier_provider_id != reader[0]
+        not same_provider(provenance.verifier_provider_id, reader[0])
         or provenance.verifier_model_id != reader[1]
         or provenance.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
         or provenance.escalation is not None
@@ -2489,6 +2529,7 @@ def combine_agreement(
         if report.thresholds != thresholds:
             raise CountQualificationError(f"member report {kind} has other thresholds")
         expected = {"kind": kind, kind: identities[kind]}
+        refuse_stale_route(comparable_route(report), what=f"member report {kind}")
         differences = route_differences(comparable_route(report), expected)
         if differences:
             raise CountQualificationError(
@@ -2866,6 +2907,7 @@ __all__ = [
     "REPORT_ROUTE_KINDS",
     "REPORT_SCHEMA",
     "REPORT_SCHEMA_V1",
+    "REQUALIFICATION_CODE",
     "SAM_FAILED_CALLS",
     "SAM_KIND_REVISIONS",
     "SET_SCHEMA",
@@ -2908,6 +2950,7 @@ __all__ = [
     "read_image",
     "read_member_report",
     "reader_identity",
+    "refuse_stale_route",
     "report_bytes_bound",
     "report_digest",
     "report_language_sets",

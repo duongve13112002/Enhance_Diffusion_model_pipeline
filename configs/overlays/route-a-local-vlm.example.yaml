@@ -7,7 +7,7 @@
 # provider values of retrieval.concept_selection; the prompt, the parser, the missing_context
 # handling and the reply_failure capture are the same code for every provider.
 #
-# The provider vlm-role sends the same text-only request to a configured VLM role of the profile's
+# The provider local (decision 456; formerly vlm-role) sends the same text-only request to a configured VLM role of the profile's
 # own `vlm` selection (an OpenAI-compatible endpoint: the managed local server or an external one)
 # and books no ledger window: nothing here is a cloud call, so it needs no cloud permission, no
 # claude block and no job manifest. model_id must equal the model of that role (today the 8 GB
@@ -21,7 +21,7 @@ generation_pipeline:
   retrieval:
     concept_selection:
       label: experimental_local_route_a
-      provider_id: vlm-role
+      provider_id: local
       model_id: qwen35-2b
       arm_role: null
       window_key: null

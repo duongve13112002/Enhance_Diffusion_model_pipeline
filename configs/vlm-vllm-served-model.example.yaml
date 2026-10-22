@@ -1,0 +1,344 @@
+# Example (R3-VLM-NEUTRAL R2; decisions 454, 456 Q6a = A): an admin-chosen model served by external
+# vLLM v0.30.0 behind HTTPS, pinned by the profile instead of by the source registry. The model
+# here (Qwen/Qwen3-VL-8B-Instruct at the revision below) is only an example of a non-registry
+# model: it is NOT qualified for this pipeline, no quality claim attaches to it, and its results
+# are never Qwen 2B evidence (``qwen_2b_evidence`` stays false).
+#
+# What the ``vision.served_model`` block pins, and how far the runtime can prove it (research:
+# docs/note/R3-served-model-identity.md):
+#   served_model_id  the exact id; equals vision.model_alias, verification.model_id and the
+#                    descriptor model_id byte for byte (no case, whitespace, path or alias match).
+#   family, variant  model labels the evidence records; every descriptor of the connection must
+#                    carry the same text. A registered VLM id (qwen35-2b, qwen38-27b) is refused
+#                    as served_model_id: a block never wears a registry identity.
+#   name_proof       server_reply: vLLM answers a chat call with its own first served name, never
+#                    the request's, so the client's reply check proves the served name. SGLang
+#                    echoes the request's model, so an external SGLang endpoint behind the VLM
+#                    gateway uses declared_gateway_listing (a claim; this process never reads that
+#                    listing). gateway_listing is for an attached deployment, whose poll reads it.
+#   artifact_proof   declared_only: vLLM reports no revision and no hash; repository and revision
+#                    below are the admin's claim and nothing in the runtime verifies them.
+#                    reported_root (attached vLLM only) additionally compares the listing's root
+#                    (the raw --model argument) with reported_root; still a self-report.
+# Start the server with ``--served-model-name qwen3-vl-8b-instruct`` (exactly one name).
+# Live status: not_run (no endpoint exists); mock_contract only.
+schema_version: "0.5"
+segmentation:
+  # R-255: declared explicitly (formerly a source default).
+  backend: transformers_sam3
+  deployment_mode: managed_local
+  endpoints:
+  - url: http://127.0.0.1:8090/v1
+  dispatch:
+    policy: least_loaded
+    readings: none
+    idempotent: false
+    capacity_poll_seconds: 5.0
+    capacity_ttl_seconds: 15.0
+    cooldown_seconds: 10.0
+    max_endpoint_attempts: 1
+  allow_remote_endpoint: false
+  service_api_key_file: null
+  artifact_repository: facebook/sam3
+  artifact_revision: 3c879f39826c281e95690f02c7821c4de09afae7
+  artifact_manifest_path: ./configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json
+  model_snapshot_path: ./models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7
+  dtype: bfloat16
+  attention_backend: sdpa
+  instance_threshold: 0.5
+  mask_threshold: 0.5
+  reuse_vision_features: true
+  max_queries_per_request: 16
+  max_query_bytes: 4096
+  worker_shutdown_seconds: 2.0
+  worker_kill_seconds: 2.0
+  worker_max_frame_bytes: 134217728
+  worker_max_response_bytes: 134217728
+  allow_tf32: false
+  # Default loopback HTTP endpoint; no custom CA trust.
+  tls_ca_bundle_file: null
+  # B3: 3 GiB covers the 2,994 MiB board peak and 4 GiB RAM the 3.77 GB child RSS measured on 8 GB (docs/sam3-transformers.md).
+  resources:
+    device: cuda
+    gpu_ids: [0]
+    workers_per_gpu: 1
+    gpu_vram_budget_bytes:
+      0: 3221225472
+    gpu_reserve_bytes: 1073741824
+    ram_budget_bytes: 4294967296
+    cpu_threads: 1
+    share: time_shared
+    cap: allocator_fraction
+    lifecycle:
+      unload: on_drain
+      idle_timeout_seconds: null
+      release_proof: process_exit
+  gpu_lease:
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
+  worker_startup_timeout_seconds: 180.0
+  service:
+    service_id: sam3
+    bind_host: 127.0.0.1
+    port: 8090
+    allow_remote_bind: false
+    server_backlog: 256
+    keep_alive_timeout_seconds: 5
+    graceful_shutdown_seconds: 20
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+    server_header_enabled: false
+
+  max_image_bytes: 16777216
+  max_image_pixels: 16777216
+  max_request_body_bytes: 33554432
+  max_queue_depth: 32
+  max_batch_size: 2
+  max_concurrent_requests: 2
+  batch_window_milliseconds: 10
+  request_deadline_seconds: 120.0
+  warm_pool: null
+profile: vlm_vllm_served_model_example
+verification:
+  provider_id: local
+  attesting_providers: [local]
+  model_id: qwen3-vl-8b-instruct
+  protocol: observation_first_v1
+  timeout_seconds: 120.0
+  independence_scope: trust_all
+service_profile: null
+scaling:
+  max_replicas: 1
+  # S2: >= segmentation.end_to_end_deadline_seconds (300), the longest served request timeout (worker start plus inference).
+  drain_deadline_seconds: 300
+  # S6 (decision 418): a user choice. latency_gated needs min_replicas >= 1; batch may use 0 with an idle period >= 1.
+  # min_replicas counts running service processes, never resident model weights (weights still load on demand and unload when idle).
+  workload_class: latency_gated
+  min_replicas: 1
+  # Unmeasured; no effect while min_replicas == max_replicas.
+  idle_period_seconds: 300
+signals:
+  retry_after_seconds: 5
+  metrics_enabled: false
+  ready_public: false
+vision:
+  provider: openai_compatible
+  protocol: openai_chat_completions
+  runtime: vllm
+  deployment_mode: external
+  endpoints:
+  - url: https://vlm-vllm.internal.example:8443/v1
+  dispatch:
+    policy: least_loaded
+    readings: none
+    idempotent: false
+    capacity_poll_seconds: 5.0
+    capacity_ttl_seconds: 15.0
+    cooldown_seconds: 10.0
+    max_endpoint_attempts: 1
+  tls_ca_bundle_file: null
+  allow_remote_endpoint: true
+  service_api_key_file: ./.secrets/qwen-service.api-key
+  # The id vLLM serves (--served-model-name); must equal served_model.served_model_id.
+  model_alias: qwen3-vl-8b-instruct
+  served_model:
+    served_model_id: qwen3-vl-8b-instruct
+    # Evidence labels with no registry entry to derive them from; every descriptor of this
+    # connection must carry the same family and variant.
+    family: qwen3-vl
+    variant: 8b-instruct
+    name_proof: server_reply
+    artifact_proof: declared_only
+    reported_root: null
+  # BF16 safetensors, no server-side quantization (the FP8 vision-tower rule researched for
+  # Qwen3.5-2B is not claimed for this model). Repository and revision are DECLARED, not proven.
+  required_weight_format: safetensors
+  required_quantization_bits: 16
+  quantization_variant: null
+  weight_quantization: none
+  artifact_repository: Qwen/Qwen3-VL-8B-Instruct
+  artifact_revision: 0c351dd01ed87e9c1b53cbc748cba10e6187ff3b
+  gguf_filename: null
+  gguf_sha256: null
+  mmproj_filename: null
+  mmproj_sha256: null
+  artifact_manifest_path: null
+  gguf_model_path: null
+  mmproj_path: null
+  # Declared server identity; only the N030-researched pin is accepted.
+  runtime_release: v0.30.0
+  runtime_revision: ced6857afa0ea7b2e3f0846a62e1394e90f15607
+  runtime_os: null
+  runtime_architecture: null
+  runtime_accelerator: null
+  runtime_distribution: null
+  runtime_executable_path: null
+  runtime_artifact_manifest_path: null
+  server_reasoning: null
+  server_reasoning_budget_tokens: null
+  thinking: false
+  thinking_budget_tokens: null
+  structured_output: json_schema
+  context_size: null
+  max_output_tokens: 8192
+  sampling_temperature: 0.0
+  sampling_top_p: 0.95
+  sampling_top_k: 40
+  sampling_min_p: 0.05
+  sampling_presence_penalty: 0.0
+  sampling_frequency_penalty: 0.0
+  sampling_repetition_penalty: 1.0
+  sampling_seed: 1234
+  sampling_stop: []
+  stage_overrides:
+    planner:
+      thinking: false
+      thinking_budget_tokens: null
+      max_output_tokens: 8192
+    audit: null
+    verification:
+      sampling_seed: 7
+  reasoning_evidence:
+    persist_reasoning_text: false
+    output_directory: ./runs/vlm-evidence
+    on_write_failure: fail
+    retention_seconds: 604800
+    max_records: 10000
+  max_response_bytes: 1048576
+  max_image_bytes: 16777216
+  max_total_image_bytes: 67108864
+  image_min_tokens: null
+  image_max_tokens: null
+  request_timeout_seconds: 120.0
+  startup_timeout_seconds: null
+  shutdown_timeout_seconds: null
+  readiness_poll_interval_seconds: null
+  readiness_probe_timeout_seconds: null
+  transport_retries: 0
+  server_parallel_slots: null
+  server_gpu_layers: null
+  server_strategy: null
+  server_split_mode: null
+  server_tensor_split: null
+  server_main_gpu: null
+  server_failure_cooldown_seconds: null
+  mmproj_offload: null
+  resources: null
+  gpu_lease: null
+  resource_probe_timeout_seconds: null
+  # S5: declared sizing of an attached vLLM or SGLang server; null for managed llama.cpp
+  # (sized by server_parallel_slots, context_size and resources) and for external endpoints.
+  backend: null
+  service: null
+requirement_planner:
+  sqlite_driver: pysqlite3
+  sqlite_minimum_version: 3.51.3
+  sqlite_accepted_risk: null
+  enabled: true
+  provider: qwen-requirement-planner
+  max_concurrent_requests: 2
+  max_queue_depth: 16
+  request_timeout_seconds: 180.0
+  cleanup_timeout_seconds: 25.0
+  max_response_bytes: 1048576
+  include_source_image: false
+  max_atomic_excerpt_units: 4
+  min_blocking_uncovered_run_units: 1
+  max_uncovered_unit_fraction: 0.34
+  audit_protocol: observation_first_v1
+  gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
+  gemini_ledger_busy_timeout_ms: 5000
+  gemini_planner_logical_call_limit: 6
+  gemini_reference_evidence_logical_call_limit: 6
+  max_attempts: 4
+  chain:
+    - member: local_vlm
+      attempts: 2
+  gemini_fallback:
+    enabled: false
+    model: gemini-3.1-flash-lite
+    repair_attempts: 0
+    transport_retries: 0
+    sampling_temperature: null
+    response_format_mode: provider_json_schema
+    max_output_tokens: 8192
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null
+# C2: added-object placement is not configured here; null routes every object a
+# requirement adds to review (placement_not_configured).
+placement_planning: null
+
+vlm:
+  providers:
+    qwen-requirement-planner:
+      provider_id: qwen-requirement-planner
+      family: qwen3-vl
+      variant: 8b-instruct
+      task: vision_chat
+      format: safetensors
+      quantization: none
+      model_id: qwen3-vl-8b-instruct
+      artifact_repository: Qwen/Qwen3-VL-8B-Instruct
+      artifact_revision: 0c351dd01ed87e9c1b53cbc748cba10e6187ff3b
+      # No hash is provable for a vLLM-served model; the table stays empty rather than invented.
+      artifact_hashes: {}
+      runtime: vllm
+      runtime_revision: ced6857afa0ea7b2e3f0846a62e1394e90f15607
+      endpoint_mode: external
+      connection: vision
+  roles:
+    planner: qwen-requirement-planner
+    prompt_enhancer: qwen-requirement-planner
+  connections: {}
+  enhancement:
+    mode: "off"  # off | caller_supplied | vlm (R-184, R-187, R-188); quote off
+    verify_caller_supplied: false
+    calls_per_request: 1
+    verification_calls_per_request: 1
+    call_timeout_seconds: 30.0
+    timeout_seconds: 60.0
+    max_output_tokens: 8192
+# Explicit correction policy: semantic does not grant global permission.
+policy:
+  preservation_mode: semantic
+  allow_global_edit: false
+  allow_partial_result: false
+# R-255: execution topology declared explicitly (formerly a source default).
+execution:
+  gpu_ids: [0]
+  max_gpu_workers: 1
+  max_concurrent_requests: 1
+  max_edit_rounds: 1
+  max_extra_vlm_calls: 1
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
+  warm_pool: null
+  gpu_sharing: null
+gemini:
+  approved_models:
+    - gemini-3.1-flash-lite
+# R3-MERGED-VLM (decisions 358, 359, 406): the one merged VLM step after concept retrieval.
+# mode stays off until the runtime path is wired; the deadlines are unmeasured placeholders
+# that the GPU round replaces.
+merged_vlm:
+  mode: "off"
+  local_attempts: 1
+  local_timeout_seconds: 60.0
+  escalation_timeout_seconds: 30.0
+  max_concepts_per_call: 8
+  description_max_characters: 600
+  max_reason_characters: 160
+  reference_leak_min_span_bytes: 24
+  candidate_check: structured_only
+  # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
+  edit_check_timeout_seconds: 15.0
+  reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
+  concepts: null

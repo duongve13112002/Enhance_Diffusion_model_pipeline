@@ -109,6 +109,7 @@ from image_correction.verification_contracts import (
     VerificationValidationContext,
 )
 from image_correction.vlm_prompts import ImageManifestEntry
+from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 from image_correction.vlm_runtime import VlmStageRole
 from image_correction.wait_limits import bounded_wait
 
@@ -1499,7 +1500,9 @@ def run_qwen_stage(
     result = DiagnosticStageResult(
         case_id=case_id,
         arm=arm,
-        provider="qwen",
+        # Decision 456: the OpenAI-compatible family is ``local`` whatever model it serves (the
+        # model field names it); the retired ``qwen`` is never written by a new record.
+        provider=PROVIDER_LOCAL,
         model=model,
         stage_role=request.stage_role,
         stage_name=request.stage_name,
@@ -1552,9 +1555,9 @@ class PlannerStageValue:
 
 
 _ARM_EXTRACTION: Mapping[DiagnosticArm, tuple[ExtractionMethod, str]] = {
-    "qwen_thinking_off": (ExtractionMethod.QWEN, "qwen-diagnostic-thinking-off"),
-    "qwen_thinking_on": (ExtractionMethod.QWEN, "qwen-diagnostic-thinking-on"),
-    "gemini_diagnostic": (ExtractionMethod.GEMINI_FLASH_LITE, "gemini-vlm-diagnostic"),
+    "qwen_thinking_off": (ExtractionMethod.LOCAL, "qwen-diagnostic-thinking-off"),
+    "qwen_thinking_on": (ExtractionMethod.LOCAL, "qwen-diagnostic-thinking-on"),
+    "gemini_diagnostic": (ExtractionMethod.GEMINI, "gemini-vlm-diagnostic"),
 }
 
 

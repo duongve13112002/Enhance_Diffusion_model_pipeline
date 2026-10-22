@@ -1,7 +1,7 @@
 """R3-GEN-VERIFIER-SELECT: which verifier judges a generated candidate, and what a job records.
 
-The route is the profile's ``verification.provider_id`` and nothing else. ``qwen`` keeps the one
-shared local verifier. ``claude-api`` is the primary Haiku arm's verification (decision 412): one
+The route is the profile's ``verification.provider_id`` and nothing else. ``local`` keeps the one
+shared local verifier. ``claude`` is the primary Haiku arm's verification (decision 412): one
 verifier per job whose transport carries the job id and the arm label ``primary_vlm_route``, so
 every call is counted in the arm window ledger (role ``verification_primary``). There is no
 fallback in either direction: a Claude failure leaves the candidate unverified and never reaches
@@ -182,7 +182,7 @@ class ClaudeArmVerifierSettings:
 
 
 class ClaudeArmGenerationVerifierSource:
-    """The ``claude-api`` route: the primary Haiku arm's verification (decision 412).
+    """The ``claude`` route: the primary Haiku arm's verification (decision 412).
 
     One ``ClaudeVisualVerifierTransport`` per job (its binding names the job and the arm label),
     closed when the session ends, whatever the outcome. The controller, and so the ledger and its
@@ -280,7 +280,7 @@ class ClaudeArmGenerationVerifierSource:
 def claude_arm_verifier_source_from_settings(
     resolved: ResolvedRuntimeSettings, *, ledger: ClaudeCallLedger | None
 ) -> ClaudeArmGenerationVerifierSource:
-    """The arm verifier of a profile whose ``verification.provider_id`` is ``claude-api``.
+    """The arm verifier of a profile whose ``verification.provider_id`` is ``claude``.
 
     Inert: no credential is read and nothing is sent here. A profile that does not admit the arm's
     verification, or a missing shared ledger, fails the composition (never a Qwen verifier).

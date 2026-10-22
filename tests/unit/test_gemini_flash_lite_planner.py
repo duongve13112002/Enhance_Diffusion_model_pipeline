@@ -96,7 +96,7 @@ def _schema_wire_field_names(schema: dict[str, Any]) -> set[str]:
 def descriptor(*, model_id: str = GEMINI_FLASH_LITE_PLANNER_MODEL) -> PlannerProviderDescriptor:
     return PlannerProviderDescriptor(
         provider_id="gemini-flash-lite-planner",
-        provider_kind=PlannerProviderKind.GEMINI_FLASH_LITE,
+        provider_kind=PlannerProviderKind.GEMINI,
         model_id=model_id,
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
         production_eligible=True,
@@ -1051,7 +1051,7 @@ def test_provider_model_and_fallback_binding_are_strict() -> None:
             descriptor(model_id="other-model"),
             position="fallback",
         )
-    wrong_descriptor = descriptor().model_copy(update={"provider_kind": PlannerProviderKind.QWEN})
+    wrong_descriptor = descriptor().model_copy(update={"provider_kind": PlannerProviderKind.LOCAL})
     with pytest.raises(ValueError, match="provider kind"):
         GeminiFlashLitePlannerProvider(
             make_gemini_planner_settings(
@@ -1113,7 +1113,7 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
 ) -> None:
     from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["not-json", "not-json"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["not-json", "not-json"])
     raw, factory, _ = provider(
         FakeModels(response(bad_content)),
         settings=make_gemini_planner_settings(

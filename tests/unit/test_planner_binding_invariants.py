@@ -380,7 +380,7 @@ def test_atomic_limit_is_bounded_by_the_configuration_ceiling() -> None:
 
 
 def test_primary_repair_attempts_is_a_required_keyword() -> None:
-    provider = ScriptedProvider(PlannerProviderKind.QWEN, [])
+    provider = ScriptedProvider(PlannerProviderKind.LOCAL, [])
     with pytest.raises(TypeError, match="primary_repair_attempts"):
         make_requirement_planner_service(  # type: ignore[call-arg]
             qwen=provider,
@@ -393,13 +393,13 @@ def test_primary_repair_attempts_is_a_required_keyword() -> None:
 
 
 def claude_provider(replies: list[str]) -> Any:
-    provider = ScriptedProvider(PlannerProviderKind.QWEN, replies)
+    provider = ScriptedProvider(PlannerProviderKind.LOCAL, replies)
     provider.descriptor = claude_planner_descriptor("claude-haiku-5-5")
     return provider
 
 
 def qwen_provider(replies: list[str]) -> Any:
-    return ScriptedProvider(PlannerProviderKind.QWEN, replies)
+    return ScriptedProvider(PlannerProviderKind.LOCAL, replies)
 
 
 # Decision 276 names no provider: every repair path is held to the first reply.

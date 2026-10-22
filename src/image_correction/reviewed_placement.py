@@ -73,13 +73,14 @@ from image_correction.observation_audit import (
 )
 from image_correction.placement_authority import payload_edit_facts, plan_content
 from image_correction.requirement_ledger import (
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     LedgerStatus,
     RequirementLedger,
 )
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamProvenance
+from image_correction.vlm_provider_ids import same_stored_identity
 from image_correction.wait_limits import bounded_offset
 
 if TYPE_CHECKING:
@@ -651,7 +652,7 @@ def validate_proposal_configuration(
         or correction.review.placement_editor_seed != proposal.editor_seed
         or _configured_sam_provenance(settings.segmentation) != proposal.expected_sam_provenance
         or settings.requirement_planner is None
-        or proposal.planner_provider_id != QWEN_PLANNER_PROVIDER_ID
+        or not same_stored_identity(proposal.planner_provider_id, LOCAL_PLANNER_PROVIDER_ID)
         or configured_planner_identity(resolved)[1] != proposal.planner_model_id
         or not route_chain
         or route_chain[0] != proposal.service_id
@@ -937,7 +938,7 @@ def publish_pending_placement(
         capability_id=capability_id,
         editor_seed=correction.review.placement_editor_seed,
         expected_sam_provenance=_configured_sam_provenance(settings.segmentation),
-        planner_provider_id=QWEN_PLANNER_PROVIDER_ID,
+        planner_provider_id=LOCAL_PLANNER_PROVIDER_ID,
         planner_model_id=outcome.placement_receipt.model_id,
         prompt_revision=PLACEMENT_REVISION,
         prompt_sha256=outcome.placement_prompt_sha256,

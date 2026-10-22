@@ -425,3 +425,96 @@ Step 0 approved by the PM with answers: (1) `CALL_LIMIT_STORAGE_BOUND` stays ins
 **Checks (each once on the final bytes where possible; `test_slot.py`, `-n 2`, `ANTHROPIC_BASE_URL` removed)**: g1 (ledgers, ratchet, strict loader, config-effect) 1737 passed, 3 failed (fixed above); g2 (60 files: section 2b pins, A1 call-cap, conflict-file tests, `generation_reference_send`, `knowledge_api`) 5837 passed, 2 skipped, 2 failed (fixed above); g3 (depth/YAML/b3/wp8-13/inventory users) 2725 passed, 1 failed (fixed); g4 re-run of the fixed files 361 passed; g5 final ledgers/ratchet/config-effect/count routes 585 passed. Ruff `format --check`: "1367 files already formatted"; `ruff check`: "All checks passed!"; mypy: "Success: no issues found in 405 source files". Mutants on a scratch copy, all 5 killed: M1 `max_successful_calls` back to `StrictInt` (`test_call_limit_null`), M2 `max_calls_per_run` back to `StrictInt le=storage` (key-table AST pin), M3 `max_concurrent_requests le=6` restored (ratchet), M4 `max_placement_context_bytes le=65_536` (ratchet, 2 tests), M5 hidden default on `max_placement_context_bytes` (new ceiling-free test only).
 
 **not_run**: full suite and test files outside the groups above (Ubuntu CI), `--platform linux` mypy, GPU, network, provider calls, the real ledger. Generated files (`le_cap_inventory.json`, the rendered table, `r3_depth_inventory.json`) were written by scratch scripts (Edit/Write cannot regenerate 300+ rows); the scripts are deleted. Stale evidence on top of the route-A merge list: `config.py` and the hash scopes holding it changed again (the YAML loader, one comment).
+
+## MERGE-VLMN (A1 + `r3-vlm-neutral-20261022` tip `ceadc330`; decisions 315, 454, 456, 457, 461, 462; R-263, R-265) Step 0
+
+Role: implementer, fresh session. Not trivial; high risk (provider identity, attestation, call caps). PM ran `git merge --no-commit --no-ff` on `de9874ff`. Nothing edited yet. Read so far: `git status` (4 `UU` files, 8 hunks) and the 8 hunks.
+
+### 1. Hunk plan (rule: vlmn wins provider ids, `attesting_providers`, `served_model`; A1 wins call caps, ledger limit history, 412/429/439/451 manifests)
+
+| Hunk | A1 side (HEAD) | vlmn side | Planned resolution |
+|---|---|---|---|
+| `generation_pipeline_runtime.py:1462` imports | `official_claude_client`, `escalation_controller_from_settings`, `ArmLimits`, `ClaudeSelectionProvider`, `vlm_role_provider_from_settings`, `capturing_client_factory` | `route_a_provider_from_registry` only | vlmn; then ruff F401 and a read of the code between the hunks decide which of A1's imports are still used |
+| `generation_pipeline_runtime.py:1488` | builds `ClaudeSelectionProvider` inline with `load_arm_job_manifest(..., ArmLimits.of(claude))` | `provider = route_a_provider_from_registry(...)` | vlmn; the manifest-with-`ArmLimits` (A1 limit history) must survive inside the registry builder in `vlm_providers.py` (check line ~476 `ClaudeVlmProvider(...)` build path) |
+| `route_a_provider.py:62` | full A1 provider classes (`SelectionRequest`, `ProviderReply`, `ClaudeSelectionProvider` body) | thin subclasses of `vlm_providers.ClaudeVlmProvider`/`LocalVlmProvider` | vlmn structure; port into `vlm_providers.py` any A1 behaviour the neutral classes lack |
+| `route_a_provider.py:167`, `:252` | `role_cap: int \| None` and `admits(count + 1, role_cap)`; `_failure`, `credential_shaped` | `super().__init__(...)` | vlmn |
+| `test_auto_reference_off_golden.py:278`, `:313` | digests with the `granted_roles` leaf | digests with `provider_id` + `attesting_providers` | neither: recompute the two digests with the test's own procedure; prove by key diff that only `granted_roles` (A1) and `provider_id`/`attesting_providers` (vlmn) moved; the other seven pins merge by the same rule |
+| `test_route_a_config.py:247` | null-cap test + `LOCAL_VALUES` with `vlm-role` | `LOCAL_VALUES` with `local` | both: keep the null-cap test, `provider_id: "local"` |
+
+### 2. Unknowns and failure modes
+
+1. **Already found, not in a conflict hunk:** `vlm_providers.py` (vlmn, auto-merged) types `role_cap: int` (lines 163, 245, 348) and refuses with `self._counts.get(job_id, 0) >= role_cap` (359). A1 made the job cap `CallLimit` (null = unlimited) and the old local provider used `admits(count + 1, role_cap)`. As merged, a null cap would raise `TypeError` or be refused. Fix: `int | None` and `admits(...)`, plus a null-cap test on the local provider. This is exactly the "vlmn reintroduces a source cap" class.
+2. The auto-merged files named in the brief may hold a retired id in A1 code (`qwen`, `claude-api`, `vlm-role`: 10 source files and 12 configs still match a grep; most are the alias table and legacy-window manifests, which must stay) or a provider compare outside the R0 attestation table. Each site gets a decision: convert, keep as legacy alias with the reason, or defect.
+3. Digest pins: the A1 fix-round-2 pin and the vlmn pin each describe one side's change; the merged digest is a third value. `RESOLVED_STACK_SHA256` in `test_call_limit_null.py` must be checked first, before any re-pin; a key moved by anything but R1 rename or R2 `served_model` is a defect.
+4. Run-439 overlays and 412/429/439/451 manifests: the vlmn R1 rename touches `configs/overlays/*` (they appear in `grep`). If vlmn edited a pinned overlay, the byte-identity claim fails and I report it instead of reverting by myself.
+5. `bounded_wait` at `generation_pipeline_runtime.py:662` (merged numbering) has no behavioural test; `verify_references` calls `verify_generation_references` with a `remaining()` callback, so a test needs a stalled verifier and the `timeout_seconds` setting small. 322 `bounded_wait` uses exist in `src/`; I will cover the siblings **in this file only** (the brief's scope), the rest listed as residual.
+6. Mutation scratch copy must hold `src`, `tests`, `prompts`, `configs`, `contracts`, `scripts`, `tasks` and stay under `.tmp/`; Windows path length and the 4-slot limiter may make the focused set slow.
+
+### 3. Questions (proposed answer used unless the PM says otherwise)
+
+1. Where does the A1 limit-history/`ArmLimits` manifest load live after the merge? Proposed: in the vlmn registry builder (`vlm_providers.py`), called with the settings the runtime passes; if the builder drops it, restore it there, not in the runtime.
+2. A retired id kept only for a legacy window (412/429/439/451): proposed keep through the pinned-window alias table and list in "vlmn merge", per the brief.
+3. A digest that moves for a reason outside the two named sources: proposed stop and report to the PM, no re-pin.
+
+### 4. Plan and finish line
+
+1. Resolve the 8 hunks as in section 1; `grep '^<<<<<<<\|^=======\|^>>>>>>>'` empty, `git diff --check` clean.
+2. Fix unknown 1 and sweep the named files (`claude_settings`, `claude_count_route`, `config`, `generation_verifier_route`, `vlm_selection`, `requirement_runtime`, `pcr2_measure`, `register_arm_jobs`, `vlm_providers`, `verifier_attestation`) with `grep` for the three retired ids, for `role_cap`/`le=`/`int` job caps near provider code, and for provider-id compares; list every site under "MERGE-VLMN result" with its class.
+3. Overlay and manifest byte-identity: export both parents' `src`+`configs` with read-only `git archive` into `.tmp/merge-vlmn/`, compare the 412/429/439/451 resolved settings with the set-order-stable method, and `cmp` the pinned overlay files against both parents.
+4. Digest pins: run first, re-pin only with the key-by-key proof.
+5. `bounded_wait` behavioural test for `verify_references` (stalled verifier gives the bounded-timeout failure, not a hang), plus sibling sites in the file, or residual with file:line.
+6. Checks once (focused set from the brief, `test_slot.py`, `-n 2`, `ANTHROPIC_BASE_URL` removed, `PYTHONPATH=<worktree>/src`, `PYTHONNOUSERSITE=1`), Ruff check and format, mypy `--platform win32` and `linux`; 4-6 mutants on a scratch copy including removed `bounded_wait` (must be killed).
+7. Configuration audit rows only for values whose validation changed (the local provider null cap; no new setting); each with override and refusal test. Remove `.tmp/merge-vlmn/`; no commit; reply in at most 12 lines.
+
+Research required before code: None beyond reading the repository (merge of project-owned code; no external API). Configuration impact: no new setting; the local provider job cap follows A1's `CallLimit` rule (null = unlimited, absent refused); no hidden default is added.
+
+Step 0 approved by the PM with answers: (1) the `ArmLimits` / limit-history load lives in the vlmn registry builder only (one owner); (2) a retired id only through the pinned-window alias table, anywhere else converted or reported; (3) a digest moved by anything but R1 or R2 stops the work, no re-pin. Added: the `role_cap` defect is fixed as a class (`admits`; `None` unlimited but counted; `0` refuses every call), with null-cap and zero-cap tests and one Hypothesis property.
+
+### MERGE-VLMN result (uncommitted; no git write command run)
+
+**Resolution per conflict file**
+
+| File | Resolution |
+|---|---|
+| `generation_pipeline_runtime.py` (2 hunks) | vlmn: `route_a_provider_from_registry` builds the provider; A1's inline `ClaudeSelectionProvider`/`ArmLimits` composition and its imports are gone. `PROVIDER_CLAUDE` is vlmn's top-level import. |
+| `route_a_provider.py` (3 hunks) | the vlmn file, whole (thin subclasses of `vlm_providers`); A1's `admits` import and `int \| None` types moved to `vlm_providers.py` (below). |
+| `test_auto_reference_off_golden.py` | dev and linux-h200 re-pinned (`4e22b72d...`, `9aacd330...`); the other seven are vlmn's pins unchanged. |
+| `test_route_a_config.py` | A1's null-cap test kept; `LOCAL_VALUES.provider_id` is `local`; the 999-window case writes `claude` (a non-pinned window may not carry `claude-api`). |
+
+**Merge defects found in auto-merged code and fixed**
+
+| Site | Class | Fix |
+|---|---|---|
+| `vlm_providers.py` `VlmProvider.complete`, `ClaudeVlmProvider.complete`, `LocalVlmProvider.complete`: `role_cap: int` and `counts >= role_cap` | vlmn reintroduced a source cap on an A1 `CallLimit` | `int \| None`; `admits(count + 1, role_cap)`; `None` unlimited and still counted; `0` refuses every call |
+| `vlm_providers.py` `_claude_factory`: `load_arm_job_manifest(paths, arm)` (two arguments; the function now needs `ArmLimits`) | A1 limit history missing in the vlmn builder (a `TypeError` on every Claude composition) | `ArmLimits.of(claude)`; one load path (the old runtime copy is deleted) |
+| `tests/support/config_effect_allowlist.py` row `VlmProviderDescriptor.artifact_hashes` | vlmn R2 fix round added a runtime reader (`served_proof_labels`, `hash_proof`) and did not rerun `test_config_key_effect` | row removed, as the ratchet demands (the key is effective) |
+
+**Sweep sites (no change needed unless stated)**: current ids only in code: `claude_count_route.py:176`, `claude_visual_transport.py:308`, `claude_settings.py:36` (`CLAUDE_PROVIDER_ID = PROVIDER_CLAUDE`), `generation_verifier_route.py:202`, `generation_verification_escalation.py:71`, `config.py:10205,10226,10468` (arm identity, not attestation), `requirement_runtime.py` (`LOCAL_PLANNER_PROVIDER_ID`, `PROVIDER_GEMINI`), `pcr2_measure.py:662,1039` (`PROVIDER_CLAUDE`, `same_stored_identity` for stored runs), `preflight_check.py:144` (`PROVIDER_CLAUDE`, stored records through `stored_provider_id`), `register_arm_jobs.py:51` (`ArmLimits.of`), `generation_pipeline_runtime.py:1546-1551` (`verifier_may_attest` + `attesting_providers`, the R0 table). Retired ids that stay on purpose: `vlm_provider_ids.py` alias table and pinned windows, `concept_selection_schema.py:165` (v1/v2 stored record read), `verification_contracts.py:323-335` (lineage allowlist, stored records), `verifier_attestation.py:3` (docstring). No A1 code writes or compares `qwen`/`claude-api`/`vlm-role`; no other vlmn code types, compares or defaults a call cap (grep of every vlmn-added line for `max_calls|role_cap|le=|StrictInt|MAX_|default=`: only `MAX_SERVED_TEXT`, protocol-bound text length). Retired ids left in docs (`configs/README.md` 5 lines, `scripts/r3_e2e/README.md` 2, `r3-pcr2-measure.example.yaml` 1) are vlmn's own state at `ceadc330` (docs at acceptance). Gemini is refused by name in the registry and is not in `PROVIDERS` of route A.
+
+**Pins moved, with proof (stacks dumped on the A1 parent `de9874ff`, the vlmn parent `ceadc330` and the merged tree; `PYTHONHASHSEED=0`, sets sorted, sorted-key JSON; key-by-key diff)**
+- A1 -> merged, all seven shipped stacks: `verification.provider_id` (qwen -> local; 439/451 claude-api -> claude through the pinned-window alias), `verification.attesting_providers` (new, `["local"]`), and `concept_selection.provider_id` (claude-api -> claude) in 451. Nothing else. R2 `served_model` moved no stack.
+- vlmn -> merged: `claude.escalation.primary_vlm_arm.granted_roles` only (A1's leaf).
+- `RESOLVED_STACK_SHA256` (`test_call_limit_null`): all seven re-pinned; the cause is exactly the R1 keys above (allowed by the ruling), the old values stay in the comment.
+- `EXPECTED_PROFILE_DIGESTS`: dev and linux-h200 only. Both directions proven with the test's own procedure: merged minus the `granted_roles` leaf = vlmn's pin (`5f6568c4...`, `5edea809...`); merged with `verification.provider_id` back to `qwen` and `attesting_providers` removed = A1's pin (`cfd6097c...`, `3cd558d2...`).
+- `test_vlm_provider_neutral` compositions: new `MERGED_DIGESTS` (8); the test removes the leaf and compares with `POST_R1_DIGESTS`, then reverses R1 to `PRE_R1_DIGESTS`, so both old guards still hold.
+
+**Overlays and manifests**: the run-439 overlays and the 412/429/439/451 stack files (`claude-haiku-primary-arm`, `-verifier`, `route-a-generation`, `-context`, `merged-concepts`, `route-a-measurement`) and all `configs/evaluation/*.json` manifests are byte-identical to `f0deb25f`, `de9874ff` and `ceadc330` (`git diff --quiet` per file, working tree against each revision). Not byte-equal to the parents and not pinned: `claude-escalation`/`claude-merged-escalation` (A1's `granted_roles: null` line against vlmn) and `route-a-local-vlm` (vlmn's rename against A1).
+
+**Tests added**: `test_route_a_provider.py` null cap (5 calls sent, 5 counted), zero cap (refused, none counted), Hypothesis over `{None, 0..6}` x `0..8` attempts (admitted = sent = counted = `attempts` or `min(attempts, cap)`); `test_generation_verify_references_wait.py` (stage timeout `10**400` is bounded and the verifier sees a finite wait; a verifier that stalls past a 1 s stage budget ends the stage with `stage_deadline`). `bounded_wait` has one site in `generation_pipeline_runtime.py` (line 662); no sibling site exists in that file.
+
+**Configuration audit (rows whose validation changed)**
+
+| Value | Path / validation | Example | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| route-A local provider job cap `max_calls_per_job` | `GenerationConceptSelectionSettings.max_calls_per_job` (`CallLimit`), read by `LocalVlmProvider.complete` | `route-a-local-vlm.example.yaml` | `test_a_null_job_cap_is_unlimited...`, null-cap provider test | `test_the_provider_refuses_a_call_past_the_cap_itself`, zero-cap test, `max_calls_per_job` refusals (0, -1, 2**63) | configurable |
+| reference-verification stage wait `timeout_seconds` | `StrictInt ge=1`, no source ceiling; `bounded_wait` at the sink | `REFERENCE_VERIFICATION` fixtures | `10**400` test | the stall test | configurable (platform sink cap `protocol-bound`) |
+
+No new setting, no new source default.
+
+**Checks (focused set of the brief, once on the final bytes except where noted; `test_slot.py`, `-n 2`, `ANTHROPIC_BASE_URL` removed, `PYTHONNOUSERSITE=1`)**: first run 2681 passed, 16 failed (the pins, the allowlist row, one A1 test vs the pinned-window rule: fixed above); second run 2697 passed; the seven touched test files again after the last edit: 842 passed. Ruff check: "All checks passed!"; `ruff format --check`: "1375 files already formatted"; mypy `--platform win32` and `--platform linux`: "Success: no issues found in 409 source files" (both). Sweep neighbours (`test_claude_*`, `test_vlm_*`, `test_visual_*`, `test_generation_acceptance*`, `test_merged_*`, `test_count_*`, `test_preflight*`, `test_planner_*`, `test_verif*`, `test_register_*`, `test_requirement_*`, `test_concept_*`, `test_wp*`, `test_qwen_*`, minus the brief's files): 9285 passed, 62 skipped, 3 failed, none caused by the merge:
+- `test_claude_config.py::test_every_committed_runtime_profile_declares_verifier_trust` and `test_verifier_select.py::test_all_committed_profiles_declare_the_five_keys_and_no_legacy_key`: vlmn's own new `configs/vlm-vllm-served-model.example.yaml` has `verification.model_id: qwen3-vl-8b-instruct`, the tests demand `qwen35-2b` in every committed profile (the profile and both tests are vlmn's; neither A1 nor the route-A line touched them, so the same bytes must fail at `ceadc330`; I did not run that tree). **PM ruling needed.**
+- `test_wp8_contracts.py::test_release_evidence_refuses_contradictions[device-out-of-range]`: `ReleaseEvidence.devices` has `ge=0` and no upper bound (`wp8_contracts.py:1658`), the test expects 1024 refused. Source and test are byte-identical to `f0deb25f` (the route-A line, ceiling sweep), so the same bytes must fail there (not run on that tree). **PM ruling needed.**
+
+**Mutants** (scratch copy, one text replaced each, focused tests, `-x`): M1 `bounded_wait` removed at `generation_pipeline_runtime.py:662` KILLED (`test_a_stage_timeout_no_float_can_hold...`); M2 local provider back to `counts >= role_cap` KILLED (null-cap test); M3 `role_cap or None` (0 reads as unlimited) KILLED (zero-cap test); M4 unlimited cap not counted KILLED (null-cap test); M5 `_claude_factory` without `ArmLimits.of(claude)` KILLED (`test_route_a_runtime`); M6 route-A Claude provider compares the retired `claude-api` KILLED (2 tests). An identity mutant M0 SURVIVED as the runner sanity check.
+
+**not_run**: full suite and tests outside the groups above (Ubuntu CI); GPU, network, provider calls, the real ledger; Linux pytest. Scratch under `.tmp/merge-vlmn/` removed.

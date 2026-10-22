@@ -75,6 +75,7 @@ from image_correction.vlm_selection import (
     role_settings,
     validate_role_call_identity,
 )
+from image_correction.vlm_served_identity import served_text_matches
 from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
@@ -1385,7 +1386,8 @@ def _normalize_completion_response(
         evidence_write_failed=evidence_write_failed,
         model_identity=(
             call_identity["descriptor"]["model_id"]
-            if call_identity is not None and response_model == config.expected_model
+            if call_identity is not None
+            and served_text_matches(config.expected_model, response_model)
             else None
         ),
     )
@@ -1401,7 +1403,7 @@ def _normalize_completion_response(
             "Qwen endpoint returned reasoning although thinking was disabled.",
             raw_responses=(owned,),
         )
-    if response_model != config.expected_model:
+    if not served_text_matches(config.expected_model, response_model):
         raise QwenClientError(
             "model_mismatch",
             "Qwen endpoint returned an unexpected model.",

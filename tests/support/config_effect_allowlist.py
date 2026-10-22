@@ -1047,10 +1047,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "evidence-identity",
         "route identity field bound into the count qualification fingerprint",
         "count_qualification.py|ROUTE_VISION_FIELDS",
-        (
-            "config.VisionSettings.required_quantization_bits",
-            "config.VisionSettings.weight_quantization",
-        ),
+        ("config.VisionSettings.required_quantization_bits",),
     ),
     *_exempt(
         "evidence-identity",
@@ -1094,7 +1091,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "vlm_selection.py|VlmProviderDescriptor.require_supported",
         (
-            "vlm_selection.VlmProviderDescriptor.artifact_hashes",
             "vlm_selection.VlmProviderDescriptor.artifact_repository",
             "vlm_selection.VlmProviderDescriptor.artifact_revision",
             "vlm_selection.VlmProviderDescriptor.endpoint_mode",

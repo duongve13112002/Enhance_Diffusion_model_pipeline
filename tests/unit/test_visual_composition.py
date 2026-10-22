@@ -276,7 +276,7 @@ async def test_transport_maps_exact_openai_shape_schema_order_and_raw_evidence(
     verifier = VisualVerifier(
         project_root,
         VisualVerifierSettings(
-            verifier_provider_id="qwen",
+            verifier_provider_id="local",
             timeout_seconds=90.0,
             independence_scope="model",
             protocol="full_payload_v06",
@@ -700,7 +700,7 @@ async def test_sync_adapter_runs_in_worker_and_rejects_nested_event_loop(
         verifier=VisualVerifier(
             project_root,
             VisualVerifierSettings(
-                verifier_provider_id="qwen",
+                verifier_provider_id="local",
                 timeout_seconds=90.0,
                 independence_scope="model",
                 protocol="full_payload_v06",
@@ -796,7 +796,7 @@ async def test_managed_concurrent_calls_use_separate_dynamic_replica_leases(
     verifier = VisualVerifier(
         project_root,
         VisualVerifierSettings(
-            verifier_provider_id="qwen",
+            verifier_provider_id="local",
             timeout_seconds=90.0,
             independence_scope="model",
             protocol="full_payload_v06",
@@ -867,7 +867,7 @@ async def test_transport_maps_timeout_without_retry_and_retains_failure_raw(
     call = VisualVerifier(
         project_root,
         VisualVerifierSettings(
-            verifier_provider_id="qwen",
+            verifier_provider_id="local",
             timeout_seconds=90.0,
             independence_scope="model",
             protocol="full_payload_v06",
@@ -932,7 +932,7 @@ async def test_transport_maps_timeout_without_retry_and_retains_failure_raw(
     verifier = VisualVerifier(
         project_root,
         VisualVerifierSettings(
-            verifier_provider_id="qwen",
+            verifier_provider_id="local",
             timeout_seconds=90.0,
             independence_scope="model",
             protocol="full_payload_v06",
@@ -974,7 +974,7 @@ async def test_cancelled_transport_releases_lease_after_inflight_call_drains(
     call = VisualVerifier(
         project_root,
         VisualVerifierSettings(
-            verifier_provider_id="qwen",
+            verifier_provider_id="local",
             timeout_seconds=90.0,
             independence_scope="model",
             protocol="full_payload_v06",

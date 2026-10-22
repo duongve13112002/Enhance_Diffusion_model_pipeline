@@ -1431,7 +1431,7 @@ def test_count_verified_loads_with_a_bound_passing_report_of_the_route(
         report_sha256=report_digest(report),
         route_sha256=report.route_sha256,
         route_kind="vlm",
-        provider_id="qwen",
+        provider_id="local",
         model_id="qwen35-2b",
         kinds=(
             QualifiedKind("total", KIND_REVISIONS["total"], 3),

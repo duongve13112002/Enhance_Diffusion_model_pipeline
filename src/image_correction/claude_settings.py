@@ -27,12 +27,13 @@ from pydantic import (
 
 from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND, CallLimit, admits, fits_within
 from image_correction.sqlite_driver import SqlitePolicy
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 
 # Artifact-bound SDK identity verified before every dispatch.
 CLAUDE_SDK_VERSION = "1.12.1"
 CLAUDE_RUNTIME_REVISION = "anthropic-1.12.1"
 # Protocol-bound canonical provider lineage, shared by every Claude role/model.
-CLAUDE_PROVIDER_ID = "claude-api"
+CLAUDE_PROVIDER_ID = PROVIDER_CLAUDE
 # Evaluation roles (decision 189): lifetime budgets bound into the ledger budget hash.
 ClaudeRole = Literal["planner", "audit", "verification"]
 CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")

@@ -22,6 +22,7 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 
 if TYPE_CHECKING:
     from image_correction.verification_contracts import VerificationReport
@@ -304,7 +305,7 @@ class ClaudeVisualEscalation:
         if not controller.allows("verification"):
             raise ValueError("Claude verification escalation is not enabled by the profile")
         if (
-            settings.verifier_provider_id != "claude-api"
+            settings.verifier_provider_id != PROVIDER_CLAUDE
             or settings.verifier_model_id != controller.model_id
         ):
             raise ValueError("Claude escalation verifier identity mismatch")

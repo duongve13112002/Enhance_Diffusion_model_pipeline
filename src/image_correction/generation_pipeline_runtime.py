@@ -46,7 +46,6 @@ from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.call_limits import admits
 from image_correction.claude_call_ledger import ClaudeCallLedger
-from image_correction.claude_settings import CLAUDE_PROVIDER_ID
 from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.config import (
     GenerationPipelineSettings,
@@ -176,7 +175,9 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
 )
 from image_correction.route_a_evidence import RouteAPick
+from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
 from image_correction.visual_verifier import VisualVerifier
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
@@ -1312,7 +1313,12 @@ def build_production_stages(
     vision = settings.require_vision()
     # R3-GEN-VERIFIER-SELECT: the profile's ``verification.provider_id`` picks the one route;
     # there is no implicit selection and no fallback to the other.
-    cloud_verifier = settings.verification.provider_id == CLAUDE_PROVIDER_ID
+    # Allowlist dispatch (R3-VLM-NEUTRAL R0): a provider the table does not name composes nothing,
+    # so it can never fall into the local Qwen branch below by not being Claude.
+    provider_rule = configured_verifier_rule(settings.verification.provider_id)
+    if provider_rule is None:
+        raise StageFailureError("verifier_provider_unsupported")
+    cloud_verifier = provider_rule.cloud
     if vision.deployment_mode == "managed_local":
         if managed is None:
             raise StageFailureError("managed_pool_missing")
@@ -1446,67 +1452,30 @@ def concept_selection_stage_from_settings(
     None when the block is absent (route A off: nothing is composed, read or sent). Inert: no
     credential is read and nothing is sent here; a profile that does not admit the arm role, or a
     missing shared ledger, fails the composition (never a silent skip, never an unwindowed path).
-    The provider is the profile's (decision 450): ``claude-api`` composes the metered arm,
-    ``vlm-role`` leases the profile's own VLM role (``managed_clients`` is the shared managed
-    pool of the planner when that role is managed).
+    The provider is the profile's (decisions 450, 456), composed through the registry
+    (``vlm_providers``): ``claude`` composes the metered arm, ``local`` leases the profile's own
+    VLM role (``managed_clients`` is the shared managed pool of the planner when that role is
+    managed). A family without an adapter is refused by name, never served by another one.
     """
 
-    from image_correction.claude_arm_manifest import load_arm_job_manifest
     from image_correction.claude_capabilities import ClaudeSetupError
-    from image_correction.claude_client import official_claude_client
-    from image_correction.claude_escalation import escalation_controller_from_settings
-    from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE, ArmLimits
-    from image_correction.concept_selection_schema import PROVIDER_CLAUDE
-    from image_correction.route_a_provider import (
-        ClaudeSelectionProvider,
-        vlm_role_provider_from_settings,
-    )
-    from image_correction.route_a_reply_capture import capturing_client_factory
+    from image_correction.route_a_provider import route_a_provider_from_registry
 
     settings = resolved.settings
     pipeline = settings.generation_pipeline
-    claude = settings.claude
     selection = None if pipeline is None else pipeline.retrieval.concept_selection
     if pipeline is None or selection is None:
         return None
     if pipeline.retrieval.knowledge is None:
         raise ClaudeSetupError("the route-A concept pick needs the knowledge client")
-    provider: SelectionProvider | None = None
-    controller = None
-    if selection.provider_id != PROVIDER_CLAUDE:
-        provider = vlm_role_provider_from_settings(
-            resolved, selection, managed_clients=managed_clients
+    if selection.provider_id == PROVIDER_CLAUDE and (settings.claude is None or ledger is None):
+        raise ClaudeSetupError(
+            "the route-A concept pick needs the Claude profile, its ledger and the knowledge client"
         )
-    else:
-        if claude is None or ledger is None:
-            raise ClaudeSetupError(
-                "the route-A concept pick needs the Claude profile, its ledger and the "
-                "knowledge client"
-            )
-        # The wrapper keeps the raw reply of a failed call for the evidence
-        # (route_a_reply_capture); the client itself, the transport and the ledger are the ones
-        # every Claude role uses.
-        controller = escalation_controller_from_settings(
-            resolved,
-            CLAUDE_CONCEPT_SELECT_ROLE,
-            client_factory=capturing_client_factory(official_claude_client, claude.model_id),
-            ledger=ledger,
-        )
-        if controller is None:
-            raise ClaudeSetupError("the route-A concept pick is not enabled by the profile")
-
     pools = pool_client if pool_client is not None else concept_pool_client_factory(resolved)
-    if provider is None:
-        assert claude is not None and controller is not None
-        provider = ClaudeSelectionProvider(
-            settings=selection,
-            controller=controller,
-            manifest=load_arm_job_manifest(
-                resolved.project_paths,
-                claude.escalation.primary_vlm_arm,
-                ArmLimits.of(claude),
-            ),
-        )
+    provider: SelectionProvider = route_a_provider_from_registry(
+        resolved, selection, managed_clients=managed_clients, ledger=ledger
+    )
     if observe is not None:
         provider = observe(provider)
     return ConceptSelectionStage(settings=selection, provider=provider, pool_client=pools)
@@ -1568,12 +1537,19 @@ def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountG
             qualification = verified_route(resolved.settings, resolved.project_paths)
         except CountQualificationError as error:
             raise StageFailureError("count_qualification_refused") from error
+    verification = resolved.settings.verification
     return GenerationCountGate(
         enforcement=block.enforcement.generation,
         route=block.route,
         qualification=qualification,
-        # Decision 309: the primary Claude arm's verification never attests a count on its own.
-        verifier_may_attest=resolved.settings.verification.provider_id != CLAUDE_PROVIDER_ID,
+        # Decision 309: the committed primary Claude arm's verification never attests a count on
+        # its own. Allowlist, not deny-list: a provider the table does not know, or the profile's
+        # ``verification.attesting_providers`` does not list, attests nothing (decision 457).
+        verifier_may_attest=verifier_may_attest(
+            verification.provider_id, verification.attesting_providers
+        ),
+        primary_claude_arm=verification.provider_id == PROVIDER_CLAUDE,
+        attesting_providers=verification.attesting_providers,
     )
 
 

@@ -124,7 +124,7 @@ def build(
         original=env(text),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(body),
-        extraction_method=ExtractionMethod.QWEN,
+        extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=units,
@@ -892,7 +892,7 @@ def test_rep_refused_repair_is_recorded_and_the_first_ledger_stands(tmp_path: Pa
 
 
 def test_cfg_primary_repair_attempts_are_validated() -> None:
-    provider = ScriptedProvider(PlannerProviderKind.QWEN, [])
+    provider = ScriptedProvider(PlannerProviderKind.LOCAL, [])
     with pytest.raises(ValueError, match="apply only to a Claude or Gemini primary"):
         planner_service(provider, repair=1)
     claude = SimpleNamespace(descriptor=claude_planner_descriptor("claude-haiku-5-5"))

@@ -1222,6 +1222,72 @@ def test_executor_refuses_identity_drift_and_changed_controls(
         executor.execute(replace(context, cancel_requested=lambda: True))
 
 
+def _revalidation_case(project_tmp: Path, **verification: Any) -> tuple[Any, Any, Any]:
+    """The route executor of the example profile, with its verification block drifted.
+
+    ``model_copy`` skips the load-time validation that would refuse the value, which is the state
+    the run-time allowlist of ``_revalidate`` must also refuse (labelled double of drift).
+    """
+
+    resolved = resolved_for(project_tmp, "http://127.0.0.1:9/v1")
+    capabilities = _load_route_capabilities(resolved, ROUTE)
+    config = _openai_images_route_config(resolved, ROUTE)
+    registry = Registry(capabilities)
+    counter = counter_for(config)
+    assert counter is not None
+    executor = OpenAIImagesCorrectionRouteExecutor(
+        resolved=resolved,
+        service_id=ROUTE,
+        capabilities=capabilities,
+        config=config,
+        registry=registry,
+        runtime_loader=lambda: Runtime(registry),
+        technical_profile=technical_profiles_from_runtime(resolved)[ROUTE],
+        sam_client_factory=lambda: None,
+        credential_provider=lambda: DUMMY_KEY,
+        prompt_token_counter=counter,
+    )
+    drifted = resolved.settings.verification.model_copy(update=verification)
+    executor._resolved = replace(
+        resolved, settings=resolved.settings.model_copy(update={"verification": drifted})
+    )
+    return executor, registry.for_job_route("job-a", ROUTE), registry
+
+
+@pytest.mark.parametrize(
+    "provider", ["gemini", "qwen", "claude-api", "vlm-role", "Local", "local ", ""]
+)
+def test_revalidation_refuses_a_verifier_provider_that_drifted_off_the_table(
+    project_tmp: Path, provider: str
+) -> None:
+    # A retired spelling is a stored-record spelling: the profile's value must be a current id.
+    executor, authorization, registry = _revalidation_case(project_tmp, provider_id=provider)
+
+    with pytest.raises(OpenAIImagesCorrectionRouteError, match="Verification provider"):
+        executor._revalidate(authorization, source_sha256=hashlib.sha256(SOURCE).hexdigest())
+    assert registry.validations == 0
+
+
+def test_revalidation_refuses_a_cloud_verifier_when_the_request_policy_forbids_cloud(
+    project_tmp: Path,
+) -> None:
+    executor, authorization, registry = _revalidation_case(project_tmp, provider_id="claude")
+    assert authorization.support_request.policy.allow_cloud is False
+
+    with pytest.raises(OpenAIImagesCorrectionRouteError, match="forbids cloud verification"):
+        executor._revalidate(authorization, source_sha256=hashlib.sha256(SOURCE).hexdigest())
+    assert registry.validations == 0
+
+
+def test_revalidation_passes_the_local_verifier_with_cloud_forbidden(project_tmp: Path) -> None:
+    executor, authorization, registry = _revalidation_case(project_tmp, provider_id="local")
+
+    reviewed = executor._revalidate(authorization, source_sha256=hashlib.sha256(SOURCE).hexdigest())
+
+    assert reviewed == SOURCE
+    assert registry.validations == 1
+
+
 def test_transport_gate_and_owned_call_are_bounded_and_idempotent() -> None:
     gate = _TransportGate(2)
     assert gate.acquire(deadline=time.monotonic() + 1, cancelled=lambda: False)

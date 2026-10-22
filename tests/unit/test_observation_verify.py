@@ -201,7 +201,7 @@ def test_no_spoon_maps_absence_to_satisfied_and_presence_to_violated(
 
 def _observation_settings(**changes: Any) -> VisualVerifierSettings:
     return VisualVerifierSettings(
-        verifier_provider_id="qwen",
+        verifier_provider_id="local",
         timeout_seconds=90.0,
         independence_scope="model",
         protocol="observation_first_v1",
@@ -267,7 +267,7 @@ def test_verification_protocol_is_explicit_validated_and_overridable(project_roo
     with pytest.raises(ValidationError):
         VisualVerifierSettings(  # type: ignore[call-arg]
             independence_scope="model",
-            verifier_provider_id="qwen",
+            verifier_provider_id="local",
             verifier_model_id="qwen-model",
             timeout_seconds=90.0,
         )

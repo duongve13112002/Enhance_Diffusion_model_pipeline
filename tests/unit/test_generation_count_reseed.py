@@ -115,7 +115,9 @@ def count_miss(below: int) -> ScriptedTransport:
     return ScriptedTransport(per_call=per_call)
 
 
-VERIFIER_STATUS_GATE = GenerationCountGate(enforcement="verifier_status", route="vlm")
+VERIFIER_STATUS_GATE = GenerationCountGate(
+    enforcement="verifier_status", route="vlm", attesting_providers=("local",)
+)
 
 
 async def run(

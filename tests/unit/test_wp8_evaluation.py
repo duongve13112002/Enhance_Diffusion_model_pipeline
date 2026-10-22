@@ -29,7 +29,7 @@ from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
 from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -1797,7 +1797,7 @@ def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, 
     ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
     attempts = tuple(
         PlannerAttemptEvidence(
-            provider_id=QWEN_PLANNER_PROVIDER_ID if proof != "bad_provider" else "other",
+            provider_id=LOCAL_PLANNER_PROVIDER_ID if proof != "bad_provider" else "other",
             model_id=QWEN_MODEL,
             attempt=kind,
             outcome=PlannerAttemptOutcome.SCHEMA_FAILURE,
@@ -1852,8 +1852,8 @@ def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, 
                     "requirements": [{"segment": 0, "kind": "entity", "excerpt": "cup"}],
                 }
             ),
-            extraction_method=ExtractionMethod.QWEN,
-            provider_id=QWEN_PLANNER_PROVIDER_ID,
+            extraction_method=ExtractionMethod.LOCAL,
+            provider_id=LOCAL_PLANNER_PROVIDER_ID,
             attempts=attempts,
             max_atomic_excerpt_units=4,
             min_blocking_uncovered_run_units=1,

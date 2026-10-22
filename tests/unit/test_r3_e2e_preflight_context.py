@@ -56,7 +56,7 @@ def sha(text: str) -> str:
 def profile_for(**changes: Any) -> pf.ProfileView:
     base = {"prompt_id": R2, "prompt_sha256": R2_SHA, "order_policy": "score_desc"}
     selection = selection_settings(**{"context_mode": "keyword_sentence", **base, **changes})
-    return pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", ARM, route_profile(selection))
+    return pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", ARM, route_profile(selection))
 
 
 PROFILE_CTX = profile_for()
@@ -200,6 +200,8 @@ def test_a_version_one_block_passes_only_for_a_profile_that_ran_the_old_way(
     for row in v1["keywords"]:
         for key in ("pool_rank", "rank_score", "context"):
             del row[key]
+    # A version-1 writer spelled the provider before the rename (decision 456).
+    v1["provider_id"] = {"claude": "claude-api", "local": "vlm-role"}[v1["provider_id"]]
     assert parse_record(v1).record_version == "1"  # type: ignore[union-attr]
 
     assert check(v1, tmp_path / "a", profile=PROFILE_ON) == "pass"

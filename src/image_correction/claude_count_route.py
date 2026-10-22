@@ -41,6 +41,7 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 
 if TYPE_CHECKING:
     from image_correction.claude_call_ledger import ClaudeCallLedger
@@ -134,7 +135,7 @@ def claude_count_verifier_settings(settings: RuntimeSettings) -> VisualVerifierS
         raise ValueError("the claude count counter is not configured")
     return VisualVerifierSettings(
         independence_scope=settings.verification.independence_scope,
-        verifier_provider_id="claude-api",
+        verifier_provider_id=PROVIDER_CLAUDE,
         verifier_model_id=block.claude.model_id,
         verifier_runtime_revision=verified_claude_runtime_revision(),
         protocol=CLAUDE_COUNT_PROTOCOL,
@@ -172,7 +173,7 @@ class ClaudeCountReader:
         if not valid_limit(max_calls_per_job):
             raise ValueError("the Claude count per-job cap must be a positive integer or null")
         if (
-            settings.verifier_provider_id != "claude-api"
+            settings.verifier_provider_id != PROVIDER_CLAUDE
             or settings.verifier_model_id != controller.model_id
             or settings.protocol != CLAUDE_COUNT_PROTOCOL
         ):

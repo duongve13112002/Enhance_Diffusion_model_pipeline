@@ -68,7 +68,8 @@ def verification_settings(scope: str = "model", **overrides: object) -> dict[str
     """Return an explicit test-owned ``verification`` block: the Qwen self-check."""
 
     block: dict[str, object] = {
-        "provider_id": "qwen",
+        "provider_id": "local",
+        "attesting_providers": ["local"],
         "model_id": APPROVED_QWEN_MODEL_ID,
         "protocol": "observation_first_v1",
         "timeout_seconds": 120.0,

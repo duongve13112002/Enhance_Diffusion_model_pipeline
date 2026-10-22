@@ -145,7 +145,7 @@ from image_correction.region_replan import RegionCheckError, RegionVerdict, hint
 from image_correction.region_scope import edit_has_support_in_mask
 from image_correction.requirement_ledger import (
     LEDGER_CONTRACT_VERSION,
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     LedgerStatus,
     PlannerAttemptEvidence,
@@ -219,6 +219,7 @@ from image_correction.support_preview import (
     validate_frozen_preview,
 )
 from image_correction.visual_composition import ReviewedVisualContext
+from image_correction.vlm_provider_ids import same_stored_identity
 from image_correction.vlm_selection import configured_planner_identity, is_configured_planner_model
 
 # Safety-bound: the only project-local roots an operator file may name for reviewed
@@ -432,7 +433,7 @@ def preview_reviewed_support(
         raise OperatorReviewError("support preview plan differs from durable request")
     lineage_record = _lineage_record(composition, packet.job_id)
     source = PlannerEvidenceSource.QWEN_LIVE
-    provider: str = QWEN_PLANNER_PROVIDER_ID
+    provider: str = LOCAL_PLANNER_PROVIDER_ID
     model = configured_planner_identity(resolved)[1]
     if lineage_record is not None:
         lineage = decode_lineage(
@@ -573,7 +574,7 @@ def check_plan_region(
                 replay_id="region-" + plan_sha256[:24],
                 plan_id="plan-" + plan_sha256[:24],
                 evidence_source=PlannerEvidenceSource.QWEN_LIVE,
-                planner_provider_id=QWEN_PLANNER_PROVIDER_ID,
+                planner_provider_id=LOCAL_PLANNER_PROVIDER_ID,
                 planner_model_id=configured_planner_identity(resolved)[1],
                 prompt_revision="V06",
                 prompt_sha256=hashlib.sha256(request.original_prompt.encode()).hexdigest(),
@@ -1017,7 +1018,7 @@ def propose_relation_envelope(
     # Same planner identity derivation as the support preview; the replay is local
     # review data and is never stored or registered.
     evidence_source = PlannerEvidenceSource.QWEN_LIVE
-    provider: str = QWEN_PLANNER_PROVIDER_ID
+    provider: str = LOCAL_PLANNER_PROVIDER_ID
     model = configured_planner_identity(resolved)[1]
     lineage_record = _lineage_record(composition, packet.job_id)
     if lineage_record is not None:
@@ -1437,7 +1438,7 @@ def register_human_reviewed_plan(
         else:
             _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
         evidence_source = PlannerEvidenceSource.QWEN_LIVE
-        planner_provider_id: str = QWEN_PLANNER_PROVIDER_ID
+        planner_provider_id: str = LOCAL_PLANNER_PROVIDER_ID
         planner_model_id = configured_planner_identity(resolved)[1]
         reference_images: dict[str, ReferenceImageEvidence] = {}
     else:
@@ -2282,7 +2283,7 @@ def fork_reviewed_child(
     if ledger is None:
         raise OperatorReviewError("ledger_replacement_required")
     if packet.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT and (
-        packet.planner_provider_id != QWEN_PLANNER_PROVIDER_ID
+        not same_stored_identity(packet.planner_provider_id, LOCAL_PLANNER_PROVIDER_ID)
         or packet.planner_model_id != configured_planner_identity(resolved)[1]
     ):
         raise OperatorReviewError("an unchanged Qwen fork must name the configured Qwen identity")
