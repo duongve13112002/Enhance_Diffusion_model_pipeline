@@ -165,7 +165,7 @@ Trade-off for the PM: a key prefix followed by 8+ token characters of plain word
 
 ## PM acceptance (2026-10-22, decision 130 after two review rounds)
 
-- **Fix round 2 was not re-reviewed.** Two review rounds were used (the first review plus delta 1). The PM replayed the delta reviewer's leak probes on the final bytes with `.tmp/pm-scripts/probe_q2p_fix2.py`:
+- **Fix round 2 was not re-reviewed.** Two review rounds were used (the first review plus delta 1). The PM replayed the delta reviewer's leak probes on the final bytes using a one-off PM probe script, deleted after use (decision 109). It ran `redact` on the reviewer's exact inputs:
   - 12 invisible-gap forms and 4 short or digit-free split keys: 0 leaks.
   - 4 prose controls: all kept.
 - **Residual, accepted as fail-closed:** a `sk-ant-` prefix followed by 8 or more characters of plain words blanks the whole excerpt. No stricter prose discriminator is added, because over-redaction loses only diagnostic text and never leaks.
