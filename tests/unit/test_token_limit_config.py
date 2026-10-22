@@ -117,7 +117,14 @@ def test_enhancer_output_limit_override_and_refusals() -> None:
     assert configured.vlm is not None
     assert configured.vlm.enhancement.max_output_tokens == 1_024
 
-    for invalid in (0, 65_537, True, 8_192.0, None):
+    # Decision 315: no source ceiling; a value above the former 65,536 bound loads.
+    payload = _payload("configs/dev.yaml")
+    payload["vlm"]["enhancement"]["max_output_tokens"] = 65_537
+    above = RuntimeSettings.model_validate(payload)
+    assert above.vlm is not None
+    assert above.vlm.enhancement.max_output_tokens == 65_537
+
+    for invalid in (0, -1, True, 8_192.0, None):
         payload = _payload("configs/dev.yaml")
         payload["vlm"]["enhancement"]["max_output_tokens"] = invalid
         with pytest.raises(ValueError):
@@ -156,7 +163,14 @@ def test_gemini_planner_fallback_output_limit_override_and_refusals() -> None:
     assert configured.requirement_planner is not None
     assert configured.requirement_planner.gemini_fallback.max_output_tokens == 4_096
 
-    for invalid in (0, 65_537, True, 8_192.0, None):
+    # Decision 315: no source ceiling; a value above the former 65,536 bound loads.
+    payload = _payload("configs/dev.yaml")
+    payload["requirement_planner"]["gemini_fallback"]["max_output_tokens"] = 65_537
+    above = RuntimeSettings.model_validate(payload)
+    assert above.requirement_planner is not None
+    assert above.requirement_planner.gemini_fallback.max_output_tokens == 65_537
+
+    for invalid in (0, -1, True, 8_192.0, None):
         payload = _payload("configs/dev.yaml")
         payload["requirement_planner"]["gemini_fallback"]["max_output_tokens"] = invalid
         with pytest.raises(ValueError):

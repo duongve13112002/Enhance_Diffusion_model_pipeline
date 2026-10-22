@@ -184,6 +184,7 @@ from image_correction.reviewed_plan_lineage import (
     lineage_sha256,
     semantic_content_sha256,
 )
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamCandidate, SamProvenance
 from image_correction.support_assembly import (
     CandidateApproval,
@@ -1512,8 +1513,6 @@ def register_human_reviewed_plan(
         chain=job_chain,
     )
     support_timeout = correction.service.support_timeout_seconds
-    if support_timeout > 600:
-        raise OperatorReviewError("support timeout exceeds the support contract limit")
     support = SupportAssemblyRequest(
         job_id=decision.job_id,
         source_image_id=request.source_image_id,
@@ -3027,7 +3026,7 @@ def _load_reference_bundle(
             path, approved_directories=_PACKET_DIRECTORIES, require_exists=True
         )
         with resolved_path.open("rb") as stream:
-            payload = stream.read(maximum + 1)
+            payload = read_at_most(stream, maximum + 1)
     except (OSError, ValueError) as error:
         raise OperatorReviewError("reviewed reference bundle is unavailable") from error
     if not payload or len(payload) > maximum:
@@ -3070,7 +3069,7 @@ def _load_reference_images(
                 require_exists=True,
             )
             with path.open("rb") as stream:
-                data = stream.read(service.max_image_bytes + 1)
+                data = read_at_most(stream, service.max_image_bytes + 1)
         except (OSError, ValueError) as error:
             raise OperatorReviewError("reviewed reference image is unavailable") from error
         if not data or len(data) > service.max_image_bytes:
@@ -3264,7 +3263,7 @@ def _verify_planner_receipt(
         if artifact_path.parent != response_directory:
             raise OperatorReviewError("Qwen audit artifact is outside the reviewed run")
         with artifact_path.open("rb") as stream:
-            raw = stream.read(vision.max_response_bytes + 1)
+            raw = read_at_most(stream, vision.max_response_bytes + 1)
     except (OSError, ValueError) as error:
         raise OperatorReviewError("Qwen audit artifact is unavailable") from error
     if (

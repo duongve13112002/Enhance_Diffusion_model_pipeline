@@ -3,7 +3,7 @@
 ``ClaudeStageClient.complete`` discards the reply text and the cause when it ends a call as
 ``RESPONSE_FAILURE``. That file is hashed into the implementation digests of other qualification
 reports, so it stays untouched: the route-A composition passes the client a factory that wraps the
-SDK client, and the wrapper reads the raw message ``messages.create`` returns, before the client
+SDK client, and the wrapper reads the raw message the SDK's create call returns, before the client
 looks at it. The result goes to the ``ReplyCapture`` the calling task opened (a context variable, so
 concurrent calls never mix); a call outside ``capturing()`` records nothing.
 

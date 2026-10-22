@@ -93,8 +93,8 @@ class GeminiCandidateEvidence(_EvidenceModel):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     byte_count: StrictInt = Field(ge=1)
     media_type: Literal["image/jpeg"]
-    width: StrictInt = Field(ge=1, le=32_768)
-    height: StrictInt = Field(ge=1, le=32_768)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
     output_file: str = Field(pattern=r"^candidate-[a-z][a-z0-9-]{0,127}\.jpg$")
     raw_candidate_retained: Literal[True]
     client_postprocessing: Literal["none"]
@@ -212,7 +212,7 @@ class GeminiLiveQualificationReport(_EvidenceModel):
     )
     overlap_case_ids: tuple[str, str]
     ab_case_ids: tuple[str, str] | None
-    provider_overlap_seconds: StrictFloat = Field(ge=0, le=600)
+    provider_overlap_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
     clients_created: StrictInt = Field(ge=2, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     clients_closed: StrictBool
     retries: Literal[0]
@@ -851,6 +851,7 @@ def _implementation_sha256() -> str:
         "gemini_call_ledger.py",
         "gemini_models.py",
         "json_depth.py",
+        "wait_limits.py",
         "reference_prompt_compiler.py",
         "contracts.py",
         "image_headers.py",

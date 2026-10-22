@@ -18,6 +18,7 @@ from typing import Any, BinaryIO, cast
 from uuid import uuid4
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .auto_reference_access import AutomaticReferenceImage
 from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
@@ -983,7 +984,7 @@ class EditorProcessAdapter:
     def _keep_resident(self, report: WorkerResidencyReport | None) -> None:
         with self._state_lock:
             if self._io_thread is not None:
-                self._io_thread.join(timeout=self.config.kill_seconds)
+                self._io_thread.join(timeout=bounded_wait(self.config.kill_seconds))
                 if self._io_thread.is_alive():
                     raise LocalEditorError("cleanup_failed", "Editor IPC worker did not exit.")
                 self._io_thread = None
@@ -1225,7 +1226,7 @@ class EditorProcessAdapter:
                             with suppress(OSError, ValueError):
                                 process.stdin.close()
                         with suppress(subprocess.TimeoutExpired):
-                            process.wait(timeout=self.config.shutdown_seconds)
+                            process.wait(timeout=bounded_wait(self.config.shutdown_seconds))
                     if isinstance(process, LinuxOwnedProcess):
                         self._escalated = process.poll() is None
                         process.stop()
@@ -1240,11 +1241,11 @@ class EditorProcessAdapter:
                         else:
                             process.terminate()
                         try:
-                            process.wait(timeout=self.config.kill_seconds)
+                            process.wait(timeout=bounded_wait(self.config.kill_seconds))
                         except subprocess.TimeoutExpired:
                             process.kill()
-                            process.wait(timeout=self.config.kill_seconds)
-                    self._exit_code = process.wait(timeout=self.config.kill_seconds)
+                            process.wait(timeout=bounded_wait(self.config.kill_seconds))
+                    self._exit_code = process.wait(timeout=bounded_wait(self.config.kill_seconds))
                     if not self._reaped:
                         self._generations_reaped += 1
                     self._reaped = True
@@ -1254,7 +1255,7 @@ class EditorProcessAdapter:
                     self._job.close()
                     self._job = None
                 if self._io_thread is not None:
-                    self._io_thread.join(timeout=self.config.kill_seconds)
+                    self._io_thread.join(timeout=bounded_wait(self.config.kill_seconds))
                     if self._io_thread.is_alive():
                         raise RuntimeError("editor IPC thread did not stop")
                     self._io_thread = None

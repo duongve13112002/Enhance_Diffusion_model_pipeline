@@ -92,6 +92,7 @@ from image_correction.service_signal_front import (
     merged_active,
     with_signal_front,
 )
+from image_correction.wait_limits import bounded_int32, bounded_wait
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
@@ -135,7 +136,7 @@ class EmbeddingHttpRequest(BaseModel):
     messages: list[Any] | None = None
     model: str = Field(min_length=1, max_length=256)
     encoding_format: Literal["float", "base64"] = "float"
-    dimensions: StrictInt | None = Field(default=None, ge=1, le=65_536)
+    dimensions: StrictInt | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def require_one_input_form(self) -> EmbeddingHttpRequest:
@@ -746,12 +747,14 @@ def serve_managed_embedding_service(
             host=_required(api.bind_host),
             port=_required(api.port),
             workers=LISTENER_SERVER_WORKERS,
-            backlog=_required(api.server_backlog),
+            backlog=bounded_int32(_required(api.server_backlog)),
             # No ``limit_concurrency``: uvicorn counts idle keep-alive connections against it
             # and answers plain-text 503 on the signal routes of a saturated service (N037);
             # the boundary middleware bounds requests.
-            timeout_keep_alive=_required(api.keep_alive_timeout_seconds),
-            timeout_graceful_shutdown=_required(api.server_graceful_shutdown_seconds),
+            timeout_keep_alive=int(bounded_wait(_required(api.keep_alive_timeout_seconds))),
+            timeout_graceful_shutdown=int(
+                bounded_wait(_required(api.server_graceful_shutdown_seconds))
+            ),
             access_log=_required(api.access_log_enabled),
             server_header=_required(api.server_header_enabled),
             reload=False,

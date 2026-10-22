@@ -380,10 +380,12 @@ def test_include_mode_needs_decision_131_and_a_base_route() -> None:
 def test_local_http_timeout_is_consumed_and_bounded() -> None:
     settings = settings_with(_set("resources.local_http_timeout_seconds", 2.5))
     assert settings.resources.local_http_timeout_seconds == 2.5
-    with pytest.raises(WP8ContractError, match="settings are invalid"):
-        settings_with(_set("resources.local_http_timeout_seconds", 60.5))
-    with pytest.raises(WP8ContractError, match="settings are invalid"):
-        settings_with(_set("resources.local_http_timeout_seconds", 0.0))
+    # No source ceiling: a value above the former 60 s limit is a valid deployment choice.
+    wide = settings_with(_set("resources.local_http_timeout_seconds", 60.5))
+    assert wide.resources.local_http_timeout_seconds == 60.5
+    for refused in (0.0, float("nan"), float("inf")):
+        with pytest.raises(WP8ContractError, match="settings are invalid"):
+            settings_with(_set("resources.local_http_timeout_seconds", refused))
 
 
 def test_non_default_dilation_and_budget_overrides_change_the_sheet(suite: EvaluationSuite) -> None:
@@ -494,7 +496,7 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("generations-2", _set("generation.quality_generations_per_row", 2)),
     ("two-heavy-models", _set("resources.max_resident_heavy_models", 2)),
     ("poll-above-wait", _set("resources.resource_poll_interval_seconds", 301.0)),
-    ("probe-timeout-61", _set("resources.resource_probe_timeout_seconds", 61.0)),
+    ("probe-timeout-nan", _set("resources.resource_probe_timeout_seconds", float("nan"))),
     ("run-root-outside-runs", _set("paths.run_root", "outputs/wp8/{run_id}")),
     ("run-root-no-template", _set("paths.run_root", "runs/r2-editor-comparison/fixed")),
     ("run-root-traversal", _set("paths.run_root", "runs/../{run_id}")),
@@ -553,7 +555,7 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
             {"initial": 0, "placement": 0, "diagnostic": 0, "cancel_probe": 0, "dilation": 0},
         ),
     ),
-    ("local-http-timeout-61", _set("resources.local_http_timeout_seconds", 61.0)),
+    ("local-http-timeout-inf", _set("resources.local_http_timeout_seconds", float("inf"))),
     ("duplicate-case", _set("suite.case_ids.1", "C01")),
     ("w-not-included", _set("suite.reference_variant_case_ids", ["C01", "C15"])),
     ("cloud-supplement", _set("suite.supplement_policy.allow_cloud", True)),

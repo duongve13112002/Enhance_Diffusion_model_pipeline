@@ -72,7 +72,6 @@ from image_correction.count_qualification import (
     read_claim,
     set_digest,
 )
-from image_correction.editor_contracts import MAX_CANDIDATE_IMAGE_BYTES
 from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
 from image_correction.image_generation import GenerationError
 from image_correction.language_tables import configure_language_data_root
@@ -92,7 +91,9 @@ MAX_PLAN_BYTES: Final = 4 * 1024 * 1024
 MAX_MANIFEST_BYTES: Final = 4 * 1024 * 1024
 MAX_CSV_BYTES: Final = 4 * 1024 * 1024
 MAX_PROMPT_CHARACTERS: Final = 2000
-MAX_IMAGE_BYTES: Final = MAX_CANDIDATE_IMAGE_BYTES
+# Test-only read bound for the images this generator writes itself (the editor contract no
+# longer carries a source constant for it).
+MAX_IMAGE_BYTES: Final = 64 * 1024 * 1024
 # Protocol-bound: the largest seed the FLUX listener accepts (profile request.max_seed).
 MAX_SEED: Final = 2**31 - 1
 # Protocol-bound wire columns. The first seven are the user-facing contract (decision 309); the

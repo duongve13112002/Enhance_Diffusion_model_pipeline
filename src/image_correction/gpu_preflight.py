@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, Final, Literal
 
+from image_correction.wait_limits import bounded_wait
+
 from . import model_artifacts
 from .config import ConfigurationError, ResolvedRuntimeSettings, load_runtime_settings
 from .gpu_lease import (
@@ -192,7 +194,7 @@ def query_nvidia_smi(timeout_seconds: float) -> SmiSnapshot:
                 [executable, *arguments, "--format=csv,noheader,nounits"],
                 capture_output=True,
                 text=True,
-                timeout=timeout_seconds,
+                timeout=bounded_wait(timeout_seconds),
                 check=False,
                 env=_smi_environment(),
             )

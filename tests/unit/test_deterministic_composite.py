@@ -18,7 +18,6 @@ from PIL import Image
 
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
-    MAX_INNER_FEATHER_PX,
     NATIVE_ONLY_PRESERVATION,
     CandidateColorMetadata,
     CompositeCode,
@@ -189,7 +188,9 @@ def test_band_weights_ramp_and_do_not_treat_the_canvas_border_as_a_seam() -> Non
     assert [weights.getpixel((0, y)) for y in range(6)] == [255] * 6
     assert band_weights(image, 0).getpixel((7, 3)) == 255
     with pytest.raises(ValueError, match="feather"):
-        band_weights(image, MAX_INNER_FEATHER_PX + 1)
+        band_weights(image, -1)
+    # No source ceiling: a width past the former 64-pixel limit is a valid band (all-opaque here).
+    assert band_weights(image, 65).getpixel((7, 3)) in range(256)
 
 
 def test_jpeg_source_and_rgba_source_are_compared_on_canonical_rgba8() -> None:
@@ -672,7 +673,10 @@ def test_strategy_validation_is_explicit() -> None:
     with pytest.raises(ValueError, match="every integer"):
         replace(_strategy(), inner_feather_px=True)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="feather"):
-        replace(_strategy(), inner_feather_px=MAX_INNER_FEATHER_PX + 1)
+        replace(_strategy(), inner_feather_px=-1)
+    # The former 64-pixel source ceiling is gone; the cost bound is the pass budget.
+    wide = replace(_strategy(feather_budget=1 << 62), inner_feather_px=65)
+    assert wide.inner_feather_px == 65
     with pytest.raises(ValueError, match="compression"):
         replace(_strategy(), png_compress_level=10)
     with pytest.raises(ValueError, match="positive"):

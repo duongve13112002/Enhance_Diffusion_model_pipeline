@@ -218,20 +218,21 @@ class PromptEnhancementSettings(SelectionModel):
     # configured role rewrites the prompt and the R-187 ledger check must pass.
     mode: EnhancementMode
     verify_caller_supplied: StrictBool
-    # Safety-bound ceilings: one rewrite call, one ledger-extraction call, no repair.
+    # Artifact-bound (R3-CEILING-SWEEP Q3): the selection flow makes one rewrite call and one
+    # ledger-extraction call and has no repair loop; a larger count needs a new flow.
     calls_per_request: StrictInt = Field(ge=1, le=1)
     verification_calls_per_request: StrictInt = Field(ge=1, le=1)
     # One call; the whole enhancement (all calls) must fit timeout_seconds.
-    call_timeout_seconds: StrictFloat = Field(gt=0, le=600)
-    timeout_seconds: StrictFloat = Field(gt=0, le=1800)
+    call_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Slack inside timeout_seconds beyond startup and the calls (cold-start jitter, scheduling).
     # Required when a generation profile enhances with the VLM (RuntimeSettings validates the
     # budget); absent in profiles that never use it, so their digests do not change.
     deadline_margin_seconds: StrictFloat | None = Field(
-        default=None, gt=0, le=600, exclude_if=lambda value: value is None
+        default=None, gt=0, exclude_if=lambda value: value is None, allow_inf_nan=False
     )
     # Completion budget of every call of the enhancer role, ledger extraction included.
-    max_output_tokens: StrictInt = Field(ge=1, le=65536)
+    max_output_tokens: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod

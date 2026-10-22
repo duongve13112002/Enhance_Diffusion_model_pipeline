@@ -423,15 +423,16 @@ async def test_huge_integer_vector_is_a_bounded_protocol_failure() -> None:
 
 
 @pytest.mark.asyncio
-async def test_dynamic_dimensions_still_enforce_the_protocol_vector_ceiling() -> None:
-    oversized_vector = tuple(0.0 for _ in range(65_537))
+async def test_dynamic_dimensions_have_no_source_ceiling_beyond_the_response_bound() -> None:
+    # R3-CEILING-SWEEP removed the 65_536 dimension ceiling (decision 315): a dynamic-dimension
+    # vector is limited by the profile's response size, not by a constant.
+    long_vector = tuple(0.0 for _ in range(65_537))
     settings = config(dimensions=None, max_response_bytes=1_000_000)
-    transport = FakeTransport(response(indexes=(0,), vectors=(oversized_vector,)))
+    transport = FakeTransport(response(indexes=(0,), vectors=(long_vector,)))
 
-    with pytest.raises(OpenAIEmbeddingError) as caught:
-        await client(transport, settings=settings).embed(("one",))
+    result = await client(transport, settings=settings).embed(("one",))
 
-    assert caught.value.code == "embedding_dimension_mismatch"
+    assert result.vectors == (long_vector,)
 
 
 @pytest.mark.asyncio

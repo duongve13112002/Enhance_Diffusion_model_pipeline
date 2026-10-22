@@ -1659,7 +1659,6 @@ def test_segmentation_rejects_insecure_or_sequential_profiles(
         ({"worker_kill_seconds": 0.0}, None),
         ({"worker_shutdown_seconds": 60.1}, None),
         ({"worker_max_frame_bytes": True}, None),
-        ({"worker_max_frame_bytes": 536_870_913}, None),
         ({"worker_max_frame_bytes": 33_554_431}, None),
         ({}, {"cpu_threads": 0}),
         ({}, {"cpu_threads": True}),
@@ -1870,21 +1869,27 @@ def test_dev_route_order_is_flux_only_and_a_qwen_first_override_loads() -> None:
         RuntimeSettings.model_validate(payload)
 
 
-@pytest.mark.parametrize("seconds", [4800.0, 86400.0, 86400.1])
-def test_correction_job_timeout_matches_api_ceiling(seconds: float) -> None:
+@pytest.mark.parametrize("seconds", [4800.0, 86400.0, 86400.1, 1e9, 1e18])
+def test_correction_job_timeout_has_no_source_ceiling(seconds: float) -> None:
     payload = _profile_payload("configs/dev.yaml")
     correction = payload["correction"]
     assert isinstance(correction, dict)
     service = correction["service"]
     assert isinstance(service, dict)
     service["job_timeout_seconds"] = seconds
-    if seconds <= 86400.0:
-        settings = RuntimeSettings.model_validate(payload)
-        assert settings.correction is not None
-        assert settings.correction.service.job_timeout_seconds == seconds
-    else:
-        with pytest.raises(ValueError, match="job_timeout_seconds"):
-            RuntimeSettings.model_validate(payload)
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.correction is not None
+    assert settings.correction.service.job_timeout_seconds == seconds
+
+
+@pytest.mark.parametrize("seconds", [float("nan"), float("inf"), 0.0, -1.0])
+def test_correction_job_timeout_refuses_non_finite_and_non_positive_values(
+    seconds: float,
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["correction"]["service"]["job_timeout_seconds"] = seconds
+    with pytest.raises(ValueError, match="job_timeout_seconds"):
+        RuntimeSettings.model_validate(payload)
 
 
 def test_correction_profile_rejects_unknown_route_and_undercut_admission() -> None:
@@ -1950,8 +1955,8 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
 
     invalid_values: dict[str, tuple[object, ...]] = {
         "include_source_image": ("false", 0, None),
-        "max_atomic_excerpt_units": (0, 65, True, 4.0),
-        "min_blocking_uncovered_run_units": (0, 65, True, 2.0),
+        "max_atomic_excerpt_units": (0, True, 4.0),
+        "min_blocking_uncovered_run_units": (0, True, 2.0),
         "max_uncovered_unit_fraction": (-0.1, 1.0, True, "0.34"),
         "audit_protocol": ("free_form", "", None),
     }
@@ -2024,7 +2029,7 @@ def test_sam_worker_startup_deadline_is_a_validated_non_default_override(
         (float("inf"), "finite"),
         (True, "finite"),
         (120, "finite"),
-        (481.0, "600 s SAM request contract"),
+        (float("nan"), "finite"),
     ],
 )
 def test_managed_sam_worker_startup_deadline_rejects_missing_or_invalid_values(
@@ -2034,6 +2039,18 @@ def test_managed_sam_worker_startup_deadline_rejects_missing_or_invalid_values(
     payload["segmentation"]["worker_startup_timeout_seconds"] = value
     with pytest.raises(ValueError, match=message):
         RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("startup", [481.0, 1e9])
+def test_managed_sam_worker_startup_deadline_has_no_source_ceiling(startup: float) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["segmentation"]["worker_startup_timeout_seconds"] = startup
+    payload["correction"]["service"]["support_timeout_seconds"] = startup + 600.0
+    payload["correction"]["service"]["candidate_timeout_seconds"] = startup + 1_800.0
+    payload["correction"]["service"]["job_timeout_seconds"] = startup * 8 + 86_400.0
+    payload["scaling"]["drain_deadline_seconds"] = int(startup) + 1_800
+    validated = RuntimeSettings.model_validate(payload)
+    assert validated.segmentation.worker_startup_timeout_seconds == startup
 
 
 def test_external_sam_rejects_a_worker_startup_deadline() -> None:
@@ -2070,8 +2087,8 @@ def test_editor_worker_startup_deadline_is_a_validated_non_default_override(
     [
         (None, "worker_startup_timeout_seconds|local execution|explicit"),
         (0.0, "greater than 0"),
-        (float("nan"), "finite|less than or equal to 1800"),
-        (1_801.0, "less than or equal to 1800"),
+        (float("nan"), "finite"),
+        (float("inf"), "finite"),
     ],
 )
 def test_managed_editor_worker_startup_deadline_rejects_missing_or_invalid_values(
@@ -2083,12 +2100,24 @@ def test_managed_editor_worker_startup_deadline_rejects_missing_or_invalid_value
         RuntimeSettings.model_validate(payload)
 
 
-def test_editor_startup_plus_request_deadline_is_bounded() -> None:
+@pytest.mark.parametrize(("request_seconds", "startup"), [(3_000.0, 700.0), (1e9, 1e9)])
+def test_editor_startup_plus_request_deadline_has_no_source_ceiling(
+    request_seconds: float, startup: float
+) -> None:
     payload = _profile_payload("configs/dev.yaml")
-    payload["editor"]["local"]["request_deadline_seconds"] = 3_000.0
-    payload["editor"]["local"]["worker_startup_timeout_seconds"] = 700.0
-    with pytest.raises(ValueError, match="3600"):
+    payload["editor"]["local"]["request_deadline_seconds"] = request_seconds
+    payload["editor"]["local"]["worker_startup_timeout_seconds"] = startup
+    _mirror_dev_local(payload)
+    # The editor itself accepts the sum; the only refusal left is the cross-field relation that
+    # an Images Edit binding must outlast its managed editor (a profile value, not a source cap).
+    with pytest.raises(ValueError, match="Images Edit binding timeout undercuts"):
         RuntimeSettings.model_validate(payload)
+    route = payload["editor"]["openai_images_routes"]["sdxl-images-edit"]
+    route["request_timeout_seconds"] = request_seconds + startup
+    payload["scaling"]["drain_deadline_seconds"] = int(request_seconds + startup)
+    local = RuntimeSettings.model_validate(payload).editor.local
+    assert local is not None
+    assert local.end_to_end_deadline_seconds == request_seconds + startup
 
 
 def test_correction_support_stage_must_cover_sam_startup_plus_request() -> None:
@@ -2109,8 +2138,8 @@ def test_correction_candidate_stage_must_cover_a_cold_editor_start() -> None:
 
 
 @settings(max_examples=20)
-@given(seconds=st.floats(min_value=2400.0, max_value=90000.0, allow_nan=False))
-def test_correction_job_timeout_ceiling_property(seconds: float) -> None:
+@given(seconds=st.floats(min_value=2400.0, max_value=1e12, allow_nan=False))
+def test_correction_job_timeout_floor_property(seconds: float) -> None:
     payload = _profile_payload("configs/dev.yaml")
     correction = payload["correction"]
     assert isinstance(correction, dict)
@@ -2124,13 +2153,10 @@ def test_correction_job_timeout_ceiling_property(seconds: float) -> None:
     if seconds < floor:
         with pytest.raises(ValueError, match="job budget must cover planning plus every ordered"):
             RuntimeSettings.model_validate(payload)
-    elif seconds <= 86400.0:
+    else:
         validated = RuntimeSettings.model_validate(payload)
         assert validated.correction is not None
         assert validated.correction.service.job_timeout_seconds == seconds
-    else:
-        with pytest.raises(ValueError, match="job_timeout_seconds"):
-            RuntimeSettings.model_validate(payload)
 
 
 def test_b3_acl_all_tracked_runtime_profiles_still_load(project_root: Path) -> None:

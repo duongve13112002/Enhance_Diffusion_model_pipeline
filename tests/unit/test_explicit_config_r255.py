@@ -103,7 +103,8 @@ def test_a_non_default_segmentation_value_reaches_the_settings() -> None:
         ("instance_threshold", 1.5),
         ("max_queries_per_request", 0),
         ("max_batch_size", 1),
-        ("batch_window_milliseconds", 1_001),
+        ("batch_window_milliseconds", -1),
+        ("batch_window_milliseconds", None),
         ("request_deadline_seconds", 0.0),
     ],
 )
@@ -112,6 +113,15 @@ def test_an_out_of_range_segmentation_value_is_refused(key: str, invalid: object
     data["segmentation"][key] = invalid
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize("milliseconds", [1_001, 60_000, 10**9])
+def test_the_segmentation_batch_window_has_no_source_ceiling(milliseconds: int) -> None:
+    # Decision 315: the window is a deployment choice; its floor and type stay checked above.
+    data = payload()
+    data["segmentation"]["batch_window_milliseconds"] = milliseconds
+    settings = RuntimeSettings.model_validate(data).segmentation
+    assert settings is not None and settings.batch_window_milliseconds == milliseconds
 
 
 @pytest.mark.parametrize("key", EXECUTION_KEYS)
@@ -160,7 +170,9 @@ def test_a_non_default_execution_value_reaches_the_settings() -> None:
     assert (settings.max_edit_rounds, settings.max_extra_vlm_calls) == (1, 5)
 
 
-@pytest.mark.parametrize(("key", "invalid"), [("max_edit_rounds", 0), ("max_edit_rounds", 101)])
+@pytest.mark.parametrize(
+    ("key", "invalid"), [("max_edit_rounds", 0), ("max_edit_rounds", -1), ("max_edit_rounds", None)]
+)
 def test_an_out_of_range_execution_value_is_refused(key: str, invalid: object) -> None:
     data = payload()
     data["execution"][key] = invalid
@@ -168,7 +180,10 @@ def test_an_out_of_range_execution_value_is_refused(key: str, invalid: object) -
         RuntimeSettings.model_validate(data)
 
 
-@pytest.mark.parametrize(("rounds", "accepted"), [(1, True), (100, True), (0, False), (101, False)])
+@pytest.mark.parametrize(
+    ("rounds", "accepted"),
+    [(1, True), (100, True), (101, True), (10**6, True), (0, False), (-1, False)],
+)
 def test_execution_settings_bound_the_edit_rounds_on_their_own(rounds: int, accepted: bool) -> None:
     if accepted:
         assert make_execution_settings(max_edit_rounds=rounds).max_edit_rounds == rounds

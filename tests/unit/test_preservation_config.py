@@ -189,7 +189,7 @@ def test_every_parameter_is_required_explicitly(tmp_path: Path, field: str) -> N
         ("exterior_margin_px", -1),
         ("max_registration_shift_px", float("nan")),
         ("max_registration_shift_px", float("inf")),
-        ("max_registration_shift_px", 65.0),
+        ("max_registration_shift_px", -1.0),
         ("registration_min_overlap_fraction", 0.0),
         ("registration_trim_fraction", 0.5),
         ("colour_fit_max_samples", 10),
@@ -214,6 +214,18 @@ def test_invalid_parameter_values_are_refused(field: str, value: Any) -> None:
     settings["preservation_metric"] = block
     with pytest.raises(ValidationError):
         CorrectionTechnicalVerificationSettings.model_validate(settings)
+
+
+@pytest.mark.parametrize("shift", [65.0, 1_000.0])
+def test_the_registration_shift_has_no_source_ceiling(shift: float) -> None:
+    # Decision 315: the search window is a tuning value of the profile; NaN, inf and negatives
+    # stay refused (rows above).
+    block = _block()
+    block["parameters"]["max_registration_shift_px"] = shift
+    settings = copy.deepcopy(_data()["correction"]["technical_verification"][REPORT_ROUTE])
+    settings["preservation_metric"] = block
+    parsed = CorrectionTechnicalVerificationSettings.model_validate(settings)
+    assert parsed.preservation_metric.parameters.max_registration_shift_px == shift  # type: ignore[union-attr]
 
 
 def test_unknown_metric_id_is_named_as_unsupported() -> None:

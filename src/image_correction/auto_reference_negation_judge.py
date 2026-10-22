@@ -36,6 +36,7 @@ from image_correction.auto_reference_keywords import NEGATION_VERDICTS, Negation
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.qwen_client import OwnedRawResponse, QwenClient, QwenClientError
 from image_correction.requirement_ledger import RequirementLedger
+from image_correction.wait_limits import bounded_wait
 
 # Code-owned prompt template (artifact-bound: its digest is recorded in evidence).
 CORRECTION_NEGATION_JUDGE_TEMPLATE_ID: Final = "correction_negation_judge_v01"
@@ -199,7 +200,7 @@ def run_negation_judgement(
             user_text=user_text,
             owner_run_id=owner_run_id,
             response_schema=response_schema(ids, request_sha256),
-            timeout_seconds=float(timeout_seconds),
+            timeout_seconds=float(bounded_wait(timeout_seconds)),
         )
     except NegationJudgeError as error:
         kept = tuple(item for item in error.replies if _bound(item))[-1:]

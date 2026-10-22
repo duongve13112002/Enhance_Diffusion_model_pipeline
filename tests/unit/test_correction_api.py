@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import io
 import json
+import math
 import threading
 import time
 
@@ -941,9 +942,11 @@ async def test_json_validation_endpoint_redacts_pydantic_input_values() -> None:
     assert marker not in response.text and "credential" not in response.text
 
 
-@pytest.mark.parametrize("seconds", [0.0, 4800.0, 86400.0, 86400.1, float("nan"), float("inf")])
-def test_correction_api_deadline_ceiling(seconds: float) -> None:
-    if seconds in (4800.0, 86400.0):
+@pytest.mark.parametrize(
+    "seconds", [0.0, 4800.0, 86400.0, 86400.1, 1e18, float("nan"), float("inf")]
+)
+def test_correction_api_deadline_limit_has_no_source_ceiling(seconds: float) -> None:
+    if math.isfinite(seconds) and seconds > 0:
         assert (
             make_correction_api_limits(max_deadline_seconds=seconds).max_deadline_seconds == seconds
         )
@@ -961,7 +964,9 @@ def test_correction_api_deadline_ceiling(seconds: float) -> None:
         (4800.0, 4800.0, 200, None),
         (4800.0, 4800.1, 422, "execution_deadline_exceeds_api_policy"),
         (86400.0, 86400.0, 200, None),
-        (86400.0, 86400.1, 422, "reviewed_execution_invalid"),
+        (86400.0, 86400.1, 422, "execution_deadline_exceeds_api_policy"),
+        (1e18, 1e17, 200, None),
+        (1e18, 1e18 * 2, 422, "execution_deadline_exceeds_api_policy"),
     ],
 )
 async def test_reviewed_request_deadline_boundary(
@@ -1000,16 +1005,12 @@ async def test_reviewed_request_deadline_boundary(
         )
         response = await client.post("/v1/reviewed-corrections/execute", files=multipart(item))
     assert schema.status_code == 200
-    assert (
-        schema.json()["execution_envelope"]["properties"]["timeout_seconds"]["maximum"] == 86400.0
-    )
-    assert (
-        ReviewedCorrectionExecutionEnvelope.model_json_schema()["properties"]["timeout_seconds"][
-            "maximum"
-        ]
-        == 86400.0
-    )
-    assert validation.status_code == (200 if seconds <= 86400.0 else 422)
+    # The envelope has a floor only; the deployment's API deadline limit is the ceiling.
+    published = schema.json()["execution_envelope"]["properties"]["timeout_seconds"]
+    assert "maximum" not in published and "exclusiveMaximum" not in published
+    generated = ReviewedCorrectionExecutionEnvelope.model_json_schema()["properties"]
+    assert "maximum" not in generated["timeout_seconds"]
+    assert validation.status_code == 200
     assert response.status_code == status
     assert resolved == ([binding.execution_id] if status == 200 else [])
     assert not heavy_calls
@@ -1023,12 +1024,12 @@ async def test_reviewed_request_deadline_boundary(
 @example(4800.0)
 @example(86400.0)
 @example(86400.1)
-def test_reviewed_timeout_matches_protocol_bound(seconds: float) -> None:
-    """Generated schema invariant, independent of any deployment's smaller cap."""
+def test_reviewed_timeout_accepts_every_finite_positive_value(seconds: float) -> None:
+    """Generated schema invariant: a floor and a finite guard, the deployment owns the ceiling."""
 
     payload = envelope("execution-bound", no_op_work("job-bound")).model_dump(mode="python")
     payload["timeout_seconds"] = seconds
-    if 0 < seconds <= 86400.0:
+    if math.isfinite(seconds) and seconds > 0:
         assert (
             ReviewedCorrectionExecutionEnvelope.model_validate(payload).timeout_seconds == seconds
         )

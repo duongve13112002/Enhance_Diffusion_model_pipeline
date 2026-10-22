@@ -128,11 +128,13 @@ def build_sizing_plan(
     resolution: int,
     sizes: Sequence[tuple[int, int]],
     *,
-    max_side: int,
-    max_pixels: int,
-    max_reference_pixels: int,
+    max_side: int | None,
+    max_pixels: int | None,
+    max_reference_pixels: int | None,
     diagnostic: bool = False,
 ) -> QwenSizingPlan:
+    """Plan the condition sizes; a ``None`` bound is enforced by the caller's route, not here."""
+
     inputs = tuple(sizes)
     if not inputs or any(min(s) <= 0 for s in inputs):
         raise QwenSizingError("invalid_condition_geometry")
@@ -152,19 +154,23 @@ def build_sizing_plan(
     # Default preserves the existing request path. New policies enforce both raw
     # and post-scale bounds; no resource ceiling is raised to fit a request.
     if policy != "runtime_default":
+
+        def too_large(size: tuple[int, int]) -> bool:
+            return min(size) <= 0 or (
+                (max_side is not None and max(size) > max_side)
+                or (max_pixels is not None and size[0] * size[1] > max_pixels)
+            )
+
         for index, (raw, scaled) in enumerate(zip(inputs, expected, strict=True)):
-            if any(
-                min(s) <= 0 or max(s) > max_side or s[0] * s[1] > max_pixels for s in (raw, scaled)
-            ):
+            if any(too_large(s) for s in (raw, scaled)):
                 raise QwenSizingError(
                     "reference_geometry_exceeded" if index else "condition_geometry_exceeded"
                 )
-        if any(
+        if max_reference_pixels is not None and any(
             sum(w * h for w, h in group[1:]) > max_reference_pixels for group in (inputs, expected)
         ):
             raise QwenSizingError("reference_pixel_budget_exceeded")
-        w, h = plan.requested_output_size
-        if max(w, h) > max_side or w * h > max_pixels:
+        if too_large(plan.requested_output_size):
             raise QwenSizingError("condition_geometry_exceeded")
     return plan
 

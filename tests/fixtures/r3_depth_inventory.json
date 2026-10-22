@@ -1289,7 +1289,7 @@
     "function": "_interaction_call.create",
     "parser": "client.aio.interactions.create",
     "ordinal": 1,
-    "call": "client.aio.interactions.create(model=self._settings.model_id, input=wire_blocks, response_format={'type': 'image', 'image_size': f'{self._settings.output_resolution // 1024}K', 'mime_type': 'image/jpeg'}, generation_config={'thinking_level': self._settings.thinking_level}, background=False, store=False, stream=False, timeout=self._settings.timeout_seconds)",
+    "call": "client.aio.interactions.create(model=self._settings.model_id, input=wire_blocks, response_format={'type': 'image', 'image_size': f'{self._settings.output_resolution // 1024}K', 'mime_type': 'image/jpeg'}, generation_config={'thinking_level': self._settings.thinking_level}, background=False, store=False, stream=False, timeout=bounded_wait(self._settings.timeout_seconds))",
     "bounded": false,
     "class": "LIBRARY-INTERNAL",
     "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
@@ -2420,7 +2420,7 @@
     "function": "create_completion",
     "parser": "self._client.chat.completions.create",
     "ordinal": 1,
-    "call": "self._client.chat.completions.create(messages=messages, model=model, timeout=timeout_seconds, n=1, stream=False, response_format=response_format, **fields.sdk_arguments, extra_body=dict(fields.extra_body))",
+    "call": "self._client.chat.completions.create(messages=messages, model=model, timeout=bounded_wait(timeout_seconds), n=1, stream=False, response_format=response_format, **fields.sdk_arguments, extra_body=dict(fields.extra_body))",
     "bounded": false,
     "class": "LIBRARY-INTERNAL",
     "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
@@ -2431,7 +2431,7 @@
     "function": "create_completion",
     "parser": "self._client.chat.completions.create",
     "ordinal": 2,
-    "call": "self._client.chat.completions.create(messages=messages, model=model, timeout=timeout_seconds, n=1, stream=False, response_format=response_format, **fields.sdk_arguments, extra_body=dict(fields.extra_body))",
+    "call": "self._client.chat.completions.create(messages=messages, model=model, timeout=bounded_wait(timeout_seconds), n=1, stream=False, response_format=response_format, **fields.sdk_arguments, extra_body=dict(fields.extra_body))",
     "bounded": false,
     "class": "LIBRARY-INTERNAL",
     "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
@@ -2796,6 +2796,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "route_a_provider.py",
+    "function": "complete",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Route-A reply of the profile's own VLM role (the vlm-role provider): one bounded reply, checked for a credential shape first, decoded at the request-wire depth and required to be an object before the stage's strict parser validates it; any failure is a response failure. Decisions 450-452."
   },
   {
     "file": "runtime_pins.py",

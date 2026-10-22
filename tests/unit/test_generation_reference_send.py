@@ -91,6 +91,15 @@ NO_LISTENER_PROFILES = {
 PARTIAL_OVERLAYS = {
     "configs/overlays/gemini-generator.example.yaml": "overlay merged onto a base profile",
     "configs/overlays/route-a-generation.example.yaml": "overlay merged onto a base profile",
+    "configs/overlays/route-a-generation-context.example.yaml": (
+        "overlay applied after route-a-generation; changes only concept_selection values"
+    ),
+    "configs/overlays/route-a-local-vlm.example.yaml": (
+        "overlay applied to a copy of dev.yaml; changes only the concept_selection provider"
+    ),
+    "configs/overlays/route-a-measurement.example.yaml": (
+        "overlay applied last to a copy of dev.yaml; declares no reference_send or listener"
+    ),
 }
 PROFILES = tuple(name for name in _profiles_with_a_pipeline() if name not in PARTIAL_OVERLAYS)
 CAP = 1_048_576

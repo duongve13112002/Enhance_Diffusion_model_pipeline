@@ -57,6 +57,7 @@ from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.outbound_tls import OutboundTlsError, client_verify, resolve_ca_bundle
 from image_correction.secrets import SecretLoadError
 from image_correction.service_dispatch import AttemptOutcome
+from image_correction.wait_limits import bounded_wait
 
 # Protocol-bound: the versioned DINO route and protocol marker served by dino_server.py.
 DINO_EMBEDDINGS_ROUTE = "/v1/embeddings"
@@ -181,7 +182,8 @@ class DinoIdentityClient:
             "follow_redirects": False,
             "trust_env": False,
             "timeout": httpx.Timeout(
-                settings.read_timeout_seconds, connect=settings.connect_timeout_seconds
+                bounded_wait(settings.read_timeout_seconds),
+                connect=bounded_wait(settings.connect_timeout_seconds),
             ),
         }
         if self._transport is not None:
@@ -249,8 +251,8 @@ class DinoIdentityClient:
                 run.finish(step.url, "not_sent")
                 raise DinoIdentityClientError("deadline_exceeded")
             timeout = httpx.Timeout(
-                min(settings.read_timeout_seconds, remaining),
-                connect=min(settings.connect_timeout_seconds, remaining),
+                bounded_wait(min(settings.read_timeout_seconds, remaining)),
+                connect=bounded_wait(min(settings.connect_timeout_seconds, remaining)),
             )
             outcome: AttemptOutcome = "ambiguous"
             retry_after: str | None = None
@@ -308,7 +310,7 @@ class DinoIdentityClient:
                         "Accept": "application/json",
                         "Accept-Encoding": "identity",
                     },
-                    timeout=httpx.Timeout(step.timeout),
+                    timeout=httpx.Timeout(bounded_wait(step.timeout)),
                 ) as response:
                     raw = await _read_probe(response)
                     run.probe_done(

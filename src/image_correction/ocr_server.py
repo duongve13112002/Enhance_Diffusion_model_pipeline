@@ -20,6 +20,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from image_correction.wait_limits import bounded_int32, bounded_wait
+
 from .config import ResolvedRuntimeSettings
 from .gpu_lease import OCR_LEASE_LABEL, gpu_lease_manager_from_settings
 from .host_service_set import budgeted_lease_claim
@@ -406,11 +408,11 @@ def serve(resolved: ResolvedRuntimeSettings) -> None:
         host=api.bind_host,
         port=api.port,
         workers=LISTENER_SERVER_WORKERS,
-        backlog=api.server_backlog,
+        backlog=bounded_int32(api.server_backlog),
         # No ``limit_concurrency``: uvicorn counts idle keep-alive connections against it and
         # would answer plain-text 503 on the signal routes. ``OcrBoundary`` bounds requests.
-        timeout_keep_alive=api.keep_alive_timeout_seconds,
-        timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
+        timeout_keep_alive=int(bounded_wait(api.keep_alive_timeout_seconds)),
+        timeout_graceful_shutdown=int(bounded_wait(api.server_graceful_shutdown_seconds)),
         access_log=api.access_log_enabled,
         server_header=api.server_header_enabled,
         reload=False,

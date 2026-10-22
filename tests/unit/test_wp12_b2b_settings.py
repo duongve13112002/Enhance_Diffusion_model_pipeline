@@ -239,9 +239,9 @@ def test_capacity_one_deadline_geometry_and_port_accept_non_default_values() -> 
     [
         # The deadline outgrows the route's 1,080 s transport timeout (900 + 180).
         ({"request_deadline_seconds": 1000.0}, "timeout undercuts its managed editor"),
-        # Startup plus deadline must stay inside the process adapters' 3,600 s bound.
-        ({"request_deadline_seconds": 3500.0}, "startup plus request deadline exceeds 3600"),
-        ({"source_max_side": 8193}, "source_max_side"),
+        # Decision 315: no 3,600 s source bound; the transport relation refuses a long deadline.
+        ({"request_deadline_seconds": 3500.0}, "timeout undercuts its managed editor"),
+        ({"source_max_side": 8}, "source-canvas bounds are contradictory"),
     ],
 )
 def test_capacity_one_deadline_and_geometry_failures_are_refused(
@@ -250,6 +250,18 @@ def test_capacity_one_deadline_and_geometry_failures_are_refused(
     payload = _raw(DEV)
     _capacity_listener(payload).update(changes)
     _refused(payload, message)
+
+
+def test_a_long_deadline_and_a_large_source_side_load_when_the_route_covers_them() -> None:
+    # Decision 315: the deadline and the geometry are profile values without a source ceiling.
+    payload = _raw(DEV)
+    listener = _capacity_listener(payload)
+    listener["request_deadline_seconds"] = 3500.0
+    listener["source_max_side"] = 8208
+    payload["editor"]["openai_images_routes"][CAPACITY_ROUTE]["request_timeout_seconds"] = 3800.0
+    payload["scaling"]["drain_deadline_seconds"] = 3800
+    local = _validate(payload).editor.local_services[CAPACITY_LISTENER]
+    assert (local.request_deadline_seconds, local.source_max_side) == (3500.0, 8208)
 
 
 def test_an_omitted_concurrency_mode_is_a_micro_batch_listener() -> None:

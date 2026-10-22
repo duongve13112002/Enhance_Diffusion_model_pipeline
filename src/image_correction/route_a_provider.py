@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
-import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
@@ -46,6 +45,7 @@ from image_correction.concept_selection_schema import (
     PROVIDER_CLAUDE,
     PROVIDER_VLM_ROLE,
 )
+from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.requirement_ledger import PlannerAttemptOutcome
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.resources import run_non_abandonable_thread
@@ -376,7 +376,7 @@ class VlmRoleSelectionProvider:
             )
         seen.text = content
         try:
-            payload = json.loads(content)
+            payload = loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)
             if not isinstance(payload, dict):
                 raise ValueError("the reply is not a JSON object")
             validate(payload)

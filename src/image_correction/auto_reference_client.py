@@ -75,6 +75,7 @@ from image_correction.knowledge_auto_bundles import (
 from image_correction.knowledge_service_identity import AUTO_BUNDLE_ROUTE_PREFIX
 from image_correction.outbound_tls import OutboundTlsError, client_verify
 from image_correction.secrets import LoadedSecret
+from image_correction.wait_limits import bounded_wait
 
 # Protocol-bound: the statuses that may be retried (decision D15). Every other status
 # ends retrieval at once with a recorded code.
@@ -172,8 +173,8 @@ class AutoReferenceKnowledgeClient:
         deadline = self._monotonic() + self._settings.total_deadline_seconds
         settings = self._settings
         timeout = httpx.Timeout(
-            settings.read_timeout_seconds,
-            connect=settings.connect_timeout_seconds,
+            bounded_wait(settings.read_timeout_seconds),
+            connect=bounded_wait(settings.connect_timeout_seconds),
         )
         client_kwargs: dict[str, Any] = {
             "base_url": settings.base_url,
@@ -307,8 +308,8 @@ class AutoReferenceKnowledgeClient:
                 if cancelled():
                     raise AutoReferenceClientError("cancelled")
             timeout = httpx.Timeout(
-                min(settings.read_timeout_seconds, remaining),
-                connect=min(settings.connect_timeout_seconds, remaining),
+                bounded_wait(min(settings.read_timeout_seconds, remaining)),
+                connect=bounded_wait(min(settings.connect_timeout_seconds, remaining)),
             )
             try:
                 with (
@@ -382,7 +383,7 @@ def _pending_cancel_watcher(
             state["stream"] = info["return_value"]
 
     def watch() -> None:
-        while not done.wait(poll_seconds):
+        while not done.wait(bounded_wait(poll_seconds)):
             if state["headers_pending"] and cancelled():
                 stream = state.get("stream")
                 if stream is not None:
@@ -414,7 +415,7 @@ def _cancel_watcher(
     done = threading.Event()
 
     def watch() -> None:
-        while not done.wait(poll_seconds):
+        while not done.wait(bounded_wait(poll_seconds)):
             try:
                 stop = cancelled()
             except Exception:

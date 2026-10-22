@@ -135,12 +135,20 @@ def test_every_identity_field_is_required(field: str, mode: str) -> None:
         ("max_length_tokens", 1.0),
         ("max_length_tokens", 0),
         ("dimensions", True),
-        ("dimensions", 1025),
+        ("dimensions", 0),
+        ("dimensions", None),
     ],
 )
 def test_unknown_identity_domains_fail_closed(field: str, value: object) -> None:
     with pytest.raises(ValidationError):
         _identity(**{field: value})
+
+
+@pytest.mark.parametrize("dimensions", [1025, 65_537, 10**9])
+def test_embedding_dimensions_have_no_source_ceiling(dimensions: int) -> None:
+    # Decision 315: the width of a deployed embedder is the profile's, not a source constant;
+    # the identity still names the model and revision, which are refused when unknown.
+    assert _identity(dimensions=dimensions).dimensions == dimensions
 
 
 @pytest.mark.parametrize(

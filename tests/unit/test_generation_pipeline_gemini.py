@@ -328,6 +328,15 @@ def test_the_character_budget_is_an_upper_bound_with_the_configured_factor(
     assert budget.evidence()["tokens_per_character"] == 3 and budget.evidence()["limit"] == 300
 
 
+def test_the_character_budget_follows_a_profile_ceiling_above_65_536(harness_for: Any) -> None:
+    harness = harness_for(
+        max_prompt_characters=100_000, max_tokens_per_character=2, max_input_tokens=200_000
+    )
+    budget = GeminiCharacterBudget(harness.entry, gemini_generator_identity(harness.entry))
+    assert budget.limit == gemini_prompt_limit(harness.entry) == 200_000
+    assert budget.check("a" * 70_000) == 140_000
+
+
 @pytest.mark.parametrize("prompt", ["a\x00b", "a\ud800b"])
 def test_un02_text_no_provider_request_can_carry_is_refused(harness_for: Any, prompt: str) -> None:
     harness = harness_for()

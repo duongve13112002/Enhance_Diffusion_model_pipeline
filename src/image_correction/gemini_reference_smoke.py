@@ -106,11 +106,13 @@ from image_correction.paths import resolve_project_path
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.secrets import SecretLoader
 from image_correction.sqlite_driver import (
     SqliteDriver,
     SqliteSetupError,
 )
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 # Artifact-bound synthetic fixture and metric revision, not deployment defaults.
 FIXTURE_REVISION: Literal["gemini-reference-slot-interventions-v4"] = (
@@ -458,6 +460,7 @@ IMPLEMENTATION_FILES = (
     "route_a_reply_failure.py",
     "runtime_pins.py",
     "safe_artifact_io.py",
+    "wait_limits.py",
     "sam3_adapter.py",
     "sam3_artifacts.py",
     "sam3_client.py",
@@ -1367,7 +1370,9 @@ def _ledger_rows(
             driver.connect(
                 path.as_uri() + "?mode=ro",
                 uri=True,
-                timeout=planner.gemini_ledger_busy_timeout_ms / 1_000,
+                timeout=bounded_wait(
+                    milliseconds_to_seconds(planner.gemini_ledger_busy_timeout_ms)
+                ),
             )
         ) as connection:
             meta = connection.execute(
@@ -1428,7 +1433,9 @@ def _experiment_grant(resolved: ResolvedRuntimeSettings, binding: dict[str, obje
             driver.connect(
                 path.as_uri() + ("?mode=rw" if binding is not None else "?mode=ro"),
                 uri=True,
-                timeout=planner.gemini_ledger_busy_timeout_ms / 1_000,
+                timeout=bounded_wait(
+                    milliseconds_to_seconds(planner.gemini_ledger_busy_timeout_ms)
+                ),
             )
         ) as connection:
             if binding is not None:
@@ -2304,7 +2311,7 @@ def load_gemini_reference_evidence(
                 require_exists=True,
             )
             with candidate_path.open("rb") as stream:
-                candidate = stream.read(settings.max_candidate_bytes + 1)
+                candidate = read_at_most(stream, settings.max_candidate_bytes + 1)
             if (
                 candidate_path.is_symlink()
                 or len(candidate) != call.candidate_bytes

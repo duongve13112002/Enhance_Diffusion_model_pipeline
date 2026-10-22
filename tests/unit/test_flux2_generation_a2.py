@@ -236,12 +236,19 @@ def test_global_inference_independent_of_native_projection(project_tmp: Path):
         ("guidance_scale", float("nan")),
         ("inference_steps", 0),
         ("inference_steps", True),
-        ("inference_steps", 101),
+        ("inference_steps", -1),
+        ("inference_steps", None),
     ],
 )
 def test_global_inference_invalid_values_refused(field, value):
     with pytest.raises(ValueError):
         global_policy(**{field: value})
+
+
+@pytest.mark.parametrize("steps", [101, 10**6])
+def test_global_inference_steps_have_no_source_ceiling(steps):
+    # Decision 315: the step count is a quality/latency choice of the profile.
+    assert global_policy(inference_steps=steps).inference_steps == steps
 
 
 @pytest.mark.parametrize("compiled", [False, True])

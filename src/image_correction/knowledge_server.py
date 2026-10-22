@@ -81,6 +81,7 @@ from image_correction.service_boundary import (
 )
 from image_correction.service_drain import DrainController, draining_runner
 from image_correction.service_signal_front import SignalContext
+from image_correction.wait_limits import bounded_int32, bounded_wait
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
@@ -701,11 +702,11 @@ def serve_curator_service(
             host=api.bind_host,
             port=api.port,
             workers=LISTENER_SERVER_WORKERS,
-            backlog=api.server_backlog,
+            backlog=bounded_int32(api.server_backlog),
             # No uvicorn ``limit_concurrency``: it counts every open connection, signal polls
             # included, and answers a plain-text 503. The in-app admission guard is the cap.
-            timeout_keep_alive=api.keep_alive_timeout_seconds,
-            timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
+            timeout_keep_alive=int(bounded_wait(api.keep_alive_timeout_seconds)),
+            timeout_graceful_shutdown=int(bounded_wait(api.server_graceful_shutdown_seconds)),
             access_log=api.access_log_enabled,
             server_header=api.server_header_enabled,
             reload=False,

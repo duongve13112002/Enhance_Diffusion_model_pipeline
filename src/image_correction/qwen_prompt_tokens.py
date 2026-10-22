@@ -43,9 +43,9 @@ def prompt_sizing_plan(
     *,
     condition_sizes: Sequence[tuple[int, int]],
     target_size: tuple[int, int],
-    max_side: int,
-    max_pixels: int,
-    max_reference_pixels: int,
+    max_side: int | None,
+    max_pixels: int | None,
+    max_reference_pixels: int | None,
 ) -> QwenSizingPlan | None:
     """Bind every non-default recount to the same production sizing contract."""
     if contract.condition_size_policy == "runtime_default":

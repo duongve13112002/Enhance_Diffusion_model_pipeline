@@ -135,6 +135,8 @@ from image_correction.sqlite_driver import SqliteSetupError
 _API_PREFIX = "/knowledge-v1"
 _CURATOR_MAPPING_VERSION = "curator-mapping-v1"
 _RECORD_RESOURCE_VERSION = "curator-record-resource-v1"
+# Protocol-bound (R3-CEILING-SWEEP Q2): the public page size of the versioned knowledge-v1
+# routes; the profile page size and retrieval limits follow it, a client reads the same bound.
 _MAX_PAGE_SIZE = 100
 _MIN_PAGE_SIZE = 1
 _REGISTRY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
@@ -238,8 +240,8 @@ class KnowledgePublicRuntimeConfig(StrictApiModel):
     schema_version: Literal["curator-runtime-v1"] = Field(alias="schemaVersion")
     api_base_path: Literal["/knowledge-v1"] = Field(alias="apiBasePath")
     gateway_required: StrictBool = Field(alias="gatewayRequired")
-    max_payload_bytes: StrictInt = Field(alias="maxPayloadBytes", ge=1_024, le=16_777_216)
-    request_timeout_ms: StrictInt = Field(alias="requestTimeoutMs", ge=100, le=120_000)
+    max_payload_bytes: StrictInt = Field(alias="maxPayloadBytes", ge=1_024)
+    request_timeout_ms: StrictInt = Field(alias="requestTimeoutMs", ge=100)
     page_size: StrictInt = Field(alias="pageSize", ge=1, le=_MAX_PAGE_SIZE)
     retrieval_default_limit: StrictInt = Field(
         alias="retrievalDefaultLimit", ge=1, le=_MAX_PAGE_SIZE

@@ -66,6 +66,8 @@ from image_correction.knowledge_unicode import is_default_ignorable, letter_scri
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.references import MAX_CONCEPT_LABEL_CHARACTERS, ReferenceConcept
 from image_correction.rights_classes import rights_class_license_id
+from image_correction.safe_artifact_io import read_at_most
+from image_correction.wait_limits import bounded_ssize
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 # Safety-bound: categories never stored in curator text (controls, format, surrogates, private
@@ -253,7 +255,9 @@ def scan_infor_folders(
     """Every direct child must be a real keyword folder; anything else refuses the import."""
 
     try:
-        entries = sorted(islice(source_root.iterdir(), rule.max_folders + 1), key=_name)
+        entries = sorted(
+            islice(source_root.iterdir(), bounded_ssize(rule.max_folders + 1)), key=_name
+        )
     except OSError as error:
         raise CuratorImportError("the source folder could not be listed") from error
     if not entries:
@@ -301,7 +305,9 @@ def _scan_folder(
     before = len(issues)
     resolved = folder.resolve(strict=True)
     try:
-        children = sorted(islice(folder.iterdir(), rule.max_images_per_folder + 2), key=_name)
+        children = sorted(
+            islice(folder.iterdir(), bounded_ssize(rule.max_images_per_folder + 2)), key=_name
+        )
     except OSError:
         issues.append(_issue("folder_unreadable", "the folder could not be listed", folder))
         return None
@@ -337,7 +343,7 @@ def _scan_folder(
         return None
     try:
         with infor.open("rb") as handle:
-            data = handle.read(rule.max_infor_bytes + 1)
+            data = read_at_most(handle, rule.max_infor_bytes + 1)
         text = parse_infor(
             data,
             max_bytes=rule.max_infor_bytes,

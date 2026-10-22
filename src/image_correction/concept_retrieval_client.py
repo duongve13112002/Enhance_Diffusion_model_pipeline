@@ -31,6 +31,7 @@ from image_correction.config import MergedConceptClientSettings
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_service_identity import CONCEPT_RETRIEVAL_ROUTE
 from image_correction.outbound_tls import OutboundTlsError, client_verify
+from image_correction.wait_limits import bounded_wait
 
 # Protocol-bound: the error-code grammar of the knowledge error body.
 _ERROR_CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -88,7 +89,8 @@ class KnowledgeConceptClient:
             "follow_redirects": False,
             "trust_env": False,
             "timeout": httpx.Timeout(
-                settings.retrieval_seconds, connect=settings.connect_timeout_seconds
+                bounded_wait(settings.retrieval_seconds),
+                connect=bounded_wait(settings.connect_timeout_seconds),
             ),
         }
         if self._transport is not None:

@@ -18,7 +18,6 @@ from annotated_types import Le
 from pydantic import ValidationError
 
 from image_correction.config import (
-    EDITOR_SOURCE_MAX_PIXELS_LIMIT,
     FLUX_REFERENCE_MAX_PIXELS,
     MANAGED_FLUX_LISTENER_BACKEND,
     LocalEditorSettings,
@@ -162,20 +161,17 @@ def test_the_runtime_guard_counts_with_the_approved_tokenizer(project_root: Path
     assert openai_images_prompt_token_counter(overridden, FLUX_ROUTE) is not None
 
 
-def test_the_listener_reference_cap_field_is_bound_by_the_named_source_limit() -> None:
-    """The ``le`` bound is ``EDITOR_SOURCE_MAX_PIXELS_LIMIT``, not a repeated literal."""
+def test_the_listener_reference_cap_field_has_no_source_ceiling() -> None:
+    """The field carries no ``le`` bound; the FLUX range check refuses a value past the model."""
 
     field = LocalEditorSettings.model_fields["max_pixels_per_reference"]
-    assert Le(le=EDITOR_SOURCE_MAX_PIXELS_LIMIT) in field.metadata
+    assert not any(isinstance(item, Le) for item in field.metadata)
     payload = _raw(R1_PRIVATE)
     local = payload["editor"]["local_services"]["flux2-klein"]
-    local["max_pixels_per_reference"] = EDITOR_SOURCE_MAX_PIXELS_LIMIT + 1
-    with pytest.raises(
-        ValidationError, match=f"less than or equal to {EDITOR_SOURCE_MAX_PIXELS_LIMIT}"
-    ):
-        _validate(payload)
-    # At the field bound the value parses, and the FLUX range check refuses it instead.
-    local["max_pixels_per_reference"] = EDITOR_SOURCE_MAX_PIXELS_LIMIT
+    # A huge value parses (no field ceiling) and the pinned FLUX reference range refuses it.
+    local["max_pixels_per_reference"] = 10**18
     with pytest.raises(ValidationError, match="max_pixels_per_reference is outside its supported"):
         _validate(payload)
-    assert FLUX_REFERENCE_MAX_PIXELS < EDITOR_SOURCE_MAX_PIXELS_LIMIT
+    local["max_pixels_per_reference"] = FLUX_REFERENCE_MAX_PIXELS + 1
+    with pytest.raises(ValidationError, match="max_pixels_per_reference is outside its supported"):
+        _validate(payload)

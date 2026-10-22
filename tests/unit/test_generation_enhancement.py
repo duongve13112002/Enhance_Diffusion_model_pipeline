@@ -938,7 +938,7 @@ def test_every_enhancement_setting_is_required(field: str) -> None:
         ({"verify_caller_supplied": True, "mode": "vlm"}, "admits a caller prompt"),
         ({"verify_caller_supplied": True, "mode": "off"}, "admits a caller prompt"),
         ({"max_reference_images": -1}, "greater than or equal"),
-        ({"max_reference_images": 33}, "less than or equal"),
+        ({"max_reference_images": None}, "valid integer"),
         ({"max_reference_images": True}, "valid integer"),
         (
             {"prompt_ids": {"flux2": IDS["flux2"], "qwen_image": IDS["qwen_image"]}},
@@ -953,6 +953,12 @@ def test_every_enhancement_setting_is_required(field: str) -> None:
 def test_invalid_enhancement_settings_are_refused(updates: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         generation_settings(**updates)
+
+
+@pytest.mark.parametrize("count", [33, 10**6])
+def test_the_enhancement_reference_cap_has_no_source_ceiling(count: int) -> None:
+    # Decision 315: the number of references shown to the enhancer is a profile value.
+    assert generation_settings(max_reference_images=count).max_reference_images == count
 
 
 def test_the_registry_names_one_template_file_per_family() -> None:

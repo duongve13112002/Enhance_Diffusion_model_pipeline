@@ -51,6 +51,7 @@ from image_correction.resource_envelope import discover_resource_inventory
 from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.sam3_process_ownership import WindowsJob
 from image_correction.vlm_selection import configured_planner_identity
+from image_correction.wait_limits import bounded_wait
 from image_correction.wp8_contracts import ResourceSettings, RouteSettings, ServeCommand
 from image_correction.wp8_evaluation import (
     FrozenRun,
@@ -205,10 +206,10 @@ class OwnedProjectChild:
         deadline = self._monotonic() + timeout
         job.terminate()
         try:
-            self._process.wait(timeout=max(0.0, deadline - self._monotonic()))
+            self._process.wait(timeout=bounded_wait(max(0.0, deadline - self._monotonic())))
         except subprocess.TimeoutExpired:
             job.terminate()
-            self._process.wait(timeout=max(0.0, deadline - self._monotonic()))
+            self._process.wait(timeout=bounded_wait(max(0.0, deadline - self._monotonic())))
         # The leader can exit before its descendants; the Job lists every live member.
         while job.process_ids():
             if self._monotonic() + self._poll > deadline:
@@ -607,7 +608,7 @@ class ProjectOperatorRunner:
                 exit_code = child.poll()
                 if exit_code is not None or self._clock.monotonic() >= deadline:
                     break
-                self._clock.sleep(resources.release_poll_interval_seconds)
+                self._clock.sleep(bounded_wait(resources.release_poll_interval_seconds))
         finally:
             cleanup_error: BaseException | None = None
             try:
@@ -619,7 +620,7 @@ class ProjectOperatorRunner:
                 cleanup_error = error
             try:
                 if reader_started and reader is not None:
-                    reader.join(resources.service_stop_timeout_seconds)
+                    reader.join(bounded_wait(resources.service_stop_timeout_seconds))
             except BaseException as error:
                 if stopped:
                     raise InfrastructureStopError(

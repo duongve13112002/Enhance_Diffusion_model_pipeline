@@ -81,6 +81,7 @@ from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import RightsAction, RightsDecision, RightsPolicy
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.secrets import SecretLoader, SecretLoadError
+from image_correction.wait_limits import bounded_offset
 
 # Artifact-bound identity of the hosted model in delivery lineage (the editor's identity).
 GEMINI_GENERATOR_PROVIDER_ID: Literal["gemini"] = "gemini"
@@ -95,8 +96,6 @@ _JOB_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _REFERENCE_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,256}")
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 _REFERENCE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
-# Protocol-bound parser bound of one prompt (a request body bound, not a quality choice).
-MAX_PROMPT_CHARACTERS = 65_536
 
 
 def gemini_generator_identity(settings: GeminiGeneratorSettings) -> dict[str, str]:
@@ -306,7 +305,9 @@ class GeminiGenerator:
 
         sent: list[GeminiReference] = []
         withheld: list[dict[str, str]] = []
-        horizon = self._clock() + timedelta(seconds=self._settings.request_timeout_seconds)
+        horizon = self._clock() + timedelta(
+            seconds=bounded_offset(self._settings.request_timeout_seconds)
+        )
         for reference in references:
             reason = self._withhold_reason(reference, horizon)
             if reason is None:
@@ -377,7 +378,7 @@ class GeminiGenerator:
         if (
             not isinstance(prompt, str)
             or not prompt.strip()
-            or len(prompt) > min(MAX_PROMPT_CHARACTERS, settings.max_prompt_characters)
+            or len(prompt) > settings.max_prompt_characters
             or not isinstance(job_id, str)
             or _JOB_ID_PATTERN.fullmatch(job_id) is None
             or type(n) is not int
@@ -517,7 +518,9 @@ class GeminiGenerator:
     def _rights_live(self, sent: Sequence[GeminiReference]) -> bool:
         """Judge the frozen rights again at the moment of a send (clock-based expiry)."""
 
-        horizon = self._clock() + timedelta(seconds=self._settings.request_timeout_seconds)
+        horizon = self._clock() + timedelta(
+            seconds=bounded_offset(self._settings.request_timeout_seconds)
+        )
         return all(self._withhold_reason(item, horizon) is None for item in sent)
 
     async def _one_call(

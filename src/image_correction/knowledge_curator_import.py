@@ -66,7 +66,7 @@ from image_correction.knowledge_contracts import (
     knowledge_payload_sha256,
     payload_identity,
 )
-from image_correction.knowledge_curator_pin import PIN_FILE_PATTERN
+from image_correction.knowledge_curator_pin import PIN_FILE_PATTERN, PIN_MAX_CHARS
 from image_correction.knowledge_import import (
     KnowledgeImportError,
     KnowledgeImportLimits,
@@ -98,6 +98,7 @@ from image_correction.references import (
     TransferPolicy,
 )
 from image_correction.rights_classes import MAX_RIGHTS_CLASSES, validate_rights_class_name
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.wp8_contracts import WP8ContractError, load_strict_yaml
 
 PROFILE_SCHEMA_VERSION = "knowledge-curator-import-v1"
@@ -129,9 +130,9 @@ _REFUSED_LICENSE_MARKS = ("NC", "ND", "PDM", "PD", "PUBLICDOMAIN")
 # Safety-bound: two-letter licence elements that are never a jurisdiction port (`CC-BY-3.0-NC` is
 # an NC licence, not a port). Unknown country codes remain a profile-author residual (review P3).
 _NON_PORT_SUFFIXES = frozenset({"NC", "ND", "PD", "SA", "BY"})
-# Protocol-bound parser bounds for the curator PIN settings.
+# Safety-bound floor of the curator PIN minimum length; its upper end is the vault's own
+# parser bound (``PIN_MAX_CHARS``), a longer minimum could never be satisfied.
 PIN_MIN_LENGTH_FLOOR = 6
-PIN_MIN_LENGTH_CEILING = 64
 PIN_ATTEMPTS_CEILING = 10
 _HOSTNAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$")
 _NETWORK_LOCATOR = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
@@ -343,7 +344,7 @@ class CuratorImportProfile(_ProfileModel):
     # Human-only factor for terminal decisions (see knowledge_curator_pin).
     pin_file: str
     pin_max_attempts: StrictInt = Field(ge=1, le=PIN_ATTEMPTS_CEILING)
-    pin_min_length: StrictInt = Field(ge=PIN_MIN_LENGTH_FLOOR, le=PIN_MIN_LENGTH_CEILING)
+    pin_min_length: StrictInt = Field(ge=PIN_MIN_LENGTH_FLOOR, le=PIN_MAX_CHARS)
     licenses: dict[str, LicenseRule] = Field(min_length=1)
     publishers: dict[str, PublisherRule]
     default_publisher: PublisherRule | None = None
@@ -733,7 +734,7 @@ def inspect_image_file(
 
     try:
         with path.open("rb") as handle:
-            data = handle.read(limits.max_asset_bytes + 1)
+            data = read_at_most(handle, limits.max_asset_bytes + 1)
     except OSError:
         return None, ("file_unreadable", "the image file could not be read")
     if len(data) > limits.max_asset_bytes:
@@ -840,7 +841,7 @@ def plan_folder_import(
     if not source_root.is_dir() or not catalogue_path.is_file():
         raise CuratorImportError("the source must be a folder and the catalogue a file")
     with catalogue_path.open("rb") as handle:
-        data = handle.read(profile.max_catalogue_bytes + 1)
+        data = read_at_most(handle, profile.max_catalogue_bytes + 1)
     rows, issues = parse_catalogue(data, profile)
     catalogue_sha = hashlib.sha256(data).hexdigest()
     origin = {

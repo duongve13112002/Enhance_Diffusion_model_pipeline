@@ -22,6 +22,7 @@ from typing import Any, cast
 from PIL import Image, ImageChops, ImageStat
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .config import load_runtime_settings
 from .editor_process import (
@@ -274,7 +275,7 @@ def _run_case(
                     raise FluxReferenceProbeError("probe child exceeded configured VRAM budget")
                 samples += 1
                 time.sleep(_POLL_SECONDS)
-            if child.wait(timeout=process.kill_seconds) != 0:
+            if child.wait(timeout=bounded_wait(process.kill_seconds)) != 0:
                 raise FluxReferenceProbeError(f"probe child failed in case {case}")
         child_report = loads_bounded(
             (output / f"child-{case}.json").read_bytes(), max_depth=MAX_STORED_JSON_DEPTH
@@ -315,11 +316,11 @@ def _reap_child(
             if child.poll() is None:
                 job.terminate()
                 try:
-                    child.wait(timeout=process.shutdown_seconds)
+                    child.wait(timeout=bounded_wait(process.shutdown_seconds))
                 except subprocess.TimeoutExpired:
                     child.kill()
-                    child.wait(timeout=process.kill_seconds)
-            child.wait(timeout=process.kill_seconds)
+                    child.wait(timeout=bounded_wait(process.kill_seconds))
+            child.wait(timeout=bounded_wait(process.kill_seconds))
     except BaseException as error:
         failure = error
     finally:

@@ -39,6 +39,8 @@ from typing import Any, Final
 
 import httpx
 
+from image_correction.wait_limits import bounded_wait
+
 from .config import OpenAIImagesEditorSettings, ResolvedRuntimeSettings
 from .editor_contracts import (
     CancellationSupport,
@@ -259,10 +261,10 @@ def _held_edit_with_rejection(
             raise ImagesEditQualificationError("the held edit ended before it was observed")
         if time.monotonic() >= deadline:
             raise ImagesEditQualificationError("the held edit was never admitted")
-        time.sleep(probe.poll_seconds)
+        time.sleep(bounded_wait(probe.poll_seconds))
     # Each status read closes its connection. One poll interval lets the listener release
     # that connection's uvicorn slot before the second request arrives.
-    time.sleep(probe.poll_seconds)
+    time.sleep(bounded_wait(probe.poll_seconds))
     sent_after = time.monotonic() - started
     client = _openai_client(probe)
     try:
@@ -292,7 +294,7 @@ def _held_edit_with_rejection(
             "a concurrent second request was not refused as overloaded"
         )
     result.capacity_rejection_observed = True
-    thread.join(timeout=probe.request_timeout_seconds + probe.settle_timeout_seconds)
+    thread.join(timeout=bounded_wait(probe.request_timeout_seconds + probe.settle_timeout_seconds))
     if thread.is_alive():
         raise ImagesEditQualificationError("the held edit did not finish in its bound")
     (value,) = outcome

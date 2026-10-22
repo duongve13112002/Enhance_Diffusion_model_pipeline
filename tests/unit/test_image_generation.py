@@ -200,7 +200,7 @@ def test_every_setting_is_required(field: str) -> None:
         {"min_cfg": 5.0},
         {"max_seed": -1},
         {"max_n": 0},
-        {"max_prompt_tokens": 8193},
+        {"max_prompt_tokens": 0},
         {"output_formats": ("png", "png")},
         {"evidence_path": "runs/x.json"},
         {"mode": "qualified"},
@@ -984,10 +984,11 @@ def test_client_nondefault_transport_overrides() -> None:
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("max_side", 8193),
-        ("max_steps", 101),
-        ("max_cfg", 31.0),
-        ("max_prompt_characters", 65537),
+        ("max_side", 0),
+        ("max_steps", 0),
+        ("max_cfg", float("nan")),
+        ("max_cfg", float("inf")),
+        ("max_prompt_characters", 0),
         ("size", "64x33"),
         ("num_inference_steps", True),
         ("negative_prompt", ""),
@@ -1001,6 +1002,27 @@ def test_client_nondefault_transport_overrides() -> None:
 def test_more_configuration_refusals(field: str, value: Any) -> None:
     with pytest.raises(ValueError):
         settings(**{field: value})
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"max_side": 8_224},
+        {"max_steps": 101},
+        {"max_prompt_characters": 65_537},
+        {"max_prompt_tokens": 8_193},
+        {"max_side": 10**6, "max_steps": 10**6, "max_prompt_tokens": 10**9},
+    ],
+)
+def test_geometry_step_and_prompt_bounds_have_no_source_ceiling(updates: dict[str, Any]) -> None:
+    # Decision 315: the profile sets these per model and hardware; only the floors are refused.
+    parsed = settings(**updates)
+    assert {key: getattr(parsed, key) for key in updates} == updates
+
+
+@pytest.mark.parametrize("cfg", [31.0, 1e9, 1e18])
+def test_cfg_scale_range_has_no_source_ceiling(cfg: float) -> None:
+    assert settings(max_cfg=cfg).max_cfg == cfg
 
 
 @pytest.mark.parametrize(
