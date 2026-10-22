@@ -22,6 +22,7 @@ from image_correction.generation_pipeline import (
     StageFailureError,
 )
 from image_correction.generation_pipeline_runtime import generation_service_from_runtime
+from image_correction.image_generation import freeze_source_scope
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from image_correction.reviewed_authorizations import runtime_config_sha256
 
@@ -98,6 +99,13 @@ async def run_generation(
     pipeline = resolved.settings.generation_pipeline
     if pipeline is None or not pipeline.enabled:
         raise GenerationRunError("generation_pipeline_disabled")
+    # Decision 449: the stages build their generation client per call, so without this the
+    # served-code identity would be taken at the first job. A scope that cannot be hashed is a
+    # setup error (GenerationError and UnicodeDecodeError are ValueErrors).
+    try:
+        freeze_source_scope()
+    except (ValueError, OSError, SyntaxError):
+        raise GenerationRunError("generation_run_setup") from None
     if pipeline.acceptance.selection != "automatic":
         # A manual wait needs a live service; this process would end it as a restart does.
         raise GenerationRunError("manual_selection_needs_the_service")
