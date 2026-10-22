@@ -142,6 +142,8 @@ CLOUD_ROUTE: Final = "cloud"
 # and the other values the pipeline writes (`generation_pipeline.py:3089, 3091, 3224, 3485-3510`).
 RETRIEVED_STATUSES: Final = frozenset({"references", "text_only"})
 NOT_RUN_STATUSES: Final = frozenset({"off", "unavailable"})
+# Every status of a retrieval stage that holds no bundle: nothing was retrieved, so nothing sent.
+NOT_RETRIEVED_STATUSES: Final = NOT_RUN_STATUSES | {"skipped"}
 # Protocol-bound: the job kinds and their positive markers (`run_generation_e2e.py:920` writes
 # `deliverable_kind`; the correction job table writes `candidate_review_mode`).
 KIND_GENERATION: Final = "generation"
@@ -637,6 +639,8 @@ def check_references(
         detail["reference_send"] = "absent"
     else:
         send_problem = reference_send_problem(send, sent, reference_send)
+        if send_problem is None:
+            send_problem = _transmitted_problem(record, send)
         if send_problem is not None:
             raise _CheckError("reference_send_invalid", problem=send_problem, **detail)
         detail["reference_send"] = {
@@ -725,6 +729,19 @@ def check_references(
     return detail
 
 
+def _transmitted_problem(record: Mapping[str, Any], send: Mapping[str, Any]) -> str | None:
+    """The plan's `transmitted` flag, which its digest leaves out, must equal the recorded
+    `prompt.send_references`; the runtime writes both from the same value."""
+
+    prompt = record.get("prompt")
+    shown = prompt.get("send_references") if isinstance(prompt, Mapping) else None
+    if type(shown) is not bool:
+        return "send_references_unrecorded"
+    if send["transmitted"] != shown:
+        return "transmitted_differs_from_send_references"
+    return None
+
+
 def _check_store_summary(summary: StoreSummary, detail: Mapping[str, Any]) -> None:
     """A store copy that is empty or holds no approved asset cannot explain a drop."""
 
@@ -775,16 +792,32 @@ def _plan_original_text(job_dir: Path | None, config: PreflightConfig, original:
 
 
 def _bind_roster_to_trim(
-    record: Mapping[str, Any], sent_ids: Sequence[str], detail: Mapping[str, Any]
-) -> None:
+    record: Mapping[str, Any],
+    sent_ids: Sequence[str],
+    detail: Mapping[str, Any],
+    *,
+    send_references: bool,
+) -> str | None:
     """The recorded roster ids equal the digest-bound `reference_trim.sent`, also when empty.
 
     A record with no retrieval stage binds only an empty roster; one that has it must carry a
-    verifying trim, so references sent without a roster (or a roster without them) cannot pass."""
+    verifying trim, so references sent without a roster (or a roster without them) cannot pass.
+    A retrieval stage that ran nothing (`skipped`, `off`, `unavailable`) holds no trim and binds
+    an empty roster the same way; its status is returned so the verdict can name it (the
+    references check fails that job on its own, with `retrieval_skipped` or `retrieval_not_run`).
+    References the trim and send plan keep but the prompt did not send are their own code."""
 
     retrieval = record.get("retrieval")
+    not_retrieved: str | None = None
     if retrieval is None:
-        trim_sent: object = []
+        trim_sent: Any = []
+    elif (
+        isinstance(retrieval, Mapping)
+        and isinstance(retrieval.get("status"), str)
+        and retrieval["status"] in NOT_RETRIEVED_STATUSES
+    ):
+        not_retrieved = retrieval["status"]
+        trim_sent = []
     elif (
         not isinstance(retrieval, Mapping)
         or "bundle_sha256" not in retrieval
@@ -793,19 +826,32 @@ def _bind_roster_to_trim(
         raise _CheckError("prompt_roster_unbound", field="reference_trim", **detail)
     else:
         trim_sent = retrieval["reference_trim"]["sent"]
-    trim_sent = _send_plan_survivors(record, trim_sent, detail)
+    trim_sent = _send_plan_survivors(record, trim_sent, detail, send_references=send_references)
     if list(sent_ids) != trim_sent:
+        if not sent_ids:
+            raise _CheckError(
+                "prompt_references_not_sent",
+                field="reference_trim.sent",
+                references_planned=len(trim_sent),
+                **detail,
+            )
         raise _CheckError("prompt_roster_unbound", field="reference_trim.sent", **detail)
+    return not_retrieved
 
 
 def _send_plan_survivors(
-    record: Mapping[str, Any], trim_sent: Any, detail: Mapping[str, Any]
+    record: Mapping[str, Any],
+    trim_sent: Any,
+    detail: Mapping[str, Any],
+    *,
+    send_references: bool,
 ) -> Any:
     """The trim's `sent` ids less the references the send plan left out, in send order.
 
     The runtime composes the roster from the renumbered survivors of `reference_send`, while the
     digest-bound trim still lists every retrieved reference; a record without a plan (an older
-    job, a hosted generator) keeps the trim as it is. The plan must verify against the trim."""
+    job, a hosted generator) keeps the trim as it is. The plan must verify against the trim, and
+    its `transmitted` flag (outside the plan digest) must equal `prompt.send_references`."""
 
     send = record.get("reference_send")
     if send is None:
@@ -815,6 +861,8 @@ def _send_plan_survivors(
         raise _CheckError(
             "prompt_roster_unbound", field="reference_send", problem=problem, **detail
         )
+    if send["transmitted"] != send_references:
+        raise _CheckError("prompt_binding_mismatch", field="reference_send.transmitted", **detail)
     kept = [item["reference_asset_id"] for item in send["sent"]]
     if [asset for asset in trim_sent if asset in kept] != kept:
         raise _CheckError("prompt_roster_unbound", field="reference_send.sent", **detail)
@@ -867,12 +915,13 @@ def _check_fallback_prompt(
     sent = prompt.get("send_references")
     if type(sent) is not bool or sent != bool(roster_text) or sent != bool(sent_ids):
         raise _CheckError("prompt_binding_mismatch", field="send_references", **detail)
-    _bind_roster_to_trim(record, sent_ids, detail)
+    not_retrieved = _bind_roster_to_trim(record, sent_ids, detail, send_references=sent)
     if not roster_text:
         # Nothing was sent, so the generator prompt is the original and nothing else.
         if generator != original:
             raise _CheckError("prompt_binding_mismatch", field="generator_prompt_sha256", **detail)
-        return {**detail, "outcome": "prompt_fallback_plain"}
+        extra = {} if not_retrieved is None else {"retrieval_not_run": not_retrieved}
+        return {**detail, **extra, "outcome": "prompt_fallback_plain"}
     text = _plan_original_text(job_dir, config, original)
     if _sha256_text(compose_prompt(text, roster_text)) != generator:
         raise _CheckError("prompt_binding_mismatch", field="generator_prompt_sha256", **detail)
