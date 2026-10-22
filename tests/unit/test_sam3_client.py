@@ -234,7 +234,6 @@ def test_duplicate_json_keys_are_rejected() -> None:
         {"timeout_seconds": float("inf")},
         {"max_image_bytes": True},
         {"max_image_pixels": True},
-        {"max_image_pixels": 67_108_865},
         {"max_image_bytes": 10, "max_request_body_bytes": 9},
     ],
 )

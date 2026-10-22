@@ -119,7 +119,8 @@ def test_an_unknown_value_is_refused() -> None:
         ("min_aspect", 0.0),
         ("min_aspect", 1.5),
         ("max_aspect", 0.5),
-        ("max_aspect", 1_001.0),
+        ("max_aspect", float("nan")),
+        ("max_aspect", float("inf")),
         ("ordinal_requests", 1),
         ("ordinal_requests", "true"),
         ("count_reading", "VLM_READING"),
@@ -130,7 +131,6 @@ def test_an_unknown_value_is_refused() -> None:
         ("multi_kind_mode", "parallel"),
         ("multi_kind_mode", None),
         ("max_placement_context_bytes", 255),
-        ("max_placement_context_bytes", 262_145),
         ("max_placement_context_bytes", "4096"),
         ("max_placement_context_bytes", 4096.0),
         ("max_placement_context_bytes", None),
@@ -149,6 +149,26 @@ def test_invalid_values_are_refused(field: str, invalid: object) -> None:
     automatic_add(data)[field] = invalid
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(data)
+
+
+@pytest.mark.parametrize(("field", "large"), [("max_aspect", 1_001.0), ("max_aspect", 1e18)])
+def test_the_aspect_bound_has_no_source_ceiling(field: str, large: float) -> None:
+    # Decision 315: the planner's aspect window is a deployment choice; the floor (>= 1) and
+    # NaN/inf refusals stay in the table above.
+    data = payload()
+    automatic_add(data)[field] = large
+    declared = RuntimeSettings.model_validate(data).correction.review.automatic_add  # type: ignore[union-attr]
+    assert declared.max_aspect == large
+
+
+@pytest.mark.parametrize("size", [262_145, 10**9])
+def test_the_placement_context_budget_has_no_source_ceiling(size: int) -> None:
+    # Decision 315: the budget follows the deployed VLM's context window per slot.
+    data = payload()
+    automatic_add(data)["max_placement_context_bytes"] = size
+    automatic_add(data)["count_reading"] = "vlm_reading"
+    declared = RuntimeSettings.model_validate(data).correction.review.automatic_add  # type: ignore[union-attr]
+    assert declared.max_placement_context_bytes == size
 
 
 def test_the_minimum_area_must_stay_below_the_maximum() -> None:

@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 from .auto_reference_access import explicit_bytes
 from .concurrency import (
@@ -94,6 +95,7 @@ from .image_generation import (
     GenerationResult,
     GenerationSettings,
     GenerationWorkItem,
+    freeze_source_scope,
     generation_calls_response,
     limit_detail,
     normalize_generation_calls,
@@ -356,19 +358,17 @@ class EditorServiceConfig:
             raise ValueError("editor batch size exceeds service capacity")
         if self.worker_count > self.max_concurrent_requests:
             raise ValueError("editor worker count exceeds concurrent admission")
-        if not 0 <= self.batch_window_seconds <= 1:
-            raise ValueError("editor batch window is invalid")
+        if not math.isfinite(self.batch_window_seconds) or self.batch_window_seconds < 0:
+            raise ValueError("editor batch window must be finite and not negative")
         for deadline_value in (self.request_deadline_seconds, self.worker_startup_timeout_seconds):
             if (
                 isinstance(deadline_value, bool)
                 or not isinstance(deadline_value, (int, float))
                 or not math.isfinite(deadline_value)
-                or not 0 < deadline_value <= 3_600
+                or not deadline_value > 0
             ):
                 raise ValueError("editor request or worker startup deadline is invalid")
-        if self.end_to_end_deadline_seconds > 3_600:
-            raise ValueError("editor startup plus inference deadline exceeds 3600 seconds")
-        if not 0 < self.shutdown_timeout_seconds <= 120:
+        if not math.isfinite(self.shutdown_timeout_seconds) or self.shutdown_timeout_seconds <= 0:
             raise ValueError("editor shutdown timeout is invalid")
         if (
             type(self.reference_evaluation_enabled) is not bool
@@ -378,7 +378,7 @@ class EditorServiceConfig:
             or not 0 <= self.reference_soft_limit <= self.reference_hard_limit
             or self.reference_overflow_mode not in {"strict", "warning"}
             or type(self.max_total_reference_pixels) is not int
-            or not 1 <= self.max_total_reference_pixels <= 67_108_864
+            or self.max_total_reference_pixels < 1
             or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
         ):
             raise ValueError("editor reference evaluation settings are invalid")
@@ -1171,7 +1171,7 @@ class EditorManagedService:
         monitor = self._monitor
         if monitor is None or monitor is threading.current_thread():
             return []
-        monitor.join(timeout=max(0.0, deadline - time.monotonic()))
+        monitor.join(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
         if monitor.is_alive():
             return [RuntimeError("editor warm-pool monitor did not stop")]
         return []
@@ -1211,7 +1211,7 @@ class EditorManagedService:
                 timeout = None if not entries else max(0.0, min(wake_at, default=now) - now)
                 if due and not deferred:
                     timeout = 0.0
-                self._monitor_wake.wait(timeout)
+                self._monitor_wake.wait(bounded_wait(timeout))
                 self._monitor_wake.clear()
         except BaseException:
             self._monitor_failed()
@@ -1320,7 +1320,7 @@ def editor_service_config_from_settings(
         max_queue_size=settings.max_queue_depth,
         max_batch_size=settings.max_batch_size,
         max_concurrent_requests=settings.max_concurrent_requests,
-        batch_window_seconds=settings.batch_window_milliseconds / 1_000,
+        batch_window_seconds=milliseconds_to_seconds(settings.batch_window_milliseconds),
         request_deadline_seconds=settings.request_deadline_seconds,
         worker_count=worker_count,
         worker_startup_timeout_seconds=settings.worker_startup_timeout_seconds,
@@ -1933,6 +1933,10 @@ def create_editor_app(
         or service.capabilities.supports_pixel_exact
     ):
         raise ValueError("WeeLLM service requires its evidence-bound managed capability")
+    if images_generations is not None or flux_global_edit is not None:
+        # Decision 449: the served-code identity is taken at start, before any evidence check or
+        # request, whichever mode the settings are in.
+        freeze_source_scope()
 
     def bound_generation_deployment() -> dict[str, Any]:
         assert generation_deployment is not None

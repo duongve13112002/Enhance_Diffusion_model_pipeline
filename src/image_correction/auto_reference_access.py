@@ -41,6 +41,7 @@ from image_correction.correction_jobs import (
     AutoReferenceHandoffBusyError,
     AutoReferenceRevokedError,
 )
+from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.correction_jobs import AutoReferenceLease, AutoReferenceUse
@@ -464,7 +465,7 @@ def release_to_transport[ResultT](plan: Any, invoke: Callable[[Any], ResultT]) -
     try:
         for delay in release.retry_delays():
             if delay:
-                time.sleep(delay)
+                time.sleep(bounded_wait(delay))
             try:
                 resolved = release.hand_off()
             except AutoReferenceHandoffBusyError:

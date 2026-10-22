@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import inspect
 import json
+import math
 import re
 import threading
 import time
@@ -29,7 +30,6 @@ from pydantic import (
 from starlette.responses import JSONResponse
 
 from image_correction.auto_reference_access import AutomaticReferenceImage
-from image_correction.config import MAX_CORRECTION_JOB_TIMEOUT_SECONDS
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.correction_pipeline import (
     CorrectionPipelineInput,
@@ -78,9 +78,9 @@ class CorrectionApiLimits:
             raise ValueError("correction API limits must be positive integers")
         if self.max_total_body_bytes < self.max_metadata_bytes + self.max_image_bytes:
             raise ValueError("correction API body limit cannot hold metadata and one image")
-        if not 0 < self.max_deadline_seconds <= MAX_CORRECTION_JOB_TIMEOUT_SECONDS:
+        if not math.isfinite(self.max_deadline_seconds) or self.max_deadline_seconds <= 0:
             raise ValueError("correction API deadline limit is invalid")
-        if not 0 < self.cleanup_timeout_seconds <= 30:
+        if not math.isfinite(self.cleanup_timeout_seconds) or self.cleanup_timeout_seconds <= 0:
             raise ValueError("correction API cleanup timeout is invalid")
 
 
@@ -100,7 +100,7 @@ class ExecutionBinaryMetadata(CorrectionApiModel):
     sha256: Sha256Digest
     media_type: Literal["image/png", "image/jpeg", "image/webp"]
     size: ImageSize
-    byte_count: StrictInt = Field(ge=1, le=134_217_728)
+    byte_count: StrictInt = Field(ge=1)
 
     @field_validator("part_name")
     @classmethod
@@ -146,7 +146,7 @@ class ReviewedCorrectionExecutionEnvelope(CorrectionApiModel):
     config_sha256: Sha256Digest
     capability_id: RegistryId | None = None
     editor_metadata_sha256: Sha256Digest | None = None
-    timeout_seconds: StrictFloat = Field(gt=0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS)
+    timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     payloads: Annotated[tuple[ExecutionBinaryMetadata, ...], Field(min_length=1, max_length=67)]
 
     @model_validator(mode="after")

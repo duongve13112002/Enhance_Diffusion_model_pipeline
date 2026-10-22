@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from image_correction.wait_limits import bounded_wait
+
 from .concurrency import ConcurrencySnapshot
 from .image_headers import read_encoded_image_header
 from .paths import ProjectPathError, resolve_project_path
@@ -117,7 +119,7 @@ class _ResourceMonitor:
             sample = _sample_owned_resources(self._pid, self._gpu_ids, self._owned_process_ids())
             with self._lock:
                 self._samples.append(sample)
-            if self._stop.wait(self._cadence_seconds):
+            if self._stop.wait(bounded_wait(self._cadence_seconds)):
                 return
 
 
@@ -462,7 +464,7 @@ def _run_compatible_pair(
         request = source.request.model_copy(update={"request_id": f"sam3-smoke-concurrent-{index}"})
         item = SamWorkItem(request=request, image_bytes=source.image_bytes)
         try:
-            barrier.wait(timeout=remaining_seconds())
+            barrier.wait(timeout=bounded_wait(remaining_seconds()))
             response = service.segment(item)
             _validate_response(item, response)
             responses.append(response)
@@ -472,9 +474,9 @@ def _run_compatible_pair(
     callers = [threading.Thread(target=submit, args=(index,)) for index in (1, 2)]
     for caller in callers:
         caller.start()
-    barrier.wait(timeout=remaining_seconds())
+    barrier.wait(timeout=bounded_wait(remaining_seconds()))
     for caller in callers:
-        caller.join(timeout=remaining_seconds())
+        caller.join(timeout=bounded_wait(remaining_seconds()))
         if caller.is_alive():
             raise Sam3LiveSmokeError("SAM 3 compatible calls did not finish before their deadline")
     if errors:

@@ -183,9 +183,13 @@ def test_reference_limit_override_is_validated(project_root: Path) -> None:
     references = _correction(_validate(payload)).references
     assert references is not None
     assert references.total_reference_limit == 6
-    payload["correction"]["references"]["total_reference_limit"] = 65
+    payload["correction"]["references"]["total_reference_limit"] = -1
     with pytest.raises(ValidationError):
         _validate(payload)
+    # Decision 315: no source ceiling, so 65 and more load.
+    payload["correction"]["references"]["total_reference_limit"] = 65
+    references = _correction(_validate(payload)).references
+    assert references is not None and references.total_reference_limit == 65
     payload["correction"]["references"]["total_reference_limit"] = 10
     payload["generation_pipeline"]["retrieval"]["per_keyword_max_references"] = 11
     with pytest.raises(ValidationError, match="per-keyword limit exceeds the total limit"):
@@ -204,10 +208,14 @@ def test_generation_retrieval_total_reference_limit_override_is_validated(
     selected = _validate(payload).generation_pipeline
     assert selected is not None
     assert selected.retrieval.total_reference_limit == 6
-    for refused in (0, 65):
+    for refused in (0, -1):
         retrieval["total_reference_limit"] = refused
         with pytest.raises(ValidationError):
             _validate(payload)
+    retrieval["total_reference_limit"] = 65  # decision 315: no source ceiling
+    selected = _validate(payload).generation_pipeline
+    assert selected is not None
+    assert selected.retrieval.total_reference_limit == 65
 
 
 def test_klein_route_cap_timeout_and_concurrency_accept_non_default_values(
@@ -222,14 +230,24 @@ def test_klein_route_cap_timeout_and_concurrency_accept_non_default_values(
     assert (selected.max_reference_images, selected.max_concurrent_requests) == (2, 2)
     assert selected.request_timeout_seconds == 300.0
     for field, refused in (
-        ("max_reference_images", 65),
+        ("max_reference_images", -1),
         ("max_concurrent_requests", 0),
         ("request_timeout_seconds", 0.0),
+        ("request_timeout_seconds", float("nan")),
     ):
         mutated = _payload(project_root)
         mutated["editor"]["openai_images_routes"][KLEIN_ROUTE][field] = refused
         with pytest.raises(ValidationError):
             _validate(mutated)
+    # Decision 315: the route cap and deadline have no source ceiling.
+    large = _payload(project_root)
+    large_route = large["editor"]["openai_images_routes"][KLEIN_ROUTE]
+    large_route.update(max_reference_images=65, request_timeout_seconds=1e9)
+    selected_large = _validate(large).editor.openai_images_routes[KLEIN_ROUTE]
+    assert (selected_large.max_reference_images, selected_large.request_timeout_seconds) == (
+        65,
+        1e9,
+    )
 
 
 @pytest.mark.parametrize(
@@ -605,14 +623,25 @@ def test_qwen_route_cap_timeout_and_concurrency_accept_non_default_values(
     assert (selected.max_reference_images, selected.max_concurrent_requests) == (1, 1)
     assert selected.request_timeout_seconds == 600.0
     for field, refused in (
-        ("max_reference_images", 65),
+        ("max_reference_images", -1),
         ("max_concurrent_requests", 0),
         ("request_timeout_seconds", 0.0),
+        ("request_timeout_seconds", float("nan")),
     ):
         mutated = _payload(project_root)
         mutated["editor"]["openai_images_routes"][QWEN_ROUTE][field] = refused
         with pytest.raises(ValidationError):
             _validate(mutated)
+    # Decision 315: the route cap and deadline have no source ceiling.
+    large = _payload(project_root)
+    large["editor"]["openai_images_routes"][QWEN_ROUTE].update(
+        max_reference_images=65, request_timeout_seconds=1e9
+    )
+    selected_large = _validate(large).editor.openai_images_routes[QWEN_ROUTE]
+    assert (selected_large.max_reference_images, selected_large.request_timeout_seconds) == (
+        65,
+        1e9,
+    )
 
 
 @pytest.mark.parametrize(

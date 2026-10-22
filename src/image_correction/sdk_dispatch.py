@@ -33,6 +33,7 @@ from image_correction.outbound_tls import client_verify
 from image_correction.service_demand import DemandService
 from image_correction.service_dispatch import AttemptOutcome
 from image_correction.service_signals import BACKEND_MISMATCH_CODE
+from image_correction.wait_limits import bounded_wait
 
 _T = TypeVar("_T")
 # Protocol-bound: the service-signals/1 admission refusals, sent before any work started.
@@ -208,7 +209,10 @@ class SyncSdkDispatcher:
                 )
         try:
             with self._probe_client.stream(
-                "GET", _probe_target(step), headers=self._auth_headers(), timeout=step.timeout
+                "GET",
+                _probe_target(step),
+                headers=self._auth_headers(),
+                timeout=bounded_wait(step.timeout),
             ) as response:
                 raw = bytearray()
                 for chunk in response.iter_raw():
@@ -306,7 +310,10 @@ class AsyncSdkDispatcher:
             )
         try:
             async with self._probe_client.stream(
-                "GET", _probe_target(step), headers=self._auth_headers(), timeout=step.timeout
+                "GET",
+                _probe_target(step),
+                headers=self._auth_headers(),
+                timeout=bounded_wait(step.timeout),
             ) as response:
                 raw = bytearray()
                 async for chunk in response.aiter_raw():

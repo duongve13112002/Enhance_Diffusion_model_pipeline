@@ -14,6 +14,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from image_correction.wait_limits import INT32_MAX
+
 from .model_artifacts import APPROVED_LLAMA_CPP_RELEASE_TAG, APPROVED_LLAMA_CPP_REVISION
 
 VlmRuntime = Literal["llama_cpp", "vllm", "sglang"]
@@ -46,8 +48,9 @@ SUPPORTED_RUNTIME_PINS: Mapping[VlmRuntime, tuple[tuple[str, str], ...]] = {
 }
 
 # Protocol-bound limits shared by every supported runtime.
-MAX_OUTPUT_TOKENS_LIMIT = 65_536
-MAX_TOP_K = 65_536
+# llama.cpp holds ``top_k`` as a C ``int32_t`` (vLLM and SGLang take larger Python ints, so
+# the narrowest runtime sets the shared bound). The token budgets have no ceiling.
+MAX_TOP_K = INT32_MAX
 # llama.cpp stores the seed as uint32 and treats 0xFFFFFFFF as "random" (N030 addendum);
 # the signed 31-bit range is valid and deterministic on all three runtimes.
 MAX_SEED = 2_147_483_647
@@ -89,14 +92,9 @@ class VlmRequestParameters:
     def __post_init__(self) -> None:
         if type(self.thinking) is not bool:
             raise ValueError("thinking must be a boolean")
-        _require_int("max_output_tokens", self.max_output_tokens, 1, MAX_OUTPUT_TOKENS_LIMIT)
+        _require_int("max_output_tokens", self.max_output_tokens, 1)
         if self.thinking_budget_tokens is not None:
-            _require_int(
-                "thinking_budget_tokens",
-                self.thinking_budget_tokens,
-                1,
-                MAX_OUTPUT_TOKENS_LIMIT,
-            )
+            _require_int("thinking_budget_tokens", self.thinking_budget_tokens, 1)
             if not self.thinking:
                 raise ValueError("a thinking budget requires thinking to be enabled")
             # Reasoning tokens count against the same completion budget on every
@@ -145,8 +143,8 @@ def validate_stop_sequences(stop: object) -> tuple[str, ...]:
     return stop
 
 
-def _require_int(name: str, value: object, minimum: int, maximum: int) -> None:
-    if type(value) is not int or not minimum <= value <= maximum:
+def _require_int(name: str, value: object, minimum: int, maximum: int | None = None) -> None:
+    if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
         raise ValueError(f"{name} is outside its supported range")
 
 
@@ -311,7 +309,7 @@ class VlmRuntimeAdapter:
             value = _field(value, name)
         if value is None:
             return None, "not_reported_by_runtime"
-        if type(value) is not int or not 0 <= value <= MAX_OUTPUT_TOKENS_LIMIT:
+        if type(value) is not int or value < 0:
             raise ValueError("runtime reported an invalid reasoning token count")
         return value, "runtime_usage"
 

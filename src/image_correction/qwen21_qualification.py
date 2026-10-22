@@ -53,6 +53,7 @@ from pydantic import (
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.language_tables import language_data_binding_bytes
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 from .concurrency import (
     ConcurrencySnapshot,
@@ -331,6 +332,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "sam3_process_ownership.py",
     "paths.py",
     "safe_artifact_io.py",
+    "wait_limits.py",
     "correction_production.py",
     "correction_composition.py",
     "candidate_coordinator.py",
@@ -686,11 +688,11 @@ class Qwen21CaseEvidence(_Model):
     output_sha256: str = Field(pattern=_SHA)
     provenance_file: Literal["provenance-instruction.json", "provenance-reference.json"]
     provenance_sha256: str = Field(pattern=_SHA)
-    width: StrictInt = Field(ge=1, le=16_384)
-    height: StrictInt = Field(ge=1, le=16_384)
-    startup_seconds: StrictFloat = Field(ge=0, le=3_600)
-    inference_seconds: StrictFloat = Field(ge=0, le=3_600)
-    wall_seconds: StrictFloat = Field(ge=0, le=7_200)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
+    startup_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    inference_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    wall_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
     peak_gpu_used_mib: StrictInt = Field(ge=0)
     peak_process_tree_rss_bytes: StrictInt = Field(ge=1)
     mean_absolute_error: StrictFloat = Field(ge=0, le=255)
@@ -796,8 +798,8 @@ class Qwen21QualificationReport(_Model):
     resource_envelope: ResourceEnvelopeEvidence
     source_file: Literal["source.png"]
     source_sha256: str = Field(pattern=_SHA)
-    source_width: StrictInt = Field(ge=16, le=16_384)
-    source_height: StrictInt = Field(ge=16, le=16_384)
+    source_width: StrictInt = Field(ge=16)
+    source_height: StrictInt = Field(ge=16)
     reference_files: tuple[str, ...] = Field(max_length=9)
     reference_sha256s: tuple[str, ...] = Field(max_length=9)
     mask_transport: Literal["none"]
@@ -805,8 +807,8 @@ class Qwen21QualificationReport(_Model):
     pixel_exact_supported: Literal[False]
     raw_candidate_only: Literal[True]
     output_alpha_policy: Literal["rgba_flattened_over_white"]
-    condition_resolution: StrictInt = Field(ge=256, le=2_048)
-    inference_steps: StrictInt = Field(ge=1, le=100)
+    condition_resolution: StrictInt = Field(ge=256)
+    inference_steps: StrictInt = Field(ge=1)
     use_kv_cache: bool
     # The header-only GGUF closure; a safetensors package is proven by its own preflight.
     component_closure: Qwen21ClosureReport | None
@@ -1140,7 +1142,7 @@ class _ResourceSampler:
     def stop(self) -> None:
         self._stop.set()
         if self._thread.is_alive():
-            self._thread.join(timeout=5 * self._sample_interval_seconds + 10)
+            self._thread.join(timeout=bounded_wait(5 * self._sample_interval_seconds + 10))
 
     def sample_now(self) -> None:
         self._record()
@@ -1174,7 +1176,7 @@ class _ResourceSampler:
 
     def _run(self) -> None:
         # Ends when stopped or when the whole-qualification deadline passes.
-        while not self._stop.wait(self._sample_interval_seconds):
+        while not self._stop.wait(bounded_wait(self._sample_interval_seconds)):
             if time.monotonic() >= self._deadline:
                 return
             self._record()
@@ -2161,7 +2163,7 @@ def _run_http_qualification(
                 creationflags=_creation_flags(),
                 cleanup_timeout_seconds=qualification.teardown_timeout_seconds,
             )
-        poll = qualification.readiness_poll_milliseconds / 1_000
+        poll = milliseconds_to_seconds(qualification.readiness_poll_milliseconds)
         start_deadline = (
             linux_start_deadline
             if sys.platform == "linux"
@@ -2177,7 +2179,7 @@ def _run_http_qualification(
             except (httpx.HTTPError, ValueError) as error:
                 if time.monotonic() >= start_deadline:
                     raise Qwen21QualificationError("Qwen HTTP readiness expired") from error
-                time.sleep(poll)
+                time.sleep(bounded_wait(poll))
         _require_service_info(before, binding, job, process)
         if _json_sha256(before.get("capacity")) != capacity_sha256:
             raise Qwen21QualificationError("Qwen HTTP service capacity differs")
@@ -2205,7 +2207,7 @@ def _run_http_qualification(
             failed = service_settle_failures(after_info, expected)
             if not failed or time.monotonic() >= deadline or process.poll() is not None:
                 break
-            time.sleep(poll)
+            time.sleep(bounded_wait(poll))
         _require_service_info(after_info, binding, job, process)
         scheduler = after_info["concurrency"]
         failed = service_settle_failures(after_info, expected) + tuple(
@@ -3068,7 +3070,7 @@ def _exercise_http(
         def call(request: EditRequest, wait: bool) -> None:
             try:
                 if wait:
-                    barrier.wait(timeout=local.end_to_end_deadline_seconds)
+                    barrier.wait(timeout=bounded_wait(local.end_to_end_deadline_seconds))
                 started = time.monotonic()
                 reply = client.edit(request)
                 with lock:
@@ -3087,7 +3089,7 @@ def _exercise_http(
             deadline = (
                 time.monotonic()
                 + local.end_to_end_deadline_seconds
-                + local.batch_window_milliseconds / 1_000
+                + milliseconds_to_seconds(local.batch_window_milliseconds)
             )
             try:
                 # Ends when every caller returns, the deadline passes or the server exits.
@@ -3101,12 +3103,12 @@ def _exercise_http(
                             "Qwen HTTP process exceeded its resource budget"
                         ) from error
                     for thread in threads:
-                        thread.join(timeout=poll_seconds)
+                        thread.join(timeout=bounded_wait(poll_seconds))
             finally:
                 if any(thread.is_alive() for thread in threads):
                     _stop_owned(process, job, stop_timeout)
                     for thread in threads:
-                        thread.join(timeout=local.end_to_end_deadline_seconds)
+                        thread.join(timeout=bounded_wait(local.end_to_end_deadline_seconds))
                     if any(thread.is_alive() for thread in threads):
                         raise Qwen21QualificationError("Qwen HTTP caller cleanup is unverified")
             if errors:
@@ -3182,7 +3184,9 @@ def _require_wrong_capability_rejection(
 
     from .editor_client import _request_metadata
 
-    with httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as client:
+    with httpx.Client(
+        follow_redirects=False, trust_env=False, timeout=bounded_wait(timeout)
+    ) as client:
         response = client.post(
             f"{base_url}/edit",
             headers={"X-Editor-Contract-Version": request.schema_version},

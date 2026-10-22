@@ -302,6 +302,10 @@ _QWEN_DEADLINE = (
     "      # measured, roughly 420 s end to end) with about 2x margin (task record).\n"
     "      request_deadline_seconds: 900.0\n"
 )
+_QWEN_BASE_ROUTE_TIMEOUT = (
+    "      # Same bound as the refs-2 route: the listener's 900 s deadline plus 180 s startup.\n"
+    "      request_timeout_seconds: 1080.0\n"
+)
 _QWEN_ROUTE_TIMEOUT = (
     "      # Covers the listener's end-to-end deadline (900 s request + 180 s startup).\n"
     "      request_timeout_seconds: 1080.0\n"
@@ -387,17 +391,18 @@ def test_qwen_geometry_and_deadline_overrides_load_through_the_yaml_loader(
             (_QWEN_DEADLINE, _QWEN_DEADLINE.replace("900.0", "1000.0")),
             "timeout undercuts its managed editor",
         ),
-        # Startup plus deadline must stay inside the process adapters' 3,600 s bound.
+        # Decision 315: no 3,600 s source bound; a longer deadline is refused only by the route
+        # relation (the transport timeout must cover it).
         (
             (_QWEN_DEADLINE, _QWEN_DEADLINE.replace("900.0", "3500.0")),
-            "startup plus request deadline exceeds 3600",
+            "timeout undercuts its managed editor",
         ),
         (
             (
                 _QWEN_GEOMETRY,
-                _QWEN_GEOMETRY.replace("source_max_side: 1536", "source_max_side: 8193"),
+                _QWEN_GEOMETRY.replace("source_max_side: 1536", "source_max_side: 8"),
             ),
-            "source_max_side",
+            "source-canvas bounds are contradictory",
         ),
     ],
 )
@@ -408,6 +413,28 @@ def test_qwen_geometry_and_deadline_failures_are_refused_at_load(
     with pytest.raises(ConfigurationError, match="did not pass validation") as caught:
         load_runtime_settings(profile, root)
     assert cause in str(caught.value.__cause__)
+
+
+def test_a_qwen_source_side_above_8192_and_a_long_deadline_load(
+    project_root: Path, tmp_path: Path
+) -> None:
+    # Decision 315: the geometry and the end-to-end deadline are profile values with no source
+    # ceiling (the former 8,192 side and 3,600 s bounds are gone); the relations stay refused.
+    root, profile = _dev_yaml_with(
+        project_root,
+        tmp_path,
+        (
+            _QWEN_GEOMETRY,
+            _QWEN_GEOMETRY.replace("source_max_side: 1536", "source_max_side: 8208"),
+        ),
+        (_QWEN_DEADLINE, _QWEN_DEADLINE.replace("900.0", "3500.0")),
+        (_QWEN_ROUTE_TIMEOUT, _QWEN_ROUTE_TIMEOUT.replace("1080.0", "3800.0")),
+        (_QWEN_BASE_ROUTE_TIMEOUT, _QWEN_BASE_ROUTE_TIMEOUT.replace("1080.0", "3800.0")),
+        ("  drain_deadline_seconds: 1400\n", "  drain_deadline_seconds: 3800\n"),
+    )
+    local = load_runtime_settings(profile, root).settings.editor.local_services["qwen-image"]
+    assert local.source_max_side == 8208
+    assert local.request_deadline_seconds == 3500.0
 
 
 def test_bundle_helper_rejects_incomplete_settings(project_root: Path) -> None:

@@ -206,7 +206,9 @@ def _drop(name: str) -> Mutation:
         (_auto_set(min_dense_cosine=-1.5), "greater than or equal to -1"),
         (_auto_set(min_dense_cosine=math.nan), "min_dense_cosine"),
         (_auto_set(per_keyword_max_references=0), "greater than or equal to 1"),
-        (_auto_set(per_keyword_max_references=17), "less than or equal to 16"),
+        (_auto_set(per_keyword_max_references=-1), "greater than or equal to 1"),
+        # Decision 315: no source ceiling of 16; the index candidate limit is the relation.
+        (_auto_set(per_keyword_max_references=1_000_000), "exceeds the index candidate limit"),
         (_auto_set(per_keyword_max_references="2"), "valid integer"),
         (_auto_set(max_keywords=33), "one embedding batch"),
         (_auto_set(max_age_seconds=0), "greater than or equal to 1"),

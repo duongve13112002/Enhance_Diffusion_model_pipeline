@@ -18,6 +18,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
 from starlette.types import Message, Receive, Scope, Send
 
+from image_correction.wait_limits import bounded_int32, bounded_wait
+
 from .config import ResolvedRuntimeSettings
 from .dino_artifacts import DinoError
 from .dino_backend import await_owned, effective_geometry, load_dino_backend
@@ -79,7 +81,7 @@ class DinoRequest(BaseModel):
     input: str | list[str] | None = None
     messages: list[Any] | None = None
     encoding_format: Literal["float", "base64"] = "float"
-    dimensions: StrictInt | None = Field(default=None, ge=1, le=1536)
+    dimensions: StrictInt | None = Field(default=None, ge=1)
     output_format: Literal["pooled", "patch_tokens"] | None = None
 
     @model_validator(mode="after")
@@ -502,11 +504,11 @@ def serve(
         host=api.bind_host,
         port=api.port,
         workers=LISTENER_SERVER_WORKERS,
-        backlog=api.server_backlog,
+        backlog=bounded_int32(api.server_backlog),
         # No ``limit_concurrency`` (N037): it would answer plain-text 503 on the signal routes
         # of a saturated service; ``DinoBoundary`` bounds requests.
-        timeout_keep_alive=api.keep_alive_timeout_seconds,
-        timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
+        timeout_keep_alive=int(bounded_wait(api.keep_alive_timeout_seconds)),
+        timeout_graceful_shutdown=int(bounded_wait(api.server_graceful_shutdown_seconds)),
         access_log=api.access_log_enabled,
         server_header=api.server_header_enabled,
         reload=False,

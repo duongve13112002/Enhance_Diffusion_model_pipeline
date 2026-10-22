@@ -273,7 +273,10 @@ def test_enhancement_deadline_must_cover_every_call() -> None:
         with pytest.raises(ValueError):
             enhancement(**{field: 0.0})
         with pytest.raises(ValueError):
-            enhancement(**{field: 100000.0})
+            enhancement(**{field: float("nan")})
+    # No source ceiling: a deadline far above the former 1800 s limit is a valid choice.
+    wide = enhancement(call_timeout_seconds=100000.0, timeout_seconds=1e18)
+    assert (wide.call_timeout_seconds, wide.timeout_seconds) == (100000.0, 1e18)
 
 
 def test_verify_caller_supplied_requires_caller_supplied_mode() -> None:

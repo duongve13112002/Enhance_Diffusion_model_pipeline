@@ -23,7 +23,10 @@ import copy
 import hashlib
 import json
 import shutil
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -38,7 +41,7 @@ from image_correction.claude_arm_manifest import (
     load_arm_job_manifest,
     manifest_document,
 )
-from image_correction.claude_call_ledger import ArmWindowStatus
+from image_correction.claude_call_ledger import ArmWindowStatus, ClaudeCallLedger
 from image_correction.concept_pool_client import ConceptPoolClientError
 from image_correction.concept_pool_contracts import (
     CONCEPT_POOL_CONTRACT_VERSION,
@@ -54,7 +57,7 @@ from scripts.r3_e2e import pcr2_items as items
 from scripts.r3_e2e import pcr2_measure as measure
 from scripts.r3_e2e.tool_config import ToolError
 from tests.support.network_guard import no_network  # noqa: F401
-from tests.unit.claude_fixtures import ROOT, message
+from tests.unit.claude_fixtures import ROOT, message, paths
 from tests.unit.route_a_doubles import (
     PoolDouble,
     controller_for,
@@ -635,6 +638,14 @@ def test_the_measurement_stacks_load_in_window_451_with_the_arm_each_declares() 
     assert claude.escalation.primary_vlm_arm.max_window_calls == 1000
 
 
+def test_the_measurement_day_caps_bound_the_plan_at_forty() -> None:
+    assert _plan_with_caps(per_day=40, per_key=40, consumed=20)["planned_calls_at_most"] == 20
+    with pytest.raises(ToolError, match="no_clean_window"):
+        _plan_with_caps(per_day=40, per_key=40, consumed=21)
+    with pytest.raises(ToolError, match="no_clean_window"):
+        _plan_with_caps(per_day=30, per_key=30, consumed=11)
+
+
 def test_the_local_stack_is_a_local_block_without_claude_values() -> None:
     selection = _settings(LOCAL).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
 
@@ -1012,18 +1023,118 @@ def test_a_second_judge_run_of_the_same_arm_is_refused_but_the_other_arm_runs(
     assert set(contexts) == {"sent"}
 
 
-def test_the_day_cap_paces_the_two_arms_one_per_day(project_tmp: Path) -> None:
-    # Decision 423's day cap (30) holds one 20-call arm; the second is refused until the rolling
-    # day has room (or the user raises the cap).
+def test_the_tracked_measurement_stacks_hold_both_arms_in_one_day_and_no_third_run(
+    project_tmp: Path,
+) -> None:
+    # Decision 453: the measurement overlay's day caps (40) hold both 20-call arms with the tracked
+    # configs as they are (no test-only raise); the shared rolling 24 h then has no room left.
     root = _root(project_tmp)
     _build_items(root)
-    measure.command_judge(
-        _args(root, "judge", "pc_r1", confirm_paid=True),
-        stage_builder=_claude_builder(root, *_script()),
-    )
+    for arm in ("pc_r1", "pc_r2"):
+        measure.command_plan(_args(root, "plan", arm))
+        measure.command_judge(
+            _args(root, "judge", arm, confirm_paid=True),
+            stage_builder=_claude_builder(root, *_script()),
+        )
 
+    claude = _settings(PC_R1).claude
+    assert claude is not None
+    ledger = ClaudeCallLedger(paths(root), claude.ledger)
+    counts = ledger.escalation_counts()
+    status = ledger.arm_window_status("451")
+    assert status is not None and status.used == 40
+    # Route A books one call per item: no repair call, no SDK retry (the booked calls are the
+    # planned ones), so the 40 are the whole day.
+    assert counts["consumed_or_held_24h"] == 40 and counts["in_flight"] == 0
     with pytest.raises(ToolError, match="no_clean_window"):
-        measure.command_plan(_args(root, "plan", "pc_r2"))
+        measure.command_plan(_args(root, "plan", "pc_r1"))
+    # Run 439 is untouched in its own window, and its 30/30 profile is refused while the 40
+    # measurement calls are inside the rolling 24 h.
+    assert ledger.arm_window_status("439") is None
+    run_439 = _settings(BASE).claude
+    assert run_439 is not None
+    assert counts["consumed_or_held_24h"] + 1 > run_439.escalation.budget.max_calls_per_day
+
+    # The 40 admitted calls at their stored worst-case bound fit one day of the USD guard
+    # (even_daily, the tracked credit), with no earlier spend in the month.
+    from fractions import Fraction
+
+    from image_correction import claude_usd_budget as usd_budget
+
+    with closing(sqlite3.connect(root / "runs/claude-provider/call-ledger.sqlite3")) as connection:
+        upper, max_output = connection.execute(
+            "SELECT MAX(input_tokens_upper), MAX(max_output_tokens) FROM claude_escalation_spend"
+        ).fetchone()
+    usd = claude.escalation.budget.usd
+    price = usd_budget.price_for(usd, claude.escalation.model_id)
+    call = usd_budget.ClaudeUsdCall(
+        claude.escalation.model_id, upper, max_output, True, 1 + claude.sdk_max_retries
+    )
+    worst = usd_budget.worst_case_cost(price, call)
+    zone = usd_budget.resolve_time_zone(usd.time_zone)
+    noon = datetime(2026, 10, 22, 12, tzinfo=zone)
+    spends = [usd_budget.UsdSpend(noon.timestamp() - 60, worst) for _ in range(39)]
+    status_usd = usd_budget.evaluate_usd(usd, zone, noon.timestamp(), spends, worst)
+    assert status_usd.refusal is None and worst > Fraction(0)
+
+
+def test_the_ledger_admits_forty_measurement_calls_refuses_the_41st_and_gates_run_439(
+    project_tmp: Path,
+) -> None:
+    # Decision 453 against the real ledger (the arithmetic above is not enough): the 40/40 stack
+    # admits 40 window-451 calls and refuses the 41st by the day cap, and the 30/30 run-439 stack
+    # is refused until those calls leave the rolling 24 h, then admitted.
+    from image_correction.claude_call_ledger import (
+        ClaudeArmAdmission,
+        ClaudeBudgetExhaustedError,
+    )
+    from image_correction.claude_usd_budget import ClaudeUsdCall
+    from tests.unit.test_claude_escalation import Clock
+
+    root = _root(project_tmp)
+    measurement = _settings(PC_R1).claude
+    run_439 = _settings(BASE).claude
+    assert measurement is not None and run_439 is not None
+    clock = Clock(datetime(2026, 10, 22, 12, tzinfo=UTC).timestamp())
+    ledger = ClaudeCallLedger(paths(root), measurement.ledger, clock=clock)
+    window = measurement.escalation.primary_vlm_arm
+    assert window.arm_id is not None and window.max_window_calls is not None
+    arm_451 = ClaudeArmAdmission("451", window.arm_id, window.max_window_calls)
+    call = ClaudeUsdCall(measurement.escalation.model_id, 4000, 1024, True, 1)
+
+    def reserve(index: int, budget: Any, arm: ClaudeArmAdmission) -> None:
+        call_id = f"day-cap-probe-{index}"
+        slot = ledger.reserve_escalation(
+            call_id,
+            hashlib.sha256(call_id.encode()).hexdigest(),
+            "concept_select_primary",
+            f"job-{index}",
+            budget,
+            call,
+            arm=arm,
+        )
+        # Settled as a real call is, so only the day cap (not unsettled-call API-error holds) binds.
+        ledger.dispatch(slot)
+        ledger.settle(slot, "succeeded", {"escalation_trigger": "primary_vlm_route"})
+
+    for index in range(40):
+        reserve(index, measurement.escalation.budget, arm_451)
+    with pytest.raises(ClaudeBudgetExhaustedError) as refused:
+        reserve(40, measurement.escalation.budget, arm_451)
+    # The plain day-cap refusal, not the window, a USD or an API-error one.
+    assert type(refused.value) is ClaudeBudgetExhaustedError
+    assert ledger.escalation_counts()["consumed_or_held_24h"] == 40
+
+    arm_439_window = run_439.escalation.primary_vlm_arm
+    assert arm_439_window.arm_id is not None and arm_439_window.max_window_calls is not None
+    arm_439 = ClaudeArmAdmission("439", arm_439_window.arm_id, arm_439_window.max_window_calls)
+    day = measurement.ledger.escalation_window_seconds
+    clock.now += day - 1
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve(41, run_439.escalation.budget, arm_439)
+    clock.now += 2
+    reserve(42, run_439.escalation.budget, arm_439)
+    assert ledger.escalation_counts()["consumed_or_held_24h"] == 1
 
 
 def test_a_run_stops_at_a_spent_window_and_lists_the_items_it_never_sent(
@@ -1225,6 +1336,8 @@ def test_the_measuring_wrapper_records_sizes_and_failures_and_changes_nothing(
     assert sizes["pcr2-pc_r1-pcr2-01"]["status"] == "error"
     assert sizes["pcr2-pc_r1-pcr2-01"]["bytes"] == len("not json at all")
     assert sizes["pcr2-pc_r1-pcr2-02"]["status"] == "reply"
+    # A refused reply is not repaired: the invalid first reply still cost exactly one call.
+    assert run["calls_dispatched"] == run["ledger_after"]["window"]["used"] == 20
 
 
 # Fix round 1: pre-flight boundaries, the harness window and the cumulative call budget.

@@ -2188,7 +2188,7 @@ class PlacementLimits:
             isinstance(ratio, bool)
             or not isinstance(ratio, (int, float))
             or not math.isfinite(ratio)
-            or not 1 <= ratio <= 100
+            or not ratio >= 1
         ):
             raise ValueError("placement instance scale ratio is invalid")
         timeout = self.request_timeout_seconds
@@ -2196,7 +2196,7 @@ class PlacementLimits:
             isinstance(timeout, bool)
             or not isinstance(timeout, (int, float))
             or not math.isfinite(timeout)
-            or not 0 < timeout <= 600
+            or not timeout > 0
         ):
             raise ValueError("placement request timeout is invalid")
 

@@ -33,6 +33,7 @@ from image_correction.model_artifacts import (
     approved_llama_cpp_manifest,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.wait_limits import bounded_wait
 
 
 class LlamaBuildError(RuntimeError):
@@ -513,7 +514,7 @@ def _run_owned_command(
             start_new_session=start_new_session,
         )
         try:
-            return_code = process.wait(timeout=timeout_seconds)
+            return_code = process.wait(timeout=bounded_wait(timeout_seconds))
         except BaseException:
             _stop_process_group(process, log)
             raise LlamaBuildError("llama.cpp build command did not complete") from None

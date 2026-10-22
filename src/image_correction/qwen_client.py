@@ -61,7 +61,6 @@ from image_correction.vlm_prompts import (
     VlmPromptRenderer,
 )
 from image_correction.vlm_runtime import (
-    MAX_OUTPUT_TOKENS_LIMIT,
     VLM_STAGE_ROLES,
     RuntimeRequestFields,
     VlmRequestParameters,
@@ -77,6 +76,7 @@ from image_correction.vlm_selection import (
     validate_role_call_identity,
 )
 from image_correction.vlm_served_identity import served_text_matches
+from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
@@ -289,23 +289,22 @@ class QwenClientConfig:
             or not isinstance(self.timeout_seconds, (int, float))
             or not math.isfinite(self.timeout_seconds)
             or self.timeout_seconds <= 0
-            or self.timeout_seconds > 3_600
         ):
-            raise ValueError("timeout_seconds must be finite and in (0, 3600]")
+            raise ValueError("timeout_seconds must be finite and positive")
         if not isinstance(self.request, VlmRequestParameters):
             raise ValueError("request must be validated VLM request parameters")
         if self.stage_role not in VLM_STAGE_ROLES:
             raise ValueError("stage_role is not a supported VLM stage")
         # Refuses an unknown runtime and any setting the runtime does not document.
         runtime_adapter(self.runtime).validate(self.request)
-        integer_bounds = {
-            "max_response_bytes": (self.max_response_bytes, 1, 16_777_216),
-            "max_image_bytes": (self.max_image_bytes, 1, 134_217_728),
-            "max_total_image_bytes": (self.max_total_image_bytes, 1, 536_870_912),
+        integer_floors = {
+            "max_response_bytes": self.max_response_bytes,
+            "max_image_bytes": self.max_image_bytes,
+            "max_total_image_bytes": self.max_total_image_bytes,
         }
-        for name, (value, lower, upper) in integer_bounds.items():
-            if isinstance(value, bool) or not isinstance(value, int) or not lower <= value <= upper:
-                raise ValueError(f"{name} is outside its finite supported range")
+        for name, value in integer_floors.items():
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("total image budget cannot be smaller than the per-image budget")
         # The profile's ``vision.transport_retries``: the SDK's ``max_retries`` (decision 369).
@@ -437,8 +436,8 @@ class InlineImageAttachment:
             or self.media_type not in {"image/png", "image/jpeg", "image/webp"}
             or type(self.width) is not int
             or type(self.height) is not int
-            or not 1 <= self.width <= 32_768
-            or not 1 <= self.height <= 32_768
+            or self.width < 1
+            or self.height < 1
         ):
             raise ValueError("inline Qwen image attachment is invalid")
         if isinstance(self.content, AutomaticReferenceImage):
@@ -524,7 +523,7 @@ class _OfficialOpenAITransport:
         self._client: Any = OpenAI(
             api_key=credential_provider or (lambda: "local-service-no-credential"),
             base_url=config.base_url,
-            timeout=config.timeout_seconds,
+            timeout=bounded_wait(config.timeout_seconds),
             max_retries=config.transport_retries,
             http_client=DefaultHttpxClient(
                 follow_redirects=False,
@@ -547,7 +546,7 @@ class _OfficialOpenAITransport:
         return self._client.chat.completions.create(
             messages=messages,
             model=model,
-            timeout=timeout_seconds,
+            timeout=bounded_wait(timeout_seconds),
             n=1,
             stream=False,
             response_format=response_format,
@@ -583,7 +582,7 @@ class _OfficialAsyncOpenAITransport:
         self._client: Any = AsyncOpenAI(
             api_key=api_key,
             base_url=config.base_url,
-            timeout=config.timeout_seconds,
+            timeout=bounded_wait(config.timeout_seconds),
             max_retries=config.transport_retries,
             http_client=DefaultAsyncHttpxClient(
                 follow_redirects=False,
@@ -609,7 +608,7 @@ class _OfficialAsyncOpenAITransport:
             return await self._client.chat.completions.create(
                 messages=messages,
                 model=model,
-                timeout=timeout_seconds,
+                timeout=bounded_wait(timeout_seconds),
                 n=1,
                 stream=False,
                 response_format=response_format,
@@ -957,9 +956,6 @@ class QwenClient:
             or not user_text.strip()
         ):
             raise ValueError("inline Qwen prompt identity is invalid")
-        prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
-        if prompt_bytes > 1_048_576:
-            raise QwenClientError("prompt_too_large", "Qwen prompt exceeds its budget.")
         attachments = tuple(images)
         if len(attachments) > 66:
             raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
@@ -1194,9 +1190,6 @@ class AsyncQwenClient:
             or timeout_seconds <= 0
         ):
             raise ValueError("async Qwen timeout must be finite and positive")
-        prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
-        if prompt_bytes > 1_048_576:
-            raise QwenClientError("prompt_too_large", "Qwen prompt exceeds its budget.")
         attachments = tuple(images)
         if len(attachments) > 66:
             raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
@@ -1442,7 +1435,7 @@ def _usage_record(
         value = None if usage is None else _field(usage, name)
         if value is None:
             return None
-        if type(value) is not int or not 0 <= value <= 16 * MAX_OUTPUT_TOKENS_LIMIT:
+        if type(value) is not int or value < 0:
             raise QwenClientError("invalid_completion", "Qwen endpoint returned invalid usage.")
         return value
 

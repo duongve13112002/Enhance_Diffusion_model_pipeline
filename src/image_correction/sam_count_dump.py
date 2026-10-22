@@ -86,6 +86,7 @@ from image_correction.sam_count_sweep_profile import (
 from image_correction.sam_mask_rle import encode_array
 from image_correction.sam_phrase_variants import plural_of, singular_of
 from image_correction.vlm_selection import identity_digest
+from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
@@ -562,7 +563,12 @@ def run_dump(
     sizes: dict[str, tuple[int, int]] = {}
     for item in plan.images:
         payload = read_image(
-            paths, item.path, item.sha256, item.role, segmentation.max_image_pixels
+            paths,
+            item.path,
+            item.sha256,
+            item.role,
+            segmentation.max_image_pixels,
+            segmentation.max_image_bytes,
         )
         sizes[item.sha256] = (payload.descriptor.size.width, payload.descriptor.size.height)
     output = resolve_inside(paths, dump.output, DUMP_DIRECTORIES)
@@ -706,7 +712,12 @@ def run_dump(
                 break
             try:
                 data = read_image(
-                    paths, work.path, work.sha256, work.role, segmentation.max_image_pixels
+                    paths,
+                    work.path,
+                    work.sha256,
+                    work.role,
+                    segmentation.max_image_pixels,
+                    segmentation.max_image_bytes,
                 ).data
             except CountQualificationError as error:
                 writer.write(
@@ -723,7 +734,7 @@ def run_dump(
                 continue
             while True:
                 try:
-                    work_queue.put((work, data), timeout=dump.queue_poll_seconds)
+                    work_queue.put((work, data), timeout=bounded_wait(dump.queue_poll_seconds))
                     submitted += 1
                     break
                 except queue.Full:
@@ -736,7 +747,7 @@ def run_dump(
         for _ in threads:
             while True:
                 try:
-                    work_queue.put(None, timeout=dump.queue_poll_seconds)
+                    work_queue.put(None, timeout=bounded_wait(dump.queue_poll_seconds))
                     break
                 except queue.Full:
                     if not any(thread.is_alive() for thread in threads):

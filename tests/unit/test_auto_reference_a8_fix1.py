@@ -612,7 +612,9 @@ def test_retry_backoff_is_capped_by_request_deadline(tmp_path, monkeypatch):
     [
         ("handoff_max_attempts", 0),
         ("handoff_max_attempts", True),
-        ("handoff_max_attempts", 101),
+        ("handoff_max_attempts", -1),
+        ("handoff_max_attempts", "3"),
+        ("handoff_max_attempts", None),
         ("handoff_retry_backoff_seconds", 0.0),
         ("handoff_retry_backoff_seconds", float("nan")),
         ("handoff_retry_backoff_seconds", float("inf")),
@@ -634,6 +636,23 @@ def test_handoff_retry_configuration_rejects_invalid_values(field, value):
     limits = {key: payload[key] for key in CorrectionStoreLimits.model_fields}
     with pytest.raises(ValidationError):
         CorrectionStoreLimits.model_validate(limits)
+
+
+@pytest.mark.parametrize("attempts", [101, 10**6, 10**18])
+def test_handoff_attempts_are_a_profile_value_without_a_source_ceiling(attempts):
+    from pathlib import Path
+
+    import yaml
+
+    from image_correction.config import CorrectionStoreSettings
+
+    payload = yaml.safe_load(Path("configs/dev.yaml").read_text(encoding="utf-8"))["correction"][
+        "store"
+    ]
+    payload["handoff_max_attempts"] = attempts
+    assert CorrectionStoreSettings.model_validate(payload).handoff_max_attempts == attempts
+    limits = {key: payload[key] for key in CorrectionStoreLimits.model_fields}
+    assert CorrectionStoreLimits.model_validate(limits).handoff_max_attempts == attempts
 
 
 def test_retry_profile_override_reaches_store_factory(monkeypatch):

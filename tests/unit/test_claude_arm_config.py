@@ -240,8 +240,12 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             continue
         if path == MEASUREMENT_OVERLAY:
             # A fragment applied last (R3-PCR2-MEASURE): it opens decision 451's own window and
-            # never touches a role switch.
-            assert set(block["escalation"]) == {"primary_vlm_arm"}
+            # never touches a role switch; its budget is the two day caps of decision 453 only.
+            assert set(block["escalation"]) == {"budget", "primary_vlm_arm"}
+            assert set(block["escalation"]["budget"]) == {
+                "max_calls_per_day",
+                "max_calls_per_key_per_day",
+            }
             assert block["escalation"]["primary_vlm_arm"]["authorizing_decision"] == "451"
             continue
         assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": False}, path.name

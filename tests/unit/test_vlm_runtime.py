@@ -457,10 +457,12 @@ def test_non_default_evidence_settings_reach_the_sink_from_a_profile_load(
         ("on_write_failure", "ignore"),
         ("on_write_failure", None),
         ("retention_seconds", 0),
-        ("retention_seconds", 31_536_001),
+        ("retention_seconds", -1),
+        ("retention_seconds", None),
         ("retention_seconds", "3600"),
         ("max_records", 0),
-        ("max_records", 1_000_001),
+        ("max_records", -1),
+        ("max_records", None),
         ("max_records", 1.5),
     ],
 )
@@ -469,6 +471,15 @@ def test_invalid_evidence_policy_values_fail_at_profile_load(field: str, value: 
     payload["vision"]["reasoning_evidence"][field] = value
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(payload)
+
+
+def test_evidence_retention_and_record_count_have_no_source_ceiling() -> None:
+    # Decision 315: both are profile values; the sink bounds the age arithmetic itself.
+    payload = _payload("dev.yaml")
+    payload["vision"]["reasoning_evidence"]["retention_seconds"] = 31_536_001
+    payload["vision"]["reasoning_evidence"]["max_records"] = 1_000_001
+    evidence = RuntimeSettings.model_validate(payload).vision.reasoning_evidence
+    assert (evidence.retention_seconds, evidence.max_records) == (31_536_001, 1_000_001)
 
 
 @pytest.mark.parametrize("field", ["on_write_failure", "retention_seconds", "max_records"])
@@ -812,11 +823,15 @@ def test_sink_rejects_invalid_policy_and_retention_values(project_tmp: Path) -> 
         {"retention_seconds": 0},
         {"retention_seconds": True},
         {"max_records": 0},
-        {"max_records": 1_000_001},
+        {"max_records": -1},
+        {"max_records": True},
         {"clock": 5},
     ):
         with pytest.raises(ValueError, match="sink settings are invalid"):
             vlm_evidence_sink(project_tmp / "invalid", **overrides)
+
+    # Decision 315: no source ceiling on the record count.
+    assert vlm_evidence_sink(project_tmp / "large", max_records=1_000_001) is not None
 
 
 NOW = 2_000_000_000.0

@@ -759,7 +759,7 @@ def test_a_local_route_still_names_its_concurrency(
     document["claude"]["escalation"]["roles"]["count"]["enabled"] = False
     _script_project(project_tmp, document, count_set)
     assert script.main(_argv(project_tmp, "--route", "vlm")) == 2
-    assert "--concurrency (1..64) is required" in json.loads(capsys.readouterr().err)["error"]
+    assert "--concurrency (at least 1) is required" in json.loads(capsys.readouterr().err)["error"]
 
 
 # --- the per-job count cap (decision 318(1)): checked inside the ledger reservation -------------

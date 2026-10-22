@@ -165,7 +165,6 @@ def command_run(args: argparse.Namespace) -> int:
     from image_correction.claude_capabilities import ClaudeSetupError
     from image_correction.config import ConfigurationError, load_runtime_settings
     from image_correction.count_qualification import (
-        MAX_CONCURRENCY,
         REPORT_DIRECTORIES,
         CountQualificationError,
         load_set,
@@ -215,7 +214,7 @@ def command_run(args: argparse.Namespace) -> int:
         concurrency = args.concurrency
         if concurrency is None:
             if args.route != "claude":
-                raise CountQualificationError(f"--concurrency (1..{MAX_CONCURRENCY}) is required")
+                raise CountQualificationError("--concurrency (at least 1) is required")
             concurrency = 1
         # Refuses an unqualifiable route by name before any server starts.
         route_identity(resolved.settings)
@@ -373,7 +372,7 @@ def _parser() -> argparse.ArgumentParser:
         "--concurrency",
         type=int,
         default=None,
-        help="calls in flight (1..64); required for local routes, default 1 for claude",
+        help="calls in flight (at least 1); required for local routes, default 1 for claude",
     )
     run.add_argument("--confirm-live", action="store_true")
     add_preflight_argument(run)

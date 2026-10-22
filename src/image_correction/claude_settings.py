@@ -157,8 +157,9 @@ class ArmAuthorization:
 # total", option A; PM answer: a separate window, window 439 keeps its own ceiling) is a fourth
 # window of 1000 in the same ledger, again a new key because the opened 439 window cannot be
 # widened. It covers the pc_r2 measurement (about 40 calls, first), the decision-446 rerun and any
-# run-439 remainder the PM re-registers under it with a new job manifest; the day cap of decision
-# 422 (the profile's max_calls_per_day) is unchanged and still sets the pacing.
+# run-439 remainder the PM re-registers under it with a new job manifest. The day caps are profile
+# values counted over the ledger's shared rolling 24 h, not a window property: decision 453 sets
+# them to 40 in the measurement overlay only; every other profile keeps its own.
 _ARM_LEDGER_PATH: Final = "runs/claude-provider/call-ledger.sqlite3"
 AUTHORIZED_ARM_WINDOWS: Final[Mapping[str, ArmAuthorization]] = MappingProxyType(
     {
@@ -275,7 +276,7 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     sqlite_minimum_version: str
     sqlite_accepted_risk: str | None
     path: str = Field(min_length=1, max_length=512)
-    busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
+    busy_timeout_ms: StrictInt = Field(ge=1)
     max_successful_calls: StrictInt = Field(ge=1)
     max_api_errors: StrictInt = Field(ge=1)
     role_limits: ClaudeRoleLimits
@@ -357,7 +358,10 @@ def _usd_amount(value: object) -> float:
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("Claude USD amounts must be numbers")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError("Claude USD amounts must be finite and not negative") from None
     if not math.isfinite(number) or number < 0:
         raise ValueError("Claude USD amounts must be finite and not negative")
     return number
@@ -625,12 +629,12 @@ class ClaudeSettings(ClaudeConfigModel):
     approved_model_ids: Annotated[tuple[str, ...], Field(min_length=1)]
     api_key_file: str = Field(min_length=1, max_length=512, repr=False)
     base_url: str | None
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Anthropic SDK retries per logical call (decision 321(2): configurable, default 0). The
     # ledger reserves 1 + this many calls and worst cases for every call before it is sent.
     sdk_max_retries: StrictInt = Field(ge=0)
-    max_response_bytes: StrictInt = Field(ge=1, le=1_048_576)
-    max_prompt_bytes: StrictInt = Field(ge=1, le=1_048_576)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_prompt_bytes: StrictInt = Field(ge=1)
     max_output_tokens: StrictInt = Field(ge=1)
     thinking_mode: Literal["default", "adaptive", "disabled", "enabled"]
     thinking_budget_tokens: StrictInt | None = Field(ge=1024)

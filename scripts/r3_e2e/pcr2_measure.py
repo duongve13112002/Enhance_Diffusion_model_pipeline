@@ -689,6 +689,8 @@ def plan_judge(
     )
     counts = before["counts"]
     budget = claude.escalation.budget
+    # The ledger itself enforces only max_calls_per_day; the per-key ceiling (never below the day
+    # share by validation) is checked here too, so the plan refuses on both before any call.
     if (
         left < planned
         or counts["in_flight"]

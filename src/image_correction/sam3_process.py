@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 from uuid import uuid4
 
+from image_correction.wait_limits import bounded_wait
+
 from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from .paths import resolve_project_path, resolve_project_root
 from .process_origin import child_origin_environment, package_root
@@ -521,7 +523,9 @@ class Sam3ProcessAdapter:
                     self._io_thread.start()
                 # Spawn to ready: bounded by the startup budget and the caller deadline.
                 startup_limit = spawned_at + self.config.startup_timeout_seconds
-                if not progressed.wait(max(0.0, min(startup_limit, deadline) - time.monotonic())):
+                if not progressed.wait(
+                    bounded_wait(max(0.0, min(startup_limit, deadline) - time.monotonic()))
+                ):
                     if startup_limit <= deadline:
                         reason = "startup_timed_out"
                         raise WorkerStartupTimeoutError(
@@ -540,7 +544,7 @@ class Sam3ProcessAdapter:
                     # Ready to result: bounded by the inference budget and the caller deadline.
                     inference_limit = ready_at[0] + self.config.request_timeout_seconds
                     if not completed.wait(
-                        max(0.0, min(inference_limit, deadline) - time.monotonic())
+                        bounded_wait(max(0.0, min(inference_limit, deadline) - time.monotonic()))
                     ):
                         reason = "deadline_exceeded"
                         raise ServiceDeadlineError(
@@ -601,7 +605,7 @@ class Sam3ProcessAdapter:
     def _keep_resident(self, report: WorkerResidencyReport | None) -> None:
         with self._state_lock:
             if self._io_thread is not None:
-                self._io_thread.join(timeout=self.config.kill_seconds)
+                self._io_thread.join(timeout=bounded_wait(self.config.kill_seconds))
                 if self._io_thread.is_alive():
                     raise Sam3AdapterError("cleanup_failed", "SAM 3 IPC worker did not exit.")
                 self._io_thread = None
@@ -657,7 +661,7 @@ class Sam3ProcessAdapter:
                             with suppress(OSError, ValueError):
                                 process.stdin.close()
                         with suppress(subprocess.TimeoutExpired):
-                            process.wait(timeout=self.config.shutdown_seconds)
+                            process.wait(timeout=bounded_wait(self.config.shutdown_seconds))
                     if process.poll() is None:
                         self._escalated = True
                         if self._job is not None:
@@ -668,15 +672,15 @@ class Sam3ProcessAdapter:
                         else:
                             process.terminate()
                         try:
-                            process.wait(timeout=self.config.kill_seconds)
+                            process.wait(timeout=bounded_wait(self.config.kill_seconds))
                         except subprocess.TimeoutExpired:
                             if sys.platform == "linux":
                                 with suppress(ProcessLookupError):
                                     os.killpg(process.pid, signal.SIGKILL)
                             else:
                                 process.kill()
-                            process.wait(timeout=self.config.kill_seconds)
-                    self._exit_code = process.wait(timeout=self.config.kill_seconds)
+                            process.wait(timeout=bounded_wait(self.config.kill_seconds))
+                    self._exit_code = process.wait(timeout=bounded_wait(self.config.kill_seconds))
                     if not self._reaped:
                         self._generations_reaped += 1
                     self._reaped = True
@@ -690,7 +694,7 @@ class Sam3ProcessAdapter:
                     self._job.close()
                     self._job = None
                 if self._io_thread is not None:
-                    self._io_thread.join(timeout=self.config.kill_seconds)
+                    self._io_thread.join(timeout=bounded_wait(self.config.kill_seconds))
                     if self._io_thread.is_alive():
                         raise RuntimeError("SAM 3 IPC worker did not exit")
                     self._io_thread = None

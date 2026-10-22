@@ -82,6 +82,7 @@ from image_correction.reviewed_authorizations import (
 from image_correction.sam3_client import Sam3ExternalClient
 from image_correction.verifier_attestation import configured_verifier_rule
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
+from image_correction.wait_limits import bounded_wait
 
 # Called with the route's prompt token counter as a keyword only on a guarded FLUX route.
 AdapterFactory = Callable[..., AsyncOpenAIImagesEditorAdapter]
@@ -156,7 +157,7 @@ class _TransportGate:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False
-                self._condition.wait(timeout=remaining)
+                self._condition.wait(timeout=bounded_wait(remaining))
             if cancelled() or time.monotonic() >= deadline:
                 return False
             self._active += 1

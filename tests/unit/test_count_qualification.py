@@ -600,7 +600,7 @@ def test_calls_overlap_up_to_the_configured_concurrency(
     assert (verifier.peak, report.concurrency, len(report.rows)) == (peak, concurrency, 5)
 
 
-@pytest.mark.parametrize("concurrency", [0, 65, True, 2.0])
+@pytest.mark.parametrize("concurrency", [0, True, 2.0])
 def test_the_run_refuses_a_concurrency_outside_its_bound(
     project_tmp: Path, concurrency: Any
 ) -> None:
@@ -1663,11 +1663,9 @@ async def test_an_attested_total_must_lie_inside_the_qualification_at_use(
     ("change", "message"),
     [
         ({"min_cases": 0}, "greater than or equal"),
-        ({"min_cases": 10_001}, "less than or equal"),
         ({"min_cases": True}, "valid integer"),
         ({"max_false_attestations": -1}, "greater than or equal"),
         ({"max_false_attestations": 1.0}, "valid integer"),
-        ({"max_false_attestations": 10_001}, "less than or equal"),
         ({"confidence": 0.0}, "greater than"),
         ({"confidence": 1.0}, "less than"),
         ({"confidence": "0.95"}, "valid number"),

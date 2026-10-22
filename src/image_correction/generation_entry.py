@@ -100,7 +100,18 @@ def mount_generation_pipeline(context: ProductionAppContext) -> None:
     from .generation_jobs_api import mount_generation_routes
     from .generation_pipeline import StageFailureError
     from .generation_pipeline_runtime import generation_service_from_runtime
+    from .image_generation import freeze_source_scope
 
+    pipeline = context.resolved.settings.generation_pipeline
+    if pipeline is not None and pipeline.enabled:
+        # Decision 449: the stages build their generation client per call, so without this the
+        # served-code identity would be taken at the first job, not at start. A scope that cannot
+        # be hashed is a setup error.
+        try:
+            freeze_source_scope()
+        except (ValueError, OSError, SyntaxError) as error:
+            # GenerationError and UnicodeDecodeError are ValueErrors.
+            raise CorrectionProductionError("generation_scope_unreadable") from error
     try:
         service = generation_service_from_runtime(
             context.resolved,

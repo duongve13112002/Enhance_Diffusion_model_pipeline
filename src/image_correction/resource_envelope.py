@@ -16,11 +16,12 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from image_correction.wait_limits import bounded_wait
+
 GIB_BYTES = 1 << 30
 MIB_BYTES = 1 << 20
 MAX_MEMINFO_BYTES = 64 * 1024
 MAX_NVIDIA_SMI_OUTPUT_BYTES = 64 * 1024
-MAX_GPU_DEVICE_COUNT = 64
 MAX_CAPACITY_BYTES = (1 << 64) - 1
 PROBE_OUTPUT_READ_CHUNK_BYTES = 8 * 1024
 PROBE_READER_JOIN_SECONDS = 1.0
@@ -72,7 +73,7 @@ class HostResourceEvidence(_EvidenceModel):
     available_bytes: StrictInt = Field(ge=0, le=MAX_CAPACITY_BYTES)
     requested_bytes: StrictInt | None = Field(default=None, ge=1, le=MAX_CAPACITY_BYTES)
     effective_bytes: StrictInt = Field(ge=1, le=MAX_CAPACITY_BYTES)
-    worker_count: StrictInt = Field(ge=1, le=MAX_GPU_DEVICE_COUNT)
+    worker_count: StrictInt = Field(ge=1)
     per_worker_bytes: StrictInt = Field(ge=1, le=MAX_CAPACITY_BYTES)
 
     @model_validator(mode="after")
@@ -87,7 +88,7 @@ class HostResourceEvidence(_EvidenceModel):
 
 
 class DeviceResourceEvidence(_EvidenceModel):
-    device_id: StrictInt = Field(ge=0, le=MAX_GPU_DEVICE_COUNT - 1)
+    device_id: StrictInt = Field(ge=0)
     total_bytes: StrictInt = Field(ge=1, le=MAX_CAPACITY_BYTES)
     available_bytes: StrictInt = Field(ge=0, le=MAX_CAPACITY_BYTES)
     requested_bytes: StrictInt | None = Field(default=None, ge=1, le=MAX_CAPACITY_BYTES)
@@ -150,12 +151,8 @@ class DeviceMemory:
     available_bytes: int
 
     def __post_init__(self) -> None:
-        if (
-            type(self.device_id) is not int
-            or self.device_id < 0
-            or self.device_id >= MAX_GPU_DEVICE_COUNT
-        ):
-            raise ValueError("GPU device ID is outside its supported range")
+        if type(self.device_id) is not int or self.device_id < 0:
+            raise ValueError("GPU device ID must be a non-negative integer")
         _validate_capacity(self.total_bytes, self.available_bytes, "GPU memory")
 
 
@@ -170,8 +167,8 @@ class ResourceInventory:
         if any(not isinstance(item, DeviceMemory) for item in self.devices):
             raise ValueError("GPU inventory item is invalid")
         identifiers = tuple(item.device_id for item in self.devices)
-        if len(identifiers) > MAX_GPU_DEVICE_COUNT or len(set(identifiers)) != len(identifiers):
-            raise ValueError("GPU inventory contains too many or duplicate devices")
+        if len(set(identifiers)) != len(identifiers):
+            raise ValueError("GPU inventory contains duplicate devices")
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +217,7 @@ class ResourceEnvelope:
             or not 1 <= self.effective_host_ram_bytes <= self.host_total_bytes
             or self.effective_host_ram_bytes > self.host_available_bytes
             or type(self.host_worker_count) is not int
-            or not 1 <= self.host_worker_count <= MAX_GPU_DEVICE_COUNT
+            or self.host_worker_count < 1
             or type(self.per_worker_host_ram_bytes) is not int
             or self.per_worker_host_ram_bytes < 1
             or self.per_worker_host_ram_bytes
@@ -478,7 +475,7 @@ def _run_bounded_probe_process(
         reader_started = True
         timed_out = False
         try:
-            process.wait(timeout=timeout_seconds)
+            process.wait(timeout=bounded_wait(timeout_seconds))
         except subprocess.TimeoutExpired:
             timed_out = True
             _kill_and_reap_probe(process)
@@ -557,8 +554,6 @@ def parse_nvidia_smi_memory(output: bytes) -> tuple[DeviceMemory, ...]:
             )
         except ValueError:
             raise ResourceProbeError("NVIDIA GPU inventory capacity is invalid.") from None
-        if len(devices) > MAX_GPU_DEVICE_COUNT:
-            raise ResourceProbeError("NVIDIA GPU inventory exceeds its device bound.")
     if not devices:
         raise ResourceProbeError("NVIDIA GPU inventory is empty.")
     identifiers = tuple(item.device_id for item in devices)
@@ -592,15 +587,11 @@ def evaluate_resource_envelope(
         type(device_vram_budget_bytes) is not int or device_vram_budget_bytes < 1
     ):
         raise ValueError("the device VRAM budget must be a positive integer byte count")
-    if type(host_worker_count) is not int or not 1 <= host_worker_count <= MAX_GPU_DEVICE_COUNT:
-        raise ValueError("host worker count is outside its supported range")
+    if type(host_worker_count) is not int or host_worker_count < 1:
+        raise ValueError("host worker count must be a positive integer")
     if (
         type(selected_device_ids) is not tuple
-        or len(selected_device_ids) > MAX_GPU_DEVICE_COUNT
-        or any(
-            type(device_id) is not int or device_id < 0 or device_id >= MAX_GPU_DEVICE_COUNT
-            for device_id in selected_device_ids
-        )
+        or any(type(device_id) is not int or device_id < 0 for device_id in selected_device_ids)
         or len(set(selected_device_ids)) != len(selected_device_ids)
     ):
         raise ValueError("selected GPU IDs must be a unique non-negative tuple")

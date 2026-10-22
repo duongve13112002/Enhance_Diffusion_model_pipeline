@@ -5,8 +5,11 @@
 # (the unmeasured context-aware prompt) against the PM-confirmed gold of
 # evaluation-data/r3-a0/kb-keyword-map-v1.json (not a user-labelled set). Planned calls: 20 items
 # x 2 arms = 40, no repair. Each judge run belongs to the arm its runtime profile declares (the
-# context overlay makes pc_r2), so the day cap of decision 423 can pace the two runs.
+# context overlay makes pc_r2). The measurement overlay holds the day caps at 40 (decision 453), so
+# both arms may run on one day; the count is the ledger's shared rolling 24 h.
 #
+#   (Run 439 keeps its 30/30 caps: while the 40 measurement calls are inside the rolling 24 h it is
+#   refused, and the measurement needs a 24 h window with no other escalation call.)
 # Order of a run (the PM runs it; each paid call needs the user's per-run go, decision 365):
 #   1. manifest     free, offline: writes manifest_path (the 451 job manifest of the item prompts).
 #   2. build-items  free, needs the knowledge service (GPU): run only after the user says the GPU

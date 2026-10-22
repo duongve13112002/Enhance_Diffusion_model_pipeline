@@ -233,6 +233,7 @@ from image_correction.prompts import PromptRole
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
+from image_correction.wait_limits import bounded_offset, bounded_wait
 
 logger = logging.getLogger(__name__)
 
@@ -1889,7 +1890,7 @@ class GenerationPipelineService:
         wait = _RestoredWait(job.job_id, record, ranking, since)
         self._restored[job.job_id] = wait
         deadline = self._settings.acceptance.selection_deadline_seconds
-        remaining = max(0.0, deadline - (self._clock() - since).total_seconds())
+        remaining = max(0.0, bounded_wait(deadline) - (self._clock() - since).total_seconds())
         wait.timer = asyncio.create_task(self._restored_timer(job.job_id, remaining))
         return None
 
@@ -2104,7 +2105,9 @@ class GenerationPipelineService:
                 open_jobs = await asyncio.to_thread(self._store.count_open)
                 if open_jobs - len(self._stranded) >= capacity:
                     raise GenerationPipelineError("generation_queue_full", 429)
-                deadline_at = now + timedelta(seconds=self._settings.deadlines.job_seconds)
+                deadline_at = now + timedelta(
+                    seconds=bounded_offset(self._settings.deadlines.job_seconds)
+                )
                 job, created = await asyncio.to_thread(
                     self._store.create_job,
                     actor_id=actor_id,
@@ -2122,7 +2125,8 @@ class GenerationPipelineService:
             run = _Run(
                 job_id=job.job_id,
                 submission=resolved,
-                deadline_monotonic=self._monotonic() + self._settings.deadlines.job_seconds,
+                deadline_monotonic=self._monotonic()
+                + bounded_wait(self._settings.deadlines.job_seconds),
                 request_images=request_images,
             )
             if self._resume:
@@ -2961,7 +2965,7 @@ class GenerationPipelineService:
     @staticmethod
     async def _within_stage(name: str, seconds: float, call: Callable[[], Awaitable[T]]) -> T:
         try:
-            async with asyncio.timeout(seconds):
+            async with asyncio.timeout(bounded_wait(seconds)):
                 return await call()
         except TimeoutError:
             raise _StageOverrunError(name) from None
@@ -3384,7 +3388,7 @@ class GenerationPipelineService:
         document: dict[str, Any] = {"seed_policy": reseed.seed_policy, "rounds": rounds}
         run.record["count_reseed"] = document
         round_seconds = deadlines.generation_seconds + deadlines.verification_seconds
-        share_seconds = reseed.deadline_share * deadlines.job_seconds
+        share_seconds = reseed.deadline_share * bounded_wait(deadlines.job_seconds)
         planned = stages.plan_calls(submission.generator_id, submission.n, submission.seed)
         used = [(call.seed, call.n) for call in planned]
         stopped: str | None = None
@@ -3651,7 +3655,7 @@ class GenerationPipelineService:
         base = run.context()
         context = replace(base, cancelled=lambda: base.cancelled() or stop.is_set())
         now = self._clock()
-        horizon = now + timedelta(seconds=self._remaining(run))
+        horizon = now + timedelta(seconds=bounded_offset(self._remaining(run)))
         try:
             outcome = await self._stage(
                 run,
@@ -4082,7 +4086,7 @@ class GenerationPipelineService:
                 run.record.setdefault("generator_errors", []).append(error.code)
                 if error.code == "overloaded":
                     if attempt < admission.generator_busy_retries:
-                        await self._sleep(admission.generator_busy_backoff_seconds)
+                        await self._sleep(bounded_wait(admission.generator_busy_backoff_seconds))
                         continue
                     return "generator_busy"
                 return "generator_failed"
@@ -4147,7 +4151,7 @@ class GenerationPipelineService:
         pending.timer = asyncio.create_task(self._selection_timer(run.job_id, deadline))
 
     async def _selection_timer(self, job_id: str, seconds: float) -> None:
-        await self._sleep(seconds)
+        await self._sleep(bounded_wait(seconds))
         pending = self._pending.pop(job_id, None)
         if pending is None:
             return
@@ -4734,7 +4738,7 @@ class GenerationPipelineService:
         await self._apply_restored(wait, choice, "manual", recheck)
 
     async def _restored_timer(self, job_id: str, seconds: float) -> None:
-        await self._sleep(seconds)
+        await self._sleep(bounded_wait(seconds))
         wait = self._restored.pop(job_id, None)
         if wait is None:
             return

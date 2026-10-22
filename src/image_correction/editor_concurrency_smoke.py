@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
+from image_correction.wait_limits import milliseconds_to_seconds
+
 from .concurrency import (
     ConcurrencySnapshot,
     QualificationCheck,
@@ -151,8 +153,8 @@ class ServiceCandidateEvidence(_EvidenceModel):
     candidate_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     candidate_byte_count: StrictInt = Field(ge=1)
     media_type: Literal["image/png"]
-    width: StrictInt = Field(ge=1, le=32_768)
-    height: StrictInt = Field(ge=1, le=32_768)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
     output_file: str = Field(pattern=r"^candidate-service-[a-z-]+\.png$")
     raw_candidate_retained: Literal[True]
 
@@ -519,7 +521,7 @@ def run_sdxl_editor_service_concurrency_smoke(
         )
         callers.extend(happy_callers)
         results.update(happy_results)
-        short_timeout = max(0.001, local.batch_window_milliseconds / 4_000)
+        short_timeout = max(0.001, milliseconds_to_seconds(local.batch_window_milliseconds) / 4)
         isolated_callers, isolated_results = _run_callers(
             service,
             (

@@ -633,16 +633,15 @@ class VisualVerifierSettings(VerificationModel):
     verifier_model_id: RegistryId
     # Live-call protocol: app-assembled observations, or the model-authored V06 payload.
     protocol: Literal["observation_first_v1", "full_payload_v06"]
-    timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
-    max_prompt_bytes: StrictInt = Field(default=294_912, ge=1, le=1_048_576)
-    max_image_bytes: StrictInt = Field(default=32 * 1024 * 1024, ge=1, le=134_217_728)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_response_bytes: StrictInt = Field(default=1_048_576, ge=1)
+    max_prompt_bytes: StrictInt = Field(default=294_912, ge=1)
+    max_image_bytes: StrictInt = Field(default=32 * 1024 * 1024, ge=1)
     max_total_image_bytes: StrictInt = Field(
         default=128 * 1024 * 1024,
         ge=1,
-        le=536_870_912,
     )
-    max_images: StrictInt = Field(default=66, ge=2, le=66)
+    max_images: StrictInt = Field(default=66, ge=2)
 
     @field_validator("verifier_provider_id", mode="before")
     @classmethod

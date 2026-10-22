@@ -176,7 +176,7 @@ def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> No
         # Old keys are refused by name (no fallback); resources rows: test_embedding_resources.
         ("embedding", "device_ids", ("CUDA0",)),
         ("embedding", "unload_when_idle", False),
-        ("embedding", "max_length_tokens", 32_769),
+        ("embedding", "max_length_tokens", 0),
         ("embedding", "resource_probe_timeout_seconds", 0.0),
         ("import_limits", "max_image_pixels", 0),
         ("import_limits", "allowed_media_types", ("application/pdf",)),
@@ -186,7 +186,8 @@ def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> No
         ("api", "cleanup_timeout_seconds", 120.0),
         ("api", "server_workers", 2),
         ("api", "proxy_headers_enabled", True),
-        ("api", "public_max_payload_bytes", 16_777_217),
+        # No source ceiling (decision 315): the transport boundary is the only upper bound.
+        ("api", "public_max_payload_bytes", 10**18),
         ("api", "public_request_timeout_ms", 120_001),
         ("api", "public_page_size", 101),
         ("api", "public_retrieval_default_limit", 21),
@@ -208,6 +209,18 @@ def test_knowledge_profile_rejects_unsafe_or_sequential_values(
 
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("tokens", [32_769, 10**6])
+def test_the_embedding_token_window_has_no_source_ceiling(project_root: Path, tokens: int) -> None:
+    # Decision 315: the window follows the deployed embedder (a different model is a different
+    # profile); only the floor is refused (row above).
+    payload = _payload(project_root)
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    knowledge["embedding"]["max_length_tokens"] = tokens
+    parsed = RuntimeSettings.model_validate(payload).knowledge
+    assert parsed is not None and parsed.embedding.max_length_tokens == tokens
 
 
 def test_knowledge_embedding_profile_rejects_missing_operational_field(

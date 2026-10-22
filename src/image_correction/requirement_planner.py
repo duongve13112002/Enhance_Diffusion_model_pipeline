@@ -72,7 +72,6 @@ from image_correction.vlm_provider_ids import (
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V14"
-MAX_PLANNER_RESPONSE_BYTES = 1_048_576
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
 REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
 
@@ -174,8 +173,8 @@ class PlannerImage(PlannerModel):
     image_id: RegistryId
     sha256: Sha256Digest
     media_type: Literal["image/png", "image/jpeg", "image/webp"]
-    width: StrictInt = Field(ge=1, le=32_768)
-    height: StrictInt = Field(ge=1, le=32_768)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
     data: Annotated[bytes, Field(min_length=1, max_length=134_217_728, repr=False)]
 
     @model_validator(mode="after")
@@ -463,9 +462,9 @@ class RequirementPlannerService:
             isinstance(timeout_seconds, bool)
             or not isinstance(timeout_seconds, (int, float))
             or not math.isfinite(timeout_seconds)
-            or not 0 < timeout_seconds <= 3_600
+            or not timeout_seconds > 0
         ):
-            raise ValueError("planner timeout must be finite and in (0, 3600]")
+            raise ValueError("planner timeout must be finite and positive")
         if (
             isinstance(cleanup_timeout_seconds, bool)
             or not isinstance(cleanup_timeout_seconds, (int, float))
@@ -473,12 +472,8 @@ class RequirementPlannerService:
             or not 0 < cleanup_timeout_seconds < timeout_seconds
         ):
             raise ValueError("planner cleanup timeout must fit inside its absolute deadline")
-        if (
-            type(max_response_bytes) is not int
-            or max_response_bytes < 1
-            or max_response_bytes > MAX_PLANNER_RESPONSE_BYTES
-        ):
-            raise ValueError("planner response limit is outside its protocol bound")
+        if type(max_response_bytes) is not int or max_response_bytes < 1:
+            raise ValueError("planner response limit must be a positive integer")
         if type(include_source_image) is not bool:
             raise TypeError("planner source-image inclusion must be boolean")
         if type(max_atomic_excerpt_units) is not int or not 1 <= max_atomic_excerpt_units <= 64:

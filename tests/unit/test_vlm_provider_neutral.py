@@ -410,7 +410,9 @@ PINNED_OVERLAY_SHA256 = {
     "route-a-generation-context": (
         "b327e7a769e8762652ca03b164b5c12ff663111a034ac1d5678eb626e8591c55"
     ),
-    "route-a-measurement": "9bd4b0f4c63c1c3dff2ec821643fd8d88a9e15e1536f601526680c11b83b6093",
+    # Decision 453 raised the day caps of this overlay to 40 (route-A tip f0deb25f); the bytes are
+    # the route-A line's, unedited by the rename.
+    "route-a-measurement": "55469a19cf8107695f111b05ed10cb90d7c9df8b8f0bb9fe563332c92987b432",
     "merged-concepts": "da6d3e99ae56d2c874e529fdb8e2fb6f954a4d0bb7488f6168ea4813b2de93b0",
 }
 
@@ -526,8 +528,10 @@ PRE_R1_DIGESTS = {
     "dev+bare": "2baba5bf52870d7eba26508339d6f5bcfd475f3df88e7715ac51fef240ec2bf1",
     "dev+arm412": "d527c286958a7a7ed4e4da49b3d3ee1a360e07cd4e9265143381b11a3719b170",
     "dev+base439": "feb804cc82fabdcac6235f401fb7088dfe4df7542463785c24e450be0a27a621",
-    "dev+pc_r1": "0f25e4908bf8a45eeba7e08f03f6d900023d21b42a40d5e2b1dfd65665d064a9",
-    "dev+pc_r2": "546f009cfa285999527410a3797cbef6421cfbc7a391db93e12f4156d29bf913",
+    # The two 451 compositions are pinned at the route-A tip f0deb25f (legacy ids), where decision
+    # 453 had raised the day caps 30 -> 40; the other six are the R0 digests, equal to that tip.
+    "dev+pc_r1": "f20c506e91deb85051d70b07662202b691c8ca68291ad1111e7d41d8df4f9733",
+    "dev+pc_r2": "914f24b36c08df35ac9209dcaf9b5819fc83fa1b2843e37ba7995f473169f4d7",
     "dev+local": "3e4f521a52dc8e54b48170ac0258ef820de9185cb8f54a6e4aa6d5998a549bfa",
     "linux-h200+bare": "98073ea66bb34fdcaf782689fb4348a0577abc3eff9d98889b14dd059a9ccd1b",
     "linux-h200+arm412": "512caf9ea08336d39a87b1077f5072b6fc4109c4b41a1c18c9d9ec3db7a526dc",
@@ -536,8 +540,8 @@ POST_R1_DIGESTS = {
     "dev+bare": "5f6568c4dfae52e2e7f8744440d2fa9673ef91e84ea3c383bda3d5c71bab22c7",
     "dev+arm412": "c699ccab11fae5e39c3f3c0e30cb26132e90b3bb0d62797f22608099164e7f83",
     "dev+base439": "638553d23dbc37b7b30618c0388339efb8f829586b044ea42939314b66915926",
-    "dev+pc_r1": "d95efdb72298fa5a4b59ed4ff019e3e111771c5e55b4a841dc4f0f35f9456073",
-    "dev+pc_r2": "25b87abb51f6a78a632c43eee3c30bddbc01e2cf7fd75c2b041b34f25e00369a",
+    "dev+pc_r1": "c3350e00b504e547ae2c2e4e75cd5ebdf54be0dc67fdb29eb24ca51e5023a602",
+    "dev+pc_r2": "1a4279c4c94ec72681f4de8dcc78eaa7ec193ebd48fc5e328272d3d6188ce974",
     "dev+local": "18e4ebf0bfa983868a0f0d9484721a321b9eb16df19148285fd45f9a818f53a0",
     "linux-h200+bare": "5edea809479c2d9b7cf4a29461f13ac594e7935ba8fb297baf8d7db20f13f865",
     "linux-h200+arm412": "737ee1cd6cf95aa7b7df083d932f4a84959635d3f0ee82eddf8f51c5615a71c2",

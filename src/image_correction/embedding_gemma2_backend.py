@@ -75,6 +75,7 @@ from .resources import (
     torch_tf32_scope,
     validate_device_dtype,
 )
+from .wait_limits import bounded_int32
 
 # Runtime pins of requirements-embedding-gemma2.txt; 5.17.0 has no embedding_gemma2.
 EMBEDDINGGEMMA2_TRANSFORMERS_VERSION: Final = "5.19.0"
@@ -204,7 +205,7 @@ class TransformersEmbeddingGemma2BackendFactory:
             settings.temp_path.mkdir(parents=True, exist_ok=True)
             libraries = self._library_loader()
             _validate_libraries(libraries, settings, selection)
-            libraries.torch.set_num_threads(settings.resources.cpu_threads)
+            libraries.torch.set_num_threads(bounded_int32(settings.resources.cpu_threads))
             torch_dtype = getattr(libraries.torch, settings.dtype, None)
             if torch_dtype is None:
                 raise EmbeddingGemma2BackendError(

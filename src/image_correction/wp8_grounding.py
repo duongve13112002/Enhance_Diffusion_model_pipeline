@@ -301,7 +301,7 @@ class PlacementProposal(_Strict):
     instance_boxes: Annotated[
         tuple[BoxField, ...], Field(min_length=1, max_length=MAX_PROPOSAL_INSTANCES)
     ]
-    placement_calls: StrictInt = Field(ge=0, le=16)
+    placement_calls: StrictInt = Field(ge=0)
     schema_repairs: StrictInt = Field(ge=0, le=16)
 
     @field_validator("host_box", mode="before")

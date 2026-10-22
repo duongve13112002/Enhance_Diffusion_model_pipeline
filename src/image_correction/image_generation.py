@@ -225,22 +225,22 @@ class GenerationSettings(GenerationModel):
     n: StrictInt
     output_format: Literal["png", "jpeg", "webp"]
     precision: Literal["bfloat16", "float32"]
-    min_side: StrictInt = Field(ge=1, le=8192)
-    max_side: StrictInt = Field(ge=1, le=8192)
-    max_pixels: StrictInt = Field(ge=1, le=67_108_864)
-    min_steps: StrictInt = Field(ge=1, le=100)
-    max_steps: StrictInt = Field(ge=1, le=100)
-    min_cfg: StrictFloat = Field(ge=1.0, le=30.0)
-    max_cfg: StrictFloat = Field(ge=1.0, le=30.0)
+    min_side: StrictInt = Field(ge=1)
+    max_side: StrictInt = Field(ge=1)
+    max_pixels: StrictInt = Field(ge=1)
+    min_steps: StrictInt = Field(ge=1)
+    max_steps: StrictInt = Field(ge=1)
+    min_cfg: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
+    max_cfg: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     max_seed: StrictInt = Field(ge=0, le=SEED_LIMIT)
     # Protocol-bound per-call image count: it mirrors the worker batch limit
     # (``editor_worker_protocol.MAX_BATCH_ITEMS``, enforced again against the listener's
     # ``max_batch_size``), so ``le=8`` is not a product maximum. The product ``n`` has no
     # profile maximum (decision 278); ``generation_registry.plan_generation_calls`` splits it
     # into calls of at most this size and the rest are queued (decision 282a).
-    max_n: StrictInt = Field(ge=1, le=8)
-    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
-    max_prompt_tokens: StrictInt = Field(ge=1, le=8192)
+    max_n: StrictInt = Field(ge=1)
+    max_prompt_characters: StrictInt = Field(ge=1)
+    max_prompt_tokens: StrictInt = Field(ge=1)
     output_formats: tuple[Literal["png", "jpeg", "webp"], ...] = Field(min_length=1, max_length=3)
     encoding: GenerationEncodingSettings | None
     evidence_path: StrictStr | None
@@ -291,7 +291,7 @@ class GenerationSettings(GenerationModel):
 class FluxGenerationSettings(GenerationSettings):
     """Required FLUX fields; legacy Qwen policy and evidence bytes stay unchanged."""
 
-    geometry_multiple: StrictInt = Field(ge=1, le=128)
+    geometry_multiple: StrictInt = Field(ge=1)
     min_seed: StrictInt = Field(ge=0, le=SEED_LIMIT)
 
     def geometry_divisor(self) -> int:
@@ -825,6 +825,16 @@ def _source_scope() -> tuple[tuple[Path, ...], dict[str, str]]:
             files = _walk_implementation_files()
             _frozen_scope = (files, _hash_implementation_files(files))
         return _frozen_scope
+
+
+def freeze_source_scope() -> None:
+    """Compute the scope now (idempotent), so a service hashes the code it starts with.
+
+    A service entry point calls this before it serves or checks any evidence; a failed walk or
+    read raises as ``implementation_digest`` does and caches nothing.
+    """
+
+    _source_scope()
 
 
 def reset_source_scope_for_tests() -> None:

@@ -40,6 +40,7 @@ from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.resources import run_non_abandonable_thread
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
 
 
@@ -226,7 +227,7 @@ class ClaudeAuditService:
         for attachment in attachments:
             path = self._paths.resolve(attachment.path, approved_directories={"runs"})
             with path.open("rb") as stream:
-                data = stream.read(model_limit + 1)
+                data = read_at_most(stream, model_limit + 1)
             if len(data) > model_limit:
                 raise ValueError("Claude audit image exceeds its bound")
             with Image.open(io.BytesIO(data)) as opened:

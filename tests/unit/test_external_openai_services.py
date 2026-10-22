@@ -182,7 +182,11 @@ def test_prompt_tokenizer_path_is_a_required_key_valid_only_on_flux() -> None:
 
 
 def test_raw_reference_ceiling_is_required_with_the_cap_and_bounded() -> None:
-    """Decision 63: the ceiling lies in [reference_max_pixels, 64 MP] and exists with it."""
+    """Decision 63: the ceiling is at least ``reference_max_pixels`` and exists with it.
+
+    Decision 315: the profile chooses how large a raw reference it will decode, so the source
+    holds no upper bound (the former 64 MP check is gone).
+    """
 
     capped = image_settings(
         max_reference_images=1,
@@ -194,7 +198,8 @@ def test_raw_reference_ceiling_is_required_with_the_cap_and_bounded() -> None:
     for updates, message in (
         ({"max_raw_reference_pixels": None}, "required by, and only valid with"),
         ({"max_raw_reference_pixels": 999}, "outside its supported range"),
-        ({"max_raw_reference_pixels": 67_108_865}, "outside its supported range"),
+        ({"max_raw_reference_pixels": 0}, "outside its supported range"),
+        ({"max_raw_reference_pixels": -1}, "outside its supported range"),
     ):
         with pytest.raises(ValidationError, match=message):
             image_settings(
@@ -205,6 +210,14 @@ def test_raw_reference_ceiling_is_required_with_the_cap_and_bounded() -> None:
             )
     with pytest.raises(ValidationError, match="required by, and only valid with"):
         image_settings(max_raw_reference_pixels=16_777_216)
+    for raw_pixels in (67_108_865, 10**12):
+        large = image_settings(
+            max_reference_images=1,
+            prompt_projection="flux_reference_compact_v2",
+            reference_max_pixels=1_000,
+            max_raw_reference_pixels=raw_pixels,
+        )
+        assert large.max_raw_reference_pixels == raw_pixels
 
 
 def test_reference_size_policy_exists_exactly_with_the_cap_and_is_a_known_value() -> None:
@@ -449,7 +462,6 @@ def test_openai_images_route_fields_are_required_without_defaults() -> None:
         ({"model_variant": "flux2-klein-9b"}, "license acknowledgement"),
         ({"model_license_acknowledgement": "flux-non-commercial-license"}, "license"),
         ({"source_size_multiple": 0}, "source_size_multiple"),
-        ({"source_size_multiple": 257}, "source_size_multiple"),
         ({"source_size_multiple": 32}, "admit one source size multiple"),
         ({"production_qualification": "certified"}, "production_qualification"),
         (

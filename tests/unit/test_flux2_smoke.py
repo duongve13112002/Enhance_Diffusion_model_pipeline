@@ -277,10 +277,14 @@ def test_flux_backend_geometry_is_bounded_by_the_schema_not_a_1mp_literal(
     # the adapter admits it; the qualified envelope is enforced by the base evidence.
     admitted = _backend(project_tmp, source_max_side=1536, source_max_pixels=1_572_864)
     assert (admitted.source_max_side, admitted.source_max_pixels) == (1536, 1_572_864)
+    # Decision 315: the profile chooses the geometry, so no source constant caps the side or the
+    # pixel count; only the relations (min side, 16-multiple floor, pixels) are refused.
+    large = _backend(project_tmp, source_max_side=8_208, source_max_pixels=67_108_865)
+    assert (large.source_max_side, large.source_max_pixels) == (8_208, 67_108_865)
     with pytest.raises(ValueError, match="geometry"):
-        _backend(project_tmp, source_max_side=8_208, source_max_pixels=1_572_864)
+        _backend(project_tmp, source_max_side=32, source_max_pixels=1_572_864)
     with pytest.raises(ValueError, match="geometry"):
-        _backend(project_tmp, source_max_side=8_192, source_max_pixels=67_108_865)
+        _backend(project_tmp, source_max_side=1024, source_max_pixels=1_000)
 
 
 def test_flux_launch_scopes_each_transient_child_to_one_pipeline_call(
@@ -478,7 +482,13 @@ def test_flux_report_never_claims_production_or_pixel_exact() -> None:
     payload["source_width"] = payload["source_height"] = 8_208
     for case in payload["cases"]:
         case["width"] = case["height"] = 8_208
-    with pytest.raises(ValueError, match="less than or equal to 8192"):
+    # Decision 315: the recorded source size echoes the profile's geometry, which has no source
+    # ceiling, so 8,208 is a well-formed report; only the 16-pixel floor is refused.
+    assert smoke.Flux2QualificationReport.model_validate(payload).source_width == 8_208
+    payload["source_width"] = payload["source_height"] = 8
+    for case in payload["cases"]:
+        case["width"] = case["height"] = 8
+    with pytest.raises(ValueError, match="greater than or equal to 16"):
         smoke.Flux2QualificationReport.model_validate(payload)
     # R2 P4a (D3): the labels and manifests are exactly the recorded package's.
     payload = report.model_dump(mode="python")

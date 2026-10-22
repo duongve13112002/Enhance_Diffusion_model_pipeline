@@ -103,8 +103,6 @@ from image_correction.count_observation import (
 from image_correction.count_removal import CountBinding
 from image_correction.count_source import SAM_CROSS_CHECK, relative_attested
 from image_correction.editor_contracts import (
-    MAX_CANDIDATE_IMAGE_BYTES,
-    MAX_SOURCE_IMAGE_BYTES,
     ImageDescriptor,
     ImageMediaType,
     ImagePayload,
@@ -121,6 +119,7 @@ from image_correction.observation_verify import (
 )
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.preservation_calibration import clopper_pearson_upper
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamThresholds
 from image_correction.sam_count_route import (
     CONCEPT_COPY_RULE,
@@ -184,7 +183,6 @@ ROW_FIXED_BYTES: Final = 6144
 REPORT_RESERVE_BYTES: Final = 1024 * 1024
 MAX_ROUTE_BYTES: Final = 256 * 1024
 # Protocol-bound: the run's own concurrency bound (the server's slots bound it further).
-MAX_CONCURRENCY: Final = 64
 # Protocol-bound project areas: set images, the set file, and reports.
 IMAGE_DIRECTORIES: Final = frozenset({"data", "runs"})
 SET_DIRECTORIES: Final = frozenset({"configs", "data", "runs"})
@@ -681,7 +679,7 @@ def _json_defect(value: Any, path: tuple[str, ...] = ()) -> str | None:
 def _read_json(path: Path, *, limit: int, label: str) -> Any:
     try:
         with path.open("rb") as handle:
-            data = handle.read(limit + 1)
+            data = read_at_most(handle, limit + 1)
     except OSError as error:
         raise CountQualificationError(f"{label} could not be read") from error
     if len(data) > limit:
@@ -943,8 +941,8 @@ class KindSummary(_Model):
 
 
 class Thresholds(_Model):
-    min_cases: StrictInt = Field(ge=1, le=MAX_COUNT_QUALIFICATION_CASES)
-    max_false_attestations: StrictInt = Field(ge=0, le=MAX_COUNT_QUALIFICATION_CASES)
+    min_cases: StrictInt = Field(ge=1)
+    max_false_attestations: StrictInt = Field(ge=0)
     confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
 
 
@@ -1096,7 +1094,7 @@ class CountQualificationReport(_Model):
     route: FrozenJsonMapping
     thresholds: Thresholds
     # Calls in flight during the run; latency is measured under it.
-    concurrency: StrictInt = Field(ge=1, le=MAX_CONCURRENCY)
+    concurrency: StrictInt = Field(ge=1)
     rows: Annotated[tuple[TrialRow, ...], Field(min_length=1)]
     summary: QualificationSummary
     passed: StrictBool
@@ -2145,17 +2143,22 @@ class CountVerifier(Protocol):
 
 
 def read_image(
-    project_paths: ProjectPaths, relative: str, sha256: str, role: ImageRole, max_pixels: int
+    project_paths: ProjectPaths,
+    relative: str,
+    sha256: str,
+    role: ImageRole,
+    max_pixels: int,
+    max_bytes: int,
 ) -> ImagePayload:
     """Read one set image; its bytes must hash to the registered digest and decode a header."""
 
-    limit = MAX_SOURCE_IMAGE_BYTES if role is ImageRole.SOURCE else MAX_CANDIDATE_IMAGE_BYTES
+    limit = max_bytes
     try:
         path = project_paths.resolve(
             relative, approved_directories=IMAGE_DIRECTORIES, require_exists=True
         )
         with path.open("rb") as handle:
-            data = handle.read(limit + 1)
+            data = read_at_most(handle, limit + 1)
     except (ProjectPathError, OSError) as error:
         raise CountQualificationError(f"count set image {relative} could not be read") from error
     if len(data) > limit:
@@ -2225,15 +2228,26 @@ def _trial_request(
     reader: tuple[str, str],
     allow_cloud: bool,
     max_pixels: int,
+    max_bytes: int,
 ) -> VisualVerificationRequest:
     """The request of one trial; the images are re-read, so the bytes sent are the bytes just
     hashed against the registration."""
 
     source = read_image(
-        project_paths, case.source_image, case.source_sha256, ImageRole.SOURCE, max_pixels
+        project_paths,
+        case.source_image,
+        case.source_sha256,
+        ImageRole.SOURCE,
+        max_pixels,
+        max_bytes,
     )
     candidate = read_image(
-        project_paths, case.candidate_image, case.candidate_sha256, ImageRole.CANDIDATE, max_pixels
+        project_paths,
+        case.candidate_image,
+        case.candidate_sha256,
+        ImageRole.CANDIDATE,
+        max_pixels,
+        max_bytes,
     )
     return trial_request(
         request_id=f"{trial.case_id}.{trial.index}",
@@ -2258,6 +2272,7 @@ async def _run_trial(
     reader: tuple[str, str],
     allow_cloud: bool,
     max_pixels: int,
+    max_bytes: int,
     clock: Callable[[], float],
 ) -> TrialRow:
     request = await asyncio.to_thread(
@@ -2268,6 +2283,7 @@ async def _run_trial(
         reader=reader,
         allow_cloud=allow_cloud,
         max_pixels=max_pixels,
+        max_bytes=max_bytes,
     )
     started = clock()
     try:
@@ -2301,12 +2317,16 @@ def _prepared_run(
     count_set: CountVerifierSet,
     concurrency: int,
 ) -> tuple[
-    CountVerifierQualificationSettings, dict[str, Any], int, dict[str, CountCase], tuple[Trial, ...]
+    CountVerifierQualificationSettings,
+    dict[str, Any],
+    tuple[int, int],
+    dict[str, CountCase],
+    tuple[Trial, ...],
 ]:
     """Every refusal a run makes before any call (shared by every route)."""
 
-    if type(concurrency) is not int or not 1 <= concurrency <= MAX_CONCURRENCY:
-        raise CountQualificationError(f"concurrency must be an integer in 1..{MAX_CONCURRENCY}")
+    if type(concurrency) is not int or concurrency < 1:
+        raise CountQualificationError("concurrency must be a positive integer")
     block = qualification_settings(settings)
     if block.set_sha256 == UNREGISTERED_SHA256:
         raise CountQualificationError("set_sha256 is not registered (all zeros)")
@@ -2323,9 +2343,15 @@ def _prepared_run(
     if correction is None:  # qualification_settings already refused; kept for the type checker
         raise CountQualificationError("correction is not configured")
     max_pixels = correction.service.max_image_pixels
+    max_bytes = correction.service.max_image_bytes
     for case in count_set.cases:
         read_image(
-            project_paths, case.source_image, case.source_sha256, ImageRole.SOURCE, max_pixels
+            project_paths,
+            case.source_image,
+            case.source_sha256,
+            ImageRole.SOURCE,
+            max_pixels,
+            max_bytes,
         )
         read_image(
             project_paths,
@@ -2333,9 +2359,10 @@ def _prepared_run(
             case.candidate_sha256,
             ImageRole.CANDIDATE,
             max_pixels,
+            max_bytes,
         )
     cases = {case.case_id: case for case in count_set.cases}
-    return block, route, max_pixels, cases, count_set.trials()
+    return block, route, (max_pixels, max_bytes), cases, count_set.trials()
 
 
 async def run_qualification(
@@ -2359,7 +2386,7 @@ async def run_qualification(
     without a report.
     """
 
-    block, route, max_pixels, cases, trials = _prepared_run(
+    block, route, (max_pixels, max_bytes), cases, trials = _prepared_run(
         settings, project_paths, count_set, concurrency
     )
     reader = reader_identity(route)
@@ -2374,6 +2401,7 @@ async def run_qualification(
                     reader=reader,
                     allow_cloud=allow_cloud,
                     max_pixels=max_pixels,
+                    max_bytes=max_bytes,
                 )
                 for trial in trials
             )
@@ -2393,6 +2421,7 @@ async def run_qualification(
                 reader=reader,
                 allow_cloud=allow_cloud,
                 max_pixels=max_pixels,
+                max_bytes=max_bytes,
                 clock=clock,
             )
 
@@ -2698,7 +2727,7 @@ async def run_sam_qualification(
     or resource-limited count is a measured unverifiable reading.
     """
 
-    block, route, max_pixels, cases, trials = _prepared_run(
+    block, route, (max_pixels, max_bytes), cases, trials = _prepared_run(
         settings, project_paths, count_set, concurrency
     )
     count_block = settings.count_verification
@@ -2768,7 +2797,7 @@ async def run_sam_qualification(
     pending = iter(tuple(needed.values()))
 
     def count_image(path: str, sha256: str, role: ImageRole, phrases: list[str]) -> None:
-        payload = read_image(project_paths, path, sha256, role, max_pixels)
+        payload = read_image(project_paths, path, sha256, role, max_pixels, max_bytes)
         started = clock()
         records = count_on_image(
             executor=sam_executor,

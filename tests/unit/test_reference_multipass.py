@@ -147,7 +147,9 @@ def test_every_multipass_key_is_required(key: Any) -> None:
         {"enabled": "true"},
         {"max_passes": True},
         {"max_passes": 0},
-        {"max_passes": 65},
+        {"max_passes": -1},
+        {"max_passes": "2"},
+        {"max_passes": None},
         {"object_overflow_policy": "drop_mandatory"},
         {"pass_timeout_seconds": 0.0},
         {"pass_timeout_seconds": float("inf")},
@@ -157,6 +159,11 @@ def test_every_multipass_key_is_required(key: Any) -> None:
 def test_invalid_multipass_configuration_refuses(update: Any) -> None:
     with pytest.raises(ValidationError):
         settings(**update)
+
+
+def test_max_passes_has_no_source_ceiling() -> None:
+    # Decision 315: the pass count is a profile value; the former 64 bound is gone.
+    assert settings(max_passes=65).max_passes == 65
 
 
 def test_timeout_cannot_fit_candidate_is_refused() -> None:

@@ -74,6 +74,8 @@ class SamQuery(SamContractModel):
     boxes: tuple[NormalizedBox, ...] = Field(default=(), max_length=32)
     box_labels: tuple[Literal[0, 1], ...] = Field(default=(), max_length=32)
     selection: Literal["one", "all"] = "all"
+    # Protocol-bound (R3-CEILING-SWEEP Q2): the versioned SAM request schema; the count route
+    # asks for ``max_count + 1`` candidates, so ``SAM_COUNT_MAX`` follows this bound.
     max_candidates: StrictInt = Field(default=32, ge=1, le=128)
 
     @field_validator("query_id")
@@ -103,10 +105,10 @@ class SamRequest(SamContractModel):
     request_id: str
     image_id: str
     image_sha256: str
-    image_width: StrictInt = Field(ge=1, le=32_768)
-    image_height: StrictInt = Field(ge=1, le=32_768)
+    image_width: StrictInt = Field(ge=1)
+    image_height: StrictInt = Field(ge=1)
     queries: tuple[SamQuery, ...] = Field(min_length=1, max_length=64)
-    timeout_seconds: StrictFloat = Field(default=120.0, gt=0, le=600)
+    timeout_seconds: StrictFloat = Field(default=120.0, gt=0, allow_inf_nan=False)
 
     @field_validator("request_id", "image_id")
     @classmethod

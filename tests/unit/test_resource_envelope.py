@@ -14,7 +14,6 @@ from pydantic import ValidationError
 from image_correction import resource_envelope as resource_envelope_module
 from image_correction.resource_envelope import (
     GIB_BYTES,
-    MAX_GPU_DEVICE_COUNT,
     MAX_MEMINFO_BYTES,
     DeviceMemory,
     DeviceResourceBudget,
@@ -400,7 +399,7 @@ def test_managed_cuda_rejects_ambiguous_ambient_device_mapping(
         ({"device_vram_budget_bytes": 5.0 * GIB_BYTES}, "positive integer byte count"),
         ({"device_vram_budget_bytes": True}, "positive integer byte count"),
         ({"host_worker_count": 0}, "worker count"),
-        ({"host_worker_count": MAX_GPU_DEVICE_COUNT + 1}, "worker count"),
+        ({"host_worker_count": True}, "worker count"),
     ],
 )
 def test_invalid_byte_budgets_fail_closed(overrides: dict[str, object], message: str) -> None:
@@ -588,10 +587,12 @@ def test_invalid_selected_device_topology_and_budget_pairing_fail_closed() -> No
             device_vram_budget_bytes=None,
             device_vram_reserve_bytes=1,
         )
-    with pytest.raises(ValueError, match="supported range"):
-        DeviceMemory(MAX_GPU_DEVICE_COUNT, _gib(8), _gib(8))
+    with pytest.raises(ValueError, match="non-negative integer"):
+        DeviceMemory(-1, _gib(8), _gib(8))
+    # No device-count ceiling: an index far beyond any real host is a valid identity.
+    assert DeviceMemory(10**6, _gib(8), _gib(8)).device_id == 10**6
     with pytest.raises(ValueError, match="unique non-negative tuple"):
-        _evaluate(_inventory(), selected_device_ids=(MAX_GPU_DEVICE_COUNT,))
+        _evaluate(_inventory(), selected_device_ids=(-1,))
 
 
 def test_resource_contracts_reject_cross_field_inconsistency() -> None:

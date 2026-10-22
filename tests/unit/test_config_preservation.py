@@ -9,14 +9,12 @@ from pathlib import Path
 import pytest
 
 from image_correction.config import (
-    MAX_FEATHER_PIXEL_PASSES,
     ResolvedRuntimeSettings,
     RuntimeSettings,
     load_runtime_settings,
 )
 from image_correction.correction_composition import technical_profiles_from_runtime
 from image_correction.deterministic_composite import (
-    MAX_INNER_FEATHER_PX,
     MAX_PNG_COMPRESS_LEVEL,
     CandidateColorMetadata,
     PreservationStrategyName,
@@ -230,31 +228,40 @@ def test_feather_work_is_bounded_by_max_feather_pixel_passes() -> None:
     _preservation(payload)["sdxl-images-edit"]["inner_feather_px"] = 17
     with pytest.raises(ValueError, match="exceeds max_feather_pixel_passes"):
         RuntimeSettings.model_validate(payload)
-    # A larger explicit budget admits the widest band; the value reaches no route default.
+    # A larger explicit budget admits a band wider than any former source ceiling (64 pixels),
+    # and a budget above the former 2**34-scale cap; the value reaches no route default.
+    wide = 1_000
     payload = _payload()
     _preservation(payload)["sdxl-images-edit"].update(
-        inner_feather_px=MAX_INNER_FEATHER_PX,
-        max_feather_pixel_passes=MAX_INNER_FEATHER_PX * 67_108_864,
+        inner_feather_px=wide,
+        max_feather_pixel_passes=wide * 67_108_864,
     )
     settings = RuntimeSettings.model_validate(payload)
     correction = settings.correction
     assert correction is not None
-    assert correction.preservation["sdxl-images-edit"].max_feather_pixel_passes == 64 * 67_108_864
-    # Decision 30: the bound also covers the widest dilation, which runs twice.
-    assert MAX_FEATHER_PIXEL_PASSES == (MAX_INNER_FEATHER_PX + 2 * 64) * 268_435_456
+    assert correction.preservation["sdxl-images-edit"].inner_feather_px == wide
+    assert correction.preservation["sdxl-images-edit"].max_feather_pixel_passes == (
+        wide * 67_108_864
+    )
+    huge = 10**30
+    payload = _payload()
+    _preservation(payload)["sdxl-images-edit"].update(
+        inner_feather_px=1, max_feather_pixel_passes=huge
+    )
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.correction is not None
+    assert settings.correction.preservation["sdxl-images-edit"].max_feather_pixel_passes == huge
 
 
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
         ({"strategy": "composite"}, "strategy"),
-        ({"inner_feather_px": MAX_INNER_FEATHER_PX + 1}, "inner_feather_px"),
         ({"inner_feather_px": -1}, "inner_feather_px"),
         ({"inner_feather_px": True}, "inner_feather_px"),
         ({"inner_feather_px": 1.0}, "inner_feather_px"),
         ({"png_compress_level": MAX_PNG_COMPRESS_LEVEL + 1}, "png_compress_level"),
         ({"max_feather_pixel_passes": -1}, "max_feather_pixel_passes"),
-        ({"max_feather_pixel_passes": MAX_FEATHER_PIXEL_PASSES + 1}, "max_feather_pixel_passes"),
         ({"max_feather_pixel_passes": 1.0}, "max_feather_pixel_passes"),
         ({"inner_feather_px": None}, "requires inner_feather_px"),
         ({"png_compress_level": None}, "requires inner_feather_px"),
@@ -315,7 +322,6 @@ def test_a_profile_without_the_transform_keys_loads_with_no_transform() -> None:
         ({"mask_dilation_px": True}, "mask_dilation_px"),
         ({"mask_dilation_px": None}, "mask_dilation_px"),
         ({"max_resolution": 63}, "max_resolution"),
-        ({"max_resolution": 8193}, "max_resolution"),
         ({"max_resolution": 512.0}, "max_resolution"),
     ],
 )

@@ -513,10 +513,15 @@ def test_support_request_rejects_invalid_editor_seed(seed: int) -> None:
         replace(_request(), editor_seed=seed)
 
 
-@pytest.mark.parametrize("timeout", [True, 0.0, 601.0])
+@pytest.mark.parametrize("timeout", [True, 0.0, float("nan"), float("inf")])
 def test_support_request_rejects_invalid_sam_timeout(timeout: float) -> None:
     with pytest.raises(ValueError, match="SAM timeout"):
         replace(_request(), sam_timeout_seconds=timeout)
+
+
+@pytest.mark.parametrize("timeout", [601.0, 1e9, 1e18])
+def test_support_request_has_no_source_ceiling_on_the_sam_timeout(timeout: float) -> None:
+    assert replace(_request(), sam_timeout_seconds=timeout).sam_timeout_seconds == timeout
 
 
 def test_support_request_rejects_invalid_contract_inputs() -> None:

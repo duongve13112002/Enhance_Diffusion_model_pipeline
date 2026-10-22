@@ -32,12 +32,14 @@ from image_correction.references import ReferenceRole
 EDITOR_SCHEMA_VERSION: Literal["0.1"] = "0.1"
 EDITOR_PROMPT_REVISION: Literal["V06"] = "V06"
 
-MAX_SOURCE_IMAGE_BYTES = 64 * 1024 * 1024
-MAX_REFERENCE_IMAGE_BYTES = 32 * 1024 * 1024
+# The source, reference and candidate byte bounds are profile values (``max_image_bytes``,
+# ``max_reference_bytes``, ``max_candidate_bytes``); only the guide and mask bounds stay here.
 MAX_GUIDE_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_MASK_IMAGE_BYTES = 32 * 1024 * 1024
-MAX_CANDIDATE_IMAGE_BYTES = 64 * 1024 * 1024
 MAX_BINDINGS = 512
+# Protocol-bound (R3-CEILING-SWEEP Q2): the reference list of the versioned editor request
+# (schema 0.1) that the client and every editor service validate with this same value;
+# raising it needs a schema version, so a profile reference count follows it, never the reverse.
 MAX_REFERENCES = 64
 MAX_TEXT = 4_096
 # Protocol bound of one reference subject noun (R3-A1), as for a transfer entry.
@@ -147,11 +149,8 @@ class ImageMediaType(StrEnum):
 
 
 _ROLE_BYTE_LIMITS: dict[ImageRole, int] = {
-    ImageRole.SOURCE: MAX_SOURCE_IMAGE_BYTES,
-    ImageRole.REFERENCE: MAX_REFERENCE_IMAGE_BYTES,
     ImageRole.REGION_GUIDE: MAX_GUIDE_IMAGE_BYTES,
     ImageRole.NATIVE_MASK: MAX_MASK_IMAGE_BYTES,
-    ImageRole.CANDIDATE: MAX_CANDIDATE_IMAGE_BYTES,
 }
 
 
@@ -163,13 +162,12 @@ class ImageDescriptor(EditorContractModel):
     sha256: Sha256Digest
     media_type: ImageMediaType
     size: ImageSize
-    byte_count: StrictInt = Field(ge=1, le=MAX_SOURCE_IMAGE_BYTES)
+    byte_count: StrictInt = Field(ge=1)
 
     @model_validator(mode="after")
     def enforce_role_bound(self) -> Self:
-        if self.size.width > 32_768 or self.size.height > 32_768:
-            raise ValueError("image dimensions exceed the editor bound")
-        if self.byte_count > _ROLE_BYTE_LIMITS[self.role]:
+        limit = _ROLE_BYTE_LIMITS.get(self.role)
+        if limit is not None and self.byte_count > limit:
             raise ValueError(f"{self.role.value} bytes exceed the role-specific bound")
         return self
 
@@ -480,7 +478,7 @@ class ConcurrencyEvidence(EditorContractModel):
         ConcurrencyMode.PARALLEL_WORKERS,
         ConcurrencyMode.CAPACITY_REJECTION,
     ]
-    observed_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
+    observed_concurrent_requests: StrictInt = Field(ge=2)
 
 
 class EditorCapabilities(EditorContractModel):
@@ -500,7 +498,7 @@ class EditorCapabilities(EditorContractModel):
     cancellation: CancellationSupport
     idempotency: IdempotencySupport
     concurrency_mode: ConcurrencyMode
-    max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
+    max_concurrent_requests: StrictInt = Field(ge=1)
     raw_candidate_output: StrictBool
     flux_prompt_contract: FluxPromptContract | None = None
     qwen_prompt_contract: QwenPromptContract | None = None
@@ -898,7 +896,7 @@ class RawCandidateProvenance(EditorContractModel):
     provider_response_id: RegistryId | None = None
     raw_candidate_image_id: RegistryId
     raw_candidate_sha256: Sha256Digest
-    raw_candidate_byte_count: StrictInt = Field(ge=1, le=MAX_CANDIDATE_IMAGE_BYTES)
+    raw_candidate_byte_count: StrictInt = Field(ge=1)
     raw_candidate_retained: StrictBool
     client_postprocessing: Literal["none"] = "none"
     qwen_geometry: QwenGeometryObservation | None = None

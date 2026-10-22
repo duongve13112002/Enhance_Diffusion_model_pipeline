@@ -110,6 +110,7 @@ from image_correction.verification_contracts import (
 from image_correction.vlm_prompts import ImageManifestEntry
 from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 from image_correction.vlm_runtime import VlmStageRole
+from image_correction.wait_limits import bounded_wait
 
 # Artifact-bound: the SDK release whose request surface this client was checked against.
 VLM_DIAGNOSTIC_RUNTIME_REVISION: Literal["google-genai-2.23.0"] = GEMINI_PLANNER_RUNTIME_REVISION
@@ -1015,7 +1016,7 @@ def provider_error_evidence(error: object, api_key: str) -> dict[str, str | None
 def _http_options(timeout_seconds: float) -> types.HttpOptions:
     # google-genai 2.23.0 maps attempts=1 to tenacity.stop_after_attempt(1).
     return types.HttpOptions(
-        timeout=int(timeout_seconds * 1000),
+        timeout=int(bounded_wait(timeout_seconds) * 1000),
         retry_options=types.HttpRetryOptions(attempts=1),
         client_args={"follow_redirects": False},
         async_client_args={"follow_redirects": False},

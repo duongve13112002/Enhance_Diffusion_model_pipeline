@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Callable, Hashable, Sequence
@@ -9,6 +10,8 @@ from concurrent.futures import Future, TimeoutError
 from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
+
+from image_correction.wait_limits import bounded_wait
 
 
 class QualificationCheck(StrEnum):
@@ -193,9 +196,10 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
         if (
             not isinstance(batch_window_seconds, (int, float))
             or isinstance(batch_window_seconds, bool)
-            or not 0 <= batch_window_seconds <= 1
+            or not math.isfinite(batch_window_seconds)
+            or batch_window_seconds < 0
         ):
-            raise ValueError("batch window must be between zero and one second")
+            raise ValueError("batch window must be finite and not negative")
         self._processor = processor
         self._max_queue_size = max_queue_size
         self._max_batch_size = max_batch_size
@@ -263,7 +267,7 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             self._condition.notify_all()
         remaining = max(0.0, deadline - self._clock())
         try:
-            return future.result(timeout=remaining)
+            return future.result(timeout=bounded_wait(remaining))
         except TimeoutError as error:
             with self._condition:
                 # Future.result also raises the processor's own TimeoutError. Identity
@@ -336,7 +340,7 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
                 remaining = deadline - self._clock()
                 if remaining <= 0:
                     return False
-                self._condition.wait(timeout=remaining)
+                self._condition.wait(timeout=bounded_wait(remaining))
                 self._prune_workers_locked()
             return True
 
@@ -364,11 +368,13 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
         errors: list[BaseException] = []
         for worker, done in workers:
             try:
-                worker.join(timeout=max(0.0, deadline - self._clock()))
+                worker.join(timeout=bounded_wait(max(0.0, deadline - self._clock())))
             except BaseException as error:
                 errors.append(error)
             try:
-                if done is None or not done.wait(timeout=max(0.0, deadline - self._clock())):
+                if done is None or not done.wait(
+                    timeout=bounded_wait(max(0.0, deadline - self._clock()))
+                ):
                     errors.append(RuntimeError("service workers did not stop before the deadline"))
             except BaseException as error:
                 errors.append(error)
@@ -472,7 +478,7 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
                 first.deadline,
             )
             if now < batch_deadline:
-                self._condition.wait(timeout=batch_deadline - now)
+                self._condition.wait(timeout=bounded_wait(batch_deadline - now))
                 continue
             selected: list[_Pending[InputT, OutputT, KeyT]] = []
             remaining = []
