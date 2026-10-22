@@ -152,14 +152,14 @@ class _NonFiniteError(ValueError):
     pass
 
 
-def read_strict_reply(content: str) -> tuple[Any, str | None]:
-    """The JSON value of a reply of at most ``MAX_REPLY_BYTES`` bytes with no duplicate key, no
-    non-finite number and a bounded depth, as ``(value, None)``; else ``(None, code)`` with the
-    closed parser code of the first defect."""
+def read_strict_reply(content: str, max_bytes: int = MAX_REPLY_BYTES) -> tuple[Any, str | None]:
+    """The JSON value of a reply of at most ``max_bytes`` bytes (route A: ``MAX_REPLY_BYTES``) with
+    no duplicate key, no non-finite number and a bounded depth, as ``(value, None)``; else
+    ``(None, code)`` with the closed parser code of the first defect."""
 
     if not isinstance(content, str):
         return None, "not_json"
-    if len(content.encode("utf-8")) > MAX_REPLY_BYTES:
+    if len(content.encode("utf-8", errors="surrogatepass")) > max_bytes:
         return None, "reply_too_large"
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

@@ -35,6 +35,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal, Protocol
 
+from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationReferenceVerificationSettings
 from image_correction.generation_references import (
     MAX_VERDICT_REASON_CHARACTERS,
@@ -46,12 +47,17 @@ from image_correction.generation_references import (
     build_generation_bundle,
 )
 from image_correction.image_headers import read_encoded_image_header
-from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.qwen_client import (
     InlineImageAttachment,
     OwnedRawResponse,
     QwenClient,
     QwenClientError,
+)
+from image_correction.reply_failure_evidence import (
+    ObservedReply,
+    ReferenceVerifyReplyFailure,
+    role_reply_failure,
+    vouched,
 )
 from image_correction.requirement_ledger import RequirementLedger
 
@@ -103,12 +109,20 @@ class VerifierReply:
 
 class ReferenceVerifierError(RuntimeError):
     """A verification call failed; ``reply_sha256s`` keeps the replies it had received
-    (the verification binds only the last one)."""
+    (the verification binds only the last one). ``capture`` is what a capturing client wrapper
+    saw of the failed call (a provider whose client discards the reply; ``None`` when the
+    provider keeps none), for the failure evidence only."""
 
-    def __init__(self, code: str, reply_sha256s: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        code: str,
+        reply_sha256s: Sequence[str] = (),
+        capture: ObservedReply | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.reply_sha256s = tuple(reply_sha256s)
+        self.capture = capture
 
 
 class ReferenceVerifyCallable(Protocol):
@@ -170,6 +184,9 @@ class ReferenceVerificationResult:
     bundle: GenerationReferenceBundle
     status: VerificationStatus
     failure: str | None = None
+    # Why a reply was refused (a closed code and a bounded redacted excerpt); run-record evidence
+    # only, never part of the hash-bound bundle.
+    reply_failure: ReferenceVerifyReplyFailure | None = None
 
     @property
     def evidence(self) -> dict[str, Any]:
@@ -188,6 +205,8 @@ class ReferenceVerificationResult:
                 "calls": record.calls,
                 "verdicts": {item.reference_id: item.verdict for item in record.verdicts},
             }
+        if self.reply_failure is not None:
+            summary["reply_failure"] = self.reply_failure.model_dump(mode="json")
         return summary
 
 
@@ -242,7 +261,10 @@ def verify_generation_references(
         reply_sha256s=tuple(run.reply_sha256s),
     )
     return ReferenceVerificationResult(
-        verified, "verified" if failure is None else "unavailable", failure
+        verified,
+        "verified" if failure is None else "unavailable",
+        failure,
+        run.reply_failure,
     )
 
 
@@ -441,6 +463,7 @@ class _Verification:
     model: str | None = None
     verdicts: dict[str, tuple[str, str]] = field(default_factory=dict)
     reply_sha256s: list[str] = field(default_factory=list)
+    reply_failure: ReferenceVerifyReplyFailure | None = None
 
     def ask(
         self,
@@ -487,6 +510,11 @@ class _Verification:
             user_text = json.dumps(
                 payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
             )
+            # A reply may quote one reference subject or keyword alone, outside the payload.
+            echo = tuple(
+                [item.subject for item in group]
+                + [keywords[key].query for item in group for key in item.keyword_ids]
+            )
             self.calls += 1
             try:
                 reply = verifier(
@@ -502,6 +530,10 @@ class _Verification:
                 # never binds more replies than calls.
                 received = [item for item in error.reply_sha256s if _SHA256.fullmatch(item)]
                 self.reply_sha256s.extend(received[-1:])
+                if error.capture is not None and (
+                    error.capture.code is not None or error.capture.text is not None
+                ):
+                    self._note_failure(None, None, user_text, ids, echo=echo, capture=error.capture)
                 return f"vlm_{error.code}"[:64] if _CODE.fullmatch(error.code) else "vlm_failed"
             except Exception:
                 return "vlm_failed"
@@ -511,12 +543,44 @@ class _Verification:
             if self.model is not None and reply.model != self.model:
                 return "vlm_model_inconsistent"
             self.model = reply.model
-            parsed = parse_verdicts(reply.content, ids)
+            parsed, parse_code = parse_verdicts_with_code(reply.content, ids)
             if parsed is None:
+                self._note_failure(parse_code, reply.content, user_text, ids, echo=echo)
                 return "vlm_reply_invalid"
             # An ``unknown`` verdict drops only its reference (decision 286c).
             self.verdicts.update(parsed)
         return None
+
+    def _note_failure(
+        self,
+        code: str | None,
+        text: str | None,
+        user_text: str,
+        ids: Sequence[str],
+        *,
+        echo: Sequence[str] = (),
+        capture: ObservedReply | None = None,
+    ) -> None:
+        """Keep the first refused reply's evidence: the sent system text, the payload and the
+        reference subjects and keywords (``echo``) are redacted from the excerpt before the byte
+        cut. A reply a capturing client kept (the verifier's client discarded it) is named by the
+        same strict parser."""
+
+        if self.reply_failure is None:
+            code, text = vouched(code, text, capture)
+            if code is None and text is not None:
+                code = parse_verdicts_with_code(text, ids)[1]
+            try:
+                self.reply_failure = role_reply_failure(
+                    ReferenceVerifyReplyFailure,
+                    code,
+                    text,
+                    self.settings.reply_excerpt_bytes,
+                    (_SYSTEM, user_text, *echo),
+                )
+            except ValueError:
+                # Evidence only: a record that cannot be built never changes the refusal.
+                self.reply_failure = None
 
 
 def _bound(reply: object) -> bool:
@@ -566,55 +630,55 @@ def response_schema(reference_ids: Sequence[str]) -> dict[str, Any]:
 def parse_verdicts(content: str, reference_ids: Sequence[str]) -> dict[str, tuple[str, str]] | None:
     """(verdict, reason) per id of a strictly valid reply naming every id once, else None."""
 
-    if not isinstance(content, str) or len(content) > _MAX_RESPONSE_CHARACTERS:
-        return None
+    return parse_verdicts_with_code(content, reference_ids)[0]
 
-    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        value: dict[str, Any] = {}
-        for key, item in pairs:
-            if key in value:
-                raise ValueError("duplicate key")
-            value[key] = item
-        return value
 
-    def reject_constant(_: str) -> None:
-        raise ValueError("non-finite value")
+def parse_verdicts_with_code(
+    content: str, reference_ids: Sequence[str]
+) -> tuple[dict[str, tuple[str, str]] | None, str | None]:
+    """``parse_verdicts`` plus the closed code of the first defect
+    (``REFERENCE_VERIFY_FAILURE_CODES``): ``(verdicts, None)`` for a valid reply, ``(None, code)``
+    for any other. It accepts exactly the replies ``parse_verdicts`` accepts."""
 
-    try:
-        payload = loads_bounded(
-            content,
-            max_depth=MAX_REQUEST_JSON_DEPTH,
-            object_pairs_hook=unique,
-            parse_constant=reject_constant,
-        )
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(payload, dict) or set(payload) != {"verdicts"}:
-        return None
+    if not isinstance(content, str):
+        return None, "not_json"
+    if len(content) > _MAX_RESPONSE_CHARACTERS:
+        return None, "reply_too_large"
+    # The size is already bounded in characters (a character is at most four UTF-8 bytes).
+    payload, code = read_strict_reply(content, 4 * _MAX_RESPONSE_CHARACTERS)
+    if code is not None:
+        return None, code
+    if not isinstance(payload, dict):
+        return None, "not_object"
+    if set(payload) != {"verdicts"}:
+        return None, "schema_violation:verdicts"
     entries = payload["verdicts"]
-    if not isinstance(entries, list) or len(entries) != len(reference_ids):
-        return None
+    if not isinstance(entries, list):
+        return None, "schema_violation:verdicts"
+    if len(entries) != len(reference_ids):
+        return None, "schema_violation:coverage"
     known = set(reference_ids)
     result: dict[str, tuple[str, str]] = {}
     for entry in entries:
         if not isinstance(entry, dict) or set(entry) != {"reference_id", "verdict", "reason"}:
-            return None
+            return None, "schema_violation:entry"
         reference_id = entry["reference_id"]
         verdict = entry["verdict"]
         reason = entry["reason"]
+        if not isinstance(reference_id, str) or reference_id not in known or reference_id in result:
+            return None, "schema_violation:reference_id"
+        if not isinstance(verdict, str) or verdict not in VERDICTS:
+            return None, "schema_violation:verdict"
         if (
-            not isinstance(reference_id, str)
-            or reference_id not in known
-            or reference_id in result
-            or not isinstance(verdict, str)
-            or verdict not in VERDICTS
-            or not isinstance(reason, str)
+            not isinstance(reason, str)
             or not reason.strip()
             or len(reason) > MAX_VERDICT_REASON_CHARACTERS
         ):
-            return None
+            return None, "schema_violation:reason"
         result[reference_id] = (verdict, reason)
-    return result if set(result) == known else None
+    if set(result) != known:
+        return None, "schema_violation:coverage"
+    return result, None
 
 
 __all__ = [
@@ -628,6 +692,7 @@ __all__ = [
     "apply_reference_verdicts",
     "is_verification_of",
     "parse_verdicts",
+    "parse_verdicts_with_code",
     "qwen_reference_verifier",
     "response_schema",
     "verify_generation_references",

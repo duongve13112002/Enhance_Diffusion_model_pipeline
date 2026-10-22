@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from typing import Annotated, Any, Final, Literal, Self
+from typing import Annotated, Any, ClassVar, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -270,10 +270,12 @@ class ReplyFailureRecord(_Model):
     excerpt_sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)] | None = None
     cut: StrictBool = False
     redactions: Annotated[StrictInt, Field(ge=0)] = 0
+    # The closed code set of the record; a role record (``reply_failure_evidence``) narrows it.
+    allowed_codes: ClassVar[tuple[str, ...]] = REPLY_FAILURE_CODES
 
     @model_validator(mode="after")
     def validate_failure(self) -> Self:
-        if self.code not in REPLY_FAILURE_CODES:
+        if self.code not in self.allowed_codes:
             raise ValueError("unknown reply failure code")
         if self.excerpt is None:
             if self.excerpt_bytes or self.excerpt_sha256 is not None or self.cut:

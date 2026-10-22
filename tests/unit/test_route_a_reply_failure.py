@@ -18,6 +18,7 @@ import copy
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,7 +49,7 @@ from image_correction.concept_selection_schema import (
 from image_correction.generation_concept_selection import PromptSources, _provider_code
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
-from image_correction.route_a_credential_shape import contains_key, credential_shaped
+from image_correction.route_a_credential_shape import contains_key, credential_shaped, fold
 from image_correction.route_a_reply_capture import (
     CREDENTIAL_IN_REPLY,
     ReplyCapture,
@@ -561,8 +562,229 @@ def test_a_split_key_shape_the_patterns_miss_redacts_the_whole_text(token: str) 
     assert (text, count) == (REDACTED, 1)
 
 
-KEY_CHARS = "abcdefghij0123456789_-"
+@pytest.mark.parametrize(
+    "token",
+    [
+        "sk-ant- abcdefghijklmnop",
+        "sk-ant-abc defghijklmnop",
+        "sk-ant-abcd efgh ijklmnop qrstuv",
+        "sk-ant- " + "abcdefghij" * 4,
+        "sk-ant-abcdef gh",
+        "sk-ant-abcdefg\N{COMBINING GRAPHEME JOINER}hij",
+        "sk\\/ant\\/abc defghijklmnop",
+        "SK-ANT-ABC DEFGHIJKLMNOP",
+    ],
+)
+def test_a_short_or_digit_free_split_key_redacts_the_whole_text(token: str) -> None:
+    # No marker is set (the first token is under 8 characters) and there is no digit: the text
+    # after the prefix alone decides.
+    assert redact(f"see {token} end", []) == (REDACTED, 1)
+
+
+def test_prose_around_the_key_prefix_is_kept() -> None:
+    for text in (
+        "key after",
+        "a well-known hyphenated-word and https://example.test/some/path",
+        "Bearer of bad news and more words",
+        "the sk-ant- prefix",
+        "a sk-ant- prefix, then words",
+        "sk-ant-abcde fg",
+    ):
+        assert redact(text, []) == (text, 0), text
+
+
 FILLER = st.text(alphabet=st.sampled_from("XYZ .,;"), max_size=12)
+SPLIT_KEY = "sk-ant-api03-Zq9XvT2mLw8R{gap}kB4nYh7sPd3F"
+# Every way a model can break a key between two tokens: whitespace, escaped control characters,
+# escaped and raw zero-width or non-breaking spaces.
+GAP_FORMS = [
+    " ",
+    "  ",
+    "\t",
+    "\n",
+    "\r\n",
+    "\\n",
+    "\\t",
+    "\\r\\n",
+    "\\u0020",
+    "\\u00a0",
+    "\\u200b",
+    "\N{ZERO WIDTH SPACE}",
+    "\N{NO-BREAK SPACE}",
+    "\N{WORD JOINER}",
+    "\N{ZERO WIDTH NO-BREAK SPACE}",
+    " \N{ZERO WIDTH SPACE} ",
+    # Invisible characters outside category Cf: combining marks (Mn, Me, Mc), variation selectors,
+    # the blank fillers, every space and line separator, and the code points no character owns.
+    "\N{COMBINING GRAPHEME JOINER}",
+    "\N{COMBINING ACUTE ACCENT}",
+    "\N{COMBINING ENCLOSING CIRCLE}",
+    "\N{DEVANAGARI SIGN VISARGA}",
+    "\N{VARIATION SELECTOR-16}",
+    "\N{VARIATION SELECTOR-17}",
+    "\N{MONGOLIAN FREE VARIATION SELECTOR ONE}",
+    "\N{HANGUL FILLER}",
+    "\N{HANGUL CHOSEONG FILLER}",
+    "\N{HANGUL JUNGSEONG FILLER}",
+    "\N{HALFWIDTH HANGUL FILLER}",
+    "\N{BRAILLE PATTERN BLANK}",
+    "\N{OGHAM SPACE MARK}",
+    "\N{EM SPACE}",
+    "\N{IDEOGRAPHIC SPACE}",
+    "\N{NARROW NO-BREAK SPACE}",
+    "\N{LINE SEPARATOR}",
+    "\N{PARAGRAPH SEPARATOR}",
+    "\x00",
+    "\x1b",
+    chr(0xD800),  # a lone surrogate (Cs)
+    chr(0xE000),  # private use (Co)
+    chr(0x0378),  # unassigned (Cn)
+    chr(0x10FFFF),  # a noncharacter (Cn)
+]
+DASH_FORMS = [
+    "-",
+    "\N{HYPHEN}",
+    "\N{NON-BREAKING HYPHEN}",
+    "\N{FIGURE DASH}",
+    "\N{EN DASH}",
+    "\N{EM DASH}",
+    "\N{FULLWIDTH HYPHEN-MINUS}",
+    "\N{MINUS SIGN}",
+    "\\/",
+]
+
+
+@pytest.mark.parametrize("gap", GAP_FORMS)
+def test_a_key_split_after_its_first_token_redacts_the_whole_text_for_every_gap_form(
+    gap: str,
+) -> None:
+    # The review probe: the first token has 8 or more characters, so the patterns redact it and
+    # used to leave ``kB4nYh7sPd3F`` behind.
+    token = SPLIT_KEY.format(gap=gap)
+    # An escaped ``\uXXXX`` gap is a body character of the unbroken token: that span is redacted
+    # on its own and the context stays; any other gap needs the whole text withheld.
+    absorbed = gap.startswith("\\u")
+    # (``json.dumps`` writes a raw zero-width or non-breaking space as such an escape.)
+    plain = (token, f"see {token} end")
+    for text in (*plain, json.dumps({"reason": token}), json.dumps(token)):
+        result, count = redact(text, [])
+        assert "kB4nYh7sPd3F" not in result and "Zq9XvT2mLw8R" not in result, text
+        assert REDACTED in result and count >= 1
+        if not absorbed and text in plain:
+            assert result == REDACTED, text
+            assert build_excerpt(text, 512, []).text == REDACTED
+
+
+@pytest.mark.parametrize("dash", DASH_FORMS)
+def test_a_key_spelled_with_another_dash_or_slash_is_redacted_whole(dash: str) -> None:
+    for token in (
+        f"sk{dash}ant{dash}api03{dash}Zq9XvT2mLw8RkB4nYh7sPd3F",
+        f"sk{dash}ant{dash}api03{dash}Zq9XvT2mLw8R kB4nYh7sPd3F",
+    ):
+        assert redact(f"a {token} b", [])[0] in (f"a {REDACTED} b", REDACTED), token
+        assert "kB4nYh7sPd3F" not in redact(f"a {token} b", [])[0]
+        assert "Zq9XvT2mLw8R" not in redact(f"a {token} b", [])[0]
+
+
+@pytest.mark.parametrize("gap", GAP_FORMS)
+def test_a_bearer_token_split_after_its_first_token_redacts_the_whole_text(gap: str) -> None:
+    token = f"Bearer abcdefghijklmnop0123{gap}qrstuvwxyz4567"
+
+    absorbed = gap.startswith("\\u")
+    result = redact(f"auth: {token}", [])[0]
+    assert "qrstuvwxyz4567" not in result and "abcdefghijklmnop" not in result
+    assert result == (f"auth: {REDACTED}" if absorbed else REDACTED)
+    # A bearer split before its first token reaches 16 characters is caught by the stripped shape.
+    split_early = f"Bearer abcdefgh{gap}ijklmnop0123"
+    early = redact(f"auth: {split_early}", [])[0]
+    assert "ijklmnop0123" not in early and "abcdefgh" not in early
+
+
+def test_a_short_word_after_a_redacted_key_or_bearer_token_is_kept() -> None:
+    # Under six characters is not the tail of a key; the existing contract keeps ordinary words.
+    assert redact("x sk-ant-api03-abcdefghijklmnop after", [])[0] == f"x {REDACTED} after"
+    assert redact("x Bearer abcdefghijklmnop1234 ok", [])[0] == f"x {REDACTED} ok"
+    # The threshold is the run length: a 2-character remainder stays, a 12-character one does not.
+    split = SPLIT_KEY.format(gap=" ")
+    assert redact(f"key {split[:-10]}", [])[0] == f"key {REDACTED} kB"
+    assert redact(f"key {split}", [])[0] == REDACTED
+
+
+def test_an_escaped_control_character_is_a_gap_not_the_letter_after_the_backslash() -> None:
+    assert fold("ab\\ncd\\te\\r", keep_space=False) == "abcde"
+    assert fold("ab\\ncd", keep_space=True) == "ab cd"
+    # A 5-character remainder after an escaped newline is under the run length (it was 6 when the
+    # ``n`` of ``\n`` counted as a key character).
+    split = "key sk-ant-api03-Zq9XvT2mLw8R\\nkB4nY"
+    assert redact(split, [])[0] == f"key {REDACTED}\\nkB4nY"
+
+
+def test_every_invisible_or_combining_character_is_a_gap_and_never_fuses_with_a_letter() -> None:
+    for gap in GAP_FORMS:
+        if not gap.startswith("\\"):
+            assert fold(f"ab{gap}cd", keep_space=False) == "abcd", ascii(gap)
+    # A combining mark after a letter must not compose it into a letter the key shape misses.
+    assert fold("e\N{COMBINING ACUTE ACCENT}", keep_space=True) == "e"
+    assert fold("a\N{HANGUL FILLER}b c", keep_space=True) == "ab c"
+
+
+def test_the_words_sk_ant_and_bearer_alone_are_not_a_credential() -> None:
+    for text in (
+        "the sk-ant- prefix",
+        "bearer of bad news and more words",
+        "sk\\/ant\\/ and a pa",
+    ):
+        assert redact(text, []) == (text, 0)
+        assert not credential_shaped(text)
+
+
+def squashed(text: str) -> str:
+    """``text`` with the gap forms removed and the dash variants unified, built here and not with
+    the code under test."""
+
+    text = re.sub(r"\\(?:[nrt]|u0020|u00a0|u200b)", "", text, flags=re.IGNORECASE)
+    for dash in DASH_FORMS[1:]:
+        text = text.replace(dash, "-")
+    return "".join(
+        char
+        for char in text
+        if not char.isspace()
+        and unicodedata.category(char) not in ("Cc", "Cf", "Cs", "Co", "Cn", "Mn", "Me", "Mc")
+        and char not in "\N{COMBINING GRAPHEME JOINER}\N{HANGUL FILLER}\N{BRAILLE PATTERN BLANK}"
+        and char not in "\N{HANGUL CHOSEONG FILLER}\N{HANGUL JUNGSEONG FILLER}"
+        and char != "\N{HALFWIDTH HANGUL FILLER}"
+    ).lower()
+
+
+KEY_BODY_ALPHABET = "abcdefABCDEF0123456789_-"
+
+
+@given(
+    # From 8 characters (the shortest key shape), with and without a digit.
+    st.text(alphabet=st.sampled_from(KEY_BODY_ALPHABET), min_size=8, max_size=60),
+    st.lists(st.tuples(st.integers(0, 80), st.sampled_from(GAP_FORMS)), min_size=1, max_size=4),
+    st.sampled_from(DASH_FORMS),
+    FILLER,
+    FILLER,
+)
+def test_property_no_six_character_run_of_a_split_key_survives_the_excerpt(
+    body: str, splits: list[tuple[int, str]], dash: str, before: str, after: str
+) -> None:
+    pieces = list(body)
+    for position, gap in sorted(splits, reverse=True):
+        pieces.insert(position % (len(pieces) + 1), gap)
+    token = f"sk{dash}ant{dash}" + "".join(pieces)
+
+    excerpt = build_excerpt(f"{before}|{token}|{after}", 4096, []).text
+
+    assert excerpt is not None
+    left = squashed(excerpt)
+    runs = {body.lower()[index : index + 6] for index in range(len(body) - 5)}
+    assert not any(run in left for run in runs), (token, excerpt)
+    assert not credential_shaped(excerpt)
+
+
+KEY_CHARS = "abcdefghij0123456789_-"
 
 
 @given(

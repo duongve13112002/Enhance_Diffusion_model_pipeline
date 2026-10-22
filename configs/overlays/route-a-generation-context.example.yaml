@@ -38,4 +38,9 @@ generation_pipeline:
       context_max_characters: 400
       missing_context: keyword_only
       pool_concurrency: 1
-      reply_excerpt_bytes: 512
+      # Measurement value, decision 452; choose the cap from observed lengths.
+      reply_excerpt_bytes: 16384
+    # The reference verifier keeps the same evidence for a refused reply (decisions 449, 452).
+    # Measurement value, decision 452; choose the cap from observed lengths.
+    reference_verification:
+      reply_excerpt_bytes: 16384

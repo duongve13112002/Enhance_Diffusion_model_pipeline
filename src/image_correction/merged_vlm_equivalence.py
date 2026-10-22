@@ -30,6 +30,7 @@ from typing import Any, Final, Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.merged_vlm_contract import text_is_safe
 from image_correction.qwen_client import (
@@ -113,11 +114,17 @@ EQUIVALENCE_TEMPLATE_SHA256: Final = hashlib.sha256(
 
 
 class EquivalenceReplyError(ValueError):
-    """A refused reply. Only the closed ``code`` is exposed: the reply is untrusted data."""
+    """A refused reply. Only closed codes are exposed: the reply is untrusted data. ``code`` is the
+    contract code; ``failure_code`` the finer one the failure evidence records (a member of
+    ``reply_failure_evidence.EQUIVALENCE_FAILURE_CODES``: the JSON defect a bare ``not_json`` hides,
+    ``reply_too_large`` for ``response_too_large``)."""
 
-    def __init__(self, code: EquivalenceReplyCode) -> None:
+    def __init__(self, code: EquivalenceReplyCode, failure_code: str | None = None) -> None:
         super().__init__(f"equivalence reply refused: {code}")
         self.code: EquivalenceReplyCode = code
+        self.failure_code: str = failure_code or (
+            "reply_too_large" if code == "response_too_large" else code
+        )
 
 
 class EquivalenceRequestError(ValueError):
@@ -406,7 +413,7 @@ def parse_equivalence_reply(
     try:
         payload = parse_single_json_object(content, max_response_bytes)
     except JsonStructureError:
-        raise EquivalenceReplyError("not_json") from None
+        raise EquivalenceReplyError("not_json", _json_defect(content, len(encoded))) from None
     except QwenClientError as error:
         code: EquivalenceReplyCode = (
             "response_too_large" if error.code == "response_too_large" else "not_json"
@@ -432,6 +439,16 @@ def parse_equivalence_reply(
     order = {item.code: index for index, item in enumerate(request.original)}
     ordered = tuple(sorted(parsed, key=lambda item: order[item.original_code]))
     return EquivalenceReply(pairs=ordered, sha256=hashlib.sha256(encoded).hexdigest())
+
+
+def _json_defect(content: str, size: int) -> str:
+    """The closed code of the first defect of a text ``parse_single_json_object`` refused (the
+    strict reader names it; a text it reads is a value that is not an object)."""
+
+    value, code = read_strict_reply(content, size)
+    if code is not None:
+        return code
+    return "not_object" if not isinstance(value, dict) else "not_json"
 
 
 def _parse_pair(entry: object, request: EquivalenceRequest) -> ParsedPair:

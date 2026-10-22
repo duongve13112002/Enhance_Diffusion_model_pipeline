@@ -134,6 +134,7 @@ REFERENCE_VERIFICATION: dict[str, Any] = {
     "max_references_per_call": 2,
     "max_image_pixels": 4096 * 4096,
     "max_image_bytes": 65_536,
+    "reply_excerpt_bytes": 512,
 }
 
 

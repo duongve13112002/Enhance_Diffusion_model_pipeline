@@ -549,7 +549,7 @@
     "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Claude route-A reply content: one bounded reply (the client caps the response), decoded at the request-wire depth with duplicate keys and non-finite constants refused, then validated strictly; any failure is reply_invalid. R3-ROUTE-A-W2."
+    "reason": "Claude route-A reply content: one bounded reply (the client caps the response), decoded at the request-wire depth with duplicate keys and non-finite constants refused, then validated strictly; any failure is reply_invalid. R3-ROUTE-A-W2. Also the reader of the R3-REF-VERIFY reply (parse_verdicts_with_code: at most 65536 characters checked first, a four-byte-per-character size ceiling here) and of the equivalence check's failure code (R3-Q2-PARSERS)."
   },
   {
     "file": "config.py",
@@ -1455,16 +1455,6 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Stored verdict record of a manual-selection wait: bytes re-hashed against verdict_record_sha256 in the job record and bounded by MAX_ARTIFACT_BYTES in the store before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a ValueError is a fail-closed non-pass."
-  },
-  {
-    "file": "generation_reference_verification.py",
-    "function": "parse_verdicts",
-    "parser": "loads_bounded",
-    "ordinal": 1,
-    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
-    "bounded": true,
-    "class": "BOUNDED",
-    "reason": "R3-REF-VERIFY VLM reply: at most 65536 characters, request depth ceiling MAX_REQUEST_JSON_DEPTH, duplicate keys and non-finite constants refused; a ValueError or RecursionError is an unavailable verification."
   },
   {
     "file": "generation_resume.py",

@@ -7978,6 +7978,9 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
     # block's own ``max_image_bytes`` ceiling (the runtime check binds the actual value).
     max_image_pixels: StrictInt = Field(ge=1, le=32_768 * 32_768)
     max_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
+    # The byte cap of the redacted reply excerpt kept with the closed code of a refused reply
+    # (decisions 449, 452; 0: code and digests only); a deployment choice about evidence size.
+    reply_excerpt_bytes: StrictInt = Field(ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -9574,6 +9577,9 @@ class MergedVlmSettings(FrozenConfigModel):
     # equivalence judgement, one deadline for both calls). Read only under ``structured_then_vlm``;
     # a timeout refuses the rewrite and costs nothing else. Unmeasured until the GPU round.
     edit_check_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # The byte cap of the redacted reply excerpt the equivalence check keeps with the closed code
+    # of a refused reply (decisions 449, 452; 0: code only). Required even while the check is off.
+    reply_excerpt_bytes: StrictInt = Field(ge=0)
     # The knowledge-service concept source. Absent or null means no source: omitted from dumps
     # while null, so the digest of every profile that keeps it null is unchanged and a dumped
     # profile still validates. Every tracked profile declares it (test_concept_wiring_config);

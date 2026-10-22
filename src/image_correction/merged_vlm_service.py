@@ -659,6 +659,12 @@ class MergedVlmService:
         return self._extraction_method
 
     @property
+    def reply_excerpt_bytes(self) -> int:
+        """``merged_vlm.reply_excerpt_bytes``: the cap of a refused reply's evidence excerpt."""
+
+        return self._settings.reply_excerpt_bytes
+
+    @property
     def edit_check_timeout_seconds(self) -> float:
         """``merged_vlm.edit_check_timeout_seconds``: the cap on one whole rewrite check."""
 
