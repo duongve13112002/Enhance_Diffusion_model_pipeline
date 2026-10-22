@@ -1806,6 +1806,7 @@ claude:
         pacing: even_daily
         monthly_credit_usd:
           '2026-10': 0.0
+          '2026-11': 0.0
         prices_usd_per_mtok:
           claude-haiku-5-5:
             standard:

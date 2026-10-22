@@ -142,6 +142,7 @@ USD_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "time_zone": ("America/New_York", ("", "../x", "a b", "/UTC", 5, None, "x" * 65)),
     "pacing": ("off", ("daily", "EVEN_DAILY", True, None)),
     "monthly_credit_usd.2026-10": (250.5, (-1.0, math.nan, math.inf, True, "100", None)),
+    "monthly_credit_usd.2026-11": (250.5, (-1.0, math.nan, math.inf, True, "100", None)),
     "prices_usd_per_mtok.claude-haiku-5-5.standard.input": (0.25, (-0.1, math.nan, True, "x")),
     "prices_usd_per_mtok.claude-haiku-5-5.standard.cache_write_5m": (0.3, (-0.1, math.inf)),
     "prices_usd_per_mtok.claude-haiku-5-5.standard.cache_write_1h": (0.4, (-0.1, False)),
@@ -287,8 +288,15 @@ def test_the_eight_gb_example_holds_the_credit_and_the_other_hosts_none() -> Non
             EXAMPLE.relative_to(ROOT).as_posix(),
         )
     }
-    assert credit["configs/dev.yaml"] == credit["configs/linux-h200.yaml"] == {"2026-10": 0.0}
-    assert credit["configs/evaluation/r3-gen-8gb.example.yaml"] == {"2026-10": 100.0}
+    assert (
+        credit["configs/dev.yaml"]
+        == credit["configs/linux-h200.yaml"]
+        == {"2026-10": 0.0, "2026-11": 0.0}
+    )
+    assert credit["configs/evaluation/r3-gen-8gb.example.yaml"] == {
+        "2026-10": 100.0,
+        "2026-11": 100.0,
+    }
 
 
 # --- cost arithmetic ---------------------------------------------------------------------
