@@ -72,6 +72,8 @@ ASSET_B = "asset-b88ca3c4eb527c18"
 
 CONFIG_TEXT = """\
 allowed_prompt_reasons: [preservation_proven]
+allowed_fallback_reasons: [candidate_ledger_structured_incomplete]
+plan_file_name: plan.json
 require_enhancement: true
 edit_not_applicable_checks: [references, prompt]
 arm_file_name: vlm-arm.json
@@ -303,8 +305,9 @@ def test_real_2026_10_17_shape_fails_references_missing(tmp_path: Path) -> None:
     assert detail["references_sent"] == 0
     assert [item["outcome"] for item in detail["dropped"]] == ["dropped_rights_expiring"] * 2
     assert all(item["store"]["usable"] for item in detail["dropped"])
-    # The same record also fails the prompt check; the other checks are reported, not hidden.
-    assert ("prompt", "prompt_unenhanced") in codes(verdict)
+    # The same record also fails the prompt check (a fallback record with no `caps` field);
+    # the other checks are reported, not hidden.
+    assert ("prompt", "field_missing") in codes(verdict)
 
 
 def test_dropped_assets_the_store_does_not_hold_usable_do_not_fail_references(
@@ -695,10 +698,13 @@ def test_prompt_reason_allowlist_is_a_configured_value(tmp_path: Path) -> None:
     )
 
 
-def test_a_fallback_never_passes_even_with_an_allowlisted_reason(tmp_path: Path) -> None:
+def test_a_fallback_never_passes_on_the_accepted_reason_allowlist(tmp_path: Path) -> None:
+    # `allowed_prompt_reasons` admits an accepted rewrite only; a fallback is judged by
+    # `allowed_fallback_reasons`, which does not hold this reason.
     job = real_job()
     job["record"]["prompt"]["lineage"]["reason"] = "preservation_proven"
-    assert ("prompt", "prompt_unenhanced") in codes(run(make_tree(tmp_path, job, real_terminal())))
+    verdict = run(make_tree(tmp_path, job, real_terminal()))
+    assert ("prompt", "prompt_fallback_reason_not_allowed") in codes(verdict)
 
 
 def test_changed_prompt_must_be_the_accepted_enhanced_prompt(tmp_path: Path) -> None:
@@ -719,7 +725,7 @@ def test_prompt_hashes_must_agree_across_the_record(tmp_path: Path) -> None:
 
 def test_prompt_check_can_be_switched_off_by_configuration(tmp_path: Path) -> None:
     job_dir = make_tree(tmp_path, real_job(), real_terminal())
-    assert ("prompt", "prompt_unenhanced") in codes(run(job_dir))
+    assert ("prompt", "field_missing") in codes(run(job_dir))
     assert (
         run(job_dir, cfg=config(require_enhancement=False))["checks"]["prompt"]["status"] == "pass"
     )
@@ -976,7 +982,7 @@ def test_a_generation_record_is_never_taken_for_an_edit(tmp_path: Path) -> None:
     assert verdict["kind"] == "generation"
     assert verdict["verdict"] == "FAIL"
     assert ("references", "references_missing") in codes(verdict)
-    assert ("prompt", "prompt_unenhanced") in codes(verdict)
+    assert ("prompt", "field_missing") in codes(verdict)
 
 
 @pytest.mark.parametrize("asserted", ["edit", "generation"])
@@ -1092,7 +1098,14 @@ def test_identical_prompt_passes_only_for_an_accepted_allowlisted_reason(
         pf.check_prompt(job, cfg)
         passed = True
     except pf._CheckError as failure:
-        assert failure.code == "prompt_unenhanced"
+        # A fallback is judged by the fallback rules (this job carries no caps), not here.
+        assert failure.code == (
+            "prompt_fallback_reason_not_allowed"
+            if status == "fallback" and reason != "candidate_ledger_structured_incomplete"
+            else "field_missing"
+            if status == "fallback"
+            else "prompt_unenhanced"
+        )
         passed = False
     assert passed == (status == "accepted" and reason in allowed)
 
@@ -1614,6 +1627,8 @@ def test_repo_shipped_example_config_loads() -> None:
     )
     loaded = pf.load_config(path)
     assert loaded.allowed_prompt_reasons == ("preservation_proven",)
+    assert loaded.allowed_fallback_reasons == ("candidate_ledger_structured_incomplete",)
+    assert loaded.plan_file_name == "plan.json"
     assert Path(loaded.scratch_dir).parts[0] == ".tmp"
     assert loaded.edit_not_applicable_checks == ("references", "prompt", "arm_window")
 

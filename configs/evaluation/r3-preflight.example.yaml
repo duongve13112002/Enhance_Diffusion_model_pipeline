@@ -4,6 +4,16 @@
 # fails the prompt check.
 allowed_prompt_reasons:
   - preservation_proven
+# lineage.reason values of a `fallback` rewrite that may pass: the runtime used the plain prompt
+# (plus the reference roster when a reference was sent) and capped the job
+# enhancement_unavailable, so the image is delivered unverified. The check also needs that cap, no
+# enhanced prompt, and a generator prompt proven to be the original or original + the recorded
+# roster. An empty list admits no fallback (every fallback FAILs).
+allowed_fallback_reasons:
+  - candidate_ledger_structured_incomplete
+# The driver's plan copy in the arm directory (searched like arm_file_name): the original text of
+# a roster-composed prompt, accepted only when its hash equals original_prompt_sha256.
+plan_file_name: plan.json
 # false skips the prompt check (enhancement deliberately off in the profile under test).
 require_enhancement: true
 # Checks declared not applicable on edit records (edit jobs carry no reference trim or prompt

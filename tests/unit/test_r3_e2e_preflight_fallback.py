@@ -1,0 +1,539 @@
+"""R3-PF-FALLBACK: the preflight prompt check for an enhancement fallback.
+
+Invariant under test (fail-closed allowlist): a `fallback` job passes only with an allowlisted
+reason, the `enhancement_unavailable` cap, no enhanced prompt, and a generator prompt proven to be
+the original or exactly `compose_prompt(original, roster)` with the roster recomputed from the
+recorded references of the digest-bound trim and the original text from the arm's plan copy.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import unicodedata
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from hypothesis import assume, given, settings
+from hypothesis import strategies as st
+
+from image_correction.generation_pipeline import CAP_ENHANCEMENT_UNAVAILABLE
+from image_correction.generation_prompt_composition import (
+    RosterBasisError,
+    compose_prompt,
+    recompute_roster,
+    roster_basis,
+)
+from image_correction.generation_references import (
+    ROSTER_STYLES,
+    GenerationReferenceError,
+    RosterStyle,
+    compile_generation_roster,
+)
+from scripts.r3_e2e import preflight_check as pf
+from tests.unit.generation_retrieval_doubles import reference_record
+from tests.unit.test_r3_e2e_preflight import (
+    CONFIG_TEXT,
+    config,
+    make_tree,
+    run,
+    trimmed,
+    write_json,
+)
+
+ORIGINAL_TEXT = "Một cô gái mặc áo tứ thân đang cười mỉm với người đàn ông"
+REASON = "candidate_ledger_structured_incomplete"
+IDS = ("asset-1", "asset-2")
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def roster_of(subjects: tuple[str, ...], style: str = "image_n") -> str:
+    """The roster the runtime compiles, through the real compile function and real records."""
+
+    records = [reference_record(index, name) for index, name in enumerate(subjects, 1)]
+    if not records:
+        return ""
+    return compile_generation_roster(records, style=cast(RosterStyle, style)).text
+
+
+def basis_of(subjects: tuple[str, ...], ids: tuple[str, ...], style: str = "image_n") -> Any:
+    return {
+        "style": style,
+        "sent": [
+            {"reference_asset_id": asset, "subject": name}
+            for asset, name in zip(ids, subjects, strict=True)
+        ],
+    }
+
+
+def fallback_dir(
+    tmp_path: Path,
+    *,
+    subjects: tuple[str, ...] = ("hat1", "hat2"),
+    ids: tuple[str, ...] = IDS,
+    trim_ids: tuple[str, ...] | None = None,
+    style: str = "image_n",
+    original: str = ORIGINAL_TEXT,
+    plan_text: str | None = ORIGINAL_TEXT,
+    generator_text: str | None = None,
+    basis: Any = "default",
+    caps: list[str] | None = None,
+    reason: str = REASON,
+    enhanced: str | None = None,
+) -> Path:
+    """A fallback job whose generator prompt is the original plus its recorded roster."""
+
+    job, terminal = trimmed(list(ids if trim_ids is None else trim_ids), [])
+    record = job["record"]
+    record["original_prompt_sha256"] = sha(original)
+    record["request"]["prompt_sha256"] = sha(original)
+    text = generator_text
+    if text is None:
+        text = compose_prompt(original, roster_of(subjects, style))
+    prompt = record["prompt"]
+    prompt["generator_prompt_sha256"] = sha(text)
+    prompt["enhanced_prompt_sha256"] = enhanced
+    lineage = prompt["lineage"]
+    lineage.update(
+        enhancement_status="fallback",
+        reason=reason,
+        original_prompt_sha256=sha(original),
+    )
+    if basis == "default":
+        basis = basis_of(subjects, ids, style)
+    if basis is not None:
+        lineage["roster"] = basis
+    record["caps"] = [CAP_ENHANCEMENT_UNAVAILABLE] if caps is None else caps
+    job_dir = make_tree(tmp_path, job, terminal)
+    if plan_text is not None:
+        write_plan(job_dir.parent, plan_text)
+    return job_dir
+
+
+def write_plan(directory: Path, text: str, name: str = "plan.json") -> None:
+    write_json(
+        directory / name,
+        {"plan_sha256": "0" * 64, "plan": {"cases": [{"case_id": "req-gen-08", "prompt": text}]}},
+    )
+
+
+def prompt_of(job_dir: Path, **kwargs: Any) -> dict[str, Any]:
+    verdict = run(job_dir, **kwargs)
+    return dict(verdict["checks"]["prompt"])
+
+
+def failed_with(job_dir: Path, code: str, **kwargs: Any) -> dict[str, Any]:
+    result = prompt_of(job_dir, **kwargs)
+    assert result["status"] == "fail" and result.get("code") == code, result
+    return result
+
+
+# --- the two passing arms --------------------------------------------------------------------
+
+
+def test_a_plain_fallback_with_nothing_sent_passes(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, subjects=(), ids=())
+    result = prompt_of(job_dir)
+    assert result["status"] == "pass"
+    assert result["detail"]["outcome"] == "prompt_fallback_plain"
+
+
+def test_a_pre_change_plain_fallback_without_a_roster_record_passes_as_plain(
+    tmp_path: Path,
+) -> None:
+    job_dir = fallback_dir(tmp_path, subjects=(), ids=(), basis=None, plan_text=None)
+    assert prompt_of(job_dir)["detail"]["outcome"] == "prompt_fallback_plain"
+
+
+@pytest.mark.parametrize("style", sorted(ROSTER_STYLES))
+def test_a_composed_fallback_passes_for_every_roster_style(tmp_path: Path, style: str) -> None:
+    job_dir = fallback_dir(tmp_path, style=style)
+    result = prompt_of(job_dir)
+    assert result["status"] == "pass", result
+    assert result["detail"]["outcome"] == "prompt_fallback_composed"
+    assert result["detail"]["enhancement_status"] == "fallback"
+
+
+def test_the_composed_prompt_really_carries_the_roster_lines(tmp_path: Path) -> None:
+    # Guards the fixture: the passing arm is not the plain prompt in disguise.
+    assert roster_of(("hat1", "hat2")) == "Image 1 shows the hat1.\nImage 2 shows the hat2."
+    job_dir = fallback_dir(tmp_path)
+    record = pf._read_json(job_dir / "job.json", 1 << 20)["record"]
+    assert record["prompt"]["generator_prompt_sha256"] != record["original_prompt_sha256"]
+
+
+# --- the allowlist rows ----------------------------------------------------------------------
+
+
+def test_a_reason_outside_the_allowlist_fails(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, reason="some_other_reason")
+    failed_with(job_dir, "prompt_fallback_reason_not_allowed")
+
+
+def test_the_fallback_reason_allowlist_is_a_configured_value(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, reason="operator_reason")
+    failed_with(job_dir, "prompt_fallback_reason_not_allowed")
+    cfg = config(allowed_fallback_reasons=["operator_reason"])
+    assert prompt_of(job_dir, cfg=cfg)["status"] == "pass"
+    # The default reason is refused once the list no longer holds it, including the empty list.
+    default = fallback_dir(tmp_path / "d")
+    failed_with(default, "prompt_fallback_reason_not_allowed", cfg=cfg)
+    empty = config(allowed_fallback_reasons=[])
+    failed_with(default, "prompt_fallback_reason_not_allowed", cfg=empty)
+
+
+@pytest.mark.parametrize("caps", [[], ["identity_unreferenced"], ["enhancement_timeout"]])
+def test_a_fallback_without_the_unavailable_cap_fails(tmp_path: Path, caps: list[str]) -> None:
+    failed_with(fallback_dir(tmp_path, caps=caps), "prompt_fallback_cap_missing")
+
+
+def test_a_job_with_no_caps_field_fails_closed(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path)
+    job = pf._read_json(job_dir / "job.json", 1 << 20)
+    del job["record"]["caps"]
+    write_json(job_dir / "job.json", job)
+    failed_with(job_dir, "field_missing")
+
+
+def test_a_fallback_with_an_enhanced_prompt_fails(tmp_path: Path) -> None:
+    failed_with(fallback_dir(tmp_path, enhanced="e" * 64), "prompt_fallback_enhanced_present")
+    job_dir = fallback_dir(tmp_path / "lineage")
+    job = pf._read_json(job_dir / "job.json", 1 << 20)
+    job["record"]["prompt"]["lineage"]["enhanced_prompt_sha256"] = "e" * 64
+    write_json(job_dir / "job.json", job)
+    failed_with(job_dir, "prompt_fallback_enhanced_present")
+
+
+def test_a_generator_prompt_equal_to_neither_fails_as_a_binding_mismatch(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, generator_text="a prompt nobody composed")
+    failed_with(job_dir, "prompt_binding_mismatch")
+
+
+def test_a_composed_prompt_without_a_roster_record_is_unrecorded(tmp_path: Path) -> None:
+    failed_with(fallback_dir(tmp_path, basis=None), "prompt_roster_unrecorded")
+
+
+def test_the_other_status_arms_are_unchanged(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path)
+    job = pf._read_json(job_dir / "job.json", 1 << 20)
+    job["record"]["prompt"]["lineage"]["enhancement_status"] = "accepted"
+    write_json(job_dir / "job.json", job)
+    # An accepted rewrite still needs the enhanced hash to equal the generator hash.
+    failed_with(job_dir, "prompt_binding_mismatch")
+
+
+# --- configuration refusals and overrides ----------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["allowed_fallback_reasons", "plan_file_name"])
+def test_a_missing_fallback_field_is_refused(field: str) -> None:
+    import yaml
+
+    values = yaml.safe_load(CONFIG_TEXT)
+    del values[field]
+    with pytest.raises(ValueError):
+        pf.PreflightConfig.model_validate(values)
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        ("allowed_fallback_reasons", ["a", "a"]),
+        ("allowed_fallback_reasons", [""]),
+        ("allowed_fallback_reasons", ["  "]),
+        ("allowed_fallback_reasons", "candidate_ledger_structured_incomplete"),
+        ("allowed_fallback_reasons", [1]),
+        ("plan_file_name", "../plan.json"),
+        ("plan_file_name", "dir/plan.json"),
+        ("plan_file_name", ""),
+        ("plan_file_name", 7),
+    ],
+)
+def test_an_invalid_fallback_field_is_refused(field: str, bad: Any) -> None:
+    import yaml
+
+    with pytest.raises(ValueError):
+        pf.PreflightConfig.model_validate({**yaml.safe_load(CONFIG_TEXT), field: bad})
+
+
+def test_the_plan_file_name_is_a_configured_value(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, plan_text=None)
+    write_plan(job_dir.parent, ORIGINAL_TEXT, name="driver-plan.json")
+    failed_with(job_dir, "prompt_plan_unbound")
+    assert prompt_of(job_dir, cfg=config(plan_file_name="driver-plan.json"))["status"] == "pass"
+
+
+# --- attack catalogue: the plan text -----------------------------------------------------------
+
+
+def test_the_plan_text_is_hashed_as_stored_without_unicode_folding(tmp_path: Path) -> None:
+    nfd = unicodedata.normalize("NFD", ORIGINAL_TEXT)
+    assert nfd != ORIGINAL_TEXT
+    result = failed_with(fallback_dir(tmp_path, plan_text=nfd), "prompt_plan_unbound")
+    assert result["detail"]["reason"] == "plan_prompt_not_found"
+    # The reverse: the job's original is the NFD text and the plan holds the NFC one.
+    reverse = fallback_dir(tmp_path / "r", original=nfd, plan_text=ORIGINAL_TEXT)
+    failed_with(reverse, "prompt_plan_unbound")
+    assert prompt_of(fallback_dir(tmp_path / "ok", original=nfd, plan_text=nfd))["status"] == "pass"
+
+
+@pytest.mark.parametrize("variant", ["{}\n", "{}\r\n", "{} ", " {}", "{}​"])
+def test_line_ending_and_whitespace_variants_of_the_plan_text_are_a_different_text(
+    tmp_path: Path, variant: str
+) -> None:
+    job_dir = fallback_dir(tmp_path, plan_text=variant.format(ORIGINAL_TEXT))
+    failed_with(job_dir, "prompt_plan_unbound")
+
+
+def test_a_job_whose_original_has_a_trailing_newline_binds_only_that_exact_text(
+    tmp_path: Path,
+) -> None:
+    text = ORIGINAL_TEXT + "\r\n"
+    assert prompt_of(fallback_dir(tmp_path, original=text, plan_text=text))["status"] == "pass"
+    other = fallback_dir(tmp_path / "x", original=text, plan_text=ORIGINAL_TEXT)
+    failed_with(other, "prompt_plan_unbound")
+
+
+def test_a_plan_for_another_job_is_refused(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, plan_text="a different job's prompt")
+    assert failed_with(job_dir, "prompt_plan_unbound")["detail"]["reason"] == (
+        "plan_prompt_not_found"
+    )
+
+
+def test_the_nearest_plan_copy_is_the_only_one_read(tmp_path: Path) -> None:
+    # A wrong copy beside the job shadows the right one above it; a second file never rescues.
+    job_dir = fallback_dir(tmp_path)
+    assert prompt_of(job_dir)["status"] == "pass"
+    write_plan(job_dir, "another plan file's prompt")
+    failed_with(job_dir, "prompt_plan_unbound")
+
+
+def test_a_plan_file_that_is_missing_is_refused(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, plan_text=None)
+    assert failed_with(job_dir, "prompt_plan_unbound")["detail"]["reason"] == "plan_missing"
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("{not json", "plan_unreadable"),
+        ('["a list"]', "plan_unreadable"),
+        ('{"plan": []}', "plan_shape"),
+        ('{"plan": {"cases": "x"}}', "plan_shape"),
+        ('{"plan": {"cases": [1]}}', "plan_shape"),
+        ('{"plan": {"cases": [{"prompt": 5}]}}', "plan_shape"),
+        ('{"plan": {"cases": [{"prompt": "\\ud800"}]}}', "plan_shape"),
+    ],
+)
+def test_a_malformed_plan_copy_is_refused_with_its_own_reason(
+    tmp_path: Path, content: str, reason: str
+) -> None:
+    job_dir = fallback_dir(tmp_path, plan_text=None)
+    (job_dir.parent / "plan.json").write_text(content, encoding="utf-8")
+    assert failed_with(job_dir, "prompt_plan_unbound")["detail"]["reason"] == reason
+
+
+def test_check_prompt_without_a_job_directory_cannot_prove_a_composed_prompt(
+    tmp_path: Path,
+) -> None:
+    job = pf._read_json(fallback_dir(tmp_path) / "job.json", 1 << 20)
+    with pytest.raises(pf._CheckError) as refused:
+        pf.check_prompt(job, config())
+    assert refused.value.code == "prompt_plan_unbound"
+
+
+# --- attack catalogue: the roster record -------------------------------------------------------
+
+
+def test_a_subject_in_nfd_recomputes_to_the_same_roster_as_the_runtime(tmp_path: Path) -> None:
+    nfd = unicodedata.normalize("NFD", "áo tứ thân")
+    job_dir = fallback_dir(tmp_path, subjects=(nfd, "hat2"))
+    assert prompt_of(job_dir)["status"] == "pass"
+    # A generator prompt built from the unfolded subject is not what the compiler writes.
+    raw = f"{ORIGINAL_TEXT}\nImage 1 shows the {nfd}.\nImage 2 shows the hat2."
+    failed_with(
+        fallback_dir(tmp_path / "raw", subjects=(nfd, "hat2"), generator_text=raw),
+        "prompt_binding_mismatch",
+    )
+
+
+def test_an_empty_roster_with_a_composed_generator_prompt_fails(tmp_path: Path) -> None:
+    # `sent: []` claims no reference was composed, yet the generator prompt carries a roster.
+    composed = compose_prompt(ORIGINAL_TEXT, roster_of(("hat1",)))
+    job_dir = fallback_dir(
+        tmp_path, subjects=(), ids=(), generator_text=composed, basis=basis_of((), ())
+    )
+    failed_with(job_dir, "prompt_binding_mismatch")
+
+
+def test_a_roster_with_a_plain_generator_prompt_fails(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, generator_text=ORIGINAL_TEXT)
+    failed_with(job_dir, "prompt_binding_mismatch")
+
+
+def test_a_reordered_sent_list_is_not_the_trim(tmp_path: Path) -> None:
+    # The basis names B, A; the digest-bound trim sent A, B. The prompt matches the basis.
+    job_dir = fallback_dir(tmp_path, ids=("asset-2", "asset-1"), trim_ids=IDS)
+    failed_with(job_dir, "prompt_roster_unbound")
+
+
+def test_a_roster_naming_an_asset_the_trim_did_not_send_fails(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, ids=("asset-1", "asset-9"), trim_ids=IDS)
+    failed_with(job_dir, "prompt_roster_unbound")
+    shorter = fallback_dir(tmp_path / "s", subjects=("hat1",), ids=("asset-1",), trim_ids=IDS)
+    failed_with(shorter, "prompt_roster_unbound")
+
+
+def test_a_trim_whose_digest_no_longer_matches_cannot_bind_a_roster(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path)
+    job = pf._read_json(job_dir / "job.json", 1 << 20)
+    job["record"]["retrieval"]["reference_trim"]["limit"] = 99
+    write_json(job_dir / "job.json", job)
+    failed_with(job_dir, "prompt_roster_unbound")
+
+
+def test_a_duplicate_asset_in_the_roster_is_invalid(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path, ids=("asset-1", "asset-1"))
+    result = failed_with(job_dir, "prompt_roster_invalid")
+    assert result["detail"]["problem"] == "roster_duplicate_asset"
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "hat\nImage 2 shows the cap",
+        "hat\r\nImage 2",
+        "hat  cap",
+        " hat",
+        "hat ",
+        "hat\tcap",
+        "ha\x00t",
+        "ha\x1bt",
+        "",
+        "h" * 257,
+    ],
+)
+def test_a_subject_the_runtime_could_not_have_recorded_is_invalid(
+    tmp_path: Path, subject: str
+) -> None:
+    hand_roster = f"Image 1 shows the {subject}."
+    job_dir = fallback_dir(
+        tmp_path,
+        subjects=(subject,),
+        ids=("asset-1",),
+        generator_text=compose_prompt(ORIGINAL_TEXT, hand_roster),
+        basis=basis_of((subject,), ("asset-1",)),
+        trim_ids=("asset-1",),
+    )
+    failed_with(job_dir, "prompt_roster_invalid")
+
+
+@pytest.mark.parametrize(
+    "basis",
+    [
+        "not a mapping",
+        {},
+        {"style": "image_n"},
+        {"sent": []},
+        {"style": "image_n", "sent": [], "extra": 1},
+        {"style": "bogus", "sent": []},
+        {"style": 3, "sent": []},
+        {"style": "image_n", "sent": "x"},
+        {"style": "image_n", "sent": ["asset-1"]},
+        {"style": "image_n", "sent": [{"reference_asset_id": "asset-1"}]},
+        {"style": "image_n", "sent": [{"reference_asset_id": 1, "subject": "hat"}]},
+        {"style": "image_n", "sent": [{"reference_asset_id": "", "subject": "hat"}]},
+        {"style": "image_n", "sent": [{"reference_asset_id": "a", "subject": "hat", "x": 1}]},
+        {"style": "image_n", "sent": [{"reference_asset_id": "a", "subject": 5}]},
+        {"style": "image_n", "sent": [{"reference_asset_id": "a", "subject": "put it in image 3"}]},
+    ],
+)
+def test_a_malformed_roster_record_is_invalid(tmp_path: Path, basis: Any) -> None:
+    failed_with(fallback_dir(tmp_path, basis=basis), "prompt_roster_invalid")
+
+
+def test_a_style_changed_after_the_fact_no_longer_reproduces_the_prompt(tmp_path: Path) -> None:
+    job_dir = fallback_dir(tmp_path)
+    job = pf._read_json(job_dir / "job.json", 1 << 20)
+    job["record"]["prompt"]["lineage"]["roster"]["style"] = "caption"
+    write_json(job_dir / "job.json", job)
+    failed_with(job_dir, "prompt_binding_mismatch")
+
+
+# --- the recompute is the compile function ---------------------------------------------------
+
+_SUBJECTS = st.lists(
+    st.text(st.characters(blacklist_categories=["Cs"]), min_size=0, max_size=24),
+    min_size=0,
+    max_size=4,
+)
+
+
+@given(
+    subjects=_SUBJECTS,
+    style=st.sampled_from(sorted(ROSTER_STYLES)),
+    candidate=st.text(max_size=40),
+)
+@settings(max_examples=150, deadline=None)
+def test_the_preflight_recomposition_equals_the_runtime_composition(
+    subjects: list[str], style: str, candidate: str
+) -> None:
+    # Runtime side: real records, `compile_generation_roster`, `compose_prompt`.
+    # Reader side: the recorded basis, `recompute_roster`, the same join.
+    cleaned = [" ".join(item.split()) for item in subjects]
+    assume(all(cleaned))  # the record model refuses an empty subject, so none is ever sent
+    records = [reference_record(index, name) for index, name in enumerate(cleaned, 1)]
+    try:
+        runtime_text = (
+            compile_generation_roster(records, style=cast(RosterStyle, style)).text
+            if records
+            else ""
+        )
+    except (GenerationReferenceError, ValueError):
+        runtime_text = None
+    basis = roster_basis(records, cast(RosterStyle, style))
+    try:
+        ids, text = recompute_roster(basis)
+    except RosterBasisError:
+        # The reader refuses whatever the runtime refuses or could not have recorded.
+        assert runtime_text is None or not all(_recordable(name) for name in cleaned)
+        return
+    assert runtime_text is not None
+    assert ids == tuple(item.reference_asset_id for item in records)
+    assert compose_prompt(candidate, text) == compose_prompt(candidate, runtime_text)
+
+
+def _recordable(subject: str) -> bool:
+    return 0 < len(subject) <= 256 and not any(unicodedata.category(c) == "Cc" for c in subject)
+
+
+@given(subject=st.text(max_size=30))
+@settings(max_examples=150, deadline=None)
+def test_a_subject_is_recomputable_only_in_its_collapsed_printable_form(subject: str) -> None:
+    basis = {"style": "image_n", "sent": [{"reference_asset_id": "asset-1", "subject": subject}]}
+    expected_ok = (
+        0 < len(subject) <= 256
+        and subject == " ".join(subject.split())
+        and not any(unicodedata.category(c) == "Cc" for c in subject)
+    )
+    try:
+        recompute_roster(basis)
+        recomputed = True
+    except RosterBasisError:
+        recomputed = False
+    # A subject that names an image index is also refused by the compiler, never accepted here.
+    assert not recomputed or expected_ok
+    if not expected_ok:
+        assert not recomputed
+
+
+def test_recompute_roster_does_not_mutate_its_input() -> None:
+    basis = basis_of(("hat1",), ("asset-1",))
+    before = copy.deepcopy(basis)
+    recompute_roster(basis)
+    assert basis == before

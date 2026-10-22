@@ -18,7 +18,10 @@ Checks (R-261, R-225, decisions 420, 430, 236):
 - references: every dropped asset is either a deliberate drop whose reason the record proves, or
   an asset the store proves unusable; a usable one that was dropped is a loss, whether or not
   another reference was sent.
-- prompt: the generator prompt equals the original without an allowlisted reason.
+- prompt: the generator prompt equals the original without an allowlisted reason. A `fallback`
+  rewrite passes only with an allowlisted reason, the `enhancement_unavailable` cap, no enhanced
+  prompt, and a generator prompt proven to be the original or the original plus the roster the
+  runtime recorded (`lineage.roster`, recomputed here, original text from the arm's plan copy).
 - verifier: the recorded verifier route differs from the profile, or it recorded no call; a
   cloud verifier also needs the profile's own window (`arm_id`, `window_decision`), no refusal and
   a ledger count that covers its reports; the run profile digest must be the given profile.
@@ -74,6 +77,13 @@ from image_correction.concept_selection_schema import (
     parse_record,
 )
 from image_correction.config import load_runtime_settings
+from image_correction.generation_pipeline import CAP_ENHANCEMENT_UNAVAILABLE
+from image_correction.generation_prompt_composition import (
+    ROSTER_LINEAGE_KEY,
+    RosterBasisError,
+    compose_prompt,
+    recompute_roster,
+)
 from image_correction.generation_references import reference_trim_problem
 from image_correction.knowledge_contracts import (
     AssertionPayload,
@@ -110,6 +120,7 @@ VERIFICATION_STAGE: Final = "verification"
 # (`prompt_enhancement.py`).
 VERIFICATION_ROLE: Final = "verification"
 ACCEPTED_STATUS: Final = "accepted"
+FALLBACK_STATUS: Final = "fallback"
 # Protocol-bound: the Claude verifier provider id (`VerificationSettings.provider_id`). A
 # verifier of this provider is billed through the ledger, so its calls need an attributed count.
 CLAUDE_VERIFIER: Final = "claude-api"
@@ -202,6 +213,12 @@ class PreflightConfig(StrictModel):
 
     # `lineage.reason` values that may leave the generator prompt equal to the original.
     allowed_prompt_reasons: tuple[StrictStr, ...]
+    # `lineage.reason` values of a `fallback` rewrite whose plain (or roster-composed) prompt may
+    # pass when the job is capped `enhancement_unavailable`; an empty list admits no fallback.
+    allowed_fallback_reasons: tuple[StrictStr, ...]
+    # Name of the driver's plan copy in an arm directory (searched like `arm_file_name`); its case
+    # text, bound by hash to `original_prompt_sha256`, is the original of a composed prompt.
+    plan_file_name: StrictStr = Field(pattern=r"^[A-Za-z0-9._-]+$")
     # False skips the prompt check (enhancement deliberately off in the profile).
     require_enhancement: StrictBool
     # Checks declared not applicable on edit records; any other check still runs and
@@ -226,6 +243,13 @@ class PreflightConfig(StrictModel):
     route_a_min_bound_keywords: StrictInt = Field(ge=0)
     # Relative to the repository root, and must stay below `.tmp/`.
     scratch_dir: StrictStr
+
+    @field_validator("allowed_fallback_reasons")
+    @classmethod
+    def _fallback_reasons_are_distinct_and_named(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not item.strip() for item in value) or len(set(value)) != len(value):
+            raise ValueError("allowed_fallback_reasons needs distinct, non-empty reasons")
+        return value
 
     @field_validator("expected_concepts")
     @classmethod
@@ -683,7 +707,101 @@ def _check_store_summary(summary: StoreSummary, detail: Mapping[str, Any]) -> No
         raise _CheckError(code, **detail, **facts)
 
 
-def check_prompt(job: Mapping[str, Any], config: PreflightConfig) -> dict[str, Any]:
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _plan_original_text(job_dir: Path | None, config: PreflightConfig, original: str) -> str:
+    """The plan case text whose UTF-8 SHA-256 is `original`; no match is a refusal.
+
+    The nearest plan copy is the only one read (a copy of another job above it never rescues a
+    wrong one), and the text is hashed as stored: no Unicode, line-ending or whitespace folding."""
+
+    found = (
+        None
+        if job_dir is None
+        else _find_arm_file(job_dir, config.plan_file_name, config.arm_file_search_depth)
+    )
+    if found is None:
+        raise _CheckError("prompt_plan_unbound", reason="plan_missing")
+    try:
+        document = _read_json(found, config.max_record_bytes)
+    except _CheckError as error:
+        raise _CheckError("prompt_plan_unbound", reason="plan_unreadable") from error
+    body = document.get("plan")
+    cases = body.get("cases") if isinstance(body, Mapping) else None
+    if not isinstance(cases, list):
+        raise _CheckError("prompt_plan_unbound", reason="plan_shape")
+    for case in cases:
+        text = case.get("prompt") if isinstance(case, Mapping) else None
+        if not isinstance(text, str):
+            raise _CheckError("prompt_plan_unbound", reason="plan_shape")
+        try:
+            digest = _sha256_text(text)
+        except UnicodeEncodeError as error:  # a lone surrogate cannot be the hashed prompt
+            raise _CheckError("prompt_plan_unbound", reason="plan_shape") from error
+        if digest == original:
+            return text
+    raise _CheckError("prompt_plan_unbound", reason="plan_prompt_not_found")
+
+
+def _check_fallback_prompt(
+    record: Mapping[str, Any],
+    prompt: Mapping[str, Any],
+    lineage: Mapping[str, Any],
+    *,
+    generator: str,
+    original: str,
+    enhanced: str | None,
+    detail: dict[str, Any],
+    config: PreflightConfig,
+    job_dir: Path | None,
+) -> dict[str, Any]:
+    """A `fallback` rewrite passes only as the fail-closed plain or roster-composed prompt.
+
+    Invariant: the reason is allowlisted, the job is capped `enhancement_unavailable`, no
+    enhanced prompt exists, and the generator prompt is proven to be the original text or exactly
+    `compose_prompt(original, roster)` with the roster recomputed from the recorded references of
+    the digest-bound trim; anything else FAILs with a named code."""
+
+    if detail["reason"] not in config.allowed_fallback_reasons:
+        raise _CheckError("prompt_fallback_reason_not_allowed", **detail)
+    caps = _need_type(record, list, "caps")
+    if not all(isinstance(item, str) for item in caps):
+        raise _CheckError("field_invalid", field="caps")
+    if CAP_ENHANCEMENT_UNAVAILABLE not in caps:
+        raise _CheckError("prompt_fallback_cap_missing", caps=sorted(caps), **detail)
+    if enhanced is not None or lineage.get("enhanced_prompt_sha256") is not None:
+        raise _CheckError("prompt_fallback_enhanced_present", **detail)
+    roster = lineage.get(ROSTER_LINEAGE_KEY)
+    if roster is None:
+        if generator == original:
+            return {**detail, "outcome": "prompt_fallback_plain"}
+        raise _CheckError("prompt_roster_unrecorded", **detail)
+    try:
+        sent_ids, roster_text = recompute_roster(roster)
+    except RosterBasisError as error:
+        raise _CheckError("prompt_roster_invalid", problem=str(error), **detail) from error
+    if not roster_text:
+        # Nothing was sent, so the generator prompt is the original and nothing else.
+        if generator != original:
+            raise _CheckError("prompt_binding_mismatch", field="generator_prompt_sha256", **detail)
+        return {**detail, "outcome": "prompt_fallback_plain"}
+    retrieval = _need_type(record, dict, "retrieval")
+    trim = _need_type(retrieval, dict, "reference_trim")
+    if reference_trim_problem(retrieval) is not None or list(sent_ids) != _need_type(
+        trim, list, "sent"
+    ):
+        raise _CheckError("prompt_roster_unbound", field="reference_trim.sent", **detail)
+    text = _plan_original_text(job_dir, config, original)
+    if _sha256_text(compose_prompt(text, roster_text)) != generator:
+        raise _CheckError("prompt_binding_mismatch", field="generator_prompt_sha256", **detail)
+    return {**detail, "outcome": "prompt_fallback_composed"}
+
+
+def check_prompt(
+    job: Mapping[str, Any], config: PreflightConfig, job_dir: Path | None = None
+) -> dict[str, Any]:
     if not config.require_enhancement:
         return {"note": "enhancement not required by the preflight config"}
     record = _need_type(job, dict, "record")
@@ -710,6 +828,18 @@ def check_prompt(job: Mapping[str, Any], config: PreflightConfig) -> dict[str, A
         "origin": lineage.get("origin"),
         "identical_to_original": generator == original,
     }
+    if status == FALLBACK_STATUS:
+        return _check_fallback_prompt(
+            record,
+            prompt,
+            lineage,
+            generator=generator,
+            original=original,
+            enhanced=enhanced,
+            detail=detail,
+            config=config,
+            job_dir=job_dir,
+        )
     if generator == original:
         if status == ACCEPTED_STATUS and reason in config.allowed_prompt_reasons:
             return detail
@@ -1213,7 +1343,7 @@ def evaluate(
         findings.append(Finding("record", failure.code, failure.detail))
     runners: dict[str, Callable[[], dict[str, Any]]] = {
         "references": lambda: check_references(job, terminal, lookup, config.expected_concepts),
-        "prompt": lambda: check_prompt(job, config),
+        "prompt": lambda: check_prompt(job, config, job_dir),
         "verifier": lambda: check_verifier(job, job_dir, config, profile),
         "arm_window": lambda: check_arm_window(job, resolved_kind, profile),
         "route_a": lambda: check_route_a(job, resolved_kind, profile, config),
