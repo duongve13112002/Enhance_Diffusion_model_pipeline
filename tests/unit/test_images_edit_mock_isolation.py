@@ -15,6 +15,7 @@ from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_config_from_settings,
 )
+from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import (
     NONCOMPOSABLE_TRACKED_PROFILES,
     is_non_runtime,
@@ -35,7 +36,7 @@ ZERO_DIGEST = "0" * 64
 
 def _runtime_sources() -> list[Path]:
     sources = [*sorted((ROOT / "src").rglob("*.py")), *sorted((ROOT / "scripts").rglob("*.py"))]
-    sources.extend(sorted((ROOT / "configs").glob("*.yaml")))
+    sources.extend(sorted(tracked_configs(ROOT, "*.yaml", recursive=False)))
     return sources
 
 
@@ -52,7 +53,7 @@ def _composable_profiles() -> list[Path]:
     # Registered refusals cannot load; their raw placeholders are checked separately.
     return [
         path
-        for path in sorted((ROOT / "configs").glob("*.yaml"))
+        for path in sorted(tracked_configs(ROOT, "*.yaml", recursive=False))
         if not is_noncomposable(str(path)) and not is_non_runtime(str(path))
     ]
 

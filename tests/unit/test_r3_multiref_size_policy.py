@@ -18,6 +18,7 @@ from test_flux2_generation import RegularPipeline, backend
 
 from image_correction import flux2_image_backend
 from image_correction.config import RuntimeSettings
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 R1_PRIVATE = "configs/r1-private-flux-evaluation.example.yaml"
@@ -169,7 +170,7 @@ def test_every_committed_profile_pairs_the_policy_with_its_cap() -> None:
     """A committed block states the policy exactly where it states a cap (all tracked YAML)."""
 
     checked = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         editor = raw.get("editor") if isinstance(raw, dict) else None
         if not isinstance(editor, dict):

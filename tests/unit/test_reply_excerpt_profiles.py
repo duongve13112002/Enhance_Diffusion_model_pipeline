@@ -16,6 +16,7 @@ import yaml
 from pydantic import ValidationError
 
 from image_correction.config import RuntimeSettings
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_generation_retrieval_config import ROOT, _payload
 from tests.unit.test_merged_vlm_config import COMMITTED as MERGED_PROFILES
 
@@ -35,7 +36,7 @@ def _yaml(path: str) -> dict[str, Any]:
 
 def _verification_profiles() -> list[str]:
     found = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         relative = path.relative_to(ROOT).as_posix()
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         retrieval = ((data.get("generation_pipeline") or {}).get("retrieval")) or {}

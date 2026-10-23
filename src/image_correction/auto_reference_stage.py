@@ -233,7 +233,7 @@ class AutoReferenceStage:
                     settings,
                     ledger,
                     failure=EXPLICIT_REFERENCES_PRESENT,
-                    execution_extra_calls=request.policy.max_extra_vlm_calls,
+                    execution_extra_calls=request.policy.extra_vlm_calls(),
                     negation=self._negation_record(ledger, None),
                 ),
                 plan=plan,
@@ -277,7 +277,7 @@ class AutoReferenceStage:
                     settings,
                     ledger,
                     failure=NEGATION_SCOPE_UNPROVEN,
-                    execution_extra_calls=request.policy.max_extra_vlm_calls,
+                    execution_extra_calls=request.policy.extra_vlm_calls(),
                     negation=negation,
                 ),
                 plan=plan,
@@ -346,7 +346,7 @@ class AutoReferenceStage:
                         source=anchor,
                         items=items,
                         max_references_per_call=settings.max_audit_reference_images,
-                        max_extra_calls=request.policy.max_extra_vlm_calls,
+                        max_extra_calls=request.policy.extra_vlm_calls(),
                         owner_run_id=f"{request.request_id}.auto-reference-audit"[:256],
                         remaining_seconds=lambda: 0.0 if cancelled() else 1.0,
                     )
@@ -384,7 +384,7 @@ class AutoReferenceStage:
                 source=source,
                 original_prompt=request.original_prompt,
                 owner_run_id=f"{request.request_id}.auto-reference-placement"[:256],
-                max_extra_calls=max(0, request.policy.max_extra_vlm_calls - audit_extra_spent),
+                max_extra_calls=max(0, request.policy.extra_vlm_calls() - audit_extra_spent),
             )
         )
         decided = plan_reference_edits(
@@ -422,7 +422,7 @@ class AutoReferenceStage:
             execution_extra_vlm_calls_remaining=(
                 max(
                     0,
-                    request.policy.max_extra_vlm_calls
+                    request.policy.extra_vlm_calls()
                     - audit_extra_spent
                     - max(0, len(placement_replies) - 1),
                 )

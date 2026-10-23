@@ -346,7 +346,7 @@ class QwenAuditService:
                         ),
                         repair_renderer=self._renderer,
                         expected_schema=AuditPlan.model_json_schema(),
-                        extra_call_budget=invocation.request.policy.max_extra_vlm_calls,
+                        extra_call_budget=invocation.request.policy.extra_vlm_calls(),
                     )
                 finally:
                     with self._active_lock:
@@ -735,7 +735,7 @@ class QwenAuditService:
             return CountSelectionOutcome(None, "count_removal_deadline_exceeded"), None
         request = invocation.request
         # The request policy may lower, never raise, the configured repair.
-        repairs = min(limits.max_schema_repairs, request.policy.max_extra_vlm_calls)
+        repairs = min(limits.max_schema_repairs, request.policy.extra_vlm_calls())
         timeout = min(limits.request_timeout_seconds, deadline_seconds / (1 + repairs))
         prompt, schema = render_selection_prompt(task, invocation.source_image.manifest)
         namespace = f"count-removal-{uuid4().hex}"
@@ -838,7 +838,7 @@ class QwenAuditService:
         reply_payloads: list[Mapping[str, Any]] = []
         # Repairs share the request's extra-call budget across every placement call.
         remaining_extra_calls = (
-            request.policy.max_extra_vlm_calls if extra_call_budget is None else extra_call_budget
+            request.policy.extra_vlm_calls() if extra_call_budget is None else extra_call_budget
         )
         budget = limits.planning_budget_seconds if budget_seconds is None else budget_seconds
         while (call := session.next_call()) is not None:

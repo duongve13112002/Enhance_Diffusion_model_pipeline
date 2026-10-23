@@ -30,6 +30,7 @@ from image_correction.config import (
     runtime_settings_profile_payload,
 )
 from image_correction.paths import ProjectPathError
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.merged_vlm_service_doubles import CONCEPTS_CLIENT
 from tests.unit.test_merged_vlm_config import BASE, COMMITTED
 
@@ -72,7 +73,7 @@ def _knowledge_payload(**concept_updates: Any) -> dict[str, Any]:
 
 def _knowledge_profiles() -> list[str]:
     found = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         text = path.read_text(encoding="utf-8")
         # Overlay fragments carry no schema_version; they are not profiles.
         if (

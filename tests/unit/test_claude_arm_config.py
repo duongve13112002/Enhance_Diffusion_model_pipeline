@@ -38,6 +38,7 @@ from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from image_correction.vlm_arm import ARM_DEFAULT_ROUTE, ARM_HAIKU_PRIMARY, vlm_arm_from_settings
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.merged_vlm_service_doubles import (
     TARGET,
@@ -229,7 +230,7 @@ def _settings(
 
 def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> None:
     seen = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         block = raw.get("claude") if isinstance(raw, dict) else None
         if not isinstance(block, dict) or "escalation" not in block:
@@ -266,12 +267,7 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
 
 def test_no_tracked_non_example_profile_enables_the_arm() -> None:
     # Any YAML anywhere in the repository that sets the arm role on must be a labelled example.
-    for path in sorted(ROOT.rglob("*.yaml")):
-        if any(
-            part in {".venv", ".tmp", "runs", "models", ".git", "node_modules"}
-            for part in path.parts
-        ):
-            continue
+    for path in tracked_configs(ROOT, "*.yaml", subdir="."):
         text = path.read_text(encoding="utf-8")
         if ARM_ROLE not in text:
             continue

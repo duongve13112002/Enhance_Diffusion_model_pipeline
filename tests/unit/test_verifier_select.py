@@ -54,6 +54,7 @@ from tests.config_factories import (
     verification_identity_problem,
     verification_settings,
 )
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, profile
 from tests.unit.test_visual_composition import _editor_inputs, _review_bundle
 
@@ -570,7 +571,7 @@ def test_property_no_accepted_profile_selects_a_disagreeing_provider(
 
 def _committed_runtime_profiles() -> list[Path]:
     found: list[Path] = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and raw.get("schema_version") == "0.5" and "profile" in raw:
             found.append(path)

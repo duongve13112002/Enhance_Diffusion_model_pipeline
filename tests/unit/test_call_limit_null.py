@@ -67,6 +67,7 @@ from image_correction.config import (
 from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.generation_registry import GeminiGeneratorSettings
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import USD_CALL, escalation_budget, reserve_evaluation
 from tests.unit.route_a_doubles import overlay_values
 from tests.unit.test_claude_arm_config import arm_raw
@@ -735,7 +736,7 @@ def test_the_migration_is_idempotent(project_tmp: Path) -> None:
 
 def test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unlimited() -> None:
     root = Path(__file__).resolve().parents[2]
-    for name in sorted((root / "configs").rglob("*.y*ml")):
+    for name in sorted(tracked_configs(root, "*.y*ml")):
         text = name.read_text(encoding="utf-8")
         # ``max_window_calls: null`` is the undeclared arm (every arm field null), not a limit.
         for key in sorted(set(CALL_LIMIT_KEYS) - {"max_window_calls"}):

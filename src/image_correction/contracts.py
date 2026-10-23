@@ -128,13 +128,23 @@ class CorrectionPolicy(ContractModel):
     allow_partial_result: StrictBool = False
     # None follows the selected route's declared reference capability (audit D7).
     max_reference_images: StrictInt | None = Field(default=None, ge=0)
-    max_extra_vlm_calls: StrictInt = Field(default=1, ge=0)
+    # Optional VLM calls (query/resolve/placement/schema repair) this request allows (decision
+    # 457). None follows the deployment cap ``execution.max_extra_vlm_calls``; admission
+    # resolves it to that integer, and a larger request value is refused.
+    max_extra_vlm_calls: StrictInt | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def refuse_pixel_integrity_bypass(self) -> Self:
         if self.reference_asset_paste or self.generated_region_reinsert:
             raise ValueError("reference pasting and generated-region reinsertion are never allowed")
         return self
+
+    def extra_vlm_calls(self) -> int:
+        """The admitted optional-VLM-call budget; an unresolved request has none (fail closed)."""
+
+        if self.max_extra_vlm_calls is None:
+            raise ValueError("max_extra_vlm_calls was not resolved from the deployment cap")
+        return self.max_extra_vlm_calls
 
     def reference_budget(self, route_max_reference_images: int) -> int:
         """References an edit may send: the route capability, narrowed by the request."""

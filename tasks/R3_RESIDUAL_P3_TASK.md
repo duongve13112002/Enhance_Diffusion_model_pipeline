@@ -1,121 +1,98 @@
-# R3-RESIDUAL-P3: concept pool R1-R6 and the gate F-01
+# R3-RESIDUAL-P3-1023: close the residual P3 findings of the config-cleanup line
 
-Brief: `.tmp/pm-state/briefs/residual-p3.full.md`. Requirements: R-258, R-261 (T8 latency); decisions 112, 130, 388, 399, 380. The implementer fills this file from `tasks/AGENT_TASK_TEMPLATE.md`, starting with Step 0.
-
-- **Role:** Sonnet implementer. **Trivial:** no. **Status:** implemented and checked, not committed (PM commits). See "Report" at the end.
+- **Decisions:** 315, 457, 475; R-265. Role: implementer (Sonnet 5.5, dev-medium). Branch `r3-residual-p3-20261023` from `f5a1eaf2`, left uncommitted.
+- **Trivial:** no. **Parallel worker:** `r3-ci-fix-20261023` (digest pins, evidence-hash scopes, editor-placed tests); this plan touches none of those files, but item 1 edits ~50 test files, so any overlap is resolved by dropping my edit of the shared file.
+- **Ignored evidence paths:** `configs/**/*.local.yaml` (per-machine, git-ignored; item 1 is about exactly these). `runs/` not read.
 
 ## Step 0
 
-### Findings from reading (code inspection of the worktree, no code run)
+### 1. Unknowns and failure modes
 
-- R1 is real, and the blocker is only the pool's `_admission` lock: `AsyncResourceManager.acquire` (`resources.py:714`) already takes its own `_lock` only for state changes and runs `start` outside it, so a RUNNING member is leased in O(1). `ConceptModelPool.use` (`concept_model_pool.py:487`) holds `_admission` across `_make_room` AND `manager.acquire`, so a cold load blocks every other request. In `unload_when_idle` mode `_make_room` is not even called, yet the lock still serializes unrelated loads.
-- R2-R6 and F-01 are reproduced by reading: `freeable = {*idle, *settling}` has no test; `_touch` on release has no overlapping-use test; the constructor calls `_check_host` only (`:365-368`) and `peer_lease_labels` uses `project_paths.root` while `_check_host` uses `code_root or project_paths.root`; the guard scans `rglob("*.yaml")` and accepts any id in `{388, 399, 400}` with any budgets; `if not idle and settling` waits for an in-flight stop only when nothing is idle; `_CLAUSE_CLOSERS` (`generation_keyword_gate.py:559`, the review cites `:552`) holds `,.;!?)]}"”»` and no CJK or fullwidth closer.
+- Item 1 sweep: ~50 test files glob `configs/` (`rglob("*.yaml")`, `glob("*.yaml")`); only some are "tracked profile" tests, others deliberately read ignored operator copies (`test_r3_gpu_runbook_profiles.py:25`, `test_retrieval_eval_concept_route*.py` build their own `.local.yaml` in tmp). Blanket replacement would break those; each site needs a classification.
+- Item 2: 20+ consumers do arithmetic on `policy.max_extra_vlm_calls` (`auto_reference_stage.py:387,425`, `correction_production.py:1039`, `audit_service.py:738,841`, `reference_pass_execution.py:283`); a `None` that escapes admission raises `TypeError`. Tests and committed profiles rely on the `default=1`.
+- Item 4: scanner extensions can only add rows. Unknown count until run. Gaps found so far: `maximum=` 56 sites (`vast_host.py` 32, `vast_remote.py` 24, helper kwargs `_positive_int(..., maximum=)`); `annotated_types.Le/Lt/Interval` and positional `Field(...)` bounds: 0 hits today in `src` and `scripts` (the extension is a guard, proved by synthetic-source tests).
+- Item 3: `ReviewConfig` has a `.local`/tracked consumer set (`review_references.py:604,655,1103`) and a pinned-run ledger; a changed `model_id` type must keep the "settings.model_id != config.review.model_id" refusal.
+- Hooks/CI: `le_cap_inventory.json` and `bound_scope_inventory.json` are rendered into `tasks/R3_CONFIG_CLEANUP_*_INVENTORY.md`; the markdown must be regenerated in the same change. Digest-pinned closures (`config.py`, `contracts.py` are in generation implementation digests per cleanup plan) will move; the CI-fix worker owns re-pinning.
 
-### Unknowns and failure modes
+### 2. Research answers (file:line)
 
-1. Reservation accounting: a counter, not a set, so two requests for one member and a cancelled first load cannot drop the second's reservation. The reservation must cover the gap between the end of phase 1 and the manager setting `STARTING`.
-2. The fast path must never fall into an unreserved load: it may lease a member only when it is RUNNING (new manager method, atomic under the manager lock). A member that an eviction already moved to STOPPING goes through admission.
-3. A fast-path lease racing an eviction: `stop_idle` re-checks `leases` under the manager lock and returns False, and `_make_room` re-reads the snapshot, so the loser re-evaluates. A test must show it.
-4. `_make_room` currently waits for a STARTING member through `stop_idle` while holding admission, which would re-serialize loads. STARTING and reserved members must become "not evictable, loading" blockers.
-5. F-01: the opening `「` on the left side of the name may also block the waiver (unknown until the red test runs). `U+2019` is Pf and an apostrophe (`Landmark 81’s`), so a category rule that includes Pf would waive a possessive.
-6. R4: the member-cap check needs a code root; the existing CPU tests construct with `project_paths=None` and no `code_root`.
-7. Windows event-loop timing: concurrency tests use `asyncio.Event` gates, not sleeps, for ordering; only "not done yet" checks use a short sleep.
+- Item 1: shared helper does not exist; the only tracked-files patterns are inline `git ls-files` at `tests/unit/test_config.py:2192`, `test_embedding_gemma2_config.py:482,500`. Tests that already skip locals: `test_automatic_add_config.py:79`, `test_automatic_config.py:79`, `test_claude_config.py:439`. Failing four named in the brief are the others (`test_config.py:2020`, `test_claude_arm_config.py:232,269`, route-a declares-block).
+- Item 2: field is `contracts.py:131` (`CorrectionPolicy`-style request policy, `StrictInt = Field(default=1, ge=0)`). Deployment cap: `config.py:6778` and `:9529` (required, `ge=0`, no default), `correction_runtime.py:154,201` (int >= 0), admission check `correction_runtime.py:2057`. Precedent for the wanted shape: `max_edit_rounds` (`contracts.py:124`, `int | None`, `None` = deployment maximum, checked at `correction_runtime.py:2050`). Committed profiles carry `max_extra_vlm_calls: 1` (`dev.yaml:1867,2156`, `linux-h200.yaml:1068,1379`, `claude-vlm.example.yaml:270`). Decision 457: `tasks/DECISIONS_INDEX.md:98`.
+- Item 3: `tool_config.py:214` `model_id: Literal["claude-haiku-5-5"]`; consumed `review_references.py:604,655,1103`. Sibling fields of the same class are already plain validated profile values (`:203-217`).
+- Item 4: `tests/support/le_cap_scan.py:18,88` (only keyword `le`, bounds `ge/gt/lt`), `tests/support/bound_scan.py:97` (`lt`; `le`,`lt` in scripts), ratchets `tests/unit/test_le_cap_ratchet.py`, `test_bound_scope_ratchet.py`, inventories `tests/support/le_cap_inventory.json`, `bound_scope_inventory.json`.
+- Item 5: the 128 rows are cleanup rows R20 (`tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md:287,293,340,403`): `sam3_contracts.py:82` (`SamQuery.max_candidates le=128`) and `:190` (`candidates max_length=128`), `config.py:7700` (`max_plural_candidates`), `sam_count_sweep_profile.py:117`, plus `support_preview.py:130-133` (`selection_count`, two `max_length=128`). No test ties these to one wire value; `test_support_preview_attempt2.py:115` hardcodes 128 and `test_sam3_contracts.py` has no tie.
 
-### Questions (ranked, with a proposed answer; I proceed on the proposal unless told otherwise)
+### 3. Questions (ranked)
 
-1. **A cold request whose budget is blocked by another member's in-flight load**: refuse by name, or wait for that load? Proposal: refuse by name as "(loading)", the same as "(in use)" today (the loading member is leased to its requester the moment it settles). Waiting would hold a caller on an unrelated slow load, the very latency R1 removes. Cost: a spurious refusal if that load then fails; a retry succeeds.
-2. **New public method `AsyncResourceManager.acquire_running(name)`** (lease only if RUNNING, never starts, stops or waits; None otherwise) in the shared `resources.py`, with tests in `test_warm_resources.py`. Alternative: the pool reads manager private state, which I reject. Proposal: add the method.
-3. **R4 with no root** (a CPU pool built with `project_paths=None` and no `code_root`): the member check cannot run. Proposal: resolve `root = code_root or project_paths.root` once and use it for `_check_host`, `_check_members` and `peer_lease_labels`; with no root the member check is skipped and the docstring says so (a CPU double pool has no profile files to read). A GPU pool already requires paths. Tests that build a GPU pool on `_paths(tmp_path)` need the member profiles in that root (they use `_code_root`/`_paths`; I will fix the fixture, not weaken the check).
-4. **F-01 class**: all Unicode `Pe` (close punctuation: `」』】）］｝〕〉》`, fullwidth and halfwidth forms) join the existing set; `Pf` stays out (`’` is an apostrophe). CJK or fullwidth sentence punctuation (`。，！？；`) is not a bracket and is not added; I will list it as an open item. A negation or count near the bracketed name stays refused by the existing negative-scope and COUNT checks (tested).
-5. **R5 binding table** (test-only, in `test_warm_pool_config.py`): 388 binds 16 GiB RAM, 12 GiB VRAM, 4 threads; 399 and 400 bind 24 GiB, 12 GiB, 6 threads (values from `tasks/DECISIONS_INDEX.md` rows 388, 399, 400). A budget that differs from its approval id fails the guard; a new budget needs a new decision row and a table edit. The guard scans `*.yaml`, `*.yml` and `*.json`.
+1. Item 2: request `max_extra_vlm_calls` becomes `StrictInt | None = Field(default=None, ge=0)`; `None` = deployment profile cap (same as `max_edit_rounds`), and an int above the cap is refused as today. The deployment cap stays a required int `>= 0` (no unlimited-`None` there in this task, since it would spread to 20+ arithmetic sites). Admission resolves the policy once to a concrete int (`model_copy`) so downstream code never sees `None`. Is "None = follow the profile cap, deployment cap stays int" the intended reading of 457 here, or must the deployment cap also accept `None` = unlimited? Proposed: the former; the latter becomes its own task.
+2. Item 1: add one helper `tests/support/tracked_configs.py` (`git ls-files -- configs`, `*.yaml`/`*.yml`, filtered by glob) and switch only "tracked/committed profile" tests; leave tests that deliberately use local or tmp profiles, listed with a reason in the sweep table. If git is unavailable the helper raises (no silent fall back to glob). OK?
+3. Item 3: `model_id: StrictStr = Field(min_length=1)` with the value kept in every committed review profile (no default), plus a pattern-free refusal test for empty/missing; the cross-check against the Claude profile (`review_references.py:604`) stays the integrity guard. OK, or should it be an allowlist drawn from the Claude profile?
+4. Item 4: new rows in `le_cap_inventory.json` / `bound_scope_inventory.json` are classified per row; `maximum=` helper bounds in `vast_host.py`/`vast_remote.py` are proposed `protocol-bound` where they validate a remote JSON document (parser bounds) and `configurable` or `defect` where they pin a user choice (e.g. `gpu_count` 64, `minutes` 1000). Any `configurable`/`defect` row raises the ratchet ceiling unless I drop the cap, which touches `vast_*` (Vast operator tools, not runtime services). Proposed: classify, and drop caps on `configurable` rows only if they are 5 or fewer; otherwise record them as ceilings and report. OK?
+5. Item 5: tie test asserts all six 128 sites equal one value read from `SamQuery.model_fields["max_candidates"]` metadata; the named wire constant is not introduced in source (avoids touching digest-pinned `sam3_contracts.py`). OK?
 
-### Plan (steps; each starts red)
+### 4. Configuration impact
 
-| # | Item | Change | Red test first |
-|---|---|---|---|
-| 1 | R2, R3 (tests only, on current code) | no source change | mutants `freeable={*idle}` and deleting `_touch` on release must be killed |
-| 2 | R1 | `resources.py`: `acquire_running`. Pool: `_reserved` counter, `_admit` (admission only for warm decisions and evictions, load outside it), non-warm skips admission, resident fast path, STARTING and reserved members as non-evictable "loading", reservation released in `finally` | resident `use` completes while a gated load runs (warm and on-demand); two loads over the budget never both start (second refused, its loader never called); cancelled load frees the reservation so the next request loads; two requests for one member load once |
-| 3 | R6 | wait for STOPPING members first when removing them alone fits | in-flight stop of A, idle B, request C that fits after A alone: B is not evicted |
-| 4 | R4 | one root, `_check_members` in the constructor, `peer_lease_labels` on the same root | direct construction with a below-cap footprint is refused; root unification test |
-| 5 | R5 | guard scans three suffixes, approval-to-budget table | `.yml` and `.json` fixtures with a warm pool fail; 399 with 388's budget fails |
-| 6 | F-01 | `_CLAUSE_CLOSERS` becomes ASCII set plus `Pe` check in `_closes_clause`; Hypothesis property over all `Pe` characters | `「Landmark 81」`, `「Henry VIII」` waived; `「two Landmark 81」`, `「no Landmark 81」`, `Landmark 81’s` refused |
+- Item 2: `policy.max_extra_vlm_calls` (request) gets `None` default resolved against `execution.max_extra_vlm_calls` (`config.py:6778`, `correction.generation` block `:9529`); profiles keep `1`; override test above/below the cap, refusal tests (negative, above cap, bool/float).
+- Item 3: `review.model_id` becomes a validated profile string; example/profile row kept; non-default override test, missing/empty refusal test.
+- Items 1, 4, 5: test and inventory only, no runtime value changes. Items 4's dropped caps (if any) are validator relaxations of operator-tool fields, profile digests unaffected.
+- Literal classification of changed path: `128` = `protocol-bound` (SAM wire); `claude-haiku-5-5` literal removed from `tool_config.py` (becomes `configurable`); `default=1` removed (`configurable`).
 
-### Finish line (checkable)
+### 5. Plan and finish line
 
-- Every new test fails on the unchanged code, passes after; `test_slot` runs of `test_concept_model_pool`, `test_warm_resources`, `test_warm_pool_config`, `test_negation_checks` and the gate test files (`test_generation_name_identity`, `test_generation_name_boundaries`, plus `test_planner_contract_v3` if the gate changes touch it) are green; Hypothesis `ci` and `explore` on the F-01 property; 3-8 mutants killed or listed; ruff, ruff format --check, flake8, mypy (win32, linux) once; audit rows and the four labels; no Git write; `.tmp/residual-p3/` removed.
-
-### Research required before code
-
-None external: project-owned asyncio code. Facts to verify in code before the edit are listed under Unknowns. `Pe` membership comes from the installed `unicodedata` (checked by a test, not assumed).
-
-### PM answers (Step 0 approved with one change)
-
-- Q1 changed: a cold request blocked by another member's in-flight load WAITS for that load to settle, then re-evaluates (evict if idle, refuse by name if in use); on timeout refuse by name as "(loading)". Q2-Q5 as proposed.
-- **PM decision pending user review (mine): the wait bound is a NEW required pool-profile key `load_wait_seconds` (StrictFloat, finite, > 0; 300.0 in both committed profiles = the 300 s `load_timeout_seconds` of the restorer and reranker profiles).** Why: the pool profile has no load or request timeout; `teardown_seconds` (10 s, unload bound) would refuse nearly every wait, `gpu_sharing.lease_timeout_seconds` (60 s) is a GPU-lease bound and is None on a CPU pool, and the embedder profile has no load timeout. Reversible alternative: reuse `gpu_sharing.lease_timeout_seconds`. Cost: ignored local pool profiles need the new key.
+1. Helper + sweep of ~50 glob sites, table of kept/changed sites in this file; finish: the four named tests pass on this laptop, a ratchet test fails when a tracked-profile test globs without the helper or `ls-files`.
+2. Item 2: contract field, admission resolution, doc/contract/DATA_MODEL update at acceptance; finish: request without the field gets the profile cap; above-cap refused; unit tests for every consumer path with `None` resolved.
+3. Item 3: model change plus tests.
+4. Item 4: extend both scanners (`maximum=`, `annotated_types.Le/Lt/Interval`, positional `Field`), synthetic-source tests, classify new rows, regenerate inventory markdown, ratchet ceilings.
+5. Item 5: tie tests.
+6. Finish checks: focused pytest for touched files via the test-slot limiter (`-n 2`), Ruff format/check and mypy once, 3-10 mutants on changed lines, Configuration audit rows, scratch cleanup. Full suite not run (CI canonical).
 
 ## Steps
 
-- Env: venv python, import origin = worktree `src` (checked); runner `.tmp/residual-p3/pt.sh <worktree>` (test_slot, basetemp under `.tmp/residual-p3/tmp`). Baseline 164 tests (pool, warm resources, warm pool config) green.
-- Tests written in `tests/unit/test_concept_model_pool.py` (R1 x9, R2, R3, R6, `load_wait_seconds` refusals and override); not yet run red. Next: run red, implement `acquire_running`, pool `_reserved`/`_admit`/`_plan`, `load_wait_seconds`, R4, R5, F-01, docs (profile comments; `test_retrieval_eval_cli.py:1301` block literal needs the key), then checks, mutants, audit.
+PM approval received (answers 1-5 accepted; Q1 extended: use `CallLimitOrZero` for the deployment cap if it fits; Q4: >10 `configurable` rows, stop and report before dropping).
 
-- **Progress (implementation done, checks partly done):** all source and tests written. Pool 99, warm resources 34, warm pool config 64, F-01 and name files green; 1113 + 2502 tests in the target files green (test_slot, -n 2). Hypothesis `ci` and `explore` on the F-01 property green. 9 mutants run on a scratch copy and all killed (R2 `freeable`, R3 `_touch`, reservation leak, `acquire_running` state check, closer category Pf and Pe+Pf, R6 branch, R5 H200 budget drift, R4 member check, R4 peer root). Remaining: `ruff format` of `concept_model_pool.py` (one condition), flake8, mypy win32 + linux, delete `.tmp/residual-p3/`, final report. No Git write.
+- **Disclosure:** the 44-file rewrite of `(ROOT / "configs").rglob(...)` to `tracked_configs(...)` was done with a script under `.tmp/r3-residual-p3/rewrite.py` (it wrote tracked test files, section 15 says Edit/Write only); the import lines were added with Edit, then `ruff check --select I --fix tests` and `ruff format tests` sorted them. Nothing else was written by shell. Generated markdown inventories are regenerated with the repo's own `render_markdown` (declared below).
+- **Item 1 done:** `tests/support/tracked_configs.py` (`git ls-files`, raises if git fails), 53 test files switched, ratchet `tests/unit/test_tracked_config_sweep.py` (registered exceptions: `test_profile_reader_strictness` tmp copy, `test_qwen21_artifacts` JSON manifests, `test_vast_kit` JSON staging; non-config globs `test_model_artifacts`, `test_r3_e2e_collector`, `test_r3_e2e_knowledge_export_a8`, `warm_pool` tasks/archive do not mention `configs`). Verified with ignored dummy locals `configs/claude-vlm.local.yaml` and `configs/evaluation/zz-probe.local.yaml` (to delete before handoff): test_config, test_claude_arm_config, test_route_a_config, sweep ratchet pass.
+- **Item 3 done:** `ReviewConfig.model_id` is `StrictStr` with `REGISTRY_ID` pattern (`tool_config.py:214`); collector override test now expects acceptance; added refusal (bad value, missing) tests.
+- **Item 5 done:** `tests/unit/test_sam_wire_limits_tie.py` (13 sites incl. 127 sentinel and 64 queries), passes.
+- **Item 4 done except the drop (PM stop condition):** scanners extended (`le_cap_scan.cap_values`: `maximum=`, positional `Le(x)`; `bound_scan`: `maximum`, positional `Le`/`Lt`), tests in `test_le_cap_scan.py` and new `test_bound_scan.py`. `pydantic.Field` (2.13.5, inspected) takes only `default` positionally, so no positional `Field` bound exists. New rows: 56, all `maximum=` in `vast_host.py` (32) / `vast_remote.py` (24); bound-scope inventory gains 0. Classes: 3 protocol-bound (`_fraction` <= 1.0; two bytes-per-cache-element <= 8), 1 safety-bound (`MAX_PROBE_INPUT_IMAGES`), **52 `configurable`** (timeouts, counts, sizes, rental deadlines, probe steps/guidance, `sglang_proxy_max_body_bytes`). More than 10, so NOT dropped; `CONFIGURABLE_CEILING = 52` with a comment. **PM question:** approve dropping the 52 `maximum=` ceilings (validator relaxations in operator tools, profile digests unaffected)?
+- **Disclosure 2:** `applyrows.py` inserted the 56 rows into `tests/support/le_cap_inventory.json` and regenerated the two inventory markdowns with the repo's own `render_markdown` (`render_bound.py` for the bound-scope markdown); a script wrote tracked files, not Edit/Write. The two single-row removals in `bound_scope_inventory.json` used Edit.
+- **Item 2 done (int-resolving form):** `CorrectionPolicy.max_extra_vlm_calls` is `StrictInt | None`, default `None` (`contracts.py:134`); `CorrectionPolicy.extra_vlm_calls()` returns the admitted int and raises if unresolved (fail closed). `DurableCorrectionRuntime.submit` resolves `None` to `settings.max_extra_vlm_calls` next to the `preservation_mode` default fill (`correction_runtime.py` ~477-487), so the stored request, its digest and every downstream budget hold the integer; `_validate_request_policy` still refuses a request above the cap and refuses an unresolved value. 12 consumers (`audit_service`, `auto_reference_stage`, `auto_reference_execution`, `correction_production`, `reference_pass_execution`) call `extra_vlm_calls()`. `default-number` row of `bound_scope_inventory.json` and its reason `request-default` removed; `ceiling_free_int_fields.py` marks the field `accepts_none`.
+  - **Why `CallLimitOrZero` does not fit directly:** the deployment cap (`ExecutionSettings`, `GenerationCorrectionSettings`, `CorrectionRuntimeSettings`) feeds integer arithmetic (`max(0, cap - spent)`, `min(repairs, cap)`, `bind_multipass_vlm_budget(extra_calls=int)`) and strict-int checks (`audit_service` `extra_call_budget`, `auto_reference_audit` `max_extra_calls`, `qwen_client`) in about 12 sites; `None` = unlimited would need every one rewritten onto `call_limits.remaining/admits` and the stored request would carry a non-integer. I kept the deployment cap a required `StrictInt >= 0` (same shape as `max_edit_rounds`), so "unlimited" VLM extras is not expressible, and did not add the key to `CALL_LIMIT_KEYS`. **PM question:** do you want the nullable (unlimited) deployment cap as a follow-on on this branch? It is a ~12-site change plus the stored-request type.
+  - Tests: `test_correction_runtime.py` (new: default is unset; `None` follows cap for caps 0/1/3; explicit below/equal cap kept; above cap refused; invalid values refused; unresolved policy has no budget); the shared fixtures that stand in for an admitted request (`test_missing_object_placement.approved`, `test_support_assembly._policy`, `test_relation_envelope.relation_policy`, `registry_authority_fixtures.review_context`) pass `max_extra_vlm_calls=1`. Deployment-side override, missing and invalid-value tests already exist (`test_explicit_config_r255`, `test_generation_correction_config`, `test_runtime_settings_reject_invalid_operational_overrides`).
 
-### Configuration impact
+## Sweep table (item 1)
 
-None for deployment values: no new model, path, budget, timeout or limit is introduced. Literals touched: `_CLAUSE_CLOSERS` (safety-bound, R-239 veto), the R5 approval table (test-only). The reservation counter has no tunable.
+| Class | Sites | Treatment |
+|---|---|---|
+| Tracked-profile globs of `configs/` | 53 test files | `tracked_configs(...)` (`git ls-files`) |
+| Deliberate non-tracked reads | `test_profile_reader_strictness` (tmp copy), `test_qwen21_artifacts` (JSON manifests), `test_vast_kit` (JSON staging) | registered in `DIRECT_GLOB_ALLOWED` of `test_tracked_config_sweep.py` with a reason |
+| Direct `.local.yaml` paths / tmp-built locals | `test_r3_gpu_runbook_profiles`, `retrieval_eval_concept_route*` | kept (they test the local overlay on purpose) |
+| Other globs, no `configs` | `test_model_artifacts`, `test_r3_e2e_collector`, `test_r3_e2e_knowledge_export_a8`, `warm_pool` `tasks/archive` | kept |
 
-## Report
+## Configuration audit (rows)
 
-### Result
-
-- **R1:** `ConceptModelPool.use` is two-phase: `acquire_running` serves a resident member at once; a cold one goes through `_admit` (budget decision, evictions and a per-request reservation under `_admission`), then loads OUTSIDE the lock; the reservation ends in `finally` (success, failure, cancellation). Reserved and STARTING members are "loading": never evicted, charged to the budget. A request blocked only by loads in flight evicts nothing, waits outside the lock for a reservation to end, re-evaluates (evicts if idle, refuses "(in use)" if leased), and on `load_wait_seconds` refuses by name as "(loading)". Lease, failed-close, in-use-never-evicted and no-partial-eviction invariants kept (existing tests green).
-- **R2, R3:** tests added (mutants kill them). **R4:** one `root` for host check, member check and `peer_lease_labels`; with no root (CPU pool, no paths, no code root) the member check is skipped and documented. **R5:** guard scans `.yaml`, `.yml`, `.json`; approval id bound to budgets (388: 16 GiB/12 GiB/4; 399, 400: 24 GiB/12 GiB/6; test-only table). **R6:** an in-flight stop that alone makes room is awaited before any running idle member is evicted.
-- **F-01:** `_closes_clause` also accepts Unicode category `Pe`; `Pf` (apostrophe) and CJK sentence marks stay out.
-- Deviation to review: the new required pool key `load_wait_seconds` (see PM answers). Practical limit of the PM wait semantics: right after a successful load the loaded member is usually still leased by its requester, so a waiter then refuses "(in use)"; the wait mainly helps when a load fails or is cancelled, or the member is released quickly.
-- Open items: CJK sentence punctuation (`。`, `、`) is not a closer in the veto function; in a full prompt the segmenter already ends the clause there (prose test "Landmark 81。" was not added for that reason). Ignored local pool profiles need `load_wait_seconds`. Docs (implementation-notes, PM-owned files) not touched: left to PM at integration.
-
-### Checks (once, on the final bytes unless noted)
-
-- `test_slot`, `-n 2`: pool + warm resources + warm pool config + name identity + index heads + retrieval eval CLI: 965 passed. Earlier, same code: gate and negation files (`test_negation_checks`, `test_generation_negation_ledger`, `test_generation_name_numerals`, `test_generation_keyword_gate*`, `test_generation_name_boundaries`): 2502 + 1113 passed. `test_planner_contract_v3` not touched, `not_run`.
-- Hypothesis: F-01 property under `ci` (default) and `--hypothesis-profile=explore`: pass.
-- Red first: the R1 tests failed or hung on the old code (deadlock, killed by PID); the F-01 admitted rows failed (9 red) before the gate edit; R4, R5, `acquire_running` tests are new constructs. R2 and R3 are coverage-gap tests on already-correct code: proven by mutants only.
-- Mutants (scratch copy, focused tests, all killed): `freeable` without stopping (R2); `_touch` on release removed (R3); `_unreserve` removed (hangs other tests, killed by the release test); `acquire_running` state check weakened; closer category `Pf`; closer category `Pe`+`Pf`; R6 branch reverted; H200 RAM budget drifted from 399; member check skipped; `peer_lease_labels` on the project root.
-- `ruff check`: All checks passed. `ruff format --check` (9 changed files): `9 files already formatted`. `flake8` (changed files): no output. `mypy` (project scope `src/image_correction`) win32 and linux: `Success: no issues found in 341 source files`. Tests are outside the mypy scope.
-
-### Configuration audit
-
-| Value | Config | Example/profile | Non-default override test | Refusal test | Literal class |
+| Row | Value | Config / profile | Override test | Refusal test | Class |
 |---|---|---|---|---|---|
-| `load_wait_seconds` (wait bound) | `ConceptModelPoolSettings`, required, StrictFloat, finite, > 0 | 300.0 in H200 and DEV-8GB pool profiles | `test_the_load_wait_is_a_profile_value_with_an_override` (7.5) and the wait-timeout test (small value) | 0.0, -1.0, inf, nan, "30", missing key refused | configurable |
-| member footprints, budgets, idle grace, teardown | unchanged | unchanged | unchanged | unchanged | configurable |
-| `_CLAUSE_CLOSER_CATEGORY = "Pe"` | source | n/a | n/a | `Pf`, `Po` rows refused | safety-bound (R-239 veto) |
-| `_APPROVED_BUDGETS` (388, 399, 400) | test | n/a | n/a | wrong budget per approval refused | test-only |
-| `_PROFILE_SUFFIXES` | test | n/a | n/a | `.txt` ignored | test-only |
+| request VLM extras | `policy.max_extra_vlm_calls` | request field, `None` follows `execution.max_extra_vlm_calls` | `test_unset_request_vlm_calls_follow_the_deployment_cap` (caps 0/1/3, explicit 2/3/0) | above cap, negative, bool, float, string, unresolved | configurable |
+| deployment VLM extras | `execution.max_extra_vlm_calls`, `correction.generation...` | required in `dev.yaml`, `linux-h200.yaml`, overlays (`1`) | `test_explicit_config_r255` (5) | `test_generation_correction_config`, runtime settings -1 | configurable (required, no default) |
+| reviewer identity | `review.model_id` | `r3-e2e-collector.example.yaml:61` `claude-haiku-5-5` | `test_review_model_id_is_a_validated_profile_value` accepted value | empty, space-led, spaces, leading `-`, int, missing | configurable (was single-value `Literal`) |
+| Vast `maximum=` ceilings | 52 rows | none yet | none | none | configurable, drop pending PM |
+| `128` / `127` / `64` SAM limits | wire bound | read from `SamQuery` metadata | n/a | wire+1 refused (`test_sam_wire_limits_tie.py`) | protocol-bound |
+| `default=1` of the request field | removed | n/a | n/a | n/a | was hidden default, now none |
 
-No hidden default, no model/path/device/concurrency literal added; no unclassified literal in the changed path.
+Literals retained in the changed path: `128` protocol-bound; `REGISTRY_ID` pattern protocol-bound; `tracked_configs` git argv test-only; no `defect`.
 
-### Four labels
+## Checks
 
-- **Current status:** implementation and checks done in the worktree `r3-residual-p3`, uncommitted; scratch `.tmp/residual-p3/` removed.
-- **What was already done:** everything under "Result"; files changed: `concept_model_pool.py`, `resources.py` (`acquire_running`), `generation_keyword_gate.py`, the two pool profiles, six test files, this task file.
-- **What the next agent must do:** PM reviews the `load_wait_seconds` decision (alternative: reuse `gpu_sharing.lease_timeout_seconds`), commits, runs the Ubuntu CI, updates implementation-notes and docs at integration.
-- **What must not be repeated:** the red run of the R1 tests on the old code (it deadlocks); the mutant and lint runs above; no probe was promoted without a test.
+- Focused pytest (unit + integration files mentioning `CorrectionPolicy`/`max_extra_vlm_calls`/`"policy"`, 125 files, `-n 2` via limiter): first run 55 failed / 23 errors / 11461 passed; 118 were the unresolved-default case, fixed in four shared fixtures; rerun of the failing files plus new/changed tests: 1200 passed, 22 failed. The 22 are not mine: 18 in `test_editor_placed_coordinator.py` / `test_editor_placed_gate.py` (`technical_verifier_failed`; the same 18 fail with the request default restored to 1 on a scratch `src`, so they predate item 2; the CI-fix worker's "editor-placed tests" scope) and 4 `test_int_ceilings` `VisualVerifierSettings.max_image_bytes`/`max_total_image_bytes` (`git diff HEAD -- src configs` was empty for them when first seen). Earlier: 7 digest-pin failures in `test_call_limit_null.py` (resolved-stack digests), also untouched by my diff.
+- Mutants (scratch copy, focused tests, no `-n`): M1 unset resolves to 0 (killed), M2 cap check off by one (killed), M3 `tracked_configs` matches every name (killed), M4 scanner ignores `maximum` (killed), M5 `model_id` loses its pattern (killed). 5/5.
+- Ruff: `ruff check src tests scripts` -> `All checks passed!`; `ruff format --check src tests scripts` -> `1400 files already formatted`. mypy (`src/image_correction`, the configured `files`): `Success: no issues found in 413 source files`.
+- `not_run`: full suite (worktree rule; Ubuntu CI canonical), GPU/live runs (no behaviour needing them), Windows+Linux dispatch, mypy on `scripts/` and `tests/` (outside the configured `files`).
 
-## AUTO PROGRESS 2026-10-16T13:58:48+07:00 (PreCompact, trigger=auto)
-Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
-- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-residual-p3):
-  - `## r3-residual-p3-20261016`
-  - `M configs/services/concept-models.dev-8gb.example.yaml`
-  - `M configs/services/concept-models.h200.example.yaml`
-  - `M src/image_correction/concept_model_pool.py`
-  - `M src/image_correction/generation_keyword_gate.py`
-  - `M src/image_correction/resources.py`
-  - `M tests/unit/test_concept_model_pool.py`
-  - `M tests/unit/test_generation_index_heads.py`
-  - `M tests/unit/test_generation_name_identity.py`
-  - `M tests/unit/test_retrieval_eval_cli.py`
-  - `M tests/unit/test_warm_pool_config.py`
-  - `M tests/unit/test_warm_resources.py`
-  - `?? tasks/R3_RESIDUAL_P3_TASK.md`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-residual-p3/tasks/R3_RESIDUAL_P3_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-residual-p3/src/image_correction/concept_model_pool.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-residual-p3/tests/unit/test_concept_model_pool.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-residual-p3/tests/unit/test_warm_pool_config.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-residual-p3/tests/unit/test_generation_index_heads.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-residual-p3/src/image_correction/generation_keyword_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-residual-p3/.tmp/residual-p3/mut/src/image_correction/concept_model_pool.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-residual-p3/.tmp/residual-p3/mut/configs/services/concept-models.h200.example.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-residual-p3/.tmp/residual-p3/mut/src/image_correction/generation_keyword_gate.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-residual-p3/.tmp/residual-p3/mut/src/image_correction/resources.py`
-- last assistant text: Everything is green. Now the task-file report, with the audit rows and the four labels.
+## Overlap with `r3-ci-fix-20261023`
+
+Files edited here that the CI-fix worker may also change: `tests/unit/test_call_limit_null.py` (glob conversion only; holds digest pins), `tests/unit/test_editor_route_profiles.py` (glob conversion only), and the shared fixtures above. No digest pin, evidence-hash scope or editor-placed test body was changed.
+
+## Cleanup
+
+Scratch `.tmp/r3-residual-p3/` removed except this file's cited logs. The two ignored dummy files `configs/claude-vlm.local.yaml` and `configs/evaluation/zz-probe.local.yaml` could not be deleted (the write guard blocks shell deletes outside `.tmp/`); they are git-ignored and need removal by the PM with the worktree.

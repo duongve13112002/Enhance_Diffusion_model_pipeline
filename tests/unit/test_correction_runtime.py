@@ -236,6 +236,7 @@ def composed_runtime(
     auditor: ScriptedAuditor | None = None,
     allow_cloud: bool = False,
     allow_partial_result: bool = False,
+    max_extra_vlm_calls: int = 1,
 ) -> DurableCorrectionRuntime:
     store = durable_store(project_tmp)
     planner = make_requirement_planner_service(
@@ -286,7 +287,10 @@ def composed_runtime(
         requirement_runtime=requirement_runtime,
         candidates=candidates,
         settings=replace(
-            runtime_settings(), allow_cloud=allow_cloud, allow_partial_result=allow_partial_result
+            runtime_settings(),
+            allow_cloud=allow_cloud,
+            allow_partial_result=allow_partial_result,
+            max_extra_vlm_calls=max_extra_vlm_calls,
         ),
     )
 
@@ -1149,6 +1153,60 @@ def test_submit_rejects_policy_beyond_configured_deployment(
             evaluated_at=datetime.now(UTC),
         )
     assert runtime.store.get_job(expanded.request_id) is None
+
+
+def _submit_with_extra_calls(
+    runtime: DurableCorrectionRuntime, source: bytes, requested: int | None, key: str
+) -> CorrectionRequest:
+    baseline = request(source)
+    policy = baseline.policy.model_copy(update={"max_extra_vlm_calls": requested})
+    submission = runtime.submit(
+        baseline.model_copy(update={"policy": policy}),
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key=key,
+        evaluated_at=datetime.now(UTC),
+    )
+    return submission.planning_request
+
+
+def test_request_extra_vlm_calls_default_is_unset_and_not_a_source_number() -> None:
+    assert CorrectionPolicy().max_extra_vlm_calls is None
+    assert "max_extra_vlm_calls" not in CorrectionPolicy().model_fields_set
+
+
+@pytest.mark.parametrize(
+    ("deployment", "requested", "expected"),
+    [(1, None, 1), (3, None, 3), (0, None, 0), (3, 2, 2), (3, 3, 3), (3, 0, 0)],
+)
+def test_unset_request_vlm_calls_follow_the_deployment_cap(
+    project_tmp: Path, deployment: int, requested: int | None, expected: int
+) -> None:
+    runtime = composed_runtime(project_tmp, max_extra_vlm_calls=deployment)
+    planning = _submit_with_extra_calls(runtime, png_bytes(), requested, "extra-calls")
+    assert planning.policy.max_extra_vlm_calls == expected
+    assert planning.policy.extra_vlm_calls() == expected
+    stored = runtime.store.get_job(planning.request_id)
+    assert stored is not None
+
+
+def test_request_vlm_calls_above_the_deployment_cap_are_still_refused(project_tmp: Path) -> None:
+    runtime = composed_runtime(project_tmp, max_extra_vlm_calls=3)
+    with pytest.raises(CorrectionRuntimeError, match="4 requested, deployment allows 3"):
+        _submit_with_extra_calls(runtime, png_bytes(), 4, "extra-calls-over")
+
+
+@pytest.mark.parametrize("invalid", [-1, True, 1.5, "1"])
+def test_request_vlm_calls_refuse_invalid_values(invalid: object) -> None:
+    with pytest.raises(ValueError, match="max_extra_vlm_calls"):
+        CorrectionPolicy.model_validate({"max_extra_vlm_calls": invalid})
+
+
+def test_an_unresolved_policy_has_no_call_budget() -> None:
+    with pytest.raises(ValueError, match="not resolved"):
+        CorrectionPolicy().extra_vlm_calls()
 
 
 def test_queued_submission_recovery_rebinds_exact_persisted_source(project_tmp: Path) -> None:

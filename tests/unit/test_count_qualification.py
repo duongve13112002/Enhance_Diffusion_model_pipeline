@@ -108,6 +108,7 @@ from image_correction.verification_contracts import (
 )
 from image_correction.vlm_selection import identity_digest
 from scripts import count_verifier_qualification as script
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 EXAMPLE_SET = "configs/evaluation/count-verifier-set.example.json"
@@ -1735,7 +1736,7 @@ def test_the_profile_examples_declare_the_decision_308b_thresholds(profile: str)
 
 def test_no_tracked_profile_attests_counts() -> None:
     enabled = re.compile(r"^\s*use:\s*[\"']?attest\b", re.MULTILINE)
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         assert not enabled.search(path.read_text(encoding="utf-8")), path
 
 

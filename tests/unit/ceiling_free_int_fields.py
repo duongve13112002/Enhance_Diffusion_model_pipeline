@@ -229,7 +229,7 @@ CEILING_FREE_INT_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
     ("config", "VlmDiagnosticSettings", "max_output_tokens", False),
     ("config", "VlmDiagnosticSettings", "max_response_bytes", False),
     ("contracts", "CorrectionPolicy", "max_edit_rounds", True),
-    ("contracts", "CorrectionPolicy", "max_extra_vlm_calls", False),
+    ("contracts", "CorrectionPolicy", "max_extra_vlm_calls", True),
     ("contracts", "CorrectionPolicy", "max_reference_images", True),
     ("contracts", "PromptEvidenceIdentity", "source_locator_count", False),
     ("correction_api", "ExecutionBinaryMetadata", "byte_count", False),

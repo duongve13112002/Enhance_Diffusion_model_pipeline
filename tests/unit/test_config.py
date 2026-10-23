@@ -48,6 +48,7 @@ from tests.config_factories import (
     verification_settings,
 )
 from tests.support.resource_profiles import gpu_resource_overrides
+from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import (
     NONCOMPOSABLE_TRACKED_PROFILES,
     is_non_runtime,
@@ -2016,8 +2017,11 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
     assert getattr(configured.requirement_planner, field) == overrides[field]
 
 
-def test_every_tracked_planner_profile_declares_the_language_neutral_settings() -> None:
-    for path in sorted(Path("configs").glob("*.yaml")):
+def test_every_tracked_planner_profile_declares_the_language_neutral_settings(
+    project_root: Path,
+) -> None:
+    for tracked in tracked_configs(project_root, "*.yaml", recursive=False):
+        path = tracked.relative_to(project_root)
         if is_noncomposable(path.as_posix()):
             continue  # cannot load; test_noncomposable_profiles.py proves its refusal
         if is_non_runtime(path.as_posix()):

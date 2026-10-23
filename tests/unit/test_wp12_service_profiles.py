@@ -25,6 +25,7 @@ from image_correction.config import (
     validate_service_listener,
 )
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.tracked_configs import tracked_configs
 
 EXAMPLES = {
     "dino": "configs/services/dino.example.yaml",
@@ -467,9 +468,10 @@ def test_model_setup_stale_lock_age_is_required_bounded_and_forwarded(
     assert seen["stale_lock_seconds"] is None
     assert seen["lock_timeout_seconds"] is None
     # Every tracked profile that declares model_setup states the lock wait explicitly.
-    for path in sorted(
-        [*project_root.glob("configs/*.yaml"), *project_root.glob("configs/services/*.yaml")]
-    ):
+    for path in [
+        *tracked_configs(project_root, "*.yaml", recursive=False),
+        *tracked_configs(project_root, "*.yaml", subdir="configs/services", recursive=False),
+    ]:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         if document.get("model_setup") is not None:
             assert "bootstrap_lock_timeout_seconds" in document["model_setup"], path.name

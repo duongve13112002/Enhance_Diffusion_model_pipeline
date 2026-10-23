@@ -120,6 +120,7 @@ from image_correction.support_preview import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime
 from tests.unit import test_correction_gate as gate_tests
 from tests.unit.test_observation_audit import ScriptedTransport
@@ -232,6 +233,7 @@ def approved(**changes: Any) -> CorrectionPolicy:
             "allow_global_edit": True,
             "placement_approval": "approved_scope",
             "preservation_mode": "semantic",
+            "max_extra_vlm_calls": 1,
             **changes,
         }
     )
@@ -2874,7 +2876,7 @@ TOOL_SCHEMAS = frozenset({"gpu-preflight-profile/1"})
 def test_every_correction_profile_declares_the_placement_key() -> None:
     profiles = [
         path
-        for path in sorted((ROOT / "configs").rglob("*.yaml"))
+        for path in sorted(tracked_configs(ROOT, "*.yaml"))
         # configs/overlays/ holds key fragments to apply to a profile, not profiles.
         if path.parent.name not in {"evaluation", "hosts", "overlays"}
         and not path.name.endswith(".local.yaml")
@@ -2962,7 +2964,7 @@ def test_c2r4_h2_placement_capacity_is_pinned_to_one_object(profile: str, value:
 
 def test_c2r4_h2_every_tracked_profile_declares_one_placement_object() -> None:
     checked = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if path.name.endswith(".local.yaml"):
             continue
         block = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("placement_planning")
@@ -3053,7 +3055,7 @@ def test_null_placement_block_keeps_older_profile_dumps_unchanged() -> None:
 
 def _round_trip_profiles() -> list[str]:
     profiles = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         # configs/overlays/ holds key fragments to apply to a profile, not profiles.
         if (
             path.parent.name in {"evaluation", "hosts", "overlays"}

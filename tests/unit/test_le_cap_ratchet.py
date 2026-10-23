@@ -1,8 +1,8 @@
 """Ratchet on the numeric ``le=`` caps of the runtime source (decisions 315, 457; CLAUDE.md s.5).
 
-Every ``le=`` in ``src/image_correction`` must carry a reviewed row in
-``tests/support/le_cap_inventory.json`` (class, action, reason), the committed table in
-``tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md`` must be its rendering, and the count of
+Every ``le=``, ``maximum=`` or positional ``Le(x)`` in ``src/image_correction`` must carry a
+reviewed row in ``tests/support/le_cap_inventory.json`` (class, action, reason), the committed
+table in ``tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md`` must be its rendering, and the count of
 ``configurable`` and ``defect`` rows may only fall. Dropping a cap therefore means: remove the
 ``le=``, remove its row, regenerate the table and lower the ceiling below in the same change.
 A new cap on a user value cannot be added by adding a row, because it raises the count.
@@ -21,7 +21,10 @@ from tests.support import le_cap_scan as scan
 from tests.support.source_root import source_root
 
 # Lower these in the change that drops caps (A3/A4); the tests below fail when a ceiling is stale.
-CONFIGURABLE_CEILING = 0
+# R3-RESIDUAL-P3 item 4: the extended scan found 52 `maximum=` ceilings on Vast kit deployment
+# values (vast_host.py, vast_remote.py). More than 10 are configurable, so dropping them waits for
+# the PM's decision (task file); until then the ceiling is their count and may only fall.
+CONFIGURABLE_CEILING = 52
 DEFECT_CEILING = 0
 MIN_MODULES = 300  # coverage guard: a wrong source root must not pass with zero caps
 

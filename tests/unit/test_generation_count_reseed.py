@@ -39,6 +39,7 @@ from image_correction.generation_pipeline import (
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.visual_verifier import VisualVerifierCall
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.generation_acceptance_doubles import (
     JOB_ID,
     MISSING,
@@ -634,7 +635,7 @@ def test_a_share_that_cannot_fit_one_round_is_refused() -> None:
 
 
 def test_committed_profiles_leave_the_reseed_absent() -> None:
-    profiles = sorted((ROOT / "configs").rglob("*.yaml"))
+    profiles = sorted(tracked_configs(ROOT, "*.yaml"))
     assert profiles
     for path in profiles:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))

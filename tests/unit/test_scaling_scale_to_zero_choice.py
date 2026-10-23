@@ -23,6 +23,7 @@ from image_correction.config import (
     ScalingSettings,
     load_runtime_settings,
 )
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 KEYS = ("workload_class", "min_replicas", "idle_period_seconds")
@@ -33,7 +34,7 @@ def _profiles() -> list[Path]:
     """Every committed profile that carries a ``scaling`` block (the overlay is a fragment)."""
     return [
         path
-        for path in sorted((ROOT / "configs").rglob("*.yaml"))
+        for path in sorted(tracked_configs(ROOT, "*.yaml"))
         if not path.name.endswith(".local.yaml")
         and "scaling" in (yaml.safe_load(path.read_text(encoding="utf-8")) or {})
         and "schema_version" in (yaml.safe_load(path.read_text(encoding="utf-8")) or {})

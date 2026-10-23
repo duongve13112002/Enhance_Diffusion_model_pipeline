@@ -211,7 +211,9 @@ class ReviewConfig(StrictModel):
     max_claude_calls: StrictInt = Field(ge=0)
     max_ledger_successful_calls: StrictInt = Field(ge=1)
     max_ledger_api_errors: StrictInt = Field(ge=0)
-    model_id: Literal["claude-haiku-5-5"]
+    # The reviewer identity is a profile value (decision 315); the run is refused unless the
+    # Claude profile's own ``model_id`` is exactly this one (``review_references``).
+    model_id: StrictStr = Field(pattern=REGISTRY_ID)
     quarantine_directory: StrictStr
     approved_directory: StrictStr
     records_file: StrictStr

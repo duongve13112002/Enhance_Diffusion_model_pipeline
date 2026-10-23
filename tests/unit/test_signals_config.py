@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from image_correction.config import ConfigurationError, RuntimeSettings, load_runtime_settings
 from image_correction.service_signal_front import SignalContext
 from image_correction.service_signals import Replication
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 STANDALONE = "configs/services/sam3.example.yaml"
@@ -34,7 +35,7 @@ def _with_signals(relative: str, signals: object) -> RuntimeSettings:
 
 def test_every_committed_profile_declares_the_committed_signal_values() -> None:
     swept = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if path.name.endswith(".local.yaml"):
             continue  # ignored by Git: the PM patches the local profiles
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -46,7 +47,7 @@ def test_every_committed_profile_declares_the_committed_signal_values() -> None:
 
 
 def test_no_committed_profile_opens_the_ready_route_to_the_public() -> None:
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if path.name.endswith(".local.yaml"):
             continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))

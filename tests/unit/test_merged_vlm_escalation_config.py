@@ -22,6 +22,7 @@ from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.merged_vlm_service_doubles import (
     TARGET,
@@ -75,7 +76,7 @@ def test_the_overlay_applies_to_each_committed_profile(name: str) -> None:
 
 def test_every_committed_profile_with_a_claude_block_declares_the_role_off() -> None:
     seen = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if "overlays" in path.parts and path.name in {
             OVERLAY.name,
             # A fragment applied after the arm overlay (R3-GEN-VERIFIER-SELECT), not a profile.

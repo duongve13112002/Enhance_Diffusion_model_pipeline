@@ -474,13 +474,16 @@ class DurableCorrectionRuntime:
             if "preservation_mode" in request.policy.model_fields_set
             else "deployment_default"
         )
+        # Unset request values follow the deployment (decision 457): the resolved integer is what
+        # the job stores and every downstream budget reads.
+        policy_defaults: dict[str, object] = {}
         if mode_source == "deployment_default":
+            policy_defaults["preservation_mode"] = self._settings.preservation_mode
+        if request.policy.max_extra_vlm_calls is None:
+            policy_defaults["max_extra_vlm_calls"] = self._settings.max_extra_vlm_calls
+        if policy_defaults:
             request = request.model_copy(
-                update={
-                    "policy": request.policy.model_copy(
-                        update={"preservation_mode": self._settings.preservation_mode}
-                    )
-                }
+                update={"policy": request.policy.model_copy(update=policy_defaults)}
             )
         self._validate_request_policy(request)
         request_bytes = request.model_dump_json().encode("utf-8")
@@ -2054,6 +2057,8 @@ class DurableCorrectionRuntime:
                 f"request edit rounds exceed deployment policy: {policy.max_edit_rounds} "
                 f"requested, deployment allows {self._settings.max_edit_rounds}"
             )
+        if policy.max_extra_vlm_calls is None:
+            raise CorrectionRuntimeError("request VLM call limit was not resolved at admission")
         if policy.max_extra_vlm_calls > self._settings.max_extra_vlm_calls:
             raise CorrectionRuntimeError(
                 f"request VLM calls exceed deployment policy: {policy.max_extra_vlm_calls} "

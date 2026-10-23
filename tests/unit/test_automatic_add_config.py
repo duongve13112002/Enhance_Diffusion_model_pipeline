@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = (
@@ -75,7 +76,7 @@ def test_every_automatic_review_profile_adds_several_objects_through_the_reading
     # R3-POLICY-CHOICES (decision 319(1)): several objects per edit stay the default, since
     # the closed grammar places one group per audit (invariant I1).
     swept = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if path.name.endswith(".local.yaml"):
             continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))

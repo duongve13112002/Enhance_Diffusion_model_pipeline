@@ -18,6 +18,7 @@ from image_correction.config import (
 )
 from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from tests.config_factories import make_execution_settings, verification_settings
+from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -112,7 +113,7 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
     }
     profiles = [
         path
-        for path in sorted((ROOT / "configs").rglob("*.yaml"))
+        for path in sorted(tracked_configs(ROOT, "*.yaml"))
         # configs/overlays/ holds key fragments to apply to a profile, not profiles;
         # configs/hosts/ holds host resource profiles (host-resources/1), not runtime profiles.
         if path.name not in skipped

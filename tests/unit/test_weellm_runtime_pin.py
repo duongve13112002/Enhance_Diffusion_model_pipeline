@@ -44,6 +44,7 @@ from image_correction.flux2_editor import (
 )
 from image_correction.local_editor import LocalEditorError
 from image_correction.runtime_pins import DIFFUSERS_COMMIT, DIFFUSERS_RUNTIME_LABEL
+from tests.support.tracked_configs import tracked_configs
 
 APPROVED_WEELLM_COMMIT = "f9330d1edf9c93424ba156b278245f153abd6cf7"
 # The R2 pin (decision 39) that R3 decision 158 replaced.
@@ -305,8 +306,7 @@ def test_qwen_image_loader_checks_the_weellm_commit_before_model_construction(
 
 
 def _tracked_profiles() -> list[Path]:
-    configs = _PROJECT_ROOT / "configs"
-    return sorted(path for path in configs.rglob("*.yaml") if not path.name.endswith(".local.yaml"))
+    return tracked_configs(_PROJECT_ROOT, "*.yaml")
 
 
 def _runtime_sites(node: Any, trail: str = "") -> list[tuple[str, str, str]]:

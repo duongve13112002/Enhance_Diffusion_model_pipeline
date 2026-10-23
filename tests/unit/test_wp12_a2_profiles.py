@@ -14,11 +14,15 @@ import pytest
 import yaml
 
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.support.tracked_configs import tracked_configs
 
 _ROOT = Path(__file__).resolve().parents[2]
 _PROFILES = sorted(
     path.relative_to(_ROOT).as_posix()
-    for path in (*(_ROOT / "configs").glob("*.yaml"), *(_ROOT / "configs/services").glob("*.yaml"))
+    for path in (
+        *tracked_configs(_ROOT, "*.yaml", recursive=False),
+        *tracked_configs(_ROOT, "*.yaml", subdir="configs/services", recursive=False),
+    )
 )
 
 

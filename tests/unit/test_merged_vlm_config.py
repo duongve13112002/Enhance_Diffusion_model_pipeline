@@ -30,6 +30,7 @@ from image_correction.merged_vlm_contract import (
     build_merged_request,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.merged_vlm_service_doubles import CONCEPTS_CLIENT
 from tests.unit.test_auto_reference_config import _references as reference_block
 from tests.unit.test_auto_reference_config import _with_references
@@ -56,7 +57,7 @@ def _committed_profiles() -> list[str]:
     """Every committed profile that can host the call (full or correction service)."""
 
     found = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         text = path.read_text(encoding="utf-8")
         if re.search(r"^vlm_diagnostic:", text, re.M) and re.search(
             r"^service_profile: (null|correction)\s*$", text, re.M

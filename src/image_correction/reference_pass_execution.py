@@ -280,7 +280,7 @@ def _run_reference_passes(
             )
             return refusal(EDIT_BATCH_DEADLINE_EXCEEDED)
     # Bind the job store once, preserving spent extras across candidates and processes.
-    extra_budget = support.policy.max_extra_vlm_calls
+    extra_budget = support.policy.extra_vlm_calls()
     if auto_mode:
         if material is None:
             return refusal("multipass_vlm_budget_unbound")
