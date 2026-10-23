@@ -184,7 +184,8 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     # ``None`` is no per-job cap (decisions 315, 457): see the null test below, not a refusal.
     "max_calls_per_job": (7, (0, -1, 1.5, "3", True, 2**63)),
     "repair_attempts": (0, (1, 2, -1, 0.5, "0", None)),
-    "max_reason_characters": (50, (0, -1, 65_537, 1.5, "200", None)),
+    # No source ceiling (decision 315, A4): see the above-the-old-cap test below.
+    "max_reason_characters": (50, (0, -1, 1.5, "200", None)),
     "max_pool_candidates": (64, (0, -1, 257, 1.5, "32", None)),
     "call_timeout_seconds": (30.0, (0.0, -1.0, float("inf"), float("nan"), "60", None)),
     "pool_timeout_seconds": (45.0, (0.0, -1.0, float("inf"), float("nan"), "90", None)),
@@ -572,6 +573,16 @@ def test_the_stage_counts_against_the_job_deadline() -> None:
         RuntimeSettings.model_validate(
             edited("generation_pipeline.deadlines.job_seconds", total - 1, raw)
         )
+
+
+def test_the_reason_length_has_no_source_ceiling() -> None:
+    above_the_old_ceiling = 65_537
+    assert (
+        GenerationConceptSelectionSettings.model_validate(
+            {**overlay_values(), "max_reason_characters": above_the_old_ceiling}
+        ).max_reason_characters
+        == above_the_old_ceiling
+    )
 
 
 def test_the_stage_deadline_has_no_source_ceiling_only_the_job_deadline() -> None:
