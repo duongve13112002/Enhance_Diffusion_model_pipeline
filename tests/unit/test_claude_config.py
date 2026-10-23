@@ -447,10 +447,12 @@ def test_every_committed_runtime_profile_declares_verifier_trust() -> None:
                 # No VLM declared: the loader's own rule, an approved VLM id.
                 assert raw["verification"]["model_id"] in APPROVED_VLM_GGUF_IDENTITIES, path
                 declared = raw["verification"]["model_id"]
-            # Decisions 218, 430: the H200 profile's one 27B model plans and verifies (same_model),
-            # so its scope is model; every other profile keeps trust_all.
-            scope = "model" if path.name == "linux-h200.yaml" else "trust_all"
-            assert raw["verification"] == verification_settings(scope, model_id=declared), path
+            # Decision 483 (supersedes the batch A scope model): the H200 profile's one 27B model
+            # plans and verifies (same_model, labelled in every report) under trust_all, like
+            # every other profile.
+            assert raw["verification"] == verification_settings("trust_all", model_id=declared), (
+                path
+            )
 
 
 def test_fable_documented_fact_is_bound_but_incomplete_model_refuses(tmp_path: Path) -> None:

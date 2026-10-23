@@ -6,9 +6,10 @@ verification:
   model_id: qwen38-27b
   protocol: observation_first_v1
   timeout_seconds: 120.0
-  # Decisions 218, 430: one 27B model plans and verifies (relation same_model), so scope model
-  # leaves its verifier readings untrusted until another model or provider attests (R-261).
-  independence_scope: model
+  # Decisions 218, 483: one 27B model plans and verifies (relation same_model). The user accepted
+  # trust_all; every report keeps the same_model label. If the judge-vs-user agreement is below
+  # the R-261 target (85%), the next step is a verifier from a different model (not built).
+  independence_scope: trust_all
 service_profile: null
 scaling:
   max_replicas: 1

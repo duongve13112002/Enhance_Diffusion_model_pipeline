@@ -1007,7 +1007,7 @@ def test_vast_descriptor_is_qualified_and_every_identity_change_is_refused(
 # --------------------------------------------------------------------------------------
 
 
-def test_step_schedule_is_cumulative_and_fits_the_six_hour_budget() -> None:
+def test_step_schedule_is_cumulative_and_reports_the_overrun_of_the_six_hour_budget() -> None:
     profile = _profile()
     steps = select_steps(profile, phase=None, only=())
     rows = schedule_table(steps)
@@ -1022,8 +1022,11 @@ def test_step_schedule_is_cumulative_and_fits_the_six_hour_budget() -> None:
             )
             assert right["start_minute"] == group_end
     total = vast_host.total_minutes(steps)
-    assert total == rows[-1]["end_minute"] == 256
-    assert total <= profile.session.deadline_minutes == 360
+    # Batch C (decision 483 round, decisions 459-461): 256 min of kit plus the four images-edit
+    # requalifications (64) and the three flow runs (100). The deadline stays the user's 6 h
+    # (decision 221), so the guard marks the late serve steps not_run until the user raises it.
+    assert total == rows[-1]["end_minute"] == 420
+    assert profile.session.deadline_minutes == 360 < total
     assert [s.step_id for s in select_steps(profile, phase="serve", only=())] == [
         "serve-sglang",
         "serve-vllm-flux",
@@ -1054,6 +1057,7 @@ def test_every_step_has_a_fallback_and_heavy_runtimes_run_on_the_gpu() -> None:
         "sdxl",
         "sglang",
         "vllm",
+        "e2e_flow",
     }
 
 
@@ -1193,6 +1197,133 @@ def test_run_plan_dry_run_lists_every_command_and_runs_nothing(tmp_path: Path) -
         results[1].reason.startswith("dry_run:")
         and "missing_input:runs/gone.png" in results[1].reason
     )
+
+
+BATCH_C_REQUALIFICATIONS = {
+    "requal-flux-images-edit": "flux2-klein-images-edit",
+    "requal-qwen-images-edit": "qwen-image-images-edit",
+    "requal-qwen-2048-images-edit": "qwen-image-2048-images-edit",
+    "requal-sdxl-images-edit": "sdxl-images-edit",
+}
+BATCH_C_FLOWS = ("flow-generation", "flow-edit", "flow-generate-edit")
+
+
+def _kit_context(run_dir: Path) -> dict[str, str]:
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(
+        python=None,
+        config="configs/evaluation/vast-x.local.yaml",
+        embedding_config="configs/services/vast-embedding.local.yaml",
+        host_profile="configs/vast/l40s-host.json",
+    )
+    return vast_host._plan_context(_profile(), ROOT, run_dir, args)
+
+
+def test_batch_c_steps_format_completely_and_name_routes_the_dev_profile_declares() -> None:
+    """Decisions 459, 460: every new step resolves its placeholders; routes are real, not typed."""
+
+    profile = _profile()
+    context = _kit_context(ROOT / "runs" / "vast" / "t")
+    steps = {step.step_id: step for step in select_steps(profile, phase=None, only=())}
+    services = load_runtime_settings("configs/dev.yaml", ROOT).settings.editor.services
+    for step_id, route_id in BATCH_C_REQUALIFICATIONS.items():
+        argv = format_command(steps[step_id].command, context)
+        assert route_id in services and argv[argv.index("--route-id") + 1] == route_id
+        # The runbook values come from the profile's prompts, not from the command.
+        assert argv[argv.index("--seed") + 1] == profile.prompts["images_edit_seed"]
+        assert argv[argv.index("--concurrent-rounds") + 1] == profile.prompts["images_edit_rounds"]
+        assert "--confirm-live" not in argv
+        assert format_command(steps[step_id].requires_files, context) == [
+            profile.inputs["source_image"]
+        ]
+    for step_id in BATCH_C_FLOWS:
+        argv = format_command(steps[step_id].command, context)
+        assert "--confirm-live" in argv and "--preflight-profile" in argv
+        assert argv[argv.index("--run-id") + 1] == step_id.replace("flow-", "vast-")
+        assert (
+            argv[argv.index("--plan") + 1]
+            == profile.prompts[f"plan_{step_id.removeprefix('flow-').replace('-', '_')}"]
+        )
+    generate_edit = format_command(steps["flow-generate-edit"].command, context)
+    assert (
+        generate_edit[generate_edit.index("--service-client") + 1]
+        == (profile.prompts["flow_generate_edit_client"])
+    )
+    assert "--service-client" not in format_command(steps["flow-edit"].command, context)
+
+
+def test_batch_c_flow_plans_never_name_an_unfrozen_proposal() -> None:
+    """The kit reads registered plan names only; the drafts carry the proposal-unfrozen marker."""
+
+    profile = _profile()
+    for key in ("plan_generation", "plan_edit", "plan_generate_edit"):
+        assert "proposal-unfrozen" not in profile.prompts[key]
+        assert not (ROOT / profile.prompts[key]).exists()
+
+
+def test_batch_c_flow_steps_are_not_run_until_the_operator_supplies_the_inputs(
+    tmp_path: Path,
+) -> None:
+    profile = _profile()
+    run_dir = tmp_path / "runs" / "vast" / "t"
+    run_dir.mkdir(parents=True)
+    names = (*BATCH_C_FLOWS, *BATCH_C_REQUALIFICATIONS)
+    results = run_plan(
+        profile,
+        tmp_path,
+        run_dir,
+        steps=select_steps(profile, phase=None, only=names),
+        context=_kit_context(run_dir),
+        physical_mib=46068,
+        dry_run=False,
+        runner=lambda argv: (0, L40S_ROW),
+        ignore_unselected_dependencies=True,
+    )
+    outcomes = _outcomes(results)
+    assert set(outcomes) == set(names)
+    assert all(
+        outcome == "not_run" and "missing_input:" in reason for outcome, reason in outcomes.values()
+    )
+    flow_reason = outcomes["flow-generate-edit"][1]
+    for needed in (
+        "plan_generate_edit",
+        "flow_generate_edit_client",
+        "flow_generate_edit_preflight",
+    ):
+        assert profile.prompts[needed] in flow_reason
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="the Vast host and CI are Linux (bash, sha256sum)"
+)
+def test_batch_c_images_edit_wrapper_appends_the_digest_of_the_staged_source(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    source = tmp_path / "source.png"
+    source.write_bytes(b"staged source bytes")
+    profile = _profile()
+    context = {**_kit_context(tmp_path / "run"), "source_image": str(source)}
+    step = {s.step_id: s for s in select_steps(profile, phase=None, only=())}[
+        "requal-sdxl-images-edit"
+    ]
+    argv = format_command(step.command, context)
+    assert argv[:3] == ["bash", "scripts/vast/with_source_digest.sh", str(source)]
+    assert argv[3] == context["python"]
+    probe = [*argv[:3], sys.executable, "-c", "import sys; print(sys.argv[1:])", "--a", "b c"]
+    done = subprocess.run(probe, capture_output=True, text=True, check=True, cwd=ROOT)
+    digest = hashlib.sha256(b"staged source bytes").hexdigest()
+    assert done.stdout.strip() == str(["--a", "b c", "--source-sha256", digest])
+    missing = subprocess.run(
+        [*argv[:2], str(tmp_path / "gone.png"), sys.executable, "-c", "pass"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=ROOT,
+    )
+    assert missing.returncode == 2 and "source file not found" in missing.stderr
 
 
 def test_run_plan_timeout_marks_the_step_failed(tmp_path: Path) -> None:

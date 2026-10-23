@@ -572,11 +572,13 @@ MERGED_DIGESTS = {
     "dev+pc_r1": "b58827ad840f69d5583caa9b3ecd00e9e85a7e0a93ac93d224796501b8f48789",
     "dev+pc_r2": "8618db306b43d009633b845a3a13aaa92af1e368e1250a32df14a0975d38a84d",
     "dev+local": "64083ca2d56019edc6be80ac89372ab1b695f8e42a22445ac2ecd12798fc57c3",
-    # R3-VAST-PREP (decisions 218, 430): the H200 VLM is Qwen3.8-27B with scope model; the pins
-    # before were linux-h200+bare ac61d337... and linux-h200+arm412 6d5c7ea2... The test reverts
+    # R3-VAST-PREP (decisions 218, 430): the H200 VLM is Qwen3.8-27B; the pins before were
+    # linux-h200+bare ac61d337... and linux-h200+arm412 6d5c7ea2... The test reverts
     # the 27B selection (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "5285d1a2e293be4548615b6e5420a55f61cdda274e35d375db889a6fd79eaef1",
-    "linux-h200+arm412": "0cdfeb4dc0ac702b46260d3cbc2bf43458f76460b29a04c3add1e9d6506ae239",
+    # Batch C (decision 483): scope trust_all replaces model; the two pins below were 5285d1a2...
+    # (bare) and 0cdfeb4d... (arm412) with scope model.
+    "linux-h200+bare": "f9f6944709aa0c0fc568e7cbba8b0dbf21e3702424042e8077872497d92a9cfa",
+    "linux-h200+arm412": "693311da8326d05aa7217bc552b237698371587a6b3aaf3f651cdecba5f3dba1",
 }
 
 

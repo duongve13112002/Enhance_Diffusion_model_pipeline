@@ -336,7 +336,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # Merge of root 84d244db: recomputed (see the dev comment above).
     # R3-VAST-PREP (decisions 218, 430): the Qwen3.8-27B VLM selection, verification scope
     # model and the 45 GB VLM budget (ac61d337... is the pre-change digest).
-    "configs/linux-h200.yaml": "5285d1a2e293be4548615b6e5420a55f61cdda274e35d375db889a6fd79eaef1",
+    # R3-VAST-PREP batch C (decision 483): scope trust_all replaces model (5285d1a2... before).
+    "configs/linux-h200.yaml": "f9f6944709aa0c0fc568e7cbba8b0dbf21e3702424042e8077872497d92a9cfa",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

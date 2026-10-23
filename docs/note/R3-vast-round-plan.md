@@ -44,25 +44,25 @@ Storage and bandwidth charges are unknown and excluded.
 
 ## 4. Round tasks, downloads, hours, USD
 
-Minutes are wall clock. Kit rows are the profile's own estimates (`total_minutes` = 256, checked by running the loader). Rows marked A are assumptions with no measurement.
+Minutes are wall clock. Kit rows are the profile's own estimates (`total_minutes` = 420 after Batch C, checked by running the loader). Rows marked A are assumptions with no measurement.
 
 | # | Task | Downloads | Minutes | Basis |
 |---|---|---|---|---|
-| 1 | Kit as committed: bootstrap 58, smoke and qualification 132, serve 66 | VLM pair 10.76 GB; core 35.2 GB; external snapshots 49.1 GB (N079); SDXL and embedding per manifests (not re-read); venvs about 25 GB (estimate) | 256 | kit |
-| 2 | Generation flow, >= 30 jobs, <= 30 s each (decisions 459, 460) | none | 30 | A: 30 x 30 s = 15 min at target, doubled for planner, verifier, retries |
-| 3 | Edit flow, >= 30 jobs, <= 30 s each | none | 30 | A: same factor |
-| 4 | Generate+edit flow, >= 30 jobs, <= 40 s total (461) | none | 40 | A: 30 x 40 s = 20 min, doubled |
-| 5 | Requalification not in the kit: FLUX.2 HTTP, images-edit, global edit (rows 6, 7, 7b); Qwen-Image HTTP, images-edit, 2048 (rows 10-13); SDXL images-edit (row 3) | none | 75 | A: round-3 8 GB times 137-171 s and 522-598 s, Qwen-Image doubled, 7b unmeasured |
+| 1 | Kit: bootstrap 58, smoke and qualification 132, serve 66 (the former 256) plus Batch C: four images-edit requalifications (FLUX.2, Qwen-Image, Qwen-Image 2048, SDXL: 64) and the three flow runs (100) | VLM pair 10.76 GB; core 35.2 GB; external snapshots 49.1 GB (N079); SDXL and embedding per manifests (not re-read); venvs about 25 GB (estimate) | 420 | kit |
+| 2 | Generation flow, >= 30 jobs, <= 30 s each (decisions 459, 460): kit step `flow-generation` | none | 30 (in row 1) | A: 30 x 30 s = 15 min at target, doubled for planner, verifier, retries |
+| 3 | Edit flow, >= 30 jobs, <= 30 s each: kit step `flow-edit` | none | 30 (in row 1) | A: same factor |
+| 4 | Generate+edit flow, >= 30 jobs, <= 40 s total (461): kit step `flow-generate-edit` | none | 40 (in row 1) | A: 30 x 40 s = 20 min, doubled |
+| 5 | Requalification still outside the kit: FLUX.2 HTTP and global edit (rows 6, 7b); Qwen-Image HTTP (rows 10-13). The images-edit rows 3, 7, 10-13 are in row 1 | none | 30 | A: round-3 8 GB times 137-171 s and 522-598 s, Qwen-Image doubled, 7b unmeasured |
 | 6 | VLM requalification against the 27B (count verifier, WP10) | none | 30 | A |
-| 7 | Decision 408 arms: FP8 on SGLang and vLLM (call-and-parse only), SGLang + GGUF one-image check | Qwen3.8-27B-FP8 about 30.9 GB | 45 | A: 2 x (10 load + 5 requests) + 15 |
-| 8 | Warm pool (388 for the H200, 400 for the L40S): not built; measure only after it is | none | 15 | A |
-| | Rows 2-8 subtotal 265, plus 20% contingency | | 318 | A |
+| 7 | Decision 408 arms: FP8 on SGLang and vLLM (call-and-parse only), SGLang + GGUF one-image check | Qwen3.8-27B-FP8 about 30.9 GB | 45 | A: 2 x (10 load + 5 requests) + 15. Blocked: section 8 |
+| 8 | Warm pool (399 budget): the profile example exists, no kit entry; measure only after one is added (section 9) | none | 15 | A |
+| | Rows 5-8 subtotal 120, plus 20% contingency | | 144 | A |
 
 | Plan | Minutes | Hours | USD at $0.61 | USD at $0.40 |
 |---|---|---|---|---|
-| (a1) Kit only (row 1) | 256 | 4.27 | 2.60 | 1.71 |
-| (a2) Whole L40S round in one rental (rows 1-8 + contingency) | 574 | 9.57 | 5.84 | 3.83 |
-| (a3) Two rentals: kit, then rows 2-8 on a new host (re-bootstrap 58 min) | 632 | 10.53 | 6.43 | 4.21 |
+| (a1) Kit only (row 1) | 420 | 7.00 | 4.27 | 2.80 |
+| (a2) Whole L40S round in one rental (rows 1 and 5-8 + contingency) | 564 | 9.40 | 5.73 | 3.76 |
+| (a3) Two rentals: kit, then rows 5-8 on a new host (re-bootstrap 58 min) | 622 | 10.37 | 6.32 | 4.15 |
 
 | Plan | Minutes | Hours | USD at $3.55 | USD at $2.29 | USD at $4.17 |
 |---|---|---|---|---|---|
@@ -70,20 +70,23 @@ Minutes are wall clock. Kit rows are the profile's own estimates (`total_minutes
 
 Row 7 (decision 408 arms) is left out of (b): the VLM is chosen on the L40S round. The three flows alone need at least 15 + 15 + 20 = 50 min at the targets. No H200 host profile exists, so (b) assumes the kit's bootstrap time carries over (assumption).
 
-The kit's `session.deadline_minutes` is 360 (decision 221), so (a2) needs that value raised to at least 600 or plan (a3).
+The kit's `session.deadline_minutes` is 360 (decision 221) and the kit alone is now 420, so even (a1) needs that value raised to at least 420 (and (a2) to at least 564), or two rentals: PM decision pending user review. Until then the deadline guard marks the late serve steps `not_run: deadline`; the loader does not refuse the overrun (`test_step_schedule_is_cumulative_and_reports_the_overrun_of_the_six_hour_budget`).
 
 ## 5. Readiness gaps
 
 | # | Gap | Evidence | Owner or fix |
 |---|---|---|---|
-| G1 | The kit has no step for the three flows (>= 30 jobs each), nor FLUX HTTP/images-edit/global edit, Qwen-Image HTTP/images-edit/2048, SDXL images-edit or 27B VLM requalification | step list of `l40s-host.json` | New kit steps: separate task after the user's go |
-| G2 | No pre-registered job set with >= 30 jobs per flow: `r3-e2e-generation-plan.example.json` has 5 jobs, the reference plan 3 | `configs/evaluation/` | User-judged set (R-258, R-261); user input |
-| G3 | Scope `model` with one 27B model makes every verifier reading untrusted (`verification_trust(same_model, model)` is False), so with T9 (fully automatic, unverifiable never passes) nothing can pass automatically on the committed H200 profile unless another model or provider attests | `verification_contracts.py:360-370`; test `test_one_27b_model_planning_and_verifying_is_same_model_and_not_trusted` | PM decision pending user review: keep `model` (fail closed, applied as answered) or choose `trust_all` with the `same_model` label in the report |
+| G1 | PARTLY CLOSED (Batch C). The kit now has `flow-generation`, `flow-edit`, `flow-generate-edit` and `requal-{flux,qwen,qwen-2048,sdxl}-images-edit` (`not_run: missing_input` until the operator supplies the registered plans and flow profiles). Still without a step: FLUX.2 HTTP, FLUX.2 global edit (needs the listener's `flux_global_edit.mode: qualification`, set by hand), Qwen-Image HTTP and the 27B VLM requalification (WP10: stored job, authorization and verifier directories, PM-run) | `l40s-host.json`, `rtx5090-host.json` | HTTP rows need rebind steps (`rebind_evidence.py`, old paths at `dev.yaml` 910/912/1314/1317 FLUX and 1106/1108/1346/1349 Qwen) and an output-directory redirect: next batch |
+| G2 | PROPOSALS DRAFTED (Batch C), not registered: three 30-job plans and a 30-prompt follow-up list, `configs/evaluation/*.proposal-unfrozen.json` ([note](R3-job-set-proposals.md)). The runner refuses them (`plan_unfrozen_proposal`). The user must judge, edit and register them (R-258, R-261) | `configs/evaluation/` | User input |
+| G3 | CLOSED by decision 483: `configs/linux-h200.yaml` uses `independence_scope: trust_all`; planner and verifier are one 27B model, so `relation` stays `same_model` in every verification provenance, generation report and edit disposition (`is_independent_from_planner` is False). Test: `test_the_same_model_label_reaches_the_edit_and_generation_records`. Agreement below 85%: next step is a verifier from a different model (not built), section 7 | `verification_contracts.py:349-372, 537-549` | none |
+| G12 | The three flows need a listener the driver does not start (FLUX 8101; `correction-serve` 8070 for the generate+edit flow) and flow runtime profiles (`dev.yaml` has `generation_pipeline.enabled: false`); the kit has no flow profile or listener step | `run_generation_e2e.py` (no listener start); `scripts/r3_e2e/README.md` | Operator supplies `configs/evaluation/vast-flow-*.local.yaml`, `configs/preflight/vast-flow-*.local.yaml` and the client file; a listener step: next batch |
+| G13 | The user follow-up edit half of generate+edit (decision 460) has no plan schema or runner: `r3-e2e-generate-edit-followups.proposal-unfrozen.json` is a prompt list with no reader | `scripts/r3_e2e/` | Next batch: schema and runner for follow-up edits |
+| G14 | The judge-vs-user agreement metric exists (`scripts/r3_a0/agreement.py`, exact Clopper-Pearson, `meets`/`below`/`undetermined`) but is bound to the A0 rubric and has no round wiring: section 7 | `test_r3_a0_scripts.py:729+` | First item of the next batch |
 | G4 | `vision.startup_timeout_seconds` stays 180 s (the 8 GB value); the kit uses 600 s for the 27B. Raising it to 600 requires `vlm.enhancement.timeout_seconds` >= 690 s once enhancement is on (tested refusal in `test_r3_gen_enhance_deadline.py`) | run of the 60 linux-h200 test files with 600 | Set from the measured cold load in the L40S round |
 | G5 | H200 Qwen-Image and Klein routes use `*.example.invalid` hosts and zero evidence digests (unqualified by design) | `linux-h200.yaml:303, 361, 1400` | H200 qualification after the host exists |
-| G6 | Warm pool of decisions 388/400 is not built; `l40s-host.json` has no warm-pool or concept entry | grep count 0; DECISIONS_INDEX row 388 | Separate task |
+| G6 | The warm pool code and the H200 example profile exist; no committed profile enables it and the kit has no entry. Analysis: section 9 | `concept_model_pool.py`; `configs/services/concept-models.h200.example.yaml` | Separate task |
 | G7 | All requalification reports are stale (`implementation_sha256`), and any report bound to the 2B VLM must be redone for the 27B | runbook s2 | Rows 5 and 6 above |
-| G8 | FP8 arms cannot be selected by profile: no registry identity, no per-file hashes | `model_artifacts.py` registry; `test_unregistered_27b_bf16_vlm_is_refused_fail_closed` | File-closure pin task if the user wants those arms |
+| G8 | FP8 arms are not ready. The registry cannot express them (GGUF only, no per-file hashes). A profile route exists (`vision.served_model`, vLLM and SGLang, `declared_only` proof), but the arm also needs a hash closure, a kit serve script and step, and an answer on what the `fp8` label means. Batch C stopped at the plan in section 8 | `model_artifacts.py` registry; `test_unregistered_27b_bf16_vlm_is_refused_fail_closed` | File-closure pin task if the user wants those arms |
 | G9 | FP8 weights (about 30.9 GB) plus KV and the 45 GB cap on a 48 GB L40S: fit unverified | arithmetic only | Measure in row 7 |
 | G10 | `.secrets/huggingface.token` is needed on the host for the gated SAM 3 download | N079 credentials table | User action at rental time |
 | G11 | The Haiku arm is outside this round (decision 412) | | Reported as its own arm |
@@ -91,3 +94,42 @@ The kit's `session.deadline_minutes` is 360 (decision 221), so (a2) needs that v
 ## 6. Verification status
 
 Hub reads: today, through the project's read-only fetch, summarised by the tool (sizes and oids quoted verbatim; the FP8 total is a summed figure). CPU tests: see the task file. No GPU, host or live evidence.
+
+## 7. Agreement rule (decision 483)
+
+Planning and verification are one 27B model: every report keeps `relation: same_model` (provenance `relation`, generation report `relation` and `independence_scope`, edit disposition `verifier_relation`); `trust_all` only lets the reading count, it never relabels it as independent. The round reports automatic-judge vs user agreement against the R-261 target (85%).
+
+**Rule:** if the agreement verdict is `below` (or `undetermined` for lack of pairs), the next step is a verifier from a different model (option B). It is not built and not scheduled; the user decides after the numbers.
+
+**Gap entry (G14, first item of the next batch, decision 475).** `scripts/r3_a0/agreement.py` already pairs judge and user answers per requirement, per image `intent_met` and quality, with exact Clopper-Pearson bounds and a `meets`/`below`/`undetermined` verdict against `--target` (tests: `test_r3_a0_scripts.py:729+`). What is missing:
+
+| Part | Gap |
+|---|---|
+| Inputs | A rubric built from the registered round sets (the script takes the A0 rubric, label keys `a\|image\|index`), the user's labels for the round jobs, and judge rows from the 27B run (`vlm_judge_reader.py` shape) |
+| Output | No `relation` field: the agreement report must copy `relation` and `independence_scope` from the run's records and refuse a mix |
+| Home | A round wrapper beside `scripts/r3_a0/agreement.py` (for example `scripts/r3_e2e/round_agreement.py`), reading the three flow runs' job records |
+| Tests | Pairing of judge and user per job; `unsure` excluded from the denominator and listed; a below-target verdict names option B; a missing label is refused, not counted as agreement; the `same_model` label is present in the output |
+
+## 8. FP8 arms (decision 408): plan, STOPPED
+
+Not built. What exists: `vision.served_model` (`vlm_served_identity.py`, example `configs/vlm-vllm-served-model.example.yaml`) lets a profile name a vLLM or SGLang model by id, declared repository and 40-hex revision with `declared_only` proof (SGLang: `declared_gateway_listing` behind the VLM gateway, external). `weight_quantization: fp8` means online FP8 on a BF16 checkpoint (`vlm_identity.py:130`), not the pre-quantized `Qwen/Qwen3.8-27B-FP8` repository.
+
+| Step | Work | Kind |
+|---|---|---|
+| 1 | Decide what the FP8 arm is: the pre-quantized repository (`weight_quantization: none`, the checkpoint carries its own scheme) or online FP8 of a BF16 checkpoint (`fp8`, a different download); `required_quantization_bits` is 16 for safetensors either way | User question |
+| 2 | File-closure manifest for the chosen repository (81 files, about 30.9 GB; sha256 from the hub tree, no download) under `configs/artifacts/`, as the Qwen-Image and FLUX external manifests are, so the fetch verifies hashes (CLAUDE.md section 6) | Data plus one hub read |
+| 3 | Kit: a VLM serve script for vLLM and for SGLang (the existing `serve_vllm.sh`, `serve_sglang.sh` serve the diffusion models; `serve_vlm.sh` is llama.cpp), an arm step per runtime and a fetch entry | Kit scripts and `l40s-host.json`, `rtx5090-host.json` |
+| 4 | Overlay example for the arm (`vision.runtime`, `served_model`, `weight_quantization`), the arm reported as its own arm, plus load, override and refusal tests | Config and tests |
+| 5 | Run (row 7): 2 x (10 load + 5 requests) + 15 min, call-and-parse only; fit on 48 GB unverified (G9) | Live, PM |
+
+Size: steps 2-4 are config and kit work (no `src` change expected); step 1 gates everything. Unverified: whether the pinned vLLM and SGLang versions load this repository.
+
+## 9. Warm pool: Step 0 analysis (not built)
+
+| Item | State |
+|---|---|
+| Code | Exists: `concept_model_pool.py` (`ConceptModelPool`, `load_concept_model_pool`): restorer, reranker and embedder under one host lease, budgets, LRU eviction, idle unload, owned loads, host check against `configs/hosts` (a pool whose VRAM budget exceeds the GPU total is refused) |
+| Profile | `configs/services/concept-models.h200.example.yaml`: `warm_pool`, 900 s idle, 24 GiB RAM, 6 CPU threads, 12 GiB VRAM (decision 399); `configs/overlays/concept-retrieval.h200.example.yaml` is the knowledge-side overlay. Committed profiles keep `concept_retrieval` and `concept_pool` null |
+| Budget discrepancy | The brief quotes decision 388 (12 GiB VRAM, 16 GiB RAM, 4 CPU); decision 399 raised it to 24 GiB RAM and 6 CPU, and decision 400 gives the L40S the same pool. The example follows 399. Which figure applies is a PM question |
+| Missing | (1) A host file under `configs/hosts` for the H200 and for the L40S (only dev-8gb and generic gpu-host examples exist); (2) an L40S concept-models profile (decision 400; only H200 and dev-8gb examples); (3) a kit entry: fetch of the three members' artifacts, a start step for the knowledge service with the pool, and a measure step; (4) the live measurement (cold load, warm hit, idle unload at 900 s, eviction under peer wait): never run |
+| Size | Small for 1-3 (profile and kit data, tests of load, override and refusal; no `src` change expected); the measurement is a GPU task of about 15 min (row 8) after the kit entry exists |

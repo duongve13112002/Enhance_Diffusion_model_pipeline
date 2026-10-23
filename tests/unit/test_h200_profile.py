@@ -27,10 +27,23 @@ from image_correction.config import (
     load_runtime_settings,
     served_model_key,
 )
+from image_correction.generation_acceptance import judge_candidate
 from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
-from image_correction.verification_contracts import verification_relation, verification_trust
+from image_correction.verification_contracts import (
+    VerificationEvidenceSource,
+    VerificationProvenance,
+    verification_relation,
+    verification_trust,
+)
 from tests.config_factories import make_execution_settings
 from tests.support.embedding_service_profile import swap_in_managed_knowledge_embedding
+from tests.unit.generation_acceptance_doubles import (
+    INDEX_SEED,
+    JOB_ID,
+    generation_candidate,
+    make_report,
+    tags_ledger,
+)
 
 PROFILE = "configs/linux-h200.yaml"
 KLEIN_ROUTE = "flux2-klein-4b-images-edit"
@@ -856,14 +869,14 @@ def test_profile_commits_the_registered_27b_vlm_pair(project_root: Path) -> None
         }
 
 
-def test_one_27b_model_planning_and_verifying_is_same_model_and_not_trusted(
+def test_one_27b_model_planning_and_verifying_is_same_model_and_trusted_by_decision_483(
     project_root: Path,
 ) -> None:
-    """Decisions 218, 430: scope model leaves a same_model verifier untrusted (R-261)."""
+    """Decision 483 (supersedes the scope ``model`` of batch A): trust_all, label kept (R-261)."""
 
     settings = load_runtime_settings(PROFILE, project_root).settings
     verification = settings.verification
-    assert verification.independence_scope == "model"
+    assert verification.independence_scope == "trust_all"
     assert settings.vlm is not None
     planner_models = {provider.model_id for provider in settings.vlm.providers.values()}
     assert planner_models == {verification.model_id}
@@ -871,9 +884,53 @@ def test_one_27b_model_planning_and_verifying_is_same_model_and_not_trusted(
         "local", next(iter(planner_models)), verification.provider_id, verification.model_id
     )
     assert relation == "same_model"
-    assert verification_trust(relation, verification.independence_scope) is False
-    other = verification_relation("local", next(iter(planner_models)), "local", "other-model")
-    assert verification_trust(other, verification.independence_scope) is True
+    assert verification_trust(relation, verification.independence_scope) is True
+
+
+def test_the_same_model_label_reaches_the_edit_and_generation_records(
+    project_root: Path,
+) -> None:
+    """Decision 483: trust_all never relabels planner==verifier as independent evidence."""
+
+    verification = load_runtime_settings(PROFILE, project_root).settings.verification
+    scope = verification.independence_scope
+    model = verification.model_id
+    edit = VerificationProvenance.model_validate(
+        {
+            "independence_scope": scope,
+            "verifier_provider_id": verification.provider_id,
+            "verifier_model_id": model,
+            "planner_provider_id": verification.provider_id,
+            "planner_model_id": model,
+            "evidence_source": VerificationEvidenceSource.LIVE_SERVICE,
+            "prompt_revision": "OBSERVATION_VERIFY_V07",
+            "prompt_sha256": "a" * 64,
+            "source_sha256": "b" * 64,
+            "candidate_sha256": "c" * 64,
+        }
+    )
+    dumped = edit.model_dump(mode="json")
+    assert (dumped["relation"], dumped["independence_scope"]) == ("same_model", "trust_all")
+    assert edit.is_trusted_verifier is True
+    assert edit.is_independent_from_planner is False
+    prompt, ledger = tags_ledger()
+    candidate = generation_candidate(0, "#000000", seed=INDEX_SEED)
+    report = make_report(
+        ledger,
+        candidate,
+        original_prompt=prompt,
+        independence_scope=scope,
+        planner_model=model,
+        verifier_model=model,
+    )
+    verdict = judge_candidate(job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report)
+    assert verdict.passed
+    assert verdict.verification is not None
+    provenance = verdict.verification.provenance.model_dump(mode="json")
+    assert (provenance["relation"], provenance["independence_scope"]) == (
+        "same_model",
+        "trust_all",
+    )
 
 
 def test_the_registered_2b_vlm_stays_selectable_by_configuration_only(project_root: Path) -> None:

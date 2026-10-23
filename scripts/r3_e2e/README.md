@@ -414,6 +414,7 @@ in order, and writes one evidence folder per case under `runs/<output_root>/<run
 Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it needs
 `--confirm-live` and the project `.venv`.
 
+- Unfrozen proposals (Batch C, decisions 459, 460): a plan file whose name contains `proposal-unfrozen`, or whose `registered_set` starts with that marker (case and leading blanks ignored), is refused `plan_unfrozen_proposal` before any other check, so a draft in `configs/evaluation/` can never run; the marker is removed only when the user registers the set ([note](../../docs/note/R3-job-set-proposals.md)).
 - Plan: `schema: r3-e2e-generation-plan/2` (a `/1` plan is refused `plan_schema_unsupported`),
   closed JSON keys, no source defaults (`output_root` under `runs/`, per-job and
   run deadlines, cancel grace, poll interval, inter-job cooldown, `gemini_success_budget`,

@@ -124,6 +124,9 @@ MAX_DEADLINE_SECONDS: Final = 7 * 86_400
 MAX_BUDGET: Final = 1_000
 # Protocol-bound: the job store's identifier limit (``generation_jobs._IDENTIFIER``).
 MAX_IDEMPOTENCY_KEY_CHARACTERS: Final = 128
+# Protocol-bound marker (decision 483 batch C): a job set the user has not approved carries it in
+# its file name and at the start of ``registered_set``; no plan reader accepts such a set.
+UNFROZEN_PROPOSAL_MARKER: Final = "proposal-unfrozen"
 _CASE_ID: Final = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _RUN_ID: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _PLAN_KEYS: Final = frozenset(
@@ -440,6 +443,8 @@ def _plan_names(raw: Mapping[str, Any]) -> tuple[str, str]:
         raise E2EError("plan_registered_set_invalid")
     if not isinstance(output_root, str) or not output_root.strip():
         raise E2EError("plan_output_root_invalid")
+    if registered_set.strip().casefold().startswith(UNFROZEN_PROPOSAL_MARKER):
+        raise E2EError("plan_unfrozen_proposal")
     return registered_set, output_root
 
 
@@ -545,6 +550,8 @@ def _plan_numbers(raw: Mapping[str, Any]) -> _PlanNumbers:
 def read_plan(paths: ProjectPaths, plan_path: Path) -> tuple[RunPlan, str]:
     """Read and validate a plan file under the project; return it with its SHA-256."""
 
+    if UNFROZEN_PROPOSAL_MARKER in plan_path.name.casefold():
+        raise E2EError("plan_unfrozen_proposal")
     try:
         target = paths.resolve(
             plan_path,

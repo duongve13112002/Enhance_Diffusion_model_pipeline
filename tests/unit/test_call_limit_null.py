@@ -1300,8 +1300,9 @@ RESOLVED_STACK_SHA256: dict[str, str] = {
     "claude-escalation": "41aea5a60124ec96bb67877c5af003dbc8d4d254794be557c334018e0546c691",
     "dev": "86abf48fa83fb374dad5722e3041b2e984de43049afe698ac6e272aec7c8faae",
     # R3-VAST-PREP (decisions 218, 430): the Qwen3.8-27B VLM selection, scope model and the 45 GB
-    # VLM budget moved this pin (a61ca420... is the pre-change digest).
-    "linux-h200": "073b9e012aa6afd9daea9d0461a9c087e3fbfef2309d2d3ac521b02463d9b555",
+    # VLM budget moved this pin (a61ca420... is the pre-change digest). Batch C (decision 483):
+    # scope trust_all replaces model (073b9e01... before).
+    "linux-h200": "ff55a5754ec50acce6c36a0a52f69eb562c3d6ad567b47f10d75b131e947a59e",
 }
 
 

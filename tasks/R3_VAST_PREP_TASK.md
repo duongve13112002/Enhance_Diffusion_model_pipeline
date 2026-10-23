@@ -85,3 +85,76 @@ Gap G3: `independence_scope: model` with one 27B model leaves every verifier rea
 ## Cleanup
 
 Scratch `.tmp/r3-vast-prep/` removed at handoff. Nothing running. No git write.
+
+# Batch C, Step 0 (waiting for PM approval)
+
+Branch `r3-vast-prep-20261023` @ `93143ae0`. Requirements: R-261, R-169. Decisions 417, 459, 460, 475, 481, 483 (user: "đề xuất bạn ok đó nha" = option A). State: STEP 0; only this file is edited; no network, Vast, download or paid call; no job set frozen or registered.
+
+## Unknowns (ranked)
+
+1. Does `same_model` reach the report and the job records? `verification_contracts.py:349-370,547` and `visual_verifier.py:550` define it; `automatic_review.py` and `reviewed_ledger.py` use `relation`, but the path to the round report and the per-job record is not yet traced.
+2. Where is the judge-vs-user agreement computed (R-261 >= 85%)? If no code reports it, that is a gap to write down, not to build.
+3. Decision 340 rules for the job-set drafts (`infor.txt` prose, no hints): which text I may draw from without copying user evidence.
+4. FP8 (item 4): `model_artifacts.py` registers only GGUF identities and no per-file hashes exist (gap G8), so I expect registry or adapter code; the item then stops at a plan.
+5. Warm pool (item 5): extent of what exists (grep count 0 in the kit, G6).
+
+## Plan (after approval)
+
+1. Set `trust_all` in `configs/linux-h200.yaml`; trace and test the `same_model` label in the report and the job record; write the agreement rule (below 85% -> a verifier from a different model, option B, not built) in the round-plan note. This reverses the Batch A G3 choice (`model`), so the Batch A tests and pins that assume `model` are updated.
+2. Three drafts of 30 jobs under `configs/evaluation/`, marked `unfrozen` and `proposal`, not registered; the existing 5- and 3-job plans stay untouched.
+3. Kit steps in `configs/vast/l40s-host.json` for the 3 flows and requalification rows 5 and 6, linking the runbook; kit tests prove the schema; the `deadline_minutes` 360 vs 574 gap stays reported.
+4. FP8: profile or overlay only if that suffices, else a plan and STOP.
+5. Warm pool: analysis note only.
+
+## Batch C progress (PM go received; superseded by "Batch C result" below)
+
+PM answers: update the Batch A tests in this batch (name decision 483 as the cause of each re-pin); trace the agreement metric first and write a gap entry if missing (no build); drafts live beside the existing plans, marker `proposal-unfrozen` in file name and content, runner refusal test; FP8 and warm pool as planned; focused tests at `-n 2` through the slot limiter; Ruff once; mypy and 3 mutants only if `src` changes.
+
+Done so far (DO NOT REPEAT):
+1. `configs/linux-h200.yaml` `independence_scope: trust_all` (comment cites 483 and the 85% rule); `configs/README.md` line 14 updated. Re-pinned for decision 483: `test_auto_reference_off_golden.py` (f9f69447...), `test_vlm_provider_neutral.py` (bare f9f69447..., arm412 693311da...), `test_call_limit_null.py` (ff55a575...), `test_claude_config.py` (all profiles `trust_all`), `test_h200_profile.py` (old `model` test replaced; new test `test_the_same_model_label_reaches_the_edit_and_generation_records`). Label path traced and already persisted: `VerificationProvenance.relation` is derived from identities (`verification_contracts.py:488-506`), `is_independent_from_planner` is False for `same_model` even under `trust_all` (`:537-549`), the edit disposition carries `verifier_relation` (`automatic_review.py:694`, test `test_verifier_relation_is_recorded_for_every_independence_scope`), the generation report carries `GenerationVerificationProvenance.relation` (`visual_verifier.py:549-550`).
+2. Agreement metric TRACED: it EXISTS as `scripts/r3_a0/agreement.py` (per requirement, per image intent_met, quality; exact Clopper-Pearson; verdict `meets`/`below`/`undetermined` vs `--target`; test `test_r3_a0_scripts.py:729+`; used in R3-PHASE-A0 on 16 images, 84/94 = 0.894 requirements, intent 11/15 = 0.733, both `undetermined`). Gap (for the next batch, first item): it is bound to the A0 rubric (`rubric-v1.json` images, label keys `a|image|index`), the judge rows come from `vlm_judge_reader.py` (managed Qwen 2B on 16 images), the output has no `relation`/`same_model` field, and no step or input feeds it the round's job sets or the 27B judge. Next batch: (a) a round rubric generated from the registered sets, (b) judge rows from the H200 27B run with the verifier relation copied into the report, (c) tests: label/judge pairing, unsure exclusion, below-target verdict names option B.
+3. Runner refusal: `scripts/r3_e2e/run_generation_e2e.py` `UNFROZEN_PROPOSAL_MARKER` (`plan_unfrozen_proposal`) in `_plan_names` (content) and `read_plan` (file name). Tests in `test_r3_e2e_generation_driver.py` (refusal by name, by content, renamed file, case/blank variants, 30 jobs x nine categories per set, edit digests zero). Four files written in `configs/evaluation/`: `r3-e2e-{generation,edit,generate-edit}-plan.proposal-unfrozen.json` (30 cases each) and `r3-e2e-generate-edit-followups.proposal-unfrozen.json` (30 follow-up edit prompts, no reader). Generator script is scratch (`.tmp/batch-c/make_sets.py`).
+4. Focused run before the kit work: 1249 passed, 1 failed (`test_call_limit_null` pin, since re-pinned, not rerun).
+
+Findings that shape item 3 (kit):
+- Kit steps are `plan`-phase entries; `requires_files` missing -> `not_run: missing_input`, so steps that need operator-supplied files stay inert. Placeholders come from `inputs`/`prompts` keys (any key allowed). The deadline guard (360 min) would mark later steps `not_run: deadline`.
+- The derived kit profile comes from `dev.yaml` (`generation_pipeline.enabled: false`, evidence bound to `runs/r3-gpu/...` paths that do not exist on a fresh host). The flow driver needs a flow runtime profile, a preflight profile (`configs/preflight/*.yaml`, `enabled: true`) and a running listener (the driver starts none; arm C also needs `correction-serve`). The kit has no listener lifecycle for flows (gap).
+- WP10 VLM requalification needs stored job/authorization/verifier dirs from earlier runs, so it cannot be a kit step (gap: user/PM-run).
+- Row 7b (FLUX global edit) needs the listener `flux_global_edit.mode: qualification` set by hand in the profile (gap).
+
+## Batch C result (state: DONE, uncommitted; the PM commits)
+
+| Item | Result |
+|---|---|
+| 1. Decision 483 | DONE. `trust_all` in `configs/linux-h200.yaml`; `same_model` reaches the generation provenance, the edit disposition and the provenance dump (test `test_the_same_model_label_reaches_the_edit_and_generation_records`). Agreement rule and gap entry G14: [round plan s7](../docs/note/R3-vast-round-plan.md). Metric exists (`scripts/r3_a0/agreement.py`), so nothing built; the wiring is the first item of the next batch (decision 475) |
+| 2. Job sets | DRAFTED, not registered: four `*.proposal-unfrozen.json` files, assumptions and four user questions in [R3-job-set-proposals](../docs/note/R3-job-set-proposals.md); the runner refuses them (`plan_unfrozen_proposal`, name and content) |
+| 3. Kit | DONE, inert until inputs exist: `requal-{flux,qwen,qwen-2048,sdxl}-images-edit` (new `scripts/vast/with_source_digest.sh`), `flow-generation`, `flow-edit`, `flow-generate-edit`, in both `l40s-host.json` and `rtx5090-host.json`. Kit total 256 -> 420 min; `session.deadline_minutes` stays 360 (PM decision pending user review: raise it or use two rentals). Not covered: FLUX/Qwen HTTP rows (rebind steps), row 7b, WP10 VLM requalification, the listener lifecycle and flow runtime profiles (G1, G12), the follow-up half of generate+edit (G13) |
+| 4. FP8 | STOPPED at the plan ([round plan s8](../docs/note/R3-vast-round-plan.md)): a profile route exists (`vision.served_model`), but the arm needs a hash closure (one hub read), a kit VLM serve script and step, and a user answer on what `fp8` means. Correction to G8: the registry is not the only route |
+| 5. Warm pool | ANALYSED, not built ([round plan s9](../docs/note/R3-vast-round-plan.md)): the code and the H200 example exist; missing are the host files, the L40S profile, the kit entry and the measurement. Decision 399 raised the budget the brief quotes from 388 (24 GiB RAM, 6 CPU); decision 400 gives the L40S the same pool |
+
+Checks (all on this worktree, CPU, `-n 2` through the slot limiter):
+- Broad run before the last edits: 111 test files naming `linux-h200`, `vast`, `r3_e2e` or `run_generation_e2e`: 19569 passed, 47 skipped, 2 failed (`test_vast_host_runtime.py::test_the_embedding_plan_steps_take_the_rendered_embedding_service_profile` for both host files: the flow steps read their own `--config`; test updated).
+- Rerun after the fixes and the Ruff edits (`test_vast_host_runtime`, `test_vast_host`, `test_vast_kit`, `test_r3_e2e_generation_driver`, `test_h200_profile`, `test_claude_config`, `test_vlm_provider_neutral`): 864 passed, 4 skipped.
+- Ruff: the first run found 9 findings (1 import order, 2 unused `noqa`, 5 line length, 2 files to format); fixed, then `ruff format --check` printed `10 files already formatted` and `ruff check` printed `All checks passed!`.
+- Mutants (scratch copy `.tmp/batch-c/mut`, not tracked): M1 `startswith` to `endswith` on the content marker, M2 drop `.strip()`, M3 drop `casefold()` on the file name, M4 invert the name check. M1 and M2 were killed. M3 and M4 survived the first test set (the content marker masked the name check), so `test_the_unfrozen_marker_in_a_file_name_alone_refuses_without_case_and_a_plain_name_reads` was added; both are killed now. Mutants ran against the script only, since `src` is unchanged.
+- `not_run`: mypy (no `src` change; `scripts/` is outside its scope); the Windows-skipped Linux tests (`test_batch_c_images_edit_wrapper_appends_the_digest_of_the_staged_source` needs bash and `sha256sum`, so Ubuntu CI runs it); any live, host, GPU or paid check.
+
+Configuration audit (Batch C):
+
+| Value | Where it lives | Example/profile | Override test | Refusal test | Class |
+|---|---|---|---|---|---|
+| `verification.independence_scope` | `configs/linux-h200.yaml` | `trust_all` | `test_one_27b_model_planning_and_verifying_is_same_model_and_trusted_by_decision_483` | existing scope validation (missing scope refused, unchanged) | configurable |
+| Images-edit route ids, seed, strength, rounds, poll, prompt | host profiles, `prompts` | both host JSON files | `test_batch_c_steps_format_completely_and_name_routes_the_dev_profile_declares` | the step formatter refuses an unknown placeholder (existing `test_command_placeholders_are_filled_and_unknown_ones_fail`) | configurable |
+| Flow plans, flow profiles, preflight, client | host profiles, `prompts` | both host JSON files | `test_the_embedding_plan_steps_take_the_rendered_embedding_service_profile` | `test_batch_c_flow_steps_are_not_run_until_the_operator_supplies_the_inputs` (`not_run: missing_input`) | configurable |
+| Step minutes, timeouts, `heavy` label | host profiles | both host JSON files | `test_step_schedule_is_cumulative_and_reports_the_overrun_of_the_six_hour_budget` | existing step-spec validation | configurable |
+| Marker `proposal-unfrozen` | `run_generation_e2e.py` | none | the name and content refusal tests | `plan_unfrozen_proposal` | protocol-bound (a safety guard against running an unapproved set) |
+| Job-set contents, `n`, deadlines, cooldown | `*.proposal-unfrozen.json` | the drafts | n/a (unfrozen drafts) | refused by the runner | configurable, awaiting the user |
+| Pins in the five re-pinned tests | tests | n/a | n/a | n/a | test-only (cause: decision 483) |
+
+Handoff labels: **Current status** Batch C done and uncommitted. **What was already done** items 1-5 above. **What the next agent must do** wire the agreement metric (G14), add the HTTP rebind steps and the flow listener and profiles (G1, G12), the follow-up runner (G13); the user answers the job-set, deadline and FP8 questions. **What must not be repeated** the agreement-metric trace, the warm-pool and FP8 analysis, and the kit inert-step design.
+
+Scratch `.tmp/batch-c/` removed at handoff. Nothing running. No git write.
+
+## Configuration impact
+
+Affected: `verification.independence_scope` (profile value), the kit step list and `session.deadline_minutes` (kit JSON), the job-set files (data), the report label (no new field expected). Each needs a non-default override test and a refusal test (missing scope refused; kit step with a bad reference refused). A new schema field would be reported, not added in source.

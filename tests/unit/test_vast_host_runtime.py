@@ -1843,13 +1843,22 @@ def test_the_embedding_plan_steps_take_the_rendered_embedding_service_profile(
 
     profile, context = _context_for(name, tmp_path)
     embedding_steps = {"plan-embedding-verify", "plan-embedding-smoke"}
+    # Batch C: each flow run reads its own operator-supplied flow profile (the derived profile
+    # keeps the generation pipeline off), named by a profile prompt, never by `{config}`.
+    flow_profiles = {
+        "flow-generation": "flow_generation_config",
+        "flow-edit": "flow_edit_config",
+        "flow-generate-edit": "flow_generate_edit_config",
+    }
     seen = set()
     for step in profile.steps:
         tokens = vast_host.format_command(step.command, context)
         if "--config" not in tokens:
             continue
         value = tokens[tokens.index("--config") + 1]
-        if step.step_id in embedding_steps:
+        if step.step_id in flow_profiles:
+            assert value == profile.prompts[flow_profiles[step.step_id]] != context["config"]
+        elif step.step_id in embedding_steps:
             seen.add(step.step_id)
             assert value == context["embedding_config"] != context["config"]
         elif "embedding" in step.step_id:
