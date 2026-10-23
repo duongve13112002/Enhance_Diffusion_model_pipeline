@@ -407,7 +407,8 @@ FLUX2_KLEIN_MAX_REFERENCE_IMAGES = 4
 # ``QWEN21_MAX_CONDITION_IMAGES`` (ten, no SOURCE) and the wire bounds of the reference
 # list are defined in ``reference_generation`` and imported above (``config`` imports that
 # module's clients, so the constants cannot live here without a cycle). The FLUX.2 Klein
-# reference limit has no source constant: it is the listener setting (decision 229).
+# operating limit is the listener setting (decision 229); the constant above is only the
+# documented ceiling that setting may not exceed.
 # Artifact-bound WeeLLM Git commit: upstream main HEAD committed 2026-10-01, selected by
 # R3 user decision 158 (N031 decision-158 addendum); it replaces the R2 pin de0fa799329d.
 WEELLM_REVISION = "f9330d1edf9c93424ba156b278245f153abd6cf7"

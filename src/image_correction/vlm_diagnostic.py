@@ -59,7 +59,7 @@ from image_correction.gemini_flash_lite_planner import GEMINI_PLANNER_RUNTIME_RE
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.observation_audit import (
-    OBSERVATION_AUDIT_REVISION,
+    OBSERVATION_AUDIT_OBSERVE_REVISION,
     parse_observations,
     render_observation_prompt,
 )
@@ -1643,7 +1643,7 @@ def audit_stage(
     original_prompt: str,
     source: InlineImageAttachment,
 ) -> tuple[VlmStageRequest, StageValidator]:
-    """Render the observation-first audit verdict call (OBSERVATION_AUDIT_V01)."""
+    """Render the observation-first audit verdict call (OBSERVATION_AUDIT_OBSERVE_V02)."""
 
     manifest = ImageManifestEntry(
         label=source.label,
@@ -1658,7 +1658,7 @@ def audit_stage(
     request = VlmStageRequest.build(
         stage_role="audit",
         stage_name=prompt.stage,
-        prompt_revision=OBSERVATION_AUDIT_REVISION,
+        prompt_revision=OBSERVATION_AUDIT_OBSERVE_REVISION,
         system_text=prompt.system_text,
         user_text=prompt.user_text,
         images=(source,),

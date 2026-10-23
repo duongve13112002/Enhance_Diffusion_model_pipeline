@@ -931,6 +931,35 @@ def test_native_pipeline_receives_exact_mask_strength_and_batch(project_tmp: Pat
     assert [mask.getpixel((0, 0)) for mask in call["mask_image"]] == [255, 0]
     assert all(result.provenance.client_postprocessing == "none" for result in results)
     assert all(result.provenance.raw_candidate_retained for result in results)
+    # 0.8 at 4 steps is inert: the whole schedule runs from pure noise.
+    for result in results:
+        schedule = result.provenance.denoise_schedule
+        assert schedule is not None
+        assert (schedule.requested_strength, schedule.inference_steps) == (0.8, 4)
+        assert (schedule.start_step, schedule.executed_steps) == (0, 4)
+        assert schedule.effective_strength == 1.0
+
+
+def test_denoise_schedule_follows_a_non_default_strength_override(project_tmp: Path) -> None:
+    pipeline = NativePipeline()
+    backend = Flux2KleinNativeMaskBackend(
+        backend_config(project_tmp), pipeline_loader=lambda _config: (pipeline, _flux_torch())
+    )
+    item = Flux2RawInferenceItem(
+        prompt="change the masked region",
+        source=Image.new("RGB", (16, 16), (1, 2, 3)),
+        mask=Image.new("L", (16, 16), 255),
+        seed=1,
+        strength=0.5,
+    )
+
+    backend.infer_raw_batch((item,))
+
+    assert pipeline.calls[0]["strength"] == 0.5
+    schedule = backend._denoise_schedule
+    assert schedule is not None
+    assert (schedule.start_step, schedule.executed_steps) == (2, 2)
+    assert schedule.effective_strength == 0.5
 
 
 def test_backend_rejects_second_call_before_reusing_weellm_pipeline(project_tmp: Path) -> None:
