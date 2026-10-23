@@ -562,6 +562,8 @@ editor:
       reference_max_aspect_error: 0.02
       inference_steps: 4
       guidance_scale: 8.0
+      # At 4 steps every strength in (0.75, 1.0] runs all 4 steps from pure noise (the
+      # pipeline starts at step int(4 - 4 * strength)); the job record shows `denoise_schedule`.
       strength: 0.8
       enable_model_cpu_offload: false
       enable_vae_tiling: true
