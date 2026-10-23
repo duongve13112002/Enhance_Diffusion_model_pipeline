@@ -54,7 +54,12 @@ from image_correction.vlm_arm import (
 
 FALLBACKS = {"per_request", "failure_rate_window"}
 # An independent literal: the roles that take the arm's label and the arm window.
-ARM_ROLES = ("merged_vlm_primary", "verification_primary", "concept_select_primary")
+ARM_ROLES = (
+    "merged_vlm_primary",
+    "verification_primary",
+    "concept_select_primary",
+    "reference_verify_primary",  # R3-REFVERIFY-B: the reference verifier shares the arm's label
+)
 
 
 def test_the_names_of_the_new_role_and_label_are_the_documented_ones() -> None:

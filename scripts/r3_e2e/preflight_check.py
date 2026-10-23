@@ -211,6 +211,11 @@ CALLED_OUTCOMES: Final = (PICKED, PICKED_NONE, PICK_AMBIGUOUS)
 LOSS: Final = "loss"
 DELIBERATE: Final = "deliberate"
 
+# Protocol-bound: the allocation outcomes the reference verification writes (`AllocationOutcome`).
+VERIFIER_DROP_OUTCOMES: Final = frozenset(
+    {"dropped_reference_conflict", "dropped_reference_off_concept"}
+)
+
 # Protocol-bound: every non-`sent` allocation outcome of `generation_references.py` (the
 # `AllocationOutcome` literal, lines 74-96) with its class. `loss` always FAILs unless the store
 # proves the asset unusable; `deliberate` is allowed only with its recorded reason
@@ -515,9 +520,26 @@ def _proof_cap(record: Mapping[str, Any], trim: Mapping[str, Any], assets: froze
 def _proof_keyword_limit(
     record: Mapping[str, Any], trim: Mapping[str, Any], assets: frozenset[str]
 ) -> bool:
-    # An extra is recorded with this outcome only when its keyword's top was sent
-    # (`generation_references.py:903-908`), so at least one reference was sent.
-    return len(trim["sent"]) >= 1
+    # An extra is recorded with this outcome only when its keyword's top was allocated
+    # (`generation_references.py:903-908`). The top is then either sent or, once the reference
+    # verification dropped it (decision 477, also with no refill): then nothing of that keyword is
+    # sent, and the proof is that the same keyword carries a verifier drop.
+    if len(trim["sent"]) >= 1:
+        return True
+    dropped = trim["dropped"]
+    verifier_dropped = {
+        item.get("keyword_id")
+        for item in dropped
+        if isinstance(item, Mapping) and item.get("outcome") in VERIFIER_DROP_OUTCOMES
+    }
+    limited = {
+        item.get("keyword_id")
+        for item in dropped
+        if isinstance(item, Mapping)
+        and item.get("outcome") == "dropped_by_keyword_limit"
+        and item.get("reference_asset_id") in assets
+    }
+    return bool(limited) and limited <= verifier_dropped
 
 
 def _proof_cloud(
@@ -680,6 +702,34 @@ def _output_size_source_problem(
     ):
         return "source_is_not_the_first_sent_reference"
     return None
+
+
+def _refill_replacements(record: Mapping[str, Any], sent: set[str]) -> dict[str, str]:
+    """Replaced asset -> the sent asset that took its place, from the verification's refill rows.
+
+    Only a chain of verified steps that ends in the sent list counts (a candidate dropped again
+    is replaced by the next one); a malformed or absent row yields nothing, so the caller still
+    fails the unexplained absence."""
+
+    verification = record.get("reference_verification")
+    rows = verification.get("refills") if isinstance(verification, Mapping) else None
+    if not isinstance(rows, list):
+        return {}
+    step: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, Mapping) or row.get("status") != "verified":
+            continue
+        old, new = row.get("replaces_asset_id"), row.get("candidate_asset_id")
+        if isinstance(old, str) and isinstance(new, str) and old != new:
+            step[old] = new
+    found: dict[str, str] = {}
+    for old in step:
+        current, hops = old, 0
+        while current in step and current not in sent and hops <= len(step):
+            current, hops = step[current], hops + 1
+        if current in sent and current != old:
+            found[old] = current
+    return found
 
 
 def check_references(
@@ -1695,7 +1745,16 @@ def check_route_a(
             raise _CheckError("field_invalid", field="retrieval.reference_trim.sent")
         sent = set(listed)
         if not bound <= sent:
-            raise _CheckError("bound_asset_not_sent", missing=sorted(bound - sent), **detail)
+            # The route-A rows are written at the freeze, before the reference verification. An
+            # asset the verifier dropped is excused only by an explicit refill row that replaced
+            # it with a sent asset (decision 477); any other absence stays a failure.
+            replaced = _refill_replacements(record, sent)
+            missing = sorted(bound - sent - set(replaced))
+            if missing:
+                raise _CheckError("bound_asset_not_sent", missing=missing, **detail)
+            detail["bound_asset_replacements"] = [
+                {"replaced": old, "by": replaced[old]} for old in sorted(bound - sent)
+            ]
     detail["keywords"] = [
         {
             "requirement_id": row.requirement_id,

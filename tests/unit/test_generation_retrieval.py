@@ -136,6 +136,9 @@ REFERENCE_VERIFICATION: dict[str, Any] = {
     "max_image_pixels": 4096 * 4096,
     "max_image_bytes": 65_536,
     "reply_excerpt_bytes": 512,
+    # The shared fixture is the 286b baseline (no refill); the refill tests set their own value.
+    "provider_id": "local",
+    "max_refills_per_concept": 0,
 }
 
 

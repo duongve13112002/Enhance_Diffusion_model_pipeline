@@ -18,6 +18,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from image_correction.claude_settings import LEGACY_ARM_GRANTS
 from image_correction.config import (
     GenerationConceptSelectionSettings,
     GenerationRetrievalSettings,
@@ -476,7 +477,9 @@ def test_route_a_books_into_the_window_the_profile_declares(decision: str) -> No
     # declares one window and the stage must name that same window.
     raw = edited("claude.escalation.primary_vlm_arm.authorizing_decision", decision)
     raw = edited("claude.escalation.primary_vlm_arm.max_window_calls", 60, raw)
-    raw = edited("claude.escalation.primary_vlm_arm.granted_roles", list(ARM_ROLES), raw)
+    # A pre-registered window's grants are fixed (439 also grants the reference verifier's role).
+    roles = list(LEGACY_ARM_GRANTS.get(decision, ARM_ROLES))
+    raw = edited("claude.escalation.primary_vlm_arm.granted_roles", roles, raw)
     raw = edited("generation_pipeline.retrieval.concept_selection.window_key", decision, raw)
     if decision not in PINNED_LEGACY_WINDOWS:
         # The frozen overlays spell ``claude-api``; only a pinned window may carry it (decision

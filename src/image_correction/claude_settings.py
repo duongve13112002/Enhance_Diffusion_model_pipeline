@@ -83,6 +83,7 @@ ClaudeCallRole = Literal[
     "merged_vlm_primary",
     "verification_primary",
     "concept_select_primary",
+    "reference_verify_primary",
 ]
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
@@ -94,6 +95,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "merged_vlm_primary",
     "verification_primary",
     "concept_select_primary",
+    "reference_verify_primary",
 )
 ClaudeEscalationTrigger = Literal[
     "per_request", "failure_rate_window", "primary_count_route", "primary_vlm_route"
@@ -123,10 +125,15 @@ CLAUDE_PRIMARY_VERIFY_ROLE: Final = "verification_primary"
 # role it has no profile switch of its own (the arm switch enables it) and takes the arm's label
 # and window; the generation profile's ``concept_selection`` block decides whether it is ever used.
 CLAUDE_CONCEPT_SELECT_ROLE: Final = "concept_select_primary"
+# R3-REFVERIFY-B (decisions 454, 457, 477): the reference verifier's Claude calls. Its own role, so
+# the arm verifier's ``ledger_calls`` (role ``verification_primary``) never counts them and the
+# client does not treat the images as spatial evidence (an EXIF-rotated reference is transposed).
+CLAUDE_REFERENCE_VERIFY_ROLE: Final = "reference_verify_primary"
 CLAUDE_ARM_ROLES: Final = (
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VERIFY_ROLE,
     CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_REFERENCE_VERIFY_ROLE,
 )
 
 
@@ -138,20 +145,32 @@ CLAUDE_ARM_ROLES: Final = (
 # tasks/DECISIONS_INDEX.md (412, 423, 429, 439, 451); the committed overlays keep those numbers.
 # Which arm roles may book a window is the profile's ``primary_vlm_arm.granted_roles`` (a spend
 # authorization the administrator writes down; the ledger refuses a role the window does not grant).
-ClaudeArmRole = Literal["merged_vlm_primary", "verification_primary", "concept_select_primary"]
+ClaudeArmRole = Literal[
+    "merged_vlm_primary",
+    "verification_primary",
+    "concept_select_primary",
+    "reference_verify_primary",
+]
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
 CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
 # Artifact-bound: the committed overlays of windows 412, 429, 439 and 451 are byte-pinned and carry
 # no ``granted_roles`` key, so these four decisions resolve to the grants they had before the
 # grant became a profile value (the merged call and the generation verification in every window,
-# the route-A concept pick in 439 and 451). No other decision has a default; a new window lists
+# the route-A concept pick in 439 and 451). Window 439 also grants the reference verification
+# (decision 477 and the PM reading of decision 443: the same feature, under the same 439
+# ceiling); 412, 429 and 451 are unchanged. No other decision has a default; a new window lists
 # its roles.
 LEGACY_ARM_GRANTS: Final[Mapping[str, tuple[ClaudeArmRole, ...]]] = MappingProxyType(
     {
         "412": ("merged_vlm_primary", "verification_primary"),
         "429": ("merged_vlm_primary", "verification_primary"),
-        "439": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
+        "439": (
+            "merged_vlm_primary",
+            "verification_primary",
+            "concept_select_primary",
+            "reference_verify_primary",
+        ),
         "451": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
     }
 )

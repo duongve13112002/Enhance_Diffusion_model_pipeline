@@ -164,10 +164,12 @@ from image_correction.generation_reference_verification import (
     ReferenceVerificationResult,
     apply_reference_verdicts,
     is_verification_of,
+    recorded_provider_id,
 )
 from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
+    GenerationRefillCandidate,
     frozen_bundle_withheld,
     reference_trim_of,
 )
@@ -954,9 +956,11 @@ class GenerationStages(Protocol):
         plan: PlanOutcome,
         bundle: GenerationReferenceBundle,
         images: Mapping[str, bytes],
+        reserve: Sequence[GenerationRefillCandidate] = (),
     ) -> ReferenceVerificationResult:
         """R3-REF-VERIFY: the VLM check of the retrieved references against the original
-        request. Blocking; the orchestrator runs it in a thread under the heavy slot."""
+        request. Blocking; the orchestrator runs it in a thread under the heavy slot.
+        ``reserve`` holds the approved refill candidates (decision 477)."""
         ...
 
     async def prepare_prompt(
@@ -3796,7 +3800,12 @@ class GenerationPipelineService:
         # R3-REF-VERIFY: only the verified bundle is stored, so resume reuses it. The service
         # reply stays as received (digest-bound); correction reuses it only when every member
         # is a kept reference (``_frozen_withheld``).
-        bundle = await self._verify_references(run, plan, bundle, outcome.images)
+        # The refill candidates' bytes join the retrieved images; only a sent reference is stored.
+        images = {
+            **outcome.images,
+            **{item.reference.blob_id: item.data for item in outcome.reserve},
+        }
+        bundle = await self._verify_references(run, plan, bundle, images, outcome.reserve)
         run.caps.update(bundle.cap_reasons)
         document = bundle.model_dump_json().encode("utf-8")
         await self._db(
@@ -3822,7 +3831,7 @@ class GenerationPipelineService:
                 run.job_id,
                 "reference",
                 record.roster_index - 1,
-                outcome.images[record.blob_id],
+                images[record.blob_id],
                 media_type=record.media_type,
                 purge_at=bundle.expires_at,
             )
@@ -3846,7 +3855,7 @@ class GenerationPipelineService:
             }
         # Only the kept references go on: enhancement, generation, acceptance and correction
         # never see a reference the verification dropped (R3-REF-VERIFY).
-        return bundle, {item.blob_id: outcome.images[item.blob_id] for item in bundle.references}
+        return bundle, {item.blob_id: images[item.blob_id] for item in bundle.references}
 
     async def _verify_references(
         self,
@@ -3854,6 +3863,7 @@ class GenerationPipelineService:
         plan: PlanOutcome,
         bundle: GenerationReferenceBundle,
         images: Mapping[str, bytes],
+        reserve: Sequence[GenerationRefillCandidate] = (),
     ) -> GenerationReferenceBundle:
         """The VLM check of the retrieved references (R3-REF-VERIFY, R-250), once per job.
 
@@ -3880,7 +3890,8 @@ class GenerationPipelineService:
                 "reference_verification",
                 settings.timeout_seconds,
                 lambda: self._blocking(
-                    stop, lambda: stages.verify_references(context, plan, bundle, images)
+                    stop,
+                    lambda: stages.verify_references(context, plan, bundle, images, reserve),
                 ),
                 heavy=True,
             )
@@ -3900,7 +3911,14 @@ class GenerationPipelineService:
             if (
                 record is not None
                 and result.status == record.status
-                and is_verification_of(bundle, result.bundle, template_id=settings.template_id)
+                and is_verification_of(
+                    bundle,
+                    result.bundle,
+                    template_id=settings.template_id,
+                    reserve=reserve,
+                    max_refills=settings.max_refills_per_concept,
+                    provider_id=recorded_provider_id(settings),
+                )
             ):
                 run.record["reference_verification"] = result.evidence
                 return result.bundle
@@ -3914,6 +3932,8 @@ class GenerationPipelineService:
             vlm_model=None,
             calls=0,
             reply_sha256s=(),
+            max_refills=settings.max_refills_per_concept,
+            provider_id=recorded_provider_id(settings),
         )
         run.record["reference_verification"] = ReferenceVerificationResult(
             verified, "unavailable", failure

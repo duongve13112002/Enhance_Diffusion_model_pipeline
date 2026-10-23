@@ -16,8 +16,11 @@ model) makes the whole verification ``unavailable``: no reference is sent, every
 ``dropped_reference_unverified`` and the job carries the cap
 ``reference_verification_unavailable`` (decision 286a). A ``drop_*`` or ``unknown``
 verdict in a valid reply removes only that reference, with its own outcome, and is not a
-cap (R-225, decision 286c); a dropped reference is never refilled (286b). Nothing here
-matches words: the judgement is the VLM's (decision 282g, R-050).
+cap (R-225, decision 286c). A dropped reference is refilled only under decision 477 (replacing
+the 286b rule): by the next approved same-keyword extra, at most ``max_refills_per_concept``
+times per keyword, each candidate verified by its own counted call before it is sent, and never
+after a first-round failure. Nothing here matches words: the judgement is the VLM's (decision
+282g, R-050).
 
 The template is code-owned (its digest is recorded); request and ledger text are user
 data and travel only inside the JSON payload. Wire ids are ``R`` + the retrieved roster
@@ -40,10 +43,15 @@ from image_correction.config import GenerationReferenceVerificationSettings
 from image_correction.generation_references import (
     MAX_VERDICT_REASON_CHARACTERS,
     REFERENCE_VERIFICATION_UNAVAILABLE,
+    REFILL_NONE_AVAILABLE,
+    REFILL_VERIFICATION_UNAVAILABLE,
     VERIFICATION_DROP_OUTCOMES,
     GenerationReferenceBundle,
     GenerationReferenceError,
+    GenerationReferenceRecord,
     GenerationReferenceVerificationRecord,
+    GenerationRefillCandidate,
+    RefillStatus,
     build_generation_bundle,
 )
 from image_correction.image_headers import read_encoded_image_header
@@ -162,6 +170,8 @@ class VerifierReply:
     model: str
     # What the client sent per image (original and transfer size and sha256); empty when none.
     image_transfers: tuple[Mapping[str, Any], ...] = ()
+    # The provider's own id of the call (the ledger id of a Claude call); None when it has none.
+    call_id: str | None = None
 
     def __repr__(self) -> str:
         return f"VerifierReply(sha256={self.sha256!r}, content=<redacted>)"
@@ -171,18 +181,21 @@ class ReferenceVerifierError(RuntimeError):
     """A verification call failed; ``reply_sha256s`` keeps the replies it had received
     (the verification binds only the last one). ``capture`` is what a capturing client wrapper
     saw of the failed call (a provider whose client discards the reply; ``None`` when the
-    provider keeps none), for the failure evidence only."""
+    provider keeps none), for the failure evidence only. ``call_id`` is the provider's own id of
+    the failed call when it made one."""
 
     def __init__(
         self,
         code: str,
         reply_sha256s: Sequence[str] = (),
         capture: ObservedReply | None = None,
+        call_id: str | None = None,
     ) -> None:
         super().__init__(code)
         self.code = code
         self.reply_sha256s = tuple(reply_sha256s)
         self.capture = capture
+        self.call_id = call_id
 
 
 class ReferenceVerifyCallable(Protocol):
@@ -243,6 +256,34 @@ def qwen_reference_verifier(
 
 
 @dataclass(frozen=True, slots=True)
+class RefillResult:
+    """The outcome of one refill step before it is applied (decision 477).
+
+    ``replaces_record_id`` is the verifier-dropped reference of ``keyword_id`` the step refills;
+    ``candidate_record_id`` the approved extra tried for it (None: none was left); ``reference_id``
+    the wire id the VLM saw; ``verdict`` and ``reason`` its answer; ``call`` the ordinal of the
+    call, ``call_id`` the provider's id of it and ``failure`` the closed code of a failed call.
+    """
+
+    keyword_id: str
+    replaces_record_id: str
+    status: RefillStatus
+    candidate_record_id: str | None = None
+    reference_id: str | None = None
+    verdict: str | None = None
+    reason: str | None = None
+    call: int | None = None
+    call_id: str | None = None
+    failure: str | None = None
+
+
+def recorded_provider_id(settings: GenerationReferenceVerificationSettings) -> str | None:
+    """The provider the verification record names: none for the local one (digest-neutral)."""
+
+    return None if settings.provider_id == "local" else settings.provider_id
+
+
+@dataclass(frozen=True, slots=True)
 class ReferenceVerificationResult:
     """The bundle to send (verified, or unchanged when nothing was checked)."""
 
@@ -282,6 +323,13 @@ class ReferenceVerificationResult:
                     if item.reason is not None
                 },
             }
+            if record.provider_id is not None:
+                summary["provider_id"] = record.provider_id
+            if record.max_refills:
+                summary["max_refills"] = record.max_refills
+            if record.refills:
+                # Decision 477: one row per refill step (a call id, a verdict or a closed failure).
+                summary["refills"] = [item.model_dump(mode="json") for item in record.refills]
         if self.reply_failure is not None:
             summary["reply_failure"] = self.reply_failure.model_dump(mode="json")
         return summary
@@ -299,12 +347,19 @@ def verify_generation_references(
     owner_run_id: str,
     remaining_seconds: Callable[[], float],
     cancelled: Callable[[], bool] = lambda: False,
+    reserve: Sequence[GenerationRefillCandidate] = (),
+    refusal: str | None = None,
 ) -> ReferenceVerificationResult:
     """Verify every reference ``bundle`` would send; return the bundle to freeze.
 
     Mode ``off`` and a bundle without references return the bundle unchanged. A bundle
     that already carries a verification is refused (it is verified once per job).
     ``bound_ledger_sha256`` is the keyword set's ledger digest (None refuses the binding).
+
+    Decision 477: after a valid first round, a dropped reference may be refilled by the next
+    approved ``reserve`` candidate of its keyword, at most ``max_refills_per_concept`` times per
+    keyword; each refill is one counted call with its own recorded outcome, and a first-round
+    failure refills nothing.
     """
 
     if settings.mode == "off":
@@ -316,7 +371,11 @@ def verify_generation_references(
     run = _Verification(
         bundle=bundle, settings=settings, template=reference_verify_template(settings.template_id)
     )
-    failure = _bind_request(bundle, request_text, ledger, bound_ledger_sha256)
+    # ``refusal`` is the provider's admission answer for this job (a Claude verifier refuses a job
+    # that forbids cloud use or is not in the arm manifest): no call, every reference unverified.
+    failure = refusal
+    if failure is None:
+        failure = _bind_request(bundle, request_text, ledger, bound_ledger_sha256)
     attachments: list[InlineImageAttachment] = []
     if failure is None:
         failure = _attachments(bundle, images, settings, attachments)
@@ -324,6 +383,16 @@ def verify_generation_references(
         failure = run.ask(
             verifier,
             attachments=attachments,
+            request_text=request_text,
+            ledger=ledger,
+            owner_run_id=owner_run_id,
+            remaining_seconds=remaining_seconds,
+            cancelled=cancelled,
+        )
+    if failure is None and settings.max_refills_per_concept > 0:
+        run.refill(
+            verifier,
+            reserve=reserve,
             request_text=request_text,
             ledger=ledger,
             owner_run_id=owner_run_id,
@@ -339,6 +408,10 @@ def verify_generation_references(
         vlm_model=run.model,
         calls=run.calls,
         reply_sha256s=tuple(run.reply_sha256s),
+        refills=tuple(run.refills),
+        reserve=reserve,
+        max_refills=settings.max_refills_per_concept,
+        provider_id=recorded_provider_id(settings),
     )
     return ReferenceVerificationResult(
         verified,
@@ -359,16 +432,29 @@ def apply_reference_verdicts(
     vlm_model: str | None,
     calls: int,
     reply_sha256s: tuple[str, ...],
+    refills: Sequence[RefillResult] = (),
+    reserve: Sequence[GenerationRefillCandidate] = (),
+    max_refills: int = 0,
+    provider_id: str | None = None,
 ) -> GenerationReferenceBundle:
     """Rebuild ``bundle`` with the verdicts applied (``None``: unavailable, drop all).
 
     Kept references are renumbered 1..N in their order; a dropped one leaves its keyword
     ``matched`` (its retrieval worked) and its allocation records the verdict. The digest
     is stamped by ``build_generation_bundle`` only.
+
+    ``refills`` (decision 477) are applied in order after the first round: a ``verified`` step
+    sends its ``reserve`` candidate when it answered ``keep`` (appended after the kept
+    references) or drops it with its own verdict, and joins the concept rows that governed the
+    reference it replaces; an ``unavailable`` or ``none_available`` step changes no allocation.
+    Anything the allowlist does not admit (a candidate outside the reserve, an image that is
+    already sent, a replaced reference that was not dropped) raises.
     """
 
     if (verdicts is None) == (failure is None):
         raise GenerationReferenceError("verdicts and a failure are exclusive")
+    if refills and verdicts is None:
+        raise GenerationReferenceError("an unavailable verification refills nothing")
     template = reference_verify_template(template_id)
     wire_ids = {_wire_id(item.roster_index) for item in bundle.references}
     if verdicts is not None and set(verdicts) != wire_ids:
@@ -399,9 +485,6 @@ def apply_reference_verdicts(
         for item in body["references"]
         if (item["reference_asset_id"], item["blob_id"]) not in outcome_of
     ]
-    body["references"] = [
-        {**item, "roster_index": index} for index, item in enumerate(kept, start=1)
-    ]
     body["allocations"] = [
         (
             {**item, "outcome": outcome_of[(item["reference_asset_id"], item["blob_id"])]}
@@ -410,6 +493,14 @@ def apply_reference_verdicts(
             else item
         )
         for item in body["allocations"]
+    ]
+    refill_rows, refill_verdicts, refilled = _apply_refills(
+        bundle, body, rows, refills, reserve, wire_ids
+    )
+    rows.extend(refill_verdicts)
+    kept.extend(refilled)
+    body["references"] = [
+        {**item, "roster_index": index} for index, item in enumerate(kept, start=1)
     ]
     body["status"] = "references" if kept else "text_only"
     caps = set(bundle.cap_reasons)
@@ -430,29 +521,193 @@ def apply_reference_verdicts(
             "calls": calls,
             "reply_sha256s": reply_sha256s,
             "verdicts": tuple(rows),
+            "provider_id": provider_id,
+            "max_refills": max_refills,
+            "refills": tuple(refill_rows),
         }
     )
     return build_generation_bundle(body)
 
 
+def _apply_refills(
+    bundle: GenerationReferenceBundle,
+    body: dict[str, Any],
+    rows: Sequence[Mapping[str, Any]],
+    refills: Sequence[RefillResult],
+    reserve: Sequence[GenerationRefillCandidate],
+    wire_ids: set[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Apply the refill steps to ``body`` (allocations and concept rows are edited in place).
+
+    Returns the refill rows, the verdict rows of the tried candidates and the references the
+    refill sends. The allowlist: a step replaces a reference of one keyword that was dropped by a
+    verdict (or by an earlier refill), a candidate comes from the reserve of that keyword, is
+    not an image that is already sent or tried, and keeps its own wire id.
+    """
+
+    if not refills:
+        return [], [], []
+    candidates = {(item.keyword_id, item.record_id): item for item in reserve}
+    # (keyword, record) -> (asset, blob, dropped by a verdict): the references a step may replace.
+    known: dict[tuple[str, str], tuple[str, str, bool]] = {}
+    verdict_of = {row["reference_id"]: row["verdict"] for row in rows}
+    for item in bundle.references:
+        if len(item.keyword_ids) == 1:
+            known[(item.keyword_ids[0], item.record_id)] = (
+                item.reference_asset_id,
+                item.blob_id,
+                verdict_of[_wire_id(item.roster_index)] != "keep",
+            )
+    used_assets = {item.reference_asset_id for item in bundle.references}
+    used_ids = set(wire_ids)
+    allocations = body["allocations"]
+    refill_rows: list[dict[str, Any]] = []
+    verdict_rows: list[dict[str, Any]] = []
+    sent: list[dict[str, Any]] = []
+    for step in refills:
+        replaced = known.get((step.keyword_id, step.replaces_record_id))
+        if replaced is None or not replaced[2]:
+            raise GenerationReferenceError("a refill replaces a dropped reference of its keyword")
+        known[(step.keyword_id, step.replaces_record_id)] = (replaced[0], replaced[1], False)
+        row: dict[str, Any] = {
+            "keyword_id": step.keyword_id,
+            "replaces_record_id": step.replaces_record_id,
+            "replaces_asset_id": replaced[0],
+            "replaces_blob_id": replaced[1],
+            "status": step.status,
+            "candidate_record_id": step.candidate_record_id,
+            "candidate_asset_id": None,
+            "candidate_blob_id": None,
+            "reference_id": step.reference_id,
+            "verdict": step.verdict,
+            "call": step.call,
+            "call_id": step.call_id,
+            "failure": step.failure,
+            "drop_reason": {
+                "verified": None,
+                "unavailable": REFILL_VERIFICATION_UNAVAILABLE,
+                "none_available": REFILL_NONE_AVAILABLE,
+            }[step.status],
+        }
+        if step.status != "none_available":
+            candidate = candidates.get((step.keyword_id, step.candidate_record_id or ""))
+            if candidate is None:
+                raise GenerationReferenceError("a refill candidate is outside the reserve")
+            reference = candidate.reference
+            if reference.reference_asset_id in used_assets:
+                raise GenerationReferenceError(
+                    "a refill never repeats an image that is sent or tried"
+                )
+            if step.reference_id is None or step.reference_id in used_ids:
+                raise GenerationReferenceError("a refill candidate has its own wire id")
+            used_assets.add(reference.reference_asset_id)
+            used_ids.add(step.reference_id)
+            row["candidate_asset_id"] = reference.reference_asset_id
+            row["candidate_blob_id"] = reference.blob_id
+            if step.status == "verified":
+                if step.verdict not in VERDICTS or step.reason is None:
+                    raise GenerationReferenceError("a verified refill has a verdict and a reason")
+                verdict_rows.append(
+                    {
+                        "reference_id": step.reference_id,
+                        "reference_asset_id": reference.reference_asset_id,
+                        "blob_id": reference.blob_id,
+                        "verdict": step.verdict,
+                        "reason": step.reason,
+                    }
+                )
+                outcome = (
+                    "sent" if step.verdict == "keep" else VERIFICATION_DROP_OUTCOMES[step.verdict]
+                )
+                _set_outcome(allocations, step.keyword_id, step.candidate_record_id or "", outcome)
+                _bind_candidate(
+                    body, bundle, step.replaces_record_id, step.candidate_record_id or ""
+                )
+                known[(step.keyword_id, step.candidate_record_id or "")] = (
+                    reference.reference_asset_id,
+                    reference.blob_id,
+                    step.verdict != "keep",
+                )
+                if step.verdict == "keep":
+                    sent.append(reference.model_dump(mode="python"))
+        refill_rows.append(row)
+    return refill_rows, verdict_rows, sent
+
+
+def _set_outcome(
+    allocations: list[dict[str, Any]], keyword_id: str, record_id: str, outcome: str
+) -> None:
+    """Move a ``dropped_by_keyword_limit`` allocation to the outcome of its refill verdict."""
+
+    for item in allocations:
+        if item["keyword_id"] == keyword_id and item["record_id"] == record_id:
+            if item["outcome"] != "dropped_by_keyword_limit":
+                raise GenerationReferenceError("only a keyword-limit extra is refilled")
+            item["outcome"] = outcome
+            return
+    raise GenerationReferenceError("a refill candidate has no allocation")
+
+
+def _bind_candidate(
+    body: dict[str, Any], bundle: GenerationReferenceBundle, replaced: str, candidate: str
+) -> None:
+    """The candidate joins every concept row that governs the record it replaces.
+
+    Both the merged concept rows and the route-A rows list the records they govern, so a
+    refilled record needs the same owner as the one it replaces (a code-derived binding, never a
+    model output). With a merged record present, a replaced record that no row governs is
+    refused: the candidate would be unbound.
+    """
+
+    found = False
+    merged = body.get("merged_concepts")
+    containers: list[list[dict[str, Any]]] = [list(body.get("route_a") or ())]
+    if merged is not None:
+        containers.append(list(merged["rows"]))
+    for rows in containers:
+        for row in rows:
+            if replaced in row["bound"]:
+                found = True
+                row["bound"] = tuple(sorted({*row["bound"], candidate}))
+    if bundle.merged_concepts is not None and not found:
+        raise GenerationReferenceError("the reference a refill replaces has no governing concept")
+
+
 def is_verification_of(
-    retrieved: GenerationReferenceBundle, verified: GenerationReferenceBundle, *, template_id: str
+    retrieved: GenerationReferenceBundle,
+    verified: GenerationReferenceBundle,
+    *,
+    template_id: str,
+    reserve: Sequence[GenerationRefillCandidate] = (),
+    max_refills: int = 0,
+    provider_id: str | None = None,
 ) -> bool:
     """True when ``verified`` is exactly ``retrieved`` with its own recorded verdicts applied
     under the configured ``template_id``.
 
     The orchestrator's check of a stage result: re-deriving the bundle from its record
-    rejects any other reference set, roster, cap or binding under a matching record.
+    rejects any other reference set, roster, cap or binding under a matching record. The
+    configured ``max_refills`` and ``provider_id`` (as ``recorded_provider_id`` names it) must be
+    the ones the record carries, and every refill candidate must come from the code-derived
+    ``reserve``, so a forged refill row cannot send an image the allocator did not approve.
     """
 
     record = verified.reference_verification
     if record is None or record.retrieved_bundle_sha256 != retrieved.sha256:
         return False
+    if record.max_refills != max_refills or record.provider_id != provider_id:
+        return False
+    refill_ids = {item.reference_id for item in record.refills if item.status == "verified"}
+    answer_of = {item.reference_id: item for item in record.verdicts}
     try:
         expected = apply_reference_verdicts(
             retrieved,
             verdicts=(
-                {item.reference_id: (item.verdict, item.reason or "") for item in record.verdicts}
+                {
+                    item.reference_id: (item.verdict, item.reason or "")
+                    for item in record.verdicts
+                    if item.reference_id not in refill_ids
+                }
                 if record.status == "verified"
                 else None
             ),
@@ -462,6 +717,28 @@ def is_verification_of(
             vlm_model=record.vlm_model,
             calls=record.calls,
             reply_sha256s=record.reply_sha256s,
+            refills=tuple(
+                RefillResult(
+                    keyword_id=item.keyword_id,
+                    replaces_record_id=item.replaces_record_id,
+                    status=item.status,
+                    candidate_record_id=item.candidate_record_id,
+                    reference_id=item.reference_id,
+                    verdict=item.verdict,
+                    reason=(
+                        answer_of[item.reference_id].reason
+                        if item.status == "verified" and item.reference_id in answer_of
+                        else None
+                    ),
+                    call=item.call,
+                    call_id=item.call_id,
+                    failure=item.failure,
+                )
+                for item in record.refills
+            ),
+            reserve=reserve,
+            max_refills=max_refills,
+            provider_id=provider_id,
         )
     except (GenerationReferenceError, ValueError):
         return False
@@ -510,34 +787,48 @@ def _attachments(
     """The exact bytes the generator would receive, bounded; no resampling (pre-mortem 5.2)."""
 
     for item in bundle.references:
-        data = images.get(item.blob_id)
-        if not isinstance(data, bytes) or not data:
-            return "reference_image_missing"
-        if hashlib.sha256(data).hexdigest() != item.blob_id or len(data) != item.byte_size:
-            return "reference_image_mismatch"
-        if len(data) > settings.max_image_bytes:
-            return "reference_image_too_large"
-        try:
-            header = read_encoded_image_header(data, max_image_pixels=settings.max_image_pixels)
-        except ValueError:
-            return "reference_image_unreadable"
-        if header.media_type != item.media_type:
-            return "reference_image_mismatch"
-        try:
-            out.append(
-                InlineImageAttachment(
-                    label=_wire_id(item.roster_index),
-                    image_id=f"reference-{item.roster_index}",
-                    sha256=item.blob_id,
-                    media_type=item.media_type,
-                    width=header.width,
-                    height=header.height,
-                    data=data,
-                )
-            )
-        except ValueError:
-            return "reference_image_unreadable"
+        attachment = _attachment(
+            item, images.get(item.blob_id), item.roster_index, settings=settings
+        )
+        if isinstance(attachment, str):
+            return attachment
+        out.append(attachment)
     return None
+
+
+def _attachment(
+    item: GenerationReferenceRecord,
+    data: object,
+    index: int,
+    *,
+    settings: GenerationReferenceVerificationSettings,
+) -> InlineImageAttachment | str:
+    """The attachment of one reference at wire position ``index``, or the closed failure code."""
+
+    if not isinstance(data, bytes) or not data:
+        return "reference_image_missing"
+    if hashlib.sha256(data).hexdigest() != item.blob_id or len(data) != item.byte_size:
+        return "reference_image_mismatch"
+    if len(data) > settings.max_image_bytes:
+        return "reference_image_too_large"
+    try:
+        header = read_encoded_image_header(data, max_image_pixels=settings.max_image_pixels)
+    except ValueError:
+        return "reference_image_unreadable"
+    if header.media_type != item.media_type:
+        return "reference_image_mismatch"
+    try:
+        return InlineImageAttachment(
+            label=_wire_id(index),
+            image_id=f"reference-{index}",
+            sha256=item.blob_id,
+            media_type=item.media_type,
+            width=header.width,
+            height=header.height,
+            data=data,
+        )
+    except ValueError:
+        return "reference_image_unreadable"
 
 
 def verification_user_text(
@@ -565,6 +856,25 @@ def verification_user_text(
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+@dataclass(frozen=True, slots=True)
+class _Dropped:
+    """A dropped reference that waits for a refill; ``pool`` is the route-A pool of its pick."""
+
+    record_id: str
+    pool: frozenset[str] | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Tried:
+    """A refill candidate chosen for a dropped reference, with its wire id and attachment."""
+
+    keyword_id: str
+    dropped: _Dropped
+    candidate: GenerationRefillCandidate
+    wire_id: str
+    attachment: InlineImageAttachment
+
+
 @dataclass(slots=True)
 class _Verification:
     bundle: GenerationReferenceBundle
@@ -576,6 +886,8 @@ class _Verification:
     reply_sha256s: list[str] = field(default_factory=list)
     reply_failure: ReferenceVerifyReplyFailure | None = None
     image_transfers: list[dict[str, Any]] = field(default_factory=list)
+    refills: list[RefillResult] = field(default_factory=list)
+    call_id: str | None = None
 
     def ask(
         self,
@@ -592,76 +904,242 @@ class _Verification:
 
         references = self.bundle.references
         keywords = {item.keyword_id: item for item in self.bundle.keywords}
+        per_call = self.settings.max_references_per_call
+        for start in range(0, len(references), per_call):
+            group = references[start : start + per_call]
+            failure, parsed = self._call(
+                verifier,
+                group=[
+                    (
+                        _wire_id(item.roster_index),
+                        item.subject,
+                        [keywords[key].query for key in item.keyword_ids],
+                    )
+                    for item in group
+                ],
+                attachments=tuple(attachments[start : start + per_call]),
+                request_text=request_text,
+                ledger=ledger,
+                owner_run_id=owner_run_id,
+                remaining_seconds=remaining_seconds,
+                cancelled=cancelled,
+            )
+            if parsed is None:
+                return failure
+            # An ``unknown`` verdict drops only its reference (decision 286c).
+            self.verdicts.update(parsed)
+        return None
+
+    def refill(
+        self,
+        verifier: ReferenceVerifyCallable,
+        *,
+        reserve: Sequence[GenerationRefillCandidate],
+        request_text: str,
+        ledger: RequirementLedger,
+        owner_run_id: str,
+        remaining_seconds: Callable[[], float],
+        cancelled: Callable[[], bool],
+    ) -> None:
+        """Refill the references the first round dropped (decision 477).
+
+        Rounds 1..``max_refills_per_concept``: each keyword with an unrefilled drop takes its next
+        approved ``reserve`` candidate (rank order; never an image that is sent or tried, never
+        one outside a route-A pool that governed the dropped reference) and the round's
+        candidates are verified like the first round's references, ``max_references_per_call`` to
+        a call. A candidate that is dropped is replaced in the next round while the keyword has
+        refills left. The first failed call stops refilling: its candidates are recorded
+        ``unavailable`` (never sent) and the first-round verdicts stand.
+        """
+
+        limit = self.settings.max_refills_per_concept
+        per_call = self.settings.max_references_per_call
+        bundle = self.bundle
+        keywords = {item.keyword_id: item for item in bundle.keywords}
+        pending: dict[str, list[_Dropped]] = {}
+        for item in bundle.references:
+            if (
+                self.verdicts[_wire_id(item.roster_index)][0] == "keep"
+                or len(item.keyword_ids) != 1
+            ):
+                # A reference shared by two keywords belongs to no single concept: no refill.
+                continue
+            pool = next(
+                (frozenset(row.asset_ids) for row in bundle.route_a if item.record_id in row.bound),
+                None,
+            )
+            pending.setdefault(item.keyword_ids[0], []).append(_Dropped(item.record_id, pool))
+        queues: dict[str, list[GenerationRefillCandidate]] = {}
+        for candidate in reserve:
+            queues.setdefault(candidate.keyword_id, []).append(candidate)
+        taken = {item.reference_asset_id for item in bundle.references}
+        used: dict[str, int] = {}
+        last_wire = len(bundle.references)
+        for _ in range(limit):
+            batch: list[_Tried] = []
+            for keyword_id in keywords:
+                drops = pending.get(keyword_id)
+                if not drops or used.get(keyword_id, 0) >= limit:
+                    continue
+                dropped = drops.pop(0)
+                chosen = self._take(queues.get(keyword_id, []), taken, dropped, last_wire + 1)
+                if chosen is None:
+                    self.refills.append(
+                        RefillResult(keyword_id, dropped.record_id, "none_available")
+                    )
+                    drops.clear()
+                    continue
+                last_wire += 1
+                used[keyword_id] = used.get(keyword_id, 0) + 1
+                batch.append(chosen)
+            if not batch:
+                return
+            for start in range(0, len(batch), per_call):
+                chunk = batch[start : start + per_call]
+                before = self.calls
+                failure, parsed = self._call(
+                    verifier,
+                    group=[
+                        (
+                            tried.wire_id,
+                            tried.candidate.reference.subject,
+                            [keywords[tried.keyword_id].query],
+                        )
+                        for tried in chunk
+                    ],
+                    attachments=tuple(tried.attachment for tried in chunk),
+                    request_text=request_text,
+                    ledger=ledger,
+                    owner_run_id=owner_run_id,
+                    remaining_seconds=remaining_seconds,
+                    cancelled=cancelled,
+                )
+                call = self.calls if self.calls > before else None
+                for tried in chunk:
+                    verdict, reason = (parsed or {}).get(tried.wire_id, (None, None))
+                    self.refills.append(
+                        RefillResult(
+                            keyword_id=tried.keyword_id,
+                            replaces_record_id=tried.dropped.record_id,
+                            status="verified" if parsed is not None else "unavailable",
+                            candidate_record_id=tried.candidate.record_id,
+                            reference_id=tried.wire_id,
+                            verdict=verdict,
+                            reason=reason,
+                            call=call,
+                            call_id=self.call_id,
+                            failure=None if parsed is not None else failure or "vlm_failed",
+                        )
+                    )
+                    if verdict is not None and verdict != "keep":
+                        pending.setdefault(tried.keyword_id, []).append(
+                            _Dropped(tried.candidate.record_id, tried.dropped.pool)
+                        )
+                if parsed is None:
+                    return
+
+    def _take(
+        self,
+        queue: list[GenerationRefillCandidate],
+        taken: set[str],
+        dropped: _Dropped,
+        index: int,
+    ) -> _Tried | None:
+        """The next usable candidate of ``queue`` for ``dropped`` (consumed from the queue), or
+        None. A candidate whose image is already sent or tried, lies outside the dropped
+        reference's route-A pool or whose bytes are not the bound blob is skipped for good."""
+
+        while queue:
+            candidate = queue.pop(0)
+            reference = candidate.reference
+            if reference.reference_asset_id in taken or (
+                dropped.pool is not None and reference.reference_asset_id not in dropped.pool
+            ):
+                continue
+            attachment = _attachment(reference, candidate.data, index, settings=self.settings)
+            if isinstance(attachment, str):
+                continue
+            taken.add(reference.reference_asset_id)
+            return _Tried(candidate.keyword_id, dropped, candidate, _wire_id(index), attachment)
+        return None
+
+    def _call(
+        self,
+        verifier: ReferenceVerifyCallable,
+        *,
+        group: Sequence[tuple[str, str, Sequence[str]]],
+        attachments: Sequence[InlineImageAttachment],
+        request_text: str,
+        ledger: RequirementLedger,
+        owner_run_id: str,
+        remaining_seconds: Callable[[], float],
+        cancelled: Callable[[], bool],
+    ) -> tuple[str | None, dict[str, tuple[str, str]] | None]:
+        """One verification call for the ``group`` of (wire id, subject, keywords): the closed
+        failure code, or the strictly parsed verdicts of every id (exactly one of the two)."""
+
+        self.call_id = None
+        if cancelled():
+            return "cancelled", None
+        remaining = remaining_seconds()
+        if remaining <= 0:
+            return "stage_deadline", None
+        ids = [wire_id for wire_id, _, _ in group]
         requirements = [
             {"id": item.id, "kind": item.kind.value, "text": item.text}
             for item in ledger.requirements
         ]
-        per_call = self.settings.max_references_per_call
-        for start in range(0, len(references), per_call):
-            if cancelled():
-                return "cancelled"
-            remaining = remaining_seconds()
-            if remaining <= 0:
-                return "stage_deadline"
-            group = references[start : start + per_call]
-            ids = [_wire_id(item.roster_index) for item in group]
-            user_text = verification_user_text(
-                request_text,
-                requirements,
-                [
-                    (wire_id, item.subject, [keywords[key].query for key in item.keyword_ids])
-                    for wire_id, item in zip(ids, group, strict=True)
-                ],
+        user_text = verification_user_text(request_text, requirements, group)
+        # A reply may quote one reference subject or keyword alone, outside the payload.
+        echo = tuple(
+            [subject for _, subject, _ in group]
+            + [query for _, _, queries in group for query in queries]
+        )
+        self.calls += 1
+        try:
+            reply = verifier(
+                system_text=self.template.system,
+                user_text=user_text,
+                images=tuple(attachments),
+                owner_run_id=owner_run_id,
+                response_schema=response_schema(ids),
+                timeout_seconds=float(min(self.settings.timeout_seconds, remaining)),
             )
-            # A reply may quote one reference subject or keyword alone, outside the payload.
-            echo = tuple(
-                [item.subject for item in group]
-                + [keywords[key].query for item in group for key in item.keyword_ids]
+        except ReferenceVerifierError as error:
+            # One digest per call at most (the last reply received), so the record
+            # never binds more replies than calls.
+            received = [item for item in error.reply_sha256s if _SHA256.fullmatch(item)]
+            self.reply_sha256s.extend(received[-1:])
+            self.call_id = error.call_id
+            if error.capture is not None and (
+                error.capture.code is not None or error.capture.text is not None
+            ):
+                self._note_failure(None, None, user_text, ids, echo=echo, capture=error.capture)
+            code = f"vlm_{error.code}"[:64] if _CODE.fullmatch(error.code) else "vlm_failed"
+            return code, None
+        except Exception:
+            return "vlm_failed", None
+        if isinstance(reply, VerifierReply):
+            self.call_id = reply.call_id
+            # Recorded before the reply is judged: the images were sent either way.
+            self.image_transfers.extend(
+                transfer_entries(
+                    "reference_verification",
+                    f"{owner_run_id}#{self.calls}",
+                    reply.image_transfers,
+                )
             )
-            self.calls += 1
-            try:
-                reply = verifier(
-                    system_text=self.template.system,
-                    user_text=user_text,
-                    images=tuple(attachments[start : start + per_call]),
-                    owner_run_id=owner_run_id,
-                    response_schema=response_schema(ids),
-                    timeout_seconds=float(min(self.settings.timeout_seconds, remaining)),
-                )
-            except ReferenceVerifierError as error:
-                # One digest per call at most (the last reply received), so the record
-                # never binds more replies than calls.
-                received = [item for item in error.reply_sha256s if _SHA256.fullmatch(item)]
-                self.reply_sha256s.extend(received[-1:])
-                if error.capture is not None and (
-                    error.capture.code is not None or error.capture.text is not None
-                ):
-                    self._note_failure(None, None, user_text, ids, echo=echo, capture=error.capture)
-                return f"vlm_{error.code}"[:64] if _CODE.fullmatch(error.code) else "vlm_failed"
-            except Exception:
-                return "vlm_failed"
-            if isinstance(reply, VerifierReply):
-                # Recorded before the reply is judged: the images were sent either way.
-                self.image_transfers.extend(
-                    transfer_entries(
-                        "reference_verification",
-                        f"{owner_run_id}#{self.calls}",
-                        reply.image_transfers,
-                    )
-                )
-            if not _bound(reply):
-                return "vlm_reply_unbound"
-            self.reply_sha256s.append(reply.sha256)
-            if self.model is not None and reply.model != self.model:
-                return "vlm_model_inconsistent"
-            self.model = reply.model
-            parsed, parse_code = parse_verdicts_with_code(reply.content, ids)
-            if parsed is None:
-                self._note_failure(parse_code, reply.content, user_text, ids, echo=echo)
-                return "vlm_reply_invalid"
-            # An ``unknown`` verdict drops only its reference (decision 286c).
-            self.verdicts.update(parsed)
-        return None
+        if not _bound(reply):
+            return "vlm_reply_unbound", None
+        self.reply_sha256s.append(reply.sha256)
+        if self.model is not None and reply.model != self.model:
+            return "vlm_model_inconsistent", None
+        self.model = reply.model
+        parsed, parse_code = parse_verdicts_with_code(reply.content, ids)
+        if parsed is None:
+            self._note_failure(parse_code, reply.content, user_text, ids, echo=echo)
+            return "vlm_reply_invalid", None
+        return None, parsed
 
     def _note_failure(
         self,
@@ -801,6 +1279,7 @@ __all__ = [
     "ReferenceVerificationResult",
     "ReferenceVerifierError",
     "ReferenceVerifyCallable",
+    "RefillResult",
     "VerifierReply",
     "VerifyTemplate",
     "apply_reference_verdicts",
@@ -808,6 +1287,7 @@ __all__ = [
     "parse_verdicts",
     "parse_verdicts_with_code",
     "qwen_reference_verifier",
+    "recorded_provider_id",
     "reference_verify_template",
     "response_schema",
     "verification_user_text",

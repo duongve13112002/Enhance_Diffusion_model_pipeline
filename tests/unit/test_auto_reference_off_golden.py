@@ -301,7 +301,11 @@ EXPECTED_PROFILE_DIGESTS = {
     # (generation_reference_verify_v02) is the only cause of the change. Dropping that leaf from
     # the identity payload gives the previous pins exactly (dev 52a50006..., linux-h200
     # 7409ad32...), computed with this test's own procedure.
-    "configs/dev.yaml": "549d0ec79cfd44892d664514e57fc99f175c5fbeb0e7d1aa9c1d5edf72712c44",
+    # R3-REFVERIFY-B (decisions 454, 477): the required reference_verification.provider_id and
+    # max_refills_per_concept are the only cause; the previous pins were dev 549d0ec7... and
+    # linux-h200 62710127... (test_vlm_provider_neutral.py drops both leaves and reproduces the
+    # earlier pins).
+    "configs/dev.yaml": "e59e140daf51f3effb4f04f78fe712d54936e8a850f2a34eacc450062736b849",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -330,7 +334,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # decision-465 2026-11 month key (see the dev comment above). Merge of 56b41863: neither
     # side's digest is right (ours 9aacd330..., root 7787c1bd...); recomputed with this procedure.
     # Merge of root 84d244db: recomputed (see the dev comment above).
-    "configs/linux-h200.yaml": "62710127daad2360cf60ebf6de687c2deed4b684dbf0e799738a791302068493",
+    "configs/linux-h200.yaml": "ac61d337efc7b36253d6f24d43d3d2028b05aa675dc9dc46fd8d2c1ec22d0c9d",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
