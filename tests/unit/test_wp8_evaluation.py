@@ -119,6 +119,7 @@ from image_correction.wp8_evaluation import (
     write_review_request,
     write_unit_plan,
 )
+from tests.support.tracked_configs import copy_tracked_tree
 
 WORKTREE = Path(__file__).resolve().parents[2]
 SETTINGS_PATH = "configs/evaluation/wp8.test.yaml"
@@ -358,7 +359,7 @@ def wp8_root(project_tmp: Path) -> Iterator[Path]:
     root = project_tmp / "wp8-project"
     root.mkdir()
     for directory in ("configs", "prompts"):
-        shutil.copytree(WORKTREE / directory, root / directory)
+        copy_tracked_tree(WORKTREE, root, directory)
     write_route_profiles(root)
     write_settings(root)
     try:

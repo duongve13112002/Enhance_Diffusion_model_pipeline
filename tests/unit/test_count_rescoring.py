@@ -11,7 +11,6 @@ or are built directly, so nothing here is live evidence.
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +50,7 @@ from image_correction.count_qualification import (
 from image_correction.paths import ProjectPaths
 from image_correction.vlm_selection import identity_digest
 from scripts import count_verifier_qualification as cli
+from tests.support.tracked_configs import copy_tracked_tree
 
 SOURCE_PATH = "runs/count/source.json"
 # Test-only lies: the verifier reads 4 cups where the user counted 3 (decision 325 fixture).
@@ -125,7 +125,7 @@ def test_a_rescored_report_reads_back_and_binds_like_a_live_one(project_tmp: Pat
 def test_the_rescore_command_writes_a_new_report_without_a_profile(project_tmp: Path) -> None:
     plain, rescored, _live_report = _rescored(project_tmp, candidate_alternatives=[4])
     # The command reads the project's own language tables, as in a real root.
-    shutil.copytree(ROOT / "configs" / "languages", project_tmp / "configs" / "languages")
+    copy_tracked_tree(ROOT, project_tmp, "configs/languages")
     source = project_tmp / SOURCE_PATH
     write_report(plain, source)
     set_path = project_tmp / "data" / "count-set" / "set-v2.json"

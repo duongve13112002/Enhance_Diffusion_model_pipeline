@@ -35,6 +35,7 @@ from image_correction.vlm_arm import (
     bound_identity,
     run_arm_identity,
 )
+from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_arm_ledger import admission, reserve
 from tests.unit.test_claude_escalation import ledger_at
@@ -1015,7 +1016,7 @@ def runtime_profile(root: Path, decision: str = "412", **arm: Any) -> Path:
 
     from tests.unit.test_claude_arm_config import overlaid
 
-    shutil.copytree(ROOT / "configs", root / "configs", dirs_exist_ok=True)
+    copy_tracked_tree(ROOT, root)
     raw = overlaid()
     raw["claude"]["escalation"]["primary_vlm_arm"].update(authorizing_decision=decision, **arm)
     target = root / "configs/stack-registration.yaml"

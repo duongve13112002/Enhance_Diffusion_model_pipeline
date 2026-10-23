@@ -561,18 +561,31 @@ POST_R1_DIGESTS = {
 # the required ``generation_pipeline.output_size`` block; the test removes it too before it
 # compares with POST_R1_DIGESTS (all eight reproduce, so the block is the only other key). The
 # digests before the merge were dev+bare 69fbea98..., linux-h200+bare b8cd5776....
-# R3-REFVERIFY-B: the digests below also carry reference_verification.provider_id and
+# R3-REFVERIFY-B: the digests also carry reference_verification.provider_id and
 # max_refills_per_concept (pre-change dev+bare 549d0ec7..., linux-h200+bare 62710127...); the
 # test removes both leaves too and all eight reproduce POST_R1_DIGESTS.
+# Decision 476 (R3-RESIDUAL-P3 attempt 3): the digests below carry ``execution.max_extra_vlm_calls``
+# 3 (it was 1) in both profiles and nothing else; the test sets it back to 1 before it compares
+# with POST_R1_DIGESTS (all eight reproduce, so that key is the only cause). The digests before
+# the change were dev+bare 52a50006..., linux-h200+bare 7409ad32....
+# Decision 476 (PM ruling): the digests below also carry
+# ``generation_pipeline.correction.max_extra_vlm_calls`` 3 (it was 1) in all eight
+# compositions; the test sets it back to 1 as well, and all eight still reproduce
+# POST_R1_DIGESTS. The digests before were dev+bare 284a8a97...,
+# linux-h200+bare 5c8baa69....
+# Integration merge 2026-10-23 (decision 488): both sets of keys are in the merged tree; the
+# digests below are recomputed with this test's own procedure and reproduce POST_R1_DIGESTS
+# after the leaves above are removed and the two caps are set back to 1 (a disabled
+# correction.object_fit block is omitted from the identity payload, so it is not a cause).
 MERGED_DIGESTS = {
-    "dev+bare": "e59e140daf51f3effb4f04f78fe712d54936e8a850f2a34eacc450062736b849",
-    "dev+arm412": "06451c43236a9646442f321b550161962c5e99f97d1b60108ee408072c205387",
-    "dev+base439": "8bc1ebe55f58bf3cbf97289004cc73094542258b29e70b7c7096c10a3e86e5d6",
-    "dev+pc_r1": "b58827ad840f69d5583caa9b3ecd00e9e85a7e0a93ac93d224796501b8f48789",
-    "dev+pc_r2": "8618db306b43d009633b845a3a13aaa92af1e368e1250a32df14a0975d38a84d",
-    "dev+local": "64083ca2d56019edc6be80ac89372ab1b695f8e42a22445ac2ecd12798fc57c3",
-    "linux-h200+bare": "ac61d337efc7b36253d6f24d43d3d2028b05aa675dc9dc46fd8d2c1ec22d0c9d",
-    "linux-h200+arm412": "6d5c7ea2779d0b2eb4aabdc02c8a26074ff5d558ab3535d56d0d02c2b0a40ccc",
+    "dev+bare": "842a0cc37aeb6c240696ea769375c8e2e9c00bd6013d94e967ff1fd9c76ff5cd",
+    "dev+arm412": "31a79589999f7bb3539f6055c5f5e8091f70c4c71e43ac69ec279156714d5f26",
+    "dev+base439": "7ae1f924adaea1cdce690d31e7838bca391f4990417eaf31cf360c42782e0d68",
+    "dev+pc_r1": "233e2f06f53133a254048cbc88f0609a154efef5b56529323e5245450f670c1a",
+    "dev+pc_r2": "f684658829a192bda69ba4977cbfc299dc8c4c8748ec7c9beeddea4ef50e1048",
+    "dev+local": "906529581306f942712a87794a881e4d7ab65118b5e3f4a53eb9cf9080458937",
+    "linux-h200+bare": "e9763611e1d54450fc660f3455b7cbac7ea29c2d70891eb6e582948888e69492",
+    "linux-h200+arm412": "b0cc3c9148fd9a8f8be50bd74a001957eab75d049df0ffaea80e0703d77c5f91",
 }
 
 
@@ -629,6 +642,12 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         # are the only other keys; dropping both reproduces the pre-change pin exactly.
         del pipeline["retrieval"]["reference_verification"]["provider_id"]
         del pipeline["retrieval"]["reference_verification"]["max_refills_per_concept"]
+    # Decision 476: the deployment cap 3 (was 1) is the only other key.
+    assert payload["execution"]["max_extra_vlm_calls"] == 3
+    payload["execution"]["max_extra_vlm_calls"] = 1
+    if pipeline is not None:
+        assert pipeline["correction"]["max_extra_vlm_calls"] == 3
+        pipeline["correction"]["max_extra_vlm_calls"] = 1
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

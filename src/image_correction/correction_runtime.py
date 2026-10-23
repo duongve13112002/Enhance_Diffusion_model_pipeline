@@ -33,6 +33,7 @@ from image_correction.automatic_review import (
     GateOutcome,
     settle_automatic_exit,
 )
+from image_correction.call_limits import fits_within, limit_label
 from image_correction.candidate_coordinator import (
     PLACEMENT_REPLAN_REQUIRED,
     CandidateCoordinator,
@@ -40,8 +41,10 @@ from image_correction.candidate_coordinator import (
     RelationCandidateAttestation,
 )
 from image_correction.contracts import (
+    EXTRA_VLM_CALLS_UNRESOLVED,
     CorrectionRequest,
     CorrectionRequestV06,
+    ExtraVlmCallsUnresolvedError,
     require_supported_cloud_logical_calls,
 )
 from image_correction.correction_gate import (
@@ -151,7 +154,7 @@ class CorrectionRuntimeSettings:
     max_source_image_pixels: int
     max_planner_logical_calls: int
     max_edit_rounds: int
-    max_extra_vlm_calls: int
+    max_extra_vlm_calls: int | None
     allow_cloud: bool
     allow_pose_change: bool
     allow_layout_change: bool
@@ -198,7 +201,9 @@ class CorrectionRuntimeSettings:
         require_supported_cloud_logical_calls("fallback planner", self.max_planner_logical_calls)
         if type(self.max_edit_rounds) is not int or self.max_edit_rounds < 1:
             raise ValueError("correction edit-round limit is invalid")
-        if type(self.max_extra_vlm_calls) is not int or self.max_extra_vlm_calls < 0:
+        if self.max_extra_vlm_calls is not None and (
+            type(self.max_extra_vlm_calls) is not int or self.max_extra_vlm_calls < 0
+        ):
             raise ValueError("correction extra-VLM-call limit is invalid")
         for label, value in (
             ("allow_cloud", self.allow_cloud),
@@ -474,13 +479,28 @@ class DurableCorrectionRuntime:
             if "preservation_mode" in request.policy.model_fields_set
             else "deployment_default"
         )
+        # Unset request values follow the deployment (decision 457): the resolved value (an
+        # integer, or None when the deployment cap is unlimited) is what the job stores and every
+        # downstream budget reads.
+        policy_defaults: dict[str, object] = {}
         if mode_source == "deployment_default":
+            policy_defaults["preservation_mode"] = self._settings.preservation_mode
+        cap = self._settings.max_extra_vlm_calls
+        if request.policy.extra_vlm_calls_unlimited and cap is not None:
+            # The flag is set only here, from an explicit unlimited deployment cap.
+            raise CorrectionRuntimeError(
+                "request VLM calls exceed deployment policy: "
+                f"{limit_label(None)} requested, deployment allows {limit_label(cap)}"
+            )
+        unset = request.policy.max_extra_vlm_calls is None
+        if unset and not request.policy.extra_vlm_calls_unlimited:
+            if cap is None:
+                policy_defaults["extra_vlm_calls_unlimited"] = True
+            else:
+                policy_defaults["max_extra_vlm_calls"] = cap
+        if policy_defaults:
             request = request.model_copy(
-                update={
-                    "policy": request.policy.model_copy(
-                        update={"preservation_mode": self._settings.preservation_mode}
-                    )
-                }
+                update={"policy": request.policy.model_copy(update=policy_defaults)}
             )
         self._validate_request_policy(request)
         request_bytes = request.model_dump_json().encode("utf-8")
@@ -2054,10 +2074,19 @@ class DurableCorrectionRuntime:
                 f"request edit rounds exceed deployment policy: {policy.max_edit_rounds} "
                 f"requested, deployment allows {self._settings.max_edit_rounds}"
             )
-        if policy.max_extra_vlm_calls > self._settings.max_extra_vlm_calls:
+        # Admission resolved an unset value to the deployment cap, or to the explicit unlimited
+        # flag; an unresolved policy is refused here and is never read as unlimited.
+        try:
+            requested = policy.extra_vlm_calls_limit()
+        except ExtraVlmCallsUnresolvedError:
             raise CorrectionRuntimeError(
-                f"request VLM calls exceed deployment policy: {policy.max_extra_vlm_calls} "
-                f"requested, deployment allows {self._settings.max_extra_vlm_calls}"
+                f"request VLM call limit was not resolved ({EXTRA_VLM_CALLS_UNRESOLVED})"
+            ) from None
+        if not fits_within(requested, self._settings.max_extra_vlm_calls):
+            raise CorrectionRuntimeError(
+                "request VLM calls exceed deployment policy: "
+                f"{limit_label(requested)} requested, "
+                f"deployment allows {limit_label(self._settings.max_extra_vlm_calls)}"
             )
         permission_pairs = (
             (policy.allow_cloud, self._settings.allow_cloud, "cloud"),

@@ -67,6 +67,7 @@ from image_correction.config import (
 from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.generation_registry import GeminiGeneratorSettings
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import USD_CALL, escalation_budget, reserve_evaluation
 from tests.unit.route_a_doubles import overlay_values
 from tests.unit.test_claude_arm_config import arm_raw
@@ -779,7 +780,7 @@ def test_the_migration_is_idempotent(project_tmp: Path) -> None:
 
 def test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unlimited() -> None:
     root = Path(__file__).resolve().parents[2]
-    for name in sorted((root / "configs").rglob("*.y*ml")):
+    for name in sorted(tracked_configs(root, "*.y*ml")):
         text = name.read_text(encoding="utf-8")
         # ``max_window_calls: null`` is the undeclared arm (every arm field null), not a limit.
         for key in sorted(set(CALL_LIMIT_KEYS) - {"max_window_calls"}):
@@ -1292,14 +1293,27 @@ STACKS: dict[str, Callable[[], Any]] = {
 # PYTHONHASHSEED=0 and unset) reproduces the previous pins for all seven stacks (75cb9d66 412,
 # f616cd50 429, 5c4d4f04 439, 42c8da51 451, 951a263e claude-escalation, fce80b5b dev, d690e8d2
 # linux-h200). Window 439's new ``reference_verify_primary`` grant is the excluded leaf above.
+# Decision 476 (R3-RESIDUAL-P3 attempt 3): every stack moved by exactly one key,
+# ``execution.max_extra_vlm_calls`` 1 -> 3 (the deployment cap default). Proof: replacing that
+# one value 3 -> 1 in each dump reproduces the previous pins (75cb9d66 412, f616cd50 429,
+# 5c4d4f04 439, 42c8da51 451, 951a263e claude-escalation, fce80b5b dev, d690e8d2 linux-h200).
+# Decision 476 (PM ruling after attempt 3): the cap covers the whole extra-VLM-call limit, so
+# every stack moved by one more key, ``generation_pipeline.correction.max_extra_vlm_calls``
+# 1 -> 3. Proof: replacing that one value 3 -> 1 in each dump reproduces the previous pins
+# (5d5fefbf 412, 90f9dde8 429, 33fc35c0 439, af6068ea 451, e7f851d1 claude-escalation,
+# 60ffc5b7 dev, d0294226 linux-h200).
+# Integration merge 2026-10-23 (decision 488): the merged tree carries the refverify leaves, the
+# two cap keys and R3-OBJECT-FIT's ``correction.object_fit`` block (this dump, unlike the
+# identity payload, keeps the disabled block); the pins are recomputed with this test's own
+# procedure and the key-level proof is in tasks/R3_CONFIG_CLEANUP_TASK.md.
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "25ebe14d1add87bd691eef29787f9b534c8f5cce6812bac3a608cb8b1e2109ad",
-    "429": "1b4addd364d3eaaee6f6bcfbbf85db5c58b8ff31c18ea29f418e53ee55d8789e",
-    "439": "9a5692c823252cb053123a5bc0d35bce1ef81ae95017f6c9dbdf941d4f537fba",
-    "451": "c26b2f0b5e1ace17963b9be954ac34406f3e768d4a0229027976520a03367fd1",
-    "claude-escalation": "41aea5a60124ec96bb67877c5af003dbc8d4d254794be557c334018e0546c691",
-    "dev": "86abf48fa83fb374dad5722e3041b2e984de43049afe698ac6e272aec7c8faae",
-    "linux-h200": "a61ca420c14ca6f7084b83ab8e1b97bae8168e801d4bd6754807a181e7142de8",
+    "412": "4fb95f0f3babf138aec2fc2ac9aacfa5e8a4a3a2b022cd1ff6207cae10b69a99",
+    "429": "1b93ca64fe0105ee1c80c5066848767386dbc7dc42fc80896b47338548e7e030",
+    "439": "f48f032f5c8f0984d6799a88c082a65e7d90814450ac8ec3f73d6f735c3e4d64",
+    "451": "5f074b40fd18cedf56f86bedf33bedaabc20655abdc4b5f748f951e0d191f31d",
+    "claude-escalation": "679d16a64ee64a5130308aad72d6f8db595166ff301f9e105728a12553445792",
+    "dev": "00aebd7822e8219e1391b0874b2bfede6473916f892bc7d35495df9c5e2d55aa",
+    "linux-h200": "3729a71da3a198dfce78f613eb6384ad20c6e26ab8a15f461ab2def176facae3",
 }
 
 

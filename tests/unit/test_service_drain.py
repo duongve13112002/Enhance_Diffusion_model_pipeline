@@ -63,6 +63,7 @@ from image_correction.service_signal_front import (
     with_signal_front,
 )
 from image_correction.service_signals import Replication
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 CHILD = ROOT / "tests" / "support" / "drain_child.py"
@@ -1136,7 +1137,7 @@ def test_windows_ctrl_break_drains_a_child_listener() -> None:
 def _profiles() -> list[Path]:
     return [
         path
-        for path in sorted((ROOT / "configs").rglob("*.yaml"))
+        for path in sorted(tracked_configs(ROOT, "*.yaml"))
         if not path.name.endswith(".local.yaml")
         and "service_profile" in (yaml.safe_load(path.read_text(encoding="utf-8")) or {})
     ]

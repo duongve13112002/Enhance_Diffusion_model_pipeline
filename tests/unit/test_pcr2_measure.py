@@ -57,6 +57,7 @@ from scripts.r3_e2e import pcr2_items as items
 from scripts.r3_e2e import pcr2_measure as measure
 from scripts.r3_e2e.tool_config import ToolError
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit.claude_fixtures import ROOT, message, paths
 from tests.unit.route_a_doubles import (
     PoolDouble,
@@ -851,7 +852,7 @@ def _root(project_tmp: Path, *, day_cap: int | None = None) -> Path:
     """A project root with the tracked configs, the spec and one stacked runtime profile per arm
     (``day_cap``: a test-only raise of the day caps so two arms can run in one test)."""
 
-    shutil.copytree(ROOT / "configs", project_tmp / "configs", dirs_exist_ok=True)
+    copy_tracked_tree(ROOT, project_tmp)
     target = project_tmp / "evaluation-data/r3-pcr2"
     target.mkdir(parents=True)
     shutil.copyfile(SPEC_PATH, target / SPEC_PATH.name)

@@ -17,6 +17,7 @@ import yaml
 
 from image_correction.candidate_coordinator import candidate_settings_from_runtime
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 # Committed profiles that run fully automatic by default (R-071).
@@ -74,7 +75,7 @@ def test_every_committed_profile_declaring_automatic_names_both_keys() -> None:
     """The key is explicit in every profile: nothing relies on a hidden source default."""
 
     declared = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         # Ignored operator profiles (*.local.yaml) are not committed.
         if path.name.endswith(".local.yaml"):
             continue

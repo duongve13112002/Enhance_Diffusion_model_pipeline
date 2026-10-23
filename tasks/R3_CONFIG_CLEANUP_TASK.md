@@ -1090,3 +1090,59 @@ Unverified (not a finding): `max_reason_characters` now reaches the reply schema
 - `test_route_a_config`: 1 failed (finding 1), 100 passed.
 - 56 further test files naming a dropped or reclassified field (`-n 2`): 11559 passed, 3 skipped.
 - Not run: full suite, Ubuntu CI, ruff/mypy/flake8 (author's claim not rechecked), GPU, network.
+
+## Integration merge 2026-10-23 (implementer; worktree `r3-merge`, branch `r3-merge-20261023`; decision 488; R-261, R-265; decisions 315, 457, 474, 476, 479)
+
+### Step 0 (decision 336; read-only so far: nothing edited except this section, no git write command, nothing run)
+
+**Unknowns and failure modes**
+- Four pin sets move for different reasons (object-fit adds `correction.object_fit`; residual-p3 drops caps and makes `max_extra_vlm_calls` nullable). A merged pin that moves a key neither parent changed would hide a defect, so each pin is recomputed from the merged tree and diffed key by key against both parents before it is written.
+- `R3_CONFIG_CLEANUP_BOUND_SCOPE.md` is generated; a hand merge would drift from `tests/support/bound_scope_inventory.json`. Check the merged JSON rows first (a duplicate or contradictory row for one literal is possible), then regenerate with `.tmp/pm-scripts/render_bound_scope.py`.
+- Run-439 overlays and the 412/429/439/451 manifests must stay byte-identical; the set-order-stable method is required (a plain set hash varies).
+- Conflict hunks: golden test (2), call-limit null test (1), provider-neutral test (2), bound-scope table (2). Auto-merged files (`configs/*.yaml`, `config.py`, `contracts.py`, scopes) can still be semantically wrong, e.g. a scope listing only one parent's keys, or a `trust_env` missing from a profile one branch added.
+- Two later merges (quality-fixes, vlmn-r3) touch the same pins again; every resolution must be repeatable by the same procedure.
+- Files that hooks or CI read: doc budgets, bound-scope ratchet, `le`-cap ratchet, tracked-config sweep.
+
+**Questions (ranked; the proposed answer applies unless the PM says otherwise)**
+1. A merged-pin key moved by neither parent: report it as a defect and do not re-pin? Proposed: yes (as the brief says); that pin test stays red and is listed.
+2. Check byte-identity of the 412/429/439/451 manifests with the repo's existing digest helper, not a new tool? Proposed: reuse the helper; any throwaway script lives under `.tmp/integration-merge/`.
+3. Mutants: 3-6 on the resolved hunks, on a scratch copy under `.tmp/integration-merge/`, focused tests only at `-n 2`. Proposed: yes.
+
+**Plan**
+1. Read the four branch task files (`R3_OBJECT_FIT_TASK`, `R3_RESIDUAL_P3_TASK`; quality-fixes and vlmn-r3 task files as each lands) for the moved digests and reasons.
+2. Resolve the 3 conflicted test files by hand and the bound-scope table by regeneration after checking the JSON rows.
+3. Recompute each pin from the merged tree; produce the key-by-key diff of resolved settings against each parent; record the proof here.
+4. Verify overlay and manifest byte-identity (set-order-stable method).
+5. After "next": repeat for quality-fixes and vlmn-r3; then the class sweep (hashed scopes: union list; no reintroduced source default or cap; `trust_env` required in every Gemini block).
+6. Checks once at the end: focused tests (`-n 2` through the slot limiter; files touched by any branch, every test reading `configs/dev.yaml` / `configs/linux-h200.yaml`, hashed-scope, golden, call-limit, provider-neutral, `le`-cap and bound-scope ratchets); ruff check and format; mypy win32 and linux; 3-6 mutants.
+7. Remove scratch; reply in at most 12 lines.
+
+**Finish line:** conflict markers gone from all files; pins differ from each parent only by the other parent's keys; overlays and manifests byte-identical; focused tests, ruff and mypy green (or failures reported verbatim); mutants killed; this section filled.
+
+PM approved 2026-10-23: answers 1-3 yes (report a stray key and leave that pin red; reuse the existing digest helper; mutants on a scratch copy, scratch removed after).
+
+### Merge 1 of 4: `r3-residual-p3-20261023` into `r3-merge` (parent A = `b572aa55`, parent B = the residual-p3 tip)
+
+**Resolution per file**
+- `tests/unit/test_auto_reference_off_golden.py` (2 hunks): both comment blocks kept; `dev` and `linux-h200` re-pinned (the other seven pins are B's and were not conflicted).
+- `tests/unit/test_vlm_provider_neutral.py` (2 hunks): both comment blocks kept; the digest procedure removes the three refverify leaves (A) and sets both caps back to 1 (B); all 8 `MERGED_DIGESTS` re-pinned.
+- `tests/unit/test_call_limit_null.py` (1 hunk): both proofs kept; all 7 `RESOLVED_STACK_SHA256` re-pinned.
+- `tasks/R3_CONFIG_CLEANUP_BOUND_SCOPE.md`: the JSON rows merged cleanly (A added the `max_refills` row, B dropped the `CorrectionPolicy.max_extra_vlm_calls` default row and its reason: 56 + 1 = 57); the table was regenerated with a copy of `render_bound_scope.py` rooted at this worktree, not hand-edited (`Total: 57 rows`, default-number 20, protocol-bound 50).
+- Beyond the conflicts, one interaction fix: `tests/unit/test_object_fit_config.py` (A) globbed `configs/` (fails B's new `test_tracked_config_sweep` ratchet) and pinned the pre-refverify, cap-1 digests. It now lists `tracked_configs(ROOT)` and `PRE_BLOCK_DIGESTS` hold the merged golden pins.
+
+**Pin proof** (`.tmp/integration-merge/dump_pins.py`, `diff_pins.py`; each tree measured with its own test modules, `PYTHONHASHSEED=0`; parent trees exported read-only with `git ls-tree` / `cat-file`). Key-level diff of the resolved settings (identity payload for golden and neutral, the test's own `model_dump_json` for the stacks):
+- merged vs A (`b572aa55`): golden 9 profiles, stacks 7, neutral 8: only `execution.max_extra_vlm_calls` 1 -> 3 (all 24) and `generation_pipeline.correction.max_extra_vlm_calls` 1 -> 3 (wherever a pipeline exists: dev, linux-h200, all 7 stacks, all 8 compositions). No other key.
+- merged vs B: golden dev and linux-h200: the three `reference_verification` leaves (`template_id`, `provider_id`, `max_refills_per_concept`) only; the seven other profiles identical to B (same digest). Stacks: those three leaves plus the four `correction.object_fit.*` leaves (the stack dump keeps the disabled block; the identity payload omits it, so golden and neutral are untouched by it). Neutral: the three leaves, plus the 4th `granted_roles` entry on `dev+base439` (the `reference_verify_primary` grant, A's key, removed by the test before hashing).
+- Result: no key moved that neither parent changed; no defect.
+- Pins: golden `dev` 842a0cc3, `linux-h200` e9763611; neutral `dev+bare` equals golden dev; stacks 412 4fb95f0f, 429 1b93ca64, 439 f48f032f, 451 5f074b40, claude-escalation 679d16a6, dev 00aebd78, linux-h200 3729a71d (full values in the test files).
+- Inherited, not caused by this merge: at `b572aa55` the stack pins (25ebe14d...) were already red, because the object-fit merge added `correction.object_fit` to the stack dump and the refverify pins were never re-pinned for it; the new pins close that.
+
+**Overlays and manifests:** `git diff` of the working tree against A, B and the object-fit tip shows no change under `configs/overlays/` or to the manifests `configs/evaluation/*jobs*.json` (byte-identical). The two `configs/evaluation/r3-gen-8gb*.example.yaml` profiles differ from each parent by exactly the other parent's change (A: refverify leaves and `object_fit`; B: the two caps). Stack digests are set-order-stable (`PYTHONHASHSEED=0`; the pytest runs use random hash seeds per worker and pass).
+
+**Checks (this merge; once on these bytes):** slot limiter, `-n 2`: golden + call-limit-null + provider-neutral + bound-scope ratchet/ties + service-bounds table + bound-scan + le-cap ratchet/scan + tracked-config sweep + evidence-hash scopes: 1689 passed, 1 skipped, 16 failed. The 16 are in two groups: 15 `test_evidence_hash_scopes` closure-equality cases (`object_fit.py` is missing from the manifests of capacity-one, flux-http, gemini-reference, qwen-http, served), reproduced at `b572aa55` (capacity-one, flux-http, gemini-reference, qwen-http seen there; my output was cut before `served`), so inherited from the object-fit requalification the object-fit task deferred ("report only"); and 1 `test_tracked_config_sweep` failure from `test_object_fit_config.py`, fixed above (98 passed on `test_object_fit_config`, `test_tracked_config_sweep`, `test_object_fit`). Ruff, mypy and the wider focused set run once after the last merge.
+
+**Mutants** (scratch copy, focused tests, `-n 2`): all 6 killed. m1 cap reset 1 -> 3 in the neutral procedure; m2 refverify `provider_id` leaf kept; m3 disabled `object_fit` leaks into the identity payload (config.py); m4 `linux-h200.yaml` cap 3 -> 2; m5 `dev.yaml` `max_refills_per_concept` 1 -> 2; m6 bound-scope table total 57 -> 58.
+
+**For the PM:** the five closure-equality scopes need `object_fit.py` (and the evidence hashes that pin them requalified) or a ruling that it is out of scope; I have not touched `scopes.py`.
+
+**Not done yet:** merges 2-4, class sweep, ruff/mypy, final focused set, scratch removal (scripts kept in `.tmp/integration-merge/` for the next merges).

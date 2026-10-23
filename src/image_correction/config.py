@@ -40,6 +40,7 @@ from .call_limits import (
     CALL_LIMIT_MAPPING_KEYS,
     UNLIMITED_WORDS,
     CallLimit,
+    CallLimitOrZero,
     admits,
     fits_within,
 )
@@ -6777,7 +6778,9 @@ class ExecutionSettings(FrozenConfigModel):
     # Decision 282c: the maximum number of same-editor edit rounds per candidate route
     # (edit, verify, re-edit only the failed part); editor fallback is a separate list.
     max_edit_rounds: StrictInt = Field(ge=1)
-    max_extra_vlm_calls: StrictInt = Field(ge=0)
+    # Optional VLM calls one request may spend (decision 457): a count, 0 for none, or an
+    # explicit ``None`` for unlimited; the calls are still counted. A missing key is refused.
+    max_extra_vlm_calls: CallLimitOrZero
     # R3 POLICY (320): the ``ResourceManager`` keeps a drained resource loaded for
     # ``idle_grace_seconds`` only under an approved ``warm_pool`` block. Every committed
     # profile declares the safe unload-when-idle state; a missing key is refused (315).
@@ -9586,7 +9589,9 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     # Same-editor edit rounds the correction request asks for (decision 282c, at least 1).
     max_edit_rounds: StrictInt = Field(ge=1)
     max_reference_images: StrictInt = Field(ge=0)
-    max_extra_vlm_calls: StrictInt = Field(ge=0)
+    # Optional VLM calls the handoff asks of the correction job (decision 476: 3); an explicit
+    # ``null`` asks for unlimited (still counted), which the correction deployment must allow.
+    max_extra_vlm_calls: CallLimitOrZero
     permissions: GenerationCorrectionPermissions
 
     @model_validator(mode="before")

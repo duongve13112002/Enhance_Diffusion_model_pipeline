@@ -392,19 +392,23 @@ def execute(
 
         def __init__(self) -> None:
             self.records: list[Any] = []
-            self.remaining: int | None = None
+            self.bound = False
+            self.remaining: int | None = None  # None once bound: an unlimited allowance
+            self.extra_spent = 0
             self.claims: set[str] = set()
 
-        def bind_multipass_vlm_budget(self, job_id: str, *, extra_calls: int) -> None:
-            if self.remaining is None:
-                self.remaining = extra_calls
+        def bind_multipass_vlm_budget(self, job_id: str, *, extra_calls: int | None) -> None:
+            if not self.bound:
+                self.bound, self.remaining = True, extra_calls
 
         def claim_multipass_vlm_call(self, job_id: str, call_id: str) -> None:
-            assert self.remaining is not None
+            assert self.bound
             if call_id in self.claims:
-                if self.remaining == 0:
-                    raise TimeoutError("multipass shared VLM budget exhausted")
-                self.remaining -= 1
+                if self.remaining is not None:
+                    if self.remaining == 0:
+                        raise TimeoutError("multipass shared VLM budget exhausted")
+                    self.remaining -= 1
+                self.extra_spent += 1
             self.claims.add(call_id)
 
         def add_artifact(self, job_id: Any, kind: Any, media_type: Any, data: Any) -> Any:
@@ -869,6 +873,59 @@ def test_enabled_stage_binds_remaining_extra_budget_including_failed_calls(
     evidence = _run(harness, ledger, original, _source(tmp_path)).evidence
     assert judge.calls
     assert evidence.execution_extra_vlm_calls_remaining == max(0, 1 - max(0, len(judge.calls) - 1))
+
+
+@pytest.mark.parametrize("failed_calls", [False, True])
+def test_an_unlimited_policy_records_the_marker_and_still_spends_calls(
+    tmp_path: Any, failed_calls: bool
+) -> None:
+    from image_correction.contracts import CorrectionPolicy
+    from tests.unit.auto_reference_doubles import ScriptedJudge
+    from tests.unit.test_auto_reference_stage import Harness, _ledger, _request, _run, _source
+
+    original, ledger = _ledger()
+    references = _references(
+        multipass={
+            "enabled": True,
+            "max_passes": 2,
+            "object_overflow_policy": "refuse",
+            "pass_timeout_seconds": 1.0,
+        }
+    )
+    judge = ScriptedJudge(default="mismatch", fail=failed_calls)
+    harness = Harness(tmp_path, ledger, settings=references, judge=judge)
+    request = _request(policy=CorrectionPolicy(extra_vlm_calls_unlimited=True))
+    evidence = _run(harness, ledger, original, _source(tmp_path), request=request).evidence
+    # Decision 457: no remainder exists, so the marker is bound; the audit still ran, counted.
+    assert judge.calls
+    assert evidence.execution_extra_vlm_calls_remaining is None
+    assert evidence.execution_extra_vlm_calls_unlimited is True
+    assert evidence.audit_calls == len(evidence.audit_response_sha256s)
+
+
+def test_an_unresolved_policy_is_refused_by_the_stage_and_never_audits(tmp_path: Any) -> None:
+    from image_correction.contracts import EXTRA_VLM_CALLS_UNRESOLVED, CorrectionPolicy
+    from tests.unit.auto_reference_doubles import ScriptedJudge
+    from tests.unit.test_auto_reference_stage import Harness, _ledger, _request, _run, _source
+
+    original, ledger = _ledger()
+    references = _references(
+        multipass={
+            "enabled": True,
+            "max_passes": 2,
+            "object_overflow_policy": "refuse",
+            "pass_timeout_seconds": 1.0,
+        }
+    )
+    judge = ScriptedJudge(default="mismatch")
+    harness = Harness(tmp_path, ledger, settings=references, judge=judge)
+    request = _request(policy=CorrectionPolicy())
+    evidence = _run(harness, ledger, original, _source(tmp_path), request=request).evidence
+    # No optional call, and no remainder or marker: the pass execution then refuses it too.
+    assert not judge.calls
+    assert evidence.retrieval_failure == EXTRA_VLM_CALLS_UNRESOLVED
+    assert evidence.execution_extra_vlm_calls_remaining is None
+    assert evidence.execution_extra_vlm_calls_unlimited is False
 
 
 def test_whole_reference_hash_tamper_fails_closed(monkeypatch: Any) -> None:

@@ -30,6 +30,7 @@ from image_correction.reviewed_authorizations import (
 from image_correction.reviewed_plan_lineage import ReviewedPlanSource
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.support_preview import FrozenSupportPreview
+from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit import test_reviewed_fork as fork_helpers
 from tests.unit.test_correction_jobs_api import api_limits, authorize
 from tests.unit.test_correction_review_operator import _resolved
@@ -337,14 +338,13 @@ async def test_cli_concurrent_seal_conflict_has_fixed_refusal_and_closes_runtime
 async def test_registry_approved_placement_passes_both_frozen_assembly_checks(
     project_tmp, project_root, monkeypatch
 ):
-    import shutil
 
     from tests.unit.test_reviewed_placement import integrated, packet
 
     owned_root = project_tmp / "placement-project"
     owned_root.mkdir()
     for directory in ("configs", "prompts"):
-        shutil.copytree(project_root / directory, owned_root / directory)
+        copy_tracked_tree(project_root, owned_root, directory)
     composition, fixture, editor_calls = integrated(
         owned_root / ".tmp/placement-store", owned_root, monkeypatch
     )

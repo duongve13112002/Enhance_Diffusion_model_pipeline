@@ -47,6 +47,8 @@ def correction(**updates: object) -> GenerationCorrectionSettings:
         ("max_edit_rounds", 3),
         ("max_reference_images", 0),
         ("max_extra_vlm_calls", 0),
+        ("max_extra_vlm_calls", 7),
+        ("max_extra_vlm_calls", None),
     ],
 )
 def test_each_correction_setting_takes_a_non_default_value(field: str, value: object) -> None:
@@ -109,6 +111,25 @@ def test_the_correction_budgets_have_no_source_ceiling(updates: dict[str, Any]) 
     # Decision 315: deadline, rounds, references and extra calls are profile values.
     parsed = correction(**updates)
     assert {key: getattr(parsed, key) for key in updates} == updates
+
+
+def test_the_extra_call_limit_is_three_in_every_committed_profile_and_a_blank_is_refused() -> None:
+    # Decision 476: the generation-correction request limit follows the deployment default 3.
+    carried = 0
+    for profile in (*PROFILES, "configs/evaluation/r3-gen-8gb-correction.example.yaml"):
+        raw = yaml.safe_load((ROOT / profile).read_text(encoding="utf-8"))
+        block = (raw.get("generation_pipeline") or {}).get("correction")
+        if block is not None:
+            assert block["max_extra_vlm_calls"] == 3, profile
+            carried += 1
+    assert carried >= 4
+    payload = generation_correction_payload()
+    del payload["max_extra_vlm_calls"]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        GenerationCorrectionSettings.model_validate(payload)
+    for blank in ("", "~", "none"):
+        with pytest.raises(ValidationError, match="max_extra_vlm_calls"):
+            correction(max_extra_vlm_calls=blank)
 
 
 def test_after_generation_needs_a_provider_profile() -> None:

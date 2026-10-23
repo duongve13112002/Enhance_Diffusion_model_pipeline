@@ -881,7 +881,7 @@ execution:
   # Decision 282c: rounds are same-editor re-edits, no longer one per route; the
   # recorded R1 three-route reproduction keeps one edit per route.
   max_edit_rounds: 1
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false

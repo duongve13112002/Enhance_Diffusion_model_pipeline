@@ -29,6 +29,7 @@ from image_correction.knowledge_store import (
     KnowledgeStore,
 )
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.tracked_configs import tracked_configs
 from tests.unit import test_knowledge_auto_bundle_service as service_fixture
 from tests.unit import test_knowledge_index as index_fixture
 
@@ -62,7 +63,7 @@ def _enabled(payload: dict[str, Any]) -> dict[str, Any]:
 
 def test_every_knowledge_profile_declares_the_route_disabled(project_root: Path) -> None:
     declared = 0
-    for path in sorted((project_root / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(project_root, "*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         # Overlay fragments (no schema_version) enable a route on purpose and never load alone.
         if not isinstance(raw, dict) or "schema_version" not in raw:

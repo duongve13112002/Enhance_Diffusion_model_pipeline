@@ -25,6 +25,7 @@ from image_correction.config import (
     load_runtime_settings,
     runtime_settings_profile_payload,
 )
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 OVERLAY = ROOT / "configs/overlays/concept-pool-route-a.example.yaml"
@@ -61,7 +62,7 @@ def _payload(**updates: Any) -> dict[str, Any]:
 
 def _knowledge_profiles() -> list[str]:
     found = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         text = path.read_text(encoding="utf-8")
         if (
             re.search(r"^schema_version:", text, re.M)

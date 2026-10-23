@@ -49,6 +49,7 @@ from image_correction.generation_output_size import (
     select_first_reference,
 )
 from image_correction.generation_registry import batch_measurement_binding
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
 from tests.unit.test_gemini_generator import gemini_settings
 
@@ -595,7 +596,7 @@ def test_a_measured_batch_bounds_the_budget_by_its_measured_size() -> None:
 
 def _profiles_with_a_pipeline() -> dict[str, dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
-    for path in sorted((ROOT / "configs").rglob("*.y*ml")):
+    for path in sorted(tracked_configs(ROOT, "*.y*ml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and "generation_pipeline" in raw:
             found[path.relative_to(ROOT).as_posix()] = raw

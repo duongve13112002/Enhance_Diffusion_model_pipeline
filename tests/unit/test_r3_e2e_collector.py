@@ -584,7 +584,7 @@ OVERRIDES: dict[str, dict[str, Any]] = {
         "sample_size": 12,
         "sample_seed": 19,
         "selection_file": "data/private/r3-e2e/other-sample.json",
-        "model_id": "claude-sonnet-5-5",  # Exact evaluation identity: override refused.
+        "model_id": "claude-sonnet-5-5",  # A profile value (decision 315), not a pinned literal.
         "quarantine_directory": "data/private/r3-e2e/references/other",
         "approved_directory": "data/private/r3-e2e/references/accepted",
         "records_file": "data/private/r3-e2e/other-records.json",
@@ -616,7 +616,7 @@ def test_every_configuration_override(tmp_path: Path, section: str, field: str, 
         raw["review"]["quarantine_directory"] = value
     if field == "quarantine_directory":
         raw["collector"]["output_directory"] = value
-    if field in {"commons_endpoint", "openverse_endpoint", "model_id"}:
+    if field in {"commons_endpoint", "openverse_endpoint"}:
         with pytest.raises(ValueError):
             EvaluationConfig.model_validate(raw)
         return
@@ -632,6 +632,21 @@ def test_every_configuration_override(tmp_path: Path, section: str, field: str, 
 def test_every_configuration_refusal(section: str, field: str) -> None:
     raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     raw[section][field] = None
+    with pytest.raises(ValueError):
+        EvaluationConfig.model_validate(raw)
+
+
+@pytest.mark.parametrize("value", ["", " claude-haiku-5-5", "claude haiku", "-claude", 5])
+def test_review_model_id_is_a_validated_profile_value(value: Any) -> None:
+    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    raw["review"]["model_id"] = value
+    with pytest.raises(ValueError):
+        EvaluationConfig.model_validate(raw)
+
+
+def test_review_model_id_is_required() -> None:
+    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
+    del raw["review"]["model_id"]
     with pytest.raises(ValueError):
         EvaluationConfig.model_validate(raw)
 

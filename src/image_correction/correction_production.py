@@ -33,7 +33,12 @@ from image_correction.config import (
     project_service_secret_loader,
     resolve_runtime_settings,
 )
-from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, ImageSize
+from image_correction.contracts import (
+    CorrectionRequest,
+    CorrectionRequestV06,
+    ExtraVlmCallsUnresolvedError,
+    ImageSize,
+)
 from image_correction.correction_composition import (
     technical_profiles_from_runtime,
 )
@@ -1036,8 +1041,11 @@ def _replan_automatic_placement(
                 proposals=proposals,
                 route_index=index,
                 budget_seconds=budget,
-                extra_call_budget=max(0, request.policy.max_extra_vlm_calls - spent),
+                extra_call_budget=request.policy.extra_vlm_calls_left(spent),
             )
+        except ExtraVlmCallsUnresolvedError:
+            # An unresolved limit is never unlimited: no call is spent (decision 457).
+            raise AutomaticRefusal("G25", PLACEMENT_REPLAN_UNAVAILABLE) from None
         except AuditExecutionError as error:
             raise AutomaticRefusal(
                 "G37" if error.code == "placement-replan-deadline-exceeded" else "G25",

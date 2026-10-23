@@ -42,7 +42,8 @@ from tests.fixture_cleanup import OwnedFixtureDirectory
 
 def review_context():
     return AuditPlanValidationContext(
-        original_prompt="Fix item", policy=CorrectionPolicy(preservation_mode="semantic")
+        original_prompt="Fix item",
+        policy=CorrectionPolicy(preservation_mode="semantic", max_extra_vlm_calls=1),
     )
 
 

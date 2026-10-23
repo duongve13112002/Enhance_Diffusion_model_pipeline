@@ -6,7 +6,7 @@ import hashlib
 import re
 from collections.abc import Mapping
 from pathlib import PurePosixPath
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -22,6 +22,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.call_limits import remaining
 from image_correction.immutables import deep_freeze, deep_thaw
 
 WIRE_SCHEMA_VERSION: Literal["0.5"] = "0.5"
@@ -98,6 +99,15 @@ class ContractModel(BaseModel):
     )
 
 
+# Closed reason code of a consumer reached with a policy whose VLM-call limit admission never
+# resolved (decision 457: unresolved is not unlimited).
+EXTRA_VLM_CALLS_UNRESOLVED: Final = "extra_vlm_calls_unresolved"
+
+
+class ExtraVlmCallsUnresolvedError(ValueError):
+    """The request policy's optional-VLM-call limit was not resolved at admission."""
+
+
 class ImageSize(ContractModel):
     """Canonical, EXIF-normalized image dimensions in pixels."""
 
@@ -128,13 +138,57 @@ class CorrectionPolicy(ContractModel):
     allow_partial_result: StrictBool = False
     # None follows the selected route's declared reference capability (audit D7).
     max_reference_images: StrictInt | None = Field(default=None, ge=0)
-    max_extra_vlm_calls: StrictInt = Field(default=1, ge=0)
+    # Optional VLM calls (query/resolve/placement/schema repair) this request allows (decision
+    # 457). None follows the deployment cap ``execution.max_extra_vlm_calls``; admission
+    # resolves it to that cap: an integer, or, for an explicit ``None`` cap, the separate
+    # ``extra_vlm_calls_unlimited`` flag (calls are still counted). A request value above a
+    # finite cap is refused.
+    max_extra_vlm_calls: StrictInt | None = Field(default=None, ge=0)
+    # Set by admission from an explicit ``None`` deployment cap, or by a request that asks for
+    # unlimited (generation correction, explicit ``null``); a finite deployment cap refuses the
+    # latter. An unresolved policy
+    # (``max_extra_vlm_calls`` None, flag false) is never treated as unlimited: every consumer
+    # refuses it with ``EXTRA_VLM_CALLS_UNRESOLVED``. Omitted from the wire form when false.
+    extra_vlm_calls_unlimited: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def refuse_pixel_integrity_bypass(self) -> Self:
         if self.reference_asset_paste or self.generated_region_reinsert:
             raise ValueError("reference pasting and generated-region reinsertion are never allowed")
         return self
+
+    @model_validator(mode="after")
+    def refuse_unlimited_with_a_count(self) -> Self:
+        if self.extra_vlm_calls_unlimited and self.max_extra_vlm_calls is not None:
+            raise ValueError("extra_vlm_calls_unlimited excludes max_extra_vlm_calls")
+        return self
+
+    def extra_vlm_calls_limit(self) -> int | None:
+        """The admitted optional-VLM-call limit: a count, or ``None`` for an explicit unlimited.
+
+        Raises ``ExtraVlmCallsUnresolvedError`` for a policy admission has not resolved, so an
+        unresolved value can never pass as unlimited (decision 457).
+        """
+
+        if self.extra_vlm_calls_unlimited:
+            return None
+        if self.max_extra_vlm_calls is None:
+            raise ExtraVlmCallsUnresolvedError(EXTRA_VLM_CALLS_UNRESOLVED)
+        return self.max_extra_vlm_calls
+
+    def extra_vlm_calls_left(self, spent: int = 0) -> int | None:
+        """Optional VLM calls left after ``spent``; ``None`` when the admitted limit is unlimited.
+
+        The calls are still counted: ``spent`` always grows. Refuses an unresolved policy.
+        """
+
+        return remaining(spent, self.extra_vlm_calls_limit())
+
+    def cap_extra_vlm_calls(self, configured: int, spent: int = 0) -> int:
+        """A configured per-stage count, narrowed (never raised) by the calls left."""
+
+        left = self.extra_vlm_calls_left(spent)
+        return configured if left is None else min(configured, left)
 
     def reference_budget(self, route_max_reference_images: int) -> int:
         """References an edit may send: the route capability, narrowed by the request."""

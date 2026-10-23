@@ -260,7 +260,7 @@ def run_reference_audit(
     source: InlineImageAttachment,
     items: Sequence[JudgedItem],
     max_references_per_call: int,
-    max_extra_calls: int,
+    max_extra_calls: int | None,
     owner_run_id: str,
     remaining_seconds: Callable[[], float] = lambda: 1.0,
 ) -> JudgementRun:
@@ -289,7 +289,7 @@ def run_identity_judgement(
     candidate: InlineImageAttachment,
     items: Sequence[JudgedItem],
     max_references_per_call: int,
-    max_extra_calls: int,
+    max_extra_calls: int | None,
     owner_run_id: str,
     remaining_seconds: Callable[[], float] = lambda: 1.0,
 ) -> JudgementRun:
@@ -319,7 +319,7 @@ def _run(
     anchor_label: str,
     items: Sequence[JudgedItem],
     per_call: int,
-    max_extra_calls: int,
+    max_extra_calls: int | None,
     owner_run_id: str,
     system_text: str,
     template_sha256: str,
@@ -330,8 +330,8 @@ def _run(
 ) -> JudgementRun:
     if type(per_call) is not int or per_call < 0:
         raise ValueError("references per judgement call must be a non-negative integer")
-    if type(max_extra_calls) is not int or max_extra_calls < 0:
-        raise ValueError("extra judgement calls must be a non-negative integer")
+    if max_extra_calls is not None and (type(max_extra_calls) is not int or max_extra_calls < 0):
+        raise ValueError("extra judgement calls must be a non-negative integer or None")
     keyword_ids = [item.keyword_id for item in items]
     if len(keyword_ids) != len(set(keyword_ids)):
         raise ValueError("each keyword is judged once")
@@ -344,7 +344,8 @@ def _run(
             verdicts=verdicts, template_sha256=template_sha256, replies=(), consistency=consistency
         )
     groups = [list(items[start : start + per_call]) for start in range(0, len(items), per_call)]
-    for group in groups[: 1 + max_extra_calls]:
+    # None is an unlimited cap (decision 457): every group is judged, and each call is counted.
+    for group in groups if max_extra_calls is None else groups[: 1 + max_extra_calls]:
         if remaining_seconds() <= 0:
             break
         images = [anchor, *(item.reference for item in group)]

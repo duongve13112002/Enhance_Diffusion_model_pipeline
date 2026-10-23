@@ -993,11 +993,14 @@ class CorrectionJobStore:
             ).fetchone()
             return None if row is None else self._load_job(connection, job_id)
 
-    def bind_multipass_vlm_budget(self, job_id: str, *, extra_calls: int) -> None:
-        """Bind once to the planning remainder; never replenish on route continuation."""
+    def bind_multipass_vlm_budget(self, job_id: str, *, extra_calls: int | None) -> None:
+        """Bind once to the planning remainder; never replenish on route continuation.
+
+        ``None`` binds an unlimited allowance (decision 457): its calls are counted, never refused.
+        """
         _validate_identifier(job_id, "job_id")
-        if type(extra_calls) is not int or extra_calls < 0:
-            raise ValueError("multipass extra-call allowance must be non-negative")
+        if extra_calls is not None and (type(extra_calls) is not int or extra_calls < 0):
+            raise ValueError("multipass extra-call allowance must be non-negative or None")
         self._require_transaction_capacity(1)
         with self._write_transaction() as connection:
             self._load_job(connection, job_id)
@@ -1005,8 +1008,21 @@ class CorrectionJobStore:
                 "SELECT initial_calls FROM correction_multipass_vlm_budgets WHERE job_id = ?",
                 (job_id,),
             ).fetchone()
-            if row is not None and row[0] != extra_calls:
+            unlimited = connection.execute(
+                "SELECT 1 FROM correction_multipass_vlm_unlimited WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if (
+                (row is not None and row[0] != extra_calls)
+                or (unlimited is not None and extra_calls is not None)
+                or (row is not None and extra_calls is None)
+            ):
                 raise CorrectionJobConflictError("multipass planning budget binding differs")
+            if extra_calls is None:
+                connection.execute(
+                    "INSERT OR IGNORE INTO correction_multipass_vlm_unlimited VALUES (?, 0)",
+                    (job_id,),
+                )
+                return
             connection.execute(
                 "INSERT OR IGNORE INTO correction_multipass_vlm_budgets VALUES (?, ?, ?)",
                 (job_id, extra_calls, extra_calls),
@@ -1025,7 +1041,10 @@ class CorrectionJobStore:
                 "SELECT remaining_calls FROM correction_multipass_vlm_budgets WHERE job_id = ?",
                 (job_id,),
             ).fetchone()
-            if row is None:
+            unlimited = connection.execute(
+                "SELECT 1 FROM correction_multipass_vlm_unlimited WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if row is None and unlimited is None:
                 raise CorrectionJobConflictError("multipass execution budget is unbound")
             claimed = connection.execute(
                 "SELECT 1 FROM correction_multipass_vlm_calls WHERE job_id = ? AND call_id = ?",
@@ -1035,6 +1054,12 @@ class CorrectionJobStore:
                 connection.execute(
                     "INSERT INTO correction_multipass_vlm_calls VALUES (?, ?)",
                     (job_id, normal_call_id),
+                )
+            elif unlimited is not None:
+                connection.execute(
+                    "UPDATE correction_multipass_vlm_unlimited "
+                    "SET spent_calls = spent_calls + 1 WHERE job_id = ?",
+                    (job_id,),
                 )
             elif row[0] <= 0:
                 exhausted = True
@@ -4550,6 +4575,10 @@ class CorrectionJobStore:
                     job_id TEXT PRIMARY KEY REFERENCES correction_jobs(job_id),
                     initial_calls INTEGER NOT NULL CHECK(initial_calls >= 0),
                     remaining_calls INTEGER NOT NULL CHECK(remaining_calls >= 0)
+                );
+                CREATE TABLE IF NOT EXISTS correction_multipass_vlm_unlimited (
+                    job_id TEXT PRIMARY KEY REFERENCES correction_jobs(job_id),
+                    spent_calls INTEGER NOT NULL CHECK(spent_calls >= 0)
                 );
                 CREATE TABLE IF NOT EXISTS correction_multipass_vlm_calls (
                     job_id TEXT NOT NULL REFERENCES correction_jobs(job_id),

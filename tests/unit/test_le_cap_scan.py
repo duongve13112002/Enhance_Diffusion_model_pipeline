@@ -75,6 +75,48 @@ def test_keyword_other_than_le_is_not_a_cap(tmp_path: Path) -> None:
     assert scan.scan(_tree(tmp_path, text)) == []
 
 
+def test_maximum_keyword_and_positional_le_are_caps(tmp_path: Path) -> None:
+    text = textwrap.dedent(
+        """
+        from typing import Annotated
+        import annotated_types
+        from annotated_types import Interval, Le
+
+        def parse(data):
+            minutes = _positive_int(data["m"], "m", maximum=1000)
+            return minutes
+
+        Port = Annotated[int, annotated_types.Le(65535)]
+        Small = Annotated[int, Le(5)]
+        Keyword = Annotated[int, Le(le=7)]
+        Both = Annotated[int, Interval(ge=1, le=9)]
+        Lower = Annotated[int, annotated_types.Lt(5)]
+        """
+    )
+    found = {(cap.scope, cap.field, cap.value) for cap in scan.scan(_tree(tmp_path, text))}
+    assert found == {
+        ("parse", "minutes", "maximum=1000"),
+        ("<module>", "Port", "Le(65535)"),
+        ("<module>", "Small", "Le(5)"),
+        ("<module>", "Keyword", "7"),
+        ("<module>", "Both", "9"),
+    }
+
+
+def test_pydantic_field_has_no_positional_bound() -> None:
+    # Field(5, ...) sets the default, never a bound: only ``default`` is positional (pydantic 2).
+    import inspect
+
+    from pydantic import Field
+
+    positional = [
+        p.name
+        for p in inspect.signature(Field).parameters.values()
+        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+    ]
+    assert positional == ["default"]
+
+
 def test_modules_are_scanned_in_a_stable_order(tmp_path: Path) -> None:
     _tree(tmp_path, "class B:\n    x: int = Field(le=1)\n", "b.py")
     _tree(tmp_path, "class A:\n    x: int = Field(le=2)\n", "a.py")

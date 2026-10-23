@@ -29,6 +29,7 @@ from tests.config_factories import (
     make_qwen_server_config,
     make_sam3_external_client_config,
 )
+from tests.support.tracked_configs import tracked_configs
 
 WINDOWS_CUDA = ArtifactPlatform(
     RuntimeOperatingSystem.WINDOWS, RuntimeArchitecture.X86_64, AcceleratorRuntime.CUDA
@@ -139,7 +140,7 @@ def test_no_execution_key_is_omittable() -> None:
 def test_every_committed_profile_declares_the_residency_keys() -> None:
     """Decision 315: today's value (unload when idle, no pool, no sharing) is written down."""
 
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         block = yaml.safe_load(path.read_text(encoding="utf-8")).get("execution")
         if block is None:
             continue

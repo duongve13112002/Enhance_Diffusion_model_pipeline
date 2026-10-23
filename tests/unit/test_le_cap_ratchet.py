@@ -1,8 +1,8 @@
 """Ratchet on the numeric ``le=`` caps of the runtime source (decisions 315, 457; CLAUDE.md s.5).
 
-Every ``le=`` in ``src/image_correction`` must carry a reviewed row in
-``tests/support/le_cap_inventory.json`` (class, action, reason), the committed table in
-``tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md`` must be its rendering, and the count of
+Every ``le=``, ``maximum=`` or positional ``Le(x)`` in ``src/image_correction`` must carry a
+reviewed row in ``tests/support/le_cap_inventory.json`` (class, action, reason), the committed
+table in ``tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md`` must be its rendering, and the count of
 ``configurable`` and ``defect`` rows may only fall. Dropping a cap therefore means: remove the
 ``le=``, remove its row, regenerate the table and lower the ceiling below in the same change.
 A new cap on a user value cannot be added by adding a row, because it raises the count.

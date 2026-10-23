@@ -23,39 +23,45 @@ from image_correction.config import (
     runtime_settings_identity_payload,
 )
 from image_correction.reviewed_authorizations import _canonical_json, runtime_config_sha256
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = sorted(
     path
-    for path in (ROOT / "configs").rglob("*.yaml")
+    for path in tracked_configs(ROOT, "*.yaml")
     if isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict)
     and isinstance(yaml.safe_load(path.read_text(encoding="utf-8")).get("correction"), dict)
 )
 
-# The nine config digests that test_auto_reference_off_golden pins, as they were before the block.
+# The nine config digests that test_auto_reference_off_golden pins, as they are without the block
+# (the disabled block is omitted from the identity payload). Integration merge 2026-10-23
+# (decision 488): re-pinned from the pre-block values (dev 52a50006..., linux-h200 7409ad32...)
+# after the refverify leaves (dev and linux-h200 only) and the decision-476 cap keys moved them;
+# the key-level diff against the object-fit parent shows the cap keys alone, so these are the
+# golden pins of the merged tree.
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "52a5000691f1eb0919d3cf1a4836df81c55ee814ccdd7b3d62af51a84ba44b8d",
-    "configs/linux-h200.yaml": "7409ad32a62ecbc7b718cb547f7437a16f090052bd3aa783970210e56f35b70b",
+    "configs/dev.yaml": "842a0cc37aeb6c240696ea769375c8e2e9c00bd6013d94e967ff1fd9c76ff5cd",
+    "configs/linux-h200.yaml": "e9763611e1d54450fc660f3455b7cbac7ea29c2d70891eb6e582948888e69492",
     "configs/services/correction.example.yaml": (
-        "10a9b98b7f19e669de699e690e3979088297ce1cda3e07524764580ba528ca8c"
+        "b8291a766d475c69464ef977eb4e1ae5b5d918dec25d5769122b02abdf00b531"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "a203ca6024aec04537c495b1cef7dc0baa5f49bf3e32a8cce1ec99df82eb62df"
+        "6db3c374c49112035d9657252737e79b203a731f468e6566f0e2a751d6f50eef"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "da8a0f2bd49748d69245dd9f3edf66743710967503c61ae5e2e868155d2cee2f"
+        "149b63248f5a42b753044d1eb0e9209e255c09d75d5a830da63f928da0e3d11d"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "a166a55b8c1a9ef66222b7796fab454f254785040d365241294c490ece801f85"
+        "bb6340347701c712e8ee7eaf0941a578ea69bb7f5f3e3b2ece8b7190b0eaf716"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "4321e7084e2657ee02a009ae7e4b2b2672f07e47b09bea3e27051ddbb110ca0e"
+        "62e9e8fbdc1f6d06901a48c888c08364301bb05d3adf674898d69fcf3979bd6f"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "018e22e56bb496d4989192d6a2c152bc041fe0d5e8e5adec13df5c1e8f9d282f"
+        "6f82311d216c1b439cc6c57221d583a19dd75ce2bee5aba8233c87c9d57343f9"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "166ec484209a28122256850c84c6dcb12564965fec2f2fdab9a0f5beba5a13cd"
+        "4a5868b247434822e4d251890b08d58b6ee223a99fee91f624a67e2cd31feee3"
     ),
 }
 OFF = {"enabled": False, "factor": None, "per_side_cap_px": None, "keep_aspect": None}
