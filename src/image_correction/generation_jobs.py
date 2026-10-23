@@ -674,6 +674,7 @@ class GenerationJobStore:
         record_update: Mapping[str, Any] | None,
         now: datetime,
         replace_record: bool = False,
+        expected_resumes: int | None = None,
     ) -> tuple[GenerationJob, bool]:
         """Move a job to a terminal state; ``(job, applied)``.
 
@@ -681,6 +682,9 @@ class GenerationJobStore:
         raises :class:`GenerationJobConflictError`). With ``None`` the job is finalized only
         if it is still open, and ``applied`` is False when another writer already won
         (cancel/completion races: exactly one terminal state is ever written).
+        ``expected_resumes`` fences the writer like :meth:`merge_record`: a run or claimant
+        that a later resume superseded is refused with ``job_superseded`` and can never end
+        or overwrite the record of the resumed run (checked in the same transaction).
         ``replace_record`` stores ``record_update`` instead of merging it into the stored
         record: the terminal write of a job whose record outgrew its bound (a refused
         ``record_too_large`` can never keep a job open).
@@ -701,6 +705,8 @@ class GenerationJobStore:
                 if expected_version is not None:
                     raise GenerationJobConflictError("job_already_terminal")
                 return job, False
+            if expected_resumes is not None and _resume_count(job.record) != expected_resumes:
+                raise GenerationJobConflictError("job_superseded")
             if expected_version is not None:
                 self._require_cas(job, expected_version, terminal_state)
             updated = self._update(
@@ -1038,11 +1044,16 @@ class GenerationJobStore:
         *,
         media_type: str,
         purge_at: datetime | None = None,
+        expected_resumes: int | None = None,
     ) -> GenerationArtifact:
         """Write the bytes first (temp file, fsync, no-clobber publish), then commit the row.
 
         A crash between the two leaves an unindexed file, never an indexed missing one; an
         existing name is verified byte for byte instead of being replaced.
+        ``expected_resumes`` fences the writer like :meth:`merge_record`: a run that a later
+        resume superseded is refused with ``job_superseded`` when the row is committed, so its
+        late bytes are never indexed (the content-named file stays unindexed, as after a crash)
+        and can never reach the resumed run's candidate listing.
         """
 
         _identifier(job_id, "job_id")
@@ -1081,7 +1092,9 @@ class GenerationJobStore:
                 staging.unlink()
         relative = f"{job_id}/{target.name}"
         with self._write() as connection:
-            self._load(connection, job_id)
+            job = self._load(connection, job_id)
+            if expected_resumes is not None and _resume_count(job.record) != expected_resumes:
+                raise GenerationJobConflictError("job_superseded")
             existing = connection.execute(
                 "SELECT sha256 FROM generation_artifacts WHERE job_id = ? AND kind = ? "
                 "AND ordinal = ?",

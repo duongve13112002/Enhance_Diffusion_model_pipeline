@@ -71,7 +71,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any, Final, NoReturn, Protocol, TypeVar
+from typing import Any, Final, Literal, NoReturn, Protocol, TypeVar
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
@@ -129,6 +129,7 @@ from image_correction.generation_jobs import (
     NO_VERDICT_STATES,
     RESUMABLE_STATES,
     TERMINAL_STATES,
+    GenerationArtifact,
     GenerationArtifactError,
     GenerationJob,
     GenerationJobConflictError,
@@ -1820,8 +1821,9 @@ class GenerationPipelineService:
         self._concluding: dict[str, asyncio.Event] = {}
         self._restored: dict[str, _RestoredWait] = {}
         # Jobs whose terminal state could not be written at all; they do not hold a
-        # queue slot and every submit and lookup retries their terminal write.
-        self._stranded: set[str] = set()
+        # queue slot and every submit and lookup retries their terminal write. Each keeps the
+        # resume epoch of the writer that stranded it, so a retry is fenced like the original.
+        self._stranded: dict[str, int] = {}
         self._closing = False
         self._instance: StoreInstanceHold | None = None
 
@@ -1905,6 +1907,7 @@ class GenerationPipelineService:
                 GenerationJobState.NEEDS_REVIEW,
                 reason,
                 {**record, "failure": reason, "restored": True},
+                epoch=_resumes_of(record),
             )
             return job.job_id, GenerationJobState.NEEDS_REVIEW, reason
         assert since is not None
@@ -2188,6 +2191,7 @@ class GenerationPipelineService:
                 GenerationJobState.CANCELLED,
                 "cancelled_by_caller",
                 {**restored.record, "failure": "cancelled_by_caller"},
+                epoch=_resumes_of(restored.record),
             )
         elif pending is not None:
             if pending.timer is not None:
@@ -2433,7 +2437,8 @@ class GenerationPipelineService:
         only; ``request_image`` ordinal = position in ``request_images()``). A request that
         cannot be stored is not an error of the job: a restart then ends it ``failed`` /
         ``resume_request_unavailable`` (or ``resume_request_image_unavailable``) instead of
-        guessing the request."""
+        guessing the request. Written at resume epoch 0: no claim exists before the job is
+        accepted, and a claimed job refuses these writes."""
 
         for ordinal, (image, payload) in enumerate(
             zip(resolved.request_images(), images, strict=True)
@@ -2446,6 +2451,7 @@ class GenerationPipelineService:
                     ordinal,
                     payload,
                     media_type=image.media_type,
+                    expected_resumes=0,
                 )
             except Exception as error:
                 logger.error(
@@ -2462,9 +2468,31 @@ class GenerationPipelineService:
                 0,
                 data,
                 media_type="application/json",
+                expected_resumes=0,
             )
         except Exception as error:
             logger.error("generation job %s request not stored: %s", job_id, type(error).__name__)
+
+    async def _put_artifact(
+        self, run: _Run, kind: str, ordinal: int, data: bytes, **options: Any
+    ) -> GenerationArtifact:
+        """Store one artifact under the run's resume epoch: a run that a later resume
+        superseded stops here, and its bytes are never indexed."""
+
+        try:
+            return await self._db(
+                self._store.add_artifact,
+                run.job_id,
+                kind,
+                ordinal,
+                data,
+                expected_resumes=run.resumes,
+                **options,
+            )
+        except GenerationJobConflictError as error:
+            if error.code == "job_superseded":
+                raise _SupersededError from None
+            raise
 
     async def _store_stage_document(
         self, run: _Run, kind: str, document: Mapping[str, Any]
@@ -2475,14 +2503,11 @@ class GenerationPipelineService:
 
         data = encode_document(document)
         try:
-            artifact = await self._db(
-                self._store.add_artifact,
-                run.job_id,
-                kind,
-                run.resumes,
-                data,
-                media_type="application/json",
+            artifact = await self._put_artifact(
+                run, kind, run.resumes, data, media_type="application/json"
             )
+        except _SupersededError:
+            raise
         except Exception as error:
             logger.error(
                 "generation job %s %s not stored: %s", run.job_id, kind, type(error).__name__
@@ -2619,12 +2644,16 @@ class GenerationPipelineService:
             reason = RESUME_FAILED
         # Q2: the claimed record names the candidates stored so far; a verified one is delivered.
         delivered = await self._db(self._store.failed_deliverable_update, claimed, reason)
-        await self._finalize(
+        # Fenced by this claim's epoch: a claimant that a later claim superseded ends nothing
+        # (the later one owns the job) and reports nothing as ended.
+        if not await self._finalize(
             job.job_id,
             GenerationJobState.FAILED,
             reason,
             {**claimed.record, "failure": reason, "recovered": True, **delivered},
-        )
+            epoch=_resumes_of(claimed.record),
+        ):
+            return None
         return job.job_id, GenerationJobState.FAILED, reason
 
     async def _restore_run(self, job: GenerationJob) -> None:
@@ -3142,9 +3171,8 @@ class GenerationPipelineService:
                 for ordinal, reply in enumerate(plan.merged.call.replies):
                     if not reply.content:
                         continue
-                    await self._db(
-                        self._store.add_artifact,
-                        run.job_id,
+                    await self._put_artifact(
+                        run,
                         "merged_reply",
                         ordinal,
                         reply.content.encode("utf-8"),
@@ -3808,27 +3836,18 @@ class GenerationPipelineService:
         bundle = await self._verify_references(run, plan, bundle, images, outcome.reserve)
         run.caps.update(bundle.cap_reasons)
         document = bundle.model_dump_json().encode("utf-8")
-        await self._db(
-            self._store.add_artifact,
-            run.job_id,
-            "bundle",
-            0,
-            document,
-            media_type="application/json",
-        )
+        await self._put_artifact(run, "bundle", 0, document, media_type="application/json")
         if outcome.service_bundle_bytes is not None:
-            await self._db(
-                self._store.add_artifact,
-                run.job_id,
+            await self._put_artifact(
+                run,
                 "service_bundle",
                 0,
                 outcome.service_bundle_bytes,
                 media_type="application/json",
             )
         for record in bundle.references:
-            await self._db(
-                self._store.add_artifact,
-                run.job_id,
+            await self._put_artifact(
+                run,
                 "reference",
                 record.roster_index - 1,
                 images[record.blob_id],
@@ -4036,13 +4055,8 @@ class GenerationPipelineService:
                     await self._save_progress(
                         run, failed_seeds, last_failure, extra=_Stored(index, seed, digest, data)
                     )
-                await self._db(
-                    self._store.add_artifact,
-                    run.job_id,
-                    "candidate",
-                    index,
-                    data,
-                    media_type=header.media_type,
+                await self._put_artifact(
+                    run, "candidate", index, data, media_type=header.media_type
                 )
                 run.candidates.append(_Stored(index, seed, digest, data))
             if chunk.failure is not None:
@@ -4217,14 +4231,11 @@ class GenerationPipelineService:
         )
         data = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
         try:
-            artifact = await self._db(
-                self._store.add_artifact,
-                run.job_id,
-                "verdicts",
-                0,
-                data,
-                media_type="application/json",
+            artifact = await self._put_artifact(
+                run, "verdicts", 0, data, media_type="application/json"
             )
+        except _SupersededError:
+            raise
         except Exception as error:
             logger.error(
                 "generation job %s verdict record not stored: %s", run.job_id, type(error).__name__
@@ -4401,7 +4412,7 @@ class GenerationPipelineService:
             if "deliverable" in update.get("pass_proof", {}):
                 # The proof keeps the correction's evidence; its deliverable is the served image.
                 update["pass_proof"]["deliverable"] = delivery.kind
-        await self._finalize(run.job_id, state, reason, update)
+        await self._finalize(run.job_id, state, reason, update, epoch=run.resumes)
 
     # --- generate-then-correct (GEN-CORRECT) -------------------------------------------
 
@@ -4798,7 +4809,7 @@ class GenerationPipelineService:
                     "label": delivery.label.label,
                 }
                 update["deliverable"] = delivery.document(state)
-        await self._finalize(run.job_id, state, reason, update)
+        await self._finalize(run.job_id, state, reason, update, epoch=run.resumes)
 
     async def _first_intact(self, run: _Run) -> _Stored | None:
         """The first stored candidate, in order, the store still holds byte for byte."""
@@ -4865,6 +4876,7 @@ class GenerationPipelineService:
                     "failure": "internal_error",
                     **await self._restored_failed(wait, "internal_error"),
                 },
+                epoch=_resumes_of(wait.record),
             )
 
     async def _restored_failed(self, wait: _RestoredWait, reason: str) -> dict[str, Any]:
@@ -4985,6 +4997,7 @@ class GenerationPipelineService:
                     "restored": True,
                     **await self._restored_failed(wait, reason),
                 },
+                epoch=_resumes_of(wait.record),
             )
             return
         raw_caps = wait.record.get("caps")
@@ -5028,7 +5041,11 @@ class GenerationPipelineService:
                     "generation", candidate_index, digest, label, digest
                 ).document(GenerationJobState.NEEDS_REVIEW)
             await self._finalize(
-                wait.job_id, GenerationJobState.NEEDS_REVIEW, "restored_after_restart", review
+                wait.job_id,
+                GenerationJobState.NEEDS_REVIEW,
+                "restored_after_restart",
+                review,
+                epoch=_resumes_of(wait.record),
             )
             return
         update: dict[str, Any] = {
@@ -5064,7 +5081,9 @@ class GenerationPipelineService:
         if delivery is not None:
             update["deliverable"] = delivery.document(decision.state)
             update["result"]["label"] = delivery.label.label
-        await self._finalize(wait.job_id, decision.state, decision.reason, update)
+        await self._finalize(
+            wait.job_id, decision.state, decision.reason, update, epoch=_resumes_of(wait.record)
+        )
 
     # --- the terminal write ------------------------------------------------------------
 
@@ -5119,8 +5138,11 @@ class GenerationPipelineService:
         self,
         job_id: str,
         attempts: Sequence[tuple[GenerationJobState, str, Mapping[str, Any], bool]],
-    ) -> bool:
-        """True when a terminal row exists for the job afterwards (written now or earlier)."""
+        epoch: int,
+    ) -> Literal["written", "superseded", "failed"]:
+        """``written`` when a terminal row exists for the job afterwards (written now or
+        earlier), ``superseded`` when a later resume owns the job (the writer's ``epoch`` is no
+        longer the stored one: nothing is written, whatever the attempt), else ``failed``."""
 
         for state, reason, update, replace_record in attempts:
             assert state in TERMINAL_STATES
@@ -5134,25 +5156,41 @@ class GenerationPipelineService:
                     record_update=update,
                     now=self._clock(),
                     replace_record=replace_record,
+                    expected_resumes=epoch,
                 )
-                return True
+                return "written"
+            except GenerationJobConflictError as error:
+                if error.code == "job_superseded":
+                    return "superseded"
+                logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
             except Exception as error:
                 logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
-        return False
+        return "failed"
 
     async def _reap_stranded(self) -> None:
         """Retry the terminal write of jobs whose every attempt failed (a transient lock)."""
 
-        for job_id in list(self._stranded):
+        for job_id, epoch in list(self._stranded.items()):
             smallest = {"failure": PERSIST_FAILED, "persist_fallback": True}
             attempt = [(GenerationJobState.FAILED, PERSIST_FAILED, smallest, True)]
-            if await self._write_terminal(job_id, attempt):
-                self._stranded.discard(job_id)
+            if await self._write_terminal(job_id, attempt, epoch) != "failed":
+                self._stranded.pop(job_id, None)
 
     async def _finalize(
-        self, job_id: str, state: GenerationJobState, reason: str, update: Mapping[str, Any]
-    ) -> None:
+        self,
+        job_id: str,
+        state: GenerationJobState,
+        reason: str,
+        update: Mapping[str, Any],
+        *,
+        epoch: int,
+    ) -> bool:
         """Write the one terminal state of a job; it can never stay open on a write error.
+
+        ``epoch`` is the resume epoch of the writing run or claimant (its claim record's
+        ``resumes``): the write is fenced by it like every other record write, so a superseded
+        writer ends nothing and changes nothing; the result is then False (the job belongs to
+        the later claimant), else True.
 
         Order: the full record, a minimal record (replacing the stored one), the smallest
         one. A job none of them could be written for is excluded from the admission count
@@ -5160,11 +5198,15 @@ class GenerationPipelineService:
         """
 
         assert state in TERMINAL_STATES
-        if not await self._write_terminal(job_id, self._terminal_attempts(state, reason, update)):
-            self._stranded.add(job_id)
+        outcome = await self._write_terminal(
+            job_id, self._terminal_attempts(state, reason, update), epoch
+        )
+        if outcome == "failed":
+            self._stranded[job_id] = epoch
         self._runs.pop(job_id, None)
         with suppress(Exception):
             await self._db(self._store.sweep_expired, self._clock())
+        return outcome != "superseded"
 
 
 _RESULT_STATES: Final = frozenset(
