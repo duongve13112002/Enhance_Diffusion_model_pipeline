@@ -600,28 +600,20 @@ def _bundle_ttl_detail(
     }
 
 
-def _first_kept_asset(record: Mapping[str, Any]) -> str | None:
-    """The first retrieved asset that the reference verification kept (a hosted route has no
-    send plan, so the retrieval trim and the verdicts are its record of what was sent).
+def _first_sent_asset(record: Mapping[str, Any]) -> str | None:
+    """The first reference a hosted generator received (a hosted route has no send plan).
 
-    The trim lists the retrieved bundle in roster order and the verdicts are keyed `R<roster>`;
-    no verdict block (verification off or no reference) keeps every asset."""
+    The pipeline writes `reference_trim` from the bundle AFTER the reference verification
+    dropped and renumbered it (`generation_pipeline.py`, `_retrieve`), so `sent` is already the
+    kept list in send order; the verdicts are keyed by the retrieved roster and must not be
+    walked against it. Empty or malformed: no reference was sent."""
 
     retrieval = record.get("retrieval")
     trim = retrieval.get("reference_trim") if isinstance(retrieval, Mapping) else None
     sent = trim.get("sent") if isinstance(trim, Mapping) else None
     if not isinstance(sent, list) or not sent:
         return None
-    verification = record.get("reference_verification")
-    if not isinstance(verification, Mapping) or "verdicts" not in verification:
-        return str(sent[0])
-    verdicts = verification["verdicts"]
-    if not isinstance(verdicts, Mapping):
-        return None
-    for position, asset_id in enumerate(sent, start=1):
-        if verdicts.get(f"R{position}") == "keep":
-            return str(asset_id)
-    return None
+    return str(sent[0])
 
 
 def _output_size_source_problem(
@@ -629,8 +621,8 @@ def _output_size_source_problem(
 ) -> str | None:
     """The applied size must follow the first reference the generator received.
 
-    A self-hosted job proves it from the send record; a hosted job has none, so its first
-    kept retrieved asset (roster 1 after verification) is compared instead."""
+    A self-hosted job proves it from the send record; a hosted job has none, so the first
+    asset of its verified trim (roster 1 after verification) is compared instead."""
 
     source = size["source"]
     if source is None:
@@ -639,7 +631,7 @@ def _output_size_source_problem(
         if record is None or record.get("generator_route") != CLOUD_ROUTE:
             return "source_without_send_record"
         if (
-            source.get("reference_asset_id") != _first_kept_asset(record)
+            source.get("reference_asset_id") != _first_sent_asset(record)
             or source.get("verified_roster_index") != 1
             or source.get("ordinal") != 1
         ):

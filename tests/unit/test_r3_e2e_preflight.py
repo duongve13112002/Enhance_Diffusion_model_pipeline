@@ -2299,19 +2299,23 @@ def test_a_hosted_job_that_sent_a_reference_passes_and_a_wrong_first_asset_fails
     )
 
 
-def test_a_hosted_job_follows_the_first_asset_the_verification_kept(tmp_path: Path) -> None:
-    verdicts = {"R1": "drop_off_concept", "R2": "keep"}
+def test_a_hosted_job_follows_the_trim_head_whatever_the_verdicts_say(tmp_path: Path) -> None:
+    """`reference_trim.sent` is the verified list (the pipeline writes it after the drops), so
+    its head leads and the roster-keyed verdicts are never walked against it. The record
+    taken from a real verified job is in `test_generation_output_size_pipeline.py`."""
+
+    verdicts = {"R1": "drop_off_concept", "R2": "keep", "R3": "keep"}
     job, terminal = trimmed([ASSET_A, ASSET_B], [])
     job["record"]["generator_route"] = "cloud"
     job["record"]["reference_verification"] = {"status": "verified", "verdicts": verdicts}
-    with_size(job, hosted=True, asset=ASSET_B)
-    verdict = run(make_tree(tmp_path / "kept", job, terminal), profile=sized_profile())
+    with_size(job, hosted=True, asset=ASSET_A)
+    verdict = run(make_tree(tmp_path / "head", job, terminal), profile=sized_profile())
     assert verdict["verdict"] == "PASS", verdict["failures"]
-    stale, terminal = trimmed([ASSET_A, ASSET_B], [])
-    stale["record"]["generator_route"] = "cloud"
-    stale["record"]["reference_verification"] = {"status": "verified", "verdicts": verdicts}
-    with_size(stale, hosted=True, asset=ASSET_A)  # the dropped one cannot lead
-    verdict = run(make_tree(tmp_path / "dropped", stale, terminal), profile=sized_profile())
+    other, terminal = trimmed([ASSET_A, ASSET_B], [])
+    other["record"]["generator_route"] = "cloud"
+    other["record"]["reference_verification"] = {"status": "verified", "verdicts": verdicts}
+    with_size(other, hosted=True, asset=ASSET_B)  # the second kept asset cannot lead
+    verdict = run(make_tree(tmp_path / "second", other, terminal), profile=sized_profile())
     assert size_failure(verdict, "output_size_invalid")["problem"] == (
         "source_is_not_the_first_sent_reference"
     )

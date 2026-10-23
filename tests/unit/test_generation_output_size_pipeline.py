@@ -50,6 +50,11 @@ from tests.unit.test_generation_reference_send import (
     encode,
     sized_setup,
 )
+from tests.unit.test_generation_reference_verification import verdicts
+from tests.unit.test_generation_reference_verification_pipeline import (
+    scripted,
+    verifying_setup,
+)
 from tests.unit.test_generation_resume_pipeline import DATED, crash, job_of, restart
 from tests.unit.test_generation_retrieval import _keyword_set
 
@@ -116,10 +121,10 @@ async def test_example_1_the_first_auto_reference_sets_the_size_the_generator_is
 
 
 @pytest.mark.asyncio
-async def test_a_hosted_job_binds_its_size_to_the_first_kept_retrieved_asset(
+async def test_a_hosted_job_binds_its_size_to_the_head_of_the_verified_trim(
     tmp_path: Path,
 ) -> None:
-    """A hosted route has no send record, so the retrieval trim and the verdicts bind it."""
+    """A hosted route has no send record, so the head of the verified trim binds it."""
 
     settings_, stages, _ = sized_setup(BUNDLE, family=None)
     service, _, _ = dated(tmp_path, settings_, stages)
@@ -138,23 +143,124 @@ async def test_a_hosted_job_binds_its_size_to_the_first_kept_retrieved_asset(
     ):
         moved = {**document, "source": {**document["source"], **changed}}
         assert pf._output_size_source_problem(moved, None, record) == wrong, changed
-    # The verdicts decide which retrieved asset stays first: R1 dropped makes the second lead.
-    dropped = {
-        **record,
-        "reference_verification": {
-            "status": "verified",
-            "verdicts": {"R1": "drop_conflict", "R2": "keep", "R3": "keep"},
-        },
-    }
-    assert pf._output_size_source_problem(document, None, dropped) == wrong
-    second = {**document, "source": {**document["source"], "reference_asset_id": trim_sent[1]}}
-    assert pf._output_size_source_problem(second, None, dropped) is None
-    none_kept = {
-        **record,
-        "reference_verification": {"status": "unavailable", "verdicts": {"R1": "unverified"}},
-    }
-    assert pf._output_size_source_problem(document, None, none_kept) == wrong
     await service.aclose()
+
+
+SIZED_REFS = {
+    "cat": [
+        Ref("cat-1", 0.9, width=4096, height=2430),
+        Ref("cat-2", 0.8, width=1000, height=1000),
+    ],
+    "hat": [Ref("hat-1", 0.85, width=1000, height=1000)],
+}
+
+
+async def verified_hosted_job(
+    tmp_path: Path, answer: Any = None, refs: Any = None, **verification: Any
+) -> dict[str, Any]:
+    """A REAL pipeline job with the reference verification stage, taken as a hosted record.
+
+    The retrieved refs are cat-1, hat-1, cat-2 (roster 1..3) unless ``refs`` re-orders them; the
+    scripted VLM answers ``answer`` (default: keep all). The generator has no reference family,
+    so the job has no send record, and the route label is the only difference to a hosted job."""
+
+    keyword_set = _keyword_set(PAIR)
+    cat, hat = (item.requirement_id for item in keyword_set.keywords)
+    chosen = refs or SIZED_REFS
+    settings_, stages = verifying_setup({cat: chosen["cat"], hat: chosen["hat"]}, **verification)
+    stages.reference_max_pixels = SEND.max_decode_pixels  # the 4096x2430 original is readable
+    if answer is not None:
+        scripted(stages).answer = answer
+    service, _, _ = dated(tmp_path, settings_, stages)
+    job = await finished(service, n=1)
+    await service.aclose()
+    assert job.state in DONE and "reference_send" not in job.record, job.record
+    return {**job.record, "generator_route": "cloud"}
+
+
+def source_problem(record: dict[str, Any], asset: str | None = None) -> str | None:
+    document = record["output_size"]
+    if asset is not None:
+        document = {**document, "source": {**document["source"], "reference_asset_id": asset}}
+    return pf._output_size_source_problem(document, None, record)
+
+
+WRONG = "source_is_not_the_first_sent_reference"
+
+
+@pytest.mark.asyncio
+async def test_a_hosted_job_whose_first_retrieved_asset_was_dropped_follows_the_trim_head(
+    tmp_path: Path,
+) -> None:
+    """D1: `reference_trim.sent` is written after verification, so it is already the kept list;
+    the verdicts are keyed by the retrieved roster and are never walked against it."""
+
+    record = await verified_hosted_job(tmp_path, verdicts(R1="drop_conflict"))
+    assert record["reference_verification"]["verdicts"]["R1"] == "drop_conflict"
+    sent = record["retrieval"]["reference_trim"]["sent"]
+    assert sent == ["asset-hat-1", "asset-cat-2"]
+    source = record["output_size"]["source"]
+    assert source["reference_asset_id"] == "asset-hat-1" and source["verified_roster_index"] == 1
+    assert record["output_size"]["reason"] == REASON_FIRST_REFERENCE
+    assert source_problem(record) is None
+    assert source_problem(record, "asset-cat-2") == WRONG
+    assert source_problem(record, "asset-cat-1") == WRONG  # the dropped asset cannot lead
+
+
+@pytest.mark.asyncio
+async def test_a_hosted_job_with_the_verification_off_follows_the_trim_head(
+    tmp_path: Path,
+) -> None:
+    record = await verified_hosted_job(tmp_path, mode="off")
+    assert record["retrieval"]["reference_trim"]["sent"][0] == "asset-cat-1"
+    assert record["output_size"]["source"]["reference_asset_id"] == "asset-cat-1"
+    assert source_problem(record) is None
+    assert source_problem(record, "asset-hat-1") == WRONG
+
+
+@pytest.mark.asyncio
+async def test_a_hosted_job_whose_references_were_all_dropped_has_no_source_to_forge(
+    tmp_path: Path,
+) -> None:
+    record = await verified_hosted_job(
+        tmp_path, verdicts(R1="drop_conflict", R2="drop_conflict", R3="drop_conflict")
+    )
+    assert record["retrieval"]["reference_trim"]["sent"] == []
+    document = record["output_size"]
+    assert document["source"] is None and document["reason"] == REASON_NO_REFERENCE
+    assert pf._output_size_source_problem(document, None, record) is None
+    forged = {
+        **document,
+        "source": {"reference_asset_id": "asset-cat-1", "verified_roster_index": 1, "ordinal": 1},
+    }
+    assert pf._output_size_source_problem(forged, None, record) == WRONG
+
+
+@pytest.mark.parametrize(
+    ("drops", "head"),
+    [
+        ((), "asset-cat-1"),
+        (("R2",), "asset-cat-1"),
+        (("R1",), "asset-hat-1"),
+        (("R1", "R2"), "asset-cat-2"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_hosted_job_with_a_renumbered_roster_follows_the_trim_head(
+    tmp_path: Path, drops: tuple[str, ...], head: str
+) -> None:
+    """Drops renumber the roster (cat-1, hat-1, cat-2 as R1..R3), so the head of the verified
+    trim is at verified roster 1 whatever retrieved roster index it came from."""
+
+    answer = verdicts(**dict.fromkeys(drops, "drop_conflict"))
+    record = await verified_hosted_job(tmp_path, answer)
+    sent = record["retrieval"]["reference_trim"]["sent"]
+    assert len(sent) == 3 - len(drops) and sent[0] == head
+    source = record["output_size"]["source"]
+    assert source["reference_asset_id"] == head and source["verified_roster_index"] == 1
+    assert source_problem(record) is None
+    for other in {"asset-cat-1", "asset-hat-1", "asset-cat-2"} - {head}:
+        assert source_problem(record, other) == WRONG, other
 
 
 @pytest.mark.asyncio
