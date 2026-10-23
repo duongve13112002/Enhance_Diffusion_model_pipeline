@@ -390,6 +390,7 @@ def test_future_dependent_obligations_are_absent_from_editor_prompts(
     [
         "current",
         "missing_counter",
+        "missing_counter_unlimited_cap",
         "missing_material",
         "unlimited_evidence_finite_cap",
         "unlimited_evidence_unlimited_cap",
@@ -407,9 +408,11 @@ def test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses(
     evidence = _run(stage, ledger, original, _source(tmp_path), explicit_references=True).evidence
     assert evidence.execution_extra_vlm_calls_remaining == 1
     assert not stage.judge.calls
-    if legacy == "missing_counter":
+    if legacy in {"missing_counter", "missing_counter_unlimited_cap"}:
         evidence = evidence.model_copy(update={"execution_extra_vlm_calls_remaining": None})
-    unlimited_cap = legacy == "unlimited_evidence_unlimited_cap"
+    # An unlimited request with neither a remainder nor the marker must refuse (the guard at
+    # reference_pass_execution.py: "multipass_vlm_budget_unbound"); a finite cap hides that.
+    unlimited_cap = legacy in {"unlimited_evidence_unlimited_cap", "missing_counter_unlimited_cap"}
     if legacy.startswith("unlimited_evidence"):
         # Decision 457: planning under an unlimited cap records the marker, not a remainder.
         evidence = evidence.model_copy(
@@ -455,7 +458,12 @@ def test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses(
     result, editor, *_ = execute(
         monkeypatch, references_override=settings, support_override=support
     )
-    if legacy in {"missing_counter", "missing_material", "unlimited_evidence_finite_cap"}:
+    if legacy in {
+        "missing_counter",
+        "missing_counter_unlimited_cap",
+        "missing_material",
+        "unlimited_evidence_finite_cap",
+    }:
         assert result.reason_codes == ("multipass_vlm_budget_unbound",) and not editor.requests
     else:
         assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes

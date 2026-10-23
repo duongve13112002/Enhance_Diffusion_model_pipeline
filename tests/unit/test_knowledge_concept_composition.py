@@ -8,7 +8,6 @@ pool profile files and the strict contracts are real.
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +23,7 @@ from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationErro
 from image_correction.knowledge_server import ConceptBackendFactories
 from image_correction.knowledge_service_identity import CONCEPT_RETRIEVAL_ROUTE
 from image_correction.secrets import SecretLoader
+from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit.test_knowledge_auto_bundle_service import (
     ALL_SCOPES,
     SERVICE_HEADERS,
@@ -65,7 +65,7 @@ def _owned_root_with_configs(project_root: Path, project_tmp: Path) -> Path:
 
     root = _owned_root(project_tmp)
     if not (root / "configs").exists():
-        shutil.copytree(project_root / "configs", root / "configs")
+        copy_tracked_tree(project_root, root)
     return root
 
 

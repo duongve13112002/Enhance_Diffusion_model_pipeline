@@ -52,6 +52,7 @@ from image_correction.deliverable_label import (
     REASON_UNMET_LIST_TRUNCATED,
     REASON_UNMET_LIST_UNAVAILABLE,
 )
+from tests.support.tracked_configs import tracked_configs
 
 REQUEST_BYTES = b'{"request":"test-only"}'
 SOURCE_BYTES = b"\x89PNG\r\n\x1a\ntest-only-source"
@@ -913,10 +914,10 @@ def test_a_profile_without_the_bound_is_refused() -> None:
 def test_every_committed_profile_meets_the_transaction_minimum() -> None:
     import re
 
-    root = Path(__file__).resolve().parents[2] / "configs"
+    root = Path(__file__).resolve().parents[2]
     values = [
         int(match)
-        for path in root.rglob("*.yaml")
+        for path in tracked_configs(root, "*.yaml")
         for match in re.findall(
             r"^\s*max_transaction_records:\s*(\d+)\s*$", path.read_text(encoding="utf-8"), re.M
         )

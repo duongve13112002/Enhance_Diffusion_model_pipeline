@@ -80,6 +80,7 @@ from image_correction.visual_composition import VisualEvidenceStore
 from image_correction.visual_verifier import VisualVerificationRequest, VisualVerifierError
 from image_correction.vlm_selection import identity_digest
 from scripts import count_verifier_qualification as script
+from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit.claude_fixtures import (
     ROOT,
     USD_CALL,
@@ -641,7 +642,7 @@ def test_the_runner_reserves_each_trials_retries_before_the_first_call(
 
 
 def _script_project(root: Path, document: dict[str, Any], count_set: CountVerifierSet) -> None:
-    shutil.copytree(ROOT / "configs", root / "configs")
+    copy_tracked_tree(ROOT, root)
     shutil.copytree(ROOT / "prompts", root / "prompts")
     (root / "configs/claude-qual.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
     (root / "data/set.json").write_text(count_set.model_dump_json(), encoding="utf-8")

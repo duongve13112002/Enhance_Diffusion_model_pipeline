@@ -164,3 +164,98 @@ Progress log (update as work lands):
 - **Checks:** focused set 2124 passed; cap/digest-related set (tests mentioning the cap, generation correction, reviewed authorizations or runtime-config digests) 9057 passed, 87 failed; after the fixes the failing files plus wp8 contracts/grounding and fix282: 635 passed. Ruff `All checks passed!`; `ruff format --check` `1400 files already formatted`; mypy `Success: no issues found in 413 source files`. `not_run`: the other profile-reading test files and the full suite (CI), Windows CI.
 - **Hashed scopes:** no new member beyond attempt 3 (`config.py`, `contracts.py` again); `generation_correction.py` and `wp8_contracts.py` are in no hashed scope.
 - **Script-write disclosure:** `t4`-`t8.py` wrote tracked files (digest pins, stale callers); every output is in the diff.
+
+## Review (single pass, decision 112; fresh reviewer, HEAD `b3a29483`, diff `256f6b7f..b3a29483`)
+
+**Verdict: no P0-P2. Two P3 test-strength notes. Nothing blocks.**
+
+### Findings
+
+| # | Sev | Where | Probe | Observed vs expected | Minimal fix |
+|---|---|---|---|---|---|
+| 1 | P3 | `src/image_correction/reference_pass_execution.py:295` (`remaining is None and not planned.execution_extra_vlm_calls_unlimited`) | Mutant B: delete the two-line guard, run `test_reference_pass_execution.py` + `test_reference_multipass_a2.py` | SURVIVED (63 passed; the 2 failures are scratch-path containment, not kills). Expected: a test fails. Only the `missing_counter` case covers the guard and it runs under a FINITE request cap, where `fits_within(None, finite)` already refuses. Under an unlimited request policy, planning evidence with neither remainder nor marker (multipass-disabled batching path) would bind an unlimited allowance. The code is correct today; the guard is untested. | Add a `missing_counter` variant with `unlimited_cap=True` that expects `multipass_vlm_budget_unbound`. |
+| 2 | P3 | `tests/unit/test_tracked_config_sweep.py:_direct_globs` | Read: the check needs the text `configs` inside the glob call | A glob on a variable (`folder.glob(...)` with `folder = root / "configs"`) is invisible. Real instances: `test_count_removal_same_target.py:389` (`*.example.yaml`, harmless) and `test_external_embedding_probe.py:195` (`copytree(configs)` copies ignored `.local` files into a tmp project). Expected: ratchet sees them or the limit is documented. | Document the limit in the module docstring, or track names bound to `configs` paths. |
+
+### Mutants (scratch copy, focused tests, `-n 2` via limiter; 3 of 3 allowed)
+
+| Mutant | Result |
+|---|---|
+| A: `fits_within` returns True for an unlimited inner under a finite outer | KILLED (`test_a_finite_deployment_cap_refuses_a_request_that_asks_for_unlimited`, `test_a_null_inner_cap_beside_a_finite_enclosing_cap_is_refused`) |
+| B: guard at `reference_pass_execution.py:295` removed | SURVIVED (finding 1) |
+| C: `bound_scan` drops positional `Lt` for `src-lt` | KILLED (`test_src_lt_reads_lt_keyword_and_positional_lt_only`) |
+
+### Verified directly
+
+- **Digest re-pins (focus 4):** probe built `dev` and `linux-h200` with both cap keys at 3 and at 1. At 3: `d7deadef`, `43f1fb22` (the new pins). At 1: `fce80b5b`, `d690e8d2` (the old pins). Cause is the decision-476 keys only.
+- **`ReviewConfig.model_id` (focus 5):** pattern probe on `StrictStr` with `REGISTRY_ID`: `\n`-suffixed, space-suffixed and 129-character values are refused; 128 characters is accepted. The `settings.model_id != config.review.model_id` guard (`review_references.py:604`) is unchanged and no `claude-haiku-5-5` literal remains in `scripts/r3_e2e/*.py`.
+- **Vast caps (focus 2):** `_positive_float` still refuses nan/inf (`math.isfinite`), bool and `<= 0`. `session.deadline_minutes`, `session.max_deadline_minutes`, per-step `minutes`/`timeout_minutes` stay required. `DeadlineGuard` is intact. The CLI deadline is now narrowed by the profile. The new `_check_consistency` checks bound the e2e run and the step estimates by `max_deadline_minutes`. The kept literals are classified: `_fraction` <= 1.0 and cache width <= 8 (protocol-bound), `MAX_PROBE_INPUT_IMAGES` (safety-bound). No wire, artifact or safety bound was dropped.
+
+### Coverage table
+
+| Dimension | Result |
+|---|---|
+| Call-cap semantics: request, execution, correction handoff, wp8 | Clean. `None` becomes unlimited only via the explicit flag (admission from an explicit `None` cap, or the `null` handoff); unresolved gives `extra_vlm_calls_unresolved` at admission, audit, stage and pass execution. A finite cap refuses an unlimited request at the door (`fits_within` plus the early flag guard). `wp8` exempts only the flag. `sprint4_evaluation.py:379` fails closed on an unresolved case. No path turns `None` into 0 or 1; `_repair_budget` returns 1 only because the client needs `>= 1`, and the call is still counted. |
+| Job store | Clean. The unlimited table is `CREATE TABLE IF NOT EXISTS`, counts every claim, and a kind switch is a conflict. |
+| Vast caps | Clean, see above. |
+| Scanners and ratchets | Mutant C killed; finding 2 is the one blind spot. `tracked_configs` raises when git fails and takes `git ls-files`. |
+| `test_sam_wire_limits_tie` | Clean. Ties every copy to the one `SamQuery` metadata value; wire+1 is refused. Not mutated (no budget left). |
+| Digest pins | Clean, verified. |
+| `ReviewConfig.model_id` | Clean. |
+| Configuration audit rows | Complete for the changed paths; literals classified. |
+| Docs and lifecycle | Docs not reviewed in depth (they land at acceptance, decision 113). Scratch removed; no server or process started. |
+
+`not_run`: full suite (CI canonical), the author's checks (no concrete suspicion), Windows CI.
+
+## Attempt 5 (review findings 1-2; tests only)
+
+**Step 0 (decision 336). Stopped for PM approval; no test edited yet.** Configuration impact: `None` (tests only; no runtime value, profile or source literal changes).
+
+### 1. Unknowns and failure modes
+
+- **Finding 1:** the guard at `reference_pass_execution.py:295` only binds under an unlimited request. `fits_within(None, None)` is True (`call_limits.py:93-98`), so with the guard removed an unlimited policy plus evidence with neither remainder nor marker binds an unlimited allowance. The existing `missing_counter` case runs under the finite cap and is killed by `fits_within` alone.
+- **Finding 2 (verified by reading):** `_direct_globs` (`test_tracked_config_sweep.py`) matches only `glob`/`rglob`/`iterdir` whose call text contains `configs`. Blind spots: (a) names bound to `configs` (`folder = root / "configs"`, loop vars `for folder in (configs, ...)`); (b) `shutil.copytree`, which is not in `GLOB_METHODS` at all.
+- **Real instances:** `test_count_removal_same_target.py:389` (`folder.glob("*.example.yaml")`, loop over a tuple of `configs` names) is case (a) and becomes flagged once (a) is tracked. `test_external_embedding_probe.py:195` `shutil.copytree(configs, root / "configs")` copies every entry, including the git-ignored `configs/claude-vlm.local.yaml` and `configs/evaluation/zz-probe.local.yaml` (both listed in `.gitignore`/`.git/info/exclude`). Two more copy every configs entry: `test_claude_arm_report.py:1018` (`dirs_exist_ok=True`) and `test_claude_count_route.py:644`. The ratchet does not see any of them.
+- **Is the embedding copy a leak?** Not outside the root: the copy lands under the per-test `project_tmp` (inside the worktree's ignored `.tmp/`). It is test-isolation drift: the test tree holds machine-local config, and the copy stays in the basetemp after the run (section 6 wants temp removed). The probe loads the `knowledge` service profile by name, and no `src` code reads a `*.local.yaml` by filename (grep of `src`), so the copied local file does not change this test's result. Credentials stay in `.secrets/`, which the test never copies (it writes its own key). I did not open the `.local` files.
+- **Glob ratchet limits (to document):** no cross-function flow, no attribute or container stores beyond a tuple/list `for` loop, no `getattr`/`os.path` strings, no copy helpers except those listed.
+
+### 2. Questions (ranked)
+
+1. **Copy sites (beyond "tests only" reporting):** extend the ratchet to `shutil.copytree` and the copy helpers, and switch the three `copytree(configs, ...)` sites to copy `tracked_configs` only (test-only edits). Proposed: yes. Alternative: register them in `DIRECT_GLOB_ALLOWED` with a reason. This changes three test files, not `src`.
+2. **`test_count_removal_same_target.py:389`:** switch its glob to `tracked_configs` (test-only), not register it. Proposed: yes.
+3. **Guard test:** add the `missing_counter_unlimited_cap` case to the existing parametrized test in `test_reference_multipass_a2.py` (reuses its `unlimited_cap` branch), expecting `multipass_vlm_budget_unbound`. Proposed: yes.
+4. **Docs:** no docs line unless the ratchet docstring needs the limits (the brief allows one line). Proposed: docstring only.
+
+### 3. Plan and finish line
+
+Existing state: `reference_pass_execution.py:295` guard present; `DIRECT_GLOB_ALLOWED` has 3 entries; no unlimited missing-counter case.
+
+1. Add the unlimited missing-counter case; focused test passes at HEAD. Check: `test_reference_multipass_a2.py` passes.
+2. Mutant on a scratch copy only (the guard removed in the copy; never in place): the new case must fail; the finite `missing_counter` case alone must not catch it. Check: mutant log in this section.
+3. Ratchet: track names bound to `configs` paths (assignments, `for` over tuples/lists), add `copytree`-family first-argument checks, add sample tests (tracked glob caught, `other/` not caught, copytree caught). Check: `test_tracked_config_sweep.py` passes; a second scratch mutant (ratchet reverted) shows the new sample test failing.
+4. Apply Q1-Q2 test fixes (three copy sites use `tracked_configs`; `test_count_removal_same_target.py:389` uses it). Check: focused files pass; the ratchet passes with no new registrations.
+5. Ruff once (`ruff check` and `ruff format --check` on the changed files); self-review; record attempt 5 result and mutants here; no commit.
+
+`not_run`: full suite (CI canonical); Windows CI; `zz-probe` local file contents (not opened).
+
+### Progress (context checkpoint; PM said: go on (a), (b), (c); (d) = extend the ratchet with a sample per form)
+
+- **Done (c):** `missing_counter_unlimited_cap` case in `test_reference_multipass_a2.py` (parametrized). Mutant on scratch copy (`.tmp/attempt5/mutant`, guard removed): the new case FAILS (`all_automated_checks_passed` vs `multipass_vlm_budget_unbound`), the finite `missing_counter` case passes, so the new case is the only killer.
+- **Done (d) ratchet:** `tests/unit/test_tracked_config_sweep.py` now tracks names bound to configs paths per scope (assign, annotated assign, `for` over a value that mentions configs), flags `shutil.copytree` on a configs source and globs. Single-file `shutil.copy*` is NOT flagged (it names its file). Sample tests: `test_the_scan_sees_each_direct_read_form` (8 cases). Docstring lists remaining limits.
+- **Done helper:** `tests/support/tracked_configs.py::copy_tracked_tree(root, destination, subdir="configs")` (git-tracked files only).
+- **Done (a) and the 3 earlier copy sites:** `test_external_embedding_probe.py` (copy helper; `shutil` import removed), `test_claude_arm_report.py` and `test_claude_count_route.py` (helper; the latter keeps `shutil` for `prompts`). **Still to rename there:** `copy_tracked_configs` -> `copy_tracked_tree` in the import and call lines of those 3 files.
+- **Done (b):** `test_count_removal_same_target.py::_profiles` uses `tracked_configs(..., subdir=, recursive=False)`. Import line 58 added. **Still to merge:** the import at line 58 should read `copy_tracked_tree, tracked_configs` once the copy site (line 415) is changed.
+- **Found while extending the ratchet:** ~35 more whole-`configs` `copytree` sites (listed by `.tmp/attempt5/show_offenders.py`, which prints every offender) plus 2 configs globs: `test_correction_deliverable.py:919` (`root.rglob`, profile-wide check: use `tracked_configs(root.parent)`) and `test_gpu_preflight_entry_points.py:153` (`EXAMPLES.glob`: use `tracked_configs(ROOT, "*.yaml", subdir="configs/preflight", recursive=False)`). The decision (PM "no backlog"): fix them all, test-only, not register them. The mechanical plan is `.tmp/attempt5/apply_copies.py` (ENTRIES table). **Not run:** it writes tracked files from a script, which footer rule 15 forbids; apply the same entries with Edit (`replace_all` where the identical text repeats in one file).
+- **Pending list (file: line -> new text):** b3_correction_setup:76; correction_review_operator:213,721 (identical, replace_all); count_qualification:1748, 1831+1848 (identical); count_removal_same_target:415; count_rescoring:128; count_routes:525; count_set_generation:100; e2e_label_tooling:1525,1565; gemini_reference_smoke:88; gpu_preflight_entry_points:153 (glob),417; knowledge_concept_composition:68; knowledge_concept_pool_composition:66; pcr2_measure:854; relation_envelope:1686,2044 (identical); reviewed_fork:219; sam_count_route:809; support_preview_attempt2_operator:347; vast_host:570,832,1588,1611 (identical artifacts line), 831 hosts; vast_kit_lifecycle:62; vast_remote_session:2037,2146,2167 (identical); wp8_evaluation:361; correction_deliverable:919 (glob).
+- **Imports:** add `from tests.support.tracked_configs import <names>` in sorted position (after the last `from tests.` line that sorts before it; first-party group). Files without a `from tests.` import: b3_correction_setup (after line 46), count_rescoring (after 53), count_set_generation (after 34), e2e_label_tooling (new group after line 25), gpu_preflight_entry_points (after 30), reviewed_fork (after 103), vast_host (after the `)` at line 68), vast_kit_lifecycle (new group after `import pytest`), vast_remote_session (after 37), wp8_evaluation (after its import block), correction_deliverable (after its import block). Check with `ruff check` (import order) and remove any `import shutil` left unused.
+### Result (attempt 5, tests only, uncommitted)
+
+- **Scope done:** every `configs/` copytree and glob in `tests/` now uses `tracked_configs` / `copy_tracked_tree` (28 files, incl. `copy_tracked_configs` renamed to `copy_tracked_tree`); the ratchet flags copytree on configs and names bound to configs paths per scope, with a sample test per form; docstring lists the remaining limits. Single-file copies are not flagged. Prompts loops in `test_reviewed_fork`, `test_support_preview_attempt2_operator`, `test_wp8_evaluation` now copy tracked files only.
+- **Offender scan** (`show_offenders.py`): no output, exit 0.
+- **Focused pytest** (`-n 2`, through `test_slot.py`): 2757 passed, 4 skipped (Windows-only skips: symlinks, `setsid`), exit 0. Five files were edited during that run (import order and formatting); they were re-run: 330 passed, exit 0.
+- **Ratchet mutant** (glob-only: `COPY_FUNCTIONS` empty, no bound names; generated from the tracked file): 6 of 12 sample cases fail (bound glob x2, copytree x3, module-level name). The direct glob and the no-false-positive cases still pass.
+- **Ruff** (`check`, `format --check`, 28 files plus helper, final bytes): All checks passed; 28 files already formatted. Mypy not run (not in this attempt's checks).
+- **Unlimited-cap guard:** `missing_counter_unlimited_cap` case (earlier in this attempt; mutant result above).
+- **Configuration impact:** None (test-only; no runtime setting read or added).
+- **`not_run`:** full suite (CI canonical); Windows CI; live tests.
+
+- **Next steps:** none for attempt 5. Scratch removed; reports kept under `.tmp/attempt5/` (logs only). Changes left uncommitted for PM review.

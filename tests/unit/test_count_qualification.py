@@ -108,7 +108,7 @@ from image_correction.verification_contracts import (
 )
 from image_correction.vlm_selection import identity_digest
 from scripts import count_verifier_qualification as script
-from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
 from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 EXAMPLE_SET = "configs/evaluation/count-verifier-set.example.json"
@@ -1745,7 +1745,7 @@ def test_no_tracked_profile_attests_counts() -> None:
 
 def _script_project(root: Path, count_set: CountVerifierSet) -> None:
     # The fork-harness pattern: tracked configs and prompts copied into the test project.
-    shutil.copytree(ROOT / "configs", root / "configs")
+    copy_tracked_tree(ROOT, root)
     shutil.copytree(ROOT / "prompts", root / "prompts")
     document = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     document["count_verification"]["qualification"] = {
@@ -1828,7 +1828,7 @@ def test_the_script_digest_is_the_profile_pin(
         count_set.model_dump_json(indent=2), encoding="utf-8"
     )
     # ``digest`` reads the claim grammars' tables from the project root it is given.
-    shutil.copytree(ROOT / "configs" / "languages", project_tmp / "configs" / "languages")
+    copy_tracked_tree(ROOT, project_tmp, "configs/languages")
     assert (
         script.main(["--project-root", str(project_tmp), "digest", "--set", "data/set.json"]) == 0
     )
@@ -1845,7 +1845,7 @@ def test_the_project_root_is_accepted_before_or_after_the_subcommand(
 ) -> None:
     count_set, _truth = registered(project_tmp, [cups_case(0)])
     (project_tmp / "data/set.json").write_text(count_set.model_dump_json(), encoding="utf-8")
-    shutil.copytree(ROOT / "configs" / "languages", project_tmp / "configs" / "languages")
+    copy_tracked_tree(ROOT, project_tmp, "configs/languages")
     root = str(project_tmp)
     for argv in (
         ["--project-root", root, "digest", "--set", "data/set.json"],

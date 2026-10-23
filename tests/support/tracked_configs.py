@@ -8,6 +8,7 @@ error: there is no fall back to a glob, which would silently bring the local cop
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from fnmatch import fnmatchcase
 from functools import cache
@@ -47,3 +48,17 @@ def tracked_configs(
         if fnmatchcase(relative.rsplit("/", 1)[-1], pattern) and (root / name).is_file():
             found.append(root / name)
     return sorted(found)
+
+
+def copy_tracked_tree(root: Path, destination: Path, subdir: str = "configs") -> None:
+    """Copy every tracked file below ``root / subdir`` to the same place under ``destination``.
+
+    The replacement for ``shutil.copytree(root / subdir, destination / subdir)``, which also copies
+    the ignored ``*.local.yaml`` files of a working tree into the test tree. Empty directories and
+    untracked files are not copied.
+    """
+
+    for source in tracked_configs(root, "*", subdir=subdir):
+        target = destination / source.relative_to(root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)

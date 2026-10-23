@@ -65,6 +65,7 @@ from image_correction.vlm_selection import (
     UnsupportedVlmSetupError,
     VlmProviderDescriptor,
 )
+from tests.support.tracked_configs import copy_tracked_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 _ORIGIN = Path(image_correction.__file__).resolve()
@@ -567,7 +568,7 @@ def _project_with_profile(tmp_path: Path, text: str) -> Path:
     root = tmp_path / "project"
     (root / "configs/evaluation").mkdir(parents=True)
     shutil.copy2(ROOT / "configs/dev.yaml", root / "configs/dev.yaml")
-    shutil.copytree(ROOT / "configs/artifacts", root / "configs/artifacts")
+    copy_tracked_tree(ROOT, root, "configs/artifacts")
     (root / "configs/evaluation/vast.local.yaml").write_bytes(text.encode("utf-8"))
     return root
 
@@ -828,8 +829,8 @@ def _embedding_text() -> str:
 def _load_embedding_text(tmp_path: Path, text: str) -> Any:
     root = tmp_path / "project"
     (root / "configs/evaluation").mkdir(parents=True)
-    shutil.copytree(ROOT / "configs/hosts", root / "configs/hosts")
-    shutil.copytree(ROOT / "configs/artifacts", root / "configs/artifacts")
+    copy_tracked_tree(ROOT, root, "configs/hosts")
+    copy_tracked_tree(ROOT, root, "configs/artifacts")
     target = root / "configs/evaluation/vast-embedding.local.yaml"
     target.write_bytes(text.encode("utf-8"))
     return load_runtime_settings(target, root).settings
@@ -1585,7 +1586,7 @@ def test_cli_vram_plan_fails_when_the_vlm_cannot_fit(
     root = tmp_path / "root"
     (root / "configs").mkdir(parents=True)
     (root / "configs/dev.yaml").write_text(_base_text(), encoding="utf-8")
-    shutil.copytree(ROOT / "configs/artifacts", root / "configs/artifacts")
+    copy_tracked_tree(ROOT, root, "configs/artifacts")
     code = vast_host.main(
         [
             "profile",
@@ -1608,7 +1609,7 @@ def test_cli_profile_writes_only_below_configs_evaluation_local_yaml(
 ) -> None:
     root = tmp_path / "root"
     (root / "configs/artifacts").parent.mkdir(parents=True)
-    shutil.copytree(ROOT / "configs/artifacts", root / "configs/artifacts")
+    copy_tracked_tree(ROOT, root, "configs/artifacts")
     shutil.copy2(ROOT / "configs/dev.yaml", root / "configs/dev.yaml")
     (root / "configs/services").mkdir()
     shutil.copy2(EMBEDDING_EXAMPLE, root / "configs/services/embedding.example.yaml")

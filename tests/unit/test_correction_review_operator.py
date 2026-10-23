@@ -65,6 +65,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.conftest import _project_tmp_scope, _remove_project_tmp
+from tests.support.tracked_configs import copy_tracked_tree
 
 
 def test_project_tmp_cleanup_is_deterministic_and_idempotent(tmp_path: Path) -> None:
@@ -210,7 +211,7 @@ async def test_operator_review_registers_only_current_exact_evidence(
     project_root = project_tmp / "operator-project"
     project_root.mkdir()
     for directory in ("configs", "prompts"):
-        shutil.copytree(original_root / directory, project_root / directory)
+        copy_tracked_tree(original_root, project_root, directory)
 
     # The scratch project has no environment of its own. This test covers review
     # registration; the CLI's project-environment gate has separate contract tests.
@@ -718,7 +719,7 @@ async def test_r3_operator_and_cli_registration_apply_the_content_predicate(
     project_root = project_tmp / "operator-project"
     project_root.mkdir()
     for directory in ("configs", "prompts"):
-        shutil.copytree(original_root / directory, project_root / directory)
+        copy_tracked_tree(original_root, project_root, directory)
 
     def require_test_environment(_resolved) -> None:
         assert sys.prefix != sys.base_prefix

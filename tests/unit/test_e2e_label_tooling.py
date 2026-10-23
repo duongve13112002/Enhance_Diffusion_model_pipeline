@@ -14,7 +14,6 @@ import importlib.util
 import json
 import math
 import re
-import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -23,6 +22,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from PIL import Image, PngImagePlugin
+
+from tests.support.tracked_configs import copy_tracked_tree
 
 # Dynamically load script modules from path via importlib.util without modifying sys.path
 _SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts" / "r3_e2e"
@@ -1522,7 +1523,7 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
         "sha256": hashlib.sha256(env["prompts_file"].read_bytes()).hexdigest(),
     }
     # The fresh CLI process names this root as its language data root (tool_config.load_config).
-    shutil.copytree(_SCRIPTS_DIR.parents[1] / "configs/languages", root / "configs/languages")
+    copy_tracked_tree(_SCRIPTS_DIR.parents[1], root, "configs/languages")
     (root / "configs/evaluation.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
     args += ["--config", "configs/evaluation.yaml"]
     command = [sys.executable, "-X", "faulthandler", "-c", runner, str(_GEN_SCRIPT_PATH)]
@@ -1562,7 +1563,7 @@ def test_load_config_names_the_language_root_of_a_fresh_process(tmp_path: Path) 
 
     repository = _SCRIPTS_DIR.parents[1]
     root = tmp_path / "project"
-    shutil.copytree(repository / "configs/languages", root / "configs/languages")
+    copy_tracked_tree(repository, root, "configs/languages")
     (root / "configs/empty.yaml").write_text("{}\n", encoding="utf-8")
     probe = (
         "import pathlib, sys\n"

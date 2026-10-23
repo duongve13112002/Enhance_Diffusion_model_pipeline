@@ -35,6 +35,7 @@ from image_correction import vast_host
 from image_correction import vast_remote as vr
 from image_correction import vast_remote_session as vs
 from image_correction.vast_host import VastHostError, load_host_profile
+from tests.support.tracked_configs import copy_tracked_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 assert Path(image_correction.__file__).resolve().is_relative_to(ROOT / "src")
@@ -2034,7 +2035,7 @@ def _run_arguments(lab: Lab, *extra: str) -> list[str]:
 def test_u1_u2_cli_endpoints_need_both_paths_or_a_fingerprint_and_are_validated(
     capsys: pytest.CaptureFixture[str], lab: Lab, extra: list[str], message: str
 ) -> None:
-    shutil.copytree(ROOT / "configs/vast", lab.root / "configs/vast", dirs_exist_ok=True)
+    copy_tracked_tree(ROOT, lab.root, "configs/vast")
     assert vs.main(_run_arguments(lab, *extra)) == 2
     assert re.search(message, capsys.readouterr().err)
     assert lab.host.calls == [] and lab.host.tunnels == []
@@ -2143,7 +2144,7 @@ def test_cli_run_validates_every_run_time_argument_before_connecting(
         "--host-key-fingerprint": lab.host.host_key.fingerprint,
         "--deadline-minutes": "60",
     }
-    shutil.copytree(ROOT / "configs/vast", lab.root / "configs/vast", dirs_exist_ok=True)
+    copy_tracked_tree(ROOT, lab.root, "configs/vast")
     arguments[override[0]] = override[1]
     # The "=" form lets a value that starts with a dash reach the validator.
     argv = ["run", "--confirm-live"] + [f"{name}={value}" for name, value in arguments.items()]
@@ -2164,7 +2165,7 @@ def test_project_relative_accepts_inside_paths_and_refuses_outside_ones(tmp_path
 def test_cli_render_profile_writes_the_tunnel_profile_inside_the_root(
     capsys: pytest.CaptureFixture[str], lab: Lab
 ) -> None:
-    shutil.copytree(ROOT / "configs/vast", lab.root / "configs/vast", dirs_exist_ok=True)
+    copy_tracked_tree(ROOT, lab.root, "configs/vast")
     assert vs.main(["render-profile", "--project-root", str(lab.root)]) == 0
     target = lab.root / "configs/evaluation/vast-l40s-remote.local.yaml"
     assert target.is_file() and b"\r\n" not in target.read_bytes()

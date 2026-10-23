@@ -11,7 +11,6 @@ import contextlib
 import hashlib
 import json
 import os
-import shutil
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -44,6 +43,7 @@ from image_correction.openai_embeddings import (
 )
 from image_correction.secrets import SecretLoader
 from tests.support.embedding_service_profile import ENGINE_SOURCE_PROFILE
+from tests.support.tracked_configs import copy_tracked_tree
 
 KEY = "test-owned-dummy-embedding-key-" + "k" * 16
 QUERY_KIND, DOCUMENT_KIND = "query-v1", "document-v1"
@@ -192,8 +192,7 @@ class Project:
 @contextlib.contextmanager
 def project(project_tmp: Path, name: str, double: Double | None = None) -> Iterator[Project]:
     root = project_tmp / name
-    configs = Path(__file__).resolve().parents[2] / "configs"
-    shutil.copytree(configs, root / "configs")
+    copy_tracked_tree(Path(__file__).resolve().parents[2], root)
     (root / ".secrets").mkdir(parents=True)
     key_file = root / ".secrets" / "embedding-service.api-key"
     key_file.write_bytes(KEY.encode("utf-8"))

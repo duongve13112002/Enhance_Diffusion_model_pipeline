@@ -44,6 +44,7 @@ from image_correction.openai_embeddings import (
 from image_correction.secrets import LoadedSecret, SecretLoader
 from image_correction.service_boundary import InboundSecurity
 from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.support.tracked_configs import copy_tracked_tree
 
 ROUTE = "editor-images-edit"
 PROFILE = "configs/services/correction.example.yaml"
@@ -73,7 +74,7 @@ def overlay_inputs(tmp_path: Path, project_root: Path, monkeypatch: pytest.Monke
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(project_root / prompt_relative, destination)
     # The root's language data (R-255): served-report hashes bind its table digests.
-    shutil.copytree(project_root / "configs/languages", tmp_path / "configs/languages")
+    copy_tracked_tree(project_root, tmp_path, "configs/languages")
     settings = driver.LauncherSettings.model_validate_json(
         (project_root / "scripts/b3-launcher.example.json").read_bytes()
     )

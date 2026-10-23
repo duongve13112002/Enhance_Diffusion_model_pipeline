@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.tracked_configs import copy_tracked_tree
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = ROOT / "scripts/vast"
 
@@ -59,7 +61,7 @@ def mini(tmp_path: Path) -> Path:
 
     root = tmp_path / "mini"
     shutil.copytree(SCRIPT_DIR, root / "scripts/vast")
-    shutil.copytree(ROOT / "configs/vast", root / "configs/vast")
+    copy_tracked_tree(ROOT, root, "configs/vast")
     package = root / "src/image_correction"
     package.mkdir(parents=True)
     shutil.copy2(ROOT / "src/image_correction/__init__.py", package / "__init__.py")
