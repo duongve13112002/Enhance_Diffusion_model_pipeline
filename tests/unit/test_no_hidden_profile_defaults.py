@@ -64,7 +64,9 @@ def test_omitting_any_required_field_is_refused(
 
 
 OVERRIDES: tuple[tuple[type[BaseModel], str, object], ...] = (
-    (VisionSettings, "max_image_bytes", 3_145_728),
+    # Decision 465: the per-image budget cannot be below image_transfer.max_transfer_bytes (the
+    # dev profile's 16 MiB), so a non-default value lies above it.
+    (VisionSettings, "max_image_bytes", 20_971_520),
     (VisionSettings, "max_total_image_bytes", 33_554_432),
     (VisionSettings, "request_timeout_seconds", 301.0),
     (GeminiEditorSettings, "max_image_bytes", 4_194_304),

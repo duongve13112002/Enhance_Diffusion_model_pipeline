@@ -309,6 +309,9 @@ HTTP_IMPLEMENTATION_FILES = (
     "local_editor.py",
     "image_headers.py",
     "image_transfer.py",
+    "call_limits.py",
+    "language_tag.py",
+    "method_registry.py",
     "resource_envelope.py",
     # R3-SERVICE-RESOURCES B1: the shared resource block, its admission and the embedding
     # resource rules config.py now imports, with the modules they pull in.

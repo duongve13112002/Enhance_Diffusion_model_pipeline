@@ -970,8 +970,11 @@ def test_dilate_mask_grows_a_chessboard_square_and_stops_at_the_border() -> None
     corner.putpixel((0, 0), 255)
     assert dilate_mask(corner, 3).getbbox() == (0, 0, 4, 4)
     assert dilate_mask(mask, 0).tobytes() == mask.tobytes()
-    with pytest.raises(ValueError, match="dilation"):
-        dilate_mask(mask, 65)
+    # No source ceiling (decision 315): a dilation above the former 64 cap is the profile's choice.
+    assert dilate_mask(mask, 65).getbbox() == (0, 0, 9, 9)
+    for invalid in (-1, 1.5, True):
+        with pytest.raises(ValueError, match="dilation"):
+            dilate_mask(mask, invalid)  # type: ignore[arg-type]
 
 
 def _inputs(
