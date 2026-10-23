@@ -145,3 +145,13 @@ Supersedes the earlier statements that every config digest moved and was re-pinn
 **Configuration audit deltas.** Retained literals in the change: none new. F2 adds no limit (exact arithmetic), so decision 315 holds (`configurable`, no ceiling). F4 changes digest projection only (`protocol-bound`, mirrors `references.multipass`). Override test: enabled block changes the digest; refusal test: missing block, `factor` <= 1/NaN/inf (unchanged).
 
 **Checks.** Focused, slot limiter, `-n 2`: object-fit trio 91 passed; config/golden/support assembly/authorization/operator 254 passed; wider 13-file digest-touching set 853 passed, 1 skipped (pinned FLUX tokenizer files absent locally). Mutants (scratch copy, focused tests, all killed): M1 relation guard deleted, M2 global exclusion set restored, M3 own host not freed (first run survived; assertion on the sub-region's applied box added, then killed), M4 float growth, M5 disabled block kept in identity. Ruff check and format: clean after one line wrap; mypy on the 3 changed source files: `Success: no issues found in 3 source files`. `not_run`: broad suite, CI, GPU. Scratch `.tmp/r3-object-fit` removed.
+
+## Delta re-review of fix round 1 (single reviewer, Sonnet 5.5, read-only, `d560b2fc..ff049177`)
+
+**Verdict: READY.** No finding.
+
+- F1 fixed: `others` is built per target (`support_assembly.py:2108-2117`). Mutants killed by `test_object_fit_multi.py`: MA (all hosts freed, the old host sub-case) failed the host test and the multi-target property; MB (own host not freed) failed the host test.
+- F2 fixed: `fit_object` uses `Fraction` for growth and scale (`object_fit.py:84-101`); the huge-factor test passes. F3: multi-target and host properties and the relation-refusal test are present and pass.
+- F4 fixed: `config.py:12608` pops a disabled block. OFF digest checked independently on `dev.yaml` (52a50006...) and `linux-h200.yaml` (7409ad32...): both equal the pins stored at `f5a1eaf2`; the golden test file is identical to that commit.
+- Checks: one focused run, `--hypothesis-profile=explore`, slot limiter, `-n 2`: object-fit trio + golden digests, 102 passed. In the scratch mutant copy `test_a_stored_authorization_keeps_its_bytes...` also fails unmutated (project-path check under the nested copy); it passes in the real worktree, so it is not counted as a kill. Scratch removed.
+- `not_run`: broad suite, CI, ruff/mypy (author ran them).
