@@ -82,6 +82,7 @@ from image_correction.knowledge_unicode import is_default_ignorable, letter_scri
 from image_correction.reference_retrieval import RetrievalRecord, ScoredRetrievalRecord
 from image_correction.references import (
     EDITOR_INPUT_ROLES,
+    MAX_VARIANT_TAG_CHARACTERS,
     ApplicabilityGate,
     BindingDecision,
     BindingStrength,
@@ -461,6 +462,14 @@ class AutoBundleEntry(_AutoModel):
     rights: AutoBundleRights
     transfer: AutoBundleTransfer
     blob: AutoBundleBlob
+    # Decision 357: the asset's curator-confirmed variant tag. Absent (and outside the digest)
+    # when the asset has none, so a bundle of untagged assets keeps its digest.
+    variant_tag: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_VARIANT_TAG_CHARACTERS,
+        exclude_if=lambda value: value is None,
+    )
 
 
 class AutoBundleDrop(_AutoModel):
@@ -1426,6 +1435,7 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
             payload_sha256=authorization.transfer_payload_sha256,
         ),
         blob=blob,
+        variant_tag=accepted.asset.variant_tag,
     )
 
 

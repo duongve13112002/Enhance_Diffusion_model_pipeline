@@ -33,6 +33,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.references import ReferenceRole
 from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX
 
 from .call_limits import (
@@ -9434,6 +9435,14 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     sent size equals the first sent one and drops the others (``reference_size_mismatch``);
     ``per_reference`` (the regular FLUX generation pipeline encodes each reference at its own
     size, decision 447) downscales each reference on its own and drops none for its size.
+
+    ``reference_long_side`` (decision 349, one value for knowledge-base and user-uploaded
+    references) is the user's chosen long side in pixels: a FLUX.2 reference is brought down
+    to it (ratio kept, never enlarged) and, when it still exceeds ``max_pixels``, on to that
+    hardware bound. Absent (``None``) the job is refused for a reference above ``max_pixels``
+    (``reference_too_large_for_hardware``) instead of shrinking it on its own; a reference
+    that fits is only rounded to ``size_multiple``. The field is omitted from dumps while
+    absent, so the settings hash of a profile that does not declare it stays put.
     """
 
     # No family constant here (decision 315): the cap is model-dependent, so the pipeline checks it
@@ -9443,11 +9452,16 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     max_decode_pixels: StrictInt = Field(ge=1, le=_REFERENCE_DECODE_PIXELS_LIMIT)
     max_aspect_error: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
     size_policy: Literal["keep_first_size", "per_reference"]
+    reference_long_side: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        if isinstance(value, Mapping) and (
+            set(cls.model_fields).difference(value) - {"reference_long_side"}
+        ):
             raise ValueError("generation reference_send must declare every setting explicitly")
         return value
 
@@ -9458,6 +9472,8 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
                 "generation reference_send needs size_multiple**2 <= max_pixels <= "
                 "max_decode_pixels"
             )
+        if self.reference_long_side is not None and self.reference_long_side < self.size_multiple:
+            raise ValueError("generation reference_send reference_long_side is below size_multiple")
         return self
 
 
@@ -9673,6 +9689,98 @@ class GenerationCountReseedSettings(FrozenConfigModel):
         return value
 
 
+class GenerationRequestImagesSettings(FrozenConfigModel):
+    """How a request's ``input_image`` and a reference used as the canvas are brought to the
+    edit flow (decisions 346, 352; R3 batch E1).
+
+    ``edit_source_long_side`` is the user's edit-source size: ``None`` keeps the source bytes
+    untouched, a value resizes the long side to that many pixels with the ratio kept (down or
+    up; a transform that is recorded with both hashes). ``reference_as_canvas`` ``on`` lets a
+    retrieved reference whose frozen role is in ``canvas_roles`` stand in as the edit source
+    when the request names no image (labelled ``reference_used_as_canvas``); ``off`` never
+    does. The block is optional; absent it reads ``edit_source_long_side: None``,
+    ``reference_as_canvas: off``, and it is omitted from dumps so the settings hash of a
+    profile that does not declare it stays put.
+    """
+
+    edit_source_long_side: StrictInt | None = Field(ge=1)
+    reference_as_canvas: Literal["off", "on"]
+    canvas_roles: tuple[ReferenceRole, ...]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation request_images must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_canvas(self) -> Self:
+        if len(set(self.canvas_roles)) != len(self.canvas_roles):
+            raise ValueError("generation request_images canvas_roles must be unique")
+        if self.reference_as_canvas == "on" and not self.canvas_roles:
+            raise ValueError("generation request_images reference_as_canvas on needs canvas_roles")
+        return self
+
+
+class GenerationPlaceIdentitySettings(FrozenConfigModel):
+    """The place label of decision 351.
+
+    ``label``: a sent reference whose frozen role is in ``reference_roles`` is a place
+    reference; unless the original prompt names one of ``landmark_names`` (a distinctive
+    landmark, matched on NFC case-folded whole words) the place is verified only as
+    ``consistent_with`` the reference and the record carries the label
+    ``place_identity_unverified``. A label never promotes a verdict. ``off`` records nothing.
+    The block is optional (absent reads ``off``) and omitted from dumps while absent.
+    """
+
+    mode: Literal["off", "label"]
+    reference_roles: tuple[ReferenceRole, ...]
+    landmark_names: tuple[Annotated[str, StringConstraints(min_length=1, max_length=256)], ...]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation place_identity must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_lists(self) -> Self:
+        if len(set(self.reference_roles)) != len(self.reference_roles):
+            raise ValueError("generation place_identity reference_roles must be unique")
+        if self.mode == "label" and not self.reference_roles:
+            raise ValueError("generation place_identity label needs reference_roles")
+        folded = [unicodedata.normalize("NFC", name).casefold() for name in self.landmark_names]
+        if len(set(folded)) != len(folded) or any(
+            unicodedata.normalize("NFC", name) != name for name in self.landmark_names
+        ):
+            raise ValueError("generation place_identity landmark_names must be unique NFC text")
+        return self
+
+
+class GenerationVariantSelectionSettings(FrozenConfigModel):
+    """Which variant of a keyword's references is sent (decision 357).
+
+    ``on``: among a keyword's approved references that carry a variant tag, the variant the
+    prompt names wins, else the variant with the most approved references; a variant the
+    prompt negates is excluded. ``tie_rule`` decides equal counts: ``highest_ranked`` takes
+    the variant of the best-ranked reference, ``drop_keyword`` sends none for the keyword and
+    caps the job (``variant_ambiguous``). ``off`` keeps the allocator's rank order. The block
+    is optional (absent reads ``off``) and omitted from dumps while absent.
+    """
+
+    mode: Literal["off", "on"]
+    tie_rule: Literal["highest_ranked", "drop_keyword"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation variant_selection must declare every setting explicitly")
+        return value
+
+
 class GenerationPipelineSettings(GeneratorRegistrySettings):
     """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
     product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``;
@@ -9700,15 +9808,46 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     count_reseed: GenerationCountReseedSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R3 batch E1 (decisions 346, 351, 352, 357): optional blocks, absent reads "off"/"no
+    # transform"; omitted from dumps while absent so an undeclared profile's hash stays put.
+    request_images: GenerationRequestImagesSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    place_identity: GenerationPlaceIdentitySettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    variant_selection: GenerationVariantSelectionSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value) - {"correction", "count_reseed"}:
+        optional = {
+            "correction",
+            "count_reseed",
+            "request_images",
+            "place_identity",
+            "variant_selection",
+        }
+        if set(cls.model_fields) - set(value) - optional:
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_canvas_needs_correction(self) -> Self:
+        images = self.request_images
+        if images is None or images.reference_as_canvas != "on":
+            return self
+        if self.correction is None or self.correction.mode != "after_generation":
+            # The canvas is edited by the correction stage; without it nothing would change it.
+            raise ValueError(
+                "generation request_images reference_as_canvas on needs correction.mode "
+                "after_generation"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_count_reseed(self) -> Self:

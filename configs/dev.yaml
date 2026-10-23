@@ -1836,6 +1836,9 @@ generation_pipeline:
     max_decode_pixels: 16777216
     max_aspect_error: 0.02
     size_policy: per_reference
+    # Decision 349: the longest side a reference is shrunk to before the hardware bound (never
+    # enlarged). Left out, an over-bound reference refuses the job. 8 GB value.
+    reference_long_side: 1536
   # R3-GEN-SIZE-REF (decisions 467, 470): a job that names no size or aspect ratio takes the
   # ASPECT of the first reference the generator receives, at pixel_budget (a hard ceiling,
   # also bounded by the generator's request.max_pixels and its measured request.size),

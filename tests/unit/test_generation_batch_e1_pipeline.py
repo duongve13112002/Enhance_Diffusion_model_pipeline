@@ -1,0 +1,568 @@
+"""R3 batch E1 through the pipeline (labelled doubles, no model): request images, the canvas,
+the edit flow, the place label and variant selection.
+
+Fail-closed invariants: a request-image combination this build cannot honour is refused before
+any job exists; a user's reference is sent first or the job fails (never skipped); the edit
+flow never calls the generator and hands the correction exactly the bytes it adopted; a
+reference is never used as a canvas unless the profile says so and no request image competes;
+a variant is withheld only with a recorded reason (decisions 346, 349, 351, 352, 357, 384, 467).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from image_correction.config import (
+    GenerationPlaceIdentitySettings,
+    GenerationRequestImagesSettings,
+    GenerationVariantSelectionSettings,
+)
+from image_correction.generation_jobs import GenerationJobState
+from image_correction.generation_pipeline import (
+    GenerationPipelineError,
+    GenerationSubmission,
+    RequestImage,
+)
+from image_correction.references import BindingStrength, ReferenceRole
+from tests.unit.auto_reference_doubles import Ref
+from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
+from tests.unit.generation_pipeline_doubles import (
+    ScriptedStages,
+    build_store,
+    make_service,
+    pipeline_settings,
+)
+from tests.unit.test_generation_correction_stage import StubCorrector, corrected
+from tests.unit.test_generation_pipeline_failures import ACTOR, PAIR, dated, retrieval_setup
+from tests.unit.test_generation_retrieval import _keyword_set
+
+State = GenerationJobState
+PNG = "image/png"
+USER_SIDE = (64, 32)
+
+
+def png(width: int, height: int, color: tuple[int, int, int] = (200, 30, 30)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def rgba_png() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGBA", (8, 8), (1, 2, 3, 4)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def image(data: bytes, label: str | None = None) -> RequestImage:
+    return RequestImage(sha(data), PNG, label)
+
+
+def request_settings(**changes: Any) -> GenerationRequestImagesSettings:
+    values: dict[str, Any] = {
+        "edit_source_long_side": None,
+        "reference_as_canvas": "off",
+        "canvas_roles": (),
+    }
+    values.update(changes)
+    return GenerationRequestImagesSettings.model_validate(values)
+
+
+def edit_settings(**changes: Any) -> Any:
+    """Correction on (``always``, so the handoff happens) and one candidate by default."""
+
+    base = corrected(correct_when="always")
+    return base.model_copy(
+        update={"n": base.n.model_copy(update={"default": 1}), "request_images": None, **changes}
+    )
+
+
+def self_hosted(settings: Any) -> ScriptedStages:
+    stages = ScriptedStages(settings)
+    stages.reference_family = "qwen_image"
+    return stages
+
+
+async def finish(
+    service: Any, submission: GenerationSubmission, images: tuple[bytes, ...] = (), key: str = "k"
+) -> Any:
+    job, created = await service.submit(
+        actor_id=ACTOR, idempotency_key=key, submission=submission, images=images
+    )
+    assert created
+    await service.wait_idle()
+    return await service.get(ACTOR, job.job_id)
+
+
+def decoded_size(data: bytes) -> tuple[int, int]:
+    with Image.open(io.BytesIO(data)) as opened:
+        return opened.size
+
+
+# --- admission: refused before any job exists -------------------------------------------------
+
+
+USER = png(*USER_SIDE)
+INPUT = png(48, 24, (10, 200, 10))
+
+
+def refusal_cases() -> list[Any]:
+    two_refs = tuple(image(png(8 + index, 8)) for index in range(5))
+    return [
+        pytest.param(
+            {"input_image": image(INPUT), "n": 2}, "input_image_n_unsupported", id="input-n-two"
+        ),
+        pytest.param(
+            {"input_image": image(INPUT), "user_references": (image(USER),)},
+            "user_references_with_input_image_unsupported",
+            id="input-and-references",
+        ),
+        pytest.param(
+            {"user_references": two_refs}, "user_references_over_limit", id="references-over-limit"
+        ),
+    ]
+
+
+@pytest.mark.parametrize(("fields", "code"), refusal_cases())
+@pytest.mark.asyncio
+async def test_a_request_image_combination_the_build_cannot_honour_is_refused_unjobbed(
+    tmp_path: Path, fields: dict[str, Any], code: str
+) -> None:
+    settings = edit_settings()
+    stages = self_hosted(settings)
+    service, _, store = make_service(tmp_path, stages, settings=settings, corrector=StubCorrector())
+    with pytest.raises(GenerationPipelineError) as refused:
+        await service.submit(
+            actor_id=ACTOR,
+            idempotency_key="k",
+            submission=GenerationSubmission(PROMPT_TAGS, **fields),
+            images=(INPUT,) if "input_image" in fields else (USER,) * 5,
+        )
+    assert refused.value.code == code
+    assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_input_image_needs_the_correction_stage(tmp_path: Path) -> None:
+    settings = pipeline_settings()
+    service, stages, store = make_service(tmp_path, self_hosted(settings), settings=settings)
+    with pytest.raises(GenerationPipelineError) as refused:
+        await service.submit(
+            actor_id=ACTOR,
+            idempotency_key="k",
+            submission=GenerationSubmission(PROMPT_TAGS, n=1, input_image=image(INPUT)),
+            images=(INPUT,),
+        )
+    assert refused.value.code == "input_image_requires_correction"
+    assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_input_image_is_refused_under_the_resume_policy(tmp_path: Path) -> None:
+    settings = edit_settings()
+    store = build_store(tmp_path, interruption_policy="resume")
+    service, stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, store=store, corrector=StubCorrector()
+    )
+    with pytest.raises(GenerationPipelineError) as refused:
+        await service.submit(
+            actor_id=ACTOR,
+            idempotency_key="k",
+            submission=GenerationSubmission(PROMPT_TAGS, input_image=image(INPUT)),
+            images=(INPUT,),
+        )
+    assert refused.value.code == "input_image_unsupported_with_resume"
+    assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_hosted_generator_refuses_user_references(tmp_path: Path) -> None:
+    settings = pipeline_settings()
+    stages = ScriptedStages(settings)
+    assert stages.reference_family is None
+    service, _, store = make_service(tmp_path, stages, settings=settings)
+    with pytest.raises(GenerationPipelineError) as refused:
+        await service.submit(
+            actor_id=ACTOR,
+            idempotency_key="k",
+            submission=GenerationSubmission(PROMPT_TAGS, user_references=(image(USER),)),
+            images=(USER,),
+        )
+    assert refused.value.code == "user_references_unsupported_by_generator"
+    assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+# --- user references ----------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_user_references_lead_the_send_and_the_output_follows_the_first(
+    tmp_path: Path,
+) -> None:
+    settings, stages, _kb = retrieval_setup()
+    stages.reference_family = "qwen_image"
+    service, _, _ = dated(tmp_path, settings, stages)
+    second = png(16, 48, (5, 5, 200))
+    job = await finish(
+        service,
+        GenerationSubmission(
+            service._stages.plan_text,
+            n=1,
+            user_references=(image(USER, "mine"), image(second)),
+        ),
+        (USER, second),
+    )
+    assert job.state is State.COMPLETED, job.record
+    _call, _prompt, sent = stages.calls["generate_args"][0]
+    assert sent[:2] == (USER, second) and len(sent) > 2
+    document = job.record["user_references"]
+    assert [item["sha256"] for item in document] == [sha(USER), sha(second)]
+    assert [item["label_used"] for item in document] == [True, False]
+    assert job.record["reference_send"]["sent"][0]["reference_asset_id"].startswith("user-ref-")
+    # Acceptance judges the retrieved references only; the user's are never a duty.
+    accepted = stages.calls["accept_args"][0]["references"]
+    assert len(accepted) == len(sent) - 2
+    assert "licence" not in job.record or all(
+        "user-ref-" not in str(item) for item in job.record["licence"]
+    )
+    document = job.record["output_size"]
+    assert document["policy"] == "first_reference" and document["applied"] is True
+    assert "user-ref-" in str(document["source"])
+    width, height = (int(side) for side in document["size"].split("x"))
+    assert width / height == pytest.approx(2.0, abs=0.01)
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_user_reference_equal_to_a_retrieved_blob_is_sent_once_per_row(
+    tmp_path: Path,
+) -> None:
+    keyword_set = _keyword_set(PAIR)
+    cat, hat = (item.requirement_id for item in keyword_set.keywords)
+    refs = {
+        cat: [Ref("cat-1", raw=0.9, width=USER_SIDE[0], height=USER_SIDE[1], data=USER)],
+        hat: [Ref("hat-1", raw=0.85)],
+    }
+    settings, stages, _kb = retrieval_setup(refs)
+    stages.reference_family = "qwen_image"
+    service, _, _ = dated(tmp_path, settings, stages)
+    job = await finish(
+        service,
+        GenerationSubmission(service._stages.plan_text, n=1, user_references=(image(USER),)),
+        (USER,),
+    )
+    assert job.state is State.COMPLETED, job.record
+    _call, _prompt, sent = stages.calls["generate_args"][0]
+    assert sent.count(USER) == 2 and sent[0] == USER
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_user_reference_the_send_plan_drops_fails_the_job(tmp_path: Path) -> None:
+    # The FLUX family drops an image below its minimum side: the user's is never skipped.
+    settings = pipeline_settings()
+    stages = ScriptedStages(settings)
+    stages.reference_family = "flux2"
+    tiny = png(8, 8)
+    service, _, _ = make_service(tmp_path, stages, settings=settings)
+    job = await finish(
+        service,
+        GenerationSubmission(PROMPT_TAGS, n=1, user_references=(image(tiny),)),
+        (tiny,),
+    )
+    assert job.state is State.FAILED and job.record["failure"] == "user_reference_unusable"
+    assert stages.calls.get("generate_args") is None
+    await service.aclose()
+
+
+# --- the edit flow ------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_input_image_is_the_one_candidate_and_no_generator_call_is_made(
+    tmp_path: Path,
+) -> None:
+    settings = edit_settings()
+    corrector = StubCorrector()
+    service, stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    job = await finish(
+        service, GenerationSubmission(PROMPT_TAGS, input_image=image(INPUT)), (INPUT,)
+    )
+    assert stages.calls.get("generate_args") is None
+    assert job.record["generation"]["seed_kind"] == "none"
+    assert job.record["generation"]["source"] == "input_image"
+    assert job.record["prompt"]["lineage"] == {"skipped": "edit_flow"}
+    assert "edit_source" in job.record
+    assert [item.candidate_bytes for item in corrector.calls] == [INPUT]
+    assert corrector.calls[0].candidate_sha256 == sha(INPUT)
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_edit_source_long_side_resizes_the_candidate_and_keeps_the_ratio(
+    tmp_path: Path,
+) -> None:
+    settings = edit_settings(request_images=request_settings(edit_source_long_side=24))
+    corrector = StubCorrector()
+    service, _stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    job = await finish(
+        service, GenerationSubmission(PROMPT_TAGS, input_image=image(INPUT)), (INPUT,)
+    )
+    assert decoded_size(corrector.calls[0].candidate_bytes) == (24, 12)
+    document = job.record["edit_source"]
+    assert sha(INPUT) in str(document) and corrector.calls[0].candidate_sha256 in str(document)
+    await service.aclose()
+
+
+@pytest.mark.parametrize(
+    ("data", "code"),
+    [
+        (b"\x89PNG\r\n\x1a\nnot-a-png", "input_image_invalid"),
+        # Alpha is kept while the bytes stay as they are; a resize would flatten it (refused).
+        (rgba_png(), "edit_source_alpha_unsupported"),
+    ],
+    ids=["undecodable", "alpha-resized"],
+)
+@pytest.mark.asyncio
+async def test_an_unusable_edit_source_fails_the_job_by_name(
+    tmp_path: Path, data: bytes, code: str
+) -> None:
+    settings = edit_settings(request_images=request_settings(edit_source_long_side=4))
+    corrector = StubCorrector()
+    service, stages, _ = make_service(
+        tmp_path, self_hosted(settings), settings=settings, corrector=corrector
+    )
+    job = await finish(service, GenerationSubmission(PROMPT_TAGS, input_image=image(data)), (data,))
+    assert job.state is State.FAILED and corrector.calls == []
+    assert stages.calls.get("generate_args") is None
+    assert code in str(job.record.get("failure"))
+    await service.aclose()
+
+
+# --- reference as canvas (decision 352) -------------------------------------------------------
+
+
+def strength_of(role: ReferenceRole) -> BindingStrength:
+    """A placement guide may only guide; the other roles of these tests must match."""
+
+    if role is ReferenceRole.PLACEMENT_GUIDE:
+        return BindingStrength.SHOULD_GUIDE
+    return BindingStrength.MUST_MATCH
+
+
+def canvas_setup(role: ReferenceRole = ReferenceRole.PLACEMENT_GUIDE, **changes: Any):
+    keyword_set = _keyword_set(PAIR)
+    cat, hat = (item.requirement_id for item in keyword_set.keywords)
+    refs = {
+        cat: [Ref("cat-1", raw=0.9, role=role, strength=strength_of(role), width=40, height=20)],
+        hat: [Ref("hat-1", raw=0.85, width=8, height=8)],
+    }
+    settings, stages, kb = retrieval_setup(refs)
+    stages.reference_family = "qwen_image"
+    full = settings.model_copy(
+        update={
+            "correction": corrected(correct_when="always").correction,
+            "request_images": request_settings(
+                reference_as_canvas="on", canvas_roles=(ReferenceRole.PLACEMENT_GUIDE,), **changes
+            ),
+        }
+    )
+    stages.settings = full
+    return full, stages, kb
+
+
+@pytest.mark.asyncio
+async def test_a_canvas_role_reference_is_the_edit_source_and_labelled(tmp_path: Path) -> None:
+    settings, stages, _kb = canvas_setup()
+    corrector = StubCorrector()
+    service, _, _ = dated(tmp_path, settings, stages, corrector=corrector)
+    job = await finish(service, GenerationSubmission(service._stages.plan_text, n=1))
+    assert stages.calls.get("generate_args") is None
+    assert job.record["canvas"]["status"] == "used"
+    assert job.record["generation"]["source"] == "reference_canvas"
+    assert "reference_used_as_canvas" in job.record["labels"]
+    assert corrector.calls[0].candidate_sha256 == job.record["canvas"]["source_sha256"]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_canvas_takes_the_edit_source_long_side(tmp_path: Path) -> None:
+    settings, stages, _kb = canvas_setup(edit_source_long_side=20)
+    corrector = StubCorrector()
+    service, _, _ = dated(tmp_path, settings, stages, corrector=corrector)
+    job = await finish(service, GenerationSubmission(service._stages.plan_text, n=1))
+    assert job.record["canvas"]["status"] == "used"
+    assert decoded_size(corrector.calls[0].candidate_bytes) == (20, 10)
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_reference_outside_the_canvas_roles_is_never_the_canvas(tmp_path: Path) -> None:
+    settings, stages, _kb = canvas_setup(role=ReferenceRole.COMPONENT_EVIDENCE)
+    service, _, _ = dated(tmp_path, settings, stages, corrector=StubCorrector())
+    job = await finish(service, GenerationSubmission(service._stages.plan_text, n=1))
+    assert "canvas" not in job.record and "labels" not in job.record
+    assert stages.calls["generate_args"]
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_canvas_is_not_eligible_beside_user_references(tmp_path: Path) -> None:
+    settings, stages, _kb = canvas_setup()
+    service, _, _ = dated(tmp_path, settings, stages, corrector=StubCorrector())
+    job = await finish(
+        service,
+        GenerationSubmission(service._stages.plan_text, n=1, user_references=(image(USER),)),
+        (USER,),
+    )
+    assert job.record["canvas"] == {"status": "not_eligible", "reason": "user_references_present"}
+    assert stages.calls["generate_args"] and "labels" not in job.record
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_the_canvas_is_not_eligible_under_the_resume_policy(tmp_path: Path) -> None:
+    settings, stages, _kb = canvas_setup()
+    store = build_store(tmp_path, interruption_policy="resume")
+    service, _, _ = dated(tmp_path, settings, stages, corrector=StubCorrector(), store=store)
+    job = await finish(service, GenerationSubmission(service._stages.plan_text, n=1))
+    assert job.record["canvas"] == {"status": "not_eligible", "reason": "resume_policy"}
+    assert stages.calls["generate_args"]
+    await service.aclose()
+
+
+# --- the place label (decision 351) -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_place_judged_only_against_a_place_reference_is_labelled(tmp_path: Path) -> None:
+    keyword_set = _keyword_set(PAIR)
+    cat, hat = (item.requirement_id for item in keyword_set.keywords)
+    refs = {
+        cat: [
+            Ref(
+                "cat-1",
+                raw=0.9,
+                role=ReferenceRole.PLACEMENT_GUIDE,
+                strength=BindingStrength.SHOULD_GUIDE,
+            )
+        ],
+        hat: [Ref("hat-1", raw=0.85)],
+    }
+    settings, stages, _kb = retrieval_setup(refs)
+    settings = settings.model_copy(
+        update={
+            "place_identity": GenerationPlaceIdentitySettings(
+                mode="label",
+                reference_roles=(ReferenceRole.PLACEMENT_GUIDE,),
+                landmark_names=("eiffel tower",),
+            )
+        }
+    )
+    stages.settings = settings
+    service, _, _ = dated(tmp_path, settings, stages)
+    job = await finish(service, GenerationSubmission(service._stages.plan_text, n=1))
+    assert job.record["place_identity"]["label"] == "place_identity_unverified"
+    assert "place_identity_unverified" in job.record["labels"]
+    off = settings.model_copy(update={"place_identity": None})
+    stages.settings = off
+    second, _, _ = dated(tmp_path / "off", off, stages)
+    other = await finish(second, GenerationSubmission(second._stages.plan_text, n=1))
+    assert "place_identity" not in other.record and "labels" not in other.record
+    await service.aclose()
+    await second.aclose()
+
+
+# --- variant selection (decision 357) -----------------------------------------------------------
+
+
+def variant_setup(tags: dict[str, str | None], tie_rule: str, mode: str = "on"):
+    keyword_set = _keyword_set(PAIR)
+    cat, hat = (item.requirement_id for item in keyword_set.keywords)
+    cats = [
+        Ref(record_id, raw=0.9 - 0.01 * index, variant_tag=tags[record_id])
+        for index, record_id in enumerate(tags)
+    ]
+    settings, stages, kb = retrieval_setup({cat: cats, hat: [Ref("hat-1", raw=0.85)]})
+    settings = settings.model_copy(
+        update={
+            "variant_selection": GenerationVariantSelectionSettings(mode=mode, tie_rule=tie_rule)
+        }
+    )
+    stages.settings = settings
+    stages.reference_family = "qwen_image"
+    return settings, stages, kb
+
+
+def sent_ids(job: Any) -> list[str]:
+    return [item["reference_asset_id"] for item in job.record["reference_send"]["sent"]]
+
+
+@pytest.mark.parametrize(
+    ("tags", "tie_rule", "kept", "capped", "decided"),
+    [
+        ({"cat-1": "red", "cat-2": "blue"}, "highest_ranked", {"cat-1", "hat-1"}, False, True),
+        ({"cat-1": "red", "cat-2": "blue"}, "drop_keyword", {"hat-1"}, True, True),
+        (
+            {"cat-1": "red", "cat-2": "blue", "cat-3": "blue"},
+            "drop_keyword",
+            {"cat-2", "cat-3", "hat-1"},
+            False,
+            True,
+        ),
+        (
+            {"cat-1": None, "cat-2": "blue"},
+            "drop_keyword",
+            {"cat-1", "cat-2", "hat-1"},
+            False,
+            False,
+        ),
+    ],
+    ids=["tie-highest", "tie-dropped", "most-references", "untagged-kept"],
+)
+@pytest.mark.asyncio
+async def test_variant_selection_sends_one_variant_or_names_the_ambiguity(
+    tmp_path: Path,
+    tags: dict[str, str | None],
+    tie_rule: str,
+    kept: set[str],
+    capped: bool,
+    decided: bool,
+) -> None:
+    settings, stages, _kb = variant_setup(tags, tie_rule)
+    service, _, _ = dated(tmp_path, settings, stages)
+    job = await finish(service, GenerationSubmission(service._stages.plan_text, n=1))
+    assert job.state is not State.FAILED, job.record
+    assert set(sent_ids(job)) == {f"asset-{name}" for name in kept}
+    assert ("variant_ambiguous" in job.record["caps"]) is capped
+    assert bool(job.record["retrieval"].get("variants")) is decided
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_variant_selection_off_keeps_the_rank_order_and_adds_no_record(
+    tmp_path: Path,
+) -> None:
+    settings, stages, _kb = variant_setup({"cat-1": "red", "cat-2": "blue"}, "drop_keyword", "off")
+    service, _, _ = dated(tmp_path, settings, stages)
+    job = await finish(service, GenerationSubmission(service._stages.plan_text, n=1))
+    assert "variants" not in job.record["retrieval"]
+    assert "variant_ambiguous" not in job.record["caps"]
+    await service.aclose()

@@ -30,6 +30,7 @@ from image_correction.generation_acceptance import (
 )
 from image_correction.generation_concept_selection import ConceptSelection
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
+from image_correction.generation_keywords import original_denied_texts
 from image_correction.generation_pipeline import (
     GeneratedChunk,
     GenerationPipelineService,
@@ -49,12 +50,14 @@ from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
     GenerationRefillCandidate,
+    VariantRequest,
 )
 from image_correction.generation_registry import GenerationCall, plan_generation_calls
 from image_correction.generation_retrieval import (
     EnhancedKeywordPlan,
     GenerationRetrievalOutcome,
     build_generation_keyword_set,
+    original_prompt_envelope,
     retrieve_generation_references,
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
@@ -243,6 +246,22 @@ class ScriptedStages:
         if self.on_retrieve is not None:
             self.on_retrieve(context)
         assert plan.keyword_set is not None and self.retrieval_client_factory is not None
+        variants = None
+        chosen = self.settings.variant_selection
+        if chosen is not None and chosen.mode == "on":
+            # Mirrors the runtime's request: the denied texts come from the original ledger.
+            from tests.unit.test_generation_retrieval import PLANNER
+
+            prompt = context.submission.prompt
+            variants = VariantRequest(
+                prompt=prompt,
+                denied=original_denied_texts(
+                    plan.ledger,
+                    original=original_prompt_envelope(context.job_id, prompt),
+                    planner_settings=PLANNER,
+                ),
+                tie_rule=chosen.tie_rule,
+            )
         return retrieve_generation_references(
             plan.keyword_set,
             settings=self.settings.retrieval,
@@ -254,6 +273,7 @@ class ScriptedStages:
             cloud_route=False,
             cancelled=context.cancelled,
             picks=() if plan.concept_selection is None else plan.concept_selection.route_a_picks(),
+            variants=variants,
         )
 
     def verify_references(

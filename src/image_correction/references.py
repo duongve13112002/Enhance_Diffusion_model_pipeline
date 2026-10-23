@@ -24,6 +24,7 @@ from pydantic import (
 
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.immutables import deep_freeze, deep_thaw
+from image_correction.knowledge_unicode import is_default_ignorable
 
 FrozenStringMapping = Annotated[
     Mapping[str, str],
@@ -168,6 +169,8 @@ class BindingDecision(StrEnum):
 # Protocol-bound sanity cap on a concept description (the semantic projection's own cap);
 # the curator import profile sets the deployment limit below it.
 MAX_CONCEPT_DESCRIPTION_CHARACTERS = 8_192
+# Protocol-bound: the bound of a curator-confirmed variant tag (decision 357).
+MAX_VARIANT_TAG_CHARACTERS = 128
 # Protocol-bound: the concept contract's preferred-label bound.
 MAX_CONCEPT_LABEL_CHARACTERS = 1_024
 
@@ -291,6 +294,32 @@ class ReferenceAsset(ReferenceModel):
     assertion_ids: tuple[RegistryId, ...] = ()
     rights_policy_id: RegistryId
     lifecycle_state: LifecycleState = LifecycleState.ACTIVE
+    # Decision 357: the curator-confirmed variant of the depicted concept, copied verbatim (NFC)
+    # from the description. Left out of the serialized form when absent, so every asset stored
+    # before this field existed keeps its payload digest.
+    variant_tag: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_VARIANT_TAG_CHARACTERS,
+        exclude_if=lambda value: value is None,
+    )
+
+    @field_validator("variant_tag")
+    @classmethod
+    def validate_variant_tag(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if unicodedata.normalize("NFKC", value) != value:
+            raise ValueError("a variant tag must be NFC text without compatibility characters")
+        if not value.strip() or " ".join(value.split()) != value:
+            raise ValueError("a variant tag may not be blank, padded or hold repeated spaces")
+        if any(
+            unicodedata.category(character) in {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
+            or is_default_ignorable(character)
+            for character in value
+        ):
+            raise ValueError("a variant tag may not hold control or invisible characters")
+        return value
 
     @field_validator("roles")
     @classmethod

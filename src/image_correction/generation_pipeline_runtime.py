@@ -77,6 +77,7 @@ from image_correction.generation_concept_selection import (
     record_binding,
 )
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
+from image_correction.generation_keywords import original_denied_texts
 from image_correction.generation_pipeline import (
     CAP_ENHANCEMENT_TIMEOUT,
     CAP_ENHANCEMENT_UNAVAILABLE,
@@ -122,6 +123,7 @@ from image_correction.generation_references import (
     GenerationReferenceRecord,
     GenerationRefillCandidate,
     RosterStyle,
+    VariantRequest,
     compile_generation_roster,
     prompt_conflicts_with_roster,
 )
@@ -623,6 +625,7 @@ class ProductionGenerationStages:
             cloud_route=cloud_route,
             cancelled=context.cancelled,
             picks=picks,
+            variants=self._variant_request(context, plan),
         )
         if self._merged is not None and plan.merged is not None:
             # R3-MERGED-VLM: the concept verdicts first, then the image verification and every
@@ -640,6 +643,26 @@ class ProductionGenerationStages:
         if gemini is not None and not cloud_route:
             self._remember_rights(context.job_id, outcome)
         return outcome
+
+    def _variant_request(self, context: StageContext, plan: PlanOutcome) -> VariantRequest | None:
+        """The variant selector's inputs (decision 357), or None while the profile has it off.
+
+        The denied texts come from the ORIGINAL prompt's trusted ledger; ``None`` there means the
+        negative scope is unproven and the selector sends no variant that the prompt mentions."""
+
+        chosen = self._settings.variant_selection
+        if chosen is None or chosen.mode != "on":
+            return None
+        prompt = context.submission.prompt
+        return VariantRequest(
+            prompt=prompt,
+            denied=original_denied_texts(
+                plan.ledger,
+                original=original_prompt_envelope(context.job_id, prompt),
+                planner_settings=self._planner_settings,
+            ),
+            tie_rule=chosen.tie_rule,
+        )
 
     def _note_binding(self, job_id: str, outcome: GenerationRetrievalOutcome) -> None:
         """Record what the freeze and the merged binding made of the job's picks."""

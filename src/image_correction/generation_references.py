@@ -63,6 +63,7 @@ from image_correction.merged_concept_evidence import MergedConceptEvidence
 from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import BindingDecision
 from image_correction.route_a_evidence import RouteAConceptRow, route_a_reference_outcome
+from image_correction.variant_selection import TieRule, VariantDecision, select_variant
 
 GENERATION_BUNDLE_VERSION: Final = "generation-reference-bundle-v1"
 GenerationKeywordSource = Literal["original", "caller_enhanced"]
@@ -98,6 +99,10 @@ AllocationOutcome = Literal[
     "dropped_concept_unavailable",
     "dropped_concept_unbound",
     "dropped_concept_ambiguous",
+    # Decision 357: another variant of the keyword was chosen (no cap), or no variant could be
+    # chosen (a tie under ``drop_keyword``, an unproven negation, every variant denied; capped).
+    "dropped_variant_not_selected",
+    "dropped_variant_ambiguous",
 ]
 # R3-REF-VERIFY: the verdict that removed a reference, by allocation outcome.
 VERIFICATION_DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
@@ -153,6 +158,7 @@ _CAP_REASON_BY_OUTCOME: Final[Mapping[str, str]] = MappingProxyType(
         "dropped_bundle_ttl_insufficient": "bundle_ttl_insufficient",
         "dropped_cloud_destination": "cloud_references_forbidden",
         "dropped_not_editor_input": "reference_not_usable",
+        "dropped_variant_ambiguous": "variant_ambiguous",
     }
 )
 # Protocol-bound: failure and cap reason of an original ledger that is not COMPLETE + TRUSTED.
@@ -923,6 +929,18 @@ class GenerationAllocation:
     resolutions: Mapping[str, Resolution]
     # Per keyword, in the allocator's rank order: the approved ``dropped_by_keyword_limit`` extras.
     reserve: tuple[GenerationRefillCandidate, ...] = ()
+    # Decision 357: per keyword id, the variant choice (only keywords that had variants).
+    variants: Mapping[str, VariantDecision] = MappingProxyType({})
+
+
+@dataclass(frozen=True, slots=True)
+class VariantRequest:
+    """What the variant selector reads besides the bundle (decision 357): the original prompt,
+    the texts it denies (``None`` when the negative scope is unproven) and the tie rule."""
+
+    prompt: str
+    denied: tuple[str, ...] | None
+    tie_rule: TieRule
 
 
 @dataclass(slots=True)
@@ -944,8 +962,12 @@ def allocate_generation_references(
     per_keyword_max_references: int,
     cloud_route: bool,
     horizon: datetime,
+    variants: VariantRequest | None = None,
 ) -> GenerationAllocation:
-    """Allocate the frozen bundle to one generator (design 3.2 change 4)."""
+    """Allocate the frozen bundle to one generator (design 3.2 change 4).
+
+    ``variants`` (decision 357) narrows each keyword's editor-usable entries to one variant
+    before the tests below; ``None`` keeps the rank order untouched."""
 
     for name, value, minimum in (
         ("total_reference_limit", total_reference_limit, 1),
@@ -1001,6 +1023,7 @@ def allocate_generation_references(
     sent: dict[str, _Sent] = {}
     keyword_usable: dict[str, tuple[tuple[AutoBundleEntry, AutoProjectionEntry], ...]] = {}
     top_outcome: dict[str, AllocationOutcome] = {}
+    chosen_variants: dict[str, VariantDecision] = {}
 
     def order(item: tuple[GenerationKeyword, AutoBundleEntry]) -> tuple[object, ...]:
         keyword, entry = item
@@ -1112,6 +1135,27 @@ def allocate_generation_references(
                 record(keyword, entry, "dropped_not_editor_input")
         if not usable:
             top_outcome[keyword.keyword_id] = "dropped_not_editor_input"
+        elif variants is not None:
+            decision = select_variant(
+                [(entry.record_id, entry.variant_tag) for entry, _ in usable],
+                prompt=variants.prompt,
+                denied=variants.denied,
+                tie_rule=variants.tie_rule,
+            )
+            chosen_variants[keyword.keyword_id] = decision
+            if decision.reason != "no_variants":
+                dropped: AllocationOutcome = (
+                    "dropped_variant_ambiguous"
+                    if decision.ambiguous
+                    else "dropped_variant_not_selected"
+                )
+                for entry, _ in usable:
+                    if entry.record_id not in decision.keep:
+                        record(keyword, entry, dropped)
+                usable = tuple(item for item in usable if item[0].record_id in decision.keep)
+                keyword_usable[keyword.keyword_id] = usable
+                if not usable:
+                    top_outcome[keyword.keyword_id] = "dropped_variant_ambiguous"
 
     with_entries = [keyword for keyword in matched if keyword_usable[keyword.keyword_id]]
     tops = sorted(
@@ -1211,6 +1255,7 @@ def allocate_generation_references(
         cap_reasons=tuple(sorted(cap_reasons)),
         resolutions=MappingProxyType(resolutions),
         reserve=tuple(reserve),
+        variants=MappingProxyType(chosen_variants),
     )
 
 
@@ -1446,6 +1491,7 @@ __all__ = [
     "RefillStatus",
     "Resolution",
     "RosterStyle",
+    "VariantRequest",
     "allocate_generation_references",
     "build_generation_bundle",
     "compile_generation_roster",

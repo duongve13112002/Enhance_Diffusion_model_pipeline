@@ -76,6 +76,7 @@ REFERENCE_DOWNSCALE_UNSUPPORTED: Final = "reference_downscale_unsupported"
 REFERENCE_GEOMETRY_MISMATCH: Final = "reference_geometry_mismatch"
 REFERENCE_SIZE_NOT_MULTIPLE: Final = "reference_size_not_multiple"
 REFERENCE_ASPECT_DISTORTED: Final = "reference_aspect_distorted"
+REFERENCE_TOO_LARGE_FOR_HARDWARE: Final = "reference_too_large_for_hardware"
 # Suffix of a downscaled reference's image ID, as for a composite-route sent image.
 _SENT_IMAGE_SUFFIX: Final = ".sent"
 # Lossless PNG container setting (protocol-bound): it changes only the compressed bytes,
@@ -87,6 +88,18 @@ class ReferenceDownscaleError(ValueError):
     """A reference cannot be brought under the route's cap without an interpretation."""
 
     code = REFERENCE_DOWNSCALE_UNSUPPORTED
+
+
+class ReferenceTooLargeError(ReferenceDownscaleError):
+    """A reference exceeds the hardware pixel bound while no long side was chosen: the job is
+    refused, never shrunk on its own (decision 349(4))."""
+
+    code = REFERENCE_TOO_LARGE_FOR_HARDWARE
+
+    def __init__(self, message: str, *, original: tuple[int, int], max_pixels: int) -> None:
+        super().__init__(message)
+        self.original = original
+        self.max_pixels = max_pixels
 
 
 class ReferenceGeometryMismatchError(ReferenceDownscaleError):
@@ -204,7 +217,14 @@ class SentReferenceRecord(BaseModel):
 
 
 def planned_reference_size(
-    width: int, height: int, max_pixels: int, size_multiple: int, max_aspect_error: float
+    width: int,
+    height: int,
+    max_pixels: int,
+    size_multiple: int,
+    max_aspect_error: float,
+    *,
+    long_side: int | None = None,
+    shrink: bool = True,
 ) -> tuple[int, int]:
     """Return the sent size of a ``width`` x ``height`` reference under ``max_pixels``.
 
@@ -212,6 +232,11 @@ def planned_reference_size(
     ideal side. Choose the admissible pair with the least relative width/height error,
     favouring more pixels on a tie. A fitting reference never gains pixels on either
     side. Refuse an empty side or an error above ``max_aspect_error``.
+
+    ``long_side`` (decision 349) additionally brings the longest side down to that many
+    pixels, ratio kept, and never up. ``shrink=False`` (decision 349(4), no long side
+    chosen) does not shrink at all: a reference above ``max_pixels`` raises
+    :class:`ReferenceTooLargeError` and one that fits is only rounded to the size multiple.
     """
 
     values = (width, height, max_pixels, size_multiple)
@@ -219,13 +244,30 @@ def planned_reference_size(
         raise ValueError("reference geometry must be positive integers")
     if type(max_aspect_error) is not float or not 0 < max_aspect_error < 1:
         raise ValueError("reference aspect tolerance must be a float in (0, 1)")
+    if long_side is not None and (type(long_side) is not int or long_side < 1):
+        raise ValueError("reference long side must be a positive integer")
+    if type(shrink) is not bool:
+        raise ValueError("reference shrink flag must be a boolean")
+    if not shrink and long_side is not None:
+        raise ValueError("a reference long side needs shrinking to be allowed")
+    if not shrink and width * height > max_pixels:
+        raise ReferenceTooLargeError(
+            "reference exceeds the hardware pixel bound and no long side was chosen",
+            original=(width, height),
+            max_pixels=max_pixels,
+        )
     scale = min(1.0, math.sqrt(max_pixels / (width * height)))
+    if long_side is not None:
+        scale = min(scale, long_side / max(width, height))
     ideal_width, ideal_height = width * scale, height * scale
+    side_bound = max(width, height) if long_side is None else min(long_side, max(width, height))
 
     def adjacent(ideal: float, original: int) -> set[int]:
         floor = int(ideal) // size_multiple * size_multiple
         return {
-            side for side in (floor, floor + size_multiple) if size_multiple <= side <= original
+            side
+            for side in (floor, floor + size_multiple)
+            if size_multiple <= side <= original and side <= side_bound
         }
 
     candidates = [

@@ -128,6 +128,8 @@ class Ref:
     # its lifecycle state; empty means no concept, as before.
     concept_labels: tuple[str, ...] = ()
     concept_state: str = "active"
+    # Decision 357: the asset's curator-confirmed variant tag (None: the asset has none).
+    variant_tag: str | None = None
 
 
 def _concept_evidence(ref: Ref) -> list[dict[str, object]]:
@@ -171,6 +173,7 @@ def _record(ref: Ref) -> tuple[RetrievalRecord, bytes, KnowledgeCandidateEvidenc
         content_type="image/png",
         roles=(ref.role,),
         rights_policy_id=policy.policy_id,
+        variant_tag=ref.variant_tag,
     )
     candidate = ReferenceBindingCandidate(
         binding_id=f"binding-{ref.record_id}",

@@ -1368,6 +1368,8 @@ generation_pipeline:
     max_decode_pixels: 16777216
     max_aspect_error: 0.02
     size_policy: per_reference
+    # Decision 349: see configs/dev.yaml. Large-GPU value.
+    reference_long_side: 2048
   # R3-GEN-SIZE-REF (decisions 467, 470): see configs/dev.yaml. Off-clamp, 1 MP ceiling.
   output_size:
     policy: first_reference
