@@ -32,6 +32,7 @@
     {"key": "src-lt::image_correction/config.py::PreservationMetricCalibrationSettings::max_miss_rate_upper_bound::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
     {"key": "src-lt::image_correction/config.py::PreservationMetricCalibrationSettings::confidence::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
     {"key": "src-lt::image_correction/config.py::PlacementPlanningSettings::min_box_area_fraction::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
+    {"key": "src-lt::image_correction/config.py::GenerationOutputSizeSettings::max_aspect_error::lt=1.0", "class": "protocol-bound", "reason": "relative-error"},
     {"key": "src-lt::image_correction/config.py::GenerationReferenceSendSettings::max_aspect_error::lt=1.0", "class": "protocol-bound", "reason": "relative-error"},
     {"key": "src-lt::image_correction/count_qualification.py::TrialRow::index::lt=MAX_CLAIMS_PER_CASE", "class": "protocol-bound", "reason": "record-index"},
     {"key": "src-lt::image_correction/count_qualification.py::Thresholds::confidence::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},

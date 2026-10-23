@@ -602,10 +602,14 @@ def _profiles_with_a_pipeline() -> dict[str, dict[str, Any]]:
     return found
 
 
-# Partial overlays merged onto a base profile: they carry no ``reference_send`` either.
+# Partial overlays merged onto a base profile: they carry no ``reference_send`` either. The three
+# route-a overlays after route-a-generation change only concept_selection values or a provider.
 OVERLAYS = {
     "configs/overlays/gemini-generator.example.yaml",
     "configs/overlays/route-a-generation.example.yaml",
+    "configs/overlays/route-a-generation-context.example.yaml",
+    "configs/overlays/route-a-local-vlm.example.yaml",
+    "configs/overlays/route-a-measurement.example.yaml",
 }
 PROFILES = tuple(name for name in _profiles_with_a_pipeline() if name not in OVERLAYS)
 

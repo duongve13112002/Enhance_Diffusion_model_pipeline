@@ -2237,7 +2237,7 @@ def test_the_send_record_must_carry_the_loaded_profiles_settings(tmp_path: Path)
     )
     stale = pf.ProfileView(
         PROFILE_SHA,
-        "qwen",
+        "local",
         "qwen35-2b",
         reference_send=SEND.model_copy(update={"max_pixels": 262_144}),
     )
@@ -2280,7 +2280,7 @@ def with_size(
 def sized_profile(**updates: Any) -> pf.ProfileView:
     from tests.unit.test_generation_output_size import block
 
-    return pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", output_size=block(**updates))
+    return pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", output_size=block(**updates))
 
 
 def size_failure(verdict: dict[str, Any], code: str) -> dict[str, Any]:
