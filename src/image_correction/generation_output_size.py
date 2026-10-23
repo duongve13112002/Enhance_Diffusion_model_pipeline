@@ -9,8 +9,13 @@ is measured, by the measured ``request.size``. The pair is rounded to the genera
 inside its side bounds, picking the largest pixel count whose relative aspect error is within
 ``max_aspect_error`` (the least error when the grid cannot reach it, flagged). A backend side
 bound that the budget-sized pair would break keeps the aspect and shrinks the pair
-(``side_limited``, recording the unconstrained pair). A hosted generator takes no ``WxH``: the
-nearest allowed aspect ratio is chosen and recorded as approximated.
+(``side_limited``, recording the unconstrained pair). When the two side bounds together make
+the aspect unattainable (an aspect beyond ``max_side / min_side``, e.g. 100:1 on 64..1536), the
+closest grid pair is still used and the record says so: ``side_limited`` true,
+``within_tolerance`` false and ``closest_pair`` true with the measured ``aspect_error``; it is
+never a refusal. ``output_size_unfittable`` is raised only when no grid pair fits at all. A
+hosted generator takes no ``WxH``: the nearest allowed aspect ratio is chosen and recorded as
+approximated.
 
 Everything here is a pure function of the profile block, the generator's bounds and the
 oriented size of one reference, so a resumed job re-derives the same record and digest.
@@ -93,6 +98,8 @@ class SizeBounds:
 
 @dataclass(frozen=True, slots=True)
 class SizeFit:
+    """``within_tolerance`` false: the closest reachable pair, with its measured error."""
+
     width: int
     height: int
     aspect_error: float
@@ -343,6 +350,7 @@ def plan_output_size(
             "aspect_error": fit.aspect_error,
             "within_tolerance": fit.within_tolerance,
             "side_limited": fit.side_limited,
+            "closest_pair": not fit.within_tolerance,
             "unconstrained_size": f"{fit.unconstrained[0]}x{fit.unconstrained[1]}",
         }
         body["size"] = f"{fit.width}x{fit.height}"
@@ -373,6 +381,88 @@ def output_size_problem(document: object) -> str | None:
     return None
 
 
+def _fit_problem(document: Mapping[str, Any], aspect: tuple[int, int], tolerance: float) -> str:
+    """Recompute the fit from the bounds the record states; '' when it reproduces."""
+
+    fit, size = document["fit"], document["size"]
+    if not isinstance(fit, Mapping):
+        return "fit_missing"
+    bounds = SizeBounds(fit["grid"], fit["min_side"], fit["max_side"], fit["pixel_cap"])
+    try:
+        again = fit_output_size(aspect, bounds, tolerance)
+    except OutputSizeError:
+        return "fit_unfittable"
+    expected = {
+        "grid": bounds.grid,
+        "min_side": bounds.min_side,
+        "max_side": bounds.max_side,
+        "pixel_cap": bounds.pixel_cap,
+        "width": again.width,
+        "height": again.height,
+        "aspect_error": again.aspect_error,
+        "within_tolerance": again.within_tolerance,
+        "side_limited": again.side_limited,
+        "closest_pair": not again.within_tolerance,
+        "unconstrained_size": f"{again.unconstrained[0]}x{again.unconstrained[1]}",
+    }
+    if dict(fit) != expected or size != f"{again.width}x{again.height}":
+        return "fit_differs"
+    return ""
+
+
+def output_size_profile_problem(
+    document: Mapping[str, Any], settings: GenerationOutputSizeSettings
+) -> str | None:
+    """Why a structurally valid record is not what the bound profile block yields.
+
+    The four settings must equal the profile's, and an applied record must reproduce from its
+    own source size: the reduced (and, when enabled, clamped) aspect, the fit inside the
+    bounds it states (never above ``pixel_budget``) and, for a hosted generator, the recorded
+    request and choice. Generator bounds and allowed ratios are not in the profile block, so
+    they are taken from the record."""
+
+    clamp = settings.aspect_clamp
+    stated = {
+        "policy": settings.policy,
+        "pixel_budget": settings.pixel_budget,
+        "max_aspect_error": settings.max_aspect_error,
+        "aspect_clamp": {"enabled": clamp.enabled, "min": clamp.min, "max": clamp.max},
+    }
+    for key, value in stated.items():
+        if document[key] != value or type(document[key]) is not type(value):
+            return f"profile_mismatch_{key}"
+    if not document["applied"]:
+        return None
+    try:
+        source = document["source"]
+        aspect = reduce_aspect(source["width"], source["height"])
+        if document["reference_aspect"] != _pair(aspect):
+            return "reference_aspect_differs"
+        expected_clamp = None
+        if clamp.enabled:
+            clamped, applied = clamp_aspect(aspect, *clamp.bounds())
+            expected_clamp = {
+                "applied": applied,
+                "original_aspect": _pair(aspect),
+                "clamped_aspect": _pair(clamped),
+            }
+            aspect = clamped
+        if document["clamp"] != expected_clamp:
+            return "clamp_differs"
+        if document["aspect_ratio"] is not None:
+            same = document["aspect_ratio"] == _pair(aspect) and document["approximated"] is None
+            moved = document["approximated"] == {
+                "requested": _pair(aspect),
+                "chosen": document["aspect_ratio"],
+            }
+            return None if document["fit"] is None and (same or moved) else "hosted_differs"
+        if document["fit"] is not None and document["fit"]["pixel_cap"] > settings.pixel_budget:
+            return "fit_above_budget"
+        return _fit_problem(document, aspect, settings.max_aspect_error) or None
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return "record_malformed"
+
+
 def geometry_matches(document: Mapping[str, Any], geometry: OutputGeometry | None) -> bool:
     """Whether the geometry about to be sent is the one the record names."""
 
@@ -401,6 +491,7 @@ __all__ = [
     "geometry_matches",
     "nearest_aspect_ratio",
     "output_size_problem",
+    "output_size_profile_problem",
     "plan_output_size",
     "reduce_aspect",
     "select_first_reference",

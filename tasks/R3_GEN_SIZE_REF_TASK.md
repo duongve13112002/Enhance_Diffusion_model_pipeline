@@ -178,3 +178,42 @@ Deviation recorded: the Hypothesis property cannot hold "within tolerance or `si
 - **What the next agent must do:** review the delta; the PM runs `scopes.py` and `check_evidence_composition.py` for the stale set (expected FLUX 06, 07, 07g and the Qwen rows via `config.py`; FLUX 05 stays valid); after merge one GPU check of latency and peak VRAM at 1328x784 and 880x1168 against 1024x1024 (not run); Windows CI by dispatch.
 - **What must not be repeated:** the fit probes, the local profile patch and backup, the lint and mutant runs on these bytes.
 - **`not_run`:** GPU latency/VRAM, FLUX 05-07g requalification, Windows CI, `check_evidence_composition.py`, full suite, live Gemini call, user-reference live path (P5), research item 2 (provider aspect follow) not researched.
+
+## Review (single pass, decision 112; reviewer Sonnet 5.5, read-only, range `f70a3fc5..ea839cf8`)
+
+**Verdict: NOT READY** (one P2, evidence checker only; runtime and config are clean).
+
+### Findings
+
+| # | Sev | Where | Probe | Observed vs expected | Minimal fix | Class / siblings |
+|---|---|---|---|---|---|---|
+| F1 | P2 | `scripts/r3_e2e/preflight_check.py:594-598` (`_output_size_source_problem`), called at `:685` | `_output_size_source_problem({"source": {auto_reference...}}, None)` returns `source_without_send_record`. A hosted (Gemini) job has `reference_family=None` (`generation_pipeline_runtime.py:428`), so no `reference_send` record, but its applied `output_size` carries `source` (`generation_pipeline.py:3363-3395`). The tracked test pins the `None` case as the refusal (`test_generation_output_size_pipeline.py:100`) | Observed: every valid cloud job that sent a reference raises `output_size_invalid` in `check_references`. Expected: pass; the first-sent identity should be checked against `reference_trim.sent` (or the retrieval record), as `reference_send_absent` already exempts `generator_route == "cloud"` (`:656`) | When `send` is absent and the route is cloud, compare `source.reference_asset_id` and `verified_roster_index` with `reference_trim.sent[0]`; keep `source_without_send_record` only for a self-hosted route. Add a cloud-route test | evidence-binding false FAIL; siblings: the `reference_send_absent` route exemption (handled), `sent` empty (handled) |
+| F2 | P3 | `preflight_check.py:594-609` | Mutant removing the `verified_roster_index` comparison survived (17 pipeline tests pass) | The roster position binding is untested | One test with a changed `verified_roster_index` | test gap |
+| F3 | P3 | `preflight_check.py:678-682` | reading | A job with sent references and no `output_size` record is `absent` and passes, unlike `reference_send_absent`. The checker also never compares the record's policy, budget, tolerance and clamp with the loaded profile (`reference_send` does) or recomputes the fit | Fail `output_size_absent` under a profile that declares the block (self-hosted or cloud, references sent); compare the four settings with the profile | evidence completeness |
+| F4 | P3 | `generation_output_size.py:186-217` | 100:1 on 8 GB bounds gives 1536x64 (aspect lost, `side_limited` true, `within_tolerance` false) | PM ruling 3 says `side_limited` keeps the aspect; for aspects beyond `max_side/min_side` it cannot. Recorded, not hidden. `output_size_unfittable` is raised only when no pair exists | Document in the note | spec wording |
+
+### Verified clean
+
+- Fit: own brute-force oracle over 4000 random cases (grid 16/32/64, bounds, ceilings, tolerance 0.001-0.1, extreme aspects): 0 mismatches (within tolerance: largest pixel count; else least error; sides on grid, in bounds, `w*h <= cap`).
+- Hypothesis: both new test files pass under `--hypothesis-profile=explore` (82 passed).
+- Config and ratchets: 795 tests passed (pipeline config, config-effect gates and scan, key effect, off-golden, reader inventory, H200 profile, evidence scopes, evidence checkers, non-runtime profiles, config).
+- Profiles: 8 committed files carry `generation_pipeline`; the six base profiles have the block; the two overlays (`gemini-generator`, `route-a-generation`) are partial and merge onto a base. `git diff --stat` touches no overlay, no haiku manifest, no editor, `image_*`, `flux2_*` or `reference_generation` file.
+- Stale evidence set (PM `scopes.py`, since `f70a3fc5`): flux_http, images_edit micro_batch, capacity_one and global, embedding_live (all through `config.py`); flux_base and flux_service unchanged (FLUX 05 stays valid).
+- Mutants (3, scratch copy, focused tests, 2 workers): M1 preflight roster-index comparison removed: SURVIVED (F2). M2 `explicit` ignores `aspect_ratio`: killed. M3 `source_index` ignores the send plan: killed (`test_the_next_sent_reference_decides...`).
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| Fit, grid, ceiling, bounds, clamp off/on, extreme aspects | clean (F4 wording only) |
+| EXIF | clean: `read_encoded_image_header` on `images[blob_id]` (original bytes, blob id unchanged by the plan's `model_copy`), oriented size, no `load()` |
+| Selection (sent only) | clean: `sent_records` is the post-trim, post-verification, post-plan, post-`send_references` list; a not-sent reference gives `no_reference_sent` and the default size |
+| Roster and identity in record and digest | clean: ordinal, asset id, original sha, oriented size and verified roster index are in the digested body |
+| Precedence, edit, no-reference | clean: explicit `size` or `aspect_ratio` skips the rule; fresh `run.context()` per generate call carries the decided geometry; edit modules untouched; text-only keeps the admitted geometry |
+| Decision 315 fallbacks | clean: every key required (policy, budget, tolerance, three clamp keys); no source default |
+| Config rows | clean: override and refusal tests exist per key; budget cross-checked per enabled generator |
+| Resume | clean: stored digest compared, `output_size_changed` |
+| Lifecycle and cost | clean: header read only (bounded by `reference_send.max_decode_pixels`, no decode), fit is at most about 100 widths, no resource held |
+| Preflight and evidence | F1, F2, F3 |
+| Scratch | removed |
+

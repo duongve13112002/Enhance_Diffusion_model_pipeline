@@ -93,11 +93,67 @@ async def test_example_1_the_first_auto_reference_sets_the_size_the_generator_is
     # The preflight binds the size record to the first sent reference of the send record.
     send = job.record["reference_send"]
     assert pf._output_size_source_problem(document, send) is None
-    other = {**send, "sent": [{**send["sent"][0], "original_sha256": "0" * 64}, *send["sent"][1:]]}
-    assert pf._output_size_source_problem(document, other) == (
-        "source_is_not_the_first_sent_reference"
-    )
+    # Every identity field of the first sent reference is bound, one at a time.
+    first = send["sent"][0]
+    for changed in (
+        {"reference_asset_id": "asset-other"},
+        {"original_sha256": "0" * 64},
+        {"original_width": first["original_width"] + 1},
+        {"original_height": first["original_height"] + 1},
+        {"source_roster_index": first["source_roster_index"] + 1},
+    ):
+        other = {**send, "sent": [{**first, **changed}, *send["sent"][1:]]}
+        assert pf._output_size_source_problem(document, other) == (
+            "source_is_not_the_first_sent_reference"
+        ), changed
+    # A self-hosted job always has the send record; without it the source cannot be proven.
     assert pf._output_size_source_problem(document, None) == "source_without_send_record"
+    self_hosted = {"generator_route": "self_hosted"}
+    assert pf._output_size_source_problem(document, None, self_hosted) == (
+        "source_without_send_record"
+    )
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_hosted_job_binds_its_size_to_the_first_kept_retrieved_asset(
+    tmp_path: Path,
+) -> None:
+    """A hosted route has no send record, so the retrieval trim and the verdicts bind it."""
+
+    settings_, stages, _ = sized_setup(BUNDLE, family=None)
+    service, _, _ = dated(tmp_path, settings_, stages)
+    job = await finished(service, n=1)
+    assert job.state in DONE and "reference_send" not in job.record
+    record = {**job.record, "generator_route": "cloud"}
+    document = record["output_size"]
+    trim_sent = record["retrieval"]["reference_trim"]["sent"]
+    assert len(trim_sent) >= 2 and document["source"]["reference_asset_id"] == trim_sent[0]
+    assert pf._output_size_source_problem(document, None, record) is None
+    wrong = "source_is_not_the_first_sent_reference"
+    for changed in (
+        {"reference_asset_id": trim_sent[1]},
+        {"verified_roster_index": 2},
+        {"ordinal": 2},
+    ):
+        moved = {**document, "source": {**document["source"], **changed}}
+        assert pf._output_size_source_problem(moved, None, record) == wrong, changed
+    # The verdicts decide which retrieved asset stays first: R1 dropped makes the second lead.
+    dropped = {
+        **record,
+        "reference_verification": {
+            "status": "verified",
+            "verdicts": {"R1": "drop_conflict", "R2": "keep", "R3": "keep"},
+        },
+    }
+    assert pf._output_size_source_problem(document, None, dropped) == wrong
+    second = {**document, "source": {**document["source"], "reference_asset_id": trim_sent[1]}}
+    assert pf._output_size_source_problem(second, None, dropped) is None
+    none_kept = {
+        **record,
+        "reference_verification": {"status": "unavailable", "verdicts": {"R1": "unverified"}},
+    }
+    assert pf._output_size_source_problem(document, None, none_kept) == wrong
     await service.aclose()
 
 

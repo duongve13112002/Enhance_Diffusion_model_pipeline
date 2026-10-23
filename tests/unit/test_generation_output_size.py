@@ -36,12 +36,14 @@ from image_correction.generation_output_size import (
     OutputSizeError,
     ReferenceDims,
     SizeBounds,
+    _digest,
     clamp_aspect,
     fit_output_size,
     generator_bounds,
     geometry_matches,
     nearest_aspect_ratio,
     output_size_problem,
+    output_size_profile_problem,
     plan_output_size,
     reduce_aspect,
     select_first_reference,
@@ -323,6 +325,97 @@ def test_the_binding_and_problem_checks_refuse_a_tampered_record() -> None:
     assert output_size_problem(None) == "keys"
     assert output_size_problem({**result.document, "reason": "other"}) == "schema_or_reason"
     assert not geometry_matches(plan(None).document, OutputGeometry(None, "1024x1024"))
+
+
+def test_an_aspect_both_side_bounds_make_unattainable_keeps_the_closest_pair_and_says_so() -> None:
+    """100:1 on 64..1536 cannot be reached: not refused, the closest pair with its flags."""
+
+    result = plan(dims(SOURCE_AUTO, 1, 10_000, 100))
+    assert result.geometry == OutputGeometry(None, "1536x64")
+    fit = result.document["fit"]
+    assert fit["side_limited"] is True and fit["within_tolerance"] is False
+    assert fit["closest_pair"] is True and fit["aspect_error"] == pytest.approx(0.76)
+    assert fit["unconstrained_size"] != "1536x64"
+    assert output_size_problem(result.document) is None
+    assert output_size_profile_problem(result.document, block()) is None
+    # The pairs that do reach the aspect are not flagged as closest-only.
+    reached = plan(dims(SOURCE_AUTO, 1, 4096, 2430)).document["fit"]
+    assert reached["closest_pair"] is False and reached["within_tolerance"] is True
+    # Refusal stays for "no grid pair fits at all".
+    with pytest.raises(OutputSizeError) as caught:
+        fit_output_size((100, 1), SizeBounds(16, 64, 1536, 64 * 64 - 1), TOLERANCE)
+    assert caught.value.code == OUTPUT_SIZE_UNFITTABLE
+
+
+def resealed(document: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    copied = {**copy.deepcopy(document), **changes}
+    copied["sha256"] = _digest({key: value for key, value in copied.items() if key != "sha256"})
+    return copied
+
+
+def test_a_record_must_carry_the_loaded_profiles_block_and_reproduce_its_fit() -> None:
+    result = plan(dims(SOURCE_AUTO, 1, 4096, 2430))
+    document = result.document
+    assert output_size_profile_problem(document, block()) is None
+    for key, update in (
+        ("policy", {"policy": "fixed"}),
+        ("pixel_budget", {"pixel_budget": 262_144}),
+        ("max_aspect_error", {"max_aspect_error": 0.02}),
+        ("aspect_clamp", {"aspect_clamp": {"enabled": True, "min": "1:2", "max": "2:1"}}),
+        ("aspect_clamp", {"aspect_clamp": {"enabled": False, "min": "1:3", "max": "2:1"}}),
+    ):
+        assert output_size_profile_problem(document, block(**update)) == f"profile_mismatch_{key}"
+    fit = document["fit"]
+    shifted = {**fit, "width": 1344, "height": 768}
+    assert output_size_profile_problem(
+        resealed(document, fit=shifted, size="1344x768"), block()
+    ) == ("fit_differs")
+    assert (
+        output_size_profile_problem(resealed(document, size="1344x768"), block()) == "fit_differs"
+    )
+    assert output_size_profile_problem(
+        resealed(document, fit={**fit, "pixel_cap": 2**22}), block()
+    ) == ("fit_above_budget")
+    assert output_size_profile_problem(resealed(document, fit={**fit, "grid": 0}), block()) == (
+        "fit_unfittable"
+    )
+    assert output_size_profile_problem(resealed(document, fit=None), block()) == "fit_missing"
+    assert (
+        output_size_profile_problem(resealed(document, reference_aspect="4:3"), block())
+        == "reference_aspect_differs"
+    )
+    source = {**document["source"], "height": 2431}
+    assert output_size_profile_problem(resealed(document, source=source), block()) == (
+        "reference_aspect_differs"
+    )
+    assert output_size_profile_problem(resealed(document, source=None), block()) == (
+        "record_malformed"
+    )
+
+
+def test_a_record_must_reproduce_its_clamp_and_its_hosted_choice() -> None:
+    enabled = block(aspect_clamp={"enabled": True, "min": "1:2", "max": "2:1"})
+    clamped = plan(dims(SOURCE_AUTO, 1, 5000, 1000), aspect_clamp=enabled.aspect_clamp.model_dump())
+    assert output_size_profile_problem(clamped.document, enabled) is None
+    untouched = {"applied": False, "original_aspect": "5:1", "clamped_aspect": "5:1"}
+    wrong = resealed(clamped.document, clamp=untouched)
+    assert output_size_profile_problem(wrong, enabled) == "clamp_differs"
+    assert output_size_profile_problem(resealed(clamped.document, clamp=None), enabled) == (
+        "clamp_differs"
+    )
+    hosted = plan_output_size(
+        settings=block(),
+        generator=gemini_settings(),
+        explicit=False,
+        first=dims(SOURCE_AUTO, 1, 4096, 2430),
+    ).document
+    assert output_size_profile_problem(hosted, block()) is None
+    assert output_size_profile_problem(resealed(hosted, aspect_ratio="1:1"), block()) == (
+        "hosted_differs"
+    )
+    unapplied = plan(dims(SOURCE_AUTO, 1, 4096, 2430), policy="fixed").document
+    assert output_size_profile_problem(unapplied, block(policy="fixed")) is None
+    assert output_size_profile_problem(unapplied, block()) == "profile_mismatch_policy"
 
 
 def test_a_measured_batch_or_a_smaller_generator_limit_lowers_the_ceiling() -> None:
