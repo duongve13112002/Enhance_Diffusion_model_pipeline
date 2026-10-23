@@ -71,6 +71,7 @@ def raw_settings() -> dict[str, Any]:
         # Calls still in flight count toward this stop, so the default leaves room for many.
         "max_api_errors": 100,
         "day_window_seconds": 86_400,
+        "transport": {"trust_env": False},
         "window": {
             "authorizing_decision": DECISION,
             "arm_id": "gemini-vlm-475",

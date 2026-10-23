@@ -81,7 +81,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallLedger,
     GeminiCallRole,
 )
-from image_correction.gemini_client_pin import pinned_gemini_client
+from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_editor import (
     GEMINI_BACKEND_ID,
     GEMINI_FLASH_LITE_IMAGE_MODEL,
@@ -1870,7 +1870,7 @@ async def _run_reference_qualification(
         raise GeminiReferenceError(
             "reference credential preflight failed; no accounting rows or tokens were written"
         ) from None
-    tracking = _TrackingClientFactory(client_factory or pinned_gemini_client)
+    tracking = _TrackingClientFactory(client_factory or pinned_gemini_client_from_options)
     # The adapter's own admission and client checks, run without a ledger.
     checks = GeminiEditorPreflight(settings, loader, client_factory=tracking)
     for _, _, _, request, instruction in planned:

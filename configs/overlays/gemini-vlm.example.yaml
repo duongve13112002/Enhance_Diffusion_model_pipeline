@@ -45,6 +45,10 @@ gemini_vlm:
     concept_select: 200  # at most the per-day cap; null is unlimited only beside a null day cap
   max_api_errors: 5  # stop after this many API errors held in the day window
   day_window_seconds: 86400
+  transport:
+    # false: HTTPS_PROXY, SSL_CERT_FILE and similar are ignored and the certifi CA bundle is used.
+    # true: they apply (a proxy or custom CA can see the traffic; use only one you trust).
+    trust_env: false
   window:
     authorizing_decision: "475"  # the user decision that granted the calls (the window key)
     arm_id: gemini-vlm-475

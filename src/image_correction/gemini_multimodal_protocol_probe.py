@@ -22,7 +22,7 @@ from PIL import Image, UnidentifiedImageError
 from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
 from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
-from image_correction.gemini_client_pin import pinned_gemini_client
+from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_flash_lite_planner import (
     GEMINI_FLASH_LITE_PLANNER_MODEL,
     GeminiClientFactory,
@@ -141,7 +141,7 @@ def _load_source_image(
 def _validate_profile(
     resolved: ResolvedRuntimeSettings,
     probe_id: str,
-) -> tuple[str, float]:
+) -> tuple[str, float, bool]:
     if _PROBE_ID.fullmatch(probe_id) is None:
         raise ValueError("probe_id must be a bounded lowercase identifier")
     settings = resolved.settings
@@ -168,7 +168,7 @@ def _validate_profile(
     require_supported_cloud_logical_calls(
         "Gemini cloud editor", correction.cloud_budget.max_editor_logical_calls
     )
-    return editor.api_key_file, planner.request_timeout_seconds
+    return editor.api_key_file, planner.request_timeout_seconds, planner.gemini_fallback.trust_env
 
 
 def _has_generated_text(response: object) -> bool:
@@ -204,7 +204,7 @@ async def run_probe(
     """Make at most one paid image-plus-text request, without retaining output."""
 
     image = _load_source_image(resolved.project_paths.root, image_path, expected_sha256)
-    secret_path, timeout_seconds = _validate_profile(resolved, probe_id)
+    secret_path, timeout_seconds, trust_env = _validate_profile(resolved, probe_id)
     ledger = call_ledger or gemini_call_ledger_from_runtime(resolved)
     if (
         ledger.limit_for(GeminiCallRole.PLANNER) != 11
@@ -214,8 +214,8 @@ async def run_probe(
     ):
         raise ValueError("multimodal Gemini probe requires nine planner and four image-edit rows")
     loaded = (secret_loader or SecretLoader(resolved.project_paths)).load(secret_path)
-    options = _http_options(timeout_seconds)
-    factory = client_factory or cast(GeminiClientFactory, pinned_gemini_client)
+    options = _http_options(timeout_seconds, trust_env=trust_env)
+    factory = client_factory or cast(GeminiClientFactory, pinned_gemini_client_from_options)
     client = factory(api_key=loaded.value, http_options=options)
     reservation = None
     claimed = False

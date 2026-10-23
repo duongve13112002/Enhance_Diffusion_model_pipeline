@@ -20,6 +20,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
@@ -62,7 +63,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallReservation,
     GeminiCallRole,
 )
-from image_correction.gemini_client_pin import pinned_gemini_client
+from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_models import (
     GEMINI_REVIEWED_MODELS,
     GeminiModelKind,
@@ -121,6 +122,8 @@ class GeminiEditorSettings(BaseModel):
     # 319(7)); each attempt after the first needs a recorded RATE_LIMITED response and a free
     # unit of the role's call limit.
     max_safe_transport_attempts: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # Decision 479: the profile's ``trust_env`` (proxy and CA environment variables), no default.
+    trust_env: StrictBool
 
     @model_validator(mode="after")
     def require_reviewed_image_model(self) -> GeminiEditorSettings:
@@ -180,7 +183,9 @@ class GeminiEditorPreflight:
             raise TypeError("settings must be GeminiEditorSettings")
         self._settings = settings
         self._secret_loader = secret_loader
-        self._client_factory = client_factory or cast(GeminiClientFactory, pinned_gemini_client)
+        self._client_factory = client_factory or cast(
+            GeminiClientFactory, pinned_gemini_client_from_options
+        )
 
     def _new_client(self, api_key: str) -> _GeminiClient:
         return self._client_factory(
@@ -189,8 +194,11 @@ class GeminiEditorPreflight:
                 # SDK-internal retries stay disabled. Application retries are
                 # separately ledgered and only follow explicit safe statuses.
                 retry_options=types.HttpRetryOptions(attempts=_NEXTGEN_ZERO_RETRY_ATTEMPTS),
-                client_args={"follow_redirects": False},
-                async_client_args={"follow_redirects": False},
+                client_args={"follow_redirects": False, "trust_env": self._settings.trust_env},
+                async_client_args={
+                    "follow_redirects": False,
+                    "trust_env": self._settings.trust_env,
+                },
             ),
         )
 
@@ -852,6 +860,7 @@ def gemini_adapter_settings_from_runtime(resolved: object) -> GeminiEditorSettin
         max_output_pixels=configured.max_output_pixels,
         max_total_input_bytes=configured.max_total_image_bytes,
         max_safe_transport_attempts=1 + configured.transport_retries,
+        trust_env=configured.trust_env,
     )
 
 

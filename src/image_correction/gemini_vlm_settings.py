@@ -51,8 +51,10 @@ GEMINI_VLM_MODEL_ID: Final = re.compile(r"gemini-[a-z0-9.-]{3,64}")
 # Safety-bound (data boundary): the block states that prompts and images go to a third party, and
 # no other value exists, so a profile cannot describe a Gemini call as local.
 GEMINI_VLM_DATA_BOUNDARY: Final = "third_party"
-# Storage-bound: the rolling day cutoff is a float compared with a REAL column; the bound keeps it
-# finite and is not a policy ceiling.
+# Artifact-bound: the rolling day cutoff ``now - day_window_seconds`` is a float compared with the
+# REAL ``reserved_at`` column, so the integer is converted to a double and an int above 2**1023
+# would raise OverflowError at the call. The bound only keeps that conversion in range; it is not
+# the SQLite INTEGER limit and clamps no deployment value (2**62 s is unreachable).
 _DAY_WINDOW_BOUND: Final = 2**62
 
 
@@ -191,6 +193,18 @@ class GeminiVlmImages(GeminiVlmModel):
     image_tokens_upper: StrictInt = Field(ge=1)
 
 
+class GeminiVlmTransport(GeminiVlmModel):
+    """How the SDK client reaches Google (decision 479).
+
+    ``trust_env`` true lets the client honour the standard proxy and CA environment variables
+    (``HTTPS_PROXY``, ``SSL_CERT_FILE``, ...); a proxy or custom CA can then see the traffic, so it
+    is for a proxy the administrator trusts. False keeps the environment out and pins the certifi
+    CA bundle. The Google origin pin and the redirect refusal hold either way.
+    """
+
+    trust_env: StrictBool
+
+
 class GeminiVlmWindow(GeminiVlmModel):
     """The authorized window: only pre-registered jobs may call (decisions 412, 456).
 
@@ -274,9 +288,10 @@ class GeminiVlmSettings(GeminiVlmModel):
     stage_limits: dict[GeminiVlmStage, CallLimit]
     # The stop after this many recorded API errors in the day window.
     max_api_errors: StrictInt = Field(ge=1)
-    # Length of the rolling "per day" window (seconds); the cutoff is a float compared with the
-    # REAL ``reserved_at`` column, so the bound keeps it finite, not a policy ceiling.
+    # Length of the rolling "per day" window (seconds); the upper bound is the float-conversion
+    # range of ``_DAY_WINDOW_BOUND`` above, not a policy ceiling.
     day_window_seconds: StrictInt = Field(ge=1, le=_DAY_WINDOW_BOUND)
+    transport: GeminiVlmTransport
     window: GeminiVlmWindow
     usd: GeminiUsdBudget
     ledger: GeminiVlmLedgerSettings

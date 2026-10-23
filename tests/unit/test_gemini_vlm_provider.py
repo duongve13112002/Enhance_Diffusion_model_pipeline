@@ -31,6 +31,7 @@ from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 from PIL import Image
 
+from image_correction import gemini_vlm_provider as provider_module
 from image_correction.b3_cluster_smoke import restrict_file_permissions
 from image_correction.gemini_vlm_ledger import GeminiVlmCallLedger
 from image_correction.gemini_vlm_provider import (
@@ -43,8 +44,10 @@ from image_correction.gemini_vlm_provider import (
     JOB_NOT_ADMITTED,
     PROVIDER_NOT_ENABLED,
     REQUEST_INVALID,
+    REQUEST_TOO_LARGE,
     SCHEMA_UNSUPPORTED,
     GeminiVlmProvider,
+    estimated_inline_request_bytes,
     gemini_http_options,
     gemini_provider_from_settings,
     official_gemini_client,
@@ -242,8 +245,10 @@ def make_rig(
     SpyLoader.reads.clear()
     rig = Rig(root, None, ledger, behaviour if behaviour is not None else response())  # type: ignore[arg-type]
 
-    def factory(*, api_key: str, http_options: types.HttpOptions) -> FakeClient:
-        rig.builds.append({"api_key": api_key, "http_options": http_options})
+    def factory(*, api_key: str, trust_env: bool, http_options: types.HttpOptions) -> FakeClient:
+        rig.builds.append(
+            {"api_key": api_key, "trust_env": trust_env, "http_options": http_options}
+        )
         if build_error is not None:
             raise build_error
         client = FakeClient(rig.behaviour)
@@ -650,6 +655,193 @@ def test_a_malformed_request_is_refused_before_any_access(
     nothing_happened(rig)
 
 
+def test_the_inline_request_size_counts_text_schema_and_base64_images() -> None:
+    schema = b'{"a":1}'
+
+    assert estimated_inline_request_bytes("sys", "usr", schema, ()) == 3 + 3 + len(schema)
+    # base64 is 4 bytes per started group of 3.
+    assert estimated_inline_request_bytes("", "", b"", (1,)) == 4
+    assert estimated_inline_request_bytes("", "", b"", (3,)) == 4
+    assert estimated_inline_request_bytes("", "", b"", (4,)) == 8
+    assert estimated_inline_request_bytes("", "", b"", (3, 3)) == 8
+    # Multi-byte text counts as UTF-8 bytes, not characters.
+    assert estimated_inline_request_bytes("é", "日", b"", ()) == 2 + 3
+
+
+def inline_estimate(rig: Rig, request: ProviderRequest) -> int:
+    prepared = asyncio.run(rig.provider._prepare(request))
+    return estimated_inline_request_bytes(
+        request.system_text,
+        request.user_text,
+        provider_module._canonical(prepared.schema),
+        tuple(len(image.data) for image in prepared.images),
+    )
+
+
+def test_an_inline_request_over_the_documented_limit_is_refused_before_any_access(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Protocol-bound: the API counts text, system instruction and inline bytes together."""
+
+    rig = make_rig(project_tmp, send_images=True, images=IMAGES)
+    request = request_for(images=(ProviderImage("source", "image/png", png(512, 512)),))
+    estimate = inline_estimate(rig, request)
+    assert estimate > 4  # the image is part of the sum
+    monkeypatch.setattr(provider_module, "GEMINI_INLINE_REQUEST_BYTE_LIMIT", estimate - 1)
+
+    with pytest.raises(ProviderSetupError, match=REQUEST_TOO_LARGE) as raised:
+        call(rig, request=request)
+
+    assert str(estimate) in str(raised.value) and "inline limit" in str(raised.value)
+    nothing_happened(rig)
+
+
+def test_an_inline_request_exactly_at_the_limit_is_sent(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = make_rig(project_tmp, send_images=True, images=IMAGES)
+    request = request_for(images=(ProviderImage("source", "image/png", png(512, 512)),))
+    monkeypatch.setattr(
+        provider_module, "GEMINI_INLINE_REQUEST_BYTE_LIMIT", inline_estimate(rig, request)
+    )
+
+    call(rig, request=request)
+
+    assert len(rig.calls) == 1 and rig.states() == ["succeeded"]
+
+
+def test_the_inline_limit_reads_the_documented_20mb_as_decimal() -> None:
+    # Google writes "20MB"; the stricter reading (20,000,000 bytes, not 20 MiB) fails closed.
+    assert provider_module.GEMINI_INLINE_REQUEST_BYTE_LIMIT == 20_000_000
+
+
+@pytest.mark.parametrize(
+    ("estimate", "sent"), [(20_000_000, True), (20_000_001, False)], ids=["at-limit", "over-limit"]
+)
+def test_the_inline_limit_boundary_is_exactly_twenty_million_bytes(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, estimate: int, sent: bool
+) -> None:
+    """The real constant: an estimate of exactly 20,000,000 bytes is sent, 20,000,001 is refused.
+    The estimator is pinned to the boundary values (its own arithmetic is tested above)."""
+
+    rig = make_rig(project_tmp, send_images=True, images=IMAGES)
+    request = request_for(images=(ProviderImage("source", "image/png", png(512, 512)),))
+    monkeypatch.setattr(provider_module, "estimated_inline_request_bytes", lambda *_a: estimate)
+
+    if sent:
+        call(rig, request=request)
+        assert len(rig.calls) == 1 and rig.states() == ["succeeded"]
+    else:
+        with pytest.raises(ProviderSetupError, match=REQUEST_TOO_LARGE):
+            call(rig, request=request)
+        nothing_happened(rig)
+
+
+def test_the_order_of_side_effects_is_checks_then_key_then_client_then_row_then_network(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pins the order of ``complete``: no check may slip behind a side effect, and the reservation
+    row exists before the network is touched. The key and the client come first on purpose: a
+    setup failure there leaves no row (see the comment in ``complete``)."""
+
+    rig = make_rig(project_tmp)
+    events: list[str] = []
+    original_load = SpyLoader.load
+    original_reserve = rig.ledger.reserve
+    original_dispatch = rig.ledger.dispatch
+    original_factory = rig.provider._client_factory
+
+    def load(self: SpyLoader, path: Any) -> Any:
+        events.append("key")
+        return original_load(self, path)
+
+    def factory(**kwargs: Any) -> Any:
+        events.append("client")
+        return original_factory(**kwargs)
+
+    def reserve(*args: Any, **kwargs: Any) -> Any:
+        events.append("reserve")
+        return original_reserve(*args, **kwargs)
+
+    def dispatch(*args: Any, **kwargs: Any) -> Any:
+        events.append("dispatch")
+        return original_dispatch(*args, **kwargs)
+
+    async def generate(**kwargs: Any) -> Any:
+        events.append("network")
+        assert rig.states() == ["dispatch_started"]  # the row is written before the call
+        return response()
+
+    monkeypatch.setattr(SpyLoader, "load", load)
+    monkeypatch.setattr(rig.ledger, "reserve", reserve)
+    monkeypatch.setattr(rig.ledger, "dispatch", dispatch)
+    monkeypatch.setattr(rig.provider, "_client_factory", factory)
+    rig.behaviour = generate  # FakeModels awaits a callable behaviour
+
+    call(rig)
+
+    assert events == ["key", "client", "reserve", "dispatch", "network"]
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    ["cloud", "unregistered", "images", "schema", "too-large", "shape"],
+)
+def test_every_refusal_precedes_every_side_effect(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """Table-driven order check: each pre-network refusal leaves the key unread, no client built
+    and no row written (the spies would show any of them)."""
+
+    rig = make_rig(project_tmp)
+    request = request_for()
+    allow_cloud: object = True
+    sha: str | None = None
+    if refusal == "images":
+        request = request_for(images=(ProviderImage("source", "image/png", png()),))
+    elif refusal == "schema":
+        request = request_for(schema={"type": "object", "additionalProperties": True})
+    elif refusal == "too-large":
+        monkeypatch.setattr(provider_module, "GEMINI_INLINE_REQUEST_BYTE_LIMIT", 1)
+    elif refusal == "shape":
+        request = ProviderRequest(
+            call_id="gemini-vlm:0",
+            prompt_revision="rev-1",
+            system_text="system",
+            user_text=3,  # type: ignore[arg-type]
+            schema=SCHEMA,
+        )
+    elif refusal == "cloud":
+        allow_cloud = 1
+    else:
+        sha = "0" * 64
+
+    async def refused_admission_then_complete() -> None:
+        refusal_code = rig.provider.admission_refusal(
+            allow_cloud=allow_cloud,  # type: ignore[arg-type]
+            original_prompt_sha256=job_digest(0) if sha is None else sha,
+        )
+        assert refusal_code is not None
+        await rig.provider.complete(
+            request,
+            lambda payload: payload,
+            job_id="job-0",
+            deadline=asyncio.get_running_loop().time() + 20.0,
+            role_cap=None,
+            seen=ReplyCapture(),
+        )
+
+    if refusal in {"cloud", "unregistered"}:
+        # The stage stops at the refusal; a caller that went on anyway still gets nothing.
+        with pytest.raises(ProviderSetupError, match=JOB_NOT_ADMITTED):
+            asyncio.run(refused_admission_then_complete())
+    else:
+        with pytest.raises(ProviderSetupError):
+            call(rig, request=request)
+
+    nothing_happened(rig)
+
+
 # --------------------------------------------------------------------------------- the wire
 
 
@@ -737,14 +929,31 @@ def test_the_origin_is_pinned_even_when_the_environment_redirects_the_sdk(
     monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "true")
     monkeypatch.setenv("GOOGLE_API_KEY", "env-key-must-not-win")
 
-    client = official_gemini_client(api_key=DUMMY_KEY, http_options=gemini_http_options(10.0))
-    try:
-        api = client._api_client  # type: ignore[attr-defined]
-        assert api.vertexai is False
-        assert api._http_options.base_url == GEMINI_API_ORIGIN
-        assert api.api_key == DUMMY_KEY
-    finally:
-        client.close()
+    for trust_env in (False, True):
+        client = official_gemini_client(
+            api_key=DUMMY_KEY, trust_env=trust_env, http_options=gemini_http_options(10.0)
+        )
+        try:
+            api = client._api_client  # type: ignore[attr-defined]
+            assert api.vertexai is False
+            assert api._http_options.base_url == GEMINI_API_ORIGIN
+            assert api.api_key == DUMMY_KEY
+        finally:
+            client.close()
+
+
+@pytest.mark.parametrize("trust_env", [False, True])
+def test_the_profile_trust_env_reaches_the_client_factory(
+    project_tmp: Path, trust_env: bool
+) -> None:
+    """Decision 479 override test: the profile value, not a source constant, is what the factory
+    receives on every call."""
+
+    rig = make_rig(project_tmp, transport={"trust_env": trust_env})
+
+    call(rig)
+
+    assert [build["trust_env"] for build in rig.builds] == [trust_env]
 
 
 # ---------------------------------------------------------------------------------- secrets

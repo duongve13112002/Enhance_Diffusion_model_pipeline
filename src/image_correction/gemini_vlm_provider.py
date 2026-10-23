@@ -47,6 +47,7 @@ from httpx import NetworkError, TimeoutException
 
 from image_correction.claude_escalation import escalation_call_id
 from image_correction.concept_selection_schema import CLOUD_NOT_ALLOWED, JOB_NOT_REGISTERED
+from image_correction.config import GEMINI_INLINE_REQUEST_BYTE_LIMIT
 from image_correction.gemini_client_pin import GEMINI_API_ORIGIN, pinned_gemini_client
 from image_correction.gemini_flash_lite_planner import _project_provider_json_schema
 from image_correction.gemini_vlm_ledger import (
@@ -118,6 +119,7 @@ _FINISH_NAME: Final = re.compile(r"[A-Z_]{1,40}\Z")
 # ``ProviderSetupError``: no call is counted).
 IMAGES_NOT_ALLOWED: Final = "vlm_gemini_images_not_allowed"
 IMAGE_UNFIT: Final = "vlm_gemini_image_unfit"
+REQUEST_TOO_LARGE: Final = "vlm_gemini_request_too_large"
 SCHEMA_UNSUPPORTED: Final = "vlm_gemini_schema_unsupported"
 REQUEST_INVALID: Final = "vlm_gemini_request_invalid"
 JOB_NOT_ADMITTED: Final = "vlm_gemini_job_not_admitted"
@@ -225,14 +227,22 @@ class _GeminiClient(Protocol):
 
 
 class GeminiClientFactory(Protocol):
-    def __call__(self, *, api_key: str, http_options: types.HttpOptions) -> _GeminiClient: ...
+    def __call__(
+        self, *, api_key: str, trust_env: bool, http_options: types.HttpOptions
+    ) -> _GeminiClient: ...
 
 
-def official_gemini_client(*, api_key: str, http_options: types.HttpOptions) -> _GeminiClient:
+def official_gemini_client(
+    *, api_key: str, trust_env: bool, http_options: types.HttpOptions
+) -> _GeminiClient:
     """The SDK client of one call, from the project's one pinned construction
-    (``gemini_client_pin``): the Gemini Developer API, the Google origin, no redirects."""
+    (``gemini_client_pin``): the Gemini Developer API, the Google origin, no redirects.
+    ``trust_env`` is the profile's ``gemini_vlm.transport.trust_env`` (decision 479)."""
 
-    return cast(_GeminiClient, pinned_gemini_client(api_key=api_key, http_options=http_options))
+    return cast(
+        _GeminiClient,
+        pinned_gemini_client(api_key=api_key, trust_env=trust_env, http_options=http_options),
+    )
 
 
 def require_sdk_version() -> None:
@@ -290,6 +300,16 @@ def _canonical(value: object) -> bytes:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def estimated_inline_request_bytes(
+    system_text: str, user_text: str, schema_bytes: bytes, image_sizes: tuple[int, ...]
+) -> int:
+    """The inline request size the API limits: text, system instruction and schema as UTF-8 plus
+    every image as base64 (4 bytes per 3, rounded up), the encoding of inline data on the wire."""
+
+    images = sum(4 * ((size + 2) // 3) for size in image_sizes)
+    return len(system_text.encode()) + len(user_text.encode()) + len(schema_bytes) + images
 
 
 class GeminiVlmProvider:
@@ -392,6 +412,12 @@ class GeminiVlmProvider:
         remaining = min(settings.timeout_seconds, deadline - asyncio.get_running_loop().time())
         if remaining <= 0:
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+        # Order (pinned by test_the_order_of_side_effects...): admission, request checks (shape,
+        # images, schema, inline size), key, client, reservation, dispatch mark, network. The key
+        # and the client come BEFORE the reservation on purpose: an unusable key file or an SDK
+        # that cannot build is a setup refusal that must leave no ledger row and spend no cap
+        # (pre-mortem row 8), and nothing reaches the network before the row is written. Moving
+        # the reservation first would turn every such setup failure into a cancelled row.
         # Direct handoff to the SDK: the key is read here, never logged, stored or exported.
         loaded = await run_non_abandonable_thread(
             self._secret_loader.load,
@@ -406,7 +432,9 @@ class GeminiVlmProvider:
             raise ProviderSetupError(f"{REQUEST_INVALID}: the request contains credential material")
         try:
             client = self._client_factory(
-                api_key=api_key, http_options=gemini_http_options(remaining)
+                api_key=api_key,
+                trust_env=settings.transport.trust_env,
+                http_options=gemini_http_options(remaining),
             )
         except Exception:
             raise ProviderSetupError(
@@ -569,6 +597,22 @@ class GeminiVlmProvider:
             ) from None
         fitted = await run_non_abandonable_thread(self._fit_images, images)
         schema_bytes = _canonical(schema)
+        # Protocol-bound: "Inline image data limits your total request size (text prompts, system
+        # instructions, and inline bytes) to 20MB" (Gemini API image-understanding guide). Refused
+        # here, before the key, a row or the network; the API would answer 4xx and the error would
+        # count toward ``max_api_errors``.
+        inline_bytes = estimated_inline_request_bytes(
+            request.system_text,
+            request.user_text,
+            schema_bytes,
+            tuple(len(image.data) for image in fitted),
+        )
+        if inline_bytes > GEMINI_INLINE_REQUEST_BYTE_LIMIT:
+            raise ProviderSetupError(
+                f"{REQUEST_TOO_LARGE}: the inline request ({inline_bytes} bytes with base64 "
+                f"images) exceeds the API's documented inline limit "
+                f"({GEMINI_INLINE_REQUEST_BYTE_LIMIT})"
+            )
         text_bytes = (
             len(request.system_text.encode()) + len(request.user_text.encode()) + len(schema_bytes)
         )

@@ -1553,6 +1553,8 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
 
     def factory(*, api_key: str, http_options: types.HttpOptions) -> genai.Client:
         seen["http_timeout_ms"] = http_options.timeout
+        seen["client_args"] = http_options.client_args
+        seen["async_client_args"] = http_options.async_client_args
         return mock.factory(api_key=api_key, http_options=http_options)
 
     real_wait_for = asyncio.wait_for
@@ -1564,7 +1566,7 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
     monkeypatch.setattr(
         diagnostic_module, "asyncio", ModuleView(diagnostic_module.asyncio, wait_for=wait_for)
     )
-    diagnostic = settings(request_timeout_seconds=45.0, max_output_tokens=2048)
+    diagnostic = settings(request_timeout_seconds=45.0, max_output_tokens=2048, trust_env=True)
     ledger = GeminiCallLedger(
         tmp_path,
         tmp_path / ".tmp" / "w.sqlite3",
@@ -1584,7 +1586,13 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
         request, case_id="fox", validator=validator_for("gemini_diagnostic")
     )
     assert result.valid
-    assert seen == {"http_timeout_ms": 45_000, "deadline_seconds": 45.0}
+    wire_args = {"follow_redirects": False, "trust_env": True}
+    assert seen == {
+        "http_timeout_ms": 45_000,
+        "deadline_seconds": 45.0,
+        "client_args": wire_args,
+        "async_client_args": wire_args,
+    }
     assert mock.body()["generationConfig"]["maxOutputTokens"] == 2048
     record = read_record(result.evidence_path)
     assert record["request_settings"]["request_timeout_seconds"] == 45.0
@@ -1611,8 +1619,8 @@ async def test_inline_request_size_is_bounded_after_base64_inflation(
         + schema_bytes
     )
     assert estimated_inline_request_bytes(request, None) < estimate
-    assert GEMINI_INLINE_REQUEST_BYTE_LIMIT == 20 * 1024 * 1024
-    # A 16 MiB raw image passes the raw 20 MiB budget but not the inflated request limit.
+    assert GEMINI_INLINE_REQUEST_BYTE_LIMIT == 20_000_000
+    # A 16 MiB raw image passes the raw 20,000,000-byte budget but not the inflated request limit.
     assert GEMINI_INLINE_REQUEST_BYTE_LIMIT < 4 * ((16 * 1024 * 1024 + 2) // 3)
     monkeypatch.setattr(diagnostic_module, "GEMINI_INLINE_REQUEST_BYTE_LIMIT", estimate - 1)
     mock = MockGemini(reply(gemini_body(valid_payload())))

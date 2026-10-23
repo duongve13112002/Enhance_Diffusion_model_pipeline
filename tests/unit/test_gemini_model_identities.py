@@ -103,6 +103,7 @@ def test_the_adapters_refuse_a_model_of_the_wrong_kind_or_size() -> None:
         "max_output_pixels": 1024,
         "max_total_input_bytes": 4096,
         "max_safe_transport_attempts": 1,
+        "trust_env": False,
     }
     GeminiEditorSettings.model_validate(editor)
     for update in ({"model_id": TEXT_MODEL}, {"output_resolution": 2048}):
@@ -116,6 +117,7 @@ def test_the_adapters_refuse_a_model_of_the_wrong_kind_or_size() -> None:
         "sampling_temperature": None,
         "response_format_mode": "prompt_only",
         "max_output_tokens": 256,
+        "trust_env": False,
     }
     GeminiFlashLitePlannerSettings.model_validate(planner)
     with pytest.raises(ValidationError):

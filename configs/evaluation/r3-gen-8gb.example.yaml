@@ -592,6 +592,7 @@ editor:
       capability_evidence_sha256: "2d3a3cbcdd2f4cd90d39f11999d7d60c460cf162c0073b7c105343a4d9bcc837"
   gemini:
     enabled: true
+    trust_env: false
     model: gemini-3.1-flash-lite-image
     api_key_file: ./.secrets/gemini.api-key
     output_resolution: 1024
@@ -1457,6 +1458,7 @@ requirement_planner:
     - member: claude_escalation
   gemini_fallback:
     enabled: false
+    trust_env: false
     model: gemini-3.1-flash-lite
     repair_attempts: 0
     transport_retries: 0

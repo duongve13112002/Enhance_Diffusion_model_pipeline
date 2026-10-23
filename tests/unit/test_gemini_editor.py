@@ -738,8 +738,8 @@ async def test_request_order_config_raw_output_and_client_cleanup() -> None:
     assert base64.b64decode(blocks[5]["data"]) == expected_guide
     options = factory.http_options[0]
     assert options.retry_options is not None and options.retry_options.attempts == -1
-    assert options.client_args == {"follow_redirects": False}
-    assert options.async_client_args == {"follow_redirects": False}
+    assert options.client_args == {"follow_redirects": False, "trust_env": False}
+    assert options.async_client_args == {"follow_redirects": False, "trust_env": False}
 
 
 @pytest.mark.asyncio
@@ -754,8 +754,8 @@ async def test_preflight_client_builds_the_edit_client_and_closes_it_without_spe
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
     options = factory.http_options[0]
     assert options.retry_options is not None and options.retry_options.attempts == -1
-    assert options.client_args == {"follow_redirects": False}
-    assert options.async_client_args == {"follow_redirects": False}
+    assert options.client_args == {"follow_redirects": False, "trust_env": False}
+    assert options.async_client_args == {"follow_redirects": False, "trust_env": False}
 
 
 @pytest.mark.asyncio

@@ -1005,7 +1005,12 @@ def _wire(
     claude: Any = None,
 ) -> _Runtime:
     if pipeline == "enabled":
-        pipeline = SimpleNamespace(enabled=True, acceptance=SimpleNamespace(selection="automatic"))
+        pipeline = SimpleNamespace(
+            enabled=True,
+            acceptance=SimpleNamespace(selection="automatic"),
+            # The VLM arm table reads the route-A selection (A3); none is configured here.
+            retrieval=SimpleNamespace(concept_selection=None),
+        )
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(tmp_path),
         settings=SimpleNamespace(

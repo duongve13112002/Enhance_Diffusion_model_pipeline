@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import ipaddress
 import math
+import os
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
@@ -2462,6 +2463,11 @@ class GeminiEditorSettings(FrozenConfigModel):
     # SDK-internal retries stay off (they are not countable before dispatch). Artifact-bound: the
     # SQLite INTEGER storage limit of the ledger count, not a deployment ceiling.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar. False
+    # ignores them and pins the certifi CA bundle; true applies them (a proxy or custom CA can see
+    # the traffic). Required, no default; the Google origin pin and the redirect refusal hold for
+    # both (configs/README.md, "How to use a proxy").
+    trust_env: StrictBool
 
     @model_validator(mode="before")
     @classmethod
@@ -4905,6 +4911,9 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     # Sent as ``max_output_tokens`` (thinking included); a cut reply is a response failure.
     max_output_tokens: StrictInt = Field(ge=1)
+    # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar (see
+    # ``GeminiEditorSettings.trust_env``). Required, no default.
+    trust_env: StrictBool
 
     @model_validator(mode="before")
     @classmethod
@@ -5121,8 +5130,9 @@ class RequirementPlannerSettings(SqliteSettings):
         return self
 
 
-# Protocol-bound: the Gemini Developer API limit for one request with inline data.
-GEMINI_INLINE_REQUEST_BYTE_LIMIT = 20 * 1024 * 1024
+# Protocol-bound: the Gemini Developer API limit for one request with inline data. Google writes
+# "20MB" without saying MB or MiB, so the stricter reading (decimal, 20,000,000 bytes) fails closed.
+GEMINI_INLINE_REQUEST_BYTE_LIMIT = 20_000_000
 VlmDiagnosticStageProvider = Literal["configured_vision", "gemini_diagnostic"]
 # Protocol-bound: the VLM stages a diagnostic arm can serve, in pipeline order.
 VLM_DIAGNOSTIC_STAGES: tuple[VlmStageRole, ...] = ("planner", "audit", "verification")
@@ -5191,6 +5201,9 @@ class VlmDiagnosticSettings(SqliteSettings):
     max_total_image_bytes: StrictInt = Field(ge=1, le=GEMINI_INLINE_REQUEST_BYTE_LIMIT)
     sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
+    # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar (see
+    # ``GeminiEditorSettings.trust_env``). Required, no default.
+    trust_env: StrictBool
     evidence_directory: str = Field(min_length=1, max_length=512)
     stage_routes: VlmDiagnosticStageProviders
 
@@ -10666,8 +10679,9 @@ class RuntimeSettings(FrozenConfigModel):
         """Decision 457: the profile may list only providers this build can verify with.
 
         The vocabulary check already ran in the field (current ids only, no duplicates); a listed
-        provider without a verifier adapter (``gemini`` until R3) could never verify, so naming it
-        is refused instead of being silently inert.
+        provider without a verifier adapter (``gemini`` today: R3 added its route-A concept
+        selection only, a verifier waits for S4) could never verify, so naming it is refused
+        instead of being silently inert.
         """
 
         for provider in selection.attesting_providers:
@@ -11902,8 +11916,25 @@ class RuntimeSettings(FrozenConfigModel):
         same check, so no key is both a listener's inbound key and a client or provider
         key (QA round 3). Key paths are compared after separator and case
         normalization, which fails closed on case-insensitive hosts. PM decision
-        pending user review.
+        pending user review. The text comparison cannot see a link, junction or hard link, so
+        ``resolve_runtime_settings`` repeats it on real paths and file identity
+        (``refuse_aliased_key_files``).
         """
+
+        owners: dict[str, tuple[object, ...]] = {}
+        for key_file, owner in self.key_file_bindings():
+            if key_file is None:
+                continue
+            key = PurePosixPath(key_file.replace("\\", "/").removeprefix("./")).as_posix()
+            if owners.setdefault(key.casefold(), owner) != owner:
+                raise ValueError(
+                    "a key file must not be shared by bindings to different service "
+                    "listeners or credential roles"
+                )
+        return self
+
+    def key_file_bindings(self) -> list[tuple[str | None, tuple[object, ...]]]:
+        """Every key file the profile names, with the credential role that owns it."""
 
         bindings: list[tuple[str | None, str | None]] = []
         if self.vision is not None:
@@ -12031,17 +12062,7 @@ class RuntimeSettings(FrozenConfigModel):
         if self.gemini_vlm is not None:
             # Its own credential role: never the legacy Gemini key (decision 456).
             owned.append((self.gemini_vlm.api_key_file, ("provider", "gemini_vlm")))
-        owners: dict[str, tuple[object, ...]] = {}
-        for key_file, owner in owned:
-            if key_file is None:
-                continue
-            key = PurePosixPath(key_file.replace("\\", "/").removeprefix("./")).as_posix()
-            if owners.setdefault(key.casefold(), owner) != owner:
-                raise ValueError(
-                    "a key file must not be shared by bindings to different service "
-                    "listeners or credential roles"
-                )
-        return self
+        return owned
 
     def _knowledge_client_role(self, base_url: str, principal_id: str) -> tuple[object, ...]:
         """Credential role of the key a knowledge client sends for ``principal_id``."""
@@ -12905,6 +12926,36 @@ def _verify_count_qualification(settings: RuntimeSettings, project_paths: Projec
         raise ConfigurationError(f"{label}: {error}") from error
 
 
+def refuse_aliased_key_files(settings: RuntimeSettings, project_root: Path) -> None:
+    """Refuse one key file reached through two credential roles by any path or link.
+
+    The text comparison of ``validate_outbound_service_key_files`` misses a symlink, a junction
+    or a hard link to the same credential. This compares the resolved real path (case folded where
+    the platform is case-insensitive) and, when both files exist, the file identity
+    (``os.path.samefile``: device and index). It only calls ``stat``; no credential is read.
+    """
+
+    entries: list[tuple[str, tuple[object, ...], str]] = []
+    for key_file, owner in settings.key_file_bindings():
+        if key_file is None:
+            continue
+        joined = os.path.join(project_root, key_file.replace("\\", "/"))
+        entries.append((joined, owner, os.path.normcase(os.path.realpath(joined))))
+    for index, (first, first_owner, first_real) in enumerate(entries):
+        for second, second_owner, second_real in entries[index + 1 :]:
+            if first_owner == second_owner:
+                continue
+            try:
+                same_file = first_real == second_real or os.path.samefile(first, second)
+            except OSError:
+                same_file = False  # a missing file has no identity; its real path already differs
+            if same_file:
+                raise ConfigurationError(
+                    "a key file must not be reached by two credential roles through a link, "
+                    "junction, hard link or alternate path"
+                )
+
+
 def resolve_runtime_settings(
     settings: RuntimeSettings,
     project_root: str | Path,
@@ -12912,6 +12963,7 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    refuse_aliased_key_files(settings, project_paths.root)
     _verify_preservation_metrics(settings, project_paths)
     _verify_count_qualification(settings, project_paths)
     _require_enhancement_generation_support(settings, project_paths)

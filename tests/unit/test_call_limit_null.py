@@ -1233,14 +1233,20 @@ STACKS: dict[str, Callable[[], Any]] = {
 # stack, no removed or changed key; deleting them reproduces the previous pins (8d224dd9 412,
 # 61c985ea 429, 271af17a 439, a7e0e721 451, 95cc5922 claude-escalation, 8606cc76 dev,
 # 811f9ec2 linux-h200).
+# R3-VLMN-R3 A4 (decision 479): every stack moved by exactly the required ``trust_env: false`` key
+# of the editor.gemini, requirement_planner.gemini_fallback and (dev-based stacks)
+# vlm_diagnostic blocks, and the dev-based stacks also by vlm_diagnostic.max_total_image_bytes
+# 20971520 -> 20000000. Proof: deleting those keys and restoring 20971520 in the resolved dump
+# reproduces the previous pins (75cb9d66 412, f616cd50 429, 5c4d4f04 439, 42c8da51 451,
+# 951a263e claude-escalation, fce80b5b dev, d690e8d2 linux-h200).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "75cb9d667b98065c18e37f243295ea14c87352640c238c3918da7c6e6e54670c",
-    "429": "f616cd50a9884d600c4a0713efda0a81294e843b6e0d690ba062535e62e0ef44",
-    "439": "5c4d4f04a6bcb400223d5eee152b95d1bc8db57a96a8d7df21a7070cc386d54e",
-    "451": "42c8da51c504b26d6947e33a34ab3992d22a2a85c3407980ad972076b15e7e74",
-    "claude-escalation": "951a263eda34d6b28bac44f88618a4f3c760afbd67d6f24f88a2c7c2f7eb3090",
-    "dev": "fce80b5b760d72540e4933f2a7290f3f295a8eb8d653d67a69b1d850458fe1ac",
-    "linux-h200": "d690e8d222f7fc8e8c616d464b2f4bbc31339ba03ce1a1d5d31350857a7c8c9b",
+    "412": "1905233f0c3adeb49050142a2ae6d50dfb106d713ae28d69a242d4ace78168ca",
+    "429": "431b310447a93ba2337b883d04cf784578bb042bc231bf9813ebad45bca17316",
+    "439": "e2b4a1cde55c6ef55f958877d04894575659ae1187f3dd53f52c538bddf73d21",
+    "451": "912034ffd7ca14bd6b6c310d8758e0f87ab0aa7f90578e1b35fc877965be7bf3",
+    "claude-escalation": "ace1780b2e0945c074b8f2013b9c3dadb1f12561ff5ce75837cf5d1d7955540c",
+    "dev": "f24937e4e050c3b2da7e54887edf6610c9047d995fe2f6f1ccf804667c3fd72a",
+    "linux-h200": "b91edb050b78201e5c66df10267459a4b4803aee3ae132b3ab5d4bc102a528c7",
 }
 
 

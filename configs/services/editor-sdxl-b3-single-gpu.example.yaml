@@ -55,6 +55,7 @@ editor:
   openai_images_routes: {}
   gemini:
     enabled: false
+    trust_env: false
     model: gemini-3.1-flash-lite-image
     api_key_file: ./.secrets/gemini.api-key
     output_resolution: 1024

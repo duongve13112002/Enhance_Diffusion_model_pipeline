@@ -568,15 +568,25 @@ POST_R1_DIGESTS = {
 # the required ``generation_pipeline.output_size`` block; the test removes it too before it
 # compares with POST_R1_DIGESTS (all eight reproduce, so the block is the only other key). The
 # digests before the merge were dev+bare 69fbea98..., linux-h200+bare b8cd5776....
+# R3-VLMN-R3 A4 (decision 479): the six dev digests below also carry dev.yaml's diagnostic bound
+# 20000000 (was 20971520); the test restores the old value before the POST_R1 comparison. The
+# digests before were dev+bare 52a50006..., arm412 cbb1e367..., base439 3ed6a6cb..., pc_r1
+# c15e68a6..., pc_r2 455c2d0d..., local 55862eb0....
+# R3-VLMN-R3 A4 follow-up (decision 479): all eight below also carry the required
+# ``trust_env: false`` of the editor.gemini, requirement_planner.gemini_fallback and
+# vlm_diagnostic blocks (the test pops it before the POST_R1 comparison). The digests before were
+# dev+bare c60b4041..., arm412
+# 3dc654cf..., base439 2b141b29..., pc_r1 228e05c7..., pc_r2 3fed084c..., local bb623b64...,
+# linux-h200+bare 7409ad32..., arm412 fc8980db....
 MERGED_DIGESTS = {
-    "dev+bare": "52a5000691f1eb0919d3cf1a4836df81c55ee814ccdd7b3d62af51a84ba44b8d",
-    "dev+arm412": "cbb1e36774211aee9a4d2a5cdff68188ba74a31f62e3bb7e213d3c27a36f6284",
-    "dev+base439": "3ed6a6cb090e7935312a20cfc79a9b62975d332c21843a558b67b25447143929",
-    "dev+pc_r1": "c15e68a6063f51057e83f77febecff8936722b16589dec3b7ac4136f5a414843",
-    "dev+pc_r2": "455c2d0dd72477b4121ade1a9349d58b85cee4bf256e9783396fa27d6da368f9",
-    "dev+local": "55862eb0721beea16124a7e3807951b01b171d3f8f2f5afe7bf0cf60e0060799",
-    "linux-h200+bare": "7409ad32a62ecbc7b718cb547f7437a16f090052bd3aa783970210e56f35b70b",
-    "linux-h200+arm412": "fc8980db029bfe3aaeb210bf7fa1177eae0d894ec1c4ddbfefc4d977fe09673e",
+    "dev+bare": "9142548e905b840ed3aed48c0788df5b1bcf555b052b44de2c0455eb50ac361e",
+    "dev+arm412": "55918adc935af95fcd1b80944832ed61f044da0a7d9fb6e9388eecf1bb192773",
+    "dev+base439": "1c7101e38e5073809f90db2a0960e94154eaf47709992a9b89c7650b4b3fb59e",
+    "dev+pc_r1": "9b12e2e783d7ab60dbba71f100b2e8fd7901674a7e23b4896527731d26c633d2",
+    "dev+pc_r2": "6e46c06f5a8ce754aa1cef343ffba643bcc258dddc4177702bdab95a4f31bfd9",
+    "dev+local": "52646f7045cd038d848d1ea56e7cf1384eb02b4217b68bfa2b3a7a9a57389b41",
+    "linux-h200+bare": "36487d9d612e00f4bd79f54f02d05490b2a0aff36e1d9eeba49bb7fb95b0d093",
+    "linux-h200+arm412": "39f2b975d77abc1d3efeffc669e2bae35353d2e227e0ed3864d8829da4294c71",
 }
 
 
@@ -627,6 +637,21 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     pipeline = payload.get("generation_pipeline")
     if pipeline is not None:
         del pipeline["output_size"]
+    # R3-VLMN-R3 A4 (decision 479): dev.yaml's diagnostic inline bound moved 20971520 -> 20000000
+    # (the API's "20MB" read as decimal); it is the only other key on top of the R1 digests.
+    diagnostic = payload.get("vlm_diagnostic")
+    if diagnostic is not None:
+        assert diagnostic["max_total_image_bytes"] == 20_000_000
+        diagnostic["max_total_image_bytes"] = 20_971_520
+    # Decision 479 (follow-up): the required ``trust_env`` of the Gemini editor, planner fallback
+    # and diagnostic blocks is the other key on top of the R1 digests (value false everywhere).
+    for block in (
+        (payload.get("editor") or {}).get("gemini"),
+        (payload.get("requirement_planner") or {}).get("gemini_fallback"),
+        diagnostic,
+    ):
+        if block is not None:
+            assert block.pop("trust_env") is False
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.
