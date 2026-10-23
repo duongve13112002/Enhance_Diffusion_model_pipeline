@@ -66,6 +66,7 @@
     {"key": "default-number::image_correction/deterministic_composite.py::CompositeProvenance::mask_dilation_px::default=0", "class": "protocol-bound", "reason": "neutral-zero"},
     {"key": "default-number::image_correction/deterministic_composite.py::CompositeProvenance::dilation_band_pixels::default=0", "class": "protocol-bound", "reason": "neutral-zero"},
     {"key": "default-number::image_correction/deterministic_composite.py::CompositeProvenance::dilation_band_changed_pixels::default=0", "class": "protocol-bound", "reason": "neutral-zero"},
+    {"key": "default-number::image_correction/generation_references.py::GenerationReferenceVerificationRecord::max_refills::default=0", "class": "protocol-bound", "reason": "neutral-zero"},
     {"key": "default-number::image_correction/knowledge_production.py::_ProductionState::indexed_records::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
     {"key": "default-number::image_correction/knowledge_production.py::_ProductionState::skipped_rights_class::default=0", "class": "protocol-bound", "reason": "evidence-counter"},
     {"key": "default-number::image_correction/prompts.py::PromptParseLimits::max_characters::default=65536", "class": "safety-bound", "reason": "parser-backstop"},
