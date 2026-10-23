@@ -137,7 +137,15 @@ def test_every_reviewed_model_row_is_internally_consistent() -> None:
         if row.kind is GeminiModelKind.IMAGE:
             assert row.supported_output_resolutions and row.max_input_images >= 1
         else:
-            assert not row.supported_output_resolutions and row.max_input_images == 0
+            # The text VLM reads images too (decision 475): 3600 is the documented request count.
+            assert not row.supported_output_resolutions and row.max_input_images == 3600
+
+
+def test_reviewed_model_image_capacity() -> None:
+    """The VLM adapter bounds a call by the reviewed capacity, so the table pins both rows."""
+
+    assert GEMINI_REVIEWED_MODELS[TEXT_MODEL].max_input_images == 3600
+    assert GEMINI_REVIEWED_MODELS[IMAGE_MODEL].max_input_images == 14
 
 
 @settings(max_examples=60, deadline=None)

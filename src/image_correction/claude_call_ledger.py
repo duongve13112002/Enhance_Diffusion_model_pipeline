@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import re
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -27,6 +26,7 @@ from typing import Literal
 from uuid import uuid4
 
 from image_correction import claude_usd_budget as usd_budget
+from image_correction.arm_window_store import ArmWindowStore, WindowTables
 from image_correction.call_limits import admits, limit_label, remaining, valid_limit
 from image_correction.claude_settings import (
     CLAUDE_ARM_DECISION,
@@ -78,9 +78,6 @@ _WEIGHT = "COALESCE(SUM(COALESCE(s.attempts, 1)), 0)"
 _WEIGHTED_JOIN = (
     "FROM claude_call_reservations r LEFT JOIN claude_escalation_spend s ON s.call_id = r.call_id "
 )
-# Artifact-bound size of the arm window witness (one compact object of four fields); a
-# larger file is not ours and is refused before it is read.
-_MAX_WITNESS_BYTES = 4096
 # Protocol-bound ledger schema revision written by this module's own migration.
 _SCHEMA_VERSION = "2"
 _USAGE_KEYS = (
@@ -248,6 +245,18 @@ class ClaudeCallLedger:
         self._parent_identity = self._identity(self._path.parent)
         self._file_identity: tuple[int, int] | None = None
         self._instance_id: str | None = None
+        self._windows = ArmWindowStore(
+            tables=WindowTables(
+                windows="claude_arm_windows",
+                calls="claude_arm_calls",
+                limits="claude_arm_window_limits",
+                reservations="claude_call_reservations",
+            ),
+            ledger_path=self._path,
+            refuse=ClaudeLedgerError,
+            exhausted=ClaudeArmWindowExhaustedError,
+            storage_bound=CLAUDE_ESCALATION_STORAGE_BOUND,
+        )
         with self._transaction() as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS claude_ledger_meta (key TEXT PRIMARY KEY, value TEXT "
@@ -287,19 +296,7 @@ class ClaudeCallLedger:
             # ledger alone (decisions 297c, 301b). The name predates evaluation pricing.
             # Additive, idempotent (decision 412): one window per authorizing decision, and the
             # calls charged to it. A call is one reservation whatever its SDK attempts.
-            connection.execute("""CREATE TABLE IF NOT EXISTS claude_arm_windows (
-                authorizing_decision TEXT PRIMARY KEY, arm_id TEXT NOT NULL UNIQUE,
-                ceiling INTEGER NOT NULL, opened_at REAL NOT NULL)""")
-            connection.execute("""CREATE TABLE IF NOT EXISTS claude_arm_calls (
-                call_id TEXT PRIMARY KEY, authorizing_decision TEXT NOT NULL)""")
-            # Additive, idempotent (decisions 315, 457): the window limit is a profile value, so
-            # the window row keeps only the value it was opened with and every later change is
-            # appended here (``limit_calls`` NULL = no limit); the used count never resets.
-            connection.execute("""CREATE TABLE IF NOT EXISTS claude_arm_window_limits (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT, authorizing_decision TEXT NOT NULL,
-                event TEXT NOT NULL, limit_calls INTEGER, previous_calls INTEGER,
-                used_calls INTEGER NOT NULL, changed_at REAL NOT NULL,
-                profile_limits_sha256 TEXT NOT NULL, manifest_sha256 TEXT NOT NULL)""")
+            self._windows.create_tables(connection)
             # Additive, idempotent: the limits in force when each call was admitted, as decimal
             # text or ``unlimited``; a column is NULL where the limit does not apply to the call.
             connection.execute("""CREATE TABLE IF NOT EXISTS claude_call_limits (
@@ -674,209 +671,34 @@ class ClaudeCallLedger:
                 )
             return reservation
 
-    @staticmethod
-    def _arm_used(connection: SqliteConnection, authorizing_decision: str) -> int:
-        """Calls charged to the decision's window; no time clause, so a clock step is harmless."""
+    def _arm_used(self, connection: SqliteConnection, authorizing_decision: str) -> int:
+        """Calls charged to the decision's window (the shared store: ``arm_window_store``)."""
 
-        return int(
-            connection.execute(
-                "SELECT COUNT(*) FROM claude_arm_calls c JOIN claude_call_reservations r "
-                "ON r.call_id = c.call_id WHERE c.authorizing_decision=? "
-                "AND r.state != 'cancelled'",
-                (authorizing_decision,),
-            ).fetchone()[0]
-        )
+        return self._windows.used(connection, authorizing_decision)
 
     def _arm_witness_path(self, authorizing_decision: str) -> Path:
-        return self._path.with_name(f"{self._path.name}.arm-{authorizing_decision}.witness")
+        return self._windows.witness_path(authorizing_decision)
 
-    def _check_arm_witness(
-        self, connection: SqliteConnection, arm: ClaudeArmAdmission, admitted: int
-    ) -> None:
-        """Refuse a ledger that is behind the witness file written after each admission.
+    def _arm_admitted(self, connection: SqliteConnection, authorizing_decision: str) -> int:
+        """Every admission ever made under the decision, whatever its state."""
 
-        The witness lives beside the ledger and records the window's id, this ledger's identity
-        and the admissions made. A deleted or replaced ledger (new identity, no window) or an
-        older copy restored over it (fewer admissions) is then refused instead of opening a fresh
-        window. A witness that is absent is accepted (the ledger is the authority); deleting
-        the ledger and its witness together is not detectable here. Deleting only the witness
-        reopens the window too: a second ledger file beside it then finds no witness for
-        ``_refuse_foreign_witness`` to see, and for the four legacy decisions (schema v1
-        manifests, which bind no ledger file) nothing else stops it. A new window is bound to its
-        ledger file by the schema v2 manifest. The second ledger's own rows cannot show the first
-        window, so no in-ledger check closes this; it is an accepted residual (decisions 457, 461).
-        """
-
-        witness = self._arm_witness_path(arm.authorizing_decision)
-        try:
-            if not witness.exists():
-                return
-            if witness.stat().st_size > _MAX_WITNESS_BYTES:
-                raise ClaudeLedgerError()
-            raw = witness.read_text(encoding="utf-8")
-        except OSError:
-            raise ClaudeLedgerError() from None
-        try:
-            record = loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH)
-        except ValueError:
-            raise ClaudeLedgerError() from None
-        if (
-            not isinstance(record, dict)
-            or set(record) != {"authorizing_decision", "arm_id", "ledger_instance_id", "admitted"}
-            or record["authorizing_decision"] != arm.authorizing_decision
-            or record["arm_id"] != arm.arm_id
-            or record["ledger_instance_id"] != self._instance_id
-            or type(record["admitted"]) is not int
-            or admitted < record["admitted"]
-        ):
-            raise ClaudeLedgerError()
-
-    def _refuse_foreign_witness(self, authorizing_decision: str) -> None:
-        """Refuse to open the decision's window when another ledger file already counted it.
-
-        A window is counted in one ledger file. A witness for the same decision beside a different
-        ledger name means a window was opened there, so this file would start a second, empty one
-        and let the limit be spent twice. Only the ledger's own directory is searched, and only
-        while the witness exists; a ledger in another directory, or beside a deleted witness, is
-        caught by the path the manifest (schema v2) binds, not here.
-        """
-
-        own = self._arm_witness_path(authorizing_decision)
-        try:
-            for other in self._path.parent.glob(f"*.arm-{authorizing_decision}.witness"):
-                if other.name != own.name and not (own.exists() and os.path.samefile(other, own)):
-                    raise ClaudeLedgerError()
-        except OSError:
-            raise ClaudeLedgerError() from None
+        return self._windows.admitted(connection, authorizing_decision)
 
     def _write_arm_witness(self, arm: ClaudeArmAdmission, admitted: int) -> None:
         """Record the admissions made so far (called inside the reservation's transaction)."""
 
-        witness = self._arm_witness_path(arm.authorizing_decision)
-        scratch = witness.with_name(witness.name + ".tmp")
-        record = {
-            "authorizing_decision": arm.authorizing_decision,
-            "arm_id": arm.arm_id,
-            "ledger_instance_id": self._instance_id,
-            "admitted": admitted,
-        }
-        try:
-            scratch.write_text(json.dumps(record, sort_keys=True), encoding="utf-8", newline="\n")
-            os.replace(scratch, witness)
-        except OSError:
-            raise ClaudeLedgerError() from None
-
-    @staticmethod
-    def _arm_admitted(connection: SqliteConnection, authorizing_decision: str) -> int:
-        """Every admission ever made under the decision, whatever its state."""
-
-        return int(
-            connection.execute(
-                "SELECT COUNT(*) FROM claude_arm_calls WHERE authorizing_decision=?",
-                (authorizing_decision,),
-            ).fetchone()[0]
-        )
-
-    @staticmethod
-    def _arm_current_limit(
-        connection: SqliteConnection, authorizing_decision: str, opening_ceiling: int
-    ) -> int | None:
-        """The window's limit in force: the latest history row, else the opening ceiling.
-
-        A window opened before limits were profile values has no history row; its ``ceiling``
-        column is the limit it was opened with. ``None`` is no limit.
-        """
-
-        row = connection.execute(
-            "SELECT limit_calls FROM claude_arm_window_limits WHERE authorizing_decision=? "
-            "ORDER BY seq DESC LIMIT 1",
-            (authorizing_decision,),
-        ).fetchone()
-        stored = opening_ceiling if row is None else row[0]
-        if not valid_limit(stored):
-            raise ClaudeLedgerError()
-        return None if stored is None else int(stored)
-
-    @staticmethod
-    def _append_window_limit(
-        connection: SqliteConnection,
-        arm: ClaudeArmAdmission,
-        *,
-        event: str,
-        previous: int | None,
-        used: int,
-        now: float,
-    ) -> None:
-        connection.execute(
-            "INSERT INTO claude_arm_window_limits (authorizing_decision, event, limit_calls, "
-            "previous_calls, used_calls, changed_at, profile_limits_sha256, manifest_sha256) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                arm.authorizing_decision,
-                event,
-                arm.ceiling,
-                previous,
-                used,
-                now,
-                arm.limits_sha256,
-                arm.manifest_sha256,
-            ),
-        )
+        self._windows.write_witness(arm, admitted, self._instance_id)
 
     def _admit_arm(
         self, connection: SqliteConnection, arm: ClaudeArmAdmission, now: float
     ) -> int | None:
         """Open the decision's window on first use, bind it, and refuse when it is spent.
 
-        The window's call limit is the profile's (decisions 315, 457). A different value for an
-        open window keeps the window id and its count and is appended to the limit history with
-        the profile's limit-table digest and the pinned manifest digest. Returns the limit in
-        force (``None`` for no limit); the calls are counted whatever it is.
+        The window's call limit is the profile's (decisions 315, 457); the rules live in the
+        shared store. Returns the limit in force (``None`` for no limit).
         """
 
-        self._check_arm_witness(
-            connection, arm, self._arm_admitted(connection, arm.authorizing_decision)
-        )
-        row = connection.execute(
-            "SELECT arm_id, ceiling FROM claude_arm_windows WHERE authorizing_decision=?",
-            (arm.authorizing_decision,),
-        ).fetchone()
-        if row is None:
-            if connection.execute(
-                "SELECT 1 FROM claude_arm_windows WHERE arm_id=?", (arm.arm_id,)
-            ).fetchone():
-                raise ClaudeLedgerError()
-            self._refuse_foreign_witness(arm.authorizing_decision)
-            # The legacy column is NOT NULL, so "no limit" opens at the storage bound; the
-            # history row below holds the real value (NULL).
-            opening = CLAUDE_ESCALATION_STORAGE_BOUND if arm.ceiling is None else arm.ceiling
-            connection.execute(
-                "INSERT INTO claude_arm_windows (authorizing_decision, arm_id, ceiling, opened_at) "
-                "VALUES (?, ?, ?, ?)",
-                (arm.authorizing_decision, arm.arm_id, opening, now),
-            )
-            self._append_window_limit(
-                connection, arm, event="opened", previous=None, used=0, now=now
-            )
-            current = arm.ceiling
-        elif row[0] != arm.arm_id:
-            # A second window under one decision grants nothing.
-            raise ClaudeLedgerError()
-        else:
-            current = self._arm_current_limit(connection, arm.authorizing_decision, int(row[1]))
-            if current != arm.ceiling:
-                self._append_window_limit(
-                    connection,
-                    arm,
-                    event="changed",
-                    previous=current,
-                    used=self._arm_used(connection, arm.authorizing_decision),
-                    now=now,
-                )
-                current = arm.ceiling
-        if not admits(self._arm_used(connection, arm.authorizing_decision) + 1, current):
-            raise ClaudeArmWindowExhaustedError()
-        return current
+        return self._windows.admit(connection, arm, now, self._instance_id)
 
     def arm_window_status(self, authorizing_decision: str) -> ArmWindowStatus | None:
         """Read-only: the decision's window and the calls it counts, ``None`` before first use."""
@@ -887,18 +709,10 @@ class ClaudeCallLedger:
             raise ClaudeLedgerError()
         with self._transaction() as connection:
             self._check_rows(connection)
-            row = connection.execute(
-                "SELECT arm_id, ceiling FROM claude_arm_windows WHERE authorizing_decision=?",
-                (authorizing_decision,),
-            ).fetchone()
-            if row is None:
+            state = self._windows.status(connection, authorizing_decision)
+            if state is None:
                 return None
-            return ArmWindowStatus(
-                authorizing_decision,
-                str(row[0]),
-                self._arm_current_limit(connection, authorizing_decision, int(row[1])),
-                self._arm_used(connection, authorizing_decision),
-            )
+            return ArmWindowStatus(authorizing_decision, *state)
 
     def arm_limit_history(self, authorizing_decision: str) -> list[dict[str, object]]:
         """Read-only: every limit the window was opened or changed to, oldest first."""
@@ -908,28 +722,7 @@ class ClaudeCallLedger:
         ):
             raise ClaudeLedgerError()
         with self._transaction() as connection:
-            rows = connection.execute(
-                "SELECT event, limit_calls, previous_calls, used_calls, changed_at, "
-                "profile_limits_sha256, manifest_sha256 FROM claude_arm_window_limits "
-                "WHERE authorizing_decision=? ORDER BY seq",
-                (authorizing_decision,),
-            ).fetchall()
-        return [
-            {
-                "event": str(event),
-                "limit": limit_label(None if limit is None else int(limit)),
-                "previous": (
-                    None
-                    if event == "opened"
-                    else limit_label(None if previous is None else int(previous))
-                ),
-                "used_calls": int(used),
-                "changed_at": float(at),
-                "profile_limits_sha256": str(limits_sha),
-                "manifest_sha256": str(manifest_sha),
-            }
-            for event, limit, previous, used, at, limits_sha, manifest_sha in rows
-        ]
+            return self._windows.history(connection, authorizing_decision)
 
     def call_limits(self, call_id: str) -> dict[str, str | None] | None:
         """Read-only: the limits in force when ``call_id`` was admitted (``None`` if unknown)."""

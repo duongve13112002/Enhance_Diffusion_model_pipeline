@@ -1,0 +1,339 @@
+"""Explicit configuration of the Gemini VLM provider (decisions 450, 454, 456, 457, 458, 475).
+
+``gemini_vlm`` is a metered, third-party VLM provider next to the Claude Haiku arm. Every choice in
+it is a profile value (decisions 315, 457): the model, the credential file, which stages may call
+it, whether images leave the host, each call cap (an integer or an explicit ``null``), the rolling
+day length, the pre-registered job list that opens the window, the monthly USD credit and the
+price rows. An absent field is refused; nothing here reads a file, a credential or the network.
+
+The block is optional on the runtime settings and absent from every committed profile, so Gemini is
+off wherever a profile does not declare it. The legacy ``GeminiSettings`` block, the planner and
+the diagnostic arm are unrelated to it and keep their own ledgers.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping
+from pathlib import PurePosixPath
+from typing import Annotated, Final, Literal, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
+
+from image_correction.call_limits import CallLimit, fits_within
+from image_correction.claude_settings import ArmLimits, normalized_ledger_path
+from image_correction.image_transfer import ImageTransferSettings
+from image_correction.sqlite_driver import SqlitePolicy
+
+# Protocol-bound: stage names the ledger records and the manifest binds (``granted_roles`` of the
+# shared ``ArmLimits``). Each adopting step (S1 to S6, decision 475) extends the tuple.
+GeminiVlmStage = Literal["concept_select"]
+GEMINI_VLM_STAGES: Final[tuple[GeminiVlmStage, ...]] = ("concept_select",)
+# Protocol-bound shapes: a window label, the decision number, a calendar month and a model id.
+GEMINI_VLM_ARM_ID: Final = re.compile(r"[a-z0-9_-]{3,64}")
+GEMINI_VLM_DECISION: Final = re.compile(r"[0-9]{1,6}")
+GEMINI_VLM_MONTH: Final = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")
+GEMINI_VLM_MODEL_ID: Final = re.compile(r"gemini-[a-z0-9.-]{3,64}")
+# Safety-bound (data boundary): the block states that prompts and images go to a third party, and
+# no other value exists, so a profile cannot describe a Gemini call as local.
+GEMINI_VLM_DATA_BOUNDARY: Final = "third_party"
+# Storage-bound: the rolling day cutoff is a float compared with a REAL column; the bound keeps it
+# finite and is not a policy ceiling.
+_DAY_WINDOW_BOUND: Final = 2**62
+
+
+class GeminiVlmError(ValueError):
+    """A Gemini VLM profile value or call bound is unusable; the call fails closed."""
+
+
+class GeminiVlmModel(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("gemini_vlm must declare every setting explicitly")
+        return value
+
+
+def _child_of(value: str, directory: str, *, depth: int | None = None) -> None:
+    path = PurePosixPath(value.replace("\\", "/"))
+    if (
+        path.is_absolute()
+        or ".." in path.parts
+        or len(path.parts) < 2
+        or path.parts[0] != directory
+        or ":" in value
+        or (depth is not None and len(path.parts) != depth)
+    ):
+        raise ValueError(f"gemini_vlm path must be a relative child of {directory}")
+
+
+def _usd_amount(value: object, *, positive: bool = False) -> float:
+    """A finite USD number, not negative (and above zero when ``positive``); bools and strings
+    are refused."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("gemini_vlm USD amounts must be numbers")
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError("gemini_vlm USD amounts must be finite and not negative") from None
+    if not math.isfinite(number) or number < 0 or (positive and number == 0):
+        raise ValueError(
+            "gemini_vlm USD prices must be finite and above zero"
+            if positive
+            else "gemini_vlm USD amounts must be finite and not negative"
+        )
+    return number
+
+
+class GeminiUsdTier(GeminiVlmModel):
+    """USD per million tokens of one prompt-length tier; thinking tokens bill as ``output``."""
+
+    input: float
+    # Cached input tokens; they never cost more than fresh ones, so the bound prices every input
+    # token at ``input`` and this row is used only to settle a call whose usage reports a cache.
+    cached_input: float
+    output: float
+
+    @field_validator("input", "output", mode="before")
+    @classmethod
+    def price(cls, value: object) -> float:
+        # A zero price would make a call free in the guard, so a row must name a real price.
+        return _usd_amount(value, positive=True)
+
+    @field_validator("cached_input", mode="before")
+    @classmethod
+    def cached_price(cls, value: object) -> float:
+        return _usd_amount(value)
+
+    @model_validator(mode="after")
+    def cache_not_dearer(self) -> Self:
+        if self.cached_input > self.input:
+            raise ValueError("gemini_vlm cached_input cannot cost more than input")
+        return self
+
+
+class GeminiUsdLongPromptTier(GeminiUsdTier):
+    # Prompts over this many tokens pay these prices.
+    over_prompt_tokens: StrictInt = Field(ge=1)
+
+
+class GeminiUsdModelPrice(GeminiVlmModel):
+    standard: GeminiUsdTier
+    long_prompt: GeminiUsdLongPromptTier | None
+
+
+class GeminiUsdBudget(GeminiVlmModel):
+    """Monthly USD guard of every Gemini VLM call (shares ``evaluate_usd`` with Claude)."""
+
+    # IANA zone whose calendar fixes the month and day boundaries.
+    time_zone: str = Field(
+        pattern=r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$", max_length=64
+    )
+    # ``even_daily`` caps each day at an even share of the credit left; ``off`` keeps the hard cap.
+    pacing: Literal["off", "even_daily"]
+    # Calendar month ``YYYY-MM`` -> credit in USD, or an explicit ``null`` for no USD cap that
+    # month (decisions 315, 457; spend is still counted); a month that is absent refuses every call.
+    monthly_credit_usd: dict[str, float | None]
+    # Model id -> price row; an enabled model without a row is a setup error. The prices are the
+    # administrator's: nothing here fetches or invents one.
+    prices_usd_per_mtok: dict[str, GeminiUsdModelPrice]
+
+    @field_validator("monthly_credit_usd", mode="before")
+    @classmethod
+    def credit(cls, value: object) -> dict[str, float | None]:
+        if not isinstance(value, Mapping):
+            raise ValueError("gemini_vlm monthly credit must be a mapping")
+        result: dict[str, float | None] = {}
+        for month, amount in value.items():
+            if not isinstance(month, str) or not GEMINI_VLM_MONTH.fullmatch(month):
+                raise ValueError("gemini_vlm monthly credit keys must be YYYY-MM")
+            result[month] = None if amount is None else _usd_amount(amount)
+        return result
+
+    @field_validator("prices_usd_per_mtok")
+    @classmethod
+    def price_model_ids(
+        cls, value: dict[str, GeminiUsdModelPrice]
+    ) -> dict[str, GeminiUsdModelPrice]:
+        if any(not GEMINI_VLM_MODEL_ID.fullmatch(model) for model in value):
+            raise ValueError("gemini_vlm price table keys must be Gemini model ids")
+        return value
+
+
+class GeminiVlmImages(GeminiVlmModel):
+    """Image transfer of the provider; present exactly when ``send_images`` is on."""
+
+    # The bound every image is fitted to before it leaves the host (image_transfer module).
+    image_transfer: ImageTransferSettings
+    # Images one call may carry; also bounded by the reviewed model's request capacity.
+    max_images_per_call: StrictInt = Field(ge=1)
+    # Conservative per-image input-token bound the USD worst case charges for every image.
+    image_tokens_upper: StrictInt = Field(ge=1)
+
+
+class GeminiVlmWindow(GeminiVlmModel):
+    """The authorized window: only pre-registered jobs may call (decisions 412, 456).
+
+    ``authorizing_decision`` names the user decision that granted the calls; the ledger keys the
+    window on it. ``max_window_calls`` is the call limit of the whole window (an integer or an
+    explicit ``null``). The manifest and its digest bind the registered jobs and the limits in
+    force, so raising a limit needs a new manifest and a new pinned digest, not a profile edit.
+    """
+
+    authorizing_decision: StrictStr
+    arm_id: StrictStr
+    max_window_calls: CallLimit
+    job_manifest_path: StrictStr
+    job_manifest_sha256: StrictStr
+
+    @model_validator(mode="after")
+    def shapes(self) -> Self:
+        if not GEMINI_VLM_DECISION.fullmatch(self.authorizing_decision):
+            raise ValueError("gemini_vlm.window.authorizing_decision is not a decision number")
+        if not GEMINI_VLM_ARM_ID.fullmatch(self.arm_id):
+            raise ValueError("gemini_vlm.window.arm_id is not a valid window id")
+        _child_of(self.job_manifest_path, "configs")
+        if not re.fullmatch(r"[0-9a-f]{64}", self.job_manifest_sha256):
+            raise ValueError("gemini_vlm.window.job_manifest_sha256 is invalid")
+        return self
+
+
+class GeminiVlmLedgerSettings(GeminiVlmModel):
+    sqlite_driver: Literal["stdlib", "pysqlite3"]
+    sqlite_minimum_version: str
+    sqlite_accepted_risk: str | None
+    path: str = Field(min_length=1, max_length=512)
+    busy_timeout_ms: StrictInt = Field(ge=1)
+
+    @model_validator(mode="after")
+    def valid_ledger(self) -> Self:
+        self.sqlite_policy()
+        # The ledger is runtime state: ``runs`` or ``.tmp``, never ``configs`` or the tree.
+        parts = PurePosixPath(self.path.replace("\\", "/")).parts
+        if not parts or parts[0] not in {"runs", ".tmp"}:
+            raise ValueError("gemini_vlm.ledger.path must be under runs or .tmp")
+        _child_of(self.path, parts[0])
+        return self
+
+    def sqlite_policy(self) -> SqlitePolicy:
+        return SqlitePolicy(
+            self.sqlite_driver, self.sqlite_minimum_version, self.sqlite_accepted_risk
+        )
+
+
+class GeminiVlmSettings(GeminiVlmModel):
+    """The Gemini VLM provider block; every value is the administrator's (decisions 315, 457)."""
+
+    enabled: StrictBool
+    # Valid iff approved (``gemini.approved_models``), reviewed as a text model and priced; the
+    # runtime settings check all three.
+    model: StrictStr = Field(pattern=r"^gemini-[a-z0-9.-]{3,64}$")
+    api_key_file: str = Field(min_length=1, max_length=512, repr=False)
+    data_boundary: Literal["third_party"]
+    # The stages that may call this provider; each needs its own step to adopt it.
+    stages: Annotated[tuple[GeminiVlmStage, ...], Field(min_length=1)]
+    # Images leave the host only when this is true (decision 458), and then ``images`` is declared.
+    send_images: StrictBool
+    images: GeminiVlmImages | None
+    max_calls_per_job: CallLimit
+    max_calls_per_day: CallLimit
+    max_calls_per_key_per_day: CallLimit
+    # Call limit per stage in the rolling day window; ``null`` is unlimited (every call is still
+    # counted). Like ``role_limits`` it is a call-limit mapping, so an empty YAML value is refused.
+    stage_limits: dict[GeminiVlmStage, CallLimit]
+    # The stop after this many recorded API errors in the day window.
+    max_api_errors: StrictInt = Field(ge=1)
+    # Length of the rolling "per day" window (seconds); the cutoff is a float compared with the
+    # REAL ``reserved_at`` column, so the bound keeps it finite, not a policy ceiling.
+    day_window_seconds: StrictInt = Field(ge=1, le=_DAY_WINDOW_BOUND)
+    window: GeminiVlmWindow
+    usd: GeminiUsdBudget
+    ledger: GeminiVlmLedgerSettings
+
+    @field_validator("api_key_file")
+    @classmethod
+    def direct_secret(cls, value: str) -> str:
+        _child_of(value, ".secrets", depth=2)
+        return value
+
+    @field_validator("stage_limits")
+    @classmethod
+    def every_stage_limited(
+        cls, value: dict[GeminiVlmStage, CallLimit]
+    ) -> dict[GeminiVlmStage, CallLimit]:
+        if set(value) != set(GEMINI_VLM_STAGES):
+            raise ValueError("gemini_vlm.stage_limits names every stage once")
+        return value
+
+    @field_validator("stages")
+    @classmethod
+    def stage_list(cls, value: tuple[GeminiVlmStage, ...]) -> tuple[GeminiVlmStage, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("gemini_vlm.stages must not repeat a stage")
+        return value
+
+    @model_validator(mode="after")
+    def coherent(self) -> Self:
+        if (self.images is not None) != self.send_images:
+            raise ValueError("gemini_vlm.images is declared exactly when send_images is on")
+        if not fits_within(self.max_calls_per_day, self.max_calls_per_key_per_day):
+            raise ValueError("gemini_vlm per-day share cannot exceed the per-key day ceiling")
+        if not fits_within(self.max_calls_per_job, self.max_calls_per_day):
+            raise ValueError("gemini_vlm per-job cap cannot exceed the per-day cap")
+        for stage in GEMINI_VLM_STAGES:
+            if not fits_within(self.stage_limits[stage], self.max_calls_per_day):
+                raise ValueError("gemini_vlm stage limit cannot exceed the per-day cap")
+        if self.model not in self.usd.prices_usd_per_mtok:
+            raise ValueError("gemini_vlm model has no USD price row")
+        return self
+
+    def stage_limit(self, stage: str) -> int | None:
+        """The day-window limit of ``stage``; an unknown stage is refused."""
+
+        if stage not in GEMINI_VLM_STAGES or stage not in self.stages:
+            raise GeminiVlmError("gemini_vlm stage is not enabled")
+        return self.stage_limits[stage]
+
+    def arm_limits(self) -> ArmLimits:
+        """The call-limit table the pre-registered manifest must bind (shared ``ArmLimits``)."""
+
+        return ArmLimits(
+            window_calls=self.window.max_window_calls,
+            calls_per_job=self.max_calls_per_job,
+            calls_per_day=self.max_calls_per_day,
+            calls_per_key_per_day=self.max_calls_per_key_per_day,
+            ledger_path=normalized_ledger_path(self.ledger.path),
+            granted_roles=tuple(sorted(self.stages)),
+        )
+
+
+__all__ = [
+    "GEMINI_VLM_DATA_BOUNDARY",
+    "GEMINI_VLM_STAGES",
+    "GeminiUsdBudget",
+    "GeminiUsdLongPromptTier",
+    "GeminiUsdModelPrice",
+    "GeminiUsdTier",
+    "GeminiVlmError",
+    "GeminiVlmImages",
+    "GeminiVlmLedgerSettings",
+    "GeminiVlmSettings",
+    "GeminiVlmStage",
+    "GeminiVlmWindow",
+]

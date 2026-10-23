@@ -810,7 +810,7 @@ def test_a_witness_that_cannot_be_written_rolls_the_reservation_back(
     def refuse(*args: Any, **kwargs: Any) -> None:
         raise OSError("read-only")
 
-    monkeypatch.setattr("image_correction.claude_call_ledger.os.replace", refuse)
+    monkeypatch.setattr("image_correction.arm_window_store.os.replace", refuse)
 
     with pytest.raises(ClaudeLedgerError):
         reserve(store, 0)

@@ -617,6 +617,11 @@ HTTP_IMPLEMENTATION_FILES = (
     "claude_settings.py",
     "claude_usd_budget.py",
     "claude_visual_transport.py",
+    # R3-VLMN-R3: the neutral job manifest and window store and the Gemini VLM settings.
+    "arm_window_store.py",
+    "gemini_vlm_manifest.py",
+    "gemini_vlm_settings.py",
+    "job_manifest.py",
 )
 # Requirement and instruction text bound of the editor contract (protocol-bound).
 MAX_TEXT_LENGTH = MAX_TEXT

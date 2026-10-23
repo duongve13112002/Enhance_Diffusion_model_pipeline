@@ -81,6 +81,8 @@ from .gemini_models import (
     require_output_resolution,
     require_reviewed_gemini_model,
 )
+from .gemini_vlm_manifest import load_gemini_job_manifest
+from .gemini_vlm_settings import GeminiVlmSettings
 from .generation_registry import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
 )
@@ -10059,6 +10061,12 @@ class RuntimeSettings(FrozenConfigModel):
     # Required whenever the profile declares any Gemini model (editor, planner fallback,
     # diagnostic or generator); absent otherwise, so the dump of such profiles is unchanged.
     gemini: GeminiSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # R3-VLMN-R3 (decisions 456, 475): the metered Gemini VLM provider. Absent means off (no
+    # committed profile declares it) and the field is omitted from dumps while absent, so every
+    # profile hash stays put.
+    gemini_vlm: GeminiVlmSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # C2: absent means disabled, so an added object routes to review with
     # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
     # settings hash of every profile that does not declare it unchanged.
@@ -10380,6 +10388,49 @@ class RuntimeSettings(FrozenConfigModel):
             )
             if gemini_editor is not None and what == "editor.gemini.model":
                 require_output_resolution(reviewed, gemini_editor.output_resolution, what)
+        return self
+
+    @model_validator(mode="after")
+    def validate_gemini_vlm_boundary(self) -> RuntimeSettings:
+        """The Gemini VLM provider is cloud work: the model is approved, reviewed as a text model
+        and priced, images fit the reviewed capacity, the cloud policy is on, and the ledger is its
+        own (decisions 456, 475)."""
+
+        block = self.gemini_vlm
+        if block is None:
+            return self
+        if self.gemini is None:
+            raise ValueError("gemini.approved_models is required when gemini_vlm is declared")
+        reviewed = require_reviewed_gemini_model(
+            block.model,
+            approved=self.gemini.approved_models,
+            kind=GeminiModelKind.TEXT,
+            what="gemini_vlm.model",
+        )
+        images = block.images
+        if images is not None and images.max_images_per_call > reviewed.max_input_images:
+            raise ValueError(
+                "gemini_vlm.images.max_images_per_call exceeds the reviewed image capacity of "
+                "the model"
+            )
+        if not block.enabled:
+            return self
+        if not self.policy.allow_cloud:
+            raise ValueError("an enabled gemini_vlm requires policy.allow_cloud")
+        if self.loopback_test_security is not None:
+            raise ValueError("gemini_vlm excludes loopback test security")
+        own = _normalized_project_path(block.ledger.path)
+        others: list[str] = [
+            generator.call_ledger_path for generator in self.enabled_gemini_generators().values()
+        ]
+        if self.requirement_planner is not None:
+            others.append(self.requirement_planner.gemini_call_ledger_path)
+        if self.vlm_diagnostic is not None:
+            others.append(self.vlm_diagnostic.call_ledger_path)
+        if self.claude is not None:
+            others.append(self.claude.ledger.path)
+        if own in {_normalized_project_path(path) for path in others}:
+            raise ValueError("gemini_vlm needs its own durable call ledger")
         return self
 
     @model_validator(mode="after")
@@ -11923,6 +11974,9 @@ class RuntimeSettings(FrozenConfigModel):
             owned.append((self.vlm_diagnostic.api_key_file, ("provider", "gemini")))
         if self.claude is not None:
             owned.append((self.claude.api_key_file, ("provider", "claude")))
+        if self.gemini_vlm is not None:
+            # Its own credential role: never the legacy Gemini key (decision 456).
+            owned.append((self.gemini_vlm.api_key_file, ("provider", "gemini_vlm")))
         owners: dict[str, tuple[object, ...]] = {}
         for key_file, owner in owned:
             if key_file is None:
@@ -12970,6 +13024,22 @@ def resolve_runtime_settings(
         components.update(resolve_claude_storage(project_paths, settings.claude))
         if settings.claude.enabled:
             load_capabilities(project_paths, settings.claude)
+    if settings.gemini_vlm is not None:
+        # Resolved (never read) even while disabled, so a bad path fails at load.
+        credentials["gemini_vlm"] = _resolve_direct_secret(
+            project_paths, settings.gemini_vlm.api_key_file
+        )
+        components["gemini_vlm_ledger"] = project_paths.resolve(
+            settings.gemini_vlm.ledger.path, approved_directories={".tmp", "runs"}
+        )
+        components["gemini_vlm_job_manifest"] = project_paths.resolve(
+            settings.gemini_vlm.window.job_manifest_path,
+            approved_directories={"configs"},
+            require_exists=settings.gemini_vlm.enabled,
+        )
+        if settings.gemini_vlm.enabled:
+            # The pinned digest, decision and call-limit table are checked at load.
+            load_gemini_job_manifest(project_paths, settings.gemini_vlm)
     if settings.requirement_planner is not None:
         components["gemini_call_ledger"] = project_paths.resolve(
             settings.requirement_planner.gemini_call_ledger_path,

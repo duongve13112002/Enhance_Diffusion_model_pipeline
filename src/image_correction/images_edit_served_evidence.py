@@ -526,6 +526,11 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "claude_settings.py",
     "claude_usd_budget.py",
     "claude_visual_transport.py",
+    # R3-VLMN-R3: the neutral job manifest and window store and the Gemini VLM settings.
+    "arm_window_store.py",
+    "gemini_vlm_manifest.py",
+    "gemini_vlm_settings.py",
+    "job_manifest.py",
 )
 # The capacity-one driver of decision 56 binds its own file and the shared runner's
 # (whose import closure already names qwen21_capacity_one.py).

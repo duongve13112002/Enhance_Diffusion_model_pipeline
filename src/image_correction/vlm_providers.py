@@ -27,7 +27,7 @@ import contextvars
 import hashlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar
 
@@ -88,14 +88,26 @@ class ProviderSetupError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderImage:
+    """One already-fitted image of a call (``image_transfer``); only a provider whose profile sets
+    ``send_images`` receives any. The bytes never appear in a repr."""
+
+    label: str
+    mime_type: str
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderRequest:
-    """One text call, provider-neutral (images join with the first image stage, S3)."""
+    """One call, provider-neutral. ``images`` is empty for a text stage; a provider that sends no
+    images refuses a request that carries some, and the field never appears in a repr."""
 
     call_id: str
     prompt_revision: str
     system_text: str
     user_text: str
     schema: Mapping[str, Any]
+    images: tuple[ProviderImage, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +261,9 @@ class ClaudeVlmProvider:
         role_cap: int | None,
         seen: ReplyCapture,
     ) -> ProviderReply:
+        if request.images:
+            # This adapter sends text only; the refusal precedes any ledger count.
+            raise ProviderSetupError("the claude provider sends no images in this build")
         stage_request = ClaudeStageRequest(
             role=self._role,
             call_id=request.call_id,
@@ -354,6 +369,9 @@ class LocalVlmProvider:
     ) -> ProviderReply:
         from image_correction.qwen_client import QwenClientError
 
+        if request.images:
+            # This adapter sends text only; the refusal precedes any count.
+            raise ProviderSetupError("the local provider sends no images in this build")
         client = _CLIENT.get()
         if client is None:
             raise ProviderSetupError("the VLM role has no open session")
@@ -614,6 +632,7 @@ __all__ = [
     "LocalVlmProvider",
     "ProviderBuild",
     "ProviderEntry",
+    "ProviderImage",
     "ProviderReply",
     "ProviderRequest",
     "ProviderSetupError",

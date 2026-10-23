@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from image_correction.call_limits import UNLIMITED_LABEL
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import ClaudeUsdBudget, ClaudeUsdModelPrice, ClaudeUsdTier
+from image_correction.gemini_vlm_settings import GeminiUsdBudget
 
 # Protocol-bound: prices are quoted per million tokens (Anthropic pricing page).
 _MTOK: Final = 1_000_000
@@ -139,7 +140,7 @@ class UsdStatus:
         }
 
 
-def _fraction(value: float) -> Fraction:
+def usd_fraction(value: float) -> Fraction:
     if not math.isfinite(value):
         raise ClaudeUsdSetupError("Claude USD amounts must be finite")
     return Fraction(repr(float(value)))
@@ -159,12 +160,12 @@ def _tier_cost(
 ) -> Fraction:
     # Cache writes are charged at the dearer of the 5m and 1h prices: the receipt does not
     # say which TTL billed them, so the bound can only over-count.
-    write_price = max(_fraction(tier.cache_write_5m), _fraction(tier.cache_write_1h))
+    write_price = max(usd_fraction(tier.cache_write_5m), usd_fraction(tier.cache_write_1h))
     return (
-        uncached * _fraction(tier.input)
+        uncached * usd_fraction(tier.input)
         + writes * write_price
-        + reads * _fraction(tier.cache_read)
-        + out * _fraction(tier.output)
+        + reads * usd_fraction(tier.cache_read)
+        + out * usd_fraction(tier.output)
     ) / _MTOK
 
 
@@ -194,7 +195,7 @@ def settled_cost(
         reads=cache_read_tokens,
         out=output_tokens,
     )
-    return cost * _fraction(price.us_inference_multiplier) if us_inference else cost
+    return cost * usd_fraction(price.us_inference_multiplier) if us_inference else cost
 
 
 def worst_case_cost(price: ClaudeUsdModelPrice, call: ClaudeUsdCall) -> Fraction:
@@ -221,12 +222,14 @@ def attempt_worst_case(price: ClaudeUsdModelPrice, call: ClaudeUsdCall) -> Fract
 
     tier = _pick_tier(price, call.input_tokens_upper)
     dearest_input = max(
-        _fraction(tier.input), _fraction(tier.cache_write_5m), _fraction(tier.cache_write_1h)
+        usd_fraction(tier.input),
+        usd_fraction(tier.cache_write_5m),
+        usd_fraction(tier.cache_write_1h),
     )
     cost = (
-        call.input_tokens_upper * dearest_input + call.max_output_tokens * _fraction(tier.output)
+        call.input_tokens_upper * dearest_input + call.max_output_tokens * usd_fraction(tier.output)
     ) / _MTOK
-    return cost * _fraction(price.us_inference_multiplier) if call.us_inference else cost
+    return cost * usd_fraction(price.us_inference_multiplier) if call.us_inference else cost
 
 
 def resolve_time_zone(name: str) -> tzinfo:
@@ -243,7 +246,7 @@ def resolve_time_zone(name: str) -> tzinfo:
 
 
 def evaluate_usd(
-    usd: ClaudeUsdBudget,
+    usd: ClaudeUsdBudget | GeminiUsdBudget,
     zone: tzinfo,
     now: float,
     spends: Iterable[UsdSpend],
@@ -251,6 +254,9 @@ def evaluate_usd(
     unpriced_history_rows: int = 0,
 ) -> UsdStatus:
     """Month-to-date spend, today's allowance and whether a call of ``worst_case`` fits.
+
+    Provider-neutral since decision 456: the credit and the pacing are the only fields read, and
+    the Claude and the Gemini VLM budgets both carry them (prices stay the caller's).
 
     Hard cap: month-to-date plus the call must not exceed the month's credit. Pacing
     (``even_daily``): today's allowance is the credit left before today divided by the days
@@ -276,7 +282,7 @@ def evaluate_usd(
     # 315, 457): no hard cap and no pacing allowance, the spend above is still summed.
     named = month in usd.monthly_credit_usd
     configured = usd.monthly_credit_usd.get(month)
-    credit = None if configured is None else _fraction(configured)
+    credit = None if configured is None else usd_fraction(configured)
     unlimited = named and configured is None
     allowance = None
     refusal: UsdRefusal | None = None
