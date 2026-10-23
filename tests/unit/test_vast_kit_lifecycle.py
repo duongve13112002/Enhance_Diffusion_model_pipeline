@@ -314,7 +314,7 @@ def _real_deadline_snippet(mini: Path, **extra: str) -> subprocess.CompletedProc
 
 
 def test_a_step_that_no_longer_fits_the_rental_is_not_run(mini: Path) -> None:
-    _session_start(mini, 400)
+    _session_start(mini, 500)
     refused = _real_deadline_snippet(mini)
     assert refused.returncode == 0, refused.stderr
     assert "code=3" in refused.stdout and _marks(mini) == []

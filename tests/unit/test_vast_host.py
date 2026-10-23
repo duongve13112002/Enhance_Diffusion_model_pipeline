@@ -278,8 +278,11 @@ def test_both_tracked_host_profiles_load_and_differ_only_in_the_gpu() -> None:
         raw["gpu"].pop("compute_capability")
         raw["gpu"].pop("cuda_architecture")
         raw["gpu"].pop("physical_vram_mib")
+        raw["session"].pop("deadline_minutes")
     assert left == right
     assert l40s.vram.budget_bytes == b5090.vram.budget_bytes == 45_000_000_000
+    # Decision 486: the first rental is one 8 h L40S session; the RTX 5090 file keeps 6 h (221).
+    assert (l40s.session.deadline_minutes, b5090.session.deadline_minutes) == (480, 360)
 
 
 @pytest.mark.parametrize(
@@ -1022,11 +1025,12 @@ def test_step_schedule_is_cumulative_and_reports_the_overrun_of_the_six_hour_bud
             )
             assert right["start_minute"] == group_end
     total = vast_host.total_minutes(steps)
-    # Batch C (decision 483 round, decisions 459-461): 256 min of kit plus the four images-edit
-    # requalifications (64) and the three flow runs (100). The deadline stays the user's 6 h
-    # (decision 221), so the guard marks the late serve steps not_run until the user raises it.
-    assert total == rows[-1]["end_minute"] == 420
-    assert profile.session.deadline_minutes == 360 < total
+    # Batch D (decisions 486, 489, 492): the round steps (FP8 and A+ checks 34, three main flows
+    # 100, follow-up edits 20, the Qwen-Image and SDXL arms 60) sit before the older smokes and
+    # requalifications. The estimate is 534 min against the 480 min deadline (decision 486), so the
+    # guard marks the late serve steps not_run and the PM reports their minutes.
+    assert total == rows[-1]["end_minute"] == 534
+    assert profile.session.deadline_minutes == 480 < total
     assert [s.step_id for s in select_steps(profile, phase="serve", only=())] == [
         "serve-sglang",
         "serve-vllm-flux",
@@ -1253,13 +1257,115 @@ def test_batch_c_steps_format_completely_and_name_routes_the_dev_profile_declare
     assert "--service-client" not in format_command(steps["flow-edit"].command, context)
 
 
-def test_batch_c_flow_plans_never_name_an_unfrozen_proposal() -> None:
-    """The kit reads registered plan names only; the drafts carry the proposal-unfrozen marker."""
+def test_batch_d_flow_plans_are_registered_names_and_edit_plans_are_the_bound_copies() -> None:
+    """Decision 484: no kit prompt names an unfrozen proposal; the edit flows read the bound plans.
+
+    The generation, generate+edit and follow-up plans are committed; the three edit plans are
+    templates with zero digests, so the kit names the bound copy that `bind_edit_sources.py`
+    writes after the user approved the sources, and that file does not exist before then."""
 
     profile = _profile()
-    for key in ("plan_generation", "plan_edit", "plan_generate_edit"):
+    for key in ("plan_generation", "plan_generate_edit", "plan_followups"):
         assert "proposal-unfrozen" not in profile.prompts[key]
-        assert not (ROOT / profile.prompts[key]).exists()
+        assert (ROOT / profile.prompts[key]).is_file(), key
+    for key, template in (
+        ("plan_edit", "r3-vast-edit-plan.json"),
+        ("plan_edit_qwen", "r3-vast-edit-qwen-plan.json"),
+        ("plan_edit_sdxl", "r3-vast-edit-sdxl-plan.json"),
+    ):
+        assert profile.prompts[key].startswith("data/r3-e2e-edit/bound/"), key
+        assert profile.prompts[key].endswith(template), key
+        assert "proposal-unfrozen" not in profile.prompts[key]
+        assert not (ROOT / profile.prompts[key]).exists(), key
+
+
+ROUND_ORDER = (
+    "plan-doctor",
+    "plan-qwen-verify",
+    "vlm-fp8-sglang",
+    "vlm-fp8-vllm",
+    "vlm-a-plus-sglang",
+    "flow-generation",
+    "flow-edit",
+    "flow-generate-edit",
+    "flow-followups",
+    "flow-edit-qwen",
+    "flow-edit-sdxl",
+    "plan-vlm-smoke",
+)
+ARM_ROUTES = {
+    "flow-edit": ("plan_edit", "r3-vast-edit-plan.json", "flux2-klein-images-edit"),
+    "flow-edit-qwen": ("plan_edit_qwen", "r3-vast-edit-qwen-plan.json", "qwen-image-images-edit"),
+    "flow-edit-sdxl": ("plan_edit_sdxl", "r3-vast-edit-sdxl-plan.json", "sdxl-images-edit"),
+}
+
+
+def test_batch_d_round_steps_follow_the_489_order_before_the_older_smokes() -> None:
+    steps = [step.step_id for step in _profile().steps if step.phase == "plan"]
+    positions = [steps.index(step_id) for step_id in ROUND_ORDER]
+    assert positions == sorted(positions) and positions[0] == 0
+
+
+def test_batch_d_edit_arms_are_required_never_optional_and_use_their_own_route() -> None:
+    """Decisions 487, 492: FLUX.2 Klein is the main arm, Qwen-Image-2.1 and SDXL are required."""
+
+    profile = _profile()
+    steps = {step.step_id: step for step in profile.steps}
+    context = _kit_context(ROOT / "runs" / "vast" / "t")
+    for step_id, (plan_key, template_name, route) in ARM_ROUTES.items():
+        step = steps[step_id]
+        assert "optional" not in (step.title + step.fallback).casefold(), step_id
+        assert step.phase == "plan" and step.blocking is False
+        argv = format_command(step.command, context)
+        assert argv[argv.index("--plan") + 1] == profile.prompts[plan_key]
+        assert argv[argv.index("--source-approval") + 1] == profile.prompts["source_approval"]
+        assert profile.prompts["source_approval"] in format_command(step.requires_files, context)
+        template = json.loads((ROOT / "configs/evaluation" / template_name).read_text("utf-8"))
+        assert template["provider_profile_id"] == route
+        assert template["inter_job_cooldown_seconds"] == 10
+    for step_id in ("flow-generation", "flow-generate-edit", "flow-followups"):
+        assert "--source-approval" not in format_command(steps[step_id].command, context)
+    # Decision 486: one image per generation job, ten seconds between jobs.
+    for key in ("plan_generation", "plan_generate_edit"):
+        plan = json.loads((ROOT / profile.prompts[key]).read_text("utf-8"))
+        assert {case["n"] for case in plan["cases"]} == {1}, key
+        assert plan["inter_job_cooldown_seconds"] == 10, key
+    assert not set(ARM_ROUTES) & set(profile.session.cut_order)
+
+
+def test_batch_d_followup_step_reads_the_generate_edit_run_it_depends_on() -> None:
+    profile = _profile()
+    steps = {step.step_id: step for step in profile.steps}
+    argv = format_command(
+        steps["flow-followups"].command, _kit_context(ROOT / "runs" / "vast" / "t")
+    )
+    assert argv[argv.index("--generation-run") + 1] == "vast-generate-edit"
+    assert argv[argv.index("--plan") + 1] == profile.prompts["plan_followups"]
+    assert steps["flow-followups"].depends_on == ("flow-generate-edit",)
+    assert "scripts/r3_e2e/run_followup_edits.py" in argv
+
+
+def test_batch_d_minutes_table_is_reported_against_the_480_minute_deadline() -> None:
+    """Decision 489: the schedule is the minutes table; steps past the deadline are listed."""
+
+    profile = _profile()
+    rows = {row["id"]: row for row in schedule_table(select_steps(profile, phase=None, only=()))}
+    assert rows["verify"]["end_minute"] == 58
+    assert [rows[step_id]["end_minute"] for step_id in ROUND_ORDER[2:-1]] == [
+        73,
+        85,
+        95,
+        125,
+        155,
+        195,
+        215,
+        245,
+        275,
+    ]
+    deadline = profile.session.deadline_minutes
+    late = [step_id for step_id, row in rows.items() if row["end_minute"] > deadline]
+    assert late == ["serve-sglang", "serve-vllm-flux", "serve-vllm-qwen"]
+    assert max(row["end_minute"] for row in rows.values()) - deadline == 54
 
 
 def test_batch_c_flow_steps_are_not_run_until_the_operator_supplies_the_inputs(
@@ -1618,7 +1724,7 @@ def test_cli_steps_get_and_vram_plan_use_the_tracked_profile(
     )
     payload = json.loads(capsys.readouterr().out)
     assert payload["total_minutes"] == 24 + 18 + 24 and len(payload["steps"]) == 3
-    assert payload["deadline_minutes"] == 360 and payload["cut_order"][0] == "plan-sdxl-service"
+    assert payload["deadline_minutes"] == 480 and payload["cut_order"][0] == "plan-sdxl-service"
     assert (
         vast_host.main(
             [

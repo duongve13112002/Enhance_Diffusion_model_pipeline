@@ -79,6 +79,13 @@ from image_correction.edit_e2e_service import (
     EditServiceError,
     EditSubmission,
 )
+from image_correction.edit_source_approval import (
+    MAX_APPROVAL_BYTES,
+    ZERO_SHA256,
+    SourceApprovalError,
+    parse_source_approval,
+    verify_plan_sources,
+)
 from image_correction.generation_http_client import (
     GenerationHttpClientError,
     GenerationHttpClientSettings,
@@ -579,6 +586,10 @@ def read_plan(paths: ProjectPaths, plan_path: Path) -> tuple[RunPlan, str]:
     plan = parse_plan(decoded)
     for case in plan.cases:
         if isinstance(case, EditCaseSpec):
+            if case.source_sha256 == ZERO_SHA256:
+                # The registered edit plans are templates until the user's source approval has
+                # bound the digests (``bind_edit_sources.py``); a zero digest never runs.
+                raise E2EError("plan_source_digest_unset")
             # Every source is checked before the first model starts.
             try:
                 source = read_source(paths, case.source_image)
@@ -587,6 +598,39 @@ def read_plan(paths: ProjectPaths, plan_path: Path) -> tuple[RunPlan, str]:
             if hashlib.sha256(source).hexdigest() != case.source_sha256:
                 raise E2EError("plan_source_digest_mismatch")
     return plan, hashlib.sha256(data).hexdigest()
+
+
+def check_source_approval(paths: ProjectPaths, plan: RunPlan, approval_path: Path) -> str:
+    """Refuse unless every case of an edit plan is exactly an approved source (decision 485).
+
+    Returns the SHA-256 of the approval file, recorded in the run environment. Every refusal is
+    a closed code; no path or digest value is reported."""
+
+    if plan.edit is None:
+        raise E2EError("source_approval_unexpected")
+    try:
+        target = paths.resolve(
+            approval_path, approved_directories={"data", "runs"}, require_exists=True
+        )
+        with target.open("rb") as handle:
+            data = handle.read(MAX_APPROVAL_BYTES + 1)
+    except ProjectPathError:
+        raise E2EError("source_approval_path_refused") from None
+    except OSError:
+        raise E2EError("source_approval_unreadable") from None
+    try:
+        approval = parse_source_approval(data)
+        verify_plan_sources(
+            approval,
+            [
+                (case.case_id, case.source_image, case.source_sha256)
+                for case in plan.cases
+                if isinstance(case, EditCaseSpec)
+            ],
+        )
+    except SourceApprovalError as error:
+        raise E2EError(f"source_{error.code}") from None
+    return approval.sha256
 
 
 def read_source(paths: ProjectPaths, source_image: str) -> bytes:
@@ -2006,17 +2050,23 @@ async def run_live(
     run_id: str,
     require_venv: bool = True,
     service_client: Path | None = None,
+    source_approval: Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Run the plan against the real generation service and always close everything.
 
     Without ``service_client`` the service starts in this process; with it, the driver talks to
-    a running ``correction-serve`` over HTTP and never starts a model."""
+    a running ``correction-serve`` over HTTP and never starts a model. ``source_approval`` (the
+    user's approval of the edit sources, decision 485) is checked against an edit plan before
+    any service starts; the command line makes it mandatory for an edit plan."""
 
     resolved = load_runtime_settings(config_path, project_root)
     paths = resolved.project_paths
     if require_venv:
         _require_project_environment(paths)
     plan, plan_sha256 = read_plan(paths, plan_path)
+    approval_sha256: str | None = None
+    if source_approval is not None:
+        approval_sha256 = check_source_approval(paths, plan, source_approval)
     pipeline = resolved.settings.generation_pipeline
     correction: Any = None
     if plan.edit is not None:
@@ -2047,14 +2097,17 @@ async def run_live(
             plan,
             plan_sha256,
             run_id,
-            environment=environment_document(
-                resolved,
-                config_path=resolved_config.relative_to(paths.root),
-                config_sha256=config_sha256,
-                runtime_config_sha256=runtime_sha256,
-                gpu=await asyncio.to_thread(probe_gpu),
-                methods=methods,
-            ),
+            environment={
+                **environment_document(
+                    resolved,
+                    config_path=resolved_config.relative_to(paths.root),
+                    config_sha256=config_sha256,
+                    runtime_config_sha256=runtime_sha256,
+                    gpu=await asyncio.to_thread(probe_gpu),
+                    methods=methods,
+                ),
+                "source_approval_sha256": approval_sha256,
+            },
         )
     if service_client is not None:
         return await _run_http(
@@ -2116,6 +2169,13 @@ def _preflight_refusal(args: argparse.Namespace, run_id: str) -> None:
 
     paths = ProjectPaths(args.project_root)
     plan, _ = read_plan(paths, args.plan)
+    if plan.edit is not None and args.source_approval is None:
+        # Decision 485: an edit plan runs only on sources the user approved.
+        raise E2EError("source_approval_required")
+    if plan.edit is None and args.source_approval is not None:
+        raise E2EError("source_approval_unexpected")
+    if args.source_approval is not None:
+        check_source_approval(paths, plan, args.source_approval)
     try:
         profile = paths.resolve(args.config, approved_directories={"configs"}, require_exists=True)
         run_dir = paths.resolve(plan.output_root, approved_directories={"runs"}) / run_id
@@ -2150,6 +2210,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--source-approval",
+        type=Path,
+        default=None,
+        help=(
+            "required for an edit plan: the user's source approval "
+            "(r3-e2e-edit-source-approval/1) under data/ or runs/; refused for a generation plan"
+        ),
+    )
+    parser.add_argument(
         "--confirm-live",
         action="store_true",
         help="required: the run starts real model stages and may call paid services",
@@ -2172,6 +2241,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 plan_path=args.plan,
                 run_id=run_id,
                 service_client=args.service_client,
+                source_approval=args.source_approval,
             )
         )
     except E2EError as error:

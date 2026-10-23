@@ -1849,6 +1849,9 @@ def test_the_embedding_plan_steps_take_the_rendered_embedding_service_profile(
         "flow-generation": "flow_generation_config",
         "flow-edit": "flow_edit_config",
         "flow-generate-edit": "flow_generate_edit_config",
+        "flow-followups": "flow_followups_config",
+        "flow-edit-qwen": "flow_edit_qwen_config",
+        "flow-edit-sdxl": "flow_edit_sdxl_config",
     }
     seen = set()
     for step in profile.steps:
