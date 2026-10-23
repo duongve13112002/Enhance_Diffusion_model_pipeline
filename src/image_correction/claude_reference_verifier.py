@@ -216,16 +216,27 @@ class ClaudeReferenceVerifier:
             raise ReferenceVerifierError(
                 CODE_MODEL_UNVERIFIED, (completion.sha256,), call_id=call_id
             )
-        manifests = completion.receipt.get("images")
         return VerifierReply(
             content=completion.content,
             sha256=completion.sha256,
             model=controller.model_id,
-            image_transfers=tuple(transfer_entries(manifests))
-            if isinstance(manifests, list)
-            else (),
+            image_transfers=_transfers(completion.receipt.get("images")),
             call_id=call_id,
         )
+
+
+def _transfers(manifests: object) -> tuple[dict[str, Any], ...]:
+    """The job-record transfer entries of the receipt's image manifests.
+
+    A reference is sent in its displayed (EXIF-transposed) frame, so each entry also records the
+    orientation tag the stored original carried; the original bytes stay unchanged."""
+
+    if not isinstance(manifests, list):
+        return ()
+    return tuple(
+        {**entry, "exif_orientation": manifest["exif_orientation"]}
+        for entry, manifest in zip(transfer_entries(manifests), manifests, strict=True)
+    )
 
 
 def _failure_code(error: PlannerProviderError) -> str:

@@ -15,7 +15,10 @@ no open event loop and no open client behind.
 from __future__ import annotations
 
 import asyncio
+import base64
+import dataclasses
 import hashlib
+import io
 import json
 import sqlite3
 import threading
@@ -24,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from image_correction.claude_arm_manifest import ArmJobManifest
 from image_correction.claude_call_ledger import ClaudeCallLedger
@@ -208,10 +212,51 @@ def test_the_arm_verifier_role_never_counts_a_reference_call(project_tmp: Path) 
 
 def test_a_rotated_reference_is_transposed_not_refused(project_tmp: Path) -> None:
     # Q5: the reference is not spatial evidence, so EXIF orientation other than 1 is transposed.
+    source = reference(size=(8, 4), orientation=6)
+    stored = bytes(source.data)
     verifier, store, fake = build(project_tmp)
-    ask(verifier, images=(reference(size=(8, 4), orientation=6),))
+    reply = ask(verifier, images=(source,))
     assert len(fake.calls) == 1
     assert rows(store)[0][2] == "succeeded"
+    (block,) = [b for b in fake.calls[0]["messages"][0]["content"] if b.get("type") == "image"]
+    wire = base64.b64decode(block["source"]["data"])
+    with Image.open(io.BytesIO(wire)) as sent:
+        assert sent.size == (4, 8)  # the 8x4 stored frame, displayed with orientation 6
+    (entry,) = reply.image_transfers
+    assert entry["transfer_sha256"] == hashlib.sha256(wire).hexdigest()
+    assert (entry["transfer_width"], entry["transfer_height"]) == (4, 8)
+    assert entry["transfer_bytes"] == len(wire)
+    assert entry["exif_orientation"] == 6  # the original value, not the transposed frame's
+    assert entry["original_sha256"] == source.sha256 == hashlib.sha256(stored).hexdigest()
+    assert source.data == stored  # the stored blob is untouched
+
+
+def test_an_upright_reference_records_orientation_one(project_tmp: Path) -> None:
+    verifier, _, _ = build(project_tmp)
+    reply = ask(verifier, images=(reference(),))
+    assert [entry["exif_orientation"] for entry in reply.image_transfers] == [1]
+
+
+def test_a_reply_whose_answering_model_is_not_proven_is_refused_but_counted(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The client reports the identity of the answering model in the receipt; a receipt that does
+    # not prove it must never return a verdict (the call was made and is booked).
+    original = ClaudeEscalationController.complete
+
+    async def unproven(self: Any, *args: Any, **kwargs: Any) -> Any:
+        done = await original(self, *args, **kwargs)
+        return dataclasses.replace(
+            done, receipt={**done.receipt, "response_identity_verified": False}
+        )
+
+    monkeypatch.setattr(ClaudeEscalationController, "complete", unproven)
+    verifier, store, fake = build(project_tmp)
+    with pytest.raises(ReferenceVerifierError) as raised:
+        ask(verifier)
+    assert raised.value.code == "model_unverified"
+    assert raised.value.call_id is not None and len(raised.value.reply_sha256s) == 1
+    assert len(fake.calls) == 1 and window_used(store) == 1
 
 
 def test_calls_of_one_job_get_distinct_ids_and_each_is_counted(project_tmp: Path) -> None:

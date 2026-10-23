@@ -163,3 +163,54 @@ Tests: R = `tests/unit/test_reference_refill.py`, V = `test_claude_reference_ver
 | Test-only literals (asset ids, `job-1`, the fake model) | tests | n/a | n/a | n/a | test-only |
 
 No `defect` rows. No hidden default: both new keys are required and refused when missing.
+
+## Review A+B (single pass, decision 112; fresh reviewer, read-only, HEAD a3117a15)
+
+Ran: the five focused files (165 passed, `-n 2`, slot limiter), Hypothesis `explore` on the refill property test (pass), three mutants, a base-vs-head N=0 probe and two probes. Scratch removed. No network, no key access.
+
+**Findings** (P0/P1: none)
+
+| # | Sev | Where | Probe / observed vs expected | Minimal fix |
+|---|---|---|---|---|
+| 1 | P2 | `scripts/r3_e2e/preflight_check.py:707-733` (`_refill_replacements`), `:1748-1757` | A refill row `{status: verified, replaces: A, candidate: B, keyword_id: "OTHER-CONCEPT", verdict: "drop_conflict"}` with B in `sent` makes `check_route_a` return `pass`; expected `bound_asset_not_sent`. The excuse never reads `keyword_id` or `verdict`, so it is not bound to the same concept or to a `keep`. The tests build rows without either field (`test_r3_e2e_preflight_refill.py:118`). The pipeline's own bundle validators prevent such a record, but the gate reads the run-record JSON alone. | Take the route-A row's `keyword_id` into `_refill_replacements`, accept a step only when `row.keyword_id` equals the keyword of the bound asset, `verdict == "keep"` and `call_id` is set; add a cross-concept and a non-keep case. |
+| 2 | P3 | `generation_reference_verification.py:1038` (mutant 2: `if parsed is None: return` → `pass`) | Survives all 125 focused tests. The only stop-on-failure test has one candidate, so a failed chunk followed by another chunk or round (more paid calls) is untested. The code is correct. | Add a scenario with two dropped keywords (or `max_references_per_call: 1`) where call 2 fails and assert no call 3. |
+| 3 | P3 | `claude_reference_verifier.py` (mutant 3: `response_identity_verified` check removed) | Survives. `test_an_unproven_answering_model_is_not_returned` accepts `response_failure` or `model_unverified`, and the client already refuses the other model, so the `model_unverified` branch has no test. | Inject a completion whose receipt lacks `response_identity_verified` and assert `model_unverified`. |
+| 4 | P3 | `generation_reference_verification.py:597` (mutant 1: the `used_assets` check in `_apply_refills`) | Survives; `_take` and the record validators cover the reachable cases, so it is a redundant guard. | Optional: a forged-step case with an already-sent asset under a new record id. |
+| 5 | P3 | `test_claude_reference_verifier.py:209-215` | The EXIF test asserts only that a call was made. My probe (8×4, orientation 6) shows the sent PNG is 4×8 and the record has `original_width/height` 4×8 plus `transfer_sha256`; the stored blob is untouched. The job-record transfer entry has no `exif_orientation` (it is only in the receipt manifest). | Assert the sent size and the transfer entry in the test. |
+
+**Verified answers to the focus list**
+1. Spend: `reference_verify_primary` is in `LEGACY_ARM_GRANTS["439"]` only. 412, 429 and 451 are unchanged (pinned by `test_the_legacy_grants_are_exactly_the_four_pinned_windows`), and the escalation fallback path cannot reach it, because `escalation_label_admitted` allows arm roles only with the arm label. All committed overlays carry `granted_roles: null`. Construction is refused without a granting window or with a manifest of another decision. Every call (refills included) goes through `controller.complete` and is booked in the ledger; the last-slot race admits exactly one (real SQLite, tested); an exhausted window gives `vlm_window_exhausted` with no local call. A window that ends during a refill keeps the first-round verdicts and records the refill row `unavailable`. That is decision 477 Q2, not `reference_verification_unavailable`.
+2. Binding: reference calls carry their own role, so the arm verifier's `ledger_calls` stays clean (tested). Each refill has its own row (`replaces_*`, verdict, `call_id`). A forged row is refused by `is_verification_of` and the record validators. M5 is equivalent: both fields are digest leaves and the rebuild uses the supplied values.
+3. EXIF: the role is non-spatial, so the copy is transposed and sent correctly, not refused (probe above).
+4. N=0: the base (256f6b7f) and head bundles are byte-identical with `max_refills_per_concept: 0` and template v01 (verified bundle sha `43fbfffb…bed`, JSON sha `27d0d3c6…1f0`, same retrieved sha). The in-repo N=0 test compares two head runs only, so my base probe is the real proof. The run-record `evidence` dict is not identical: it gained `reasons` and `vlm_model` (attempt A, decision 475). It is not part of the bundle digest.
+5. Configuration: both keys are required and have override and refusal tests; `provider_id` is checked through the registry, with no `Literal`. Seven stack pins: the leaf-drop proof is documented and `test_call_limit_null.py` passes. The 439 grant is not in the settings dump (`granted_roles` is excluded).
+6. Bridge: `asyncio.run` per call; loop closed and client closed after success, failure and timeout (tested). A cancel during an in-flight call is bounded by the call timeout, with no thread kill.
+
+**Coverage**
+
+| Dimension | Status |
+|---|---|
+| Spend authorization and window | clean |
+| Ledger counting and concurrency | clean |
+| Evidence binding, `is_verification_of` | clean |
+| Preflight proof | finding 1 |
+| EXIF | clean (test gap, finding 5) |
+| N=0 equivalence | clean |
+| Configuration and digests | clean |
+| Lifecycle and cleanup | clean |
+| Tests (mutants) | findings 2-4 |
+| Docs | not re-read beyond the diff stat; the task file's open item stands: the local profile's day caps (422) still pace a 500-call window |
+
+## Fix 1 (review findings 1-5, one pass; uncommitted; doubles only, no paid call)
+
+| # | Fix | Test |
+|---|---|---|
+| 1 P2 | `preflight_check._refill_replacements(record, sent, bound_by_keyword)`: a step counts only when `verified`, same `keyword_id` as the route-A row that bound the asset, verdict in `VERDICTS`; a step claimed twice (one asset replaced twice, one candidate for two assets, also across keywords) counts for nothing; chain ends only in a sent asset with verdict `keep`, earlier hops need a drop verdict (a candidate dropped again; the pipeline writes the chain that way), a `keep` hop not sent or a cycle ends it. Detail rows gain `keyword_id`. Fixed the class (fail-closed allowlist), not the instance. | `test_r3_e2e_preflight_refill.py`: other concept, empty/None/missing keyword, `drop_*`/`unknown`/`unavailable`/`KEEP`/None/missing verdict, kept-but-unsent hop, other-concept hop in a chain, duplicate A, two A to one B, never-bound A, cycle; direct tests for two A to one B and per-keyword steps; Hypothesis soundness property over rows, sent and bound sets |
+| 2 P3-2 | none (code was right) | `test_a_failed_refill_call_makes_no_later_call_in_its_round_or_in_a_later_round`: 2 keywords, `max_references_per_call=1`, `refills=2`; call counter must stay at 3 |
+| 3 P3-3 | none | `test_a_reply_whose_answering_model_is_not_proven_is_refused_but_counted` (receipt `response_identity_verified: False` gives `model_unverified`, call booked) |
+| 4 P3-4 | kept the `used_assets` guard in `_apply_refills` (not removed): it is the only check that names a repeat for a forged step whose reserve candidate carries a sent image under a new record id; `_take` covers the run path only | `test_a_candidate_with_the_image_of_a_sent_reference_is_refused_by_its_own_guard` (match on the guard text) |
+| 5 P3-5 | the reference verifier adds `exif_orientation` (the original tag) to each job-record transfer entry (`_transfers` in `claude_reference_verifier.py`); `claude_client.transfer_entries` is unchanged, so merged-VLM and visual-verification records keep their shape | rotated test: 8x4 with orientation 6 is sent as 4x8, recorded `transfer_sha256` equals the sent bytes' hash, stored blob unchanged, field is 6; upright reference records 1 |
+| 6 | no change; covered, and the test now also asserts the first-round verdict rows and outcomes stand and the row's `drop_reason` | `test_a_window_that_ends_before_the_refill_keeps_the_first_round_and_sends_no_candidate` |
+
+Checks: four focused files 120 passed (`-n 2`, slot limiter) before `ruff format` (it reformatted two files; the preflight file was re-run after). Mutants on a scratch copy, all killed: reviewer's M1 (`used_assets`), M2 (failed chunk continues), M3 (identity check removed); mine M4 (non-keep final verdict accepted), M5 (two assets share one candidate), M6 (keyword ignored), M7 (`exif_orientation` dropped). I ran four of my own, two more than the brief allows. `ruff check` clean; `python -m mypy` 414 files clean. Docs: N085 preflight line. Not run: full suite (CI), live calls.
+Configuration audit: no new operational value; the retained literals are protocol-bound (verdict vocabulary reused from `VERDICTS`, refill row field names). No hidden default.

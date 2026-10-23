@@ -489,6 +489,33 @@ def test_a_failed_refill_call_stops_refilling_keeps_the_first_round_and_sends_no
     assert case.is_verification(verified, refills=2)
 
 
+def test_a_failed_refill_call_makes_no_later_call_in_its_round_or_in_a_later_round() -> None:
+    # One reference per call: the round's two candidates are two calls and the keywords could be
+    # refilled twice. The call counter proves that the first failed refill call is the last call.
+    cat, hat = (item.requirement_id for item in _keyword_set(PAIR).keywords)
+    case = scenario(
+        {
+            cat: [Ref("cat-1", raw=0.9), Ref("cat-2", raw=0.8), Ref("cat-3", raw=0.7)],
+            hat: [Ref("hat-1", raw=0.85), Ref("hat-2", raw=0.75), Ref("hat-3", raw=0.65)],
+        }
+    )
+
+    def answer(ids: list[str], call: int) -> Any:
+        if call < 2:  # first round: both references are dropped
+            return reply([(i, "drop_conflict", "r") for i in ids])
+        return ReferenceVerifierError("timeout")  # the first refill call fails
+
+    verifier = ScriptedVerifier(answer)
+    result = case.run(verifier, refills=2, max_references_per_call=1)
+    record = result.bundle.reference_verification
+    assert result.status == "verified" and record is not None
+    assert len(verifier.calls) == 3  # two first-round calls and the failed refill; no fourth
+    assert record.calls == 3 and len(record.reply_sha256s) == 2
+    assert [row.status for row in record.refills] == ["unavailable"]
+    assert sent(result.bundle) == []
+    assert case.is_verification(result.bundle, refills=2, max_references_per_call=1)
+
+
 def test_cancelling_after_the_first_round_stops_the_next_refill() -> None:
     case = scenario()
     verifier = ScriptedVerifier(answers({"R1": "drop_conflict"}))
@@ -602,6 +629,24 @@ def test_a_forged_refill_step_is_refused(changes: dict[str, Any]) -> None:
     case = scenario()
     with pytest.raises((GenerationReferenceError, ValueError)):
         _apply(case, good_step(**changes))
+
+
+def test_a_candidate_with_the_image_of_a_sent_reference_is_refused_by_its_own_guard() -> None:
+    # A reserve candidate under a NEW record id whose image is already in the bundle: the step
+    # guard (not only the record validators) names the repeat.
+    case = scenario()
+    (first, *_) = case.bundle.references
+    (candidate, *rest) = case.reserve
+    twin = GenerationRefillCandidate(
+        candidate.keyword_id,
+        candidate.requirement_id,
+        candidate.reference.model_copy(update={"reference_asset_id": first.reference_asset_id}),
+        candidate.data,
+    )
+    assert twin.record_id == "cat-2"
+    assert twin.reference.reference_asset_id != candidate.reference.reference_asset_id
+    with pytest.raises(GenerationReferenceError, match="never repeats an image"):
+        _apply(case, good_step(), reserve=(twin, *rest))
 
 
 def test_a_refill_beyond_the_recorded_limit_is_refused() -> None:
@@ -751,8 +796,17 @@ def test_a_window_that_ends_before_the_refill_keeps_the_first_round_and_sends_no
     record = result.bundle.reference_verification
     assert result.status == "verified" and record is not None
     assert sent(result.bundle) == ["hat-1"]
+    # PM answer Q2: the first-round verdicts stand and only the refill row is unavailable (the
+    # verification as a whole is not).
+    assert {item.reference_id: item.verdict for item in record.verdicts} == {
+        "R1": "drop_conflict",
+        "R2": "keep",
+    }
+    assert outcomes(result.bundle)["cat-1"] == "dropped_reference_conflict"
+    assert outcomes(result.bundle)["cat-2"] == "dropped_by_keyword_limit"
     (row,) = record.refills
     assert row.status == "unavailable" and "window_exhausted" in (row.failure or "")
+    assert row.drop_reason == "refill_verification_unavailable"
     assert len(fake.calls) == 1 and window_used(store) == 1  # the refused call never left
 
 

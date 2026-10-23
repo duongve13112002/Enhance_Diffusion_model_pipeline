@@ -49,7 +49,8 @@ import re
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -108,6 +109,7 @@ from image_correction.generation_prompt_composition import (
     recompute_roster,
 )
 from image_correction.generation_reference_send import reference_send_problem
+from image_correction.generation_reference_verification import VERDICTS as REFILL_VERDICTS
 from image_correction.generation_references import reference_trim_problem
 from image_correction.knowledge_contracts import (
     AssertionPayload,
@@ -704,31 +706,71 @@ def _output_size_source_problem(
     return None
 
 
-def _refill_replacements(record: Mapping[str, Any], sent: set[str]) -> dict[str, str]:
-    """Replaced asset -> the sent asset that took its place, from the verification's refill rows.
+def _refill_chain_end(
+    step: Mapping[tuple[str, str], tuple[str, str]], keyword: str, asset: str, sent: set[str]
+) -> str | None:
+    """The sent asset a chain of steps of one keyword ends in, or None.
 
-    Only a chain of verified steps that ends in the sent list counts (a candidate dropped again
-    is replaced by the next one); a malformed or absent row yields nothing, so the caller still
-    fails the unexplained absence."""
+    Every hop but the last replaces a candidate that was dropped again (a non-`keep` verdict);
+    the last hop is the sent asset and its verdict is `keep`. A `keep` hop that is not sent, a
+    drop verdict on the sent asset and a cycle all end the chain unproven."""
+
+    current, seen = asset, {asset}
+    while (taken := step.get((keyword, current))) is not None:
+        new, verdict = taken
+        if new in seen:
+            return None
+        if new in sent:
+            return new if verdict == "keep" else None
+        if verdict == "keep":
+            return None
+        seen.add(new)
+        current = new
+    return None
+
+
+def _refill_replacements(
+    record: Mapping[str, Any], sent: set[str], bound: Mapping[str, Collection[str]]
+) -> dict[tuple[str, str], str]:
+    """(keyword, bound asset) -> the sent asset that took its place, from the refill rows.
+
+    `bound` maps the keyword of each route-A row to its bound assets. A step counts only when it
+    is `verified`, names the same keyword as the row that bound the asset and carries a known
+    verdict; a step that is claimed twice (two rows for one asset, or two assets for one
+    candidate) is ambiguous and counts for nothing. A malformed or absent row yields nothing, so
+    the caller still fails the unexplained absence."""
 
     verification = record.get("reference_verification")
     rows = verification.get("refills") if isinstance(verification, Mapping) else None
     if not isinstance(rows, list):
         return {}
-    step: dict[str, str] = {}
+    steps: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for row in rows:
         if not isinstance(row, Mapping) or row.get("status") != "verified":
             continue
-        old, new = row.get("replaces_asset_id"), row.get("candidate_asset_id")
-        if isinstance(old, str) and isinstance(new, str) and old != new:
-            step[old] = new
-    found: dict[str, str] = {}
-    for old in step:
-        current, hops = old, 0
-        while current in step and current not in sent and hops <= len(step):
-            current, hops = step[current], hops + 1
-        if current in sent and current != old:
-            found[old] = current
+        keyword, old = row.get("keyword_id"), row.get("replaces_asset_id")
+        new, verdict = row.get("candidate_asset_id"), row.get("verdict")
+        if (
+            isinstance(keyword, str)
+            and isinstance(old, str)
+            and isinstance(new, str)
+            and old != new
+            and verdict in REFILL_VERDICTS
+        ):
+            steps.setdefault((keyword, old), []).append((new, verdict))
+    claims = Counter(new for taken in steps.values() for new, _ in taken)
+    step = {
+        key: taken[0]
+        for key, taken in steps.items()
+        if len(taken) == 1 and claims[taken[0][0]] == 1
+    }
+    found: dict[tuple[str, str], str] = {}
+    for keyword, assets in bound.items():
+        for asset in assets:
+            if asset not in sent:
+                end = _refill_chain_end(step, keyword, asset, sent)
+                if end is not None:
+                    found[(keyword, asset)] = end
     return found
 
 
@@ -1737,7 +1779,8 @@ def check_route_a(
             outside={key: list(value) for key, value in outside.items()},
             **detail,
         )
-    bound = {asset for row in block.keywords for asset in row.bound_assets}
+    bound_by_keyword = {row.keyword_id: tuple(row.bound_assets) for row in block.keywords}
+    bound = {asset for assets in bound_by_keyword.values() for asset in assets}
     if bound:
         retrieval = _need_type(record, dict, "retrieval")
         listed = _need_type(retrieval, list, "reference_trim", "sent")
@@ -1746,14 +1789,24 @@ def check_route_a(
         sent = set(listed)
         if not bound <= sent:
             # The route-A rows are written at the freeze, before the reference verification. An
-            # asset the verifier dropped is excused only by an explicit refill row that replaced
-            # it with a sent asset (decision 477); any other absence stays a failure.
-            replaced = _refill_replacements(record, sent)
-            missing = sorted(bound - sent - set(replaced))
+            # asset the verifier dropped is excused only by an explicit refill row of the same
+            # keyword that replaced it with a sent asset the verifier kept (decision 477); any
+            # other absence stays a failure.
+            replaced = _refill_replacements(record, sent, bound_by_keyword)
+            absent = sorted(
+                (keyword, asset)
+                for keyword, assets in bound_by_keyword.items()
+                for asset in assets
+                if asset not in sent
+            )
+            missing = sorted(
+                {asset for keyword, asset in absent if (keyword, asset) not in replaced}
+            )
             if missing:
                 raise _CheckError("bound_asset_not_sent", missing=missing, **detail)
             detail["bound_asset_replacements"] = [
-                {"replaced": old, "by": replaced[old]} for old in sorted(bound - sent)
+                {"keyword_id": keyword, "replaced": asset, "by": replaced[(keyword, asset)]}
+                for keyword, asset in absent
             ]
     detail["keywords"] = [
         {
