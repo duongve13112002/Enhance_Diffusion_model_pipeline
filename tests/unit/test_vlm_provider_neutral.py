@@ -557,15 +557,19 @@ POST_R1_DIGESTS = {
 # required ``vision.image_transfer`` and ``claude.image_transfer`` blocks and the 2026-11 Claude
 # USD month key; the test removes those too before it compares with POST_R1_DIGESTS. The digests
 # before the merge were dev+bare 4e22b72d..., linux-h200+bare 9aacd330... (the others moved too).
+# Merge of root 84d244db (generation output size, decisions 467, 470): the digests below also carry
+# the required ``generation_pipeline.output_size`` block; the test removes it too before it
+# compares with POST_R1_DIGESTS (all eight reproduce, so the block is the only other key). The
+# digests before the merge were dev+bare 69fbea98..., linux-h200+bare b8cd5776....
 MERGED_DIGESTS = {
-    "dev+bare": "69fbea9897af848e4ecef25c5af782eaa9402e8592e1ba12ad6d225018a49c59",
-    "dev+arm412": "210924372247f80426cd99db8e9e204360181bb969e121474f881a09345cbbec",
-    "dev+base439": "690e2140276a5c203f3c54f151a21b93fcfecf177e0a4f2aa8ec9279e748255d",
-    "dev+pc_r1": "363f2a31324b3a1eac1f4e650395508eec6c49d3ecf95c3b43c43cb6d9d167e8",
-    "dev+pc_r2": "0d80f42299b744867a27d819669bed13c39e4925cfaa3e24679a2320826afce4",
-    "dev+local": "88995c134ce13f7dd8c07b25beeca5e9286e7ff64dfe90d5fb434e7abdaf2aff",
-    "linux-h200+bare": "b8cd577621fb66109ada8de848d57782eb8df090e07040262976457c575e4e39",
-    "linux-h200+arm412": "e6a3dcddb61ad9fb4f52282d096fabcfa96d3cace5c174c9dfe19df5b941154a",
+    "dev+bare": "52a5000691f1eb0919d3cf1a4836df81c55ee814ccdd7b3d62af51a84ba44b8d",
+    "dev+arm412": "cbb1e36774211aee9a4d2a5cdff68188ba74a31f62e3bb7e213d3c27a36f6284",
+    "dev+base439": "3ed6a6cb090e7935312a20cfc79a9b62975d332c21843a558b67b25447143929",
+    "dev+pc_r1": "c15e68a6063f51057e83f77febecff8936722b16589dec3b7ac4136f5a414843",
+    "dev+pc_r2": "455c2d0dd72477b4121ade1a9349d58b85cee4bf256e9783396fa27d6da368f9",
+    "dev+local": "55862eb0721beea16124a7e3807951b01b171d3f8f2f5afe7bf0cf60e0060799",
+    "linux-h200+bare": "7409ad32a62ecbc7b718cb547f7437a16f090052bd3aa783970210e56f35b70b",
+    "linux-h200+arm412": "fc8980db029bfe3aaeb210bf7fa1177eae0d894ec1c4ddbfefc4d977fe09673e",
 }
 
 
@@ -612,13 +616,16 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     del payload["vision"]["image_transfer"]
     del payload["claude"]["image_transfer"]
     del payload["claude"]["escalation"]["budget"]["usd"]["monthly_credit_usd"]["2026-11"]
+    # Merge of 84d244db: the output-size block is the only other key.
+    pipeline = payload.get("generation_pipeline")
+    if pipeline is not None:
+        del pipeline["output_size"]
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.
     old_verifier = {"local": "qwen", "claude": "claude-api"}
     payload["verification"]["provider_id"] = old_verifier[payload["verification"]["provider_id"]]
     del payload["verification"]["attesting_providers"]
-    pipeline = payload.get("generation_pipeline")
     if pipeline is not None and pipeline["retrieval"].get("concept_selection") is not None:
         block = pipeline["retrieval"]["concept_selection"]
         block["provider_id"] = {"local": "vlm-role", "claude": "claude-api"}[block["provider_id"]]

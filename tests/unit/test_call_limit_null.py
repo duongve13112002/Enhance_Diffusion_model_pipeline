@@ -1225,14 +1225,22 @@ STACKS: dict[str, Callable[[], Any]] = {
 # keys from each merged dump and re-serialising reproduces the previous pins (5e951eea 412,
 # 729c70fc 429, ceceb8d9 439, d37d51ae 451, ca866095 claude-escalation, 52ec48bf dev, a3a08d5e
 # linux-h200) for all seven stacks.
+# Merge of root 84d244db (generation output size, decisions 467, 470): every stack moved by
+# exactly the six ``generation_pipeline.output_size`` keys (policy, pixel_budget,
+# max_aspect_error, aspect_clamp.enabled/min/max) and nothing else, including the run-439
+# overlays (decision 472). Proof: key-level diff of the resolved dumps of 27ff73bd (which
+# reproduces the previous pins) and f5a1eaf2 (set-stable, PYTHONHASHSEED=0): six added keys per
+# stack, no removed or changed key; deleting them reproduces the previous pins (8d224dd9 412,
+# 61c985ea 429, 271af17a 439, a7e0e721 451, 95cc5922 claude-escalation, 8606cc76 dev,
+# 811f9ec2 linux-h200).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "8d224dd90511c7dbbc3decac1e1e38d0a160401a58b142137c0b4b3e5b6b0aea",
-    "429": "61c985ea78850425e7824b69e1bcd4a6da72dff85b9b105b71caae748c2e2c80",
-    "439": "271af17a995a63b679ebb3069399a2396ca41f0cdc79ab55f8dc59b68cd805e1",
-    "451": "a7e0e7219858b5d650b8c94aa0bf86a416a68b712b05fa8e4916273ada6b5b3c",
-    "claude-escalation": "95cc5922444026e58f12c814cd6169f0c0223293cddbbf3eab6c33c310aa7df0",
-    "dev": "8606cc760e14c973c96c11a4efa2b36aba22aee47c5cf6503fe390922430435f",
-    "linux-h200": "811f9ec2c347aef427823aebf10498e0eca1716195ae63e687a6caed6f92cd30",
+    "412": "75cb9d667b98065c18e37f243295ea14c87352640c238c3918da7c6e6e54670c",
+    "429": "f616cd50a9884d600c4a0713efda0a81294e843b6e0d690ba062535e62e0ef44",
+    "439": "5c4d4f04a6bcb400223d5eee152b95d1bc8db57a96a8d7df21a7070cc386d54e",
+    "451": "42c8da51c504b26d6947e33a34ab3992d22a2a85c3407980ad972076b15e7e74",
+    "claude-escalation": "951a263eda34d6b28bac44f88618a4f3c760afbd67d6f24f88a2c7c2f7eb3090",
+    "dev": "fce80b5b760d72540e4933f2a7290f3f295a8eb8d653d67a69b1d850458fe1ac",
+    "linux-h200": "d690e8d222f7fc8e8c616d464b2f4bbc31339ba03ce1a1d5d31350857a7c8c9b",
 }
 
 

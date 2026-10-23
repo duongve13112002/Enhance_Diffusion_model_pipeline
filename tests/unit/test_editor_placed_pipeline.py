@@ -117,6 +117,7 @@ class Doubles:
             "max_candidate_bytes": 100_000,
             "max_image_pixels": 64,
             "outside_support_mode": "gate",
+            "pixel_change_threshold": 0,
             "editor_placed": flag,
         }
         if not flag:

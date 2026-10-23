@@ -525,6 +525,10 @@ def test_no_listener_generation_identity_check(flux):
         # The generator's served sizes must fit its request bounds (output_geometry validator).
         generators: Any = values["generation_pipeline"]["generators"]
         generators["flux2-klein"]["output_geometry"] = generator_output_geometry_payload(client)
+        # Decision 470: the output-size budget must fit the generator's request bound.
+        values["generation_pipeline"]["output_size"]["pixel_budget"] = client["request"][
+            "max_pixels"
+        ]
         client["identity"] = {
             "model": FLUX2_MODEL_ID,
             "provider_id": FLUX2_PROVIDER_ID,
