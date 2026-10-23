@@ -433,8 +433,10 @@ def test_service_short_deadline_cannot_kill_valid_sibling_and_drain_is_reaped(
             max_batch_size=2,
             max_concurrent_requests=2,
             batch_window_seconds=0.05,
-            request_deadline_seconds=2.0,
-            worker_startup_timeout_seconds=2.0,
+            # The valid sibling and the restart need a worker spawn, which a loaded Windows CI
+            # runner can take more than 2 s to do; the short request (0.15 s) still expires.
+            request_deadline_seconds=10.0,
+            worker_startup_timeout_seconds=10.0,
         ),
         lambda _: adapter,
     )
@@ -450,14 +452,14 @@ def test_service_short_deadline_cannot_kill_valid_sibling_and_drain_is_reaped(
 
     callers = [
         threading.Thread(target=submit, args=(1, 0.15)),
-        threading.Thread(target=submit, args=(2, 2.0)),
+        threading.Thread(target=submit, args=(2, 10.0)),
     ]
     try:
         for caller in callers:
             caller.start()
         barrier.wait(timeout=2)
         for caller in callers:
-            caller.join(timeout=3)
+            caller.join(timeout=12)
             assert not caller.is_alive()
         assert sorted(outcomes) == ["expired", "request-2"]
         assert service.snapshot().max_batch_size == 2
@@ -465,7 +467,7 @@ def test_service_short_deadline_cannot_kill_valid_sibling_and_drain_is_reaped(
         assert service.lifecycle_snapshot()["cleanup_verified"] is True
         assert service.snapshot().worker_count == 0
         assert_reaped(adapter)
-        service.segment(item(3))
+        service.segment(item(3, 10.0))
         assert adapter.snapshot().generation == 2
     finally:
         service.close()

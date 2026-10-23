@@ -294,7 +294,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # Merge of 56b41863 into R3-CONFIG-CLEANUP: both sides' keys are in the merged profiles, so
     # all nine pins are recomputed with this test's own procedure (ours before the merge: dev
     # 4e22b72d..., linux-h200 9aacd330...; root: dev 42126f50..., linux-h200 7787c1bd...).
-    "configs/dev.yaml": "69fbea9897af848e4ecef25c5af782eaa9402e8592e1ba12ad6d225018a49c59",
+    # Merge of root 84d244db (R3-GEN-SIZE-REF, decisions 467, 470: the required
+    # generation_pipeline.output_size block): pins recomputed again (cleanup dev 69fbea98...,
+    # linux-h200 b8cd5776...; root dev 13f041e8..., linux-h200 94332bfb...).
+    "configs/dev.yaml": "52a5000691f1eb0919d3cf1a4836df81c55ee814ccdd7b3d62af51a84ba44b8d",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -322,7 +325,8 @@ EXPECTED_PROFILE_DIGESTS = {
     # VLM-NEUTRAL R1 keys and the A1 granted_roles leaf, plus the image_transfer blocks and the
     # decision-465 2026-11 month key (see the dev comment above). Merge of 56b41863: neither
     # side's digest is right (ours 9aacd330..., root 7787c1bd...); recomputed with this procedure.
-    "configs/linux-h200.yaml": "b8cd577621fb66109ada8de848d57782eb8df090e07040262976457c575e4e39",
+    # Merge of root 84d244db: recomputed (see the dev comment above).
+    "configs/linux-h200.yaml": "7409ad32a62ecbc7b718cb547f7437a16f090052bd3aa783970210e56f35b70b",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
