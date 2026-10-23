@@ -77,6 +77,7 @@ from image_correction.concept_selection_schema import (
     parse_record,
 )
 from image_correction.config import GenerationReferenceSendSettings, load_runtime_settings
+from image_correction.generation_output_size import output_size_problem
 from image_correction.generation_pipeline import CAP_ENHANCEMENT_UNAVAILABLE
 from image_correction.generation_prompt_composition import (
     ROSTER_LINEAGE_KEY,
@@ -590,6 +591,24 @@ def _bundle_ttl_detail(
     }
 
 
+def _output_size_source_problem(size: Mapping[str, Any], send: object) -> str | None:
+    """The applied size must follow the first sent reference of the recorded send plan."""
+
+    source = size["source"]
+    if source is None or not isinstance(send, Mapping) or not send.get("sent"):
+        return None if source is None else "source_without_send_record"
+    first = send["sent"][0]
+    if (
+        source.get("reference_asset_id") != first["reference_asset_id"]
+        or source.get("original_sha256") != first["original_sha256"]
+        or (source.get("width"), source.get("height"))
+        != (first["original_width"], first["original_height"])
+        or source.get("verified_roster_index") != first["source_roster_index"]
+    ):
+        return "source_is_not_the_first_sent_reference"
+    return None
+
+
 def check_references(
     job: Mapping[str, Any],
     terminal: Mapping[str, Any],
@@ -654,6 +673,23 @@ def check_references(
                 for item in send["dropped"]
             ],
             "judged_against": send["judged_against"],
+        }
+    # R3-GEN-SIZE-REF: the size record binds its digest and, once applied, the first SENT
+    # reference; a job stored before the record existed is reported `absent`.
+    size = record.get("output_size")
+    if size is None:
+        detail["output_size"] = "absent"
+    else:
+        size_problem = output_size_problem(size)
+        if size_problem is None:
+            size_problem = _output_size_source_problem(size, send)
+        if size_problem is not None:
+            raise _CheckError("output_size_invalid", problem=size_problem, **detail)
+        detail["output_size"] = {
+            "sha256": size["sha256"],
+            "reason": size["reason"],
+            "size": size["size"],
+            "aspect_ratio": size["aspect_ratio"],
         }
     # The record names a concept (keyword id) only on a dropped allocation; `sent` lists asset
     # ids alone, so a concept whose asset was sent is not provable as matched today.

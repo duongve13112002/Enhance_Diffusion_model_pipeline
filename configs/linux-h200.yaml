@@ -1359,6 +1359,12 @@ generation_pipeline:
     max_decode_pixels: 16777216
     max_aspect_error: 0.02
     size_policy: per_reference
+  # R3-GEN-SIZE-REF (decisions 467, 470): see configs/dev.yaml. Off-clamp, 1 MP ceiling.
+  output_size:
+    policy: first_reference
+    pixel_budget: 1048576
+    max_aspect_error: 0.005
+    aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
   # GEN-CORRECT (R-008, R-165): declared explicitly (AUDIT-GEN F5); mode off runs generation
   # alone. after_generation also needs provider_profile_id and an artifact_root below runs.
   correction:

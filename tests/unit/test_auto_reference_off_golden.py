@@ -276,7 +276,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # alone (pre-change dev 2db55301..., linux-h200 8cd87711..., klein-9b f0fc37bf..., klein
     # 7c878e8a..., r1-c06 ae975bf1..., r1-gemini 63e83053..., r1-private cf784144..., r1-white-mug
     # 0d05a0c4..., services/correction.example 680548b1...).
-    "configs/dev.yaml": "1fd749e0623c70cce5a982c6f85e93b9978c629a438bb8875803ed94e4673bbd",
+    # R3-GEN-SIZE-REF (decisions 467, 470): the required generation_pipeline.output_size block
+    # moves the dev and linux-h200 pins by that key alone (pre-change dev 1fd749e0...,
+    # linux-h200 3c5f3a84...).
+    "configs/dev.yaml": "112c2ebd2c07603bc5933b6bd40a624655573fa1b95ef37f39c4d5145a75ddc5",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -301,7 +304,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (fc07dad8... is the previous digest).
     # Batch 1 merge: loopback plus bundle-TTL keys (see the dev comment above).
     # Batch 4 merge: reference_send and reference_size_policy keys (9bbf68dc... is the previous).
-    "configs/linux-h200.yaml": "3c5f3a8417da2a3a8704899c7f46ff616cd68a199523a09cfd62d2411981a20f",
+    "configs/linux-h200.yaml": "34e60cd53bafbbd147741b252426caf1bc3d6af70a49f9676801f006c5bf3dff",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

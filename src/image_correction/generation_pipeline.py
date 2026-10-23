@@ -132,6 +132,17 @@ from image_correction.generation_jobs import (
     legal_transition,
     read_verified_bundle,
 )
+from image_correction.generation_output_size import (
+    OUTPUT_SIZE_REFERENCE_UNREADABLE,
+    SOURCE_AUTO,
+    OutputGeometry,
+    OutputSizeError,
+    OutputSizePlan,
+    ReferenceDims,
+    geometry_matches,
+    plan_output_size,
+    select_first_reference,
+)
 from image_correction.generation_planning import (
     generation_prompt_envelope,
     is_trusted_generation_ledger,
@@ -714,6 +725,9 @@ class StageContext:
     # escalation call per generation check, which the job's first acceptance has spent or
     # declined, so a reseeded candidate passes on local verdicts only.
     escalation: bool = True
+    # R3-GEN-SIZE-REF: the geometry decided from the first sent reference (None keeps the
+    # admitted ``submission`` geometry); generation reads it instead of ``submission``.
+    output_geometry: OutputGeometry | None = None
 
     @property
     def may_escalate(self) -> bool:
@@ -1659,6 +1673,8 @@ class _Run:
     cloud_calls: list[dict[str, Any]] = field(default_factory=list)
     # The verified bytes of ``submission.request_images()``, in that order; never converted.
     request_images: tuple[bytes, ...] = ()
+    # The geometry decided from the first sent reference (None: the admitted one stays).
+    output_geometry: OutputGeometry | None = None
 
     def context(self) -> StageContext:
         return StageContext(
@@ -1668,6 +1684,7 @@ class _Run:
             cancelled=self.cancel.is_set,
             cloud_record=self._register_cloud_record,
             salvage=self.salvaged.append,
+            output_geometry=self.output_geometry,
         )
 
     def _register_cloud_record(self, entry: dict[str, Any]) -> None:
@@ -3198,6 +3215,7 @@ class GenerationPipelineService:
             sent_images = tuple(images[item.blob_id] for item in sent_records)
         if reference_plan is not None:
             run.record["reference_send"]["transmitted"] = send
+        await self._decide_output_size(run, sent_records, reference_plan, images, resume)
 
         if entry != "verifying":
             await self._advance(run, GenerationJobState.GENERATING)
@@ -3330,6 +3348,75 @@ class GenerationPipelineService:
                 raise StageFailureError("reference_send_unrecorded")
         run.record["reference_send"] = {**plan.document, "transmitted": False}
         return plan
+
+    async def _decide_output_size(
+        self,
+        run: _Run,
+        sent_records: tuple[GenerationReferenceRecord, ...],
+        reference_plan: ReferenceSendPlan | None,
+        images: Mapping[str, bytes],
+        resume: _ResumePoint | None,
+    ) -> None:
+        """R3-GEN-SIZE-REF: a request that names no geometry takes the aspect of the first
+        reference the generator actually receives (decisions 467, 470); the record binds it.
+
+        The size follows the oriented original of that reference, after verification, the
+        R-225 trim and the send plan, so it never follows an image the generator does not
+        get. A resumed job re-derives the record and must reach the same digest.
+        """
+
+        pipeline = self._settings
+        settings = pipeline.output_size
+        requested = run.submission.requested
+        explicit = requested.size is not None or requested.aspect_ratio is not None
+        first: ReferenceDims | None = None
+        if sent_records and not explicit and settings.policy == "first_reference":
+            lead = sent_records[0]
+            try:
+                header = read_encoded_image_header(
+                    images[lead.blob_id], max_image_pixels=pipeline.reference_send.max_decode_pixels
+                )
+            except (KeyError, ValueError):
+                raise StageFailureError(OUTPUT_SIZE_REFERENCE_UNREADABLE) from None
+            source_index = (
+                lead.roster_index
+                if reference_plan is None
+                else int(reference_plan.sent[0]["source_roster_index"])
+            )
+            first = select_first_reference(
+                (),
+                (
+                    ReferenceDims(
+                        SOURCE_AUTO,
+                        lead.roster_index,
+                        lead.reference_asset_id,
+                        lead.blob_id,
+                        header.width,
+                        header.height,
+                        source_index,
+                    ),
+                ),
+            )
+        generator = pipeline.select_generator(run.submission.generator_id)[1]
+        try:
+            plan: OutputSizePlan = await asyncio.to_thread(
+                lambda: plan_output_size(
+                    settings=settings, generator=generator, explicit=explicit, first=first
+                )
+            )
+        except OutputSizeError as error:
+            raise StageFailureError(error.code) from None
+        stored = run.record.get("output_size")
+        if (
+            resume is not None
+            and isinstance(stored, Mapping)
+            and stored.get("sha256") != plan.document["sha256"]
+        ):
+            raise StageFailureError("output_size_changed")
+        if not geometry_matches(plan.document, plan.geometry):
+            raise StageFailureError("output_size_binding_mismatch")
+        run.record["output_size"] = plan.document
+        run.output_geometry = plan.geometry
 
     async def _generate_without_planner(self, run: _Run, limits: GeneratorLimits) -> NoReturn:
         """E3, planner down: no ledger exists, so retrieval, enhancement and verification
