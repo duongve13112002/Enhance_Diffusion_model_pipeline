@@ -4,6 +4,7 @@ import ast
 import email.message
 import importlib
 import importlib.metadata
+import io
 import json
 import struct
 import time
@@ -931,6 +932,67 @@ def test_native_pipeline_receives_exact_mask_strength_and_batch(project_tmp: Pat
     assert [mask.getpixel((0, 0)) for mask in call["mask_image"]] == [255, 0]
     assert all(result.provenance.client_postprocessing == "none" for result in results)
     assert all(result.provenance.raw_candidate_retained for result in results)
+
+
+def test_object_fit_changes_only_the_mask_the_pipeline_receives(project_tmp: Path) -> None:
+    """R3-OBJECT-FIT: off sends today's silhouette, on the fitted mask; prompt and source equal."""
+
+    from image_correction.config import ObjectFitSettings
+    from image_correction.masking import validate_mask_png
+    from image_correction.object_fit import fit_object
+
+    def mask_bytes(box: tuple[int, int, int, int]) -> bytes:
+        image = Image.new("L", (16, 16), 0)
+        image.paste(255, box)
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+        return output.getvalue()
+
+    original = validate_mask_png(mask_bytes((6, 6, 10, 10)), width=16, height=16)
+    fitted = fit_object(
+        original,
+        region_id="r-obj",
+        settings=ObjectFitSettings(
+            enabled=True, factor=1.5, per_side_cap_px=None, keep_aspect=False
+        ),
+        allowed_png=None,
+        host_png=None,
+        protected_png=None,
+        others_png=None,
+    ).mask
+    assert fitted.png != original.png
+    pipeline = NativePipeline()
+    torch = SimpleNamespace(
+        backends=fake_precision_backends(),
+        Generator=FakeGenerator,
+        Tensor=FakeTensor,
+        isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
+        cuda=SimpleNamespace(empty_cache=lambda: None),
+    )
+    backend = Flux2KleinNativeMaskBackend(
+        backend_config(project_tmp), pipeline_loader=lambda _config: (pipeline, torch)
+    )
+    requests = tuple(
+        make_request(
+            "flux-1",
+            active_capabilities=flux_capabilities(),
+            source_bytes=png(16, 16, color=(1, 2, 3)),
+            mask_bytes=mask.png,
+        )
+        for mask in (original, fitted)
+    )
+
+    backend.edit_batch(tuple(EditorWorkItem(request) for request in requests))
+
+    (call,) = pipeline.calls
+    off_mask, on_mask = call["mask_image"]
+    assert off_mask.tobytes() == Image.open(io.BytesIO(original.png)).convert("L").tobytes()
+    assert on_mask.tobytes() == Image.open(io.BytesIO(fitted.png)).convert("L").tobytes()
+    assert off_mask.tobytes() != on_mask.tobytes()
+    assert call["prompt"][0] == call["prompt"][1]
+    assert call["image"][0].tobytes() == call["image"][1].tobytes()
+    assert (call["height"], call["width"]) == (16, 16)
+    backend.unload()
 
 
 def test_backend_rejects_second_call_before_reusing_weellm_pipeline(project_tmp: Path) -> None:
