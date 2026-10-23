@@ -76,7 +76,15 @@ from image_correction.concept_selection_schema import (
     assets_outside_pick,
     parse_record,
 )
-from image_correction.config import GenerationReferenceSendSettings, load_runtime_settings
+from image_correction.config import (
+    GenerationOutputSizeSettings,
+    GenerationReferenceSendSettings,
+    load_runtime_settings,
+)
+from image_correction.generation_output_size import (
+    output_size_problem,
+    output_size_profile_problem,
+)
 from image_correction.generation_pipeline import CAP_ENHANCEMENT_UNAVAILABLE
 from image_correction.generation_prompt_composition import (
     ROSTER_LINEAGE_KEY,
@@ -335,6 +343,8 @@ class ProfileView:
     route_a: RouteAProfile | None = None
     # The profile's `generation_pipeline.reference_send` block (`None`: not declared).
     reference_send: GenerationReferenceSendSettings | None = None
+    # The profile's `generation_pipeline.output_size` block (`None`: not declared).
+    output_size: GenerationOutputSizeSettings | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -590,12 +600,62 @@ def _bundle_ttl_detail(
     }
 
 
+def _first_sent_asset(record: Mapping[str, Any]) -> str | None:
+    """The first reference a hosted generator received (a hosted route has no send plan).
+
+    The pipeline writes `reference_trim` from the bundle AFTER the reference verification
+    dropped and renumbered it (`generation_pipeline.py`, `_retrieve`), so `sent` is already the
+    kept list in send order; the verdicts are keyed by the retrieved roster and must not be
+    walked against it. Empty or malformed: no reference was sent."""
+
+    retrieval = record.get("retrieval")
+    trim = retrieval.get("reference_trim") if isinstance(retrieval, Mapping) else None
+    sent = trim.get("sent") if isinstance(trim, Mapping) else None
+    if not isinstance(sent, list) or not sent:
+        return None
+    return str(sent[0])
+
+
+def _output_size_source_problem(
+    size: Mapping[str, Any], send: object, record: Mapping[str, Any] | None = None
+) -> str | None:
+    """The applied size must follow the first reference the generator received.
+
+    A self-hosted job proves it from the send record; a hosted job has none, so the first
+    asset of its verified trim (roster 1 after verification) is compared instead."""
+
+    source = size["source"]
+    if source is None:
+        return None
+    if not isinstance(send, Mapping) or not send.get("sent"):
+        if record is None or record.get("generator_route") != CLOUD_ROUTE:
+            return "source_without_send_record"
+        if (
+            source.get("reference_asset_id") != _first_sent_asset(record)
+            or source.get("verified_roster_index") != 1
+            or source.get("ordinal") != 1
+        ):
+            return "source_is_not_the_first_sent_reference"
+        return None
+    first = send["sent"][0]
+    if (
+        source.get("reference_asset_id") != first["reference_asset_id"]
+        or source.get("original_sha256") != first["original_sha256"]
+        or (source.get("width"), source.get("height"))
+        != (first["original_width"], first["original_height"])
+        or source.get("verified_roster_index") != first["source_roster_index"]
+    ):
+        return "source_is_not_the_first_sent_reference"
+    return None
+
+
 def check_references(
     job: Mapping[str, Any],
     terminal: Mapping[str, Any],
     lookup: AssetLookup,
     expected_concepts: Sequence[str],
     reference_send: GenerationReferenceSendSettings | None = None,
+    output_size: GenerationOutputSizeSettings | None = None,
 ) -> dict[str, Any]:
     record = _need_type(job, dict, "record")
     retrieval = _need_type(record, dict, "retrieval")
@@ -654,6 +714,29 @@ def check_references(
                 for item in send["dropped"]
             ],
             "judged_against": send["judged_against"],
+        }
+    # R3-GEN-SIZE-REF: the size record binds its digest, the bound profile block, the fit it
+    # recomputes and, once applied, the first SENT reference. The pipeline writes the record on
+    # every route whenever a reference is sent, so under a profile that asks for the first
+    # reference's aspect a missing record means the rule was bypassed (or the job predates it).
+    size = record.get("output_size")
+    if size is None:
+        if sent and output_size is not None and output_size.policy == "first_reference":
+            raise _CheckError("output_size_absent", **detail)
+        detail["output_size"] = "absent"
+    else:
+        size_problem = output_size_problem(size)
+        if size_problem is None and output_size is not None:
+            size_problem = output_size_profile_problem(size, output_size)
+        if size_problem is None:
+            size_problem = _output_size_source_problem(size, send, record)
+        if size_problem is not None:
+            raise _CheckError("output_size_invalid", problem=size_problem, **detail)
+        detail["output_size"] = {
+            "sha256": size["sha256"],
+            "reason": size["reason"],
+            "size": size["size"],
+            "aspect_ratio": size["aspect_ratio"],
         }
     # The record names a concept (keyword id) only on a dropped allocation; `sent` lists asset
     # ids alone, so a concept whose asset was sent is not provable as matched today.
@@ -1472,7 +1555,12 @@ def evaluate(
         findings.append(Finding("record", failure.code, failure.detail))
     runners: dict[str, Callable[[], dict[str, Any]]] = {
         "references": lambda: check_references(
-            job, terminal, lookup, config.expected_concepts, profile.reference_send
+            job,
+            terminal,
+            lookup,
+            config.expected_concepts,
+            profile.reference_send,
+            profile.output_size,
         ),
         "prompt": lambda: check_prompt(job, config, job_dir),
         "verifier": lambda: check_verifier(job, job_dir, config, profile),
@@ -1635,6 +1723,9 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         None
         if resolved.settings.generation_pipeline is None
         else resolved.settings.generation_pipeline.reference_send,
+        None
+        if resolved.settings.generation_pipeline is None
+        else resolved.settings.generation_pipeline.output_size,
     )
     return view, resolved
 

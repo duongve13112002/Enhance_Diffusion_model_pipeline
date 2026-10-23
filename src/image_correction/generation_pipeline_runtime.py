@@ -967,8 +967,10 @@ class ProductionGenerationStages:
         self._require_fit(await asyncio.to_thread(self._prompt_budget, binding), prompt)
         if binding.gemini is not None:
             return await self._generate_hosted(context, binding, call, prompt, references)
-        # Admission resolved a size for every local generator (``output_geometry``).
-        size = context.submission.size
+        # Admission resolved a size for every local generator (``output_geometry``); a size
+        # decided from the first sent reference (R3-GEN-SIZE-REF) replaces it.
+        decided = context.output_geometry
+        size = context.submission.size if decided is None else decided.size
         assert binding.request is not None and size is not None
         clients = self._clients.get(generator_id)
         if clients is None:
@@ -1037,7 +1039,11 @@ class ProductionGenerationStages:
                 prompt,
                 job_id=context.job_id,
                 n=call.n,
-                aspect_ratio=context.submission.aspect_ratio,
+                aspect_ratio=(
+                    context.submission.aspect_ratio
+                    if context.output_geometry is None
+                    else context.output_geometry.aspect_ratio
+                ),
                 references=sent,
                 progress=progress,
                 allow_partial=True,

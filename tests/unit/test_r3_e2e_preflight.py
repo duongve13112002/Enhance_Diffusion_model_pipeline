@@ -2237,3 +2237,158 @@ def test_the_send_record_must_carry_the_loaded_profiles_settings(tmp_path: Path)
     verdict = run(make_tree(tmp_path / "bad", job, good_terminal(job)), profile=stale)
     failure = next(item for item in verdict["failures"] if item["code"] == "reference_send_invalid")
     assert failure["detail"]["problem"] == "reference_send_profile_mismatch"
+
+
+# --- R3-GEN-SIZE-REF: the output size record is bound on every route ---------------------------
+
+
+def with_size(
+    job: dict[str, Any], *, hosted: bool = False, asset: str = ASSET_A, **updates: Any
+) -> dict[str, Any]:
+    """Give the good job the ``output_size`` its pipeline would write for ``asset`` as the first
+    sent reference (the send record's own identity when the job has one)."""
+
+    from image_correction.generation_output_size import ReferenceDims, plan_output_size
+    from tests.unit.test_gemini_generator import gemini_settings
+    from tests.unit.test_generation_output_size import block, local
+
+    record = job["record"]
+    sent = record.get("reference_send", {}).get("sent")
+    lead = (
+        (sent[0]["original_sha256"], sent[0]["original_width"], sent[0]["original_height"], 1)
+        if sent
+        else ("a" * 64, 4096, 2430, 1)
+    )
+    first = ReferenceDims("auto_reference", 1, asset, lead[0], lead[1], lead[2], lead[3])
+    planned = plan_output_size(
+        settings=block(**updates),
+        generator=gemini_settings() if hosted else local(),
+        explicit=False,
+        first=first,
+    )
+    record["output_size"] = planned.document
+    return planned.document
+
+
+def sized_profile(**updates: Any) -> pf.ProfileView:
+    from tests.unit.test_generation_output_size import block
+
+    return pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", output_size=block(**updates))
+
+
+def size_failure(verdict: dict[str, Any], code: str) -> dict[str, Any]:
+    return next(item for item in verdict["failures"] if item["code"] == code)["detail"]
+
+
+def test_a_hosted_job_that_sent_a_reference_passes_and_a_wrong_first_asset_fails(
+    tmp_path: Path,
+) -> None:
+    job, terminal = trimmed([ASSET_A, ASSET_B], [])
+    job["record"]["generator_route"] = "cloud"
+    document = with_size(job, hosted=True)
+    assert document["aspect_ratio"] is not None and document["size"] is None
+    verdict = run(make_tree(tmp_path / "ok", job, terminal), profile=sized_profile())
+    assert verdict["verdict"] == "PASS", verdict["failures"]
+    assert verdict["checks"]["references"]["detail"]["output_size"]["sha256"] == document["sha256"]
+    other, terminal = trimmed([ASSET_A, ASSET_B], [])
+    other["record"]["generator_route"] = "cloud"
+    with_size(other, hosted=True, asset=ASSET_B)
+    verdict = run(make_tree(tmp_path / "wrong", other, terminal), profile=sized_profile())
+    assert size_failure(verdict, "output_size_invalid")["problem"] == (
+        "source_is_not_the_first_sent_reference"
+    )
+
+
+def test_a_hosted_job_follows_the_trim_head_whatever_the_verdicts_say(tmp_path: Path) -> None:
+    """`reference_trim.sent` is the verified list (the pipeline writes it after the drops), so
+    its head leads and the roster-keyed verdicts are never walked against it. The record
+    taken from a real verified job is in `test_generation_output_size_pipeline.py`."""
+
+    verdicts = {"R1": "drop_off_concept", "R2": "keep", "R3": "keep"}
+    job, terminal = trimmed([ASSET_A, ASSET_B], [])
+    job["record"]["generator_route"] = "cloud"
+    job["record"]["reference_verification"] = {"status": "verified", "verdicts": verdicts}
+    with_size(job, hosted=True, asset=ASSET_A)
+    verdict = run(make_tree(tmp_path / "head", job, terminal), profile=sized_profile())
+    assert verdict["verdict"] == "PASS", verdict["failures"]
+    other, terminal = trimmed([ASSET_A, ASSET_B], [])
+    other["record"]["generator_route"] = "cloud"
+    other["record"]["reference_verification"] = {"status": "verified", "verdicts": verdicts}
+    with_size(other, hosted=True, asset=ASSET_B)  # the second kept asset cannot lead
+    verdict = run(make_tree(tmp_path / "second", other, terminal), profile=sized_profile())
+    assert size_failure(verdict, "output_size_invalid")["problem"] == (
+        "source_is_not_the_first_sent_reference"
+    )
+
+
+def test_a_self_hosted_size_is_bound_to_its_send_record_and_needs_one(tmp_path: Path) -> None:
+    job = good_job()
+    with_send(job)
+    with_size(job)
+    verdict = run(make_tree(tmp_path / "ok", job, good_terminal(job)), profile=sized_profile())
+    assert verdict["verdict"] == "PASS", verdict["failures"]
+    lonely = good_job()  # a self-hosted job whose send record is missing proves nothing
+    with_size(lonely)
+    verdict = run(make_tree(tmp_path / "lonely", lonely, good_terminal(lonely)))
+    assert size_failure(verdict, "output_size_invalid")["problem"] == "source_without_send_record"
+
+
+def test_a_missing_size_record_fails_when_the_profile_follows_the_first_reference(
+    tmp_path: Path,
+) -> None:
+    job = good_job()
+    verdict = run(
+        make_tree(tmp_path / "bypassed", job, good_terminal(job)), profile=sized_profile()
+    )
+    assert ("references", "output_size_absent") in codes(verdict)
+    cloud = good_job()
+    cloud["record"]["generator_route"] = "cloud"
+    verdict = run(
+        make_tree(tmp_path / "cloud", cloud, good_terminal(cloud)), profile=sized_profile()
+    )
+    assert ("references", "output_size_absent") in codes(verdict)
+    # A fixed policy, a profile without the block and a job that sent nothing expect none.
+    fixed = sized_profile(policy="fixed")
+    assert run(make_tree(tmp_path / "fixed", job, good_terminal(job)), profile=fixed)[
+        "verdict"
+    ] == ("PASS")
+    assert run(make_tree(tmp_path / "older", job, good_terminal(job)))["verdict"] == "PASS"
+    nothing_sent, terminal = trimmed([], [])
+    verdict = run(make_tree(tmp_path / "none", nothing_sent, terminal), profile=sized_profile())
+    assert ("references", "output_size_absent") not in codes(verdict)
+
+
+@pytest.mark.parametrize(
+    ("update", "problem"),
+    [
+        ({"policy": "fixed"}, "profile_mismatch_policy"),
+        ({"pixel_budget": 262_144}, "profile_mismatch_pixel_budget"),
+        ({"max_aspect_error": 0.02}, "profile_mismatch_max_aspect_error"),
+        (
+            {"aspect_clamp": {"enabled": True, "min": "1:2", "max": "2:1"}},
+            "profile_mismatch_aspect_clamp",
+        ),
+    ],
+)
+def test_the_size_record_must_carry_the_loaded_profiles_block(
+    tmp_path: Path, update: dict[str, Any], problem: str
+) -> None:
+    job = good_job()
+    with_send(job)
+    with_size(job)
+    verdict = run(make_tree(tmp_path, job, good_terminal(job)), profile=sized_profile(**update))
+    assert size_failure(verdict, "output_size_invalid")["problem"] == problem
+
+
+def test_a_size_record_whose_fit_does_not_reproduce_is_refused(tmp_path: Path) -> None:
+    from image_correction.generation_output_size import _digest
+
+    job = good_job()
+    with_send(job)
+    document = with_size(job)
+    fit = {**document["fit"], "width": 1344, "height": 768}
+    body = {**document, "fit": fit, "size": "1344x768"}
+    body["sha256"] = _digest({key: value for key, value in body.items() if key != "sha256"})
+    job["record"]["output_size"] = body
+    verdict = run(make_tree(tmp_path, job, good_terminal(job)), profile=sized_profile())
+    assert size_failure(verdict, "output_size_invalid")["problem"] == "fit_differs"

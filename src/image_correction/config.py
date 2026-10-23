@@ -9121,6 +9121,75 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
         return self
 
 
+_CLAMP_ASPECT = re.compile(r"([1-9][0-9]{0,3}):([1-9][0-9]{0,3})", re.ASCII)
+
+
+def parse_clamp_aspect(value: str) -> tuple[int, int]:
+    """Read a ``W:H`` aspect in lowest terms (the grammar of ``output_geometry`` ratios)."""
+
+    found = _CLAMP_ASPECT.fullmatch(value)
+    if found is None:
+        raise ValueError("aspect must be W:H with four-digit terms")
+    width, height = int(found.group(1)), int(found.group(2))
+    if math.gcd(width, height) != 1:
+        raise ValueError("aspect must be in lowest terms")
+    return width, height
+
+
+class GenerationAspectClampSettings(FrozenConfigModel):
+    """The user's optional aspect clamp (decision 470 1c): off by default, every key required.
+
+    Enabled, a first-reference aspect outside ``[min, max]`` (``W:H`` in lowest terms) is moved
+    to the nearer bound before the size is fitted, and the job records both aspects. It is a
+    product choice, separate from the backend's own side and pixel limits.
+    """
+
+    enabled: StrictBool
+    min: StrictStr
+    max: StrictStr
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation output_size aspect_clamp must declare every setting")
+        return value
+
+    @model_validator(mode="after")
+    def validate_range(self) -> Self:
+        low, high = parse_clamp_aspect(self.min), parse_clamp_aspect(self.max)
+        if low[0] * high[1] > high[0] * low[1]:
+            raise ValueError("generation output_size aspect_clamp min is above max")
+        return self
+
+    def bounds(self) -> tuple[tuple[int, int], tuple[int, int]]:
+        return parse_clamp_aspect(self.min), parse_clamp_aspect(self.max)
+
+
+class GenerationOutputSizeSettings(FrozenConfigModel):
+    """How a generation job without a requested size takes its output size (decisions 467, 470).
+
+    ``first_reference`` gives the job the aspect of the first reference the generator receives,
+    at ``pixel_budget`` (a hard ceiling in pixels, also bounded by the generator's own
+    ``request.max_pixels`` and, while its batch is measured, the measured size), rounded to the
+    generator's grid inside its side bounds; ``max_aspect_error`` is the relative width/height
+    error the grid rounding may add. ``fixed`` keeps the generator's ``output_geometry``
+    default for every job. An explicit request size or aspect ratio wins over both.
+    """
+
+    policy: Literal["first_reference", "fixed"]
+    pixel_budget: StrictInt = Field(ge=1)
+    max_aspect_error: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
+    aspect_clamp: GenerationAspectClampSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation output_size must declare every setting explicitly")
+        return value
+
+
 class GenerationCorrectionPermissions(FrozenConfigModel):
     """Permissions the generation-to-editing handoff may put into its correction request.
 
@@ -9270,6 +9339,8 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     roster_style: GenerationRosterStyleSettings
     # R3-GEN-REF-DOWNSCALE: how a reference reaches a self-hosted generator (required).
     reference_send: GenerationReferenceSendSettings
+    # R3-GEN-SIZE-REF (decisions 467, 470): the output size of a job that names none (required).
+    output_size: GenerationOutputSizeSettings
     # GEN-CORRECT: absent means correction off (generation alone); omitted from dumps while
     # absent so the settings hash of an undeclared profile stays put.
     correction: GenerationCorrectionSettings | None = Field(
@@ -9324,6 +9395,40 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
                 raise ValueError(
                     "generation reference_send max_decode_pixels exceeds generator "
                     f"{generator_id!r} reference_generation.max_reference_pixels"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def output_size_fits_generators(self) -> Self:
+        """The budget must fit every enabled generator, or a job would be refused at run time."""
+
+        budget = self.output_size.pixel_budget
+        for generator_id, generator in self.generators.items():
+            if not generator.enabled:
+                continue
+            if isinstance(generator, GeneratorSettings):
+                client = generator.client
+                if client is None:
+                    continue
+                request = client.request
+                limit = request.max_pixels
+                batch = generator.batch
+                if batch is not None and batch.status == "measured":
+                    measured_width, measured_height = (int(v) for v in request.size.split("x"))
+                    limit = min(limit, measured_width * measured_height)
+                if budget > limit:
+                    raise ValueError(
+                        f"generation output_size pixel_budget exceeds generator {generator_id!r} "
+                        "request.max_pixels or its measured request.size"
+                    )
+                if budget < request.min_side**2:
+                    raise ValueError(
+                        f"generation output_size pixel_budget is below generator {generator_id!r} "
+                        "request.min_side squared"
+                    )
+            elif not generator.allowed_aspect_ratios:
+                raise ValueError(
+                    f"generation output_size needs generator {generator_id!r} allowed_aspect_ratios"
                 )
         return self
 
