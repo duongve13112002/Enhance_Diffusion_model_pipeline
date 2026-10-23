@@ -355,16 +355,6 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "only by scripts/retrieval_eval (rerank_pool, entailment_fit); no served path",
     ),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
-    (
-        "gemini_vlm_ledger",
-        "R3-VLMN-R3 A1: the Gemini VLM call ledger, built and tested before the provider adapter "
-        "(A2) and the first stage import it; remove the row when the registry factory does",
-    ),
-    (
-        "gemini_vlm_usd",
-        "R3-VLMN-R3 A1: Gemini VLM USD pricing, imported only by the ledger until the adapter "
-        "(A2) imports it; remove the row then",
-    ),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
     ("sam_count_dump", _SWEEP),
     ("sam_count_dump_records", _SWEEP),
@@ -412,6 +402,14 @@ DERIVATIONS: tuple[Derivation, ...] = (
     Derivation(
         "image_correction.claude_settings.ClaudeLedgerSettings.sqlite_policy",
         "builds the SQLite policy the Claude call ledger opens its database with",
+    ),
+    Derivation(
+        "image_correction.gemini_vlm_settings.GeminiVlmLedgerSettings.sqlite_policy",
+        "builds the SQLite policy the Gemini VLM call ledger opens its database with",
+    ),
+    Derivation(
+        "image_correction.gemini_vlm_settings.GeminiVlmSettings.stage_limit",
+        "per-stage call cap the Gemini VLM call ledger admits a reservation against",
     ),
     Derivation(
         "image_correction.config.AutomaticAddSettings.editor_placed_for",
@@ -1015,12 +1013,6 @@ MARKER_REASON = (
 _ROOT_MARKER_REASON = MARKER_REASON + "; the cited loader model_validates the root document"
 
 
-_GEMINI_VLM_A1 = (
-    "R3-VLMN-R3 A1: the Gemini VLM settings, ledger and USD pricing are built and tested before "
-    "the provider adapter (A2) and the first stage wire them to a served path (decision 475); "
-    "until then only the ledger and the USD helper read the key"
-)
-
 EXEMPTIONS: tuple[Exemption, ...] = (
     *_exempt(
         "evidence-identity",
@@ -1587,83 +1579,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         + "test_a_latency_gated_profile_with_zero_replicas_is_refused_naming_the_keys",
     ),
     *_exempt(
-        "consumed-by-tool:src/image_correction/gemini_vlm_ledger.py",
-        _GEMINI_VLM_A1,
-        "",
-        (
-            "gemini_vlm_settings.GeminiUsdBudget.time_zone",
-            "gemini_vlm_settings.GeminiVlmLedgerSettings.busy_timeout_ms",
-            "gemini_vlm_settings.GeminiVlmSettings.api_key_file",
-            "gemini_vlm_settings.GeminiVlmSettings.day_window_seconds",
-            "gemini_vlm_settings.GeminiVlmSettings.enabled",
-            "gemini_vlm_settings.GeminiVlmSettings.images",
-            "gemini_vlm_settings.GeminiVlmSettings.ledger",
-            "gemini_vlm_settings.GeminiVlmSettings.max_api_errors",
-            "gemini_vlm_settings.GeminiVlmSettings.max_calls_per_day",
-            "gemini_vlm_settings.GeminiVlmSettings.max_calls_per_job",
-            "gemini_vlm_settings.GeminiVlmSettings.max_calls_per_key_per_day",
-            "gemini_vlm_settings.GeminiVlmSettings.model",
-            "gemini_vlm_settings.GeminiVlmSettings.send_images",
-            "gemini_vlm_settings.GeminiVlmSettings.stage_limits",
-            "gemini_vlm_settings.GeminiVlmSettings.stages",
-            "gemini_vlm_settings.GeminiVlmSettings.usd",
-            "gemini_vlm_settings.GeminiVlmWindow.arm_id",
-        ),
-    ),
-    *_exempt(
-        "consumed-by-tool:src/image_correction/gemini_vlm_usd.py",
-        _GEMINI_VLM_A1,
-        "",
-        (
-            "gemini_vlm_settings.GeminiUsdBudget.prices_usd_per_mtok",
-            "gemini_vlm_settings.GeminiUsdLongPromptTier.over_prompt_tokens",
-            "gemini_vlm_settings.GeminiUsdModelPrice.long_prompt",
-            "gemini_vlm_settings.GeminiUsdModelPrice.standard",
-            "gemini_vlm_settings.GeminiUsdTier.cached_input",
-            "gemini_vlm_settings.GeminiUsdTier.input",
-            "gemini_vlm_settings.GeminiUsdTier.output",
-            "gemini_vlm_settings.GeminiVlmImages.image_tokens_upper",
-            "gemini_vlm_settings.GeminiVlmImages.max_images_per_call",
-        ),
-    ),
-    *_exempt(
-        "consumed-by-tool:src/image_correction/gemini_vlm_ledger.py",
-        _GEMINI_VLM_A1 + "; the ledger builds its driver from the settings' sqlite_policy()",
-        "gemini_vlm_settings.py|GeminiVlmLedgerSettings.sqlite_policy",
-        (
-            "gemini_vlm_settings.GeminiVlmLedgerSettings.sqlite_accepted_risk",
-            "gemini_vlm_settings.GeminiVlmLedgerSettings.sqlite_driver",
-            "gemini_vlm_settings.GeminiVlmLedgerSettings.sqlite_minimum_version",
-        ),
-    ),
-    Exemption(
-        "gemini_vlm_settings.GeminiVlmImages.image_transfer",
-        "documented-unused-with-decision",
-        (
-            "the bound every image is fitted to before it leaves the host; the fitting step is the "
-            "provider adapter's (R3-VLMN-R3 A2, decision 458), so A1 only validates the block"
-        ),
-        "458",
-    ),
-    Exemption(
-        "gemini_vlm_settings.GeminiVlmSettings.data_boundary",
-        SCHEMA_PINNED,
-        (
-            "the data-boundary statement of a metered third-party provider: the ledger records it "
-            "in its meta row and refuses a profile that states another, so no profile can describe "
-            "a Gemini call as staying on the host (decisions 456, 475)"
-        ),
-        "456|gemini_vlm_ledger.py|GeminiVlmCallLedger._check_meta",
-    ),
-    Exemption(
-        "config.RuntimeSettings.gemini_vlm",
-        VALIDATION_GATE,
-        GATE_REASON,
-        "config.py|RuntimeSettings.validate_gemini_vlm_boundary|"
-        + _TESTS
-        + "test_gemini_vlm_settings.py::test_gemini_vlm_boundary_refusals",
-    ),
-    *_exempt(
         "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
         _TOOL_ONLY,
         "",
@@ -2088,6 +2003,16 @@ EXEMPTIONS: tuple[Exemption, ...] = (
 
 
 PINS: tuple[Exemption, ...] = (
+    Exemption(
+        "gemini_vlm_settings.GeminiVlmSettings.data_boundary",
+        SCHEMA_PINNED,
+        (
+            "the data-boundary statement of a metered third-party provider: the ledger records it "
+            "in its meta row and refuses a profile that states another, so no profile can describe "
+            "a Gemini call as staying on the host (decisions 456, 475)"
+        ),
+        "456|gemini_vlm_ledger.py|GeminiVlmCallLedger._check_meta",
+    ),
     *_exempt(
         SCHEMA_PINNED,
         MARKER_REASON,

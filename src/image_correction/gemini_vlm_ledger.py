@@ -97,6 +97,7 @@ _RECEIPT_KEYS: Final = frozenset(
         "tool_use_tokens",
         "total_tokens",
         "finish_reason",
+        "failure_code",
     }
 )
 _USAGE_FIELDS: Final = (
@@ -262,7 +263,7 @@ class GeminiVlmCallLedger:
             connection.execute("""CREATE TABLE IF NOT EXISTS gemini_vlm_call_limits (
                 call_id TEXT PRIMARY KEY, window_limit TEXT NOT NULL, job_limit TEXT NOT NULL,
                 day_limit TEXT NOT NULL, key_day_limit TEXT NOT NULL, stage_limit TEXT NOT NULL,
-                usd_credit TEXT NOT NULL, limits_sha256 TEXT NOT NULL,
+                role_limit TEXT NOT NULL, usd_credit TEXT NOT NULL, limits_sha256 TEXT NOT NULL,
                 manifest_sha256 TEXT NOT NULL)""")
         self._file_identity = self._identity(self._path)
 
@@ -364,11 +365,14 @@ class GeminiVlmCallLedger:
         job_mode: str,
         original_sha256: str,
         usd_call: GeminiUsdCall,
+        role_cap: int | None,
     ) -> GeminiVlmReservation:
         """Reserve one call against the registered list, the window, every cap and the USD guard.
 
         Every check and the insert run in one transaction. The call weighs its admitted attempts
-        (1 + transport retries, decision 321(2)) in every call cap.
+        (1 + transport retries, decision 321(2)) in every call cap. ``role_cap`` is the calling
+        stage's own limit on one job's calls (an integer, ``0`` refusing every call, or ``None``
+        for no limit); it is stored with the call like the profile's limits.
         """
 
         if (
@@ -384,6 +388,7 @@ class GeminiVlmCallLedger:
             or not _DIGEST.fullmatch(original_sha256)
             or not isinstance(usd_call, GeminiUsdCall)
             or usd_call.model_id != self._settings.model
+            or not (role_cap is None or (type(role_cap) is int and role_cap >= 0))
         ):
             raise GeminiVlmLedgerError()
         if not self._manifest.admits(mode=job_mode, original_sha256=original_sha256):
@@ -441,6 +446,14 @@ class GeminiVlmCallLedger:
                     (job_id, job_mode, original_sha256, *_SPEND_STATES),
                 ).fetchone()[0]
             )
+            role_spent = int(
+                connection.execute(
+                    "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
+                    "WHERE (job_id=? OR (job_mode=? AND original_sha256=?)) AND stage=? "
+                    f"AND state IN ({spend})",
+                    (job_id, job_mode, original_sha256, stage, *_SPEND_STATES),
+                ).fetchone()[0]
+            )
             day_spent = int(
                 connection.execute(
                     "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
@@ -465,6 +478,7 @@ class GeminiVlmCallLedger:
             weight = usd_call.attempts
             if (
                 not admits(job_spent + weight, settings.max_calls_per_job)
+                or not admits(role_spent + weight, role_cap)
                 or not admits(day_spent + weight, settings.max_calls_per_day)
                 # This host's own rolling-day rows can never exceed the key's cap; other hosts'
                 # shares of the key are the profiles' planning (decision 296a), not the ledger's.
@@ -498,8 +512,8 @@ class GeminiVlmCallLedger:
             )
             connection.execute(
                 "INSERT INTO gemini_vlm_call_limits (call_id, window_limit, job_limit, "
-                "day_limit, key_day_limit, stage_limit, usd_credit, limits_sha256, "
-                "manifest_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "day_limit, key_day_limit, stage_limit, role_limit, usd_credit, limits_sha256, "
+                "manifest_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     call_id,
                     limit_label(window_limit),
@@ -507,6 +521,7 @@ class GeminiVlmCallLedger:
                     limit_label(settings.max_calls_per_day),
                     limit_label(settings.max_calls_per_key_per_day),
                     limit_label(stage_limit),
+                    limit_label(role_cap),
                     status.credit_label,
                     self._admission.limits_sha256,
                     self._admission.manifest_sha256,
@@ -603,8 +618,8 @@ class GeminiVlmCallLedger:
         with self._transaction() as connection:
             row = connection.execute(
                 "SELECT window_limit, job_limit, day_limit, key_day_limit, stage_limit, "
-                "usd_credit, limits_sha256, manifest_sha256 FROM gemini_vlm_call_limits "
-                "WHERE call_id=?",
+                "role_limit, usd_credit, limits_sha256, manifest_sha256 "
+                "FROM gemini_vlm_call_limits WHERE call_id=?",
                 (call_id,),
             ).fetchone()
         if row is None:
@@ -615,6 +630,7 @@ class GeminiVlmCallLedger:
             "day",
             "key_day",
             "stage",
+            "role",
             "usd_credit",
             "limits_sha256",
             "manifest_sha256",
@@ -630,6 +646,19 @@ class GeminiVlmCallLedger:
                 "SELECT state, COUNT(*) FROM gemini_vlm_reservations GROUP BY state"
             ).fetchall()
         return {str(state): int(count) for state, count in rows}
+
+    def job_calls(self, job_id: str) -> int:
+        """Read-only: every row the job holds, whatever its state (a stage treats a job that holds
+        rows as a resumed run and never spends its calls twice)."""
+
+        if not isinstance(job_id, str) or not _IDENTIFIER.fullmatch(job_id):
+            raise GeminiVlmLedgerError()
+        with self._transaction() as connection:
+            self._check_rows(connection)
+            row = connection.execute(
+                "SELECT COUNT(*) FROM gemini_vlm_reservations WHERE job_id=?", (job_id,)
+            ).fetchone()
+        return int(row[0])
 
     def dispatch(self, reservation: GeminiVlmReservation) -> None:
         with self._transaction() as connection:

@@ -57,6 +57,13 @@ def raw_settings() -> dict[str, Any]:
         "stages": ["concept_select"],
         "send_images": False,
         "images": None,
+        "timeout_seconds": 30.0,
+        "max_response_bytes": 4096,
+        "max_output_tokens": 500,
+        "thinking_level": "minimal",
+        # One call: 1000 input at 1.0 + (500 + 500) output at 2.0 USD per Mtok = 0.003 USD.
+        "thinking_tokens_upper": 500,
+        "sampling_temperature": 0.0,
         "max_calls_per_job": 4,
         "max_calls_per_day": 20,
         "max_calls_per_key_per_day": 20,
@@ -166,6 +173,7 @@ def reserve(
     job: int | None = None,
     call: GeminiUsdCall | None = None,
     stage: str = "concept_select",
+    role_cap: int | None = None,
 ) -> Any:
     """Reserve call ``index`` for registered job ``job`` (default: its own job)."""
 
@@ -179,6 +187,7 @@ def reserve(
         job_mode=MODE,
         original_sha256=job_digest(job_index),
         usd_call=call or usd_call(),
+        role_cap=role_cap,
     )
 
 

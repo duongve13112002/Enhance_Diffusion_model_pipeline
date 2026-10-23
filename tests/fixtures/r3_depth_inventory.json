@@ -1357,6 +1357,18 @@
     "byte_cap": "settle() writes a compact JSON dict of escalation and usage fields; no external bytes enter"
   },
   {
+    "file": "gemini_vlm_provider.py",
+    "function": "_read_reply",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(text, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "The model reply text uses the shared bounded JSON guard; a depth refusal is a ValueError and ends as the closed not_json failure (billed, never accepted).",
+    "upstream": "Project json_depth guard; the text is one answer part of a Gemini response, already inside max_response_bytes.",
+    "byte_cap": "profile max_response_bytes (checked before the parse)"
+  },
+  {
     "file": "generation_correction.py",
     "function": "verified_automatic_pass",
     "parser": "loads_bounded",

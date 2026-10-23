@@ -9,8 +9,8 @@ Fail-closed invariants under test:
 * A stored record keeps its spelling; the read-side alias table maps it for comparison only.
 * ``verification.attesting_providers`` is a required validated profile field; an unknown provider
   never attests, whatever a profile lists.
-* The registry composes ``local`` and ``claude``, refuses ``gemini`` (no adapter yet) by name and
-  never falls back from one family to another.
+* The registry composes ``local``, ``claude`` and ``gemini``, refuses a family without a factory by
+  name and never falls back from one family to another.
 
 CPU only, labelled doubles, no socket (``no_network``); nothing here is live evidence.
 """
@@ -21,7 +21,7 @@ import copy
 import hashlib
 import json
 from collections.abc import Mapping
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,6 +30,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction import vlm_providers
 from image_correction.config import (
     GenerationConceptSelectionSettings,
     RuntimeSettings,
@@ -64,6 +65,7 @@ from image_correction.vlm_providers import (
     UNAVAILABLE_CODE,
     VLM_PROVIDERS,
     ProviderBuild,
+    ProviderEntry,
     ProviderSetupError,
     provider_entry,
     provider_from_registry,
@@ -654,19 +656,24 @@ def test_the_439_and_451_stacks_resolve_to_the_primary_claude_arm_and_attest_not
 # --- the registry ------------------------------------------------------------------------------
 
 
-def test_the_registry_has_one_row_per_current_id_and_gemini_has_no_adapter_yet() -> None:
+def test_the_registry_has_one_row_per_current_id_and_each_has_a_factory() -> None:
     assert tuple(VLM_PROVIDERS) == PROVIDER_IDS
     assert [row.provider_id for row in VLM_PROVIDERS.values()] == list(PROVIDER_IDS)
     assert VLM_PROVIDERS["local"].cloud is False and VLM_PROVIDERS["local"].metered is False
     assert VLM_PROVIDERS["claude"].cloud is True and VLM_PROVIDERS["claude"].metered is True
     assert VLM_PROVIDERS["local"].factory is not None
     assert VLM_PROVIDERS["claude"].factory is not None
-    assert VLM_PROVIDERS["gemini"].factory is None
+    assert VLM_PROVIDERS["gemini"].factory is not None
     with pytest.raises(TypeError):
         VLM_PROVIDERS["x"] = VLM_PROVIDERS["local"]  # type: ignore[index]
 
 
-def test_the_registry_refuses_gemini_by_name_and_never_falls_back_to_another_family() -> None:
+def test_the_registry_refuses_a_family_without_a_factory_and_never_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = dict(VLM_PROVIDERS)
+    rows["gemini"] = ProviderEntry("gemini", cloud=True, metered=True, factory=None)
+    monkeypatch.setattr(vlm_providers, "VLM_PROVIDERS", MappingProxyType(rows))
     build = ProviderBuild(model_id="m", call_prefix="p")
     with pytest.raises(ProviderSetupError, match=UNAVAILABLE_CODE):
         provider_from_registry("gemini", SimpleNamespace(), build)

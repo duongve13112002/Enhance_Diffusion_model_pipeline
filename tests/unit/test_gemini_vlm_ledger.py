@@ -455,6 +455,7 @@ def test_a_job_outside_the_pre_registered_list_is_refused_before_anything_is_cou
             job_mode=MODE,
             original_sha256=unknown,
             usd_call=usd_call(),
+            role_cap=None,
         )
     with pytest.raises(GeminiVlmUnregisteredJobError):
         ledger.reserve(  # a registered digest under the other mode is another job
@@ -465,6 +466,7 @@ def test_a_job_outside_the_pre_registered_list_is_refused_before_anything_is_cou
             job_mode="edit",
             original_sha256=job_digest(0),
             usd_call=usd_call(),
+            role_cap=None,
         )
     with pytest.raises(GeminiVlmUnregisteredJobError):
         reserve(ledger, 7)  # job 7 is not among the two registered
@@ -498,6 +500,7 @@ def test_a_job_id_names_one_registered_job_so_it_cannot_dodge_its_cap_by_renamin
             job_mode=MODE,
             original_sha256=job_digest(1),
             usd_call=usd_call(),
+            role_cap=None,
         )
     # A new id for the SAME registered job still draws on that job's cap.
     ledger.reserve(
@@ -508,6 +511,7 @@ def test_a_job_id_names_one_registered_job_so_it_cannot_dodge_its_cap_by_renamin
         job_mode=MODE,
         original_sha256=job_digest(0),
         usd_call=usd_call(),
+        role_cap=None,
     )
     with pytest.raises(GeminiVlmBudgetExhaustedError):
         ledger.reserve(
@@ -518,6 +522,7 @@ def test_a_job_id_names_one_registered_job_so_it_cannot_dodge_its_cap_by_renamin
             job_mode=MODE,
             original_sha256=job_digest(0),
             usd_call=usd_call(),
+            role_cap=None,
         )
     assert ledger.counts() == {"reserved": 2}
 
@@ -550,6 +555,7 @@ def test_malformed_reservation_arguments_are_refused_before_any_row(
         "job_mode": MODE,
         "original_sha256": job_digest(0),
         "usd_call": usd_call(),
+        "role_cap": None,
         **bad,
     }
     call_id = arguments.pop("call_id")
@@ -632,6 +638,7 @@ def test_a_repeated_call_id_with_another_request_digest_or_stage_is_refused(
             job_mode=MODE,
             original_sha256=job_digest(0),
             usd_call=usd_call(),
+            role_cap=None,
         )
     with pytest.raises(GeminiVlmLedgerError):
         ledger.reserve(
@@ -642,6 +649,7 @@ def test_a_repeated_call_id_with_another_request_digest_or_stage_is_refused(
             job_mode="edit",
             original_sha256=job_digest(0),
             usd_call=usd_call(),
+            role_cap=None,
         )
 
 
@@ -1190,3 +1198,74 @@ def test_property_the_ledger_agrees_with_the_plain_model_on_every_reserve_settle
     for _, state in model.calls:
         counts[state] = counts.get(state, 0) + 1
     assert ledger.counts() == counts
+
+
+# ----------------------------------------------------------------------------- the role cap
+
+
+def test_the_role_cap_admits_exactly_cap_spend_calls_of_the_job_and_stage(
+    project_tmp: Path,
+) -> None:
+    ledger = build(project_tmp)
+
+    for index in range(2):
+        reserve(ledger, index, job=0, role_cap=2)
+    with pytest.raises(GeminiVlmBudgetExhaustedError):
+        reserve(ledger, 2, job=0, role_cap=2)
+    reserve(ledger, 3, job=1, role_cap=2)  # another job has its own role count
+
+    assert ledger.counts() == {"reserved": 3}
+    assert ledger.call_limits("gemini-vlm:0")["role"] == "2"
+
+
+def test_a_role_cap_of_zero_refuses_and_none_leaves_only_the_job_cap(project_tmp: Path) -> None:
+    ledger = build(project_tmp)
+
+    with pytest.raises(GeminiVlmBudgetExhaustedError):
+        reserve(ledger, 0, role_cap=0)
+    for index in range(4):  # the profile's job cap
+        reserve(ledger, index, job=5, role_cap=None)
+
+    assert ledger.counts() == {"reserved": 4}
+    assert ledger.call_limits("gemini-vlm:0")["role"] == "unlimited"
+
+
+def test_a_cancelled_reservation_gives_its_role_slot_back_a_spent_call_does_not(
+    project_tmp: Path,
+) -> None:
+    ledger = build(project_tmp)
+    first = reserve(ledger, 0, job=0, role_cap=1)
+    ledger.settle(first, "cancelled")
+
+    second = reserve(ledger, 1, job=0, role_cap=1)
+    run(ledger, second)
+
+    with pytest.raises(GeminiVlmBudgetExhaustedError):
+        reserve(ledger, 2, job=0, role_cap=1)
+
+
+@pytest.mark.parametrize("role_cap", [-1, True, 1.0, "2"])
+def test_an_invalid_role_cap_is_refused_before_anything_is_counted(
+    project_tmp: Path, role_cap: Any
+) -> None:
+    ledger = build(project_tmp)
+
+    with pytest.raises(GeminiVlmLedgerError):
+        reserve(ledger, 0, role_cap=role_cap)
+
+    assert ledger.counts() == {}
+
+
+def test_job_calls_counts_every_row_of_the_job_whatever_its_state(project_tmp: Path) -> None:
+    ledger = build(project_tmp)
+    assert ledger.job_calls("job-0") == 0
+
+    cancelled = reserve(ledger, 0, job=0)
+    ledger.settle(cancelled, "cancelled")
+    reserve(ledger, 1, job=0)
+    reserve(ledger, 2, job=1)
+
+    assert ledger.job_calls("job-0") == 2 and ledger.job_calls("job-1") == 1
+    assert ledger.job_calls("job-2") == 0
+    with pytest.raises(GeminiVlmLedgerError):
+        ledger.job_calls("bad id")

@@ -24,6 +24,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StrictBool,
+    StrictFloat,
     StrictInt,
     StrictStr,
     field_validator,
@@ -39,6 +40,9 @@ from image_correction.sqlite_driver import SqlitePolicy
 # shared ``ArmLimits``). Each adopting step (S1 to S6, decision 475) extends the tuple.
 GeminiVlmStage = Literal["concept_select"]
 GEMINI_VLM_STAGES: Final[tuple[GeminiVlmStage, ...]] = ("concept_select",)
+# Protocol-bound: the manifest job mode a stage's jobs are registered under (route A runs on
+# generation jobs). A stage that adopts the provider names its mode here.
+GEMINI_VLM_STAGE_MODES: Final[Mapping[str, str]] = {"concept_select": "generate"}
 # Protocol-bound shapes: a window label, the decision number, a calendar month and a model id.
 GEMINI_VLM_ARM_ID: Final = re.compile(r"[a-z0-9_-]{3,64}")
 GEMINI_VLM_DECISION: Final = re.compile(r"[0-9]{1,6}")
@@ -251,6 +255,17 @@ class GeminiVlmSettings(GeminiVlmModel):
     # Images leave the host only when this is true (decision 458), and then ``images`` is declared.
     send_images: StrictBool
     images: GeminiVlmImages | None
+    # Wire request (A2). Seconds one call may wait (the stage's deadline can shorten it), the
+    # largest reply accepted, the output-token cap, the thinking effort (``null``: the model's
+    # default), the bound on thinking tokens the USD guard prices beside ``max_output_tokens`` (the
+    # API bills thinking as output) and the sampling temperature (``null``: the API default).
+    timeout_seconds: StrictFloat = Field(gt=0.0)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_output_tokens: StrictInt = Field(ge=1)
+    thinking_level: Literal["minimal", "low", "medium", "high"] | None
+    thinking_tokens_upper: StrictInt = Field(ge=0)
+    # The API accepts 0 to 2 (the planner's bound for the same request field).
+    sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     max_calls_per_job: CallLimit
     max_calls_per_day: CallLimit
     max_calls_per_key_per_day: CallLimit
@@ -326,6 +341,7 @@ class GeminiVlmSettings(GeminiVlmModel):
 __all__ = [
     "GEMINI_VLM_DATA_BOUNDARY",
     "GEMINI_VLM_STAGES",
+    "GEMINI_VLM_STAGE_MODES",
     "GeminiUsdBudget",
     "GeminiUsdLongPromptTier",
     "GeminiUsdModelPrice",

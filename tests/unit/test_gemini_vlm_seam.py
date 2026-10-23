@@ -1,6 +1,7 @@
-"""R3-VLMN-R3 A1: the provider seam still refuses ``gemini`` and carries no image bytes in a repr.
+"""R3-VLMN-R3 A1/A2: the provider seam refuses an unconfigured ``gemini`` and carries no image bytes
+in a repr.
 
-CPU only. The provider families are labelled in-process doubles; no network, key or SDK is used.
+CPU only. The provider families are labelled in-process doubles; no network or key is used.
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ def test_a_request_carries_no_image_by_default() -> None:
 
 
 def spy_registry(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The registry with spy factories for the two real families; ``gemini`` keeps no factory."""
+    """The registry with spy factories for the two other families; ``gemini`` keeps its own."""
 
     called: list[str] = []
 
@@ -80,18 +81,39 @@ def spy_registry(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    "block", [None, SimpleNamespace(enabled=True), SimpleNamespace(enabled=False)]
+    ("block", "cloud"),
+    [
+        (None, True),
+        (SimpleNamespace(enabled=False), True),
+        (SimpleNamespace(enabled=True), False),
+        (SimpleNamespace(enabled=True), True),  # no gemini stage named by the build
+    ],
 )
-def test_the_registry_refuses_gemini_with_or_without_a_block_and_calls_no_other_family(
-    monkeypatch: pytest.MonkeyPatch, block: object
+def test_the_registry_refuses_gemini_without_an_enabled_block_and_calls_no_other_family(
+    monkeypatch: pytest.MonkeyPatch, block: object, cloud: bool
 ) -> None:
     called = spy_registry(monkeypatch)
-    resolved = SimpleNamespace(settings=SimpleNamespace(gemini_vlm=block, claude=object()))
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(
+            gemini_vlm=block, claude=object(), policy=SimpleNamespace(allow_cloud=cloud)
+        )
+    )
 
-    with pytest.raises(ProviderSetupError, match=UNAVAILABLE_CODE):
+    with pytest.raises(ProviderSetupError, match="vlm_gemini_not_enabled"):
         provider_from_registry("gemini", resolved, ProviderBuild(model_id="m", call_prefix="p"))
 
     assert called == []
+
+
+def test_a_family_without_a_factory_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = dict(VLM_PROVIDERS)
+    rows["gemini"] = ProviderEntry("gemini", cloud=True, metered=True, factory=None)
+    monkeypatch.setattr(vlm_providers, "VLM_PROVIDERS", MappingProxyType(rows))
+
+    with pytest.raises(ProviderSetupError, match=UNAVAILABLE_CODE):
+        provider_from_registry(
+            "gemini", SimpleNamespace(), ProviderBuild(model_id="m", call_prefix="p")
+        )
 
 
 def test_the_spy_registry_does_reach_the_real_families_so_the_refusal_above_is_not_vacuous(
@@ -106,10 +128,11 @@ def test_the_spy_registry_does_reach_the_real_families_so_the_refusal_above_is_n
     assert called == ["local", "claude"]
 
 
-def test_the_gemini_row_is_cloud_metered_and_still_without_a_factory() -> None:
+def test_the_gemini_row_is_cloud_metered_and_has_the_lazy_factory() -> None:
     row = VLM_PROVIDERS["gemini"]
 
-    assert (row.cloud, row.metered, row.factory) == (True, True, None)
+    assert (row.cloud, row.metered) == (True, True)
+    assert row.factory is vlm_providers._gemini_factory
 
 
 def complete(provider: Any, request: ProviderRequest) -> Any:
