@@ -62,9 +62,7 @@ from image_correction.concept_selection_schema import (
     CONTEXT_SENT,
     CONTEXT_UNAVAILABLE,
     CONTEXT_UNAVAILABLE_KEYWORD_ONLY,
-    CURRENT_RECORD_VERSION,
     EVIDENCE_CLASS,
-    EVIDENCE_CLASS_LOCAL,
     JOB_CAP,
     JOB_NOT_REGISTERED,
     LEDGER_REFUSED,
@@ -82,19 +80,21 @@ from image_correction.concept_selection_schema import (
     POOL_FAILED,
     POOL_TOO_LARGE,
     POOL_UNAVAILABLE,
+    PROVIDER_CLAUDE,
     PROVIDER_ERROR,
     PROVIDER_TIMEOUT,
     REPLY_INVALID,
     REPLY_UNCLASSIFIED,
     RESUMED_JOB,
-    ROUTE_LOCAL,
-    ROUTE_PRIMARY_CLOUD,
     SETUP_REFUSED,
     STAGE_ERROR,
     STAGE_OVERRUN,
     STAGE_TIMEOUT,
     USD_BUDGET_EXHAUSTED,
     WINDOW_EXHAUSTED,
+    evidence_class_of,
+    record_version_of,
+    route_of,
 )
 from image_correction.contracts import CONCEPT_SELECTION_REPAIR_CALLS
 from image_correction.prompt_segments import PromptSegment
@@ -277,9 +277,9 @@ class ConceptSelectionJobRecord:
         local = self.vlm_stage is not None
         record: dict[str, Any] = {
             "label": self.label,
-            "evidence_class": EVIDENCE_CLASS_LOCAL if local else EVIDENCE_CLASS,
+            "evidence_class": evidence_class_of(self.provider_id),
             "qwen_2b_evidence": False,
-            "route": ROUTE_LOCAL if local else ROUTE_PRIMARY_CLOUD,
+            "route": route_of(self.provider_id),
             "provider_id": self.provider_id,
             "model_id": self.model_id,
             "arm_id": self.arm_id,
@@ -295,7 +295,7 @@ class ConceptSelectionJobRecord:
             "calls_ok": self.calls_ok,
             "ledger_calls": self.ledger_calls,
             "keywords": [item.as_record() for item in self.keywords],
-            "record_version": CURRENT_RECORD_VERSION,
+            "record_version": record_version_of(self.provider_id),
             "order_policy": self.order_policy,
             "context_mode": self.context_mode,
             "context_max_characters": self.context_max_characters,
@@ -719,6 +719,9 @@ class ConceptSelectionStage:
                 code or REPLY_UNCLASSIFIED, text, settings.reply_excerpt_bytes, echo
             )
 
+        # Only the Claude arm keeps run 439's ``claude_*`` failure codes; every other provider
+        # (local or Gemini) reports the neutral ``provider_*`` ones.
+        claude = self._provider.provider_id == PROVIDER_CLAUDE
         row.calls += 1
         record.calls_dispatched += 1
         sent = True
@@ -740,7 +743,7 @@ class ConceptSelectionStage:
                 seen=seen,
             )
         except PlannerProviderError as error:
-            row.outcome, sent = _classify(error, metered=self._provider.metered)
+            row.outcome, sent = _classify(error, claude=claude)
             row.reply_sha256 = error.response_sha256
             if row.outcome == REPLY_INVALID:
                 note_failure(_provider_code(error, seen, rejected), seen.text)
@@ -750,7 +753,7 @@ class ConceptSelectionStage:
             # A ledger failure may follow a reservation, so it counts as a call (never undercounts).
             row.outcome = LEDGER_REFUSED
         except TimeoutError:
-            row.outcome = CLAUDE_TIMEOUT
+            row.outcome = CLAUDE_TIMEOUT if claude else PROVIDER_TIMEOUT
         except asyncio.CancelledError:
             # The call was dispatched and may be reserved: it stays counted, and the cut-off says
             # so instead of leaving the keyword at ``not_attempted``.
@@ -798,11 +801,12 @@ def _provider_code(
     return None
 
 
-def _classify(error: PlannerProviderError, *, metered: bool) -> tuple[str, bool]:
+def _classify(error: PlannerProviderError, *, claude: bool) -> tuple[str, bool]:
     """The closed outcome of a failed call and whether the provider admitted (sent) it.
 
-    The metered Claude arm keeps its ``claude_*`` codes (run 439's vocabulary); any other provider
-    reports the neutral ``provider_*`` ones, so a local failure is never named after a cloud one.
+    The Claude arm keeps its ``claude_*`` codes (run 439's vocabulary); any other provider (local
+    or Gemini) reports the neutral ``provider_*`` ones, so a failure is never named after another
+    family.
     """
 
     refused = (
@@ -815,12 +819,12 @@ def _classify(error: PlannerProviderError, *, metered: bool) -> tuple[str, bool]
         return refused, False
     outcome = error.outcome
     if outcome is PlannerAttemptOutcome.SAFETY_BLOCKED:
-        return (CLAUDE_REFUSAL if metered else PROVIDER_ERROR), True
+        return (CLAUDE_REFUSAL if claude else PROVIDER_ERROR), True
     if outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED:
-        return (CLAUDE_TIMEOUT if metered else PROVIDER_TIMEOUT), True
+        return (CLAUDE_TIMEOUT if claude else PROVIDER_TIMEOUT), True
     if outcome is PlannerAttemptOutcome.RESPONSE_FAILURE:
         return REPLY_INVALID, True
-    return (CLAUDE_ERROR if metered else PROVIDER_ERROR), True
+    return (CLAUDE_ERROR if claude else PROVIDER_ERROR), True
 
 
 def mark_unbound(record: ConceptSelectionJobRecord, detail: str) -> None:

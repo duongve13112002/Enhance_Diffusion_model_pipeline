@@ -9,8 +9,8 @@ Fail-closed invariants under test:
 * A stored record keeps its spelling; the read-side alias table maps it for comparison only.
 * ``verification.attesting_providers`` is a required validated profile field; an unknown provider
   never attests, whatever a profile lists.
-* The registry composes ``local`` and ``claude``, refuses ``gemini`` (no adapter yet) by name and
-  never falls back from one family to another.
+* The registry composes ``local``, ``claude`` and ``gemini``, refuses a family without a factory by
+  name and never falls back from one family to another.
 
 CPU only, labelled doubles, no socket (``no_network``); nothing here is live evidence.
 """
@@ -21,7 +21,7 @@ import copy
 import hashlib
 import json
 from collections.abc import Mapping
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,6 +30,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction import vlm_providers
 from image_correction.config import (
     GenerationConceptSelectionSettings,
     RuntimeSettings,
@@ -64,6 +65,7 @@ from image_correction.vlm_providers import (
     UNAVAILABLE_CODE,
     VLM_PROVIDERS,
     ProviderBuild,
+    ProviderEntry,
     ProviderSetupError,
     provider_entry,
     provider_from_registry,
@@ -371,14 +373,19 @@ def test_the_route_a_block_takes_the_two_current_ids_and_refuses_the_retired_one
             GenerationConceptSelectionSettings.model_validate(
                 {**route_a_block(), "provider_id": retired}
             )
-    # ``gemini`` is in the registry vocabulary but route A has no Gemini provider yet (S2): the
-    # refusal must name the route-A vocabulary, not fail for an unrelated reason.
-    with pytest.raises(
-        ValidationError,
-        match=r"concept_selection\.provider_id must be one of \('claude', 'local'\)",
-    ):
+    # ``gemini`` is a route-A provider since R3-VLMN-R3 A3: the Claude block's label does not fit
+    # it, so it is refused for the label (the cross-field rules: test_gemini_route_a_config).
+    with pytest.raises(ValidationError, match="label must be experimental_gemini_route_a"):
         GenerationConceptSelectionSettings.model_validate(
             {**route_a_block(), "provider_id": "gemini"}
+        )
+    # A provider outside the route-A vocabulary names that vocabulary.
+    with pytest.raises(
+        ValidationError,
+        match=r"concept_selection\.provider_id must be one of \('local', 'claude', 'gemini'\)",
+    ):
+        GenerationConceptSelectionSettings.model_validate(
+            {**route_a_block(), "provider_id": "openai"}
         )
 
 
@@ -577,15 +584,27 @@ POST_R1_DIGESTS = {
 # digests below are recomputed with this test's own procedure and reproduce POST_R1_DIGESTS
 # after the leaves above are removed and the two caps are set back to 1 (a disabled
 # correction.object_fit block is omitted from the identity payload, so it is not a cause).
+# R3-VLMN-R3 A4 (decision 479): the six dev digests below also carry dev.yaml's diagnostic bound
+# 20000000 (was 20971520); the test restores the old value before the POST_R1 comparison. The
+# digests before were dev+bare 52a50006..., arm412 cbb1e367..., base439 3ed6a6cb..., pc_r1
+# c15e68a6..., pc_r2 455c2d0d..., local 55862eb0....
+# R3-VLMN-R3 A4 follow-up (decision 479): all eight below also carry the required
+# ``trust_env: false`` of the editor.gemini, requirement_planner.gemini_fallback and
+# vlm_diagnostic blocks (the test pops it before the POST_R1 comparison). The digests before were
+# dev+bare c60b4041..., arm412
+# 3dc654cf..., base439 2b141b29..., pc_r1 228e05c7..., pc_r2 3fed084c..., local bb623b64...,
+# linux-h200+bare 7409ad32..., arm412 fc8980db....
+# Integration merge 2026-10-23 (decision 488), second round: recomputed with this test's own
+# procedure on the merged tree (all vlmn keys above are removed by the test before it compares).
 MERGED_DIGESTS = {
-    "dev+bare": "842a0cc37aeb6c240696ea769375c8e2e9c00bd6013d94e967ff1fd9c76ff5cd",
-    "dev+arm412": "31a79589999f7bb3539f6055c5f5e8091f70c4c71e43ac69ec279156714d5f26",
-    "dev+base439": "7ae1f924adaea1cdce690d31e7838bca391f4990417eaf31cf360c42782e0d68",
-    "dev+pc_r1": "233e2f06f53133a254048cbc88f0609a154efef5b56529323e5245450f670c1a",
-    "dev+pc_r2": "f684658829a192bda69ba4977cbfc299dc8c4c8748ec7c9beeddea4ef50e1048",
-    "dev+local": "906529581306f942712a87794a881e4d7ab65118b5e3f4a53eb9cf9080458937",
-    "linux-h200+bare": "e9763611e1d54450fc660f3455b7cbac7ea29c2d70891eb6e582948888e69492",
-    "linux-h200+arm412": "b0cc3c9148fd9a8f8be50bd74a001957eab75d049df0ffaea80e0703d77c5f91",
+    "dev+bare": "bddd5d7323e4f120d1b8aed1d83fbef4b4fef891a4864835db45d2e3f92c66db",
+    "dev+arm412": "e758c004d84e476d05fa396f4c6fc047d073adea6d1652de2a82eaacb300c4c8",
+    "dev+base439": "2777a75886827809913cbd26ec4dd8a132cc1346b2d1ec28b5401dfdb389da92",
+    "dev+pc_r1": "4474877a9e5820f18fd3a692bb5c643db04cdd7de1165d8deeab389b8c8d9f01",
+    "dev+pc_r2": "41af1c6a7119c764d39f03636b360bbb12b65c79e52e1ca4c54322fc596d5e56",
+    "dev+local": "28409984c83da477f32d222e5a4be9ec60b6e4418ec273bbeff6bda5e4b39c70",
+    "linux-h200+bare": "0e32c701f47d39bf0c8d760d5a05b5dc7a3e4a52bd7d66a15af4a452daa38f92",
+    "linux-h200+arm412": "d12d0d84407c63e4437836fcb85a9c6a41f71358c78b026ecad0f8b154f81e34",
 }
 
 
@@ -648,6 +667,21 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     if pipeline is not None:
         assert pipeline["correction"]["max_extra_vlm_calls"] == 3
         pipeline["correction"]["max_extra_vlm_calls"] = 1
+    # R3-VLMN-R3 A4 (decision 479): dev.yaml's diagnostic inline bound moved 20971520 -> 20000000
+    # (the API's "20MB" read as decimal); it is the only other key on top of the R1 digests.
+    diagnostic = payload.get("vlm_diagnostic")
+    if diagnostic is not None:
+        assert diagnostic["max_total_image_bytes"] == 20_000_000
+        diagnostic["max_total_image_bytes"] = 20_971_520
+    # Decision 479 (follow-up): the required ``trust_env`` of the Gemini editor, planner fallback
+    # and diagnostic blocks is the other key on top of the R1 digests (value false everywhere).
+    for block in (
+        (payload.get("editor") or {}).get("gemini"),
+        (payload.get("requirement_planner") or {}).get("gemini_fallback"),
+        diagnostic,
+    ):
+        if block is not None:
+            assert block.pop("trust_env") is False
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.
@@ -682,19 +716,24 @@ def test_the_439_and_451_stacks_resolve_to_the_primary_claude_arm_and_attest_not
 # --- the registry ------------------------------------------------------------------------------
 
 
-def test_the_registry_has_one_row_per_current_id_and_gemini_has_no_adapter_yet() -> None:
+def test_the_registry_has_one_row_per_current_id_and_each_has_a_factory() -> None:
     assert tuple(VLM_PROVIDERS) == PROVIDER_IDS
     assert [row.provider_id for row in VLM_PROVIDERS.values()] == list(PROVIDER_IDS)
     assert VLM_PROVIDERS["local"].cloud is False and VLM_PROVIDERS["local"].metered is False
     assert VLM_PROVIDERS["claude"].cloud is True and VLM_PROVIDERS["claude"].metered is True
     assert VLM_PROVIDERS["local"].factory is not None
     assert VLM_PROVIDERS["claude"].factory is not None
-    assert VLM_PROVIDERS["gemini"].factory is None
+    assert VLM_PROVIDERS["gemini"].factory is not None
     with pytest.raises(TypeError):
         VLM_PROVIDERS["x"] = VLM_PROVIDERS["local"]  # type: ignore[index]
 
 
-def test_the_registry_refuses_gemini_by_name_and_never_falls_back_to_another_family() -> None:
+def test_the_registry_refuses_a_family_without_a_factory_and_never_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = dict(VLM_PROVIDERS)
+    rows["gemini"] = ProviderEntry("gemini", cloud=True, metered=True, factory=None)
+    monkeypatch.setattr(vlm_providers, "VLM_PROVIDERS", MappingProxyType(rows))
     build = ProviderBuild(model_id="m", call_prefix="p")
     with pytest.raises(ProviderSetupError, match=UNAVAILABLE_CODE):
         provider_from_registry("gemini", SimpleNamespace(), build)

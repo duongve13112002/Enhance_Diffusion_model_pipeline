@@ -40,28 +40,28 @@ PROFILES = sorted(
 # the key-level diff against the object-fit parent shows the cap keys alone, so these are the
 # golden pins of the merged tree.
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "842a0cc37aeb6c240696ea769375c8e2e9c00bd6013d94e967ff1fd9c76ff5cd",
-    "configs/linux-h200.yaml": "e9763611e1d54450fc660f3455b7cbac7ea29c2d70891eb6e582948888e69492",
+    "configs/dev.yaml": "bddd5d7323e4f120d1b8aed1d83fbef4b4fef891a4864835db45d2e3f92c66db",
+    "configs/linux-h200.yaml": "0e32c701f47d39bf0c8d760d5a05b5dc7a3e4a52bd7d66a15af4a452daa38f92",
     "configs/services/correction.example.yaml": (
-        "b8291a766d475c69464ef977eb4e1ae5b5d918dec25d5769122b02abdf00b531"
+        "2ce014a3c578363236b82b4fa108c21a96173ec36d473e431a5b38e2011fa5aa"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "6db3c374c49112035d9657252737e79b203a731f468e6566f0e2a751d6f50eef"
+        "04dcfcbcc0e1d351ac553dbb93f5c9d12882546503fb638daeba7dfe7766c6b4"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "149b63248f5a42b753044d1eb0e9209e255c09d75d5a830da63f928da0e3d11d"
+        "5d0500a66f98a85d1c96962bea0d50c7394c0a21e6c9a0f764d1b65a40d780af"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "bb6340347701c712e8ee7eaf0941a578ea69bb7f5f3e3b2ece8b7190b0eaf716"
+        "10b5f77045edc45b608e85a432c4dd72ca20c69dbf44edec8dc0ef17c660bb3a"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "62e9e8fbdc1f6d06901a48c888c08364301bb05d3adf674898d69fcf3979bd6f"
+        "bdc19fd866dbbfbeb9a7127f1797d0d71bb392682646297f3dbad12a7e79a61a"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "6f82311d216c1b439cc6c57221d583a19dd75ce2bee5aba8233c87c9d57343f9"
+        "3354d51a317061f16160cdc55fd19b4dffb313033a28502596ead0116199d129"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "4a5868b247434822e4d251890b08d58b6ee223a99fee91f624a67e2cd31feee3"
+        "c86ffcecd241cf1d500500243e31bf16fc1e2da4cb79609e264a565d609c7aaa"
     ),
 }
 OFF = {"enabled": False, "factor": None, "per_side_cap_px": None, "keep_aspect": None}

@@ -266,6 +266,26 @@ def test_installed_sdk_surface_and_single_attempt_policy_match_transport() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("value", [False, True])
+async def test_the_profile_trust_env_reaches_both_transport_argument_dictionaries(
+    value: bool,
+) -> None:
+    work, prompt = fallback_prompt()
+    transport, factory, _ = provider(
+        FakeModels(response()),
+        settings=make_gemini_planner_settings(
+            response_format_mode="provider_json_schema", max_output_tokens=8192, trust_env=value
+        ),
+    )
+
+    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
+
+    (options,) = factory.http_options
+    assert options.client_args == {"follow_redirects": False, "trust_env": value}
+    assert options.async_client_args == {"follow_redirects": False, "trust_env": value}
+
+
+@pytest.mark.asyncio
 async def test_async_generate_content_uses_inline_source_schema_system_text_and_cleanup() -> None:
     work, prompt = fallback_prompt()
     transport, factory, loader = provider(FakeModels(response()))

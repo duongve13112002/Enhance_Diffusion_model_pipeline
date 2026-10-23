@@ -14,7 +14,6 @@ import re
 from contextlib import suppress
 from typing import Any, Literal, Protocol, cast
 
-from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
@@ -23,12 +22,14 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
     field_validator,
 )
 
+from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_models import (
     GEMINI_REVIEWED_MODELS,
     GeminiModelKind,
@@ -107,6 +108,8 @@ class GeminiFlashLitePlannerSettings(BaseModel):
     sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     max_output_tokens: StrictInt = Field(ge=1)
+    # Decision 479: the profile's ``trust_env`` (proxy and CA environment variables), no default.
+    trust_env: StrictBool
 
     @field_validator("model_id")
     @classmethod
@@ -179,7 +182,9 @@ class GeminiFlashLitePlannerProvider:
         self._position = position
         self._secret_loader = secret_loader
         self.descriptor = descriptor
-        self._client_factory = client_factory or cast(GeminiClientFactory, genai.Client)
+        self._client_factory = client_factory or cast(
+            GeminiClientFactory, pinned_gemini_client_from_options
+        )
 
     def __repr__(self) -> str:
         return (
@@ -216,7 +221,7 @@ class GeminiFlashLitePlannerProvider:
         client: _GeminiClient | None = None
         try:
             loaded = self._secret_loader.load(self._settings.secret_path)
-            http_options = _http_options(effective_timeout)
+            http_options = _http_options(effective_timeout, trust_env=self._settings.trust_env)
             client = self._client_factory(api_key=loaded.value, http_options=http_options)
             response = await asyncio.wait_for(
                 client.aio.models.generate_content(
@@ -441,16 +446,17 @@ def _project_provider_json_schema(
     return projected
 
 
-def _http_options(timeout_seconds: float) -> types.HttpOptions:
-    """Return the inspected SDK's explicit single-attempt transport policy."""
+def _http_options(timeout_seconds: float, *, trust_env: bool) -> types.HttpOptions:
+    """Return the inspected SDK's explicit single-attempt transport policy; ``trust_env`` is the
+    profile value (decision 479) the pinned client reads back from both argument dicts."""
 
     return types.HttpOptions(
         timeout=int(bounded_wait(timeout_seconds) * 1000),
         # In google-genai 2.23.0, retry_args() maps attempts=1 to
         # tenacity.stop_after_attempt(1), including for retryable statuses.
         retry_options=types.HttpRetryOptions(attempts=1),
-        client_args={"follow_redirects": False},
-        async_client_args={"follow_redirects": False},
+        client_args={"follow_redirects": False, "trust_env": trust_env},
+        async_client_args={"follow_redirects": False, "trust_env": trust_env},
     )
 
 

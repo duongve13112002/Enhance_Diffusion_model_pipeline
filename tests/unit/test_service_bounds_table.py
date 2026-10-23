@@ -474,6 +474,13 @@ VALIDATED_BY_A_BEFORE_VALIDATOR = {
     ),
     "image_correction.claude_settings.ClaudeUsdModelPrice": ("us_inference_multiplier",),
     "image_correction.claude_settings.ClaudeUsdBudget": ("monthly_credit_usd",),
+    "image_correction.gemini_vlm_settings.GeminiUsdTier": ("input", "cached_input", "output"),
+    "image_correction.gemini_vlm_settings.GeminiUsdLongPromptTier": (
+        "input",
+        "cached_input",
+        "output",
+    ),
+    "image_correction.gemini_vlm_settings.GeminiUsdBudget": ("monthly_credit_usd",),
     "image_correction.wp8_grounding.KeptObject": ("box",),
     "image_correction.wp8_grounding.GroundingAnnotation": (
         "anchor_host_box",
@@ -592,14 +599,17 @@ def test_an_allowlisted_field_is_still_flagged_by_the_field_level_check() -> Non
 
 
 def test_the_before_validators_behind_the_allowlist_refuse_bool_and_non_finite_numbers() -> None:
-    from image_correction import claude_settings, wp8_grounding
+    from image_correction import claude_settings, gemini_vlm_settings, wp8_grounding
 
     for value in (True, False, math.inf, -math.inf, math.nan, "1", None):
         with pytest.raises(ValueError):
             claude_settings._usd_amount(value)
         with pytest.raises(ValueError):
+            gemini_vlm_settings._usd_amount(value)
+        with pytest.raises(ValueError):
             wp8_grounding._box((value, 0.0, 0.5, 0.5))
     assert claude_settings._usd_amount(1) == 1.0
+    assert gemini_vlm_settings._usd_amount(1) == 1.0
 
 
 def test_the_sweep_catches_float_fields_that_the_timeout_name_regex_misses() -> None:

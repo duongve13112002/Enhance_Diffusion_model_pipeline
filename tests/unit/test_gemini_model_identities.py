@@ -103,6 +103,7 @@ def test_the_adapters_refuse_a_model_of_the_wrong_kind_or_size() -> None:
         "max_output_pixels": 1024,
         "max_total_input_bytes": 4096,
         "max_safe_transport_attempts": 1,
+        "trust_env": False,
     }
     GeminiEditorSettings.model_validate(editor)
     for update in ({"model_id": TEXT_MODEL}, {"output_resolution": 2048}):
@@ -116,6 +117,7 @@ def test_the_adapters_refuse_a_model_of_the_wrong_kind_or_size() -> None:
         "sampling_temperature": None,
         "response_format_mode": "prompt_only",
         "max_output_tokens": 256,
+        "trust_env": False,
     }
     GeminiFlashLitePlannerSettings.model_validate(planner)
     with pytest.raises(ValidationError):
@@ -137,7 +139,15 @@ def test_every_reviewed_model_row_is_internally_consistent() -> None:
         if row.kind is GeminiModelKind.IMAGE:
             assert row.supported_output_resolutions and row.max_input_images >= 1
         else:
-            assert not row.supported_output_resolutions and row.max_input_images == 0
+            # The text VLM reads images too (decision 475): 3600 is the documented request count.
+            assert not row.supported_output_resolutions and row.max_input_images == 3600
+
+
+def test_reviewed_model_image_capacity() -> None:
+    """The VLM adapter bounds a call by the reviewed capacity, so the table pins both rows."""
+
+    assert GEMINI_REVIEWED_MODELS[TEXT_MODEL].max_input_images == 3600
+    assert GEMINI_REVIEWED_MODELS[IMAGE_MODEL].max_input_images == 14
 
 
 @settings(max_examples=60, deadline=None)

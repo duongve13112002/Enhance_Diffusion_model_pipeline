@@ -298,7 +298,7 @@ def test_paid_call_cap_is_required_and_has_no_source_ceiling() -> None:
         ("thinking_level", "off"),
         ("response_format_mode", "json_object"),
         ("sampling_temperature", 2.5),
-        ("max_total_image_bytes", 20 * 1024 * 1024 + 1),
+        ("max_total_image_bytes", 20_000_000 + 1),
         ("max_response_bytes", 0),
         ("request_timeout_seconds", 0.0),
         ("request_timeout_seconds", float("nan")),

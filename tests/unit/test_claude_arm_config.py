@@ -14,16 +14,19 @@ non-integer is refused, and no source table caps it.
 
 from __future__ import annotations
 
+import ast
 import copy
 import hashlib
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
+from image_correction import vlm_arm as vlm_arm_module
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_call_ledger import (
     ClaudeArmAdmission,
@@ -222,6 +225,30 @@ def _settings(
             enabled=diagnostic, provider="gemini_developer_api", model="gemini-x"
         ),
         placement_planning=SimpleNamespace(enabled=placement),
+        generation_pipeline=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "extra"),
+    [("gemini", [("concept_select", "gemini", "gemini-x")]), ("claude", []), ("local", [])],
+)
+def test_only_a_gemini_route_a_adds_a_role_row(provider_id: str, extra: list[Any]) -> None:
+    from types import SimpleNamespace
+
+    settings = _settings()
+    selection = SimpleNamespace(provider_id=provider_id, model_id="gemini-x")
+    settings.generation_pipeline = SimpleNamespace(
+        retrieval=SimpleNamespace(concept_selection=selection)
+    )
+
+    roles = vlm_arm_from_settings(settings).roles
+
+    assert [row for row in roles if row[0] == "concept_select"] == extra
+    # The merged-call arm label and the other rows do not move.
+    assert vlm_arm_from_settings(_settings()).arm == vlm_arm_from_settings(settings).arm
+    assert [row for row in roles if row[0] != "concept_select"] == list(
+        vlm_arm_from_settings(_settings()).roles
     )
 
 
@@ -762,3 +789,40 @@ def test_the_loader_reads_only_below_configs(project_tmp: Path) -> None:
     outside["escalation"]["primary_vlm_arm"]["job_manifest_path"] = "./runs/jobs.json"
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(outside)
+
+
+def settings_attributes_read_by_the_arm_table() -> set[str]:
+    source = Path(vlm_arm_module.__file__).read_text(encoding="utf-8")
+    function = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef) and node.name == "vlm_arm_from_settings"
+    )
+    return {
+        node.attr
+        for node in ast.walk(function)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "settings"
+    }
+
+
+def test_the_arm_table_reads_only_declared_settings_fields() -> None:
+    """A3 regression class (the wp13 runner double lacked ``generation_pipeline``): production may
+    read any ``RuntimeSettings`` field, because a loaded profile always carries it (``None`` when
+    the block is off); a test double standing in for the settings must then carry every one."""
+
+    read = settings_attributes_read_by_the_arm_table()
+
+    assert "generation_pipeline" in read
+    assert read <= set(RuntimeSettings.model_fields)
+
+
+def test_a_namespace_with_every_attribute_the_table_reads_gives_the_same_arm() -> None:
+    real = RuntimeSettings.model_validate(overlaid())
+    double = SimpleNamespace(
+        **{name: getattr(real, name) for name in settings_attributes_read_by_the_arm_table()}
+    )
+
+    expected = vlm_arm_from_settings(real).as_record()
+    assert vlm_arm_from_settings(double).as_record() == expected  # type: ignore[arg-type]

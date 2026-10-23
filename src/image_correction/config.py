@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import ipaddress
 import math
+import os
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
@@ -83,6 +84,8 @@ from .gemini_models import (
     require_output_resolution,
     require_reviewed_gemini_model,
 )
+from .gemini_vlm_manifest import load_gemini_job_manifest
+from .gemini_vlm_settings import GeminiVlmSettings
 from .generation_registry import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
 )
@@ -165,6 +168,7 @@ from .vlm_identity import (
 from .vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 from .vlm_provider_ids import (
     PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
     PROVIDER_LOCAL,
     UNKNOWN_ATTESTER_CODE,
     UNKNOWN_ID_CODE,
@@ -2463,6 +2467,11 @@ class GeminiEditorSettings(FrozenConfigModel):
     # SDK-internal retries stay off (they are not countable before dispatch). Artifact-bound: the
     # SQLite INTEGER storage limit of the ledger count, not a deployment ceiling.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar. False
+    # ignores them and pins the certifi CA bundle; true applies them (a proxy or custom CA can see
+    # the traffic). Required, no default; the Google origin pin and the redirect refusal hold for
+    # both (configs/README.md, "How to use a proxy").
+    trust_env: StrictBool
 
     @model_validator(mode="before")
     @classmethod
@@ -4906,6 +4915,9 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     # Sent as ``max_output_tokens`` (thinking included); a cut reply is a response failure.
     max_output_tokens: StrictInt = Field(ge=1)
+    # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar (see
+    # ``GeminiEditorSettings.trust_env``). Required, no default.
+    trust_env: StrictBool
 
     @model_validator(mode="before")
     @classmethod
@@ -5122,8 +5134,9 @@ class RequirementPlannerSettings(SqliteSettings):
         return self
 
 
-# Protocol-bound: the Gemini Developer API limit for one request with inline data.
-GEMINI_INLINE_REQUEST_BYTE_LIMIT = 20 * 1024 * 1024
+# Protocol-bound: the Gemini Developer API limit for one request with inline data. Google writes
+# "20MB" without saying MB or MiB, so the stricter reading (decimal, 20,000,000 bytes) fails closed.
+GEMINI_INLINE_REQUEST_BYTE_LIMIT = 20_000_000
 VlmDiagnosticStageProvider = Literal["configured_vision", "gemini_diagnostic"]
 # Protocol-bound: the VLM stages a diagnostic arm can serve, in pipeline order.
 VLM_DIAGNOSTIC_STAGES: tuple[VlmStageRole, ...] = ("planner", "audit", "verification")
@@ -5192,6 +5205,9 @@ class VlmDiagnosticSettings(SqliteSettings):
     max_total_image_bytes: StrictInt = Field(ge=1, le=GEMINI_INLINE_REQUEST_BYTE_LIMIT)
     sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
+    # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar (see
+    # ``GeminiEditorSettings.trust_env``). Required, no default.
+    trust_env: StrictBool
     evidence_directory: str = Field(min_length=1, max_length=512)
     stage_routes: VlmDiagnosticStageProviders
 
@@ -8191,11 +8207,13 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
 
     ``label`` names the evidence class written to the job record and the report and must equal the
     class of ``provider_id`` (``experimental_claude_route_a`` for ``claude``,
-    ``experimental_local_route_a`` for ``local``); the arm is a labelled arm and is never Qwen
-    2B evidence. ``provider_id``, ``model_id``, ``arm_role``
-    and ``window_key`` must equal the Claude profile's escalation model, the arm role of the
-    stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
-    (``RuntimeSettings.validate_claude_boundary``). ``max_calls_per_job`` bounds the route-A calls
+    ``experimental_local_route_a`` for ``local``, ``experimental_gemini_route_a`` for ``gemini``);
+    the arm is a labelled arm and is never Qwen 2B evidence. For ``claude``, ``provider_id``,
+    ``model_id``, ``arm_role`` and ``window_key`` must equal the Claude profile's escalation model,
+    the arm role of the stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
+    (``RuntimeSettings.validate_claude_boundary``); for ``gemini`` they must equal the profile's
+    ``gemini_vlm`` model, the stage ``concept_select`` and its ``window.authorizing_decision``
+    (``RuntimeSettings._validate_gemini_selection``). ``max_calls_per_job`` bounds the route-A calls
     of one job (the ledger enforces it again as a role cap). ``max_pool_candidates`` is the
     largest pool the stage accepts; ``stage_seconds`` bounds the whole stage per job, and
     ``call_timeout_seconds`` / ``pool_timeout_seconds`` one Claude call / one pool request.
@@ -8285,21 +8303,19 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
         from image_correction.concept_selection_schema import (
             CONTEXT_MODES,
             CONTEXT_NONE,
-            EVIDENCE_CLASS,
-            EVIDENCE_CLASS_LOCAL,
+            GEMINI_CONCEPT_STAGE,
             LOCAL_VLM_STAGES,
             MISSING_CONTEXT_POLICIES,
             ORDER_POLICIES,
             PROVIDERS,
+            evidence_class_of,
         )
 
         if self.provider_id not in PROVIDERS:
             raise ValueError(f"generation concept_selection.provider_id must be one of {PROVIDERS}")
         # The label is the evidence class of the provider, so a local block can never carry the
         # metered arm's label (or the reverse) into a job record or a report.
-        evidence_class = (
-            EVIDENCE_CLASS if self.provider_id == PROVIDER_CLAUDE else EVIDENCE_CLASS_LOCAL
-        )
+        evidence_class = evidence_class_of(self.provider_id)
         if self.label != evidence_class:
             raise ValueError(
                 f"generation concept_selection.label must be {evidence_class} for provider "
@@ -8325,6 +8341,17 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             raise ValueError(
                 "generation concept_selection with provider local needs vlm_stage "
                 f"(one of {LOCAL_VLM_STAGES}) and arm_role and window_key null"
+            )
+        elif self.provider_id == PROVIDER_GEMINI and (
+            self.arm_role != GEMINI_CONCEPT_STAGE
+            or self.window_key is None
+            or self.vlm_stage is not None
+        ):
+            # Decisions 454/456: the window is the profile's ``gemini_vlm.window`` (checked against
+            # it in ``RuntimeSettings``); the stage the call books under is the fixed route-A one.
+            raise ValueError(
+                "generation concept_selection with provider gemini needs arm_role "
+                f"{GEMINI_CONCEPT_STAGE}, a window_key and vlm_stage null"
             )
         try:
             prompt, _ = resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
@@ -10125,6 +10152,12 @@ class RuntimeSettings(FrozenConfigModel):
     # Required whenever the profile declares any Gemini model (editor, planner fallback,
     # diagnostic or generator); absent otherwise, so the dump of such profiles is unchanged.
     gemini: GeminiSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # R3-VLMN-R3 (decisions 456, 475): the metered Gemini VLM provider. Absent means off (no
+    # committed profile declares it) and the field is omitted from dumps while absent, so every
+    # profile hash stays put.
+    gemini_vlm: GeminiVlmSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # C2: absent means disabled, so an added object routes to review with
     # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
     # settings hash of every profile that does not declare it unchanged.
@@ -10449,6 +10482,49 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
+    def validate_gemini_vlm_boundary(self) -> RuntimeSettings:
+        """The Gemini VLM provider is cloud work: the model is approved, reviewed as a text model
+        and priced, images fit the reviewed capacity, the cloud policy is on, and the ledger is its
+        own (decisions 456, 475)."""
+
+        block = self.gemini_vlm
+        if block is None:
+            return self
+        if self.gemini is None:
+            raise ValueError("gemini.approved_models is required when gemini_vlm is declared")
+        reviewed = require_reviewed_gemini_model(
+            block.model,
+            approved=self.gemini.approved_models,
+            kind=GeminiModelKind.TEXT,
+            what="gemini_vlm.model",
+        )
+        images = block.images
+        if images is not None and images.max_images_per_call > reviewed.max_input_images:
+            raise ValueError(
+                "gemini_vlm.images.max_images_per_call exceeds the reviewed image capacity of "
+                "the model"
+            )
+        if not block.enabled:
+            return self
+        if not self.policy.allow_cloud:
+            raise ValueError("an enabled gemini_vlm requires policy.allow_cloud")
+        if self.loopback_test_security is not None:
+            raise ValueError("gemini_vlm excludes loopback test security")
+        own = _normalized_project_path(block.ledger.path)
+        others: list[str] = [
+            generator.call_ledger_path for generator in self.enabled_gemini_generators().values()
+        ]
+        if self.requirement_planner is not None:
+            others.append(self.requirement_planner.gemini_call_ledger_path)
+        if self.vlm_diagnostic is not None:
+            others.append(self.vlm_diagnostic.call_ledger_path)
+        if self.claude is not None:
+            others.append(self.claude.ledger.path)
+        if own in {_normalized_project_path(path) for path in others}:
+            raise ValueError("gemini_vlm needs its own durable call ledger")
+        return self
+
+    @model_validator(mode="after")
     def validate_concept_selection(self) -> RuntimeSettings:
         """R3-ROUTE-A-W2: the experimental route-A stage rides the primary Haiku arm's window.
 
@@ -10461,6 +10537,8 @@ class RuntimeSettings(FrozenConfigModel):
         selection = None if pipeline is None else pipeline.retrieval.concept_selection
         if selection is None:
             return self
+        if selection.provider_id == PROVIDER_GEMINI:
+            return self._validate_gemini_selection(selection)
         if selection.provider_id != CLAUDE_PROVIDER_ID:
             return self._validate_vlm_role_selection(selection)
         claude = self.claude
@@ -10550,6 +10628,46 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "reference_verification.provider_id claude books calls in the arm window, which "
                 "counts calls and not SDK attempts: claude.sdk_max_retries must be 0"
+            )
+        return self
+
+    def _validate_gemini_selection(
+        self, selection: GenerationConceptSelectionSettings
+    ) -> RuntimeSettings:
+        """Decisions 454/456: a ``gemini`` route A is served by the profile's own ``gemini_vlm``.
+
+        Its calls book into that block's window and ledger, so the block must be enabled for this
+        stage and every identity value of the route-A block must equal the block's (no value is
+        read from two places); the per-job cap cannot exceed the block's.
+        """
+
+        from image_correction.concept_selection_schema import GEMINI_CONCEPT_STAGE
+
+        block = self.gemini_vlm
+        if block is None or not block.enabled or GEMINI_CONCEPT_STAGE not in block.stages:
+            raise ValueError(
+                "generation concept_selection with provider gemini needs an enabled gemini_vlm "
+                f"that lists the stage {GEMINI_CONCEPT_STAGE}"
+            )
+        if self.policy.allow_cloud is not True:
+            raise ValueError("generation concept_selection requires policy.allow_cloud")
+        if self.merged_vlm is None or self.merged_vlm.mode != "on":
+            raise ValueError(
+                "generation concept_selection requires merged_vlm.mode on (its excluded verdict "
+                "vetoes a pick)"
+            )
+        if (
+            selection.model_id != block.model
+            or selection.window_key != block.window.authorizing_decision
+        ):
+            raise ValueError(
+                "generation concept_selection model_id and window_key must equal gemini_vlm.model "
+                "and gemini_vlm.window.authorizing_decision"
+            )
+        if not fits_within(selection.max_calls_per_job, block.max_calls_per_job):
+            raise ValueError(
+                "gemini_vlm.max_calls_per_job cannot hold generation "
+                "concept_selection.max_calls_per_job"
             )
         return self
 
@@ -10670,8 +10788,9 @@ class RuntimeSettings(FrozenConfigModel):
         """Decision 457: the profile may list only providers this build can verify with.
 
         The vocabulary check already ran in the field (current ids only, no duplicates); a listed
-        provider without a verifier adapter (``gemini`` until R3) could never verify, so naming it
-        is refused instead of being silently inert.
+        provider without a verifier adapter (``gemini`` today: R3 added its route-A concept
+        selection only, a verifier waits for S4) could never verify, so naming it is refused
+        instead of being silently inert.
         """
 
         for provider in selection.attesting_providers:
@@ -11906,8 +12025,25 @@ class RuntimeSettings(FrozenConfigModel):
         same check, so no key is both a listener's inbound key and a client or provider
         key (QA round 3). Key paths are compared after separator and case
         normalization, which fails closed on case-insensitive hosts. PM decision
-        pending user review.
+        pending user review. The text comparison cannot see a link, junction or hard link, so
+        ``resolve_runtime_settings`` repeats it on real paths and file identity
+        (``refuse_aliased_key_files``).
         """
+
+        owners: dict[str, tuple[object, ...]] = {}
+        for key_file, owner in self.key_file_bindings():
+            if key_file is None:
+                continue
+            key = PurePosixPath(key_file.replace("\\", "/").removeprefix("./")).as_posix()
+            if owners.setdefault(key.casefold(), owner) != owner:
+                raise ValueError(
+                    "a key file must not be shared by bindings to different service "
+                    "listeners or credential roles"
+                )
+        return self
+
+    def key_file_bindings(self) -> list[tuple[str | None, tuple[object, ...]]]:
+        """Every key file the profile names, with the credential role that owns it."""
 
         bindings: list[tuple[str | None, str | None]] = []
         if self.vision is not None:
@@ -12032,17 +12168,10 @@ class RuntimeSettings(FrozenConfigModel):
             owned.append((self.vlm_diagnostic.api_key_file, ("provider", "gemini")))
         if self.claude is not None:
             owned.append((self.claude.api_key_file, ("provider", "claude")))
-        owners: dict[str, tuple[object, ...]] = {}
-        for key_file, owner in owned:
-            if key_file is None:
-                continue
-            key = PurePosixPath(key_file.replace("\\", "/").removeprefix("./")).as_posix()
-            if owners.setdefault(key.casefold(), owner) != owner:
-                raise ValueError(
-                    "a key file must not be shared by bindings to different service "
-                    "listeners or credential roles"
-                )
-        return self
+        if self.gemini_vlm is not None:
+            # Its own credential role: never the legacy Gemini key (decision 456).
+            owned.append((self.gemini_vlm.api_key_file, ("provider", "gemini_vlm")))
+        return owned
 
     def _knowledge_client_role(self, base_url: str, principal_id: str) -> tuple[object, ...]:
         """Credential role of the key a knowledge client sends for ``principal_id``."""
@@ -12909,6 +13038,36 @@ def _verify_count_qualification(settings: RuntimeSettings, project_paths: Projec
         raise ConfigurationError(f"{label}: {error}") from error
 
 
+def refuse_aliased_key_files(settings: RuntimeSettings, project_root: Path) -> None:
+    """Refuse one key file reached through two credential roles by any path or link.
+
+    The text comparison of ``validate_outbound_service_key_files`` misses a symlink, a junction
+    or a hard link to the same credential. This compares the resolved real path (case folded where
+    the platform is case-insensitive) and, when both files exist, the file identity
+    (``os.path.samefile``: device and index). It only calls ``stat``; no credential is read.
+    """
+
+    entries: list[tuple[str, tuple[object, ...], str]] = []
+    for key_file, owner in settings.key_file_bindings():
+        if key_file is None:
+            continue
+        joined = os.path.join(project_root, key_file.replace("\\", "/"))
+        entries.append((joined, owner, os.path.normcase(os.path.realpath(joined))))
+    for index, (first, first_owner, first_real) in enumerate(entries):
+        for second, second_owner, second_real in entries[index + 1 :]:
+            if first_owner == second_owner:
+                continue
+            try:
+                same_file = first_real == second_real or os.path.samefile(first, second)
+            except OSError:
+                same_file = False  # a missing file has no identity; its real path already differs
+            if same_file:
+                raise ConfigurationError(
+                    "a key file must not be reached by two credential roles through a link, "
+                    "junction, hard link or alternate path"
+                )
+
+
 def resolve_runtime_settings(
     settings: RuntimeSettings,
     project_root: str | Path,
@@ -12916,6 +13075,7 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    refuse_aliased_key_files(settings, project_paths.root)
     _verify_preservation_metrics(settings, project_paths)
     _verify_count_qualification(settings, project_paths)
     _require_enhancement_generation_support(settings, project_paths)
@@ -13082,6 +13242,22 @@ def resolve_runtime_settings(
         components.update(resolve_claude_storage(project_paths, settings.claude))
         if settings.claude.enabled:
             load_capabilities(project_paths, settings.claude)
+    if settings.gemini_vlm is not None:
+        # Resolved (never read) even while disabled, so a bad path fails at load.
+        credentials["gemini_vlm"] = _resolve_direct_secret(
+            project_paths, settings.gemini_vlm.api_key_file
+        )
+        components["gemini_vlm_ledger"] = project_paths.resolve(
+            settings.gemini_vlm.ledger.path, approved_directories={".tmp", "runs"}
+        )
+        components["gemini_vlm_job_manifest"] = project_paths.resolve(
+            settings.gemini_vlm.window.job_manifest_path,
+            approved_directories={"configs"},
+            require_exists=settings.gemini_vlm.enabled,
+        )
+        if settings.gemini_vlm.enabled:
+            # The pinned digest, decision and call-limit table are checked at load.
+            load_gemini_job_manifest(project_paths, settings.gemini_vlm)
     if settings.requirement_planner is not None:
         components["gemini_call_ledger"] = project_paths.resolve(
             settings.requirement_planner.gemini_call_ledger_path,

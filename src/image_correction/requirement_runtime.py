@@ -338,6 +338,7 @@ def requirement_audit_runtime_from_settings(
                     sampling_temperature=planner_settings.gemini_fallback.sampling_temperature,
                     response_format_mode=planner_settings.gemini_fallback.response_format_mode,
                     max_output_tokens=planner_settings.gemini_fallback.max_output_tokens,
+                    trust_env=planner_settings.gemini_fallback.trust_env,
                 ),
                 secret_loader or SecretLoader(resolved.project_paths),
                 _gemini_descriptor(planner_settings.gemini_fallback.model),

@@ -37,6 +37,7 @@
     {"key": "src-lt::image_correction/count_qualification.py::Thresholds::confidence::lt=1.0", "class": "protocol-bound", "reason": "unit-domain"},
     {"key": "src-lt::image_correction/deterministic_composite.py::CompositeProvenance::sent_scale_x::lt=1", "class": "protocol-bound", "reason": "sent-scale"},
     {"key": "src-lt::image_correction/deterministic_composite.py::CompositeProvenance::sent_scale_y::lt=1", "class": "protocol-bound", "reason": "sent-scale"},
+    {"key": "src-lt::image_correction/editor_contracts.py::DenoiseSchedule::requested_strength::lt=1", "class": "protocol-bound", "reason": "edit-strength"},
     {"key": "src-lt::image_correction/editor_contracts.py::EditRequest::strength::lt=1", "class": "protocol-bound", "reason": "edit-strength"},
     {"key": "src-lt::image_correction/editor_contracts.py::ReferenceInputProvenance::order_index::lt=MAX_REFERENCES", "class": "protocol-bound", "reason": "record-index"},
     {"key": "src-lt::image_correction/entailment_check.py::FloorFitSettings::floor_margin::lt=1", "class": "protocol-bound", "reason": "unit-domain"},

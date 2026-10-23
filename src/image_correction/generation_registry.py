@@ -499,6 +499,10 @@ class GeminiGeneratorSettings(GenerationModel):
     max_transport_attempts: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
     max_concurrent_requests: StrictInt = Field(ge=1)
     request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar. False
+    # ignores them and pins the certifi CA bundle; true applies them (a proxy or custom CA can see
+    # the traffic). Required, no default; the origin pin and the redirect refusal hold for both.
+    trust_env: StrictBool
     max_candidate_bytes: StrictInt = Field(ge=1)
     max_output_pixels: StrictInt = Field(ge=1)
     cloud_references: Literal["forbidden", "rights_checked"]

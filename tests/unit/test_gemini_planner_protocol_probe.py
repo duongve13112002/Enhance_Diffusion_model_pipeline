@@ -75,6 +75,7 @@ def _factory(
     status: int = 200,
     response_text: str | None = "OK",
     expected_timeout_ms: int = 180_000,
+    expected_trust_env: bool = False,
 ) -> Any:
     async def transport(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -99,6 +100,10 @@ def _factory(
         assert http_options.timeout == expected_timeout_ms
         assert http_options.retry_options is not None
         assert http_options.retry_options.attempts == 1
+        # Decision 479: the fallback block's profile value, in both transport argument dictionaries.
+        assert http_options.client_args is not None and http_options.async_client_args is not None
+        assert http_options.client_args["trust_env"] is expected_trust_env
+        assert http_options.async_client_args["trust_env"] is expected_trust_env
         return genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(
@@ -149,6 +154,31 @@ async def test_minimal_probe_one_text_only_call_and_idempotent_replay(
             call_ledger=ledger,
         )
     assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_minimal_probe_uses_the_fallback_blocks_trust_env(
+    project_root: Path, project_tmp: Path
+) -> None:
+    resolved, ledger, loader = _fixture(project_root, project_tmp)
+    planner = resolved.settings.requirement_planner
+    assert planner is not None and planner.gemini_fallback.trust_env is False
+    fallback = planner.gemini_fallback.model_copy(update={"trust_env": True})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={"requirement_planner": planner.model_copy(update={"gemini_fallback": fallback})}
+        ),
+    )
+    await _seed_seven(ledger)
+    result = await run_probe(
+        resolved,
+        "trust-env-probe",
+        secret_loader=loader,  # type: ignore[arg-type]
+        client_factory=_factory([], expected_trust_env=True),
+        call_ledger=ledger,
+    )
+    assert result.status == "generated"
 
 
 @pytest.mark.asyncio

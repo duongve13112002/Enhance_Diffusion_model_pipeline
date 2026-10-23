@@ -1306,14 +1306,22 @@ STACKS: dict[str, Callable[[], Any]] = {
 # two cap keys and R3-OBJECT-FIT's ``correction.object_fit`` block (this dump, unlike the
 # identity payload, keeps the disabled block); the pins are recomputed with this test's own
 # procedure and the key-level proof is in tasks/R3_CONFIG_CLEANUP_TASK.md.
+# R3-VLMN-R3 A4 (decision 479): every stack moved by exactly the required ``trust_env: false`` key
+# of the editor.gemini, requirement_planner.gemini_fallback and (dev-based stacks)
+# vlm_diagnostic blocks, and the dev-based stacks also by vlm_diagnostic.max_total_image_bytes
+# 20971520 -> 20000000. Proof: deleting those keys and restoring 20971520 in the resolved dump
+# reproduces the previous pins (75cb9d66 412, f616cd50 429, 5c4d4f04 439, 42c8da51 451,
+# 951a263e claude-escalation, fce80b5b dev, d690e8d2 linux-h200).
+# Integration merge 2026-10-23 (decision 488), second round: the merged tree carries the vlmn keys
+# above on top of the first-round merge; recomputed with this test's own procedure.
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "4fb95f0f3babf138aec2fc2ac9aacfa5e8a4a3a2b022cd1ff6207cae10b69a99",
-    "429": "1b93ca64fe0105ee1c80c5066848767386dbc7dc42fc80896b47338548e7e030",
-    "439": "f48f032f5c8f0984d6799a88c082a65e7d90814450ac8ec3f73d6f735c3e4d64",
-    "451": "5f074b40fd18cedf56f86bedf33bedaabc20655abdc4b5f748f951e0d191f31d",
-    "claude-escalation": "679d16a64ee64a5130308aad72d6f8db595166ff301f9e105728a12553445792",
-    "dev": "00aebd7822e8219e1391b0874b2bfede6473916f892bc7d35495df9c5e2d55aa",
-    "linux-h200": "3729a71da3a198dfce78f613eb6384ad20c6e26ab8a15f461ab2def176facae3",
+    "412": "2331d347f354e249cac50d4cbf38fe0e28914cdfb62598ae75c8b02973f77312",
+    "429": "25ab79420d7d6ac76ac236d2a06bd54992b1a29159a239d4ca67e6f14c1df1c9",
+    "439": "3e08ea220e91114ec0e7696adfb4184be3d7407aabb82dab6e07b3955a88dacb",
+    "451": "721bbb75652cf48d6ed577f8445c40df42d1af46487b9b234b56de9519220150",
+    "claude-escalation": "d038d4cdc2729e50156dacb75faf9886cffb05610b83a22c94239c4fc17b8d21",
+    "dev": "9cf226c60289b7be0f79e1573c286e3e12936d67ba032bbafb096ee1cbbf91aa",
+    "linux-h200": "c45ddead287432e803df5b13a76ad92e4734e89e25c860a18c54bde33bd2db22",
 }
 
 

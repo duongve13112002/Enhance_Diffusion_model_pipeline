@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final
 from image_correction.call_limits import limit_label
 from image_correction.claude_settings import CLAUDE_PRIMARY_VLM_ROLE, CLAUDE_PROVIDER_ID
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.vlm_provider_ids import PROVIDER_GEMINI
 
 if TYPE_CHECKING:
     from image_correction.config import RuntimeSettings
@@ -128,6 +129,16 @@ def vlm_arm_from_settings(settings: RuntimeSettings) -> VlmArm:
             diagnostic.model if diagnostic is not None and diagnostic_on else None,
         ),
     )
+    # Decisions 454, 456: a route A served by Gemini is a paid cloud role of its own; the table
+    # names it so a report never reads its picks as the default route's (Qwen) evidence. The two
+    # merged-call arm labels stay as they are: this role does not change which arm answers it.
+    pipeline = settings.generation_pipeline
+    selection = None if pipeline is None else pipeline.retrieval.concept_selection
+    route_a: tuple[tuple[str, str, str | None], ...] = (
+        (("concept_select", PROVIDER_GEMINI, selection.model_id),)
+        if selection is not None and selection.provider_id == PROVIDER_GEMINI
+        else ()
+    )
     if claude is not None and claude.escalation.allows(CLAUDE_PRIMARY_VLM_ROLE):
         arm = claude.escalation.primary_vlm_arm
         return VlmArm(
@@ -135,10 +146,12 @@ def vlm_arm_from_settings(settings: RuntimeSettings) -> VlmArm:
             arm.authorizing_decision,
             arm.arm_id,
             arm.max_window_calls,
-            (("merged_vlm", CLAUDE_PROVIDER_ID, claude.escalation.model_id), *others),
+            (("merged_vlm", CLAUDE_PROVIDER_ID, claude.escalation.model_id), *others, *route_a),
         )
     role = "merged_vlm" if merged is not None and merged.mode == "on" else "planner"
-    return VlmArm(ARM_DEFAULT_ROUTE, None, None, None, ((role, "profile_vlm", None), *others))
+    return VlmArm(
+        ARM_DEFAULT_ROUTE, None, None, None, ((role, "profile_vlm", None), *others, *route_a)
+    )
 
 
 def row_arm_label(arm: VlmArm, row: Mapping[str, Any]) -> tuple[str, str | None]:

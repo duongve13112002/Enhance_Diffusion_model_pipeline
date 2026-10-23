@@ -78,6 +78,7 @@ IMPLEMENTATION_SOURCES = (
     "src/image_correction/vlm_prompts.py",
     "src/image_correction/verification_contracts.py",
     "src/image_correction/audit_plan.py",
+    "src/image_correction/gemini_client_pin.py",
     "src/image_correction/gemini_flash_lite_planner.py",
     "src/image_correction/qwen_service.py",
     "scripts/wp9_gemini_diagnostic.py",

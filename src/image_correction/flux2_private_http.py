@@ -392,10 +392,12 @@ IMPLEMENTATION_FILES = (
     "correction_runtime.py",
     "evaluation_replay.py",
     "gemini_call_ledger.py",
+    "gemini_client_pin.py",
     "gemini_flash_lite_planner.py",
     "gemini_models.py",
     "gemini_requirement_provider.py",
     "immutables.py",
+    "object_fit.py",
     "observation_audit.py",
     "observation_verify.py",
     "orchestration.py",
@@ -504,6 +506,11 @@ IMPLEMENTATION_FILES = (
     "claude_settings.py",
     "claude_usd_budget.py",
     "claude_visual_transport.py",
+    # R3-VLMN-R3: the neutral job manifest and window store and the Gemini VLM settings.
+    "arm_window_store.py",
+    "gemini_vlm_manifest.py",
+    "gemini_vlm_settings.py",
+    "job_manifest.py",
 )
 
 
