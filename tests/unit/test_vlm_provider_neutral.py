@@ -35,6 +35,7 @@ from image_correction.config import (
     RuntimeSettings,
     runtime_settings_identity_payload,
 )
+from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
 from image_correction.planner_attribution import planner_provider_label
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID, ExtractionMethod
 from image_correction.requirement_planner import PlannerProviderKind
@@ -571,8 +572,11 @@ MERGED_DIGESTS = {
     "dev+pc_r1": "b58827ad840f69d5583caa9b3ecd00e9e85a7e0a93ac93d224796501b8f48789",
     "dev+pc_r2": "8618db306b43d009633b845a3a13aaa92af1e368e1250a32df14a0975d38a84d",
     "dev+local": "64083ca2d56019edc6be80ac89372ab1b695f8e42a22445ac2ecd12798fc57c3",
-    "linux-h200+bare": "ac61d337efc7b36253d6f24d43d3d2028b05aa675dc9dc46fd8d2c1ec22d0c9d",
-    "linux-h200+arm412": "6d5c7ea2779d0b2eb4aabdc02c8a26074ff5d558ab3535d56d0d02c2b0a40ccc",
+    # R3-VAST-PREP (decisions 218, 430): the H200 VLM is Qwen3.8-27B with scope model; the pins
+    # before were linux-h200+bare ac61d337... and linux-h200+arm412 6d5c7ea2... The test reverts
+    # the 27B selection (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
+    "linux-h200+bare": "5285d1a2e293be4548615b6e5420a55f61cdda274e35d375db889a6fd79eaef1",
+    "linux-h200+arm412": "0cdfeb4dc0ac702b46260d3cbc2bf43458f76460b29a04c3add1e9d6506ae239",
 }
 
 
@@ -604,6 +608,39 @@ def canonical_sha256(payload: Mapping[str, Any]) -> str:
     ).hexdigest()
 
 
+def _revert_h200_27b_selection(payload: dict[str, Any]) -> None:
+    """Put the Qwen3.5-2B selection back into an identity payload of the H200 profile."""
+
+    two_b = APPROVED_VLM_GGUF_IDENTITIES[APPROVED_QWEN_MODEL_ID]
+    payload["verification"]["model_id"] = two_b.model_id
+    payload["verification"]["independence_scope"] = "trust_all"
+    vision = payload["vision"]
+    model_dir = f"./models/{two_b.model_id}"
+    vision.update(
+        model_alias=two_b.model_id,
+        artifact_repository=two_b.repository,
+        artifact_revision=two_b.revision,
+        gguf_filename=two_b.model_filename,
+        gguf_sha256=two_b.model_sha256,
+        mmproj_filename=two_b.projector_filename,
+        mmproj_sha256=two_b.projector_sha256,
+        artifact_manifest_path=f"{model_dir}/.artifact-manifest.json",
+        gguf_model_path=f"{model_dir}/{two_b.model_filename}",
+        mmproj_path=f"{model_dir}/{two_b.projector_filename}",
+    )
+    vision["resources"]["gpu_vram_budget_bytes"] = {0: 3221225472}
+    vision["resources"]["ram_budget_bytes"] = 4294967296
+    for provider in payload["vlm"]["providers"].values():
+        provider.update(
+            family=two_b.family,
+            variant=two_b.variant,
+            model_id=two_b.model_id,
+            artifact_repository=two_b.repository,
+            artifact_revision=two_b.revision,
+            artifact_hashes={"checkpoint": two_b.model_sha256, "projector": two_b.projector_sha256},
+        )
+
+
 @pytest.mark.parametrize("key", sorted(COMPOSITIONS))
 def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_but_for_the_rename(
     key: str,
@@ -629,6 +666,8 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         # are the only other keys; dropping both reproduces the pre-change pin exactly.
         del pipeline["retrieval"]["reference_verification"]["provider_id"]
         del pipeline["retrieval"]["reference_verification"]["max_refills_per_concept"]
+    if key.startswith("linux-h200"):
+        _revert_h200_27b_selection(payload)
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

@@ -334,7 +334,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # decision-465 2026-11 month key (see the dev comment above). Merge of 56b41863: neither
     # side's digest is right (ours 9aacd330..., root 7787c1bd...); recomputed with this procedure.
     # Merge of root 84d244db: recomputed (see the dev comment above).
-    "configs/linux-h200.yaml": "ac61d337efc7b36253d6f24d43d3d2028b05aa675dc9dc46fd8d2c1ec22d0c9d",
+    # R3-VAST-PREP (decisions 218, 430): the Qwen3.8-27B VLM selection, verification scope
+    # model and the 45 GB VLM budget (ac61d337... is the pre-change digest).
+    "configs/linux-h200.yaml": "5285d1a2e293be4548615b6e5420a55f61cdda274e35d375db889a6fd79eaef1",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
