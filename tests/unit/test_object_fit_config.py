@@ -76,14 +76,25 @@ def test_every_correction_capable_profile_declares_the_option_off(path: Path) ->
 
 
 @pytest.mark.parametrize("profile", sorted(PRE_BLOCK_DIGESTS))
-def test_the_block_is_the_only_change_to_each_pinned_config_digest(profile: str) -> None:
+def test_the_disabled_block_leaves_each_pinned_config_digest_unchanged(profile: str) -> None:
     resolved = load_runtime_settings(profile, ROOT)
     payload = runtime_settings_identity_payload(resolved.settings)
-    assert payload["correction"].pop("object_fit") == OFF
-    assert runtime_config_sha256(resolved) != PRE_BLOCK_DIGESTS[profile]
-    # Same canonical encoding as runtime_config_sha256, with the block removed.
-    stripped = hashlib.sha256(_canonical_json(payload)).hexdigest()
-    assert stripped == PRE_BLOCK_DIGESTS[profile]
+    assert "object_fit" not in payload["correction"]
+    assert runtime_config_sha256(resolved) == PRE_BLOCK_DIGESTS[profile]
+    assert hashlib.sha256(_canonical_json(payload)).hexdigest() == PRE_BLOCK_DIGESTS[profile]
+
+
+@pytest.mark.parametrize("profile", sorted(PRE_BLOCK_DIGESTS))
+def test_the_enabled_block_changes_each_pinned_config_digest(profile: str) -> None:
+    settings = load_runtime_settings(profile, ROOT).settings
+    assert settings.correction is not None
+    enabled = ObjectFitSettings(enabled=True, factor=1.3, per_side_cap_px=None, keep_aspect=True)
+    on = settings.model_copy(
+        update={"correction": settings.correction.model_copy(update={"object_fit": enabled})}
+    )
+    payload = runtime_settings_identity_payload(on)
+    assert payload["correction"]["object_fit"] == enabled.model_dump(mode="json")
+    assert runtime_config_sha256(SimpleNamespace(settings=on)) != PRE_BLOCK_DIGESTS[profile]
 
 
 def test_dev_profile_accepts_other_valid_values_and_each_changes_the_profile() -> None:

@@ -2101,19 +2101,20 @@ def _apply_object_fit(
     assert request.evidence is not None
     size = source.descriptor.size
     protected = _protected_mask(request.evidence.protected_masks, size)
-    hosts = {region_by_id[region_id].parent_region_id for region_id in targets}
-    others = tuple(
-        mask.png
-        for other_id, mask in region_masks.items()
-        if other_id not in targets and other_id not in hosts
-    )
-    others_png = (
-        None if not others else combine_masks(others, width=size.width, height=size.height).png
-    )
     fitted = dict(region_masks)
     records: list[ObjectFitEvidence] = []
     for region_id in targets:
         parent_id = region_by_id[region_id].parent_region_id
+        # Per target: only this target and its own host are free to the margin; every other
+        # region, another target and another target's host included, keeps its pixels.
+        others = tuple(
+            mask.png
+            for other_id, mask in region_masks.items()
+            if other_id not in {region_id, parent_id}
+        )
+        others_png = (
+            None if not others else combine_masks(others, width=size.width, height=size.height).png
+        )
         result = fit_object(
             region_masks[region_id],
             region_id=region_id,

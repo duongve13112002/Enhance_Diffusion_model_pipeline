@@ -205,6 +205,7 @@ def rects(width: int, height: int) -> st.SearchStrategy[tuple[int, int, int, int
     guard=st.one_of(st.none(), rects(32, 24)),
     other=st.one_of(st.none(), rects(32, 24)),
     allowed=st.one_of(st.none(), rects(32, 24)),
+    host=st.one_of(st.none(), rects(32, 24)),
     factor=st.floats(1.01, 6.0, allow_nan=False),
     cap=st.one_of(st.none(), st.integers(1, 12)),
     keep=st.booleans(),
@@ -214,6 +215,7 @@ def test_property_the_margin_never_leaves_what_was_already_free(
     guard: tuple[int, int, int, int] | None,
     other: tuple[int, int, int, int] | None,
     allowed: tuple[int, int, int, int] | None,
+    host: tuple[int, int, int, int] | None,
     factor: float,
     cap: int | None,
     keep: bool,
@@ -227,7 +229,7 @@ def test_property_the_margin_never_leaves_what_was_already_free(
         region_id="r-obj",
         settings=settings(factor, cap=cap, keep_aspect=keep),
         allowed_png=png(allowed),
-        host_png=None,
+        host_png=png(host),
         protected_png=png(guard),
         others_png=png(other),
     )
@@ -238,8 +240,9 @@ def test_property_the_margin_never_leaves_what_was_already_free(
     for blocked in (guard, other):
         if blocked is not None:
             assert ImageChops.darker(added, pixels(png(blocked) or b"")).getbbox() is None
-    if allowed is not None:
-        assert ImageChops.subtract(added, pixels(png(allowed) or b"")).getbbox() is None
+    for kept in (allowed, host):
+        if kept is not None:
+            assert ImageChops.subtract(added, pixels(png(kept) or b"")).getbbox() is None
     # Inside the scaled box and, per side, never beyond the cap.
     requested = result.evidence.requested_box_xyxy
     applied = result.evidence.applied_box_xyxy

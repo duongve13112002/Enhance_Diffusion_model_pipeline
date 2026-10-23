@@ -12605,6 +12605,9 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             block = payload["correction"].get("references")
             if block is not None:
                 block.pop("multipass", None)
+        # A disabled object-fit block is inert (nulls only): omit it so OFF digests stay put.
+        if not settings.correction.object_fit.enabled:
+            payload["correction"].pop("object_fit", None)
     return payload
 
 

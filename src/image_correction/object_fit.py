@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import math
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Final
 
 from PIL import Image, ImageChops
@@ -80,9 +81,12 @@ def fit_object(
     width, height = original.width, original.height
     box = original.box
     box_width, box_height = box.x1 - box.x0, box.y1 - box.y0
-    # Outward rounding, so the requested scale is never understated.
-    grow_x = math.ceil((settings.factor - 1.0) * box_width / 2.0)
-    grow_y = math.ceil((settings.factor - 1.0) * box_height / 2.0)
+    # Exact rational arithmetic: the factor is an unbounded profile value (decision 315), so a
+    # float product could overflow to infinity. Outward rounding, so the requested scale is
+    # never understated.
+    extra = (Fraction(settings.factor) - 1) / 2
+    grow_x = math.ceil(extra * box_width)
+    grow_y = math.ceil(extra * box_height)
     requested = (box.x0 - grow_x, box.y0 - grow_y, box.x1 + grow_x, box.y1 + grow_y)
     cap = settings.per_side_cap_px
     room_x = min(box.x0, width - box.x1)
@@ -90,9 +94,11 @@ def fit_object(
     reasons: list[str] = []
     if settings.keep_aspect:
         # One uniform scale for both axes: the largest that no side clips.
-        cap_ratio = 1.0 if cap is None else min(cap / grow_x, cap / grow_y)
-        room_ratio = min(room_x / grow_x, room_y / grow_y)
-        scale = min(1.0, cap_ratio, room_ratio)
+        cap_ratio = (
+            Fraction(1) if cap is None else min(Fraction(cap, grow_x), Fraction(cap, grow_y))
+        )
+        room_ratio = min(Fraction(room_x, grow_x), Fraction(room_y, grow_y))
+        scale = min(Fraction(1), cap_ratio, room_ratio)
         left = right = math.floor(scale * grow_x)
         top = bottom = math.floor(scale * grow_y)
         if scale < 1.0 and cap_ratio <= room_ratio:

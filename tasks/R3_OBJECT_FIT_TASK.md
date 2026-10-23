@@ -92,3 +92,56 @@ No literal is classified `defect`.
 - **What was already done:** config block in 12 profiles, `object_fit.py`, wiring, evidence, authorization handling, tests, mutants, requalification impact reported.
 - **What the next agent must do:** PM review and commit; regenerate `MANIFEST.json` and the depth inventory; merge only after run 439; requalify served evidence; decide on the pending decisions listed above.
 - **What must not be repeated:** the mutant set, the digest re-pin, the focused runs on unchanged bytes.
+
+## Review (single reviewer, Sonnet 5.5, read-only, commit `d560b2fc`, range `f5a1eaf2..d560b2fc`)
+
+**Verdict: NOT READY** (one P2; the P3s are non-blocking). OFF identity is clean; the P2 is a permission-class defect when the option is ON.
+
+### Findings
+
+| # | Sev | Where | Finding |
+| --- | --- | --- | --- |
+| F1 | P2 | `support_assembly.py:2104-2111` (`hosts`/`others` in `_apply_object_fit`) | The "other regions" exclusion set is global, not per target: it drops every target and every host from `others`. A replaced region's margin can therefore cover another replaced region's silhouette, and a target's margin can cover the host region of another target. This contradicts the contract (task Q1, `docs/note/R3-object-fit.md` section 1: "support of every other region") and `object_fit.py` docstring. |
+| F2 | P3 | `object_fit.py:84-85` | `math.ceil((factor-1)*size/2)` raises `OverflowError` for `factor` >= ~1e307 (config accepts any finite float > 1; no ceiling by decision 315). The job crashes inside assembly instead of a closed `object_fit_*` refusal. |
+| F3 | P3 | tests | Test gaps: the `relation_masks` guard in the scope refusal survives deletion (mutant M1 below); count, relation and non-EXISTING/HOST kinds have no assembly-level refusal test; no multi-target test; the Hypothesis property never sets `host_png` and has one target. |
+| F4 | P3 (observation, expected per brief) | `config.py:12598` (`runtime_settings_identity_payload`) | The required block is dumped even when disabled, so every runtime/profile config digest moves for OFF too. Every stored authorization, review bundle and job bound to the old `config_sha256` is refused after the merge (`reviewed_authorizations.py:598, 1735`), and nine golden digests were re-pinned. The `references.multipass` precedent in the same function pops a disabled block from the identity payload, which would keep OFF digests byte-identical. Option, not a defect. |
+
+**F1 probe** (`.tmp/r3-object-fit-review/test_probe_multi.py`, deleted; reproduced): 8x8 frame, two REPLACE edits on EXISTING regions A=(1,1,3,3), B=(4,4,6,6), `factor=3.0`, `_apply_object_fit(...)`. Observed: A's fitted mask overlaps B's silhouette on bbox (4,4,5,5), A's `clip_reasons == ('frame',)` (no `other_region`). Expected: A's margin excludes B's pixels, `other_region` recorded. Impact: a reference pass (`reference_pass`, `_edit_request` filters the plan to the pass edits) for edit A sends an editor mask that covers pixels of region B, which belongs to a different edit; within a single combined request the union is unchanged, which is why no existing test sees it. The host sub-case (target C's margin entering the host mask of target B's HOST_SUBREGION) follows from the same line (`other_id not in hosts`), `reasoned`, not run. Evidence for non-pass targets is also recorded for regions the pass never edits (minor).
+Minimal fix: build `others` per target inside the loop: every resolved region except this target and this target's own `parent_region_id`; add the multi-target and host-of-other-target tests, and make the property test draw `host_png` and a second target.
+Bug class: exclusion set computed once for all targets instead of per target. Siblings probed: dropped targets (stay in `others`, correct), relation masks (refused earlier), envelope/plural (cannot coexist with REPLACE: `LAYOUT_CHANGING_OPERATIONS` excludes it, `support_assembly.py:1203`), protected and user mask (clipped per ring, correct).
+
+**F2 probe** (`test_probe_cfg.py`, deleted): `factor=1e30` fine, `1e308` and `1.797e308` with `keep_aspect` true and false: `OverflowError: cannot convert float infinity to integer`. Minimal fix: bound the growth by the frame (`min(ceil(...), max(width, height))` computed in float before `ceil`) or return a closed refusal. Bug class: unbounded config number reaching an int conversion.
+
+### Coverage
+
+| Dimension | Result |
+| --- | --- |
+| OFF identity | Clean. `object_fit_settings` normalized to `None` in `SupportAssemblyRequest.__post_init__`, popped from the stored authorization (`reviewed_authorizations.py:2738`), identity document key and summary key only when non-empty, `exclude_if` on both pipeline models, `_apply_object_fit` returns the same mapping. Authorization decode path takes the default `None` (`_SupportWire` field default), so a pre-change stored authorization reloads; reload with ON round-trips (`test_a_stored_authorization_keeps_its_bytes...`). Only the config digest moves (F4). Resume, operator review and served evidence read the stored request or the hash-bound summary and ignore a missing key (`candidate_coordinator.py:1515` checks `relation_envelopes` only). |
+| Permission ON | Frame, user mask, host (HOST_SUBREGION), protected, other non-target regions: clipped, property-tested (2000 examples, `--hypothesis-profile=explore`: 72 passed over both new test files). Plural/ALL/COUNT/relation/placement/global/non-REPLACE: refused or untouched by closed code; ADD keeps `placement_not_permitted`. Gap: F1. The ring is part of `native_mask` and `diagnostic_support_mask_png`, so leakage/preservation checks treat it as editable region and still see outside pixels; the silhouette is never reduced. |
+| Config | Required block in all 12 tracked profiles (grep: 12 of 12), missing/`None`/non-bool/factor <= 1/NaN/inf/null-when-enabled/set-when-off refused, no source ceiling or default (`test_object_fit_config.py`); `per_side_cap_px`, `keep_aspect` tested. F2 is the only config-to-geometry hole. |
+| Geometry | `paste` box is half-open, requested 16-pixel case matches; frame sides use `box.x0` and `width - box.x1` (correct); `ceil` never yields 0 for factor > 1; `keep_aspect` with a frame-touching object gives no growth by design (documented); a fully clipped margin keeps the silhouette and records reasons. F2. |
+| Hypothesis | Present (`test_property_the_margin_never_leaves_what_was_already_free`), passes under `explore`; see F3 for its scope. |
+| Lifecycle, secrets, docs, audit | Pure CPU function; no process, model, path or secret. Docs and audit rows consistent with the code except the "every other region" claim (F1). |
+
+### Checks and mutants
+
+- One focused run, `--hypothesis-profile=explore`, slot limiter, `test_object_fit.py` + `test_object_fit_config.py`: 72 passed. Probes: two throwaway files (F1, F2/geometry), reproduced as above.
+- Mutants (scratch copy `.tmp/r3-object-fit-review/mut`, import origin asserted): M1 delete the `relation_masks` / COUNT clause in the scope refusal, `test_object_fit.py`: **survived** (23 passed). The COUNT clause is redundant with `PLURAL_SELECTIONS`, so the real survivor is `relation_masks`. Mutants 2 and 3 (host clip, user-mask clip) `not_run`: the worker's M2 and the host/user tests already cover them.
+- `not_run`: broad suite, Windows/Ubuntu CI, ruff/mypy (author ran them), GPU or quality effect.
+
+## Fix round 1 (decisions 473, 474; implementer Sonnet 5.5, uncommitted on `d560b2fc`)
+
+Supersedes the earlier statements that every config digest moved and was re-pinned (F4). `implementation-notes.md` and `configs/README.md` still carry that wording; the PM updates them at integration (brief limited docs to the note and this file).
+
+| # | Fix | Tests |
+| --- | --- | --- |
+| F1 | `support_assembly._apply_object_fit` builds `others` inside the target loop: every resolved region except this target and its own `parent_region_id` (silhouettes of the originals, not other margins). | `test_object_fit_multi.py`: `test_a_margin_never_covers_another_replaced_object` (A=(1,1,3,3), B=(4,4,6,6), factor 3.0, both orders, `other_region` named), `test_a_margin_never_enters_the_host_of_another_target`, `test_property_no_target_margin_reaches_a_pixel_it_does_not_own` (two targets, host, user mask, protected) |
+| F2 | `object_fit.fit_object` computes growth and the keep-aspect scale with `fractions.Fraction`: no float product, no config ceiling, no new refusal. The record holds the exact unclipped request. | `test_a_huge_finite_factor_clips_to_the_frame_instead_of_overflowing` (1e30, 1e307, max float; both aspect modes; cap; JSON dump) |
+| F3 | Relation-scope refusal test; property in `test_object_fit.py` now draws `host_png`; new multi-target property above. | `test_a_relation_region_in_the_request_refuses_the_option_by_name` |
+| F4 | `runtime_settings_identity_payload` pops a disabled `correction.object_fit`; golden pins in `test_auto_reference_off_golden.py` restored to the root values (file identical to `f5a1eaf2`). Block still required, missing block still refused. | `test_object_fit_config.py`: `test_the_disabled_block_leaves_each_pinned_config_digest_unchanged`, `test_the_enabled_block_changes_each_pinned_config_digest`, existing missing-block refusal |
+
+**Sweep (bug class: exclusion set built once for all targets).** `object_fit.py` is pure and per call; its only caller is `_apply_object_fit`, the only place a set spans targets. Probed siblings: `protected` and `user_mask` are one value per request (correct, not per region); `relation_masks` guard is request-wide by design (refuses); no other caller of `fit_object`; the evidence list is built per target. Residual by design: two targets' margins may overlap each other on free pixels.
+
+**Configuration audit deltas.** Retained literals in the change: none new. F2 adds no limit (exact arithmetic), so decision 315 holds (`configurable`, no ceiling). F4 changes digest projection only (`protocol-bound`, mirrors `references.multipass`). Override test: enabled block changes the digest; refusal test: missing block, `factor` <= 1/NaN/inf (unchanged).
+
+**Checks.** Focused, slot limiter, `-n 2`: object-fit trio 91 passed; config/golden/support assembly/authorization/operator 254 passed; wider 13-file digest-touching set 853 passed, 1 skipped (pinned FLUX tokenizer files absent locally). Mutants (scratch copy, focused tests, all killed): M1 relation guard deleted, M2 global exclusion set restored, M3 own host not freed (first run survived; assertion on the sub-region's applied box added, then killed), M4 float growth, M5 disabled block kept in identity. Ruff check and format: clean after one line wrap; mypy on the 3 changed source files: `Success: no issues found in 3 source files`. `not_run`: broad suite, CI, GPU. Scratch `.tmp/r3-object-fit` removed.

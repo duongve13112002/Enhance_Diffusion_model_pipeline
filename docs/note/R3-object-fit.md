@@ -8,7 +8,9 @@ A REPLACE edit's support is the old object's SAM silhouette (EXISTING region) or
 
 `silhouette ∪ (silhouette bounding box scaled by factor about its centre, as a filled rectangle)`,
 
-and the added ring is clipped to: the frame, the user mask (if any), the parent host mask (HOST_SUBREGION only), every protected mask, and the support of every other region. The silhouette is always kept whole; a fully clipped ring is not an error (silhouette kept, reasons recorded).
+and the added ring is clipped to: the frame, the user mask (if any), the parent host mask (HOST_SUBREGION only), every protected mask, and the support of every other region. "Other" is decided **per target**: every resolved region except this target and its own parent host, so another replaced object, and another target's host, keep their pixels (fix round 1, F1). Two margins may overlap each other where both are free pixels; only silhouettes and hosts are protected from a margin. The silhouette is always kept whole; a fully clipped ring is not an error (silhouette kept, reasons recorded).
+
+The growth is computed in exact rational arithmetic (`fractions.Fraction`), so a huge finite `factor` (no source ceiling, decision 315) clips to the frame instead of overflowing a float; the record keeps the unclipped request as an exact integer (fix round 1, F2).
 
 | Key | Meaning |
 | --- | --- |
@@ -22,7 +24,7 @@ The block is required in every profile (a missing block is refused); the off blo
 ## 2. Where it sits and what it never touches
 
 - `support_assembly._assemble_support` calls `_apply_object_fit` after the out-of-region scope and before `_edit_request` and the diagnostic union, so the editor mask, the diagnostic support and the identity document all see the same widened mask. The FLUX adapter reads only `EditRequest`, so nothing in an adapter changes (`test_object_fit_changes_only_the_mask_the_pipeline_receives`).
-- **Off is byte-identical**: the function returns the same `region_masks` mapping and no evidence; evidence fields are omitted from dumps when empty; a disabled block is normalized to `None` in `SupportAssemblyRequest`, so stored authorization bytes, the support identity digest, the `EditRequest` and the summary are unchanged. The only digest that moves is the runtime config digest (the block is a required key).
+- **Off is byte-identical**: the function returns the same `region_masks` mapping and no evidence; evidence fields are omitted from dumps when empty; a disabled block is normalized to `None` in `SupportAssemblyRequest`, so stored authorization bytes, the support identity digest, the `EditRequest` and the summary are unchanged. `runtime_settings_identity_payload` pops a disabled block (same pattern as `references.multipass`), so **OFF config digests are byte-identical to `f5a1eaf2`** and the nine golden pins are the root values; an enabled block is in the payload and changes the digest (fix round 1, F4). The block stays a required key of every profile.
 - It never touches the `placement_support_dilation_forbidden` paths (R-194) and is not `mask_dilation_px`.
 
 ## 3. Closed refusals (`support_status`, no silent skip)
@@ -42,4 +44,4 @@ ADD, placement and global regions are not REPLACE targets; ADD keeps its own `pl
 
 ## 5. Requalification impact (report only)
 
-Every profile's config digest changes (nine pins in `test_auto_reference_off_golden.py` re-pinned; `test_object_fit_config.py` proves each changed by the block alone). `config.py`, `support_assembly.py`, `correction_pipeline.py` (and `reviewed_authorizations.py`, `correction_review_operator.py`, `candidate_coordinator.py`) are in the source-digest lists of `qwen21_qualification.py`, `images_edit_served_evidence.py`, `flux2_private_http.py` and `gemini_reference_smoke.py`, so served evidence bound to those digests is stale after merge. `MANIFEST.json` and `tests/fixtures/r3_depth_inventory.json` need the PM's regeneration at integration. Ignored `*.local.yaml` profiles must add the block. The branch merges only after run 439.
+With the option OFF no profile's config digest changes (fix round 1, F4: golden pins restored to the root values, proved by `test_object_fit_config.py`); only an enabled block moves a digest, so stored authorizations and review bundles bound to the old `config_sha256` stay valid until an admin turns the option on. `config.py`, `support_assembly.py`, `correction_pipeline.py` (and `reviewed_authorizations.py`, `correction_review_operator.py`, `candidate_coordinator.py`) are in the source-digest lists of `qwen21_qualification.py`, `images_edit_served_evidence.py`, `flux2_private_http.py` and `gemini_reference_smoke.py`, so served evidence bound to those digests is stale after merge. `MANIFEST.json` and `tests/fixtures/r3_depth_inventory.json` need the PM's regeneration at integration. Ignored `*.local.yaml` profiles must add the block. The branch merges only after run 439.
