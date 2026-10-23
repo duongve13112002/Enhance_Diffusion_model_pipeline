@@ -37,7 +37,11 @@ from image_correction.gemini_call_ledger import (
     GeminiCallLedgerError,
     GeminiCallRole,
 )
-from image_correction.observation_audit import observation_schema
+from image_correction.observation_audit import (
+    OBSERVATION_AUDIT_OBSERVE_REVISION,
+    OBSERVATION_AUDIT_REVISION,
+    observation_schema,
+)
 from image_correction.observation_verify import (
     COUNT_SYSTEM_TEXT,
     SOURCE_COUNT_SYSTEM_TEXT,
@@ -1153,6 +1157,9 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
         value.ledger, original_prompt=invocation().original_prompt.raw_content, source=source
     )
     assert audit.stage_role == "audit" and audit.images == (source,)
+    # The diagnostic records the verdict call under its own revision (V02), not the edit call's V01.
+    assert audit.prompt_revision == OBSERVATION_AUDIT_OBSERVE_REVISION
+    assert audit.prompt_revision != OBSERVATION_AUDIT_REVISION
     assert audit.response_schema() == observation_schema(value.ledger)
     answers = {
         key: {

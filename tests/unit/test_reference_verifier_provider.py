@@ -114,10 +114,19 @@ def test_the_claude_provider_needs_cloud_permission() -> None:
 
 
 def test_the_claude_provider_refuses_sdk_retries_that_the_window_would_not_count() -> None:
+    # One retry is the boundary: any larger count is already refused first by the ledger's budget
+    # rule, which is why a bare ValidationError (or a larger count) cannot pin this rule. Match
+    # the rule's own message so loosening it to ``> 1`` fails here.
     raw = payload("claude")
     raw["claude"]["sdk_max_retries"] = 1
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=r"reference_verification\.provider_id claude books"):
         load(raw)
+
+
+def test_the_claude_provider_accepts_zero_sdk_retries() -> None:
+    raw = payload("claude")
+    assert raw["claude"]["sdk_max_retries"] == 0
+    assert reference_block(load(raw)).provider_id == "claude"
 
 
 def test_the_claude_provider_needs_the_claude_profile_enabled() -> None:

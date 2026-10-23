@@ -745,9 +745,12 @@ def test_the_vlm_provider_default_factory_is_the_pinned_construction(
 
 # --- the ratchet ---------------------------------------------------------------------------------
 
-_CLIENT_NAMES = frozenset({"Client", "AsyncClient"})
+# ``BaseApiClient`` is the transport object a client wraps in ``_api_client``: building one, or
+# setting/reading that attribute, is another way around the helper's pin.
+_CLIENT_NAMES = frozenset({"Client", "AsyncClient", "BaseApiClient"})
+_TRANSPORT_ATTRIBUTE = "_api_client"
 # Modules that hold the client class; importing one by a string is as good as naming the class.
-_SDK_MODULES = frozenset({"google.genai", "google.genai.client"})
+_SDK_MODULES = frozenset({"google.genai", "google.genai.client", "google.genai._api_client"})
 _IMPORT_FUNCTIONS = frozenset({"import_module", "__import__"})
 REPO = Path(__file__).resolve().parents[2]
 # The roots that may not build a client except through the helper (tests build raw clients on
@@ -819,19 +822,23 @@ def _reaches_client(node: ast.AST, names: set[str]) -> bool:
     """Whether this one node names the SDK client class or imports the module holding it."""
 
     if isinstance(node, ast.Attribute):
-        return node.attr in _CLIENT_NAMES and bool(names & set(_chain(node.value)))
+        return node.attr == _TRANSPORT_ATTRIBUTE or (
+            node.attr in _CLIENT_NAMES and bool(names & set(_chain(node.value)))
+        )
     if isinstance(node, ast.ImportFrom):
         return (node.module or "").startswith("google.genai") and any(
-            alias.name in _CLIENT_NAMES | {"client", "*"} for alias in node.names
+            alias.name in _CLIENT_NAMES | {"client", "_api_client", "*"} for alias in node.names
         )
     if _sdk_import_call(node):
         return True
     if isinstance(node, ast.Call):
         return (
             isinstance(node.func, ast.Name)
-            and node.func.id == "getattr"
+            and node.func.id in {"getattr", "setattr", "delattr", "hasattr"}
             and any(
-                isinstance(arg, ast.Constant) and arg.value in _CLIENT_NAMES for arg in node.args
+                isinstance(arg, ast.Constant)
+                and arg.value in _CLIENT_NAMES | {_TRANSPORT_ATTRIBUTE}
+                for arg in node.args
             )
         )
     if isinstance(node, ast.Subscript):
@@ -855,7 +862,9 @@ def unpinned_constructions(tree: ast.AST) -> list[int]:
     """Line numbers where the SDK client class can be reached other than through the helper:
     ``genai.Client``, ``google.genai.Client``, ``C = genai.Client``, ``G = genai; G.Client``,
     ``from google.genai import Client as X``, ``getattr(genai, "Client")``,
-    ``vars(genai)["Client"]`` and ``importlib.import_module("google.genai")``."""
+    ``vars(genai)["Client"]`` and ``importlib.import_module("google.genai")``; the same for the
+    transport class ``BaseApiClient`` (module ``google.genai._api_client``), and any read or write
+    of a client's ``_api_client`` attribute."""
 
     names = _package_names(tree)
     return [getattr(node, "lineno", 0) for node in ast.walk(tree) if _reaches_client(node, names)]
@@ -916,6 +925,22 @@ def test_no_module_in_src_scripts_or_tools_names_the_sdk_client_class_but_the_he
         # The class through the module dictionary.
         "from google import genai\nfactory = vars(genai)['Client']",
         "from google import genai\nfactory = genai.__dict__['AsyncClient']",
+        # The transport object a client wraps (``BaseApiClient``) and its ``_api_client`` slot.
+        "from google.genai._api_client import BaseApiClient\napi = BaseApiClient(api_key=k)",
+        "from google.genai import _api_client\napi = _api_client.BaseApiClient(api_key=k)",
+        "import google.genai._api_client as m\napi = m.BaseApiClient(api_key=k)",
+        "import google.genai\napi = google.genai._api_client.BaseApiClient(api_key=k)",
+        "from google import genai\nfactory = genai._api_client.BaseApiClient",
+        "from google.genai._api_client import *",
+        "from google.genai._api_client import BaseApiClient as B",
+        "import importlib\nm = importlib.import_module('google.genai._api_client')",
+        "from google import genai\nfactory = getattr(genai, 'BaseApiClient')",
+        "from google import genai\nfactory = vars(genai)['BaseApiClient']",
+        "client = make()\nclient._api_client = other",
+        "api = client._api_client",
+        "api = getattr(client, '_api_client')",
+        "setattr(client, '_api_client', other)",
+        "ok = hasattr(client, '_api_client')",
     ],
 )
 def test_the_ratchet_detects_each_spelling(source: str) -> None:
@@ -933,6 +958,10 @@ def test_the_ratchet_detects_each_spelling(source: str) -> None:
         "import importlib\nmodule = importlib.import_module('json')",
         "from google import genai\nG = 5\nx = G.Client",
         "settings = {'Client': 1}\nx = settings['Client']",
+        "class BaseApiClient: ...\nx = BaseApiClient()",
+        "from google.genai import types\nx = types.BaseApiClientOptions",
+        "client = make()\nx = client.api_client",
+        "x = getattr(settings, 'api_client')",
     ],
 )
 def test_the_ratchet_accepts_unrelated_code(source: str) -> None:
