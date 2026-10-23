@@ -214,3 +214,12 @@ Ran: the five focused files (165 passed, `-n 2`, slot limiter), Hypothesis `expl
 
 Checks: four focused files 120 passed (`-n 2`, slot limiter) before `ruff format` (it reformatted two files; the preflight file was re-run after). Mutants on a scratch copy, all killed: reviewer's M1 (`used_assets`), M2 (failed chunk continues), M3 (identity check removed); mine M4 (non-keep final verdict accepted), M5 (two assets share one candidate), M6 (keyword ignored), M7 (`exif_orientation` dropped). I ran four of my own, two more than the brief allows. `ruff check` clean; `python -m mypy` 414 files clean. Docs: N085 preflight line. Not run: full suite (CI), live calls.
 Configuration audit: no new operational value; the retained literals are protocol-bound (verdict vocabulary reused from `VERDICTS`, refill row field names). No hidden default.
+
+## Delta re-review of Fix 1 (decision 112 step 4; fresh reviewer, read-only, `a3117a15..2b29c44d`)
+
+**READY.** P0-P2: none; no regression in the changed lines.
+
+- Finding 1 (P2) is fixed as a class. `_refill_replacements` accepts a step only when it is `verified`, names the keyword of the route-A row that bound the asset and has a verdict in `VERDICTS`. The chain must end in a sent asset with `keep`. An unsent `keep` hop, a cycle, a doubly claimed asset or candidate and a never-bound `replaces` asset all excuse nothing. The parametrised cases cover other concept, drop/unknown/unavailable/None verdicts, B not sent, A replaced twice, two A to one B and a cycle.
+- Drop-verdict rule matches the pipeline. `_apply_refills` sets `replaces_asset_id` to the previous candidate and `verdict` to the candidate's own answer; route-A `keyword_id` is the bundle's `G<n>`. Realistic probe: the real `verify_generation_references` with 2 refills (cat-1 dropped, cat-2 dropped again, cat-3 kept) gave `G1: cat-1 -> cat-2 (drop_off_concept)` and `G1: cat-2 -> cat-3 (keep)`. `_refill_replacements` maps cat-1 (and cat-2 when also bound) to cat-3. A single-refill record passes; an exhausted chain excuses nothing. No false refusal for run 439.
+- P3s 2-5 now have tests (not re-probed beyond the diff and the suite).
+- Ran 3 focused files (104 passed, `-n 2`, slot limiter, `--hypothesis-profile=explore`, includes the soundness property) and my probe (3 passed). Mutants (2, both killed): unsent `keep` hop accepted; shared-candidate claim check removed. Scratch removed. Not run: full suite, ruff/mypy (author ran them), live calls.
