@@ -34,14 +34,9 @@ from image_correction.auto_reference_access import (
     release_to_transport_async,
     validate_transport_release,
 )
-from image_correction.config import (
-    GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
-    GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
-)
 from image_correction.contracts import ImageSize, require_supported_cloud_logical_calls
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.editor_contracts import (
-    MAX_CANDIDATE_IMAGE_BYTES,
     CancellationSupport,
     CanvasMode,
     ConcurrencyEvidence,
@@ -73,10 +68,15 @@ from image_correction.gemini_models import (
     require_output_resolution,
     require_reviewed_gemini_model,
 )
+from image_correction.generation_registry import (
+    GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
+    GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
+)
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
+from image_correction.wait_limits import bounded_wait
 
 GEMINI_FLASH_LITE_IMAGE_MODEL: Literal["gemini-3.1-flash-lite-image"] = (
     "gemini-3.1-flash-lite-image"
@@ -109,13 +109,13 @@ class GeminiEditorSettings(BaseModel):
     thinking_level: Literal["minimal", "high"]
     # Model-bound: must be an output size the reviewed model documents.
     output_resolution: StrictInt
-    timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    max_concurrency: StrictInt = Field(ge=2, le=32)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_concurrency: StrictInt = Field(ge=2)
     max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
-    max_input_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
-    max_candidate_bytes: StrictInt = Field(ge=1, le=MAX_CANDIDATE_IMAGE_BYTES)
-    max_output_pixels: StrictInt = Field(ge=1, le=16_777_216)
-    max_total_input_bytes: StrictInt = Field(ge=1, le=512 * 1024 * 1024)
+    max_input_image_bytes: StrictInt = Field(ge=1)
+    max_candidate_bytes: StrictInt = Field(ge=1)
+    max_output_pixels: StrictInt = Field(ge=1)
+    max_total_input_bytes: StrictInt = Field(ge=1)
     # Counted attempts per logical call: 1 + the profile's ``transport_retries`` (decision
     # 319(7)); each attempt after the first needs a recorded RATE_LIMITED response and a free
     # unit of the role's call limit.
@@ -234,7 +234,7 @@ class GeminiEditorPreflight:
                 background=False,
                 store=False,
                 stream=False,
-                timeout=self._settings.timeout_seconds,
+                timeout=bounded_wait(self._settings.timeout_seconds),
             )
             return result
 

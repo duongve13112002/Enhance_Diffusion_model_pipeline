@@ -20,7 +20,7 @@ from image_correction.claude_escalation import (
     ClaudeEscalationController,
     escalation_controller_from_settings,
 )
-from image_correction.claude_settings import ClaudeFallbackTrigger
+from image_correction.claude_settings import CLAUDE_PROVIDER_ID, ClaudeFallbackTrigger
 from image_correction.claude_visual_transport import (
     ClaudeVisualEscalationBinding,
     ClaudeVisualVerifierTransport,
@@ -68,7 +68,7 @@ class ClaudeGenerationEscalation:
         if not controller.allows("verification"):
             raise ValueError("Claude verification escalation is not enabled by the profile")
         if (
-            settings.verifier_provider_id != "claude-api"
+            settings.verifier_provider_id != CLAUDE_PROVIDER_ID
             or settings.verifier_model_id != controller.model_id
             or settings.protocol != "observation_first_v1"
         ):

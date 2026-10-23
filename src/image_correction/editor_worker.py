@@ -20,6 +20,7 @@ from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 
 from .process_origin import require_parent_origin
 from .sam3_process_ownership import establish_linux_parent_death
+from .wait_limits import bounded_int32
 
 # Bounds for the stderr failure diagnostic. The log is project-local and never returned to
 # callers; it still excludes prompts, image bytes and paths beyond a frame's file name.
@@ -334,8 +335,8 @@ def _run_generation(
         initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
         import torch
 
-        torch.set_num_threads(config.cpu_threads)
-        torch.set_num_interop_threads(config.cpu_threads)
+        torch.set_num_threads(bounded_int32(config.cpu_threads))
+        torch.set_num_interop_threads(bounded_int32(config.cpu_threads))
         registry = EditorBackendRegistry()
         backend_instance: (
             Flux2KleinNativeMaskBackend | Qwen21ReferenceEditBackend | SdxlDiffusersBackend
@@ -466,8 +467,8 @@ def _run_text_generation(
     initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
     import torch
 
-    torch.set_num_threads(config.cpu_threads)
-    torch.set_num_interop_threads(config.cpu_threads)
+    torch.set_num_threads(bounded_int32(config.cpu_threads))
+    torch.set_num_interop_threads(bounded_int32(config.cpu_threads))
     backend: Qwen21ReferenceEditBackend | Flux2ImageBackend
     if isinstance(config.backend, Flux2BackendConfig):
         backend = Flux2ImageBackend(config.backend)
@@ -532,8 +533,8 @@ def _run_reference_generation(
     initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")
     import torch
 
-    torch.set_num_threads(config.cpu_threads)
-    torch.set_num_interop_threads(config.cpu_threads)
+    torch.set_num_threads(bounded_int32(config.cpu_threads))
+    torch.set_num_interop_threads(bounded_int32(config.cpu_threads))
     backend: Qwen21ReferenceEditBackend | Flux2ImageBackend
     if isinstance(config.backend, Flux2BackendConfig):
         backend = Flux2ImageBackend(

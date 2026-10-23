@@ -46,6 +46,7 @@ def work_item(*queries: SamQuery) -> SamWorkItem:
             image_width=6,
             image_height=4,
             queries=queries,
+            timeout_seconds=30.0,
         ),
         image_bytes=data,
     )

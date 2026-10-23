@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from PIL import Image, UnidentifiedImageError
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, validate_json_bounded
@@ -59,7 +59,9 @@ def refuse_noncanonical_spatial_exif(data: bytes) -> None:
 
 
 class CapabilityModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class ClaudeModelCapabilities(CapabilityModel):
@@ -78,7 +80,7 @@ class ClaudeModelCapabilities(CapabilityModel):
     max_image_edge: StrictInt = Field(ge=1)
     many_images_threshold: StrictInt = Field(ge=1)
     many_images_max_edge: StrictInt = Field(ge=1)
-    allowed_temperatures: tuple[float, ...]
+    allowed_temperatures: tuple[StrictFloat, ...]
     retirement_not_before: str | None
     source_urls: tuple[str, ...] = Field(min_length=1)
     checked_on: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")

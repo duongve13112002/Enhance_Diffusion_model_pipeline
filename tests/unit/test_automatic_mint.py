@@ -152,7 +152,7 @@ async def test_mint_registers_a_bounded_automatic_authorization_idempotently(
         assert evidence is not None
         # The actor is automatic, and nothing a person must attest is minted.
         assert evidence.reviewed_by == "automatic-mode"
-        assert stored.visual_context.planner_provider_id == "qwen-requirement-planner"
+        assert stored.visual_context.planner_provider_id == "local"
         assert evidence.plural_candidates == {} and evidence.relation_envelopes == ()
         assert evidence.approved_placement_region_ids == frozenset()
         assert evidence.protected_masks == () and evidence.protected_evidence_complete is True

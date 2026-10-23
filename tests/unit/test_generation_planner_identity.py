@@ -28,7 +28,7 @@ from tests.unit.test_claude_escalation import (
 )
 from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
 
-CLAUDE = ("claude-api", "claude-haiku-5-5")
+CLAUDE = ("claude", "claude-haiku-5-5")
 
 
 def producers_of(ledger: Any) -> set[str]:
@@ -51,7 +51,7 @@ async def test_per_request_claude_incomplete_keeps_the_local_incomplete_ledger_a
     tmp_path: Path,
 ) -> None:
     controller, _store, _ = controller_for(tmp_path, message(valid_payload(complete=False)))
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, [valid_payload(complete=False)] * 2)
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload(complete=False)] * 2)
     result = await planner_service(controller, qwen).plan(plain())
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW and result.fallback_used
     assert not is_trusted_generation_ledger(result.ledger)
@@ -67,7 +67,7 @@ async def test_per_request_claude_incomplete_after_an_untrusted_complete_local_p
 ) -> None:
     controller, _store, _ = controller_for(tmp_path, message(valid_payload(complete=False)))
     qwen = ScriptedProvider(
-        PlannerProviderKind.QWEN, [dropped_negation_payload(), dropped_negation_payload()]
+        PlannerProviderKind.LOCAL, [dropped_negation_payload(), dropped_negation_payload()]
     )
     result = await planner_service(controller, qwen).plan(plain())
     assert result.ledger.planner_attempts[-1].provider_id == CLAUDE[0]
@@ -79,7 +79,7 @@ async def test_per_request_claude_incomplete_after_local_schema_failures_names_c
     tmp_path: Path,
 ) -> None:
     controller, _store, _ = controller_for(tmp_path, message(valid_payload(complete=False)))
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await planner_service(controller, qwen).plan(plain())
     assert not is_trusted_generation_ledger(result.ledger)
     assert_names_the_producer(result.ledger, CLAUDE)
@@ -91,7 +91,7 @@ async def test_a_window_routed_claude_attempt_that_is_untrusted_does_not_name_th
 ) -> None:
     controller, store, _ = controller_for(tmp_path, message(dropped_negation_payload()))
     record_window(store, failed=5)
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, [valid_payload(complete=False)] * 2)
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload(complete=False)] * 2)
     result = await planner_service(controller, qwen).plan(plain())
     claude, *local = result.ledger.planner_attempts
     assert (claude.provider_id, claude.outcome) == (CLAUDE[0], PlannerAttemptOutcome.SUCCEEDED)
@@ -104,7 +104,7 @@ async def test_a_window_routed_claude_attempt_that_is_untrusted_does_not_name_th
 async def test_a_trusted_window_routed_claude_plan_names_claude(tmp_path: Path) -> None:
     controller, store, _ = controller_for(tmp_path, message(valid_payload()))
     record_window(store, failed=5)
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, [])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [])
     result = await planner_service(controller, qwen).plan(plain())
     assert is_trusted_generation_ledger(result.ledger)
     assert_names_the_producer(result.ledger, CLAUDE)
@@ -120,7 +120,7 @@ async def test_a_trusted_window_routed_claude_plan_names_claude(tmp_path: Path) 
     ],
 )
 async def test_a_plain_local_plan_names_the_local_provider(replies: list[str], calls: int) -> None:
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, replies)
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, replies)
     result = await planner_service(None, qwen).plan(plain())
     assert len(qwen.calls) == calls
     assert_names_the_producer(result.ledger, local_identity(qwen))
@@ -130,7 +130,7 @@ async def test_a_plain_local_plan_names_the_local_provider(replies: list[str], c
 async def test_a_plain_local_sequence_without_any_reply_fails_closed_with_evidence() -> None:
     """No model reply built the ledger, so there is no producer to name (open question)."""
 
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await planner_service(None, qwen).plan(plain())
     assert producers_of(result.ledger) == set()
     with pytest.raises(StageFailureError) as raised:

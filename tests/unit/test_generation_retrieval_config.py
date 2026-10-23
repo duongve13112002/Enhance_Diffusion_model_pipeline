@@ -282,13 +282,13 @@ def _off(**updates: Any) -> Callable[[], Any]:
     [
         ({"mode": "on"}, "Input should be"),
         ({"max_keywords": 0}, "greater than or equal to 1"),
-        ({"max_keywords": 257}, "less than or equal to 256"),
+        ({"max_keywords": -1}, "greater than or equal to 1"),
         ({"max_keywords": True}, "valid integer"),
         ({"max_keywords": 4.0}, "valid integer"),
         ({"per_keyword_max_references": 0}, "greater than or equal to 1"),
-        ({"per_keyword_max_references": 17}, "less than or equal to 16"),
+        ({"per_keyword_max_references": None}, "valid integer"),
         ({"total_reference_limit": 0}, "greater than or equal to 1"),
-        ({"total_reference_limit": 65}, "less than or equal to 64"),
+        ({"total_reference_limit": None}, "valid integer"),
         ({"per_keyword_max_references": 5, "total_reference_limit": 4}, "exceeds the total"),
         ({"keyword_source": "vlm"}, "Input should be"),
         ({"keyword_source": "original", "enhanced_keyword_budget_calls": 1}, "requires a zero"),
@@ -297,8 +297,11 @@ def _off(**updates: Any) -> Callable[[], Any]:
             "at least one planner call",
         ),
         (
-            {"keyword_source": "original_plus_caller_enhanced", "enhanced_keyword_budget_calls": 3},
-            "less than or equal to 2",
+            {
+                "keyword_source": "original_plus_caller_enhanced",
+                "enhanced_keyword_budget_calls": -1,
+            },
+            "greater than or equal to 0",
         ),
         ({"pre_check": "full"}, "Input should be"),
         ({"max_keyword_characters": 0}, "greater than or equal to 1"),
@@ -319,6 +322,30 @@ def _off(**updates: Any) -> Callable[[], Any]:
 def test_generation_retrieval_refuses_invalid_values(updates: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         _off(**updates)()
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"max_keywords": 257},
+        {"per_keyword_max_references": 17, "total_reference_limit": 17},
+        {"total_reference_limit": 65},
+        {
+            "max_keywords": 10**6,
+            "per_keyword_max_references": 10**6,
+            "total_reference_limit": 10**6,
+        },
+        {
+            "keyword_source": "original_plus_caller_enhanced",
+            "enhanced_keyword_budget_calls": 3,
+        },
+    ],
+)
+def test_generation_retrieval_counts_have_no_source_ceiling(updates: dict[str, Any]) -> None:
+    # Decision 315: keyword, reference and planner-call counts are profile values; the floors,
+    # types and the per-keyword <= total relation stay refused in the table above.
+    parsed = _off(**updates)()
+    assert {key: getattr(parsed, key) for key in updates} == updates
 
 
 def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> None:
@@ -617,6 +644,7 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         max_references_per_call=5,
         max_image_pixels=640 * 480,
         max_image_bytes=1234,
+        reply_excerpt_bytes=2048,
     ).reference_verification
     assert settings.model_dump(mode="json") == {
         "mode": "off",
@@ -625,6 +653,7 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         "max_references_per_call": 5,
         "max_image_pixels": 640 * 480,
         "max_image_bytes": 1234,
+        "reply_excerpt_bytes": 2048,
     }
 
 
@@ -635,14 +664,17 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
         ({"mode": True}, "Input should be"),
         ({"vlm_stage": "planner"}, "Input should be"),
         ({"timeout_seconds": 0}, "greater than or equal to 1"),
-        ({"timeout_seconds": 86_401}, "less than or equal to 86400"),
+        ({"timeout_seconds": -1}, "greater than or equal to 1"),
         ({"timeout_seconds": 30.0}, "valid integer"),
         ({"max_references_per_call": 0}, "greater than or equal to 1"),
-        ({"max_references_per_call": 65}, "less than or equal to 64"),
+        ({"max_references_per_call": None}, "valid integer"),
         ({"max_image_pixels": 0}, "greater than or equal to 1"),
-        ({"max_image_pixels": 32_768 * 32_768 + 1}, "less than or equal to"),
+        ({"max_image_pixels": None}, "valid integer"),
         ({"max_image_bytes": 0}, "greater than or equal to 1"),
-        ({"max_image_bytes": 134_217_729}, "less than or equal to 134217728"),
+        ({"max_image_bytes": None}, "valid integer"),
+        ({"reply_excerpt_bytes": -1}, "greater than or equal to 0"),
+        ({"reply_excerpt_bytes": 512.0}, "valid integer"),
+        ({"reply_excerpt_bytes": True}, "valid integer"),
         ({"unexpected": 1}, "Extra inputs"),
     ],
 )
@@ -651,6 +683,23 @@ def test_reference_verification_refuses_invalid_values(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         _verification(**updates)
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"timeout_seconds": 86_401},
+        {"max_references_per_call": 65},
+        {"max_image_pixels": 32_768 * 32_768 + 1},
+        {"max_image_bytes": 134_217_729},
+        {"max_image_pixels": 10**15, "max_image_bytes": 10**12, "timeout_seconds": 10**9},
+    ],
+)
+def test_reference_verification_limits_have_no_source_ceiling(updates: dict[str, Any]) -> None:
+    # Decision 315: the deadline, the per-call reference count and the image bounds are profile
+    # values (the runtime check binds the actual values); the floors stay refused above.
+    parsed = _verification(**updates).reference_verification
+    assert {key: getattr(parsed, key) for key in updates} == updates
 
 
 @pytest.mark.parametrize("field", sorted(REFERENCE_VERIFICATION))

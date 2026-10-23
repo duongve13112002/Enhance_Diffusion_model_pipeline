@@ -1091,7 +1091,7 @@ def test_qwen_arm_records_failures_and_validation(tmp_path: Path) -> None:
     assert truncated.raw_text == '{"a":'
     record = read_record(truncated.evidence_path)
     assert record["request_settings"]["thinking_budget_tokens"] == 1024
-    assert record["provider"] == "qwen" and record["paid_call_dispatched"] is False
+    assert record["provider"] == "local" and record["paid_call_dispatched"] is False
     mismatch = run_qwen_stage(
         qwen(valid_payload(), model="other"), request, case_id="c", arm="qwen_thinking_on", **common
     )
@@ -1144,7 +1144,7 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
         item.source.extraction_method.value
         for item in gemini_value.ledger.requirements
         if item.source.provider_id is not None
-    } == {"gemini_flash_lite"}
+    } == {"gemini"}
     incomplete = validator_for("gemini_diagnostic")(json.loads(valid_payload(complete=False)))
     assert incomplete.complete is False and incomplete.blocking_issue_codes
 

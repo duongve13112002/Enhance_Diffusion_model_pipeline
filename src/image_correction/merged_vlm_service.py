@@ -568,7 +568,7 @@ class MergedVlmService:
         transport: MergedVlmTransport,
         settings: MergedVlmSettings,
         planning: MergedPlanningLimits,
-        extraction_method: ExtractionMethod = ExtractionMethod.QWEN,
+        extraction_method: ExtractionMethod = ExtractionMethod.LOCAL,
         clock: Callable[[], float] = time.monotonic,
         escalation: MergedEscalationRoute | None = None,
     ) -> None:
@@ -657,6 +657,12 @@ class MergedVlmService:
     @property
     def extraction_method(self) -> ExtractionMethod:
         return self._extraction_method
+
+    @property
+    def reply_excerpt_bytes(self) -> int:
+        """``merged_vlm.reply_excerpt_bytes``: the cap of a refused reply's evidence excerpt."""
+
+        return self._settings.reply_excerpt_bytes
 
     @property
     def edit_check_timeout_seconds(self) -> float:
@@ -1213,7 +1219,7 @@ class MergedVlmService:
         """
 
         planning = self._planning
-        local = descriptor.provider_kind is PlannerProviderKind.QWEN
+        local = descriptor.provider_kind is PlannerProviderKind.LOCAL
         state.parsed = None
         try:
             reply = parse_merged_reply(

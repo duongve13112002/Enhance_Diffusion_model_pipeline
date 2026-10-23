@@ -37,6 +37,7 @@ from .gpu_ledger import BudgetedClaim
 from .qwen_embedding_backend import _release_host_working_set
 from .resource_admission import AdmissionError, admit_free, allocator_fraction
 from .resource_envelope import discover_resource_inventory, validate_managed_cuda_environment
+from .wait_limits import bounded_int32
 
 Float32Array = NDArray[np.float32]
 _MODEL_CONSTRUCTION_LOCK = threading.Lock()
@@ -299,7 +300,7 @@ class TransformersDinoBackend:
                 budget, self.settings.resources.gpu_reserve_bytes, torch.cuda.mem_get_info(index)[0]
             ):
                 raise DinoError("resource_unavailable")
-            torch.set_num_threads(self.settings.cpu_threads)
+            torch.set_num_threads(bounded_int32(self.settings.cpu_threads))
             apply_precision(torch, self.settings.allow_tf32)
             if torch.get_default_dtype() != torch.float32:
                 raise DinoError("precision_unsupported")

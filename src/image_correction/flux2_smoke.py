@@ -33,8 +33,8 @@ from pydantic import (
 )
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import bounded_wait
 
-from .config import EDITOR_SOURCE_MAX_SIDE_LIMIT
 from .editor_model_packages import EditorModelPackageError
 from .editor_package_identity import (
     EditorPackageIdentity,
@@ -88,9 +88,6 @@ from .sam3_process_ownership import (
 _REPORT = "flux2-qualification.json"
 _FAILURE = "flux2-qualification-failure.json"
 _MAX_REPORT_BYTES = 4 * 1024 * 1024
-# Parser bound for report geometry (the editor schema limit). The qualified envelope
-# is the report's own exercised geometry, enforced against the profile at load.
-_MAX_REPORT_SIDE = EDITOR_SOURCE_MAX_SIDE_LIMIT
 _VRAM_RETURN_TOLERANCE_MIB = 64
 _CASE_NAMES = frozenset({"empty", "full", "partial", "batch_a", "batch_b"})
 _CASE_GROUPS = (("full",), ("partial",), ("empty",), ("batch_a", "batch_b"))
@@ -101,7 +98,9 @@ class Flux2QualificationError(RuntimeError):
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class Flux2RuntimeIdentity(_Model):
@@ -134,9 +133,9 @@ class Flux2CaseEvidence(_Model):
     mask_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     output_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     output_file: str = Field(pattern=r"^candidate-[a-z_]+\.png$")
-    width: StrictInt = Field(ge=1, le=_MAX_REPORT_SIDE)
-    height: StrictInt = Field(ge=1, le=_MAX_REPORT_SIDE)
-    elapsed_seconds: StrictFloat = Field(ge=0, le=3_600)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
+    elapsed_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
     mean_absolute_error: StrictFloat = Field(ge=0, le=255)
     inside_mask_mae: StrictFloat | None = Field(default=None, ge=0, le=255)
     outside_mask_mae: StrictFloat | None = Field(default=None, ge=0, le=255)
@@ -145,6 +144,8 @@ class Flux2CaseEvidence(_Model):
 
 
 class Flux2CallEvidence(_Model):
+    # Protocol-bound: the live smoke sends at most two cases in one native-list call, and the
+    # batch size is the number of cases it names.
     case_names: tuple[str, ...] = Field(min_length=1, max_length=2)
     batch_size: StrictInt = Field(ge=1, le=2)
     native_list_inputs: Literal[True]
@@ -247,8 +248,8 @@ class Flux2QualificationReport(_Model):
     resource_envelope: ResourceEnvelopeEvidence
     source_file: Literal["source.png"]
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    source_width: StrictInt = Field(ge=16, le=_MAX_REPORT_SIDE)
-    source_height: StrictInt = Field(ge=16, le=_MAX_REPORT_SIDE)
+    source_width: StrictInt = Field(ge=16)
+    source_height: StrictInt = Field(ge=16)
     mask_convention: Literal["white pixels identify editable source pixels"]
     pixel_exact_supported: Literal[False]
     references_supported: Literal[False]
@@ -494,7 +495,7 @@ class SubprocessFlux2QualificationRunner:
                         raise Flux2QualificationError("FLUX qualification exceeded its RAM budget")
                 samples.append(_gpu_sample(self.plan.backend))
                 time.sleep(0.2)
-            if self._child.wait(timeout=self.process.kill_seconds) != 0:
+            if self._child.wait(timeout=bounded_wait(self.process.kill_seconds)) != 0:
                 raise Flux2QualificationError(f"FLUX qualification child failed at {suffix}")
             generation = _read_json(
                 self.plan.output_directory / _generation_report_name(case_names),
@@ -541,16 +542,16 @@ class SubprocessFlux2QualificationRunner:
                 else:
                     child.terminate()
                 try:
-                    child.wait(timeout=self.process.shutdown_seconds)
+                    child.wait(timeout=bounded_wait(self.process.shutdown_seconds))
                 except subprocess.TimeoutExpired:
                     if sys.platform == "linux":
                         with suppress(ProcessLookupError):
                             os.killpg(child.pid, signal.SIGKILL)
                     else:
                         child.kill()
-                    child.wait(timeout=self.process.kill_seconds)
+                    child.wait(timeout=bounded_wait(self.process.kill_seconds))
             if child is not None:
-                child.wait(timeout=self.process.kill_seconds)
+                child.wait(timeout=bounded_wait(self.process.kill_seconds))
         except BaseException as error:
             failure = error
         finally:

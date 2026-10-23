@@ -396,7 +396,7 @@ def test_qwen_transport_is_the_only_plain_encoding_lifetime(tmp_path, caplog, mo
             )
             call = VisualVerifierCall(
                 request_id="test-visual",
-                evidence_source="qwen_live",
+                evidence_source="local_live",
                 model_id="qwen-local",
                 system_text="system",
                 user_text="user",

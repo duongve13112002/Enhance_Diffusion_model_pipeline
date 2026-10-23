@@ -41,7 +41,8 @@ from typing import Any
 
 import yaml
 
-from image_correction.claude_settings import ClaudeLedgerSettings
+from image_correction.call_limits import UNLIMITED_LABEL, admits, record_limit
+from image_correction.claude_settings import ClaudeLedgerSettings, ClaudeUsdBudget
 from image_correction.concept_cards import (
     FAIL_NO_VALID_RESPONSE,
     REJECT_SELF_RETRIEVAL,
@@ -604,12 +605,24 @@ def _escalation_order(failed: Sequence[str], categories: Mapping[str, str], seed
     return sorted(failed, key=key)
 
 
+def _month_credit(usd: ClaudeUsdBudget, now: float) -> float | str | None:
+    """The month's credit: USD, ``unlimited`` for an explicit null, ``None`` when the month
+    is not in the profile (the guard then refuses every call)."""
+
+    from image_correction.claude_usd_budget import resolve_time_zone
+
+    month = dt.datetime.fromtimestamp(now, resolve_time_zone(usd.time_zone)).strftime("%Y-%m")
+    if month not in usd.monthly_credit_usd:
+        return None
+    credit = usd.monthly_credit_usd[month]
+    return UNLIMITED_LABEL if credit is None else credit
+
+
 def command_plan_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
     from image_correction.claude_usd_budget import (
         ClaudeUsdCall,
         attempt_worst_case,
         price_for,
-        resolve_time_zone,
     )
     from image_correction.config import load_runtime_settings
 
@@ -649,8 +662,11 @@ def command_plan_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
     now = time.time()
     spent_today = calendar_day_calls(ledger, settings.calendar_day_zone, now, claude.ledger)
     attempts = claude.attempts_per_call
-    room = max(0, settings.max_cloud_calls_per_calendar_day - spent_today) // attempts
-    planned_count = min(len(order), settings.max_cloud_calls_per_run, room)
+    day_cap = settings.max_cloud_calls_per_calendar_day
+    run_cap = settings.max_cloud_calls_per_run
+    # ``null`` caps leave only the number of failed cards to plan.
+    room = len(order) if day_cap is None else max(0, day_cap - spent_today) // attempts
+    planned_count = min(len(order), len(order) if run_cap is None else run_cap, room)
     calls: list[dict[str, Any]] = []
     total = Fraction(0)
     for concept_id in order[:planned_count]:
@@ -717,15 +733,11 @@ def command_plan_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
         + [{"concept_id": cid, "reason": DEFER_ALREADY_ESCALATED} for cid in escalated],
         "calendar_day_zone": settings.calendar_day_zone,
         "calls_today_before_run": spent_today,
-        "max_cloud_calls_per_run": settings.max_cloud_calls_per_run,
-        "max_cloud_calls_per_calendar_day": settings.max_cloud_calls_per_calendar_day,
+        "max_cloud_calls_per_run": record_limit(settings.max_cloud_calls_per_run),
+        "max_cloud_calls_per_calendar_day": record_limit(settings.max_cloud_calls_per_calendar_day),
         "worst_case_usd_total": f"{float(total):.6f}",
         # The USD guard refuses every call of a month whose credit is absent or too small.
-        "monthly_credit_usd": claude.escalation.budget.usd.monthly_credit_usd.get(
-            dt.datetime.fromtimestamp(
-                now, resolve_time_zone(claude.escalation.budget.usd.time_zone)
-            ).strftime("%Y-%m")
-        ),
+        "monthly_credit_usd": _month_credit(claude.escalation.budget.usd, now),
         "planned_at": dt.datetime.fromtimestamp(now, dt.UTC).isoformat(),
         "calls": calls,
     }
@@ -970,13 +982,13 @@ def command_run_escalation(arguments: argparse.Namespace) -> dict[str, Any]:
     if len(set(planned)) != len(planned) or not set(planned) <= set(by_id):
         raise CardRunError("the plan names a concept twice or outside the card set")
     weight = len(calls) * claude.attempts_per_call
-    if len(calls) > settings.max_cloud_calls_per_run:
+    if not admits(len(calls), settings.max_cloud_calls_per_run):
         raise CardRunError("the plan exceeds max_cloud_calls_per_run")
     ledger_path = inside(root, Path(claude.ledger.path))
     spent_today = calendar_day_calls(
         ledger_path, settings.calendar_day_zone, time.time(), claude.ledger
     )
-    if spent_today + weight > settings.max_cloud_calls_per_calendar_day:
+    if not admits(spent_today + weight, settings.max_cloud_calls_per_calendar_day):
         raise CardRunError(
             f"{spent_today} calls today plus {weight} exceed max_cloud_calls_per_calendar_day"
         )

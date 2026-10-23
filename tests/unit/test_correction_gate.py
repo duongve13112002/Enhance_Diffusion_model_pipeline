@@ -69,7 +69,7 @@ class UnusedQwenProvider:
 
     descriptor = PlannerProviderDescriptor(
         provider_id="qwen-requirement-planner",
-        provider_kind=PlannerProviderKind.QWEN,
+        provider_kind=PlannerProviderKind.LOCAL,
         model_id="qwen35-2b",
         deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
         production_eligible=True,

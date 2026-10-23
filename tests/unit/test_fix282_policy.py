@@ -32,12 +32,14 @@ def test_unset_policy_defers_rounds_and_references_to_the_deployment() -> None:
     assert policy.reference_budget(5) == 5
 
 
-@pytest.mark.parametrize("rounds", [1, 2, 100])
-def test_request_edit_rounds_inside_the_bound_load(rounds: int) -> None:
+@pytest.mark.parametrize("rounds", [1, 2, 100, 101, 10**6])
+def test_request_edit_rounds_above_one_load(rounds: int) -> None:
+    # Decision 315: the round count is a request choice with no source ceiling; the deployment's
+    # own maximum is what clamps it (see the reference-budget tests below).
     assert CorrectionPolicy(max_edit_rounds=rounds).max_edit_rounds == rounds
 
 
-@pytest.mark.parametrize("rounds", [0, -1, 101, True, "2", 2.0])
+@pytest.mark.parametrize("rounds", [0, -1, True, "2", 2.0])
 def test_request_edit_rounds_outside_the_contract_are_refused(rounds: object) -> None:
     with pytest.raises(ValidationError):
         CorrectionPolicy.model_validate({"max_edit_rounds": rounds})
@@ -54,10 +56,15 @@ def test_an_unset_partial_result_request_keeps_the_stored_wire_shape() -> None:
     assert CorrectionPolicy().model_dump()["allow_partial_result"] is False
 
 
-@pytest.mark.parametrize("value", [-1, 1_001, True, "2"])
+@pytest.mark.parametrize("value", [-1, True, "2"])
 def test_reference_budget_outside_the_contract_is_refused(value: object) -> None:
     with pytest.raises(ValidationError):
         CorrectionPolicy.model_validate({"max_reference_images": value})
+
+
+@pytest.mark.parametrize("value", [1_001, 10**6])
+def test_a_reference_budget_above_one_thousand_loads(value: int) -> None:
+    assert CorrectionPolicy(max_reference_images=value).max_reference_images == value
 
 
 @given(

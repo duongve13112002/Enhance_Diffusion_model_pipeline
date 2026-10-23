@@ -72,11 +72,29 @@ def request(
         protected_mask_png=protected,
         global_edit=global_edit,
         outside_support_mode=outside_support_mode,
+        pixel_change_threshold=0,
     )
 
 
 def checks(report: object) -> dict[TechnicalCheckId, TechnicalCheckStatus]:
     return {item.check_id: item.status for item in report.checks}  # type: ignore[attr-defined]
+
+
+def test_pixel_change_threshold_has_no_source_default_and_takes_an_override() -> None:
+    """R3-CONFIG-CLEANUP A4: the caller states the tolerance; a missing one is refused."""
+
+    assert TechnicalVerificationRequest.model_fields["pixel_change_threshold"].is_required()
+    payload = request().model_dump()
+    del payload["pixel_change_threshold"]
+    with pytest.raises(ValidationError, match="pixel_change_threshold"):
+        TechnicalVerificationRequest.model_validate(payload)
+    for invalid in (-1, 256, 1.5, True, "0"):
+        with pytest.raises(ValidationError):
+            TechnicalVerificationRequest.model_validate(
+                {**payload, "pixel_change_threshold": invalid}
+            )
+    wide = {**payload, "pixel_change_threshold": 255}
+    assert TechnicalVerificationRequest.model_validate(wide).pixel_change_threshold == 255
 
 
 def test_local_candidate_passes_only_when_raw_change_stays_inside_support() -> None:

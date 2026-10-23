@@ -149,7 +149,7 @@ def verifier(
         ".",
         settings
         or VisualVerifierSettings(
-            verifier_provider_id="qwen",
+            verifier_provider_id="local",
             timeout_seconds=90.0,
             independence_scope="model",
             protocol="full_payload_v06",
@@ -174,11 +174,11 @@ async def test_live_qwen_builds_exact_ordered_v06_call_without_mutating_images()
 
     assert report.payload.recommendation == "accept"
     assert report.provenance.evidence_source is VerificationEvidenceSource.LIVE_SERVICE
-    assert report.provenance.verifier_provider_id == "qwen"
+    assert report.provenance.verifier_provider_id == "local"
     assert not report.provenance.is_independent_from_planner
     assert len(transport.calls) == 1
     call = transport.calls[0]
-    assert call.evidence_source == "qwen_live"
+    assert call.evidence_source == "local_live"
     assert [item.label for item in call.images] == [
         "SOURCE",
         "CANDIDATE",
@@ -249,7 +249,7 @@ async def test_string_json_is_bounded_and_validated() -> None:
     assert report.payload.stage == "verify"
 
     small = VisualVerifierSettings(
-        verifier_provider_id="qwen",
+        verifier_provider_id="local",
         timeout_seconds=90.0,
         independence_scope="model",
         protocol="full_payload_v06",
@@ -265,7 +265,7 @@ async def test_string_json_is_bounded_and_validated() -> None:
 async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
     request = verification_request()
     timeout_settings = VisualVerifierSettings(
-        verifier_provider_id="qwen",
+        verifier_provider_id="local",
         independence_scope="model",
         protocol="full_payload_v06",
         verifier_model_id="qwen-model",
@@ -289,7 +289,7 @@ async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
         VisualVerifier(
             ".",
             VisualVerifierSettings(
-                verifier_provider_id="qwen",
+                verifier_provider_id="local",
                 timeout_seconds=90.0,
                 independence_scope="model",
                 protocol="full_payload_v06",

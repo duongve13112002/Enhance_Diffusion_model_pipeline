@@ -54,6 +54,7 @@ def work_item() -> SamWorkItem:
             image_width=4,
             image_height=3,
             queries=(SamQuery(query_id="query-1", text="cup"),),
+            timeout_seconds=30.0,
         ),
         image_bytes=data,
     )
@@ -234,7 +235,6 @@ def test_duplicate_json_keys_are_rejected() -> None:
         {"timeout_seconds": float("inf")},
         {"max_image_bytes": True},
         {"max_image_pixels": True},
-        {"max_image_pixels": 67_108_865},
         {"max_image_bytes": 10, "max_request_body_bytes": 9},
     ],
 )
@@ -357,6 +357,7 @@ def test_external_client_preserves_exif_orientation_without_loading_pixels(
             image_width=3,
             image_height=4,
             queries=(SamQuery(query_id="query-oriented", text="cup"),),
+            timeout_seconds=30.0,
         ),
         image_bytes=data,
     )

@@ -1,0 +1,154 @@
+"""AST inventory of the other numeric bounds and defaults (R3-CONFIG-CLEANUP, A4; decision 457).
+
+``le_cap_scan`` covers ``le=`` in ``src/image_correction``. The A4 scope adds three more places
+where a source constant can pin a user or deployment choice:
+
+* ``src-lt``: ``lt=`` in ``src/image_correction`` (an exclusive ceiling);
+* ``scripts-cap``: ``le=`` and ``lt=`` in ``scripts/`` (operator tools);
+* ``default-number``: a numeric literal passed as ``default=`` to ``Field`` (a hidden default
+  of a validated model; a missing profile value would be filled silently).
+
+The scan is syntactic and stable under line shifts: a row is keyed by kind, file, scope, field,
+value and the ordinal among identical rows. ``tests/unit/test_bound_scope_ratchet.py`` compares it
+with ``tests/support/bound_scope_inventory.json``.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+KINDS = ("src-lt", "scripts-cap", "default-number")
+ANNOTATION_LIMIT = 60
+
+
+@dataclass(frozen=True)
+class Bound:
+    """One bound or numeric default found in the source."""
+
+    key: str
+    kind: str
+    file: str
+    scope: str
+    field: str
+    keyword: str
+    value: str
+    annotation: str
+
+
+def _is_number(node: ast.expr) -> bool:
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub | ast.UAdd):
+        return _is_number(node.operand)
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, int | float)
+        and not isinstance(node.value, bool)
+    )
+
+
+class _Collector(ast.NodeVisitor):
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+        self.scopes: list[str] = []
+        self.targets: list[tuple[str, str]] = []
+        self.rows: list[tuple[str, str, str, str, str]] = []
+
+    def _scoped(self, node: ast.AST, name: str) -> None:
+        self.scopes.append(name)
+        self.generic_visit(node)
+        self.scopes.pop()
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._scoped(node, node.name)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._scoped(node, node.name)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._scoped(node, node.name)
+
+    def visit_arg(self, node: ast.arg) -> None:
+        if node.annotation is not None:
+            self.targets.append((node.arg, ast.unparse(node.annotation)))
+            self.visit(node.annotation)
+            self.targets.pop()
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        name = node.target.id if isinstance(node.target, ast.Name) else ast.unparse(node.target)
+        self.targets.append((name, ast.unparse(node.annotation)))
+        self.generic_visit(node)
+        self.targets.pop()
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        self.targets.append((",".join(names) or "-", ""))
+        self.generic_visit(node)
+        self.targets.pop()
+
+    def _wanted(self, node: ast.Call) -> list[ast.keyword]:
+        if self.kind == "default-number":
+            callee = ast.unparse(node.func)
+            if callee.rsplit(".", 1)[-1] != "Field":
+                return []
+            return [kw for kw in node.keywords if kw.arg == "default" and _is_number(kw.value)]
+        names = {"lt"} if self.kind == "src-lt" else {"le", "lt"}
+        return [kw for kw in node.keywords if kw.arg in names]
+
+    def visit_Call(self, node: ast.Call) -> None:
+        for kw in self._wanted(node):
+            field, annotation = self.targets[-1] if self.targets else ("-", "")
+            self.rows.append(
+                (
+                    ".".join(self.scopes) or "<module>",
+                    field,
+                    str(kw.arg),
+                    ast.unparse(kw.value),
+                    annotation[:ANNOTATION_LIMIT],
+                )
+            )
+        self.generic_visit(node)
+
+
+def scan_modules(kind: str, modules: Iterable[tuple[str, str]]) -> list[Bound]:
+    """Bounds of ``(relative path, source text)`` pairs, keyed and ordered deterministically."""
+
+    found: list[Bound] = []
+    seen: Counter[str] = Counter()
+    for relative, text in modules:
+        collector = _Collector(kind)
+        collector.visit(ast.parse(text, filename=relative))
+        for scope, field, keyword, value, annotation in collector.rows:
+            base = f"{kind}::{relative}::{scope}::{field}::{keyword}={value}"
+            seen[base] += 1
+            key = base if seen[base] == 1 else f"{base}#{seen[base]}"
+            found.append(Bound(key, kind, relative, scope, field, keyword, value, annotation))
+    return found
+
+
+def _files(root: Path) -> list[Path]:
+    return sorted(path for path in root.rglob("*.py") if "__pycache__" not in path.parts)
+
+
+def scan(repository: Path) -> list[Bound]:
+    """Every bound of the three kinds under ``repository`` (``src`` and ``scripts``)."""
+
+    source = repository / "src"
+    package = source / "image_correction"
+    scripts = repository / "scripts"
+    found: list[Bound] = []
+    for kind, base, anchor in (
+        ("src-lt", package, source),
+        ("scripts-cap", scripts, repository),
+        ("default-number", package, source),
+    ):
+        found += scan_modules(
+            kind,
+            (
+                (path.relative_to(anchor).as_posix(), path.read_text(encoding="utf-8"))
+                for path in _files(base)
+            ),
+        )
+    return found

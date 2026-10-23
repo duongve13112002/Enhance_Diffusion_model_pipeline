@@ -49,7 +49,11 @@ from image_correction.visual_composition import (
     visual_verifier_settings_from_runtime,
 )
 from image_correction.visual_verifier import VisualVerifierSettings
-from tests.config_factories import verification_settings
+from tests.config_factories import (
+    declared_vlm_identity,
+    verification_identity_problem,
+    verification_settings,
+)
 from tests.unit.claude_fixtures import ROOT, profile
 from tests.unit.test_visual_composition import _editor_inputs, _review_bundle
 
@@ -85,7 +89,7 @@ def claude_api_raw() -> dict[str, Any]:
     raw["policy"]["allow_cloud"] = True
     raw["verification"] = verification_settings(
         "trust_all",
-        provider_id="claude-api",
+        provider_id="claude",
         model_id=raw["claude"]["model_id"],
         timeout_seconds=raw["claude"]["request_timeout_seconds"],
     )
@@ -187,8 +191,40 @@ ATTACKS: list[tuple[str, str, Mutation, str]] = [
     ("empty_model_id", "qwen", _set("model_id", ""), "model_id"),
     ("non_string_model_id", "qwen", _set("model_id", 35), "model_id"),
     # Unallowlisted or spoofed provider spellings.
-    ("provider_gemini", "qwen", _set("provider_id", "gemini"), "provider_id"),
-    ("provider_claude_short", "qwen", _set("provider_id", "claude"), "provider_id"),
+    ("provider_gemini", "qwen", _set("provider_id", "gemini"), "no verifier adapter"),
+    # ``claude`` is a current id, but the dev profile keeps Claude off: the selection disagrees.
+    ("provider_claude_with_claude_off", "qwen", _set("provider_id", "claude"), "allow_cloud"),
+    # Decision 456: the retired spellings are refused in a new profile, never mapped.
+    ("provider_retired_qwen", "qwen", _set("provider_id", "qwen"), "vlm_provider_legacy_id"),
+    (
+        "provider_retired_claude_api",
+        "claude",
+        _set("provider_id", "claude-api"),
+        "vlm_provider_legacy_id",
+    ),
+    (
+        "provider_retired_vlm_role",
+        "qwen",
+        _set("provider_id", "vlm-role"),
+        "vlm_provider_legacy_id",
+    ),
+    ("attesting_omitted", "qwen", _drop("attesting_providers"), "attesting_providers"),
+    ("attesting_null", "qwen", _set("attesting_providers", None), "attesting_providers"),
+    ("attesting_string", "qwen", _set("attesting_providers", "local"), "attesting_providers"),
+    ("attesting_retired", "qwen", _set("attesting_providers", ["qwen"]), "vlm_provider_legacy_id"),
+    ("attesting_unknown", "qwen", _set("attesting_providers", ["codex"]), "vlm_provider_unknown"),
+    (
+        "attesting_twice",
+        "qwen",
+        _set("attesting_providers", ["local", "local"]),
+        "lists a provider",
+    ),
+    (
+        "attesting_no_adapter",
+        "qwen",
+        _set("attesting_providers", ["gemini"]),
+        "vlm_attester_unknown",
+    ),
     ("provider_anthropic", "qwen", _set("provider_id", "anthropic"), "provider_id"),
     ("provider_upper_case", "qwen", _set("provider_id", "Qwen"), "provider_id"),
     ("provider_padded", "qwen", _set("provider_id", "qwen "), "provider_id"),
@@ -306,7 +342,7 @@ def test_timeout_override_reaches_the_verifier_settings(timeout: float) -> None:
 
 def test_claude_api_selection_loads_when_everything_agrees() -> None:
     settings = RuntimeSettings.model_validate(claude_api_raw())
-    assert settings.verification.provider_id == "claude-api"
+    assert settings.verification.provider_id == "claude"
     assert settings.verification.model_id == settings.claude.model_id  # type: ignore[union-attr]
 
 
@@ -462,7 +498,7 @@ def _oracle(
     # validate_claude_boundary: an enabled Claude section needs cloud policy.
     if claude_present and not allow_cloud:
         return False
-    if provider == "qwen":
+    if provider == "local":
         return (
             model == "qwen35-2b"
             and not claude_role
@@ -478,7 +514,7 @@ def _oracle(
 
 
 @given(
-    provider=st.sampled_from(["qwen", "claude-api"]),
+    provider=st.sampled_from(["local", "claude"]),
     model=st.sampled_from(["qwen35-2b", "claude-haiku-5-5", "claude-sonnet-5-5"]),
     allow_cloud=st.booleans(),
     claude_present=st.booleans(),
@@ -519,9 +555,9 @@ def test_property_no_accepted_profile_selects_a_disagreeing_provider(
         _qwen_vision_timeout(raw),
     )
     if accepted:
-        # Safety consequence stated directly: an accepted claude-api profile can use cloud.
+        # Safety consequence stated directly: an accepted claude profile can use cloud.
         selection = RuntimeSettings.model_validate(raw)
-        if provider == "claude-api":
+        if provider == "claude":
             assert selection.policy.allow_cloud and selection.claude is not None
             assert selection.claude.roles.verification.enabled
             assert selection.verification.model_id == selection.claude.model_id
@@ -541,7 +577,7 @@ def _committed_runtime_profiles() -> list[Path]:
     return found
 
 
-def test_all_committed_profiles_declare_the_four_keys_and_no_legacy_key() -> None:
+def test_all_committed_profiles_declare_the_five_keys_and_no_legacy_key() -> None:
     paths = _committed_runtime_profiles()
     assert len(paths) >= 39
     for path in paths:
@@ -549,13 +585,94 @@ def test_all_committed_profiles_declare_the_four_keys_and_no_legacy_key() -> Non
         block = raw["verification"]
         assert set(block) == {
             "provider_id",
+            "attesting_providers",
             "model_id",
             "protocol",
             "timeout_seconds",
             "independence_scope",
         }, path
-        assert block["provider_id"] == "qwen" and block["model_id"] == APPROVED_QWEN_MODEL_ID, path
+        # Decision 456: the committed profiles name the local provider and let only it attest.
+        assert block["provider_id"] == "local", path
+        assert block["attesting_providers"] == ["local"], path
+        # The model is the profile's own VLM (the admin's choice, decisions 454/457).
+        assert verification_identity_problem(raw) is None, path
         assert "verification_protocol" not in (raw.get("vision") or {}), path
+
+
+def test_a_profile_whose_verification_identity_differs_from_its_vlm_is_refused() -> None:
+    served = ROOT / "configs" / "vlm-vllm-served-model.example.yaml"
+    raw = yaml.safe_load(served.read_text(encoding="utf-8"))
+    assert verification_identity_problem(raw) is None
+    # The served-model id is the declared identity; the wire alias does not replace it.
+    raw["vision"]["model_alias"] = "some-other-alias"
+    assert verification_identity_problem(raw) is None
+    raw["verification"]["model_id"] = APPROVED_QWEN_MODEL_ID
+    problem = verification_identity_problem(raw)
+    assert problem is not None and APPROVED_QWEN_MODEL_ID in problem
+
+
+def test_a_profile_without_a_vision_block_must_name_an_approved_vlm_id() -> None:
+    # P3-4: it declares no VLM, so the loader's own rule applies (an approved identity).
+    raw = yaml.safe_load((ROOT / "configs" / "claude-vlm.example.yaml").read_text(encoding="utf-8"))
+    assert not raw.get("vision") and declared_vlm_identity(raw) is None
+    assert verification_identity_problem(raw) is None
+    raw["verification"]["model_id"] = "not-an-approved-vlm"
+    problem = verification_identity_problem(raw)
+    assert problem is not None and "not an approved VLM id" in problem
+
+
+def test_the_declared_identity_is_the_descriptor_bound_to_the_vision_connection() -> None:
+    raw = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    bound = [
+        item["model_id"]
+        for item in raw["vlm"]["providers"].values()
+        if item.get("connection") == "vision"
+    ]
+    assert declared_vlm_identity(raw) == bound[0]
+    # The wire alias only names the transport; changing it never changes the identity.
+    raw["vision"]["model_alias"] = "some-other-alias"
+    assert declared_vlm_identity(raw) == bound[0]
+
+
+def test_the_declared_identity_is_the_served_model_id_before_any_descriptor() -> None:
+    # A2 review A finding 4: the loader checks ``vision.served_model`` first (and only then
+    # the bound descriptors), so the helper reads it first too.
+    raw = yaml.safe_load(
+        (ROOT / "configs" / "vlm-vllm-served-model.example.yaml").read_text(encoding="utf-8")
+    )
+    served = raw["vision"]["served_model"]["served_model_id"]
+    for descriptor in raw["vlm"]["providers"].values():
+        if descriptor.get("connection") == "vision":
+            descriptor["model_id"] = "a-descriptor-id-the-loader-checks-separately"
+    assert declared_vlm_identity(raw) == served
+
+
+def test_a_vision_block_with_no_bound_descriptor_declares_its_model_alias() -> None:
+    # A2 review A finding 4: with no descriptor bound to the vision connection the loader
+    # (``bound == []``) falls back to the wire alias, which must equal verification.model_id.
+    raw = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    raw["vlm"]["providers"] = {
+        name: item
+        for name, item in raw["vlm"]["providers"].items()
+        if item.get("connection") != "vision"
+    }
+    assert declared_vlm_identity(raw) == raw["vision"]["model_alias"]
+    del raw["vlm"]
+    assert declared_vlm_identity(raw) == raw["vision"]["model_alias"]
+    assert verification_identity_problem(raw) is None
+
+
+def test_descriptors_that_disagree_on_the_vision_identity_are_a_test_error() -> None:
+    raw = yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    bound = [i for i in raw["vlm"]["providers"].values() if i.get("connection") == "vision"]
+    bound[0]["model_id"] = "first-id"
+    if len(bound) == 1:
+        extra = dict(bound[0], model_id="second-id")
+        raw["vlm"]["providers"]["extra-for-this-test"] = extra
+    else:
+        bound[1]["model_id"] = "second-id"
+    with pytest.raises(AssertionError, match="expected one"):
+        declared_vlm_identity(raw)
 
 
 @pytest.mark.parametrize(
@@ -564,7 +681,7 @@ def test_all_committed_profiles_declare_the_four_keys_and_no_legacy_key() -> Non
 def test_tracked_profiles_load_and_select_the_qwen_self_check(name: str) -> None:
     resolved = load_runtime_settings(f"configs/{name}.yaml", ROOT)
     selection = resolved.settings.verification
-    assert (selection.provider_id, selection.model_id) == ("qwen", APPROVED_QWEN_MODEL_ID)
+    assert (selection.provider_id, selection.model_id) == ("local", APPROVED_QWEN_MODEL_ID)
 
 
 # --- Factory: dispatch on verification.provider_id only. ------------------------------------
@@ -592,7 +709,7 @@ def test_qwen_builder_reads_only_budgets_from_vision() -> None:
     vision = _PoisonedVision()
     settings = _selection_only(selection, require_vision=lambda: vision)
     built = visual_verifier_settings_from_runtime(settings)
-    assert built.verifier_provider_id == "qwen"
+    assert built.verifier_provider_id == "local"
     assert built.verifier_model_id == APPROVED_QWEN_MODEL_ID
     assert built.verifier_runtime_revision is None
     assert (built.timeout_seconds, built.protocol) == (33.5, "full_payload_v06")
@@ -619,7 +736,7 @@ def test_claude_builder_never_touches_vision_and_binds_the_verified_revision() -
     built = visual_verifier_settings_from_runtime(proxy)  # type: ignore[arg-type]
     claude = settings.claude
     assert claude is not None
-    assert built.verifier_provider_id == "claude-api"
+    assert built.verifier_provider_id == "claude"
     assert built.verifier_model_id == settings.verification.model_id
     assert built.verifier_runtime_revision == CLAUDE_RUNTIME_REVISION
     assert built.timeout_seconds == settings.verification.timeout_seconds
@@ -708,7 +825,7 @@ def test_claude_builder_runs_for_a_profile_without_vision() -> None:
     settings = RuntimeSettings.model_validate(raw)
     assert settings.vision is None
     built = visual_verifier_settings_from_runtime(settings)
-    assert built.verifier_provider_id == "claude-api"
+    assert built.verifier_provider_id == "claude"
 
 
 def test_claude_builder_refuses_a_disabled_verification_role() -> None:
@@ -739,7 +856,9 @@ def test_builder_protocol_argument_binds_replay_without_changing_provider() -> N
     assert built.verifier_provider_id == settings.verification.provider_id
 
 
-@pytest.mark.parametrize("provider", ["gemini", "claude", "QWEN", "", None])
+@pytest.mark.parametrize(
+    "provider", ["gemini", "Claude", "QWEN", "qwen", "claude-api", "vlm-role", "", None]
+)
 def test_builder_and_factory_refuse_an_unallowlisted_provider(provider: object) -> None:
     selection = SimpleNamespace(
         provider_id=provider,
@@ -862,7 +981,7 @@ def test_qwen_selection_never_opens_the_claude_client(monkeypatch: pytest.Monkey
 def _settings_kwargs(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "independence_scope": "trust_all",
-        "verifier_provider_id": "qwen",
+        "verifier_provider_id": "local",
         "verifier_model_id": "qwen35-2b",
         "protocol": "observation_first_v1",
         "timeout_seconds": 90.0,
@@ -882,11 +1001,11 @@ def test_verifier_settings_have_no_source_default_for_selection(missing: str) ->
 @pytest.mark.parametrize(
     ("provider", "revision", "accepted"),
     [
-        ("qwen", None, True),
-        ("qwen", CLAUDE_RUNTIME_REVISION, False),
-        ("claude-api", None, False),
-        ("claude-api", "anthropic-9.9.9", False),
-        ("claude-api", CLAUDE_RUNTIME_REVISION, True),
+        ("local", None, True),
+        ("local", CLAUDE_RUNTIME_REVISION, False),
+        ("claude", None, False),
+        ("claude", "anthropic-9.9.9", False),
+        ("claude", CLAUDE_RUNTIME_REVISION, True),
     ],
 )
 def test_runtime_revision_is_bound_to_claude_api_only(

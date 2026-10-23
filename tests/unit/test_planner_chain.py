@@ -38,8 +38,8 @@ from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 ROOT = Path(__file__).resolve().parents[2]
-GEMINI = PlannerProviderKind.GEMINI_FLASH_LITE
-QWEN = PlannerProviderKind.QWEN
+GEMINI = PlannerProviderKind.GEMINI
+QWEN = PlannerProviderKind.LOCAL
 CLAUDE = PlannerProviderKind.CLAUDE
 
 

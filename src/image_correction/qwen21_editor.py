@@ -30,8 +30,6 @@ from PIL import Image
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 
 from .config import (
-    EDITOR_SOURCE_MAX_PIXELS_LIMIT,
-    EDITOR_SOURCE_MAX_SIDE_LIMIT,
     MAX_CONFIG_BYTES,
     QWEN21_MAX_REFERENCE_IMAGES,
     QWEN21_REVISION,
@@ -276,14 +274,10 @@ class Qwen21BackendConfig:
             or self.source_min_side > self.source_max_side
             or smallest > self.source_max_side
             or self.source_max_pixels < smallest**2
-            or self.source_max_side > EDITOR_SOURCE_MAX_SIDE_LIMIT
-            or self.source_max_pixels > EDITOR_SOURCE_MAX_PIXELS_LIMIT
-            or self.inference_steps > 100
-            or not 256 <= self.condition_resolution <= 2_048
+            or self.condition_resolution < 256
             or self.condition_resolution % _GEOMETRY_MULTIPLE
             or not 64 <= self.max_prompt_tokens <= QWEN21_ROPE_POSITION_LIMIT
-            or self.max_output_bytes > 64 << 20
-            or not 1_024 <= self.max_prompt_characters <= 65_536
+            or self.max_prompt_characters < 1_024
         ):
             raise ValueError("Qwen geometry, step, token or output bounds are invalid")
         try:
@@ -308,7 +302,7 @@ class Qwen21BackendConfig:
             or type(self.reference_soft_limit) is not int
             or not 0 <= self.reference_soft_limit <= self.reference_hard_limit
             or type(self.max_total_reference_pixels) is not int
-            or not 1 <= self.max_total_reference_pixels <= 67_108_864
+            or self.max_total_reference_pixels < 1
             or self.reference_overflow_mode not in {"strict", "warning"}
             or (self.reference_evaluation_enabled and self.reference_hard_limit == 0)
             or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)

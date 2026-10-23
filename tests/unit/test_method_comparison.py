@@ -1080,7 +1080,8 @@ def test_a_run_outside_runs_is_refused(project_tmp: Path) -> None:
     [
         {"latency_target_seconds": 0},
         {"latency_target_seconds": -1.0},
-        {"latency_target_seconds": 100_000.0},
+        {"latency_target_seconds": float("nan")},
+        {"latency_target_seconds": float("inf")},
         {"latency_target_seconds": "40"},
         {"target_percentile": 90},
         {"small_n_threshold": 0},

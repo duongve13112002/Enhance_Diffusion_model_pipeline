@@ -598,9 +598,13 @@ def test_configuration_and_evidence_are_explicit_strict_and_identity_bound() -> 
     with pytest.raises(ValidationError):
         config(model="org/model", capability_evidence=evidence(model="org/model"))
     with pytest.raises(ValidationError):
-        config(max_input_image_bytes=67_108_865)
+        config(max_input_image_bytes=0)
     with pytest.raises(ValidationError):
-        config(max_candidate_bytes=67_108_865)
+        config(max_candidate_bytes=0)
+    # Decision 315: the byte budgets are profile values; the readers cap what they allocate.
+    large = config(max_input_image_bytes=67_108_865, max_total_input_bytes=134_217_730)
+    assert large.max_input_image_bytes == 67_108_865
+    assert config(max_candidate_bytes=67_108_865).max_candidate_bytes == 67_108_865
     with pytest.raises(ValidationError):
         config(capability_evidence=evidence(canvas_modes=frozenset({CanvasMode.FIXED_SIZE})))
     with pytest.raises(ValidationError):
@@ -1015,15 +1019,21 @@ async def test_reference_above_the_client_cap_is_refused_before_transport() -> N
 
 
 def test_raw_reference_ceiling_is_split_from_the_downscale_target() -> None:
-    """Decision 63: the raw ceiling exists exactly with a cap and lies in [cap, 64 MP]."""
+    """Decision 63: the raw ceiling exists exactly with a cap and is at least the cap.
+
+    Decision 315: the profile chooses how large a raw reference it decodes, so the former 64 MP
+    source bound is gone.
+    """
 
     split = config(reference_max_pixels=12, max_raw_reference_pixels=100)
     assert (split.reference_max_pixels, split.max_raw_reference_pixels) == (12, 100)
+    large = config(reference_max_pixels=12, max_raw_reference_pixels=67_108_865)
+    assert large.max_raw_reference_pixels == 67_108_865
     for invalid in (
         {"reference_max_pixels": 12, "max_raw_reference_pixels": None},
         {"reference_max_pixels": None, "max_raw_reference_pixels": 100},
         {"reference_max_pixels": 12, "max_raw_reference_pixels": 11},
-        {"reference_max_pixels": 12, "max_raw_reference_pixels": 67_108_865},
+        {"reference_max_pixels": 12, "max_raw_reference_pixels": 0},
         # The downscale target never exceeds what the route may send.
         {"reference_max_pixels": 101, "max_raw_reference_pixels": 200},
         # Decision 447: the size policy exists exactly with the cap and is a known value.

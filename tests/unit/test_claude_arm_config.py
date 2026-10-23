@@ -6,8 +6,10 @@ merged_vlm_primary`` and the ``primary_vlm_arm`` window are required profile val
 committed profile carries the arm off, only the labelled example overlay turns it on, and each
 cross-field rule has a refusal test. Composition builds the runtime with labelled doubles; no key
 is read and no socket is opened (``no_network``).
-Invariant under test: the arm cannot be on, half-declared, wider than the user's decision or
-beside a local fallback, and a changed ``arm_id`` alone never grants calls.
+Invariant under test: the arm cannot be on, half-declared or beside a local fallback, and a
+changed ``arm_id`` alone never grants calls. The window limit is a profile value (decisions 315,
+457): an integer of at least one or an explicit ``null`` (no limit); an absent key, ``0`` or a
+non-integer is refused, and no source table caps it.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from image_correction.claude_call_ledger import (
 )
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_merged_primary import ClaudeMergedPrimary
-from image_correction.claude_settings import AUTHORIZED_ARM_CEILINGS, ClaudeSettings
+from image_correction.claude_settings import LEGACY_ARM_GRANTS, ArmLimits, ClaudeSettings
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
@@ -52,6 +54,7 @@ pytestmark = pytest.mark.usefixtures("no_network")
 OVERLAY = ROOT / "configs/overlays/claude-haiku-primary-arm.example.yaml"
 VERIFIER_OVERLAY = ROOT / "configs/overlays/claude-haiku-primary-verifier.example.yaml"
 ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
+MEASUREMENT_OVERLAY = ROOT / "configs/overlays/route-a-measurement.example.yaml"
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
 MANIFEST = ROOT / "configs/evaluation/haiku-arm-jobs.example.json"
 ARM_ROLE = "merged_vlm_primary"
@@ -63,6 +66,7 @@ NULL_ARM = dict.fromkeys(
         "repair_attempts",
         "job_manifest_path",
         "job_manifest_sha256",
+        "granted_roles",
     )
 )
 
@@ -90,6 +94,13 @@ def arm_raw(**arm: Any) -> dict[str, Any]:
 
     raw = escalation_raw(roles=(ARM_ROLE,), per_request=False, window=False)
     raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 0
+    decision = arm.get("authorizing_decision", "412")
+    # A legacy decision has fixed grants and refuses an explicit list that differs (fix round 2).
+    roles = (
+        list(LEGACY_ARM_GRANTS[decision])
+        if decision in LEGACY_ARM_GRANTS
+        else ["merged_vlm_primary", "verification_primary", "concept_select_primary"]
+    )
     raw["escalation"]["primary_vlm_arm"] = {
         "authorizing_decision": "412",
         "arm_id": "haiku-test-arm",
@@ -97,6 +108,7 @@ def arm_raw(**arm: Any) -> dict[str, Any]:
         "repair_attempts": 1,
         "job_manifest_path": "./configs/evaluation/haiku-arm-jobs.example.json",
         "job_manifest_sha256": hashlib.sha256(MANIFEST.read_bytes()).hexdigest(),
+        "granted_roles": roles,
         **arm,
     }
     return raw
@@ -152,7 +164,7 @@ def test_the_arm_is_labelled_by_its_profile() -> None:
     assert on.authorizing_decision == "412" and on.window_ceiling == 60
     assert off.authorizing_decision is None and off.window_ceiling is None
     providers = {role: provider for role, provider, _ in on.roles}
-    assert providers["merged_vlm"] == "claude-api" and providers["verification"] != "claude-api"
+    assert providers["merged_vlm"] == "claude" and providers["verification"] != "claude"
 
 
 # Every VLM role of the pipeline a profile can serve; the table must name each (F6c), so "only the
@@ -180,7 +192,7 @@ def test_the_role_table_reads_each_role_from_the_settings_that_serve_it() -> Non
     served = {role: provider for role, provider, _ in vlm_arm_from_settings(_settings()).roles}
     assert served == {
         "merged_vlm": "profile_vlm",
-        "verification": "qwen",
+        "verification": "local",
         "count": "none",
         "placement": "none",
         "candidate_check": "profile_vlm",
@@ -202,7 +214,7 @@ def _settings(
 
     return SimpleNamespace(
         claude=None,
-        verification=SimpleNamespace(provider_id="qwen", model_id="qwen35-2b"),
+        verification=SimpleNamespace(provider_id="local", model_id="qwen35-2b"),
         count_verification=None,
         merged_vlm=SimpleNamespace(mode="on", candidate_check=check),
         vlm_diagnostic=SimpleNamespace(
@@ -236,6 +248,16 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             # A fragment applied after the verifier overlay (R3-ROUTE-A-W2): only the per-job
             # budget; it neither switches a role nor declares a window.
             assert set(block["escalation"]) == {"budget"}
+            continue
+        if path == MEASUREMENT_OVERLAY:
+            # A fragment applied last (R3-PCR2-MEASURE): it opens decision 451's own window and
+            # never touches a role switch; its budget is the two day caps of decision 453 only.
+            assert set(block["escalation"]) == {"budget", "primary_vlm_arm"}
+            assert set(block["escalation"]["budget"]) == {
+                "max_calls_per_day",
+                "max_calls_per_key_per_day",
+            }
+            assert block["escalation"]["primary_vlm_arm"]["authorizing_decision"] == "451"
             continue
         assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": False}, path.name
         assert block["escalation"]["primary_vlm_arm"] == NULL_ARM, path.name
@@ -280,42 +302,39 @@ def test_the_example_values_validate_at_the_settings_layer() -> None:
     assert configured.escalation.primary_vlm_arm.max_window_calls == 60
 
 
-# ----------------------------------------------------------------------------- the ledger pin
-# F1: the window is counted in one ledger file, so a profile that declares the arm must name
-# exactly the ledger the registry granted it in (override: the spellings of that one file;
-# refusal: any other file, case, alias or stream).
+# ----------------------------------------------------------------------------- the ledger path
+# The window is counted in the ledger file of ``claude.ledger.path`` (a profile value, decisions
+# 315, 457); no source registry pins it. The path must still be a project-contained child of
+# ``runs/`` (override: any such spelling; refusal: a path outside it).
 
-PINNED_SPELLINGS = (
+LEDGER_SPELLINGS = (
     "runs/claude-provider/call-ledger.sqlite3",
     "./runs/claude-provider/call-ledger.sqlite3",
     "runs//claude-provider/./call-ledger.sqlite3",
     "runs\\claude-provider\\call-ledger.sqlite3",
-)
-OTHER_LEDGERS = (
-    "runs/claude-provider/other-ledger.sqlite3",
-    "./runs/claude-provider/call-ledger-2.sqlite3",
+    "./runs/claude-provider/other-ledger.sqlite3",
     "runs/other-provider/call-ledger.sqlite3",
-    "runs/call-ledger.sqlite3",
-    "runs/claude-provider/Call-Ledger.sqlite3",
-    "runs/claude-provider/call-ledger.sqlite3.",
-    "runs/claude-provider/call-ledger.sqlite3 ",
-    "runs/claude-provider/call-ledger.sqlite3:stream",
+)
+OUTSIDE_LEDGERS = (
     ".tmp/call-ledger.sqlite3",
     "/runs/claude-provider/call-ledger.sqlite3",
-    "runs/claude-provider/../claude-provider/call-ledger.sqlite3",
+    "runs/claude-provider/../../call-ledger.sqlite3",
+    "C:/runs/call-ledger.sqlite3",
+    "ledger.sqlite3",
+    "",
 )
 
 
-@pytest.mark.parametrize("path", PINNED_SPELLINGS)
-def test_the_arm_accepts_the_registered_ledger_in_any_plain_spelling(path: str) -> None:
+@pytest.mark.parametrize("path", LEDGER_SPELLINGS)
+def test_the_arm_accepts_any_project_contained_ledger_path(path: str) -> None:
     raw = arm_raw()
     raw["ledger"]["path"] = path
 
     assert ClaudeSettings.model_validate(raw).escalation.allows(ARM_ROLE)
 
 
-@pytest.mark.parametrize("path", OTHER_LEDGERS)
-def test_the_arm_refuses_any_other_ledger(path: str) -> None:
+@pytest.mark.parametrize("path", OUTSIDE_LEDGERS)
+def test_the_arm_refuses_a_ledger_path_outside_runs(path: str) -> None:
     raw = arm_raw()
     raw["ledger"]["path"] = path
 
@@ -323,28 +342,24 @@ def test_the_arm_refuses_any_other_ledger(path: str) -> None:
         ClaudeSettings.model_validate(raw)
 
 
-def test_a_profile_without_the_arm_keeps_its_free_choice_of_ledger() -> None:
-    raw = escalation_raw()
-    raw["ledger"]["path"] = "./runs/claude-provider/other-ledger.sqlite3"
-
-    assert ClaudeSettings.model_validate(raw).ledger.path.endswith("other-ledger.sqlite3")
-
-
-def test_the_arm_refuses_the_pin_message_by_name() -> None:
-    raw = arm_raw()
-    raw["ledger"]["path"] = "./runs/claude-provider/other-ledger.sqlite3"
-
-    with pytest.raises(ValidationError, match=r"claude\.ledger\.path"):
-        ClaudeSettings.model_validate(raw)
-
-
-def test_the_overlay_composes_only_with_the_committed_ledger() -> None:
+def test_the_overlay_composes_with_another_contained_ledger_path() -> None:
     raw = overlaid()
-    assert RuntimeSettings.model_validate(raw).claude is not None
     raw["claude"]["ledger"]["path"] = "./runs/claude-provider/second.sqlite3"
 
-    with pytest.raises(ValidationError, match=r"claude\.ledger\.path"):
-        RuntimeSettings.model_validate(raw)
+    assert RuntimeSettings.model_validate(raw).claude is not None
+
+
+def test_the_limit_table_carries_the_profiles_own_normalized_ledger_file() -> None:
+    # Fix round 1, item 1: the file is part of the table the manifest binds, so a profile that
+    # names another file (a fresh window) has another table and another digest.
+    first = ClaudeSettings.model_validate(arm_raw())
+    other = arm_raw()
+    other["ledger"]["path"] = ".\\runs\\claude-provider\\second.sqlite3"
+    second = ClaudeSettings.model_validate(other)
+
+    assert ArmLimits.of(first).ledger_path == "runs/claude-provider/call-ledger.sqlite3"
+    assert ArmLimits.of(second).ledger_path == "runs/claude-provider/second.sqlite3"
+    assert ArmLimits.of(first).sha256() != ArmLimits.of(second).sha256()
 
 
 # ----------------------------------------------------------------------------- the leaf rows
@@ -355,7 +370,10 @@ ARM_VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
         "haiku-other-arm",
         ("", "ab", "Haiku_Arm", "arm id", "../arm", "arm\x00id", "a" * 65, "arm/id", 7, None),
     ),
-    "max_window_calls": (7, (0, -1, 61, 1000, True, 1.5, "60", None)),
+    "max_window_calls": (
+        7,
+        (0, -1, True, False, 1.5, "60", "unlimited", "none", "null", [60], float("nan")),
+    ),
     "repair_attempts": (0, (2, -1, 1.0, True, "1", None)),
     "job_manifest_path": (
         "./configs/evaluation/other-jobs.json",
@@ -372,7 +390,23 @@ ARM_VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
         ),
     ),
     "job_manifest_sha256": ("0" * 64, ("", "0" * 63, "0" * 65, "G" * 64, "A" * 64, 7, None)),
-    "authorizing_decision": ("412", ("411", "413", "", "0412", "decision-412", "٤١٢", 412, None)),
+    "authorizing_decision": (
+        "413",
+        ("", "decision-412", "٤١٢", "1234567", "4 12", 412, None),
+    ),
+    # Decision 461 item 4: the roles the window grants. ``null`` is refused for a new window; the
+    # four pinned windows resolve it to their legacy grants (test_call_limit_null).
+    "granted_roles": (
+        ("merged_vlm_primary", "concept_select_primary"),
+        (
+            (),
+            ("merged_vlm_primary", "merged_vlm_primary"),
+            ("verification_primary",),
+            ("planner",),
+            "merged_vlm_primary",
+            7,
+        ),
+    ),
 }
 
 
@@ -383,21 +417,74 @@ def test_every_arm_leaf_has_an_override_and_refusal_row() -> None:
 @pytest.mark.parametrize("key", sorted(ARM_VALUE_ROWS))
 def test_arm_value_override_and_refusal(key: str) -> None:
     override, invalid = ARM_VALUE_ROWS[key]
+    # The four legacy decisions have fixed grants, so the grant row runs in a new window.
+    base: dict[str, Any] = {"authorizing_decision": "413"} if key == "granted_roles" else {}
 
-    configured = ClaudeSettings.model_validate(arm_raw(**{key: override}))
+    configured = ClaudeSettings.model_validate(arm_raw(**{**base, key: override}))
     assert getattr(configured.escalation.primary_vlm_arm, key) == override
     for value in invalid:
         with pytest.raises(ValidationError):
-            ClaudeSettings.model_validate(arm_raw(**{key: value}))
+            ClaudeSettings.model_validate(arm_raw(**{**base, key: value}))
 
 
-def test_the_window_may_be_smaller_than_the_decision_but_never_larger() -> None:
-    ceiling = AUTHORIZED_ARM_CEILINGS["412"]
+@pytest.mark.parametrize("calls", [1, 60, 61, 300, 1000, 10**9])
+def test_the_window_limit_is_a_profile_value_with_no_source_ceiling(calls: int) -> None:
+    configured = ClaudeSettings.model_validate(arm_raw(max_window_calls=calls))
 
-    for calls in (1, ceiling):
-        assert ClaudeSettings.model_validate(arm_raw(max_window_calls=calls))
-    with pytest.raises(ValidationError, match="ceiling"):
-        ClaudeSettings.model_validate(arm_raw(max_window_calls=ceiling + 1))
+    assert configured.escalation.primary_vlm_arm.max_window_calls == calls
+    assert ArmLimits.of(configured).window_calls == calls
+
+
+def test_a_null_window_limit_is_an_unlimited_declared_window() -> None:
+    configured = ClaudeSettings.model_validate(arm_raw(max_window_calls=None))
+
+    arm = configured.escalation.primary_vlm_arm
+    assert arm.declared and arm.max_window_calls is None
+    assert configured.escalation.allows(ARM_ROLE)
+    assert ArmLimits.of(configured).window_calls is None
+
+
+def test_an_absent_window_limit_is_refused_not_read_as_unlimited() -> None:
+    raw = arm_raw()
+    del raw["escalation"]["primary_vlm_arm"]["max_window_calls"]
+
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_an_undeclared_arm_with_a_window_limit_is_a_half_declared_arm() -> None:
+    raw = arm_raw()
+    raw["escalation"]["roles"][ARM_ROLE]["enabled"] = False
+    raw["escalation"]["roles"]["verification"]["enabled"] = True
+    raw["escalation"]["primary_vlm_arm"] = {**NULL_ARM, "max_window_calls": 5}
+
+    with pytest.raises(ValidationError, match="every field or none"):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_the_arm_limits_table_reads_the_profile_and_refuses_an_undeclared_arm() -> None:
+    raw = arm_raw(max_window_calls=None, authorizing_decision="413")
+    raw["escalation"]["budget"].update(
+        max_calls_per_job=None, max_calls_per_day=None, max_calls_per_key_per_day=7
+    )
+    # A null per-day share needs a null key ceiling (null is the largest limit).
+    with pytest.raises(ValidationError, match="per-day share"):
+        ClaudeSettings.model_validate(raw)
+    raw["escalation"]["budget"]["max_calls_per_key_per_day"] = None
+
+    limits = ArmLimits.of(ClaudeSettings.model_validate(raw))
+
+    assert limits.as_record() == {
+        "calls_per_day": None,
+        "calls_per_job": None,
+        "calls_per_key_per_day": None,
+        "granted_roles": ["concept_select_primary", "merged_vlm_primary", "verification_primary"],
+        "ledger_path": "runs/claude-provider/call-ledger.sqlite3",
+        "window_calls": None,
+    }
+    undeclared = escalation_raw()
+    with pytest.raises(ValueError, match="not declared"):
+        ArmLimits.of(ClaudeSettings.model_validate(undeclared))
 
 
 def test_the_overlay_day_caps_follow_decision_423_and_are_profile_values() -> None:
@@ -410,21 +497,35 @@ def test_the_overlay_day_caps_follow_decision_423_and_are_profile_values() -> No
     configured = ClaudeSettings.model_validate(raw).escalation.budget
     assert (configured.max_calls_per_day, configured.max_calls_per_key_per_day) == (12, 20)
 
-    for day, key in ((0, 30), (30, 0), (31, 30)):
+    for day, key in ((0, 30), (30, 0), (31, 30), (None, 30), (None, 0), ("none", 30)):
         refused = arm_raw()
         refused["escalation"]["budget"].update(max_calls_per_day=day, max_calls_per_key_per_day=key)
         with pytest.raises(ValidationError):
             ClaudeSettings.model_validate(refused)
+    # An explicit null is no limit: it fits only under a null ceiling.
+    for job, day, key in ((5, 30, None), (5, None, None), (None, None, None)):
+        open_ended = arm_raw()
+        open_ended["escalation"]["budget"].update(
+            max_calls_per_job=job, max_calls_per_day=day, max_calls_per_key_per_day=key
+        )
+        assert ClaudeSettings.model_validate(open_ended).escalation.allows(ARM_ROLE)
+    refused = arm_raw()
+    refused["escalation"]["budget"].update(
+        max_calls_per_job=None, max_calls_per_day=30, max_calls_per_key_per_day=30
+    )
+    with pytest.raises(ValidationError, match="per-job cap"):
+        ClaudeSettings.model_validate(refused)
     missing = arm_raw()
     del missing["escalation"]["budget"]["max_calls_per_day"]
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(missing)
 
 
-@pytest.mark.parametrize("missing", sorted(NULL_ARM))
+@pytest.mark.parametrize("missing", sorted(set(NULL_ARM) - {"max_window_calls"}))
 def test_a_half_declared_window_is_refused(missing: str) -> None:
+    # Decision 413 has no legacy grants: a null ``granted_roles`` is not filled for it.
     with pytest.raises(ValidationError, match="every field or none"):
-        ClaudeSettings.model_validate(arm_raw(**{missing: None}))
+        ClaudeSettings.model_validate(arm_raw(**{"authorizing_decision": "413", missing: None}))
 
 
 def test_the_window_block_without_the_role_and_the_role_without_the_block_are_refused() -> None:
@@ -574,7 +675,15 @@ def test_changing_the_arm_id_alone_grants_no_calls(project_tmp: Path) -> None:
     def admission(configured: ClaudeSettings) -> Any:
         arm = configured.escalation.primary_vlm_arm
         assert arm.authorizing_decision and arm.arm_id and arm.max_window_calls
-        return ClaudeArmAdmission(arm.authorizing_decision, arm.arm_id, arm.max_window_calls)
+        return ClaudeArmAdmission(
+            arm.authorizing_decision,
+            arm.arm_id,
+            arm.max_window_calls,
+            ArmLimits.of(configured).sha256(),
+            arm.job_manifest_sha256 or "",
+            ArmLimits.of(configured).ledger_path,
+            ArmLimits.of(configured).granted_roles,
+        )
 
     for index in range(60):
         reserve(store, index, admission(first))
@@ -650,7 +759,9 @@ def test_the_loader_reads_only_below_configs(project_tmp: Path) -> None:
     (project_tmp / "configs/evaluation").mkdir(parents=True)
     (project_tmp / "configs/evaluation" / MANIFEST.name).write_bytes(MANIFEST.read_bytes())
 
-    assert load_arm_job_manifest(root, arm).authorizing_decision == "412"
+    limits = ArmLimits.of(configured)
+    manifest = load_arm_job_manifest(root, arm, limits)
+    assert manifest.authorizing_decision == "412" and not manifest.limits_bound
     outside = copy.deepcopy(arm_raw())
     outside["escalation"]["primary_vlm_arm"]["job_manifest_path"] = "./runs/jobs.json"
     with pytest.raises(ValidationError):

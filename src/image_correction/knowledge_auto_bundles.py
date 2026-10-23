@@ -103,6 +103,7 @@ from image_correction.rights_classes import (
     license_class_permits,
     parse_rights_class_uses,
 )
+from image_correction.wait_limits import bounded_offset
 
 # Protocol-bound identifiers. A change to any of them is a contract change, and the
 # text-form, normalization, facet and multiplicity ids are part of the threshold digest
@@ -199,7 +200,9 @@ class AutoBundleError(RuntimeError):
 
 
 class _AutoModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class AutoBundleFacet(_AutoModel):
@@ -309,8 +312,8 @@ class AutoThresholdSet(_AutoModel):
 
     version: Literal["auto-threshold-set-v4"]
     min_dense_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
-    per_keyword_max_references: StrictInt = Field(ge=1, le=16)
-    candidate_window: StrictInt = Field(ge=1, le=10_000)
+    per_keyword_max_references: StrictInt = Field(ge=1)
+    candidate_window: StrictInt = Field(ge=1)
     min_rights_validity_seconds: StrictInt = Field(ge=0)
     max_blob_bytes: StrictInt = Field(ge=1)
     allowed_media_types: tuple[str, ...] = Field(min_length=1)
@@ -320,7 +323,7 @@ class AutoThresholdSet(_AutoModel):
     dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
     embedding_model: str = Field(min_length=1, max_length=256)
     embedding_revision: str = Field(min_length=1, max_length=256)
-    dimensions: StrictInt = Field(ge=1, le=65_536)
+    dimensions: StrictInt = Field(ge=1)
     embedding_identity: EmbeddingRunIdentity
     record_text_form: TextProjection
     lexical_form: LexicalForm
@@ -837,7 +840,7 @@ def resolve_keyword(
             )
     window = pool[: policy.candidate_window]
     stated = dict(keyword.facets)
-    horizon = evaluated_at + timedelta(seconds=policy.min_rights_validity_seconds)
+    horizon = evaluated_at + timedelta(seconds=bounded_offset(policy.min_rights_validity_seconds))
     drops: list[tuple[int, AutoBundleDrop]] = []
     top: tuple[_Accepted, AutoBundleBlob] | None = None
     extras: list[_Accepted] = []
@@ -1184,7 +1187,7 @@ def build_auto_reference_bundle(
         threshold_set_digest=threshold_set_digest(threshold_set),
         status="ready",
         frozen_at=frozen_at,
-        expires_at=min([frozen_at + timedelta(seconds=max_age_seconds), *expiries]),
+        expires_at=min([frozen_at + timedelta(seconds=bounded_offset(max_age_seconds)), *expiries]),
         keywords=tuple(keywords),
         editor_projection=editor,
         verifier_projection=verifier,

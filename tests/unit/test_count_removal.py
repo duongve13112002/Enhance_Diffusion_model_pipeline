@@ -810,7 +810,7 @@ def test_approval_is_exactly_k_and_edits_nothing_outside_property(
 @pytest.mark.parametrize(
     "timeout,repairs",
     [
-        *[(0.0, 1), (-1.0, 1), (600.5, 1), (math.nan, 1), (math.inf, 1), (True, 1), ("1", 1)],
+        *[(0.0, 1), (-1.0, 1), (math.nan, 1), (math.inf, 1), (True, 1), ("1", 1)],
         *[(30.0, 2), (30.0, -1), (30.0, True), (30.0, 1.0)],
     ],
 )
@@ -822,6 +822,11 @@ def test_limits_refuse_values_outside_their_bounds(timeout: Any, repairs: Any) -
 def test_limits_accept_the_bounds() -> None:
     assert CountRemovalLimits(600.0, 0).max_schema_repairs == 0
     assert CountRemovalLimits(0.5, 1).request_timeout_seconds == 0.5
+
+
+@pytest.mark.parametrize("timeout", [600.5, 1e9, 1e18])
+def test_limits_have_no_source_ceiling_on_the_request_timeout(timeout: float) -> None:
+    assert CountRemovalLimits(timeout, 1).request_timeout_seconds == timeout
 
 
 def _service(root: Path, transport: ScriptedTransport, limits: CountRemovalLimits | None) -> Any:

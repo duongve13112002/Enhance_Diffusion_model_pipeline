@@ -28,21 +28,26 @@ from pydantic import (
     model_validator,
 )
 
+from .call_limits import CallLimit, fits_within
 from .gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from .gemini_models import GEMINI_REVIEWED_MODELS, GeminiModelKind, require_reviewed_gemini_model
 from .image_generation import (
     MAX_CANDIDATES_PER_JOB,
     FluxGenerationSettings,
+    GenerationCall,
     GenerationError,
     GenerationModel,
     json_digest,
     limit_detail,
     normalize_generation,
     parse_size,
+    plan_generation_calls,
 )
-from .image_generation import GenerationCall as GenerationCall
-from .image_generation import plan_generation_calls as plan_generation_calls
 from .image_generation_client import GenerationClientSettings
+
+# The pipeline, its runtime and the tests import both names from this module: the only
+# re-exports here (this list is not a star-import surface).
+__all__ = ["GenerationCall", "plan_generation_calls"]
 
 # Protocol-bound identifier grammar of a generator id (lowercase ASCII, bounded length);
 # the same grammar validates configuration keys and the id a request names.
@@ -55,7 +60,6 @@ GENERATOR_ID_PATTERN = r"[a-z0-9][a-z0-9.-]{0,63}"
 PRODUCT_N_SANITY_BOUND = MAX_CANDIDATES_PER_JOB
 # Protocol-bound parser bound of a generator's dispatch window (``batch.parallel_calls``),
 # the same bound as the client's ``max_concurrent_requests``.
-MAX_PARALLEL_CALLS = 1024
 # Protocol-bound registry size bound (parser sanity, not a product limit).
 MAX_GENERATORS = 16
 # Protocol-bound prompt-budget rule ids (R-245): each names one encoder template and one
@@ -101,11 +105,6 @@ GEMINI_CALL_BUDGET_STORAGE_BOUND = GEMINI_CALL_LIMIT_STORAGE_BOUND
 # Artifact-bound documented floor: Gemini 3 image input at the default (unspecified) media
 # resolution, https://ai.google.dev/gemini-api/docs/media-resolution (fetched 2026-10-15).
 GEMINI_DOCUMENTED_DEFAULT_IMAGE_TOKENS = 1120
-# Protocol-bound parser limit on Gemini token figures: 1,048,576 tokens is the largest Gemini
-# context window documented (https://ai.google.dev/gemini-api/docs/long-context, fetched
-# 2026-10-15), so no token count or per-image cost can be larger. It is not a deployment cap:
-# the deployment value is the profile's max_input_tokens.
-GEMINI_TOKEN_FIGURE_BOUND = 1_048_576
 # Wire values of ``response_format.image_size`` and ``.aspect_ratio`` in google-genai 2.23.0
 # (``ImageResponseFormatImageSize``, ``ImageResponseFormatAspectRatio``).
 GeminiImageSize = Literal["512", "1K", "2K", "4K"]
@@ -234,8 +233,8 @@ class GeneratorBatchSettings(GenerationModel):
     status: Literal["provisional", "measured"]
     measurement_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
     measured_binding_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
-    parallel_calls: StrictInt = Field(ge=1, le=MAX_PARALLEL_CALLS)
-    seconds_per_call: StrictFloat | None = Field(gt=0, le=86_400, allow_inf_nan=False)
+    parallel_calls: StrictInt = Field(ge=1)
+    seconds_per_call: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -491,21 +490,23 @@ class GeminiGeneratorSettings(GenerationModel):
     # The aspect ratios a request may name (wire values, no duplicates); empty refuses all.
     allowed_aspect_ratios: tuple[GeminiAspectRatio, ...]
     thinking_level: Literal["minimal", "high"]
-    max_calls_per_job: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
-    max_calls_total: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
+    # Paid-call limits are the administrator's values (decisions 315, 457): an integer, or an
+    # explicit ``null`` for no limit (the ledger still counts every call; absent is refused).
+    max_calls_per_job: CallLimit
+    max_calls_total: CallLimit
     call_ledger_path: StrictStr = Field(min_length=1, max_length=512)
     # Explicit safe retries of a rate-limited call (HTTP 429 only); 1 means no retry.
     max_transport_attempts: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
-    max_concurrent_requests: StrictInt = Field(ge=1, le=6)
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
-    max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
-    max_output_pixels: StrictInt = Field(ge=1, le=268_435_456)
+    max_concurrent_requests: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_candidate_bytes: StrictInt = Field(ge=1)
+    max_output_pixels: StrictInt = Field(ge=1)
     cloud_references: Literal["forbidden", "rights_checked"]
     # With ``rights_checked``: a reference also needs a retention grant when this is true.
     require_cloud_retention: StrictBool
     max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
-    max_reference_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
-    max_total_reference_bytes: StrictInt = Field(ge=1, le=536_870_912)
+    max_reference_image_bytes: StrictInt = Field(ge=1)
+    max_total_reference_bytes: StrictInt = Field(ge=1)
     # The model's documented input limit in tokens (65,536 for gemini-3.1-flash-lite-image,
     # https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image, 2026-10-10).
     # Gemini publishes no local tokenizer, so the prompt is gated by characters. The gate is a
@@ -513,10 +514,12 @@ class GeminiGeneratorSettings(GenerationModel):
     # unpublished tokenizer (a SentencePiece-style byte fallback emits at most 4 tokens per
     # code point; the Qwen BPE measures 4.00 for U+17000, the worst case probed in the
     # R3-GEN-TOKENIZER a1 review). It is not a token count. Admission adds the sent reference
-    # images (``max_tokens_per_reference_image``); the response budget is not in it.
-    max_input_tokens: StrictInt = Field(ge=1, le=GEMINI_TOKEN_FIGURE_BOUND)
-    max_tokens_per_character: StrictInt = Field(ge=1, le=16)
-    max_prompt_characters: StrictInt = Field(ge=1, le=1_048_576)
+    # images (``max_tokens_per_reference_image``); the response budget is not in it. No source
+    # ceiling (decision 315): the window belongs to the chosen model, and a model with a larger
+    # one is a different profile value, not a source edit.
+    max_input_tokens: StrictInt = Field(ge=1)
+    max_tokens_per_character: StrictInt = Field(ge=1)
+    max_prompt_characters: StrictInt = Field(ge=1)
     # Tokens one sent reference image may cost at admission, an ASSUMPTION (PM decision under
     # decision 369): no exact rule is published for this model. Gemini 3 images are
     # "approximate" 1120 tokens at the default media resolution and 2240 at ultra_high
@@ -524,7 +527,7 @@ class GeminiGeneratorSettings(GenerationModel):
     # per 768x768 tile (https://ai.google.dev/gemini-api/docs/tokens); both fetched 2026-10-15.
     # Admission refuses, never trims, when the prompt bound plus the references exceed
     # max_input_tokens; a value below the documented default is refused.
-    max_tokens_per_reference_image: StrictInt = Field(ge=1, le=GEMINI_TOKEN_FIGURE_BOUND)
+    max_tokens_per_reference_image: StrictInt = Field(ge=1)
 
     @field_validator("api_key_file")
     @classmethod
@@ -553,7 +556,7 @@ class GeminiGeneratorSettings(GenerationModel):
             raise ValueError("gemini allowed_aspect_ratios has a duplicate")
         if self.aspect_ratio is not None and self.aspect_ratio not in self.allowed_aspect_ratios:
             raise ValueError("gemini aspect_ratio must be one of allowed_aspect_ratios")
-        if self.max_calls_per_job > self.max_calls_total:
+        if not fits_within(self.max_calls_per_job, self.max_calls_total):
             raise ValueError("gemini max_calls_per_job cannot exceed max_calls_total")
         if self.max_total_reference_bytes < self.max_reference_image_bytes:
             raise ValueError("gemini total reference bytes cannot be below one reference")

@@ -146,6 +146,37 @@ class ClosedPipe(io.BytesIO):
         return 0
 
 
+class RecordingPipe(io.BytesIO):
+    """A stream that records every requested read size (a buffered ``read(n)`` allocates ``n``)."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.requested: list[int] = []
+
+    def read(self, size: int | None = -1) -> bytes:
+        self.requested.append(-1 if size is None else size)
+        return super().read(size)
+
+
+def test_the_frame_width_is_the_u32_length_prefix() -> None:
+    assert struct.unpack("!I", b"\xff" * 4)[0] == wire.MAX_FRAME_BYTES
+
+
+@pytest.mark.parametrize("declared", [2_000_000_000, wire.MAX_FRAME_BYTES])
+def test_a_huge_declared_frame_is_read_in_bounded_chunks_and_fails_cleanly(declared: int) -> None:
+    pipe = RecordingPipe(struct.pack("!I", declared) + b'{"a":')
+    with pytest.raises(wire.WireError, match="ended inside a frame"):
+        wire.read_frame(pipe, wire.MAX_FRAME_BYTES)
+    assert pipe.requested and max(pipe.requested) <= 1024 * 1024
+
+
+def test_a_frame_larger_than_one_chunk_is_reassembled() -> None:
+    raw = json.dumps(wire.envelope(1, "run", batch=1, items=["x" * (3 * 1024 * 1024)])).encode()
+    pipe = RecordingPipe(struct.pack("!I", len(raw)) + raw)
+    assert wire.read_frame(pipe, len(raw))["items"] == ["x" * (3 * 1024 * 1024)]
+    assert max(pipe.requested) <= 1024 * 1024
+
+
 def test_a_pipe_that_accepts_nothing_is_an_error() -> None:
     pipe: Any = ClosedPipe()
     with pytest.raises(wire.WireError):

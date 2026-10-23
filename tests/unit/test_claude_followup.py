@@ -34,7 +34,7 @@ async def test_unknown_planner_refuses_before_claude_reservation(
         VisualVerifierSettings(
             timeout_seconds=90.0,
             independence_scope="trust_all",
-            verifier_provider_id="claude-api",
+            verifier_provider_id="claude",
             verifier_model_id="claude-haiku-5-5",
             verifier_runtime_revision="anthropic-1.12.1",
             protocol="full_payload_v06",

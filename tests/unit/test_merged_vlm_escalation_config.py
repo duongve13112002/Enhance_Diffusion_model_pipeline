@@ -80,6 +80,8 @@ def test_every_committed_profile_with_a_claude_block_declares_the_role_off() -> 
             OVERLAY.name,
             # A fragment applied after the arm overlay (R3-GEN-VERIFIER-SELECT), not a profile.
             "claude-haiku-primary-verifier.example.yaml",
+            # A fragment applied last (R3-PCR2-MEASURE): it opens window 451 and carries no role.
+            "route-a-measurement.example.yaml",
         }:
             continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))

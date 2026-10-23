@@ -49,6 +49,7 @@ from pydantic import (
 )
 
 from image_correction.auto_reference_access import explicit_bytes
+from image_correction.call_limits import ledger_ceiling
 from image_correction.config import (
     ResolvedRuntimeSettings,
     SqliteRuntimeIdentity,
@@ -106,11 +107,13 @@ from image_correction.paths import resolve_project_path
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.secrets import SecretLoader
 from image_correction.sqlite_driver import (
     SqliteDriver,
     SqliteSetupError,
 )
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 # Artifact-bound synthetic fixture and metric revision, not deployment defaults.
 FIXTURE_REVISION: Literal["gemini-reference-slot-interventions-v4"] = (
@@ -254,6 +257,7 @@ IMPLEMENTATION_FILES = (
     "concept_retrieval_service.py",
     "concept_retrieval_stack.py",
     "concept_selection_prompts.py",
+    "concept_selection_schema.py",
     "concept_window_scoring.py",
     "concept_window_stage.py",
     "diacritics_restoration.py",
@@ -420,6 +424,7 @@ IMPLEMENTATION_FILES = (
     "reference_prompt_compiler.py",
     "reference_retrieval.py",
     "references.py",
+    "reply_failure_evidence.py",
     "requirement_ledger.py",
     "requirement_planner.py",
     "requirement_reconciliation.py",
@@ -452,9 +457,12 @@ IMPLEMENTATION_FILES = (
     "reviewed_placement.py",
     "reviewed_plan_lineage.py",
     "rights_classes.py",
+    "route_a_credential_shape.py",
     "route_a_evidence.py",
+    "route_a_reply_failure.py",
     "runtime_pins.py",
     "safe_artifact_io.py",
+    "wait_limits.py",
     "sam3_adapter.py",
     "sam3_artifacts.py",
     "sam3_client.py",
@@ -482,6 +490,9 @@ IMPLEMENTATION_FILES = (
     "verification_merge.py",
     "visual_composition.py",
     "visual_verifier.py",
+    "verifier_attestation.py",
+    "vlm_provider_ids.py",
+    "vlm_served_identity.py",
     "vlm_evidence.py",
     "vlm_backend.py",
     "vlm_gateway.py",
@@ -586,7 +597,9 @@ def _normalize_wire_path(value: str) -> str:
 
 
 class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class ImageCodecIdentity(_StrictModel):
@@ -1364,7 +1377,9 @@ def _ledger_rows(
             driver.connect(
                 path.as_uri() + "?mode=ro",
                 uri=True,
-                timeout=planner.gemini_ledger_busy_timeout_ms / 1_000,
+                timeout=bounded_wait(
+                    milliseconds_to_seconds(planner.gemini_ledger_busy_timeout_ms)
+                ),
             )
         ) as connection:
             meta = connection.execute(
@@ -1425,7 +1440,9 @@ def _experiment_grant(resolved: ResolvedRuntimeSettings, binding: dict[str, obje
             driver.connect(
                 path.as_uri() + ("?mode=rw" if binding is not None else "?mode=ro"),
                 uri=True,
-                timeout=planner.gemini_ledger_busy_timeout_ms / 1_000,
+                timeout=bounded_wait(
+                    milliseconds_to_seconds(planner.gemini_ledger_busy_timeout_ms)
+                ),
             )
         ) as connection:
             if binding is not None:
@@ -1519,7 +1536,7 @@ def _reference_limit(resolved: ResolvedRuntimeSettings) -> int:
     planner = resolved.settings.requirement_planner
     if planner is None:
         raise GeminiReferenceError("reference evidence requires the requirement planner profile")
-    return planner.gemini_reference_evidence_logical_call_limit
+    return ledger_ceiling(planner.gemini_reference_evidence_logical_call_limit)
 
 
 def _open_ledger(resolved: ResolvedRuntimeSettings, instance_id: str) -> GeminiCallLedger:
@@ -1533,11 +1550,11 @@ def _open_ledger(resolved: ResolvedRuntimeSettings, instance_id: str) -> GeminiC
         resolved.project_paths.root,
         _canonical_ledger_path(resolved),
         sqlite_policy=planner.sqlite_policy,
-        image_edit_limit=gemini.max_calls_per_run,
-        planner_limit=planner.gemini_planner_logical_call_limit,
+        image_edit_limit=ledger_ceiling(gemini.max_calls_per_run),
+        planner_limit=ledger_ceiling(planner.gemini_planner_logical_call_limit),
         allow_inactive_planner_history=not planner.gemini_fallback.enabled,
         busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
-        reference_evidence_limit=planner.gemini_reference_evidence_logical_call_limit,
+        reference_evidence_limit=_reference_limit(resolved),
         require_existing=True,
         expected_instance_id=instance_id,
     )
@@ -2301,7 +2318,7 @@ def load_gemini_reference_evidence(
                 require_exists=True,
             )
             with candidate_path.open("rb") as stream:
-                candidate = stream.read(settings.max_candidate_bytes + 1)
+                candidate = read_at_most(stream, settings.max_candidate_bytes + 1)
             if (
                 candidate_path.is_symlink()
                 or len(candidate) != call.candidate_bytes

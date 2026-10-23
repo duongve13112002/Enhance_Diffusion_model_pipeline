@@ -36,6 +36,13 @@ PLANNER_ATTEMPT_PROTOCOL_LIMIT = 4
 # so a configured count above this is refused by name instead of being accepted without
 # being consumed. Raise it only together with a route that really reserves and sends N calls.
 CLOUD_LOGICAL_CALLS_SUPPORTED = 1
+# Capability-bound (protocol-bound in the le= inventory): the calls the code issues, used by the
+# call site and by the schema bound of the profile field that declares the budget, so the two
+# cannot drift. The prompt enhancer makes one rewrite call and at most one ledger-extraction
+# call and has no repair loop; the route-A concept-selection stage has no repair call.
+ENHANCER_REWRITE_CALLS = 1
+ENHANCER_LEDGER_CALLS = 1
+CONCEPT_SELECTION_REPAIR_CALLS = 0
 
 
 class CloudLogicalCallCapabilityError(ValueError):
@@ -114,14 +121,14 @@ class CorrectionPolicy(ContractModel):
     generated_region_reinsert: StrictBool = False
     # Same-editor edit rounds this request allows (decision 282c); None means the
     # deployment maximum ``execution.max_edit_rounds``, a larger value is refused.
-    max_edit_rounds: StrictInt | None = Field(default=None, ge=1, le=100)
+    max_edit_rounds: StrictInt | None = Field(default=None, ge=1)
     # R3-POLICY-CHOICES (decision 321(3)): asks for the verified part of a job that cannot
     # meet every requirement, labelled partial. It never turns a result into a pass and is
     # refused unless the deployment permits it (``policy.allow_partial_result``).
     allow_partial_result: StrictBool = False
     # None follows the selected route's declared reference capability (audit D7).
-    max_reference_images: StrictInt | None = Field(default=None, ge=0, le=1_000)
-    max_extra_vlm_calls: StrictInt = Field(default=1, ge=0, le=100)
+    max_reference_images: StrictInt | None = Field(default=None, ge=0)
+    max_extra_vlm_calls: StrictInt = Field(default=1, ge=0)
 
     @model_validator(mode="after")
     def refuse_pixel_integrity_bypass(self) -> Self:
@@ -165,7 +172,7 @@ class PromptEvidenceIdentity(ContractModel):
     parse_status: Literal["parsed", "opaque", "needs_review"]
     parser_name: str = Field(min_length=1, max_length=256)
     parser_revision: str = Field(min_length=1, max_length=128)
-    source_locator_count: StrictInt = Field(ge=0, le=100_000)
+    source_locator_count: StrictInt = Field(ge=0)
     diagnostic_codes: tuple[RegistryId, ...] = ()
 
     @field_validator("diagnostic_codes")

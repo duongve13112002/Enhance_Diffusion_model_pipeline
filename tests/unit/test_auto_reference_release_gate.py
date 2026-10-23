@@ -808,7 +808,7 @@ def test_visual_verifier_timeout_refuses_the_late_qwen_call(tmp_path):
             )
             call = VisualVerifierCall(
                 request_id="test-visual",
-                evidence_source="qwen_live",
+                evidence_source="local_live",
                 model_id="qwen-local",
                 system_text="system",
                 user_text="user",

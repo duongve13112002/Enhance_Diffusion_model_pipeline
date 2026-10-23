@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
 from image_correction.auto_reference_access import (
     AutomaticReferenceImage,
@@ -120,7 +120,9 @@ class ReferenceAspectDistortedError(ReferenceDownscaleError):
 class ReferenceAspectRefusalRecord(BaseModel):
     """The reviewed reference and rejected rounded size, without storing private bytes."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     reference_id: RegistryId
     original_sha256: Sha256Digest
@@ -128,7 +130,7 @@ class ReferenceAspectRefusalRecord(BaseModel):
     original_height: StrictInt = Field(ge=1)
     proposed_width: StrictInt = Field(ge=1)
     proposed_height: StrictInt = Field(ge=1)
-    relative_error: float = Field(gt=0)
+    relative_error: StrictFloat = Field(gt=0)
     tolerance: float = Field(gt=0, lt=1)
 
 
@@ -179,6 +181,8 @@ class SentReferenceRecord(BaseModel):
     sent_width: StrictInt = Field(ge=1)
     sent_height: StrictInt = Field(ge=1)
     sent_byte_count: StrictInt = Field(ge=1)
+    # Artifact-bound: only the FLUX.2 route downscales; its reference area is the pinned
+    # pipeline's (``FLUX_REFERENCE_MAX_PIXELS``). A Qwen-Image reference is never resized.
     max_pixels: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
 
     @model_validator(mode="after")

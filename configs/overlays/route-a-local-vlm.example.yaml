@@ -1,0 +1,29 @@
+# R3-PCR2-MEASURE overlay example (decision 450): route A on the profile's own VLM role.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply it
+# AFTER configs/overlays/merged-concepts.example.yaml and configs/overlays/route-a-generation.
+# example.yaml (optionally route-a-generation-context.example.yaml and route-a-measurement.
+# example.yaml's reply_excerpt_bytes) to an untracked copy of configs/dev.yaml. It changes only the
+# provider values of retrieval.concept_selection; the prompt, the parser, the missing_context
+# handling and the reply_failure capture are the same code for every provider.
+#
+# The provider local (decision 456; formerly vlm-role) sends the same text-only request to a configured VLM role of the profile's
+# own `vlm` selection (an OpenAI-compatible endpoint: the managed local server or an external one)
+# and books no ledger window: nothing here is a cloud call, so it needs no cloud permission, no
+# claude block and no job manifest. model_id must equal the model of that role (today the 8 GB
+# default Qwen3.5-2B, `qwen35-2b` in configs/dev.yaml); moving to a larger model is a `vlm`
+# selection edit (the model must be registered in model_artifacts first), not a code change.
+#
+# The record is the labelled experimental_local_route_a: route local, no arm or window, never
+# Qwen 2B evidence. Its ledger_calls is the stage's own in-process tally (no crash-resume
+# protection), bounded by max_calls_per_job.
+generation_pipeline:
+  retrieval:
+    concept_selection:
+      label: experimental_local_route_a
+      provider_id: local
+      model_id: qwen35-2b
+      arm_role: null
+      window_key: null
+      # planner or concept_cards: the VLM role whose connection serves the calls.
+      vlm_stage: planner

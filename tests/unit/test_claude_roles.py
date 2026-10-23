@@ -52,7 +52,7 @@ async def test_claude_primary_uses_strict_ledger_and_sdk_identity(tmp_path: Path
         invocation(allow_cloud=True)
     )
     assert planned.decision == "complete" and not planned.fallback_used
-    assert planned.ledger.planner_attempts[0].provider_id == "claude-api"
+    assert planned.ledger.planner_attempts[0].provider_id == "claude"
     assert planned.ledger.planner_attempts[0].runtime_revision == CLAUDE_RUNTIME_REVISION
     assert {item.kind.value for item in planned.ledger.requirements}.issuperset(
         {"count", "negative"}
@@ -78,14 +78,14 @@ async def test_claude_fallback_after_bounded_qwen_attempts(tmp_path: Path) -> No
     transport, ledger, _ = client(
         tmp_path, configured=settings(**raw), fake=FakeClient(message(valid_payload()))
     )
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await service(
         qwen, ClaudeRequirementPlannerProvider(transport), fallback_enabled=True
     ).plan(invocation(allow_cloud=True))
     assert result.decision == "complete" and result.fallback_used
     assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     assert (
-        result.ledger.planner_attempts[-1].provider_id == "claude-api"
+        result.ledger.planner_attempts[-1].provider_id == "claude"
         and ledger.counts()["successful"] == 1
     )
 
@@ -113,8 +113,8 @@ async def test_cloud_denial_and_unknown_attempt_never_spend(tmp_path: Path) -> N
     assert not factory.calls and ledger.counts()["consumed_or_held"] == 0
 
 
-@pytest.mark.parametrize("planner", ["qwen", "gemini", "claude-api"])
-@pytest.mark.parametrize("verifier", ["qwen", "gemini", "claude-api"])
+@pytest.mark.parametrize("planner", ["qwen", "gemini", "claude"])
+@pytest.mark.parametrize("verifier", ["qwen", "gemini", "claude"])
 @pytest.mark.parametrize("same_model", [False, True])
 @pytest.mark.parametrize("scope", ["trust_all", "model", "provider"])
 def test_configured_independence_table(
@@ -124,7 +124,7 @@ def test_configured_independence_table(
         independence_scope=scope,
         verifier_provider_id=verifier,
         verifier_model_id="configured-verifier",
-        verifier_runtime_revision=CLAUDE_RUNTIME_REVISION if verifier == "claude-api" else None,
+        verifier_runtime_revision=CLAUDE_RUNTIME_REVISION if verifier == "claude" else None,
         planner_provider_id=planner,
         planner_model_id="configured-verifier" if same_model else "configured-planner",
         evidence_source="live_service",
@@ -158,7 +158,7 @@ def test_configured_independence_table(
     [
         ("qwen-requirement-planner", "qwen"),
         ("gemini-flash-lite-planner", "gemini"),
-        ("claude-api-planner", "claude-api"),
+        ("claude-api-planner", "claude"),
     ],
 )
 def test_explicit_role_aliases_share_lineage(planner: str, verifier: str) -> None:
@@ -166,7 +166,7 @@ def test_explicit_role_aliases_share_lineage(planner: str, verifier: str) -> Non
         independence_scope="model",
         verifier_provider_id=verifier,
         verifier_model_id="other-model",
-        verifier_runtime_revision=CLAUDE_RUNTIME_REVISION if verifier == "claude-api" else None,
+        verifier_runtime_revision=CLAUDE_RUNTIME_REVISION if verifier == "claude" else None,
         planner_provider_id=planner,
         planner_model_id="planner-model",
         evidence_source="live_service",
@@ -190,7 +190,7 @@ async def test_claude_verifier_uses_existing_strict_full_payload_validator(tmp_p
         VisualVerifierSettings(
             timeout_seconds=90.0,
             independence_scope="model",
-            verifier_provider_id="claude-api",
+            verifier_provider_id="claude",
             verifier_model_id="claude-haiku-5-5",
             verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
             protocol="full_payload_v06",
@@ -198,7 +198,7 @@ async def test_claude_verifier_uses_existing_strict_full_payload_validator(tmp_p
         cloud,
     )
     result = await verifier.verify_live(verification_request())
-    assert result.provenance.verifier_provider_id == "claude-api"
+    assert result.provenance.verifier_provider_id == "claude"
     assert result.provenance.verifier_runtime_revision == CLAUDE_RUNTIME_REVISION
     assert (
         result.provenance.evidence_source == "live_service"
@@ -390,7 +390,7 @@ async def test_public_verifier_exif_acceptance_and_precise_refusal(
         VisualVerifierSettings(
             timeout_seconds=90.0,
             independence_scope="trust_all",
-            verifier_provider_id="claude-api",
+            verifier_provider_id="claude",
             verifier_model_id="claude-haiku-5-5",
             verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
             protocol="full_payload_v06",

@@ -71,6 +71,7 @@ from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEs
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
+from image_correction.wait_limits import bounded_wait
 
 _LOG = logging.getLogger(__name__)
 # Protocol-bound SDK origin when the profile explicitly selects null.
@@ -315,13 +316,16 @@ async def official_claude_client(
 
     safe_transport = safe_claude_http_transport(api_key, max_response_bytes)
     http_client = anthropic.DefaultAsyncHttpxClient(
-        follow_redirects=False, trust_env=False, timeout=timeout, transport=safe_transport
+        follow_redirects=False,
+        trust_env=False,
+        timeout=bounded_wait(timeout),
+        transport=safe_transport,
     )
     try:
         sdk = anthropic.AsyncAnthropic(
             api_key=api_key,
             base_url=base_url,
-            timeout=timeout,
+            timeout=bounded_wait(timeout),
             max_retries=max_retries,
             http_client=http_client,
             default_headers={"Accept-Encoding": "identity"},

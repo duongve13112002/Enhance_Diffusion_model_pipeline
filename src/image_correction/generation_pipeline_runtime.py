@@ -38,14 +38,15 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
 from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
+from image_correction.call_limits import admits
 from image_correction.claude_call_ledger import ClaudeCallLedger
-from image_correction.claude_settings import CLAUDE_PROVIDER_ID
+from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.config import (
     GenerationPipelineSettings,
     RequirementPlannerSettings,
@@ -71,6 +72,7 @@ from image_correction.generation_concept_selection import (
     ConceptSelection,
     ConceptSelectionJobRecord,
     ConceptSelectionStage,
+    PromptSources,
     mark_unbound,
     record_binding,
 )
@@ -173,7 +175,13 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
 )
 from image_correction.route_a_evidence import RouteAPick
+from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
 from image_correction.visual_verifier import VisualVerifier
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
+from image_correction.wait_limits import bounded_wait
+
+if TYPE_CHECKING:
+    from image_correction.route_a_provider import SelectionProvider
 
 # Protocol-bound: the generator families of the enhancer templates and roster styles.
 FAMILY_FLUX2 = "flux2"
@@ -445,7 +453,7 @@ class ProductionGenerationStages:
             raise GenerationError("seed_unsupported", 400)
         if type(n) is not int or n < 1:
             raise GenerationError("inference_setting_out_of_bounds", 400)
-        if n > gemini.max_calls_per_job:
+        if not admits(n, gemini.max_calls_per_job):
             raise GenerationError("cloud_budget_exhausted", 400)
         return (GenerationCall(0, n),)
 
@@ -546,12 +554,26 @@ class ProductionGenerationStages:
         record = stage.new_record()
         with self._job_lock:
             self._concept_records[context.job_id] = record
+        submission = context.submission
+        keyword_set = plan.keyword_set
+        texts = {"original": submission.prompt}
+        if submission.enhanced_prompt is not None:
+            texts["caller_enhanced"] = submission.enhanced_prompt
         return await stage.select(
             job_id=context.job_id,
-            allow_cloud=context.submission.allow_cloud,
+            allow_cloud=submission.allow_cloud,
             original_prompt_sha256=plan.ledger.original_prompt_sha256,
-            keywords=plan.keyword_set.requested,
+            keywords=keyword_set.requested,
             record=record,
+            # The prompts the keyword offsets index; each is checked against the digest the
+            # keyword set recorded before a sentence is cut from it.
+            sources=PromptSources(
+                texts=texts,
+                sha256={
+                    "original": keyword_set.original_prompt_sha256,
+                    "caller_enhanced": keyword_set.enhanced_prompt_sha256,
+                },
+            ),
         )
 
     def concept_selection_record(self, job_id: str) -> Mapping[str, Any] | None:
@@ -637,7 +659,7 @@ class ProductionGenerationStages:
     ) -> ReferenceVerificationResult:
         settings = self._settings.retrieval.reference_verification
         # Each call's timeout is bounded by both the stage budget and the job deadline.
-        stage_end = time.monotonic() + settings.timeout_seconds
+        stage_end = time.monotonic() + bounded_wait(settings.timeout_seconds)
 
         def remaining() -> float:
             return min(stage_end, context.deadline_monotonic) - time.monotonic()
@@ -1204,6 +1226,8 @@ class ProductionGenerationStages:
                 verifier_record.release()
         if self._enhancer is not None:
             await self._enhancer.close()
+        if self._concept_stage is not None:
+            await self._concept_stage.close()
 
     async def aclose(self) -> None:
         for clients in self._clients.values():
@@ -1211,6 +1235,8 @@ class ProductionGenerationStages:
         self._clients.clear()
         if self._enhancer is not None:
             await self._enhancer.close()
+        if self._concept_stage is not None:
+            await self._concept_stage.close()
 
 
 def merged_generation_step(
@@ -1295,7 +1321,12 @@ def build_production_stages(
     vision = settings.require_vision()
     # R3-GEN-VERIFIER-SELECT: the profile's ``verification.provider_id`` picks the one route;
     # there is no implicit selection and no fallback to the other.
-    cloud_verifier = settings.verification.provider_id == CLAUDE_PROVIDER_ID
+    # Allowlist dispatch (R3-VLM-NEUTRAL R0): a provider the table does not name composes nothing,
+    # so it can never fall into the local Qwen branch below by not being Claude.
+    provider_rule = configured_verifier_rule(settings.verification.provider_id)
+    if provider_rule is None:
+        raise StageFailureError("verifier_provider_unsupported")
+    cloud_verifier = provider_rule.cloud
     if vision.deployment_mode == "managed_local":
         if managed is None:
             raise StageFailureError("managed_pool_missing")
@@ -1350,7 +1381,9 @@ def build_production_stages(
         )
 
     concept_stage = concept_selection_stage_from_settings(
-        resolved, ledger=getattr(requirement_runtime, "claude_call_ledger", None)
+        resolved,
+        ledger=getattr(requirement_runtime, "claude_call_ledger", None),
+        managed_clients=managed,
     )
 
     def clients(generator_id: str) -> GeneratorClients:
@@ -1412,43 +1445,70 @@ def build_production_stages(
 
 
 def concept_selection_stage_from_settings(
-    resolved: ResolvedRuntimeSettings, *, ledger: ClaudeCallLedger | None
+    resolved: ResolvedRuntimeSettings,
+    *,
+    ledger: ClaudeCallLedger | None,
+    managed_clients: Any = None,
+    pool_client: Callable[[], Any] | None = None,
+    observe: Callable[[SelectionProvider], SelectionProvider] | None = None,
 ) -> ConceptSelectionStage | None:
     """The experimental route-A stage of a profile that carries ``retrieval.concept_selection``.
+
+    ``pool_client`` and ``observe`` are the measurement harness's seams (``scripts/r3_e2e/
+    pcr2_measure.py``): a labelled replay of frozen pools instead of the knowledge service, and a
+    wrapper that records what the provider returned. Production passes neither.
 
     None when the block is absent (route A off: nothing is composed, read or sent). Inert: no
     credential is read and nothing is sent here; a profile that does not admit the arm role, or a
     missing shared ledger, fails the composition (never a silent skip, never an unwindowed path).
+    The provider is the profile's (decisions 450, 456), composed through the registry
+    (``vlm_providers``): ``claude`` composes the metered arm, ``local`` leases the profile's own
+    VLM role (``managed_clients`` is the shared managed pool of the planner when that role is
+    managed). A family without an adapter is refused by name, never served by another one.
     """
 
-    from image_correction.auto_reference_client import knowledge_bearer_authorization
-    from image_correction.claude_arm_manifest import load_arm_job_manifest
     from image_correction.claude_capabilities import ClaudeSetupError
-    from image_correction.claude_escalation import escalation_controller_from_settings
-    from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE
-    from image_correction.concept_pool_client import KnowledgeConceptPoolClient
+    from image_correction.route_a_provider import route_a_provider_from_registry
+
+    settings = resolved.settings
+    pipeline = settings.generation_pipeline
+    selection = None if pipeline is None else pipeline.retrieval.concept_selection
+    if pipeline is None or selection is None:
+        return None
+    if pipeline.retrieval.knowledge is None:
+        raise ClaudeSetupError("the route-A concept pick needs the knowledge client")
+    if selection.provider_id == PROVIDER_CLAUDE and (settings.claude is None or ledger is None):
+        raise ClaudeSetupError(
+            "the route-A concept pick needs the Claude profile, its ledger and the knowledge client"
+        )
+    pools = pool_client if pool_client is not None else concept_pool_client_factory(resolved)
+    provider: SelectionProvider = route_a_provider_from_registry(
+        resolved, selection, managed_clients=managed_clients, ledger=ledger
+    )
+    if observe is not None:
+        provider = observe(provider)
+    return ConceptSelectionStage(settings=selection, provider=provider, pool_client=pools)
+
+
+def concept_pool_client_factory(
+    resolved: ResolvedRuntimeSettings,
+) -> Callable[[], KnowledgeConceptPoolClient]:
+    """The knowledge ``concept-pool-v1`` client of the profile, built per call (the key is read
+    only then, by project Python, and handed straight to the client)."""
+
+    from image_correction.auto_reference_client import knowledge_bearer_authorization
+    from image_correction.claude_capabilities import ClaudeSetupError
     from image_correction.config import (
         outbound_ca_forbidden_secret_root,
         project_service_secret_loader,
     )
     from image_correction.outbound_tls import resolve_ca_bundle
 
-    settings = resolved.settings
-    pipeline = settings.generation_pipeline
-    claude = settings.claude
+    pipeline = resolved.settings.generation_pipeline
     selection = None if pipeline is None else pipeline.retrieval.concept_selection
-    if pipeline is None or selection is None:
-        return None
-    knowledge = pipeline.retrieval.knowledge
-    if claude is None or ledger is None or knowledge is None:
-        raise ClaudeSetupError(
-            "the route-A concept pick needs the Claude profile, its ledger and the knowledge client"
-        )
-    controller = escalation_controller_from_settings(
-        resolved, CLAUDE_CONCEPT_SELECT_ROLE, ledger=ledger
-    )
-    if controller is None:
-        raise ClaudeSetupError("the route-A concept pick is not enabled by the profile")
+    knowledge = None if pipeline is None else pipeline.retrieval.knowledge
+    if selection is None or knowledge is None:
+        raise ClaudeSetupError("the route-A concept pick needs the knowledge client")
 
     def pool_client() -> KnowledgeConceptPoolClient:
         secret = project_service_secret_loader(resolved).load(knowledge.api_key_file)
@@ -1465,12 +1525,7 @@ def concept_selection_stage_from_settings(
             max_response_bytes=selection.max_pool_response_bytes,
         )
 
-    return ConceptSelectionStage(
-        settings=selection,
-        controller=controller,
-        manifest=load_arm_job_manifest(resolved.project_paths, claude.escalation.primary_vlm_arm),
-        pool_client=pool_client,
-    )
+    return pool_client
 
 
 def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountGate:
@@ -1491,12 +1546,19 @@ def generation_count_gate(resolved: ResolvedRuntimeSettings) -> GenerationCountG
             qualification = verified_route(resolved.settings, resolved.project_paths)
         except CountQualificationError as error:
             raise StageFailureError("count_qualification_refused") from error
+    verification = resolved.settings.verification
     return GenerationCountGate(
         enforcement=block.enforcement.generation,
         route=block.route,
         qualification=qualification,
-        # Decision 309: the primary Claude arm's verification never attests a count on its own.
-        verifier_may_attest=resolved.settings.verification.provider_id != CLAUDE_PROVIDER_ID,
+        # Decision 309: the committed primary Claude arm's verification never attests a count on
+        # its own. Allowlist, not deny-list: a provider the table does not know, or the profile's
+        # ``verification.attesting_providers`` does not list, attests nothing (decision 457).
+        verifier_may_attest=verifier_may_attest(
+            verification.provider_id, verification.attesting_providers
+        ),
+        primary_claude_arm=verification.provider_id == PROVIDER_CLAUDE,
+        attesting_providers=verification.attesting_providers,
     )
 
 

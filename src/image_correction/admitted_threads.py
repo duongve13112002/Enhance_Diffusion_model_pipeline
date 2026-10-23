@@ -27,6 +27,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from typing import Any, Literal, Protocol
 
+from image_correction.wait_limits import bounded_wait
+
 AUTHORITY_LOCK = threading.RLock()
 """The single linearization point for automatic-reference release authority."""
 
@@ -68,7 +70,7 @@ class OperationAdmission:
         """Wait at most the retry delay, waking on own, parent or group closure."""
         with _AUTHORITY_CHANGED:
             return _AUTHORITY_CHANGED.wait_for(
-                lambda: not self._live_locked(os.getpid()), timeout=timeout
+                lambda: not self._live_locked(os.getpid()), timeout=bounded_wait(timeout)
             )
 
     def _live_locked(self, process: int) -> bool:

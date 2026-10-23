@@ -19,6 +19,7 @@ from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
     RequirementLedger,
 )
+from image_correction.vlm_provider_ids import same_provider, stored_provider_id
 
 LedgerCause = Literal["model", "prompt_or_system", "unclassified"]
 PlannerProviderLabel = Literal["local", "claude_haiku", "mixed", "none"]
@@ -140,10 +141,14 @@ def classify_ledger_failure_cause(code: str) -> LedgerCause:
     return LEDGER_CAUSE_TABLE.get(code, _UNCLASSIFIED)
 
 
+def _current_spelling(provider_id: str) -> str:
+    return stored_provider_id(provider_id) or provider_id
+
+
 def attempt_scope(attempt: PlannerAttemptEvidence) -> Literal["local", "claude", "escalation"]:
     if attempt.escalation_trigger is not None:
         return "escalation"
-    return "claude" if attempt.provider_id == CLAUDE_PROVIDER_ID else "local"
+    return "claude" if same_provider(attempt.provider_id, CLAUDE_PROVIDER_ID) else "local"
 
 
 def attempt_reason_code(attempt: PlannerAttemptEvidence) -> str:
@@ -161,10 +166,15 @@ def attempt_reason_code(attempt: PlannerAttemptEvidence) -> str:
 def planner_provider_label(ledger: RequirementLedger) -> PlannerProviderLabel:
     """The provider that authored the final ledger's requirements, never the escalation config."""
 
-    producers = {item.source.provider_id for item in ledger.requirements if item.source.provider_id}
+    # A stored ledger may spell one provider two ways (``claude-api`` and ``claude``).
+    producers = {
+        _current_spelling(item.source.provider_id)
+        for item in ledger.requirements
+        if item.source.provider_id
+    }
     if not producers:
         bearing = [item for item in ledger.planner_attempts if item.outcome in _LEDGER_BEARING]
-        producers = {bearing[-1].provider_id} if bearing else set()
+        producers = {_current_spelling(bearing[-1].provider_id)} if bearing else set()
     if not producers:
         return "none"
     if len(producers) > 1:

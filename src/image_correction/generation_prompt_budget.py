@@ -41,7 +41,7 @@ from .flux_prompt_tokens import (
     FluxPromptTokenizerError,
     load_flux_prompt_token_counter,
 )
-from .gemini_generator import GEMINI_GENERATOR_MODEL_REVISION, MAX_PROMPT_CHARACTERS
+from .gemini_generator import gemini_generator_revision
 from .generation_registry import (
     PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B,
     PROMPT_BUDGET_RULE_QWEN_IMAGE21,
@@ -233,9 +233,7 @@ PROMPT_BUDGET_RULE_GEMINI_CHARACTERS: Final = "gemini_character_gate"
 def gemini_prompt_limit(settings: GeminiGeneratorSettings) -> int:
     """The assumed-token ceiling of a Gemini prompt: effective character ceiling x factor."""
 
-    return min(MAX_PROMPT_CHARACTERS, settings.max_prompt_characters) * (
-        settings.max_tokens_per_character
-    )
+    return settings.max_prompt_characters * settings.max_tokens_per_character
 
 
 class GeminiCharacterBudget:
@@ -244,12 +242,17 @@ class GeminiCharacterBudget:
     ``count`` is ``len(prompt) * max_tokens_per_character`` (an assumed upper bound that the
     configuration validator keeps within ``max_input_tokens``) and ``limit`` is the effective
     character ceiling times the same factor, so ``count <= limit`` iff the prompt is within
-    the configured (and protocol) character ceiling. Text no provider request can carry (a
+    the configured character ceiling. Text no provider request can carry (a
     NUL or a lone surrogate) is refused, never replaced.
     """
 
     def __init__(self, settings: GeminiGeneratorSettings, identity: Mapping[str, str]) -> None:
-        if identity.get("model_revision") != GEMINI_GENERATOR_MODEL_REVISION:
+        try:
+            expected = gemini_generator_revision(settings)
+        except ValueError:
+            # A model the reviewed table lacks, or one that is not an image model.
+            expected = None
+        if expected is None or identity.get("model_revision") != expected:
             raise PromptBudgetError(
                 PROMPT_TOKENIZER_SETUP_CODE, "the Gemini prompt gate is approved for another model"
             )

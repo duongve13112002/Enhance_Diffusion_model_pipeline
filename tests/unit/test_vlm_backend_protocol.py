@@ -61,6 +61,7 @@ def spec(kind: str = "vllm", **overrides: Any) -> AttachedBackendSpec:
     values: dict[str, Any] = {
         "kind": kind,
         "alias": ALIAS,
+        "reported_root": None,
         "release": RELEASES[kind],
         "base_url": "http://127.0.0.1:8000/v1",
         "probe_timeout_seconds": 5.0,

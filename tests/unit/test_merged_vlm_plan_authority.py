@@ -287,7 +287,7 @@ def test_plan_authority_is_strictly_gated_by_the_trusted_predicate(
         original=original,
         enhanced=None,
         payload=payload,
-        extraction_method=ExtractionMethod.QWEN,
+        extraction_method=ExtractionMethod.LOCAL,
         descriptor=DESCRIPTOR,
         attempt=PlannerAttemptKind.NORMAL,
         response_sha256="0" * 64,

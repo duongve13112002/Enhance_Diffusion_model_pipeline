@@ -317,13 +317,13 @@ def test_the_claude_route_identity_binds_model_protocol_label_and_client_fields(
     assert route["kind"] == "claude" and route == {"kind": "claude", "claude": route["claude"]}
     claude = route["claude"]
     assert claude == claude_route_identity(settings)
-    assert (claude["provider_id"], claude["model_id"]) == ("claude-api", "claude-haiku-5-5")
+    assert (claude["provider_id"], claude["model_id"]) == ("claude", "claude-haiku-5-5")
     assert claude["protocol"] == CLAUDE_COUNT_PROTOCOL
     assert claude["label"] == {"role": CLAUDE_COUNT_ROLE, "trigger": CLAUDE_COUNT_TRIGGER}
     # The route protocol is the reader's (count_qualification cannot import the reader module).
     assert set(claude["client"]) == set(CLAUDE_ROUTE_FIELDS)
     assert set(claude["prompts"]) == {"total", "relative"}
-    assert reader_identity(route) == ("claude-api", "claude-haiku-5-5")
+    assert reader_identity(route) == ("claude", "claude-haiku-5-5")
 
 
 @pytest.mark.parametrize(
@@ -685,7 +685,7 @@ def test_the_script_runs_claude_one_call_at_a_time_after_its_preflight(
     double = DoubleReader(
         ScriptedVerifier(
             truth,
-            "claude-api",
+            "claude",
             "claude-haiku-5-5",
             provenance={"verifier_runtime_revision": CLAUDE_RUNTIME_REVISION},
         ),
@@ -748,7 +748,7 @@ def test_two_script_runs_never_share_a_ledger_job_and_a_ledger_error_is_refused(
         job_ids.append(job_id_of)
         if where == "setup":
             raise ClaudeLedgerError()
-        verifier = ScriptedVerifier({}, "claude-api", "claude-haiku-5-5")
+        verifier = ScriptedVerifier({}, "claude", "claude-haiku-5-5")
         return Refusing(verifier, EscalationBatchCapacity(5, 195, False, Fraction(1), None))
 
     # Labelled double: the factory stands for the configured Claude counter.
@@ -776,7 +776,7 @@ def test_a_local_route_still_names_its_concurrency(
     document["claude"]["escalation"]["roles"]["count"]["enabled"] = False
     _script_project(project_tmp, document, count_set)
     assert script.main(_argv(project_tmp, "--route", "vlm")) == 2
-    assert "--concurrency (1..64) is required" in json.loads(capsys.readouterr().err)["error"]
+    assert "--concurrency (at least 1) is required" in json.loads(capsys.readouterr().err)["error"]
 
 
 # --- the per-job count cap (decision 318(1)): checked inside the ledger reservation -------------

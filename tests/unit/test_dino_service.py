@@ -1058,7 +1058,9 @@ def test_geometry_property(height: int, width: int, patch: int) -> None:
     )
 )
 def test_dimensions_property(value: Any) -> None:
-    valid = (type(value) is int and 1 <= value <= 1536) or value is None
+    # The request echoes ``DinoSettings.dimensions`` (checked against it at the route), which has
+    # no source ceiling (decision 315): any integer from 1 is well formed.
+    valid = (type(value) is int and value >= 1) or value is None
     if valid:
         assert (
             DinoRequest.model_validate(

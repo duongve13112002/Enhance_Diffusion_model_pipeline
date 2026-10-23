@@ -16,12 +16,24 @@ Asset evidence (so a gate can prove that no sent reference asset lies outside th
 
 ``assets_outside_pick`` is the proof's other half: the bound assets that are not in the picked
 candidate's assets (empty when the invariant holds).
+
+Record versions (decision 446): version 1 (run 439) carries none of ``order_policy``,
+``context_mode``, ``context_max_characters``, ``missing_context``, ``pool_concurrency`` and, per
+keyword, ``pool_rank``, ``rank_score``, ``context``; version 2 requires all of them. A sent
+context records offsets and digests, never the sentence: a verifier recomputes it from the prompt.
+
+A ``reply_invalid`` row of a version-2 record carries ``reply_failure``: a closed code
+(``REPLY_FAILURE_CODES``) and, when the text exists, a redacted excerpt of at most the record's
+``reply_excerpt_bytes`` with its digest (the full reply's digest stays in ``reply_sha256``). A
+version-1 record carries no ``reply_failure`` at all, so no excerpt exists outside the cap; an
+excerpt of any version that still holds a credential shape is refused.
 """
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
-from typing import Annotated, Any, Final, Literal, Self
+from typing import Annotated, Any, ClassVar, Final, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -34,9 +46,27 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND
+from image_correction.route_a_credential_shape import credential_shaped
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL
+
 # Protocol-bound: the evidence class written to the job record; the arm is never Qwen evidence.
 EVIDENCE_CLASS: Final = "experimental_claude_route_a"
 ROUTE_PRIMARY_CLOUD: Final = "primary_cloud"
+# Decision 450: the provider is a profile value, not a property of the stage. ``claude`` is the
+# metered cloud arm (window, ledger, USD guard); ``local`` is a configured VLM role of the
+# profile's ``vlm`` selection (any OpenAI-compatible model: a local Qwen today, a larger one later).
+# The route vocabulary is the verifier route's (``local`` / ``primary_cloud``); a local record has
+# no arm, window or arm role. Neither class is ever R-261 Qwen 2B primary evidence.
+EVIDENCE_CLASS_LOCAL: Final = "experimental_local_route_a"
+ROUTE_LOCAL: Final = "local"
+# Decisions 456/457: the ids are the registry's (``vlm_provider_ids``); ``claude`` was
+# ``claude-api`` and ``local`` was ``vlm-role``. Gemini joins this tuple with its adapter (R3, S2).
+PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL)
+# Protocol-bound: the VLM stage roles a ``local`` provider implements (their client
+# configuration is used as the role defines it; ``verification`` has no call identity and
+# ``prompt_enhancer`` overrides the request budget, so neither is a selection stage).
+LOCAL_VLM_STAGES: Final = ("planner", "concept_cards")
 
 # Protocol-bound closed outcome codes of a keyword's selection. ``picked`` is the only code that
 # yields a pick; ``binding_refused`` is set after the freeze when the knowledge service refused
@@ -57,6 +87,10 @@ USD_BUDGET_EXHAUSTED: Final = "usd_budget_exhausted"
 CLAUDE_ERROR: Final = "claude_error"
 CLAUDE_TIMEOUT: Final = "claude_timeout"
 CLAUDE_REFUSAL: Final = "claude_refusal"
+# The neutral failures of a non-Claude provider (a transport failure, a deadline): the ``claude_*``
+# codes stay the Claude provider's, so a reader never sees a local failure named after a cloud one.
+PROVIDER_ERROR: Final = "provider_error"
+PROVIDER_TIMEOUT: Final = "provider_timeout"
 REPLY_INVALID: Final = "reply_invalid"
 MODEL_UNVERIFIED: Final = "model_unverified"
 SETUP_REFUSED: Final = "setup_refused"
@@ -71,6 +105,9 @@ RESUMED_JOB: Final = "resumed_job"
 # The stage was cut off (overrun or cancel) after this keyword was picked: the pick never
 # travelled, so the row no longer claims it (assets cleared).
 STAGE_OVERRUN: Final = "stage_overrun"
+# The profile's ``missing_context: skip`` took the keyword's sentence as a precondition and it was
+# unavailable: no call, no cap spent, the keyword takes the cosine path.
+CONTEXT_UNAVAILABLE: Final = "context_unavailable"
 # Protocol-bound detail of a pick whose concept left no sent reference to govern.
 NO_REFERENCE_BOUND: Final = "no_reference_bound"
 OUTCOMES: Final = (
@@ -90,6 +127,8 @@ OUTCOMES: Final = (
     CLAUDE_ERROR,
     CLAUDE_TIMEOUT,
     CLAUDE_REFUSAL,
+    PROVIDER_ERROR,
+    PROVIDER_TIMEOUT,
     REPLY_INVALID,
     MODEL_UNVERIFIED,
     SETUP_REFUSED,
@@ -100,7 +139,71 @@ OUTCOMES: Final = (
     BINDING_REFUSED,
     RESUMED_JOB,
     STAGE_OVERRUN,
+    CONTEXT_UNAVAILABLE,
 )
+
+# Protocol-bound closed vocabularies of the stage's profile values (what the stage implements; the
+# chosen value is a profile value). The record carries them so a reader can tell the behaviour.
+ORDER_PLANNER: Final = "planner_order"
+ORDER_SCORE: Final = "score_desc"
+ORDER_POLICIES: Final = (ORDER_PLANNER, ORDER_SCORE)
+CONTEXT_NONE: Final = "none"
+CONTEXT_SENTENCE: Final = "keyword_sentence"
+CONTEXT_MODES: Final = (CONTEXT_NONE, CONTEXT_SENTENCE)
+MISSING_SKIP: Final = "skip"
+MISSING_KEYWORD_ONLY: Final = "keyword_only"
+MISSING_CONTEXT_POLICIES: Final = (MISSING_SKIP, MISSING_KEYWORD_ONLY)
+# Record versions: 1 is the record before decision 446 (no ordering or context fields), 2 carries
+# them; 3 (decision 456) carries the same fields with the registry's provider ids (``claude``,
+# ``local``). All three parse, so old jobs stay verifiable: versions 1 and 2 name the retired
+# ``claude-api`` / ``vlm-role`` and version 3 only the current ids; writers emit version 3.
+RECORD_VERSION_1: Final = "1"
+RECORD_VERSION_2: Final = "2"
+RECORD_VERSION_3: Final = "3"
+CURRENT_RECORD_VERSION: Final = RECORD_VERSION_3
+# Protocol-bound: the only provider spellings a version 1 or 2 record can carry.
+_RECORD_V1_V2_PROVIDERS: Final = {"claude-api": PROVIDER_CLAUDE, "vlm-role": PROVIDER_LOCAL}
+# Protocol-bound statuses of a keyword's ``context`` block.
+CONTEXT_SENT: Final = "sent"
+CONTEXT_NOT_REQUESTED: Final = "not_requested"
+CONTEXT_UNAVAILABLE_KEYWORD_ONLY: Final = "context_unavailable_keyword_only"
+CONTEXT_STATUSES: Final = (
+    CONTEXT_SENT,
+    CONTEXT_NOT_REQUESTED,
+    CONTEXT_UNAVAILABLE_KEYWORD_ONLY,
+    CONTEXT_UNAVAILABLE,
+)
+_SHA256_PATTERN: Final = r"^[0-9a-f]{64}$"
+
+# Protocol-bound closed codes of why a route-A reply was invalid (decision 446 follow-up). Parser
+# codes come from ``SelectionPrompt.parse_with_code``, provider codes from the route-A capture
+# wrapper (``route_a_reply_capture.classify_message``, pinned against the client by a test).
+REPLY_SCHEMA_FIELDS: Final = ("keys", "picks", "reason", "reading", "relations")
+REPLY_PARSER_CODES: Final = (
+    "reply_too_large",
+    "not_json",
+    "json_too_deep",
+    "duplicate_key",
+    "non_finite_number",
+    "not_object",
+    *(f"schema_violation:{name}" for name in REPLY_SCHEMA_FIELDS),
+    "unknown_concept_id",
+)
+REPLY_PROVIDER_CODES: Final = (
+    "truncated",
+    "model_mismatch",
+    "stop_reason_unexpected",
+    "content_blocks_invalid",
+    "text_block_invalid",
+    "credential_in_reply",
+    "http200_unreadable",
+    # An OpenAI-compatible reply carrying reasoning text the profile did not enable, or the
+    # reasoning field of another runtime (the local client refuses both).
+    "reasoning_unexpected",
+)
+# The client could say nothing about the cause (a test double, a provider failure without a code).
+REPLY_UNCLASSIFIED: Final = "response_unclassified"
+REPLY_FAILURE_CODES: Final = (*REPLY_PARSER_CODES, *REPLY_PROVIDER_CODES, REPLY_UNCLASSIFIED)
 # The codes the pipeline writes as ``stage_outcome`` when the whole stage fails or overruns.
 STAGE_OUTCOMES: Final = (STAGE_TIMEOUT, STAGE_ERROR)
 
@@ -116,7 +219,9 @@ AssetList = Annotated[list[AssetId], Field(max_length=MAX_RECORD_ASSETS)]
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 def _sorted_unique(values: list[str], name: str) -> None:
@@ -137,6 +242,89 @@ class CandidateRecord(_Model):
         return self
 
 
+class ContextRecord(_Model):
+    """Which text a keyword's call carried (record version 2): the sentence is not stored, it is
+    ``raw[start:end]`` of the named source prompt; ``span_start``/``span_end`` are the keyword's
+    planner offsets it was cut around, so a verifier recomputes the cut and compares ``sha256``;
+    ``user_text_sha256`` binds the exact payload sent (``None``: no call)."""
+
+    status: Literal[
+        "sent", "not_requested", "context_unavailable_keyword_only", "context_unavailable"
+    ]
+    # Closed code of why no sentence was available (never free text); ``None`` otherwise.
+    reason: Annotated[StrictStr, Field(min_length=1, max_length=64)] | None = None
+    source: Literal["original", "caller_enhanced"] | None = None
+    start: Annotated[StrictInt, Field(ge=0)] | None = None
+    end: Annotated[StrictInt, Field(ge=0)] | None = None
+    span_start: Annotated[StrictInt, Field(ge=0)] | None = None
+    span_end: Annotated[StrictInt, Field(ge=0)] | None = None
+    sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)] | None = None
+    source_sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)] | None = None
+    user_text_sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)] | None = None
+
+    @model_validator(mode="after")
+    def validate_context(self) -> Self:
+        located = (
+            self.source,
+            self.start,
+            self.end,
+            self.span_start,
+            self.span_end,
+            self.sha256,
+            self.source_sha256,
+        )
+        if self.status == CONTEXT_SENT:
+            if any(item is None for item in located) or self.reason is not None:
+                raise ValueError("a sent context names its source, offsets and digests")
+            assert self.start is not None and self.end is not None
+            assert self.span_start is not None and self.span_end is not None
+            if not self.start <= self.span_start < self.span_end <= self.end:
+                raise ValueError("a sent context holds its keyword span")
+            return self
+        if any(item is not None for item in located):
+            raise ValueError("only a sent context carries a location")
+        unavailable = self.status in (CONTEXT_UNAVAILABLE, CONTEXT_UNAVAILABLE_KEYWORD_ONLY)
+        if unavailable != (self.reason is not None):
+            raise ValueError("an unavailable context carries its reason code, no other does")
+        if self.status == CONTEXT_UNAVAILABLE and self.user_text_sha256 is not None:
+            raise ValueError("a skipped keyword sent no payload")
+        return self
+
+
+class ReplyFailureRecord(_Model):
+    """Why a ``reply_invalid`` row was invalid: a closed ``code`` and, when the client kept the
+    text, a bounded redacted ``excerpt`` (UTF-8, at most the profile's ``reply_excerpt_bytes``) with
+    its digest. ``cut`` says the excerpt is shorter than the redacted reply; ``redactions`` counts
+    the spans replaced. No excerpt (``None``) when no text exists or the profile cap is 0."""
+
+    code: StrictStr
+    excerpt: StrictStr | None = None
+    excerpt_bytes: Annotated[StrictInt, Field(ge=0)] = 0
+    excerpt_sha256: Annotated[StrictStr, Field(pattern=_SHA256_PATTERN)] | None = None
+    cut: StrictBool = False
+    redactions: Annotated[StrictInt, Field(ge=0)] = 0
+    # The closed code set of the record; a role record (``reply_failure_evidence``) narrows it.
+    allowed_codes: ClassVar[tuple[str, ...]] = REPLY_FAILURE_CODES
+
+    @model_validator(mode="after")
+    def validate_failure(self) -> Self:
+        if self.code not in self.allowed_codes:
+            raise ValueError("unknown reply failure code")
+        if self.excerpt is None:
+            if self.excerpt_bytes or self.excerpt_sha256 is not None or self.cut:
+                raise ValueError("a failure without an excerpt carries no excerpt facts")
+            return self
+        data = self.excerpt.encode("utf-8")
+        if (
+            self.excerpt_bytes != len(data)
+            or self.excerpt_sha256 != hashlib.sha256(data).hexdigest()
+        ):
+            raise ValueError("the excerpt length and digest must match its text")
+        if credential_shaped(self.excerpt):
+            raise ValueError("an excerpt holds no credential shape")
+        return self
+
+
 class KeywordRecord(_Model):
     keyword_id: StrictStr
     requirement_id: StrictStr
@@ -154,11 +342,21 @@ class KeywordRecord(_Model):
     reference_outcomes: dict[StrictStr, StrictStr]
     bound_assets: AssetList
     detail: StrictStr | None = None
+    # Record version 2 only (decision 446): the keyword's place in the spend order, its pool's top
+    # score and which text its call carried. ``None`` on a version-1 record.
+    pool_rank: Annotated[StrictInt, Field(ge=1)] | None = None
+    rank_score: StrictFloat | StrictInt | None = None
+    context: ContextRecord | None = None
+    # Why a ``reply_invalid`` row was invalid; ``None`` on every other outcome and on rows written
+    # before the field existed.
+    reply_failure: ReplyFailureRecord | None = None
 
     @model_validator(mode="after")
     def validate_row(self) -> Self:
         if self.outcome not in OUTCOMES:
             raise ValueError("unknown outcome code")
+        if self.reply_failure is not None and self.outcome != REPLY_INVALID:
+            raise ValueError("only a reply_invalid row carries a reply failure")
         _sorted_unique(self.bound_assets, "bound_assets")
         picked = [item for item in self.candidates if item.asset_ids]
         if self.outcome != PICKED:
@@ -174,26 +372,44 @@ class ConceptSelectionRecord(_Model):
     """The full ``record["concept_selection"]`` block of a job whose stage ran."""
 
     label: StrictStr
-    evidence_class: Literal["experimental_claude_route_a"]
+    evidence_class: Literal["experimental_claude_route_a", "experimental_local_route_a"]
     qwen_2b_evidence: Literal[False]
-    route: Literal["primary_cloud"]
+    route: Literal["primary_cloud", "local"]
     provider_id: StrictStr
     model_id: StrictStr
-    arm_id: StrictStr
-    window_decision: StrictStr
-    arm_role: StrictStr
+    # The arm, window and arm role exist only on the metered Claude provider (``None`` on a local
+    # one, as on the verifier's local route).
+    arm_id: StrictStr | None
+    window_decision: StrictStr | None
+    arm_role: StrictStr | None
     prompt_id: StrictStr
     prompt_sha256: StrictStr
     parser_version: StrictStr
     pick_relations: list[StrictStr]
     pool_contract: StrictStr
-    max_calls_per_job: Annotated[StrictInt, Field(ge=1)]
+    # The integer cap, or ``unlimited`` for a profile whose per-job cap is ``null`` (decision 457).
+    max_calls_per_job: (
+        Annotated[StrictInt, Field(ge=1, le=CALL_LIMIT_STORAGE_BOUND)] | Literal["unlimited"]
+    )
     calls_dispatched: Annotated[StrictInt, Field(ge=0)]
     calls_ok: Annotated[StrictInt, Field(ge=0)]
     ledger_calls: Annotated[StrictInt, Field(ge=0)] | None
     keywords: Annotated[list[KeywordRecord], Field(max_length=MAX_RECORD_ROWS)]
     refusal: StrictStr | None = None
     stage_outcome: Literal["stage_timeout", "stage_error"] | None = None
+    # Decision 446. Version 1 (the default, every record written before) has none of the fields
+    # below; version 2 has all of them, copied from the profile that ran.
+    record_version: Literal["1", "2", "3"] = RECORD_VERSION_1
+    order_policy: StrictStr | None = None
+    context_mode: StrictStr | None = None
+    context_max_characters: Annotated[StrictInt, Field(ge=1)] | None = None
+    missing_context: StrictStr | None = None
+    pool_concurrency: Annotated[StrictInt, Field(ge=1)] | None = None
+    # The profile's byte cap of a reply excerpt (version 2; a failure excerpt never exceeds it).
+    reply_excerpt_bytes: Annotated[StrictInt, Field(ge=0)] | None = None
+    # Decision 450: the VLM role a ``local`` provider served the calls through (``None`` on the
+    # Claude provider, and on every record written before the field existed).
+    vlm_stage: StrictStr | None = None
 
     @model_validator(mode="after")
     def validate_calls(self) -> Self:
@@ -201,23 +417,101 @@ class ConceptSelectionRecord(_Model):
             raise ValueError("calls_ok cannot exceed calls_dispatched")
         if self.refusal is not None and self.refusal not in OUTCOMES:
             raise ValueError("unknown refusal code")
+        self._validate_provider()
+        self._validate_version()
         return self
+
+    def _validate_provider(self) -> None:
+        """The provider decides the whole metered/unmetered shape: no mixed record parses."""
+
+        arm = (self.arm_id, self.window_decision, self.arm_role)
+        # Version 3 names the current ids only; versions 1 and 2 were written before the rename
+        # and name the retired ones, so no record parses under a spelling of another version.
+        current = (
+            self.provider_id
+            if self.record_version == RECORD_VERSION_3
+            else _RECORD_V1_V2_PROVIDERS.get(self.provider_id)
+        )
+        if current not in PROVIDERS:
+            raise ValueError("unknown route-A provider")
+        if current == PROVIDER_CLAUDE:
+            if (
+                self.evidence_class != EVIDENCE_CLASS
+                or self.route != ROUTE_PRIMARY_CLOUD
+                or any(item is None for item in arm)
+                or self.vlm_stage is not None
+            ):
+                raise ValueError("a Claude route-A record names its arm and no VLM role")
+        elif current == PROVIDER_LOCAL:
+            if (
+                self.evidence_class != EVIDENCE_CLASS_LOCAL
+                or self.route != ROUTE_LOCAL
+                or any(item is not None for item in arm)
+                or not self.vlm_stage
+            ):
+                raise ValueError("a local route-A record names its VLM role and no arm")
+        else:
+            raise ValueError("unknown route-A provider")
+
+    def _validate_version(self) -> None:
+        profile = (
+            self.order_policy,
+            self.context_mode,
+            self.context_max_characters,
+            self.missing_context,
+            self.pool_concurrency,
+        )
+        per_row = [
+            (row.pool_rank, row.rank_score, row.context, row.reply_failure) for row in self.keywords
+        ]
+        if self.record_version == RECORD_VERSION_1:
+            if (
+                any(item is not None for item in profile)
+                or self.reply_excerpt_bytes is not None
+                or any(item is not None for row in per_row for item in row)
+            ):
+                raise ValueError("a version-1 record carries no ordering or context field")
+            return
+        if (
+            any(item is None for item in profile)
+            or self.reply_excerpt_bytes is None
+            or any(row[2] is None for row in per_row)
+        ):
+            raise ValueError("a version-2 record carries every ordering and context field")
+        for row in self.keywords:
+            failure = row.reply_failure
+            if (row.outcome == REPLY_INVALID) != (failure is not None):
+                raise ValueError("a version-2 reply_invalid row carries its reply failure")
+            if failure is not None and failure.excerpt_bytes > self.reply_excerpt_bytes:
+                raise ValueError("a reply excerpt exceeds the recorded byte cap")
+        if (
+            self.order_policy not in ORDER_POLICIES
+            or self.context_mode not in CONTEXT_MODES
+            or self.missing_context not in MISSING_CONTEXT_POLICIES
+        ):
+            raise ValueError("a version-2 record names an unknown policy or mode")
 
 
 class StageFailureRecord(_Model):
     """The block of a job whose stage failed or overran before it left a record."""
 
     label: StrictStr
-    evidence_class: Literal["experimental_claude_route_a"]
+    evidence_class: Literal["experimental_claude_route_a", "experimental_local_route_a"]
     qwen_2b_evidence: StrictBool
-    arm_role: StrictStr
-    window_decision: StrictStr
+    arm_role: StrictStr | None
+    window_decision: StrictStr | None
     stage_outcome: Literal["stage_timeout", "stage_error"]
 
     @model_validator(mode="after")
     def validate_label(self) -> Self:
         if self.qwen_2b_evidence is not False:
             raise ValueError("a route-A record is never Qwen 2B evidence")
+        has_arm = self.arm_role is not None and self.window_decision is not None
+        has_none = self.arm_role is None and self.window_decision is None
+        if (self.evidence_class == EVIDENCE_CLASS and not has_arm) or (
+            self.evidence_class == EVIDENCE_CLASS_LOCAL and not has_none
+        ):
+            raise ValueError("a failure block names an arm exactly when its provider is metered")
         return self
 
 
@@ -262,17 +556,34 @@ __all__ = [
     "CLAUDE_REFUSAL",
     "CLAUDE_TIMEOUT",
     "CLOUD_NOT_ALLOWED",
+    "CONTEXT_MODES",
+    "CONTEXT_NONE",
+    "CONTEXT_NOT_REQUESTED",
+    "CONTEXT_SENT",
+    "CONTEXT_SENTENCE",
+    "CONTEXT_STATUSES",
+    "CONTEXT_UNAVAILABLE",
+    "CONTEXT_UNAVAILABLE_KEYWORD_ONLY",
+    "CURRENT_RECORD_VERSION",
     "EVIDENCE_CLASS",
+    "EVIDENCE_CLASS_LOCAL",
     "JOB_CAP",
     "JOB_NOT_REGISTERED",
     "KEYWORD_KEYS",
     "LEDGER_REFUSED",
+    "LOCAL_VLM_STAGES",
     "MAX_RECORD_ASSETS",
     "MAX_RECORD_ROWS",
     "MAX_RECORD_TEXT",
+    "MISSING_CONTEXT_POLICIES",
+    "MISSING_KEYWORD_ONLY",
+    "MISSING_SKIP",
     "MODEL_UNVERIFIED",
     "NOT_ATTEMPTED",
     "NO_REFERENCE_BOUND",
+    "ORDER_PLANNER",
+    "ORDER_POLICIES",
+    "ORDER_SCORE",
     "OUTCOMES",
     "PICKED",
     "PICKED_NONE",
@@ -281,9 +592,23 @@ __all__ = [
     "POOL_FAILED",
     "POOL_TOO_LARGE",
     "POOL_UNAVAILABLE",
+    "PROVIDERS",
+    "PROVIDER_CLAUDE",
+    "PROVIDER_ERROR",
+    "PROVIDER_LOCAL",
+    "PROVIDER_TIMEOUT",
     "RECORD_KEYS",
+    "RECORD_VERSION_1",
+    "RECORD_VERSION_2",
+    "RECORD_VERSION_3",
+    "REPLY_FAILURE_CODES",
     "REPLY_INVALID",
+    "REPLY_PARSER_CODES",
+    "REPLY_PROVIDER_CODES",
+    "REPLY_SCHEMA_FIELDS",
+    "REPLY_UNCLASSIFIED",
     "RESUMED_JOB",
+    "ROUTE_LOCAL",
     "ROUTE_PRIMARY_CLOUD",
     "SETUP_REFUSED",
     "STAGE_ERROR",
@@ -294,7 +619,9 @@ __all__ = [
     "WINDOW_EXHAUSTED",
     "CandidateRecord",
     "ConceptSelectionRecord",
+    "ContextRecord",
     "KeywordRecord",
+    "ReplyFailureRecord",
     "StageFailureRecord",
     "assets_outside_pick",
     "parse_record",

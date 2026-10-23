@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
+from image_correction.safe_artifact_io import read_at_most
+
 from .paths import ProjectPathError, ProjectPaths
 from .windows_acl_adapter import read_current_identity, read_file_sddl
 
@@ -400,7 +402,7 @@ class SecretLoader:
         return all(trustee in trustee_allowlist for trustee in parsed.allowed_trustees)
 
     def _read_one_line(self, handle: BinaryIO) -> str:
-        raw = handle.read(self.max_bytes + 1)
+        raw = read_at_most(handle, self.max_bytes + 1)
         if len(raw) > self.max_bytes:
             raise ValueError("Secret exceeds the configured bound.")
         if raw.endswith(b"\r\n"):

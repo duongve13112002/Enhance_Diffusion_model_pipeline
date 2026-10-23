@@ -252,10 +252,17 @@ def test_throttle_threshold_refusals(value):
         configured(max_consecutive_throttles=value)
 
 
-@pytest.mark.parametrize("value", [0.0, -1.0, 1.01, float("inf"), True])
-def test_pacing_ceiling_refusals(value):
+@pytest.mark.parametrize("value", [0.0, -1.0, float("inf"), float("nan"), True])
+def test_pacing_refusals(value):
     with pytest.raises(ValueError):
         configured(requests_per_second=value)
+
+
+def test_pacing_has_no_source_ceiling():
+    """Decision 315: the client rate is the profile's choice; the wait sink is capped instead."""
+
+    assert configured(requests_per_second=1.01).requests_per_second == 1.01
+    assert configured(requests_per_second=250.0).requests_per_second == 250.0
 
 
 @pytest.mark.parametrize("key", ["max_consecutive_throttles", "requests_per_second"])

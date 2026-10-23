@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from types import MappingProxyType
-from typing import Annotated, Final, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -23,14 +25,16 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND, CallLimit, admits, fits_within
 from image_correction.image_transfer import ImageTransferSettings
 from image_correction.sqlite_driver import SqlitePolicy
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
 
 # Artifact-bound SDK identity verified before every dispatch.
 CLAUDE_SDK_VERSION = "1.12.1"
 CLAUDE_RUNTIME_REVISION = "anthropic-1.12.1"
 # Protocol-bound canonical provider lineage, shared by every Claude role/model.
-CLAUDE_PROVIDER_ID = "claude-api"
+CLAUDE_PROVIDER_ID = PROVIDER_CLAUDE
 # Evaluation roles (decision 189): lifetime budgets bound into the ledger budget hash.
 ClaudeRole = Literal["planner", "audit", "verification"]
 CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
@@ -41,7 +45,7 @@ CLAUDE_ROLES: tuple[ClaudeRole, ...] = ("planner", "audit", "verification")
 # guard is the spend cap.
 # Storage-bound: the failure-rate window sizes are bound as SQLite integer parameters, so the
 # upper limit is the signed 64-bit range, not a policy ceiling (decision 315).
-CLAUDE_ESCALATION_STORAGE_BOUND = 2**63 - 1
+CLAUDE_ESCALATION_STORAGE_BOUND = CALL_LIMIT_STORAGE_BOUND
 # ``count`` is the primary Claude count route (R-256, decision 316(3)): one labelled reading
 # per COUNT row, never a fallback of a local call. ``concept_card`` is the decision-236
 # escalation of a failed local concept card (R3-CONCEPT-RETRIEVAL, decision 372).
@@ -126,60 +130,31 @@ CLAUDE_ARM_ROLES: Final = (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class ArmAuthorization:
-    """What the user granted for one authorizing decision of the primary Haiku VLM arm.
-
-    The window lives in one ledger file, so the grant names that file: another path would be
-    another window and another ``ceiling`` of calls.
-    """
-
-    ceiling: int
-    ledger_path: str
-
-
-# Safety-bound spend authorization (decision 412), not a deployment choice: the call ceiling the
-# user granted for each authorizing decision of the primary Haiku VLM arm and the one ledger that
-# counts it. A profile may lower its window below the ceiling, never raise it, must name exactly
-# this ledger, and a decision absent here grants nothing; a new window needs a new user decision,
-# recorded in tasks/DECISIONS_INDEX.md and added here. Read-only at runtime (a mapping proxy).
-# Decision 412 granted 40 calls; decision 423 widened that window to 60 before it was opened (the
-# ledger keeps the key 412 and refuses a ceiling that differs from the one stored at opening).
-# Decision 429 (user "Mình nghĩ C nha 60 ngân sách ok nha" to option C, about 60 more calls) is a
-# separate window of 60 in the same ledger, because the opened 412 window cannot be widened; the 14
-# calls left in 412 stay unused, so the run holds 60 + 60 = 120 (PM reading of 429, pending user
-# review). Each window counts its own calls: the merged call and the generation verification.
-# Decision 439 (user "Tui tăng hạn mức cho cái này là 300 call cho tất cả nha", "I raise the
-# limit for this to 300 calls for all") is a third window of 300 in the same ledger, again a new
-# key because an opened window cannot be widened; a profile sets its max_window_calls at run time
-# (at most 300), to what remains after the other paid calls.
-_ARM_LEDGER_PATH: Final = "runs/claude-provider/call-ledger.sqlite3"
-AUTHORIZED_ARM_WINDOWS: Final[Mapping[str, ArmAuthorization]] = MappingProxyType(
-    {
-        "412": ArmAuthorization(ceiling=60, ledger_path=_ARM_LEDGER_PATH),
-        "429": ArmAuthorization(ceiling=60, ledger_path=_ARM_LEDGER_PATH),
-        "439": ArmAuthorization(ceiling=300, ledger_path=_ARM_LEDGER_PATH),
-    }
-)
-AUTHORIZED_ARM_CEILINGS: Final[Mapping[str, int]] = MappingProxyType(
-    {decision: grant.ceiling for decision, grant in AUTHORIZED_ARM_WINDOWS.items()}
-)
-# Safety-bound spend authorization (user grants, not a deployment choice): which windows each arm
-# role may be booked into. The merged call and the generation verification were granted windows
-# 412, 429 and 439; the experimental route-A concept pick only decision 439 (decisions 440-442),
-# so a profile or a caller cannot spend it out of a window the user did not grant to it. A role
-# absent here, or a window absent for it, is refused at profile validation and at ledger
-# admission; a new pairing needs a new user decision and an edit here.
-ARM_ROLE_WINDOWS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
-    {
-        CLAUDE_PRIMARY_VLM_ROLE: frozenset({"412", "429", "439"}),
-        CLAUDE_PRIMARY_VERIFY_ROLE: frozenset({"412", "429", "439"}),
-        CLAUDE_CONCEPT_SELECT_ROLE: frozenset({"439"}),
-    }
-)
+# Decisions 315, 457: the call limit of the primary Haiku VLM arm window is the profile's
+# ``max_window_calls`` (an integer or an explicit ``null`` for no limit), not a source table. The
+# ledger keys one window on ``authorizing_decision``, counts every call of it whatever the limit,
+# and records the limit in force with each call (``claude_call_limits``) and every change to an
+# open window (``claude_arm_window_limits``). Which user decision granted which number is in
+# tasks/DECISIONS_INDEX.md (412, 423, 429, 439, 451); the committed overlays keep those numbers.
+# Which arm roles may book a window is the profile's ``primary_vlm_arm.granted_roles`` (a spend
+# authorization the administrator writes down; the ledger refuses a role the window does not grant).
+ClaudeArmRole = Literal["merged_vlm_primary", "verification_primary", "concept_select_primary"]
 # Protocol-bound shapes: a window label and the manifest digest it is bound to.
 CLAUDE_ARM_ID = re.compile(r"[a-z0-9_-]{3,64}")
 CLAUDE_ARM_DECISION = re.compile(r"[0-9]{1,6}")
+# Artifact-bound: the committed overlays of windows 412, 429, 439 and 451 are byte-pinned and carry
+# no ``granted_roles`` key, so these four decisions resolve to the grants they had before the
+# grant became a profile value (the merged call and the generation verification in every window,
+# the route-A concept pick in 439 and 451). No other decision has a default; a new window lists
+# its roles.
+LEGACY_ARM_GRANTS: Final[Mapping[str, tuple[ClaudeArmRole, ...]]] = MappingProxyType(
+    {
+        "412": ("merged_vlm_primary", "verification_primary"),
+        "429": ("merged_vlm_primary", "verification_primary"),
+        "439": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
+        "451": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
+    }
+)
 
 
 def escalation_label_admitted(role: str, trigger: str) -> bool:
@@ -208,7 +183,9 @@ CLAUDE_AUDIT_ESCALATION_UNSUPPORTED = (
 
 
 class ClaudeConfigModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -256,9 +233,10 @@ class ClaudeRoleSettings(ClaudeConfigModel):
 
 
 class ClaudeRoleLimits(ClaudeConfigModel):
-    planner: StrictInt = Field(ge=1)
-    audit: StrictInt = Field(ge=1)
-    verification: StrictInt = Field(ge=1)
+    # Lifetime evaluation calls per role; ``null`` is no limit (decisions 315, 457).
+    planner: CallLimit
+    audit: CallLimit
+    verification: CallLimit
 
 
 class ClaudeLedgerSettings(ClaudeConfigModel):
@@ -266,8 +244,10 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     sqlite_minimum_version: str
     sqlite_accepted_risk: str | None
     path: str = Field(min_length=1, max_length=512)
-    busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
-    max_successful_calls: StrictInt = Field(ge=1)
+    busy_timeout_ms: StrictInt = Field(ge=1)
+    # Lifetime evaluation calls in total; ``null`` is no limit, every call is still counted. The
+    # lifetime limits are part of the ledger budget hash: a ledger refuses a changed value.
+    max_successful_calls: CallLimit
     max_api_errors: StrictInt = Field(ge=1)
     role_limits: ClaudeRoleLimits
     # Length of the rolling "per day" escalation window (seconds); operational, so it is not
@@ -280,7 +260,8 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     def limits_fit(self) -> Self:
         self.sqlite_policy()
         if any(
-            getattr(self.role_limits, role) > self.max_successful_calls for role in CLAUDE_ROLES
+            not fits_within(getattr(self.role_limits, role), self.max_successful_calls)
+            for role in CLAUDE_ROLES
         ):
             raise ValueError("Claude role limits must fit the global ceiling")
         _under(self.path, "runs")
@@ -348,7 +329,10 @@ def _usd_amount(value: object) -> float:
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("Claude USD amounts must be numbers")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError("Claude USD amounts must be finite and not negative") from None
     if not math.isfinite(number) or number < 0:
         raise ValueError("Claude USD amounts must be finite and not negative")
     return number
@@ -400,21 +384,22 @@ class ClaudeUsdBudget(ClaudeConfigModel):
     )
     # ``even_daily`` caps each day at an even share of the credit left; ``off`` keeps the hard cap.
     pacing: Literal["off", "even_daily"]
-    # Calendar month ``YYYY-MM`` -> credit in USD; a month that is absent refuses every call.
-    monthly_credit_usd: dict[str, float]
+    # Calendar month ``YYYY-MM`` -> credit in USD, or an explicit ``null`` for no USD cap that
+    # month (decisions 315, 457; spend is still counted); a month that is absent refuses every call.
+    monthly_credit_usd: dict[str, float | None]
     # Model id -> price row; an enabled model without a row is a setup error.
     prices_usd_per_mtok: dict[str, ClaudeUsdModelPrice]
 
     @field_validator("monthly_credit_usd", mode="before")
     @classmethod
-    def credit(cls, value: object) -> dict[str, float]:
+    def credit(cls, value: object) -> dict[str, float | None]:
         if not isinstance(value, Mapping):
             raise ValueError("Claude monthly credit must be a mapping")
-        result: dict[str, float] = {}
+        result: dict[str, float | None] = {}
         for month, amount in value.items():
             if not isinstance(month, str) or not CLAUDE_USD_MONTH.fullmatch(month):
                 raise ValueError("Claude monthly credit keys must be YYYY-MM")
-            result[month] = _usd_amount(amount)
+            result[month] = None if amount is None else _usd_amount(amount)
         return result
 
     @field_validator("prices_usd_per_mtok")
@@ -428,24 +413,27 @@ class ClaudeUsdBudget(ClaudeConfigModel):
 
 
 class ClaudeEscalationBudget(ClaudeConfigModel):
-    max_calls_per_job: StrictInt = Field(ge=1)
+    # Every call cap is an integer or an explicit ``null`` (no limit; the ledger still counts
+    # every call, decisions 315, 457). An absent key is refused.
+    max_calls_per_job: CallLimit
     # The user's limit of escalation calls per API key in a rolling 24 h (decision 296a, 312c).
     # Hosts sharing one key split it, so their shares should sum to at most this value (an
     # operator rule, not enforced: the ledger of one host counts only its own rows; profiles name
     # the shares, decision 423 gives the 8 GB host the whole key for its run). USD is separate.
-    max_calls_per_key_per_day: StrictInt = Field(ge=1)
+    max_calls_per_key_per_day: CallLimit
     # This host's share of the per-key ceiling.
-    max_calls_per_day: StrictInt = Field(ge=1)
+    max_calls_per_day: CallLimit
     max_api_errors: StrictInt = Field(ge=1)
     usd: ClaudeUsdBudget
 
     @model_validator(mode="after")
     def job_fits_day(self) -> Self:
-        if self.max_calls_per_day > self.max_calls_per_key_per_day:
+        # ``null`` is the largest limit: an unlimited share needs an unlimited key ceiling.
+        if not fits_within(self.max_calls_per_day, self.max_calls_per_key_per_day):
             raise ValueError(
                 "Claude escalation per-day share cannot exceed the per-key day ceiling"
             )
-        if self.max_calls_per_job > self.max_calls_per_day:
+        if not fits_within(self.max_calls_per_job, self.max_calls_per_day):
             raise ValueError("Claude escalation per-job cap cannot exceed the per-day cap")
         return self
 
@@ -454,52 +442,96 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
     """The window of the primary Haiku VLM arm (decision 412), all null while the arm is off.
 
     ``authorizing_decision`` names the user decision that granted the calls; the ledger keys the
-    window on it, so a new ``arm_id`` never grants calls. ``max_window_calls`` is the profile's
-    ceiling for the whole window (SDK retries are not counted, a strict repair is) and may not
-    exceed ``AUTHORIZED_ARM_CEILINGS`` of its decision. ``job_manifest_path`` and its digest bind
-    the pre-registered jobs: a job outside the manifest is refused before any call.
+    window on it, so a new ``arm_id`` never grants calls. ``max_window_calls`` is the call limit
+    of the whole window (SDK retries are not counted, a strict repair is): an integer of at least
+    one, or an explicit ``null`` for no limit once the arm is declared (decisions 315, 457); the
+    ledger counts every call either way. ``job_manifest_path`` and its digest bind the
+    pre-registered jobs and, from manifest schema v2, the limits in force: a job outside the
+    manifest is refused before any call. ``granted_roles`` lists the arm roles that may book the
+    window (the merged call, the generation verification, the route-A concept pick); the ledger
+    refuses any other role, and the committed overlays of windows 412, 429, 439 and 451 (which
+    cannot change) resolve to the grants they had (``LEGACY_ARM_GRANTS``).
     """
 
     authorizing_decision: StrictStr | None
     arm_id: StrictStr | None
-    max_window_calls: StrictInt | None
+    max_window_calls: CallLimit
     repair_attempts: StrictInt | None
     job_manifest_path: StrictStr | None
     job_manifest_sha256: StrictStr | None
+    granted_roles: tuple[ClaudeArmRole, ...] | None
 
     @property
     def declared(self) -> bool:
         return self.authorizing_decision is not None
 
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_grants(cls, value: object) -> object:
+        """Fill the grants of a byte-pinned legacy window that predates the ``granted_roles`` key.
+
+        The four legacy decisions have fixed grants (their v1 manifests bind none): an absent or
+        null ``granted_roles`` is filled, and a list that differs from the fixed grants is refused,
+        so a profile cannot widen or narrow a window it cannot pin. Any other decision must write
+        its own list.
+        """
+
+        if not isinstance(value, Mapping):
+            return value
+        decision = value.get("authorizing_decision")
+        if not isinstance(decision, str) or decision not in LEGACY_ARM_GRANTS:
+            return value
+        fixed = LEGACY_ARM_GRANTS[decision]
+        explicit = value.get("granted_roles")
+        if explicit is None:
+            return {**value, "granted_roles": fixed}
+        # The same roles in any order are what a dump of a resolved profile holds, so they pass.
+        if not isinstance(explicit, (list, tuple)) or sorted(map(str, explicit)) != sorted(fixed):
+            raise ValueError(
+                f"claude.escalation.primary_vlm_arm.granted_roles of decision {decision} is fixed "
+                "by its pre-registered window and cannot be set"
+            )
+        return value
+
+    def grants(self, role: str) -> bool:
+        """Whether the window's profile lets ``role`` book it."""
+
+        return self.granted_roles is not None and role in self.granted_roles
+
     @model_validator(mode="after")
     def all_or_none(self) -> Self:
-        values = (
-            self.authorizing_decision,
+        # ``max_window_calls`` is null in two cases: the arm is not declared (every field null) or
+        # it is declared with no window limit. ``authorizing_decision`` tells them apart.
+        others = (
             self.arm_id,
-            self.max_window_calls,
             self.repair_attempts,
             self.job_manifest_path,
             self.job_manifest_sha256,
+            self.granted_roles,
         )
-        if all(value is None for value in values):
+        if self.authorizing_decision is None:
+            if self.max_window_calls is not None or any(value is not None for value in others):
+                raise ValueError("claude.escalation.primary_vlm_arm declares every field or none")
             return self
-        if any(value is None for value in values):
+        if any(value is None for value in others):
             raise ValueError("claude.escalation.primary_vlm_arm declares every field or none")
-        assert self.authorizing_decision is not None and self.arm_id is not None
-        assert self.max_window_calls is not None and self.repair_attempts is not None
+        assert self.arm_id is not None and self.repair_attempts is not None
         assert self.job_manifest_path is not None and self.job_manifest_sha256 is not None
-        ceiling = AUTHORIZED_ARM_CEILINGS.get(self.authorizing_decision)
-        if not CLAUDE_ARM_DECISION.fullmatch(self.authorizing_decision) or ceiling is None:
+        assert self.granted_roles is not None
+        if (
+            len(set(self.granted_roles)) != len(self.granted_roles)
+            or CLAUDE_PRIMARY_VLM_ROLE not in self.granted_roles
+        ):
             raise ValueError(
-                "claude.escalation.primary_vlm_arm.authorizing_decision grants no arm calls"
+                "claude.escalation.primary_vlm_arm.granted_roles lists each role once and "
+                "includes the merged call's role"
+            )
+        if not CLAUDE_ARM_DECISION.fullmatch(self.authorizing_decision):
+            raise ValueError(
+                "claude.escalation.primary_vlm_arm.authorizing_decision is not a decision number"
             )
         if not CLAUDE_ARM_ID.fullmatch(self.arm_id):
             raise ValueError("claude.escalation.primary_vlm_arm.arm_id is not a valid window id")
-        if not 1 <= self.max_window_calls <= ceiling:
-            raise ValueError(
-                "claude.escalation.primary_vlm_arm.max_window_calls must be at least 1 and "
-                "within the ceiling the authorizing decision granted"
-            )
         if self.repair_attempts not in {0, 1}:
             raise ValueError("claude.escalation.primary_vlm_arm.repair_attempts is 0 or 1")
         _under(self.job_manifest_path, "configs")
@@ -574,26 +606,72 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
             return False
         # The arm's verification and concept-pick roles have no switch of their own: it is the
         # arm switch.
-        switch = (
-            CLAUDE_PRIMARY_VLM_ROLE
-            if role in {CLAUDE_PRIMARY_VERIFY_ROLE, CLAUDE_CONCEPT_SELECT_ROLE}
-            else role
-        )
-        return self.enabled and bool(getattr(self.roles, switch).enabled)
+        # The window's profile grants each arm role by name (``primary_vlm_arm.granted_roles``).
+        if role in CLAUDE_ARM_ROLES:
+            return (
+                self.enabled
+                and self.roles.merged_vlm_primary.enabled
+                and self.primary_vlm_arm.grants(role)
+            )
+        return self.enabled and bool(getattr(self.roles, role).enabled)
 
 
-def arm_ledger_path_pinned(authorizing_decision: str, path: str) -> bool:
-    """Whether ``path`` names, exactly, the ledger the decision's window was granted in.
+@dataclass(frozen=True, slots=True)
+class ArmLimits:
+    """The call limits in force for the primary VLM arm (``None`` is unlimited).
 
-    Compared as a normalized project path with the case kept, so a spelling that only a
-    case-insensitive or alias-tolerant file system folds onto the same file (``Runs/...``,
-    ``runs/./...``, a trailing dot) is not accepted as the pinned one either.
+    The anti-self-authorization record (decisions 412, 457): the table is written into the
+    pre-registered job manifest (schema v2), so raising or removing a limit needs a new manifest
+    and a new pinned digest, and the ledger stores the table's digest with every call and with
+    every change to an open window. Only call counts, the ledger file and the role grants are
+    bound; the monthly USD credit changes with the calendar and is recorded per call instead.
+    ``ledger_path`` is the normalized ``claude.ledger.path``: a window is counted in one ledger
+    file, so a profile that names another file (which would open a fresh window) no longer
+    matches the manifest. ``granted_roles`` is the sorted list of arm roles allowed to book it.
     """
 
-    grant = AUTHORIZED_ARM_WINDOWS.get(authorizing_decision)
-    if grant is None or not isinstance(path, str):
-        return False
-    return PurePosixPath(path.replace("\\", "/")).as_posix() == grant.ledger_path
+    window_calls: int | None
+    calls_per_job: int | None
+    calls_per_day: int | None
+    calls_per_key_per_day: int | None
+    ledger_path: str
+    granted_roles: tuple[str, ...]
+
+    @classmethod
+    def of(cls, claude: ClaudeSettings) -> Self:
+        escalation = claude.escalation
+        arm = escalation.primary_vlm_arm
+        if not arm.declared or arm.granted_roles is None:
+            raise ValueError("the primary VLM arm is not declared")
+        budget = escalation.budget
+        return cls(
+            window_calls=arm.max_window_calls,
+            calls_per_job=budget.max_calls_per_job,
+            calls_per_day=budget.max_calls_per_day,
+            calls_per_key_per_day=budget.max_calls_per_key_per_day,
+            ledger_path=normalized_ledger_path(claude.ledger.path),
+            granted_roles=tuple(sorted(arm.granted_roles)),
+        )
+
+    def as_record(self) -> dict[str, Any]:
+        return {
+            "calls_per_day": self.calls_per_day,
+            "calls_per_job": self.calls_per_job,
+            "calls_per_key_per_day": self.calls_per_key_per_day,
+            "granted_roles": list(self.granted_roles),
+            "ledger_path": self.ledger_path,
+            "window_calls": self.window_calls,
+        }
+
+    def sha256(self) -> str:
+        raw = json.dumps(self.as_record(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def normalized_ledger_path(value: str) -> str:
+    """The profile's ledger path in its one spelling (``/`` separators, no ``.`` or empty parts)."""
+
+    return PurePosixPath(value.replace("\\", "/")).as_posix()
 
 
 def _under(value: str, directory: str) -> None:
@@ -616,12 +694,12 @@ class ClaudeSettings(ClaudeConfigModel):
     approved_model_ids: Annotated[tuple[str, ...], Field(min_length=1)]
     api_key_file: str = Field(min_length=1, max_length=512, repr=False)
     base_url: str | None
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Anthropic SDK retries per logical call (decision 321(2): configurable, default 0). The
     # ledger reserves 1 + this many calls and worst cases for every call before it is sent.
     sdk_max_retries: StrictInt = Field(ge=0)
-    max_response_bytes: StrictInt = Field(ge=1, le=1_048_576)
-    max_prompt_bytes: StrictInt = Field(ge=1, le=1_048_576)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_prompt_bytes: StrictInt = Field(ge=1)
     max_output_tokens: StrictInt = Field(ge=1)
     thinking_mode: Literal["default", "adaptive", "disabled", "enabled"]
     thinking_budget_tokens: StrictInt | None = Field(ge=1024)
@@ -713,7 +791,9 @@ class ClaudeSettings(ClaudeConfigModel):
             raise ValueError("claude.escalation.model_id is not in claude.approved_model_ids")
         if escalation.enabled and self.model_id != escalation.model_id:
             raise ValueError("Claude escalation requires claude.model_id equal to its model_id")
-        if escalation.enabled and escalation.budget.max_calls_per_job < self.attempts_per_call:
+        if escalation.enabled and not admits(
+            self.attempts_per_call, escalation.budget.max_calls_per_job
+        ):
             # Decision 321(2): one call reserves 1 + sdk_max_retries; a smaller per-job cap
             # could never admit a call.
             raise ValueError(
@@ -724,7 +804,9 @@ class ClaudeSettings(ClaudeConfigModel):
         if (
             escalation.allows("merged_vlm")
             and repairs
-            and escalation.budget.max_calls_per_job < (1 + repairs) * self.attempts_per_call
+            and not admits(
+                (1 + repairs) * self.attempts_per_call, escalation.budget.max_calls_per_job
+            )
         ):
             # The merged call and its repair are two ledger calls of one job; a smaller per-job
             # cap could never admit the repair (R3-MERGED-VLM M4).
@@ -733,19 +815,13 @@ class ClaudeSettings(ClaudeConfigModel):
                 "its repair with sdk_max_retries"
             )
         arm = escalation.primary_vlm_arm
-        if arm.authorizing_decision is not None and not arm_ledger_path_pinned(
-            arm.authorizing_decision, self.ledger.path
-        ):
-            # The window is counted in one ledger file; another path would open a fresh window.
-            raise ValueError(
-                "claude.ledger.path must be the ledger the authorizing decision of the primary "
-                "VLM arm granted its window in"
-            )
         if (
             escalation.allows(CLAUDE_PRIMARY_VLM_ROLE)
             and arm.repair_attempts is not None
-            and escalation.budget.max_calls_per_job
-            < (1 + arm.repair_attempts) * self.attempts_per_call
+            and not admits(
+                (1 + arm.repair_attempts) * self.attempts_per_call,
+                escalation.budget.max_calls_per_job,
+            )
         ):
             # The arm call and its repair are two ledger calls of one job (decision 412).
             raise ValueError(

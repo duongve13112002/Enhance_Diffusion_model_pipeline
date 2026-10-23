@@ -171,7 +171,11 @@ def test_editor_placed_refuses_incompatible_add_settings(
         ({"timeout_seconds": float("nan")}, "timeout_seconds"),
         ({"timeout_seconds": "30"}, "valid number"),
         ({"timeout_seconds": True}, "valid number"),
-        ({"timeout_seconds": 7_200.5}, "less than or equal to 7200"),
+        # Decision 315: no source ceiling; the only upper bound is the candidate timeout.
+        (
+            {"timeout_seconds": 7_200.5, "pass_policy": "unverified"},
+            "cannot exceed the candidate timeout",
+        ),
         (
             {"timeout_seconds": 1_400.5, "pass_policy": "unverified"},
             "cannot exceed the candidate timeout",

@@ -86,6 +86,7 @@ from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.qwen_client import endpoint_is_loopback
 from image_correction.secrets import LoadedSecret, SecretLoadError
 from image_correction.service_dispatch import AttemptOutcome
+from image_correction.wait_limits import bounded_wait
 
 # Protocol-bound: the contract version a client of this build speaks; the service-info reply
 # must name it (``generation_entry.GENERATION_CONTRACT``).
@@ -197,12 +198,12 @@ class GenerationHttpClientSettings(FrozenConfigModel):
     allow_remote_endpoint: StrictBool
     api_key_file: str | None = Field(min_length=1, max_length=4_096)
     tls_ca_bundle_file: str | None
-    connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
-    read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    request_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
-    max_receipt_bytes: StrictInt = Field(ge=4_096, le=268_435_456)
-    max_image_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    read_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    request_deadline_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    retry_backoff_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
+    max_receipt_bytes: StrictInt = Field(ge=4_096)
+    max_image_bytes: StrictInt = Field(ge=1_024)
 
     @model_validator(mode="before")
     @classmethod
@@ -576,7 +577,8 @@ class HttpGenerationService:
             "follow_redirects": False,
             "trust_env": False,
             "timeout": httpx.Timeout(
-                settings.read_timeout_seconds, connect=settings.connect_timeout_seconds
+                bounded_wait(settings.read_timeout_seconds),
+                connect=bounded_wait(settings.connect_timeout_seconds),
             ),
             "verify": client_verify(self._ca_bundle),
         }
@@ -795,8 +797,8 @@ class HttpGenerationService:
                 run.finish(step.url, "not_sent")
                 raise GenerationPipelineError("generation_deadline_exceeded", 504)
             timeout = httpx.Timeout(
-                min(settings.read_timeout_seconds, remaining),
-                connect=min(settings.connect_timeout_seconds, remaining),
+                bounded_wait(min(settings.read_timeout_seconds, remaining)),
+                connect=bounded_wait(min(settings.connect_timeout_seconds, remaining)),
             )
             # Anything that is not a definite answer leaves the outcome unknown (a lost reply).
             outcome: AttemptOutcome = "ambiguous"

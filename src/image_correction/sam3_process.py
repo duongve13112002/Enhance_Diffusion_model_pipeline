@@ -10,12 +10,14 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, cast
 from uuid import uuid4
+
+from image_correction.wait_limits import bounded_wait
 
 from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from .paths import resolve_project_path, resolve_project_root
@@ -52,15 +54,17 @@ class Sam3ProcessConfig:
     # Spawn-to-ready budget; ``request_timeout_seconds`` then bounds ready-to-result.
     startup_timeout_seconds: float
     request_timeout_seconds: float
-    max_image_bytes: int = 16 * 1024 * 1024
-    max_frame_bytes: int = 128 * 1024 * 1024
-    max_response_bytes: int | None = None
-    shutdown_seconds: float = 2.0
-    kill_seconds: float = 2.0
-    cpu_threads: int = 1
+    # Every field is a profile value (``segmentation.*``) with no source default (decision 315);
+    # the child rebuilds the same config from the launch frame (``from_launch``).
+    max_image_bytes: int
+    max_frame_bytes: int
+    max_response_bytes: int
+    shutdown_seconds: float
+    kill_seconds: float
+    cpu_threads: int
     # Warm pool (decision 320): the child serves further batches until it is unloaded and
     # reports its own memory after every result. Off: one child per micro-batch.
-    persistent: bool = False
+    persistent: bool
 
     def __post_init__(self) -> None:
         if type(self.persistent) is not bool:
@@ -70,9 +74,6 @@ class Sam3ProcessConfig:
         resolve_project_path(root, self.adapter.snapshot_path, approved_directories={"models"})
         validate_limit(self.max_frame_bytes)
         response_budget = self.max_response_bytes
-        if response_budget is None:
-            response_budget = self.max_frame_bytes
-            object.__setattr__(self, "max_response_bytes", response_budget)
         validate_limit(response_budget)
         if response_budget > self.max_frame_bytes:
             raise ValueError("worker response budget cannot exceed its frame budget")
@@ -87,11 +88,32 @@ class Sam3ProcessConfig:
             self.shutdown_seconds,
             self.kill_seconds,
         ):
-            if type(value) not in {float, int} or not math.isfinite(value) or not 0 < value <= 3600:
+            # No source ceiling: a deployment chooses how long a worker may take (decision 315).
+            if type(value) not in {float, int} or not math.isfinite(value) or not value > 0:
                 raise ValueError("worker time budgets must be finite and positive")
         # ``segmentation.resources.cpu_threads`` has no source ceiling (decision 315, B3).
         if type(self.cpu_threads) is not int or self.cpu_threads < 1:
             raise ValueError("worker CPU thread count is invalid")
+
+    @classmethod
+    def from_launch(cls, launch: Mapping[str, Any], project_root: Path) -> Sam3ProcessConfig:
+        """Rebuild the parent's config from its launch frame; nothing is filled from a default."""
+
+        raw_adapter = dict(launch["adapter"])
+        raw_adapter["snapshot_path"] = Path(raw_adapter["snapshot_path"])
+        return cls(
+            project_root=project_root,
+            adapter=Sam3AdapterConfig(**raw_adapter),
+            startup_timeout_seconds=launch["startup_timeout_seconds"],
+            request_timeout_seconds=launch["request_timeout_seconds"],
+            max_image_bytes=launch["max_image_bytes"],
+            max_frame_bytes=launch["max_frame_bytes"],
+            max_response_bytes=launch["max_response_bytes"],
+            shutdown_seconds=launch["shutdown_seconds"],
+            kill_seconds=launch["kill_seconds"],
+            cpu_threads=launch["cpu_threads"],
+            persistent=launch["persistent"],
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,6 +362,8 @@ class Sam3ProcessAdapter:
             "cpu_threads": self.config.cpu_threads,
             "startup_timeout_seconds": self.config.startup_timeout_seconds,
             "request_timeout_seconds": self.config.request_timeout_seconds,
+            "shutdown_seconds": self.config.shutdown_seconds,
+            "kill_seconds": self.config.kill_seconds,
             "persistent": self.config.persistent,
         }
         return [
@@ -358,8 +382,6 @@ class Sam3ProcessAdapter:
     def response_budget_bytes(self) -> int:
         """Return the normalized child response limit after constructor validation."""
 
-        if self.config.max_response_bytes is None:
-            raise RuntimeError("worker response budget was not normalized")
         return self.config.max_response_bytes
 
     def _start(self) -> subprocess.Popen[bytes] | WindowsOwnedProcess:
@@ -521,7 +543,9 @@ class Sam3ProcessAdapter:
                     self._io_thread.start()
                 # Spawn to ready: bounded by the startup budget and the caller deadline.
                 startup_limit = spawned_at + self.config.startup_timeout_seconds
-                if not progressed.wait(max(0.0, min(startup_limit, deadline) - time.monotonic())):
+                if not progressed.wait(
+                    bounded_wait(max(0.0, min(startup_limit, deadline) - time.monotonic()))
+                ):
                     if startup_limit <= deadline:
                         reason = "startup_timed_out"
                         raise WorkerStartupTimeoutError(
@@ -540,7 +564,7 @@ class Sam3ProcessAdapter:
                     # Ready to result: bounded by the inference budget and the caller deadline.
                     inference_limit = ready_at[0] + self.config.request_timeout_seconds
                     if not completed.wait(
-                        max(0.0, min(inference_limit, deadline) - time.monotonic())
+                        bounded_wait(max(0.0, min(inference_limit, deadline) - time.monotonic()))
                     ):
                         reason = "deadline_exceeded"
                         raise ServiceDeadlineError(
@@ -601,7 +625,7 @@ class Sam3ProcessAdapter:
     def _keep_resident(self, report: WorkerResidencyReport | None) -> None:
         with self._state_lock:
             if self._io_thread is not None:
-                self._io_thread.join(timeout=self.config.kill_seconds)
+                self._io_thread.join(timeout=bounded_wait(self.config.kill_seconds))
                 if self._io_thread.is_alive():
                     raise Sam3AdapterError("cleanup_failed", "SAM 3 IPC worker did not exit.")
                 self._io_thread = None
@@ -657,7 +681,7 @@ class Sam3ProcessAdapter:
                             with suppress(OSError, ValueError):
                                 process.stdin.close()
                         with suppress(subprocess.TimeoutExpired):
-                            process.wait(timeout=self.config.shutdown_seconds)
+                            process.wait(timeout=bounded_wait(self.config.shutdown_seconds))
                     if process.poll() is None:
                         self._escalated = True
                         if self._job is not None:
@@ -668,15 +692,15 @@ class Sam3ProcessAdapter:
                         else:
                             process.terminate()
                         try:
-                            process.wait(timeout=self.config.kill_seconds)
+                            process.wait(timeout=bounded_wait(self.config.kill_seconds))
                         except subprocess.TimeoutExpired:
                             if sys.platform == "linux":
                                 with suppress(ProcessLookupError):
                                     os.killpg(process.pid, signal.SIGKILL)
                             else:
                                 process.kill()
-                            process.wait(timeout=self.config.kill_seconds)
-                    self._exit_code = process.wait(timeout=self.config.kill_seconds)
+                            process.wait(timeout=bounded_wait(self.config.kill_seconds))
+                    self._exit_code = process.wait(timeout=bounded_wait(self.config.kill_seconds))
                     if not self._reaped:
                         self._generations_reaped += 1
                     self._reaped = True
@@ -690,7 +714,7 @@ class Sam3ProcessAdapter:
                     self._job.close()
                     self._job = None
                 if self._io_thread is not None:
-                    self._io_thread.join(timeout=self.config.kill_seconds)
+                    self._io_thread.join(timeout=bounded_wait(self.config.kill_seconds))
                     if self._io_thread.is_alive():
                         raise RuntimeError("SAM 3 IPC worker did not exit")
                     self._io_thread = None

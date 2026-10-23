@@ -34,6 +34,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from .vlm_runtime import ReasoningTokenSource, VlmRequestParameters, VlmRuntime, VlmStageRole
+from .wait_limits import bounded_offset
 
 # ``warn_and_continue`` keeps the completion and logs a warning; the failure is marked
 # only on the internal raw response, never in a job result (renamed from
@@ -53,8 +54,6 @@ _RECORD_STEM = r"[A-Za-z0-9_-]{1,64}-[0-9a-f]{12}-[0-9a-f]{16}-[0-9a-f]{12}"
 _RECORD_FILE = re.compile(rf"^({_RECORD_STEM})\.json$")
 _REASONING_FILE = re.compile(rf"^({_RECORD_STEM})\.reasoning\.txt$")
 # Protocol-bound validation limits for the configured retention values.
-MAX_RETENTION_SECONDS = 31_536_000
-MAX_EVIDENCE_RECORDS = 1_000_000
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -94,9 +93,9 @@ class VlmCompletionEvidenceSink:
             or type(persist_reasoning_text) is not bool
             or on_write_failure not in EVIDENCE_WRITE_FAILURE_POLICIES
             or type(retention_seconds) is not int
-            or not 1 <= retention_seconds <= MAX_RETENTION_SECONDS
+            or retention_seconds < 1
             or type(max_records) is not int
-            or not 1 <= max_records <= MAX_EVIDENCE_RECORDS
+            or max_records < 1
             or not callable(clock)
         ):
             raise ValueError("VLM evidence sink settings are invalid")
@@ -236,7 +235,7 @@ class VlmCompletionEvidenceSink:
                 for text_stem, item in texts.items():
                     if text_stem not in stems:
                         orphans.append(item)
-        cutoff_ns = int((self._clock() - self._retention_seconds) * 1_000_000_000)
+        cutoff_ns = int((self._clock() - bounded_offset(self._retention_seconds)) * 1_000_000_000)
         records.sort(key=lambda item: (item[0], item[1]))
         excess = max(0, len(records) - self._max_records)
         removed = 0

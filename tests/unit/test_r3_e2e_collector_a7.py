@@ -480,7 +480,6 @@ def test_agent_review_field_is_required_and_typed(field: str) -> None:
     "changes",
     [
         {"batch_count": 0},
-        {"batch_count": 61},
         {"batch_count": True},
         {"reviewer_label": ""},
         {"reviewer_label": " padded "},
@@ -494,6 +493,12 @@ def test_agent_review_field_is_required_and_typed(field: str) -> None:
 def test_agent_review_refusals(changes: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         EvaluationConfig.model_validate(example_with(**changes))
+
+
+def test_agent_review_batch_count_has_no_source_ceiling() -> None:
+    """R3-CONFIG-CLEANUP A4 (decision 315): the former 60-batch ceiling is a profile choice."""
+
+    assert EvaluationConfig.model_validate(example_with(batch_count=61)).agent_review is not None
 
 
 def test_agent_review_report_must_stay_outside_the_stores(tmp_path: Path) -> None:

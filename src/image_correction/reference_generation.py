@@ -39,10 +39,10 @@ from PIL import Image
 from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, model_validator
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .contracts import ImageSize
 from .editor_contracts import (
-    MAX_REFERENCE_IMAGE_BYTES,
     ImageDescriptor,
     ImageMediaType,
     ImagePayload,
@@ -93,12 +93,6 @@ QWEN21_MAX_CONDITION_IMAGES = 10
 # the operator's choice and is reported with its configured value, never as qualified at
 # the documented one.
 REFERENCE_WIRE_MAX_IMAGES = QWEN21_MAX_CONDITION_IMAGES
-# Protocol-bound: per-axis bound of a reference binding, the same bound as the editor
-# image descriptor (``editor_contracts.ImageDescriptor``).
-REFERENCE_MAX_SIDE = 32_768
-# Protocol-bound parser limits of the pixel budgets: one image, and the whole ordered list.
-REFERENCE_IMAGE_PIXELS_LIMIT = 67_108_864
-REFERENCE_TOTAL_PIXELS_LIMIT = REFERENCE_WIRE_MAX_IMAGES * REFERENCE_IMAGE_PIXELS_LIMIT
 # Protocol-bound capability name and declared extension value of the wire contract.
 REFERENCE_GENERATION_CAPABILITY = "reference_generation"
 CANVAS_NONE = "none"
@@ -145,9 +139,9 @@ class ReferenceBinding(GenerationModel):
     position: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
     sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
     media_type: Literal["image/png", "image/jpeg", "image/webp"]
-    width: StrictInt = Field(ge=1, le=REFERENCE_MAX_SIDE)
-    height: StrictInt = Field(ge=1, le=REFERENCE_MAX_SIDE)
-    byte_count: StrictInt = Field(ge=1, le=MAX_REFERENCE_IMAGE_BYTES)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
+    byte_count: StrictInt = Field(ge=1)
 
 
 class ReferenceGenerationRequest(GenerationRequest):
@@ -201,7 +195,7 @@ class ReferenceGenerationLimits:
             type(self.max_images) is not int
             or not 1 <= self.max_images <= REFERENCE_WIRE_MAX_IMAGES
             or type(self.max_total_pixels) is not int
-            or not 1 <= self.max_total_pixels <= REFERENCE_TOTAL_PIXELS_LIMIT
+            or self.max_total_pixels < 1
         ):
             raise ValueError("reference generation limits are invalid")
 
@@ -518,9 +512,9 @@ class ReferenceGenerationClientSettings(GenerationModel):
 
     enabled: StrictBool
     max_reference_images: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
-    max_reference_bytes: StrictInt = Field(ge=1, le=MAX_REFERENCE_IMAGE_BYTES)
-    max_reference_pixels: StrictInt = Field(ge=1, le=REFERENCE_IMAGE_PIXELS_LIMIT)
-    max_total_pixels: StrictInt = Field(ge=1, le=REFERENCE_TOTAL_PIXELS_LIMIT)
+    max_reference_bytes: StrictInt = Field(ge=1)
+    max_reference_pixels: StrictInt = Field(ge=1)
+    max_total_pixels: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -926,7 +920,7 @@ def _openai_client(
         webhook_secret="",
         base_url=settings.base_url,
         max_retries=0,
-        timeout=settings.request_timeout_seconds,
+        timeout=bounded_wait(settings.request_timeout_seconds),
         default_headers={"Accept-Encoding": "identity"},
         default_query={},
         http_client=openai.DefaultAsyncHttpxClient(

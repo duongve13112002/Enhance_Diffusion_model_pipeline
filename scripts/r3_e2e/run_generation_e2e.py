@@ -1682,7 +1682,12 @@ class ClaudeLedgerCounter:
             window = self._ledger.arm_window_status(self._arm_decision)
             merged["arm_window_used"] = 0 if window is None else window.used
             if window is not None:
-                merged["arm_window_ceiling"] = window.ceiling
+                # An explicit no-limit window (decision 457) has no ceiling to print: the
+                # snapshot holds integers only, so it carries a flag instead.
+                if window.ceiling is None:
+                    merged["arm_window_unlimited"] = 1
+                else:
+                    merged["arm_window_ceiling"] = window.ceiling
         return merged
 
     def job(self, job_id: str) -> Mapping[str, int]:
@@ -1879,8 +1884,8 @@ def _edit_cloud_surfaces_are_claude_only(settings: Any) -> bool:
         members = {member.member for member in planner.chain}
         if not members <= _EDIT_CLOUD_PLANNER_MEMBERS:
             return False
-    # The verifier is the local Qwen or the budgeted Claude API (decision 429); no other id.
-    return bool(settings.verification.provider_id in {"qwen", "claude-api"})
+    # The verifier is the local deployment or the budgeted Claude API (decision 429); no other id.
+    return bool(settings.verification.provider_id in {"local", "claude"})
 
 
 def edit_cloud_permitted(settings: Any) -> bool:

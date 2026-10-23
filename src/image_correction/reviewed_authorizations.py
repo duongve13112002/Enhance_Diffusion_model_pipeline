@@ -19,6 +19,7 @@ from weakref import WeakKeyDictionary
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.vlm_selection import configured_planner_identity
+from image_correction.wait_limits import bounded_offset
 
 if TYPE_CHECKING:
     from image_correction.auto_reference_audit import JudgeReply
@@ -1364,7 +1365,7 @@ class ReviewedExecutionRegistry:
             expiry = bundle.expires_at
             if authorization.expires_at is not None:
                 expiry = min(expiry, authorization.expires_at)
-            expiry -= timedelta(seconds=grant.settings.expiry_safety_margin_seconds)
+            expiry -= timedelta(seconds=bounded_offset(grant.settings.expiry_safety_margin_seconds))
             if expiry <= self.auto_reference_now():
                 raise ValueError("automatic reference expiry safety margin reached")
             return expiry
@@ -1390,8 +1391,10 @@ class ReviewedExecutionRegistry:
             expires_at,
             self.auto_reference_now()
             + timedelta(
-                seconds=grant.settings.use_lease_ttl_seconds
-                - grant.settings.expiry_safety_margin_seconds,
+                seconds=bounded_offset(
+                    grant.settings.use_lease_ttl_seconds
+                    - grant.settings.expiry_safety_margin_seconds
+                ),
             ),
         )
         assert grant.material.bundle is not None

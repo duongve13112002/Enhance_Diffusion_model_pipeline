@@ -20,13 +20,14 @@ import dataclasses
 import hashlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 from google.genai import errors as genai_errors
 
+from image_correction import gemini_generator
 from image_correction.config import GenerationRosterStyleSettings, RuntimeSettings
 from image_correction.gemini_call_ledger import GeminiCallRole
 from image_correction.gemini_generator import (
@@ -34,6 +35,7 @@ from image_correction.gemini_generator import (
     GeminiGeneratorError,
     gemini_generator_identity,
 )
+from image_correction.gemini_models import GeminiModelKind
 from image_correction.generation_jobs import GenerationJobState
 from image_correction.generation_pipeline import (
     OPTIONAL_REQUEST_FIELDS,
@@ -328,6 +330,15 @@ def test_the_character_budget_is_an_upper_bound_with_the_configured_factor(
     assert budget.evidence()["tokens_per_character"] == 3 and budget.evidence()["limit"] == 300
 
 
+def test_the_character_budget_follows_a_profile_ceiling_above_65_536(harness_for: Any) -> None:
+    harness = harness_for(
+        max_prompt_characters=100_000, max_tokens_per_character=2, max_input_tokens=200_000
+    )
+    budget = GeminiCharacterBudget(harness.entry, gemini_generator_identity(harness.entry))
+    assert budget.limit == gemini_prompt_limit(harness.entry) == 200_000
+    assert budget.check("a" * 70_000) == 140_000
+
+
 @pytest.mark.parametrize("prompt", ["a\x00b", "a\ud800b"])
 def test_un02_text_no_provider_request_can_carry_is_refused(harness_for: Any, prompt: str) -> None:
     harness = harness_for()
@@ -345,6 +356,67 @@ def test_a_non_text_prompt_and_another_model_revision_are_refused(harness_for: A
     assert refused.value.code == PROMPT_TOKENIZER_SETUP_CODE
     with pytest.raises(PromptBudgetError):
         GeminiCharacterBudget(harness.entry, {**identity, "model_revision": "other"})
+
+
+def test_the_character_gate_follows_the_revision_of_the_configured_reviewed_model(
+    harness_for: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D8 (decision 315): the gate compares with the reviewed-table entry of the configured model,
+    # not a constant. TEST-ONLY: a second reviewed image model with its own hosted revision.
+    harness = harness_for()
+    reviewed = gemini_generator.GEMINI_REVIEWED_MODELS
+    second = dataclasses.replace(
+        reviewed[harness.entry.model],
+        model_id="test-only-image-model",
+        hosted_revision="test-only-image-model-hosted",
+    )
+    monkeypatch.setattr(
+        gemini_generator,
+        "GEMINI_REVIEWED_MODELS",
+        MappingProxyType({**reviewed, second.model_id: second}),
+    )
+    entry = harness.entry.model_copy(update={"model": second.model_id})
+    identity = gemini_generator_identity(entry)
+    assert identity["model_revision"] == "test-only-image-model-hosted"
+    assert GeminiCharacterBudget(entry, identity).identity == identity
+    # The first model's revision is another model's gate now, and the reverse holds too.
+    with pytest.raises(PromptBudgetError) as other:
+        GeminiCharacterBudget(
+            entry, {**identity, "model_revision": reviewed[harness.entry.model].hosted_revision}
+        )
+    assert other.value.code == PROMPT_TOKENIZER_SETUP_CODE
+    with pytest.raises(PromptBudgetError):
+        GeminiCharacterBudget(
+            harness.entry, {**gemini_generator_identity(harness.entry), "model_revision": "x"}
+        )
+
+
+def test_the_character_gate_refuses_a_reviewed_text_model_at_construction(harness_for: Any) -> None:
+    # A2 review A finding 3: the gate is approved for image models only, whatever the identity
+    # claims; the text model's own hosted revision must not open it.
+    harness = harness_for()
+    text_model = next(
+        model
+        for model in gemini_generator.GEMINI_REVIEWED_MODELS.values()
+        if model.kind is GeminiModelKind.TEXT
+    )
+    entry = harness.entry.model_copy(update={"model": text_model.model_id})
+    identity = {
+        **gemini_generator_identity(harness.entry),
+        "model": text_model.model_id,
+        "model_revision": text_model.hosted_revision,
+    }
+    with pytest.raises(PromptBudgetError) as refused:
+        GeminiCharacterBudget(entry, identity)
+    assert refused.value.code == PROMPT_TOKENIZER_SETUP_CODE
+
+
+def test_the_character_gate_refuses_a_model_the_reviewed_table_lacks(harness_for: Any) -> None:
+    harness = harness_for()
+    entry = harness.entry.model_copy(update={"model": "not-a-reviewed-model"})
+    with pytest.raises(PromptBudgetError) as unreviewed:
+        GeminiCharacterBudget(entry, {**gemini_generator_identity(harness.entry)})
+    assert unreviewed.value.code == PROMPT_TOKENIZER_SETUP_CODE
 
 
 # --- the end to end rows --------------------------------------------------------------------

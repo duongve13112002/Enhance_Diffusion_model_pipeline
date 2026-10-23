@@ -98,7 +98,6 @@ STEP_BASELINE_MISSING = "step_baseline_missing"
 # Decision 131: Qwen runs only the main cases, after its own fresh requalification.
 QWEN_MAIN_ONLY_REASON = "qwen_main_cases_only_decision_131"
 QWEN_REQUALIFICATION_FAILED = "requalification_failed"
-
 # Bounded parser limits for WP8 input files (protocol-bound, not deployment choices).
 MAX_SETTINGS_BYTES = 262_144
 MAX_RUBRIC_BYTES = 262_144
@@ -248,7 +247,9 @@ _FAMILY_ROUTE_IDS: Mapping[EditorFamily, str] = {
 class _Strict(BaseModel):
     # Numbers and booleans use Strict* types field by field; enumerations accept their
     # YAML/JSON string values.
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 def _require_segment(value: str, label: str) -> str:
@@ -466,23 +467,23 @@ def _positive_finite(value: float, label: str, *, upper: float) -> float:
 class ResourceSettings(_Strict):
     # Safety-bound for this authorized profile: one heavy model resident at a time.
     max_resident_heavy_models: Literal[1]
-    minimum_free_host_ram_bytes: StrictInt = Field(ge=1, le=1 << 50)
-    cooldown_seconds: StrictFloat = Field(ge=0, le=3_600)
-    resource_wait_timeout_seconds: StrictFloat = Field(gt=0, le=86_400)
-    resource_poll_interval_seconds: StrictFloat = Field(gt=0, le=600)
+    minimum_free_host_ram_bytes: StrictInt = Field(ge=1)
+    cooldown_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
+    resource_wait_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    resource_poll_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # discover_resource_inventory accepts at most 60 s (resource_envelope.py).
-    resource_probe_timeout_seconds: StrictFloat = Field(gt=0, le=60)
-    progress_poll_interval_seconds: StrictFloat = Field(gt=0, le=60)
-    cancel_release_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
-    release_poll_interval_seconds: StrictFloat = Field(gt=0, le=60)
-    gpu_return_tolerance_mib: StrictInt = Field(ge=0, le=1 << 20)
-    host_ram_return_tolerance_bytes: StrictInt = Field(ge=0, le=1 << 50)
-    service_readiness_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
-    service_stop_timeout_seconds: StrictFloat = Field(gt=0, le=600)
-    operator_command_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    progress_poll_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    cancel_release_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    release_poll_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    gpu_return_tolerance_mib: StrictInt = Field(ge=0)
+    host_ram_return_tolerance_bytes: StrictInt = Field(ge=0)
+    service_readiness_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    service_stop_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    operator_command_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Per-request bound of the harness's loopback reads that have no profile deadline of
     # their own: readiness probes and the editor step-telemetry route.
-    local_http_timeout_seconds: StrictFloat = Field(gt=0, le=60)
+    local_http_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def poll_within_wait(self) -> Self:
@@ -521,11 +522,13 @@ class GenerationSettings(_Strict):
         return self
 
 
-PhaseCaps = Mapping[GenerationPhase, Annotated[int, Field(strict=True, ge=0, le=1_000)]]
+# Per-phase invocation caps are the evaluation's call budget (decision 315): no source ceiling.
+# The frozen call sheet must fit them and ``max_generation_invocations`` bounds the total.
+PhaseCaps = Mapping[GenerationPhase, Annotated[int, Field(strict=True, ge=0)]]
 
 
 class BudgetSettings(_Strict):
-    max_generation_invocations: StrictInt = Field(ge=1, le=1_000)
+    max_generation_invocations: StrictInt = Field(ge=1)
     phase_caps: Mapping[EditorFamily, PhaseCaps]
     total_active_runtime_seconds: StrictFloat
     total_wall_runtime_seconds: StrictFloat
@@ -549,9 +552,9 @@ class DilationSettings(_Strict):
     # (validate_route_profile); the committed profile keeps both at 0 (decision 30).
     baseline_mask_dilation_px: StrictInt = Field(ge=0)
     probe_widths: Annotated[
-        tuple[Annotated[int, Field(strict=True, ge=1, le=64)], ...], Field(max_length=4)
+        tuple[Annotated[int, Field(strict=True, ge=1)], ...], Field(max_length=4)
     ]
-    max_case_variants_per_editor: StrictInt = Field(ge=0, le=8)
+    max_case_variants_per_editor: StrictInt = Field(ge=0)
     defect_min_score: StrictInt = Field(ge=1, le=4)
     defect_order: Literal["severity_desc_case_variant_asc"]
     inner_feather_px: StrictInt = Field(ge=0)
@@ -566,13 +569,13 @@ class DilationSettings(_Strict):
 class ThinkingSettings(_Strict):
     measured_stages: Annotated[tuple[Literal["planner", "audit"], ...], Field(max_length=2)]
     max_time_ratio: StrictFloat
-    min_fixed_failures: StrictInt = Field(ge=1, le=100)
+    min_fixed_failures: StrictInt = Field(ge=1)
     # The thinking stage stays off when its regressions exceed this (thinking_summary).
     max_regressions: StrictInt = Field(ge=0)
     # Frozen per-request caps of the one stage a thinking arm switches on; they become
     # that stage's ``vision.stage_overrides`` entry in the generated arm profile.
-    thinking_budget_tokens: StrictInt = Field(ge=1, le=65_536)
-    max_output_tokens: StrictInt = Field(ge=2, le=65_536)
+    thinking_budget_tokens: StrictInt = Field(ge=1)
+    max_output_tokens: StrictInt = Field(ge=2)
 
     @model_validator(mode="after")
     def bounded(self) -> Self:
@@ -589,7 +592,7 @@ class ThinkingSettings(_Strict):
 class CancelProbeSettings(_Strict):
     native_case_id: RegistryId
     reference_case_id: RegistryId | None
-    cancel_after_running_seconds: StrictFloat = Field(ge=0, le=900)
+    cancel_after_running_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
 
 
 class ScorerIdentity(_Strict):
@@ -624,12 +627,12 @@ class ScoringSettings(_Strict):
 
 
 class LimitSettings(_Strict):
-    max_manifest_bytes: StrictInt = Field(ge=1_024, le=67_108_864)
-    max_row_bytes: StrictInt = Field(ge=1_024, le=16_777_216)
-    max_score_bytes: StrictInt = Field(ge=256, le=16_777_216)
-    max_report_bytes: StrictInt = Field(ge=1_024, le=134_217_728)
-    max_rows: StrictInt = Field(ge=1, le=4_096)
-    max_review_text_characters: StrictInt = Field(ge=16, le=65_536)
+    max_manifest_bytes: StrictInt = Field(ge=1_024)
+    max_row_bytes: StrictInt = Field(ge=1_024)
+    max_score_bytes: StrictInt = Field(ge=256)
+    max_report_bytes: StrictInt = Field(ge=1_024)
+    max_rows: StrictInt = Field(ge=1)
+    max_review_text_characters: StrictInt = Field(ge=16)
 
 
 class DeliverySettings(_Strict):
@@ -1522,7 +1525,7 @@ class ArtifactRef(_Strict):
     ]
     relative_path: RelativeArtifactPath
     sha256: Sha256Digest
-    byte_count: StrictInt = Field(ge=1, le=268_435_456)
+    byte_count: StrictInt = Field(ge=1)
     media_type: Literal["application/json", "image/png", "image/jpeg", "image/webp"]
 
     @field_validator("relative_path")
@@ -1558,7 +1561,7 @@ class StageMeasurement(_Strict):
 
     stage: Literal["planner", "audit", "verification"]
     input_sha256: Sha256Digest
-    attempts: StrictInt = Field(ge=1, le=65_536)
+    attempts: StrictInt = Field(ge=1)
     seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     failed: StrictBool
 
@@ -1612,9 +1615,9 @@ class WatchdogEvidence(_Strict):
     baseline_status: Literal["frozen", "calibrating"]
     baseline_sha256: Sha256Digest | None
     step_slowdown_factor: StrictFloat
-    telemetry_generation: StrictInt | None = Field(ge=1, le=2**31)
-    steps_completed: StrictInt = Field(ge=0, le=65_536)
-    total_steps: StrictInt | None = Field(ge=1, le=65_536)
+    telemetry_generation: StrictInt | None = Field(ge=1)
+    steps_completed: StrictInt = Field(ge=0)
+    total_steps: StrictInt | None = Field(ge=1)
     first_step_seconds: StrictFloat | None
     max_step_seconds: StrictFloat | None
     tail_seconds: StrictFloat | None
@@ -1655,9 +1658,10 @@ class ReleaseEvidence(_Strict):
     resources_returned: StrictBool
     host_available_delta_bytes: StrictInt | None
     gpu_used_delta_mib: StrictInt | None
-    devices: Annotated[
-        tuple[Annotated[int, Field(strict=True, ge=0, le=1_023)], ...], Field(max_length=64)
-    ]
+    # Indices of the local NVIDIA inventory the harness probed (``InventoryProbe``); the
+    # integrity check is ``verify_release``, which refuses a device set that differs from the
+    # probed one, so the record carries no index ceiling (a record-shape bound, not a profile one).
+    devices: tuple[Annotated[int, Field(strict=True, ge=0)], ...]
     waited_seconds: StrictFloat
 
     @model_validator(mode="after")

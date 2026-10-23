@@ -29,6 +29,7 @@ from hypothesis import strategies as st
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import CLAUDE_CONCEPT_SELECT_ROLE, ClaudeSettings
+from image_correction.contracts import CONCEPT_SELECTION_REPAIR_CALLS
 from image_correction.generation_concept_selection import (
     BINDING_REFUSED,
     BUDGET_EXHAUSTED,
@@ -58,6 +59,7 @@ from image_correction.generation_concept_selection import (
     ConceptSelection,
     ConceptSelectionJobRecord,
     ConceptSelectionStage,
+    PromptSources,
 )
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import message
@@ -98,6 +100,13 @@ RECORD_KEYS = {
     "calls_ok",
     "ledger_calls",
     "keywords",
+    "record_version",
+    "order_policy",
+    "context_mode",
+    "context_max_characters",
+    "missing_context",
+    "pool_concurrency",
+    "reply_excerpt_bytes",
 }
 
 
@@ -118,6 +127,7 @@ async def run(
     *,
     job_id: str = JOB,
     allow_cloud: bool = True,
+    sources: PromptSources | None = None,
 ) -> tuple[ConceptSelection, ConceptSelectionJobRecord]:
     items = [keyword(i) for i in range(1, keywords + 1)] if isinstance(keywords, int) else keywords
     record = stage.new_record()
@@ -127,6 +137,7 @@ async def run(
         original_prompt_sha256=ORIGINAL_SHA,
         keywords=items,
         record=record,
+        sources=sources,
     )
     return selection, record
 
@@ -157,7 +168,7 @@ async def test_a_pick_is_booked_in_the_439_window_under_the_stage_role_and_recor
     assert document["evidence_class"] == EVIDENCE_CLASS == "experimental_claude_route_a"
     assert document["qwen_2b_evidence"] is False and document["route"] == "primary_cloud"
     assert (document["window_decision"], document["arm_id"]) == ("439", "haiku-test-arm-439")
-    assert (document["provider_id"], document["model_id"]) == ("claude-api", MODEL)
+    assert (document["provider_id"], document["model_id"]) == ("claude", MODEL)
     assert document["arm_role"] == CLAUDE_CONCEPT_SELECT_ROLE and document["prompt_id"] == GUARD
     assert document["prompt_sha256"].startswith("f9e0d776") and document["pick_relations"] == [
         "same"
@@ -315,8 +326,11 @@ async def test_the_stage_never_dispatches_more_than_the_profile_cap_per_job(
 
     selection, record = await run(stage, 5)
 
-    assert len(fake.calls) == 3 and len(rows(store)) == 3 and len(pool.requests) == 3
+    # Every pool is fetched (free); only the cap's worth of calls is paid, and a capped keyword
+    # still records the pool it was ranked by.
+    assert len(fake.calls) == 3 and len(rows(store)) == 3 and len(pool.requests) == 5
     assert [row.outcome for row in record.keywords] == [PICKED] * 3 + [JOB_CAP] * 2
+    assert all(row.pool_sha256 and row.candidates for row in record.keywords)
     assert (record.calls_dispatched, record.ledger_calls) == (3, 3)
     assert sorted(selection.picks) == ["R1", "R2", "R3"]
 
@@ -774,13 +788,14 @@ def test_a_stage_built_with_a_repair_count_it_cannot_honour_is_refused(
     project_tmp: Path,
 ) -> None:
     stage, _, _, _ = stage_for(project_tmp, same("C1", of=1))
-    unvalidated = stage._settings.model_copy(update={"repair_attempts": 1})
+    unvalidated = stage._settings.model_copy(
+        update={"repair_attempts": CONCEPT_SELECTION_REPAIR_CALLS + 1}
+    )
 
     with pytest.raises(ClaudeSetupError, match="no repair"):
         ConceptSelectionStage(
             settings=unvalidated,
-            controller=stage._controller,
-            manifest=stage._manifest,
+            provider=stage._provider,
             pool_client=stage._pool_client,
         )
 
@@ -832,7 +847,7 @@ async def test_a_record_is_json_serialisable_and_payload_free(project_tmp: Path)
 
     text = json.dumps(record.as_record(), ensure_ascii=False)
     assert "Concept 1 description" not in text  # candidate descriptions are not recorded
-    assert "api" not in text.casefold().replace("claude-api", "")
+    assert "api" not in text.casefold()
 
 
 def test_the_outcome_vocabulary_is_closed_and_has_no_duplicates() -> None:

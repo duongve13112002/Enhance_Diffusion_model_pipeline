@@ -47,6 +47,7 @@ from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
 
+from image_correction.call_limits import admits, ledger_ceiling
 from image_correction.gemini_call_ledger import (
     GeminiBudgetExhaustedError,
     GeminiCallAlreadyReservedError,
@@ -81,12 +82,10 @@ from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import RightsAction, RightsDecision, RightsPolicy
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.secrets import SecretLoader, SecretLoadError
+from image_correction.wait_limits import bounded_offset
 
-# Artifact-bound identity of the hosted model in delivery lineage (the editor's identity).
+# Artifact-bound identity of the hosted provider in delivery lineage (the editor's identity).
 GEMINI_GENERATOR_PROVIDER_ID: Literal["gemini"] = "gemini"
-GEMINI_GENERATOR_MODEL_REVISION: Literal["gemini-3.1-flash-lite-image-hosted"] = (
-    "gemini-3.1-flash-lite-image-hosted"
-)
 # Protocol-bound: the only image media type the Interactions image response format offers
 # (``ImageResponseFormatMimeType`` in google-genai 2.23.0).
 GEMINI_OUTPUT_MIME_TYPE: Literal["image/jpeg"] = "image/jpeg"
@@ -95,8 +94,22 @@ _JOB_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _REFERENCE_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,256}")
 _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 _REFERENCE_MEDIA_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
-# Protocol-bound parser bound of one prompt (a request body bound, not a quality choice).
-MAX_PROMPT_CHARACTERS = 65_536
+
+
+def gemini_generator_revision(settings: GeminiGeneratorSettings) -> str:
+    """The hosted revision the reviewed table (artifact-bound) records for the configured model.
+
+    Raises ``ValueError`` for a model the table does not list or that is not an image model
+    (the generator is approved for image models only); approval by ``gemini.approved_models`` is
+    enforced on the runtime settings.
+    """
+
+    reviewed = GEMINI_REVIEWED_MODELS.get(settings.model)
+    if reviewed is None:
+        raise ValueError(f"Gemini generator model {settings.model!r} is not a reviewed model")
+    if reviewed.kind is not GeminiModelKind.IMAGE:
+        raise ValueError(f"Gemini generator model {settings.model!r} is not an image model")
+    return reviewed.hosted_revision
 
 
 def gemini_generator_identity(settings: GeminiGeneratorSettings) -> dict[str, str]:
@@ -105,7 +118,7 @@ def gemini_generator_identity(settings: GeminiGeneratorSettings) -> dict[str, st
     return {
         "provider_id": GEMINI_GENERATOR_PROVIDER_ID,
         "model": settings.model,
-        "model_revision": GEMINI_REVIEWED_MODELS[settings.model].hosted_revision,
+        "model_revision": gemini_generator_revision(settings),
         "runtime_revision": GEMINI_RUNTIME_REVISION,
     }
 
@@ -223,7 +236,9 @@ class GeminiGenerator:
             raise GeminiGeneratorError("gemini_model_unsupported") from error
         # The ledger's generation ceiling is the approved total budget; a larger ceiling
         # would let a stale ledger file outspend the configuration.
-        if call_ledger.limit_for(GeminiCallRole.GENERATION) != settings.max_calls_total:
+        if call_ledger.limit_for(GeminiCallRole.GENERATION) != ledger_ceiling(
+            settings.max_calls_total
+        ):
             raise GeminiGeneratorError("gemini_ledger_budget_mismatch")
         self._settings = settings
         self._secret_loader = secret_loader
@@ -276,7 +291,7 @@ class GeminiGenerator:
                 busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
                 image_edit_limit=None,
                 planner_limit=None,
-                generation_limit=generator.max_calls_total,
+                generation_limit=ledger_ceiling(generator.max_calls_total),
             )
         except GeminiBudgetExhaustedError:
             # The configured ceiling is below what the durable ledger already recorded.
@@ -306,7 +321,9 @@ class GeminiGenerator:
 
         sent: list[GeminiReference] = []
         withheld: list[dict[str, str]] = []
-        horizon = self._clock() + timedelta(seconds=self._settings.request_timeout_seconds)
+        horizon = self._clock() + timedelta(
+            seconds=bounded_offset(self._settings.request_timeout_seconds)
+        )
         for reference in references:
             reason = self._withhold_reason(reference, horizon)
             if reason is None:
@@ -377,7 +394,7 @@ class GeminiGenerator:
         if (
             not isinstance(prompt, str)
             or not prompt.strip()
-            or len(prompt) > min(MAX_PROMPT_CHARACTERS, settings.max_prompt_characters)
+            or len(prompt) > settings.max_prompt_characters
             or not isinstance(job_id, str)
             or _JOB_ID_PATTERN.fullmatch(job_id) is None
             or type(n) is not int
@@ -391,7 +408,7 @@ class GeminiGenerator:
             settings.allowed_aspect_ratios
         ):
             raise GeminiGeneratorError("gemini_aspect_ratio_unsupported")
-        if n > settings.max_calls_per_job:
+        if not admits(n, settings.max_calls_per_job):
             raise GeminiGeneratorError("cloud_budget_exhausted")
         sent, withheld = self.partition_references(tuple(references))
         if len(sent) > settings.max_reference_images:
@@ -517,7 +534,9 @@ class GeminiGenerator:
     def _rights_live(self, sent: Sequence[GeminiReference]) -> bool:
         """Judge the frozen rights again at the moment of a send (clock-based expiry)."""
 
-        horizon = self._clock() + timedelta(seconds=self._settings.request_timeout_seconds)
+        horizon = self._clock() + timedelta(
+            seconds=bounded_offset(self._settings.request_timeout_seconds)
+        )
         return all(self._withhold_reason(item, horizon) is None for item in sent)
 
     async def _one_call(

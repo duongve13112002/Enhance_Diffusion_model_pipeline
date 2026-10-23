@@ -145,7 +145,7 @@ from image_correction.region_replan import RegionCheckError, RegionVerdict, hint
 from image_correction.region_scope import edit_has_support_in_mask
 from image_correction.requirement_ledger import (
     LEDGER_CONTRACT_VERSION,
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     LedgerStatus,
     PlannerAttemptEvidence,
@@ -184,6 +184,7 @@ from image_correction.reviewed_plan_lineage import (
     lineage_sha256,
     semantic_content_sha256,
 )
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamCandidate, SamProvenance
 from image_correction.support_assembly import (
     CandidateApproval,
@@ -218,6 +219,7 @@ from image_correction.support_preview import (
     validate_frozen_preview,
 )
 from image_correction.visual_composition import ReviewedVisualContext
+from image_correction.vlm_provider_ids import same_stored_identity
 from image_correction.vlm_selection import configured_planner_identity, is_configured_planner_model
 
 # Safety-bound: the only project-local roots an operator file may name for reviewed
@@ -431,7 +433,7 @@ def preview_reviewed_support(
         raise OperatorReviewError("support preview plan differs from durable request")
     lineage_record = _lineage_record(composition, packet.job_id)
     source = PlannerEvidenceSource.QWEN_LIVE
-    provider: str = QWEN_PLANNER_PROVIDER_ID
+    provider: str = LOCAL_PLANNER_PROVIDER_ID
     model = configured_planner_identity(resolved)[1]
     if lineage_record is not None:
         lineage = decode_lineage(
@@ -572,7 +574,7 @@ def check_plan_region(
                 replay_id="region-" + plan_sha256[:24],
                 plan_id="plan-" + plan_sha256[:24],
                 evidence_source=PlannerEvidenceSource.QWEN_LIVE,
-                planner_provider_id=QWEN_PLANNER_PROVIDER_ID,
+                planner_provider_id=LOCAL_PLANNER_PROVIDER_ID,
                 planner_model_id=configured_planner_identity(resolved)[1],
                 prompt_revision="V06",
                 prompt_sha256=hashlib.sha256(request.original_prompt.encode()).hexdigest(),
@@ -1016,7 +1018,7 @@ def propose_relation_envelope(
     # Same planner identity derivation as the support preview; the replay is local
     # review data and is never stored or registered.
     evidence_source = PlannerEvidenceSource.QWEN_LIVE
-    provider: str = QWEN_PLANNER_PROVIDER_ID
+    provider: str = LOCAL_PLANNER_PROVIDER_ID
     model = configured_planner_identity(resolved)[1]
     lineage_record = _lineage_record(composition, packet.job_id)
     if lineage_record is not None:
@@ -1436,7 +1438,7 @@ def register_human_reviewed_plan(
         else:
             _verify_qwen_live_receipt(resolved, bundle, request.output_dir)
         evidence_source = PlannerEvidenceSource.QWEN_LIVE
-        planner_provider_id: str = QWEN_PLANNER_PROVIDER_ID
+        planner_provider_id: str = LOCAL_PLANNER_PROVIDER_ID
         planner_model_id = configured_planner_identity(resolved)[1]
         reference_images: dict[str, ReferenceImageEvidence] = {}
     else:
@@ -1512,8 +1514,6 @@ def register_human_reviewed_plan(
         chain=job_chain,
     )
     support_timeout = correction.service.support_timeout_seconds
-    if support_timeout > 600:
-        raise OperatorReviewError("support timeout exceeds the support contract limit")
     support = SupportAssemblyRequest(
         job_id=decision.job_id,
         source_image_id=request.source_image_id,
@@ -2283,7 +2283,7 @@ def fork_reviewed_child(
     if ledger is None:
         raise OperatorReviewError("ledger_replacement_required")
     if packet.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT and (
-        packet.planner_provider_id != QWEN_PLANNER_PROVIDER_ID
+        not same_stored_identity(packet.planner_provider_id, LOCAL_PLANNER_PROVIDER_ID)
         or packet.planner_model_id != configured_planner_identity(resolved)[1]
     ):
         raise OperatorReviewError("an unchanged Qwen fork must name the configured Qwen identity")
@@ -3027,7 +3027,7 @@ def _load_reference_bundle(
             path, approved_directories=_PACKET_DIRECTORIES, require_exists=True
         )
         with resolved_path.open("rb") as stream:
-            payload = stream.read(maximum + 1)
+            payload = read_at_most(stream, maximum + 1)
     except (OSError, ValueError) as error:
         raise OperatorReviewError("reviewed reference bundle is unavailable") from error
     if not payload or len(payload) > maximum:
@@ -3070,7 +3070,7 @@ def _load_reference_images(
                 require_exists=True,
             )
             with path.open("rb") as stream:
-                data = stream.read(service.max_image_bytes + 1)
+                data = read_at_most(stream, service.max_image_bytes + 1)
         except (OSError, ValueError) as error:
             raise OperatorReviewError("reviewed reference image is unavailable") from error
         if not data or len(data) > service.max_image_bytes:
@@ -3264,7 +3264,7 @@ def _verify_planner_receipt(
         if artifact_path.parent != response_directory:
             raise OperatorReviewError("Qwen audit artifact is outside the reviewed run")
         with artifact_path.open("rb") as stream:
-            raw = stream.read(vision.max_response_bytes + 1)
+            raw = read_at_most(stream, vision.max_response_bytes + 1)
     except (OSError, ValueError) as error:
         raise OperatorReviewError("Qwen audit artifact is unavailable") from error
     if (

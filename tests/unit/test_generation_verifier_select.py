@@ -83,10 +83,20 @@ from tests.unit.test_generation_verification_escalation import (
 pytestmark = pytest.mark.usefixtures("no_network")
 
 MODEL = "claude-haiku-5-5"
+# The ledger file and the roles an arm admission names (the profile's ``granted_roles``).
+ARM_LEDGER_PATH = "runs/claude-provider/call-ledger.sqlite3"
+ROLES = ("merged_vlm_primary", "verification_primary")
 PROMPT, LEDGER = tags_ledger(PROMPT_TAGS)
 GENERATE = "generate"
 # What ``generation_count_gate`` builds for a Claude primary verifier: nothing it reports attests.
-PRIMARY_GATE = GenerationCountGate("qualified_route", "none", None, verifier_may_attest=False)
+PRIMARY_GATE = GenerationCountGate(
+    "qualified_route",
+    "none",
+    None,
+    verifier_may_attest=False,
+    primary_claude_arm=True,
+    attesting_providers=("local",),
+)
 # The PM contract of ``record["verifier"]`` in job.json: these seven keys on both routes.
 RECORD_KEYS = {
     "provider_id",
@@ -110,7 +120,7 @@ def verifier_payload() -> dict[str, Any]:
     pipeline["enabled"] = True
     pipeline["generators"]["flux2-klein"]["client"]["request"]["mode"] = "qualification"
     raw["verification"].update(
-        provider_id="claude-api",
+        provider_id="claude",
         model_id=MODEL,
         protocol="observation_first_v1",
         timeout_seconds=raw["claude"]["request_timeout_seconds"],
@@ -130,10 +140,10 @@ def test_the_arm_profile_with_the_claude_verifier_loads_and_the_arm_table_names_
     from image_correction.vlm_arm import ARM_HAIKU_PRIMARY, vlm_arm_from_settings
 
     settings_ = load(verifier_payload())
-    assert settings_.verification.provider_id == "claude-api"
+    assert settings_.verification.provider_id == "claude"
     arm = vlm_arm_from_settings(settings_)
     assert arm.arm == ARM_HAIKU_PRIMARY
-    assert ("verification", "claude-api", MODEL) in arm.roles
+    assert ("verification", "claude", MODEL) in arm.roles
 
 
 def test_the_tracked_verifier_overlay_on_the_arm_profile_loads_and_names_window_439() -> None:
@@ -156,7 +166,7 @@ def test_the_tracked_verifier_overlay_on_the_arm_profile_loads_and_names_window_
 
     loaded = load(raw)
 
-    assert loaded.verification.provider_id == "claude-api"
+    assert loaded.verification.provider_id == "claude"
     assert loaded.claude is not None
     arm = loaded.claude.escalation.primary_vlm_arm
     assert (arm.authorizing_decision, arm.max_window_calls) == ("439", 300)
@@ -208,7 +218,7 @@ REFUSALS: list[tuple[str, Any, str]] = [
     (
         "a8_claude_escalation_verification_on_with_its_trigger",
         _escalation_verification_with_trigger,
-        "requires the local Qwen verifier",
+        "requires the local verifier",
     ),
     (
         "a9_protocol_full_payload",
@@ -245,7 +255,10 @@ def test_premortem_attack_is_refused_at_load(name: str, mutate: Any, message: st
         " claude-api",
         "claude" + chr(0x2011) + "api",  # non-breaking hyphen
         "".join(chr(0xFF00 + ord(letter) - 0x20) for letter in "claude") + "-api",  # fullwidth
-        "claude",
+        "".join(chr(0xFF00 + ord(letter) - 0x20) for letter in "claude"),  # fullwidth
+        "Claude",
+        "claude ",
+        "qwen",  # retired: a new profile never maps it (decision 456)
         "gemini",
         "",
     ],
@@ -265,14 +278,17 @@ def test_a_non_default_timeout_is_accepted_and_reaches_the_arm_verifier_settings
 
 def test_qwen_is_unchanged_on_the_same_profile() -> None:
     raw = verifier_payload()
-    raw["verification"].update(provider_id="qwen", model_id="qwen35-2b")
-    assert load(raw).verification.provider_id == "qwen"
+    raw["verification"].update(provider_id="local", model_id="qwen35-2b")
+    assert load(raw).verification.provider_id == "local"
 
 
-def test_the_committed_profiles_keep_the_qwen_verifier() -> None:
+def test_the_committed_profiles_keep_the_local_verifier_and_let_only_it_attest() -> None:
     for name in ("dev", "linux-h200"):
         text = (ROOT / f"configs/{name}.yaml").read_text(encoding="utf-8")
-        assert "verification:\n  provider_id: qwen\n" in text.replace("\r\n", "\n")
+        assert (
+            "verification:\n  provider_id: local\n  attesting_providers: [local]\n"
+            in text.replace("\r\n", "\n")
+        )
 
 
 def _gates_payload(
@@ -359,7 +375,7 @@ def request_of(
     *,
     index: int = 0,
     allow_cloud: bool = True,
-    planner: tuple[str, str] = ("claude-api", MODEL),
+    planner: tuple[str, str] = ("claude", MODEL),
 ) -> Any:
     return build_generation_verification_request(
         job_id=job_id,
@@ -428,7 +444,7 @@ async def test_an_arm_verification_is_labelled_counted_in_the_window_and_recorde
     assert status is not None and status.used == 1
     document = record.as_record()
     assert document["route"] == VERIFIER_ROUTE_PRIMARY_CLOUD
-    assert (document["provider_id"], document["model_id"]) == ("claude-api", MODEL)
+    assert (document["provider_id"], document["model_id"]) == ("claude", MODEL)
     assert (document["calls_dispatched"], document["calls_ok"], document["ledger_calls"]) == (
         1,
         1,
@@ -448,7 +464,7 @@ async def test_an_arm_verification_is_labelled_counted_in_the_window_and_recorde
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("decision", "ceiling"), [("429", 60), ("439", 300)])
+@pytest.mark.parametrize(("decision", "ceiling"), [("429", 60), ("439", 300), ("451", 1000)])
 async def test_a_later_decision_is_its_own_window_beside_412(
     project_tmp: Path, decision: str, ceiling: int
 ) -> None:
@@ -468,33 +484,46 @@ async def test_a_later_decision_is_its_own_window_beside_412(
     assert store.arm_window_status("412") is None
 
 
-@pytest.mark.parametrize(("decision", "ceiling"), [("412", 60), ("429", 60), ("439", 300)])
-def test_a_window_is_accepted_up_to_its_registry_ceiling_and_refused_above_it(
-    decision: str, ceiling: int
+@pytest.mark.parametrize(
+    ("decision", "limit"), [("412", 60), ("429", 60), ("439", 300), ("451", 1000), ("999", 5)]
+)
+def test_a_window_limit_is_the_profiles_value_whatever_the_decision(
+    decision: str, limit: int
 ) -> None:
     from image_correction.claude_call_ledger import ClaudeArmAdmission
 
-    for calls in (1, ceiling - 1, ceiling):
+    digest = "a" * 64
+    # Decisions 315, 457: no registry caps a window; the profile's number is the number.
+    for calls in (1, limit - 1 or 1, limit, limit + 1, limit * 10):
         raw = arm_raw(authorizing_decision=decision, max_window_calls=calls)
         arm = ClaudeSettings.model_validate(raw).escalation.primary_vlm_arm
         assert (arm.authorizing_decision, arm.max_window_calls) == (decision, calls)
-    assert ClaudeArmAdmission(decision, "arm-one", ceiling).ceiling == ceiling
-    with pytest.raises(ValidationError):
-        ClaudeSettings.model_validate(
-            arm_raw(authorizing_decision=decision, max_window_calls=ceiling + 1)
+        assert (
+            ClaudeArmAdmission(
+                decision, "arm-one", calls, digest, digest, ARM_LEDGER_PATH, ROLES
+            ).ceiling
+            == calls
         )
+    unlimited = ClaudeSettings.model_validate(
+        arm_raw(authorizing_decision=decision, max_window_calls=None)
+    ).escalation.primary_vlm_arm
+    assert unlimited.declared and unlimited.max_window_calls is None
+    admitted = ClaudeArmAdmission(decision, "arm-one", None, digest, digest, ARM_LEDGER_PATH, ROLES)
+    assert admitted.ceiling is None
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(arm_raw(authorizing_decision=decision, max_window_calls=0))
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission(decision, "arm-one", ceiling + 1)
+        ClaudeArmAdmission(decision, "arm-one", 0, digest, digest, ARM_LEDGER_PATH, ROLES)
 
 
-@pytest.mark.parametrize("decision", ["411", "413", "428", "430", "438", "440", "0439", "439 "])
-def test_an_unknown_decision_key_grants_no_window(decision: str) -> None:
+@pytest.mark.parametrize("decision", ["", "decision-439", "4390000", "439 ", "٤٣٩"])
+def test_a_malformed_decision_label_grants_no_window(decision: str) -> None:
     from image_correction.claude_call_ledger import ClaudeArmAdmission
 
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(arm_raw(authorizing_decision=decision))
     with pytest.raises(ClaudeLedgerError):
-        ClaudeArmAdmission(decision, "arm-one", 1)
+        ClaudeArmAdmission(decision, "arm-one", 1, "a" * 64, "a" * 64, ARM_LEDGER_PATH, ROLES)
 
 
 # --- A2, A15: refusals make no ledger access --------------------------------------------------
@@ -563,22 +592,6 @@ async def test_a_per_job_cap_leaves_the_later_candidates_unverified(project_tmp:
     assert len(factory.client.calls) == 2 and len(rows(store)) == 2
 
 
-@pytest.mark.asyncio
-async def test_a_ledger_not_pinned_to_the_decision_refuses_before_any_send(
-    project_tmp: Path,
-) -> None:
-    source, store, fake = source_for(project_tmp, claude_reply(request_of()))
-    # Tampered pin: another file name would open a second, empty window for decision 412.
-    source._controller.ledger._settings = source._controller.ledger._settings.model_copy(
-        update={"path": "./runs/claude-provider/other.sqlite3"}
-    )
-
-    _, outcomes = await verify(source)
-
-    assert isinstance(outcomes[0], VisualVerifierError)
-    assert fake.calls == [] and rows(store) == []
-
-
 # --- A7: no fallback to Qwen, never a pass ----------------------------------------------------
 
 
@@ -625,7 +638,7 @@ async def accept(built: Any, *, allow_cloud: bool, escalation: bool = True) -> A
     )
     return await built.accept(
         ctx,
-        PlanOutcome(LEDGER, None, "claude-api", MODEL),
+        PlanOutcome(LEDGER, None, "claude", MODEL),
         candidates=(generation_candidate(0, "red"),),
         references=(),
         cap_reasons=(),
@@ -684,7 +697,7 @@ async def test_the_qwen_route_is_unchanged_and_records_route_local() -> None:
     local = ScriptedTransport()
     built, _, _ = stages(transport=local)
     built._verifier_source = LocalGenerationVerifierSource(
-        built._verifier, provider_id="qwen", model_id="qwen35-2b"
+        built._verifier, provider_id="local", model_id="qwen35-2b"
     )
 
     result = await accept(built, allow_cloud=False)
@@ -692,7 +705,7 @@ async def test_the_qwen_route_is_unchanged_and_records_route_local() -> None:
     assert len(local.calls) == 1 and result.best is not None
     record = built.verifier_record(JOB)
     assert record == {
-        "provider_id": "qwen",
+        "provider_id": "local",
         "model_id": "qwen35-2b",
         "route": VERIFIER_ROUTE_LOCAL,
         "calls_dispatched": 1,
@@ -710,7 +723,7 @@ async def test_a_stage_without_a_source_has_no_verifier_record_and_release_drops
     assert built.verifier_record(JOB) is None
 
     built._verifier_source = LocalGenerationVerifierSource(
-        built._verifier, provider_id="qwen", model_id="qwen35-2b"
+        built._verifier, provider_id="local", model_id="qwen35-2b"
     )
     await accept(built, allow_cloud=False)
     assert built.verifier_record(JOB) is not None
@@ -742,16 +755,25 @@ async def test_a10_haiku_planner_and_haiku_verifier_is_same_model_and_follows_th
 
 
 def test_a_gate_whose_verifier_may_not_attest_attests_nothing_and_says_unqualified() -> None:
-    gate = GenerationCountGate("qualified_route", "claude", None, verifier_may_attest=False)
+    gate = GenerationCountGate(
+        "qualified_route", "claude", None, verifier_may_attest=False, attesting_providers=("local",)
+    )
     assert gate.unattested_reasons() == (COUNT_ROUTE_NOT_ATTESTED, COUNT_ROUTE_UNQUALIFIED)
     with pytest.raises(GenerationAcceptanceError):
-        GenerationCountGate("verifier_status", "vlm", None, verifier_may_attest=False)
+        GenerationCountGate(
+            "verifier_status",
+            "vlm",
+            None,
+            verifier_may_attest=False,
+            attesting_providers=("local",),
+        )
     with pytest.raises(GenerationAcceptanceError):
         GenerationCountGate(
             "qualified_route",
             "vlm",
             None,
             verifier_may_attest="no",  # type: ignore[arg-type]
+            attesting_providers=("local",),
         )
 
 
@@ -760,9 +782,17 @@ def test_a_qualified_route_attests_a_local_count_row_but_never_a_primary_claude_
 
     _, report = _verdict(None)
     route = _generation_route(report)
-    attesting, _ = _verdict(GenerationCountGate("qualified_route", "vlm", route))
+    attesting, _ = _verdict(
+        GenerationCountGate("qualified_route", "vlm", route, attesting_providers=("local",))
+    )
     blocked, _ = _verdict(
-        GenerationCountGate("qualified_route", "vlm", route, verifier_may_attest=False)
+        GenerationCountGate(
+            "qualified_route",
+            "vlm",
+            route,
+            verifier_may_attest=False,
+            attesting_providers=("local",),
+        )
     )
 
     assert attesting.passed and attesting.count_unattested == 0 and not attesting.primary_verifier
@@ -802,7 +832,7 @@ def test_a_local_report_under_the_primary_gate_is_not_marked_primary() -> None:
 
     verdict, report = _verdict(PRIMARY_GATE)
 
-    assert report.provenance.verifier_provider_id == "qwen"
+    assert report.provenance.verifier_provider_id == "local"
     assert verdict.primary_verifier is False
     # A hand-built verdict cannot claim the Claude arm for a local report either.
     with pytest.raises(GenerationAcceptanceError, match="verdict_identity_invalid"):
@@ -814,15 +844,15 @@ async def test_a_primary_claude_report_is_marked_primary_only_under_the_primary_
     project_tmp: Path,
 ) -> None:
     report = await _claude_report(project_tmp)
-    assert report.provenance.verifier_provider_id == "claude-api"
+    assert report.provenance.verifier_provider_id == "claude"
     assert report.provenance.escalation is None
 
     assert _judge(report, PRIMARY_GATE).primary_verifier is True
     # An unescalated Claude report under a gate that may attest (either enforcement) is unlabelled.
     for gate in (
         None,
-        GenerationCountGate("qualified_route", "none"),
-        GenerationCountGate("verifier_status", "vlm"),
+        GenerationCountGate("qualified_route", "none", attesting_providers=("local",)),
+        GenerationCountGate("verifier_status", "vlm", attesting_providers=("local",)),
     ):
         with pytest.raises(GenerationAcceptanceError, match="verification_claude_unlabelled"):
             _judge(report, gate)
@@ -833,10 +863,12 @@ def test_only_an_unescalated_claude_report_under_the_primary_gate_is_primary() -
 
     from image_correction.generation_acceptance import _primary_claude_report, _unlabelled_claude
 
-    escalated = SimpleNamespace(verifier_provider_id="claude-api", escalation=object())
-    local = SimpleNamespace(verifier_provider_id="qwen", escalation=None)
-    claude = SimpleNamespace(verifier_provider_id="claude-api", escalation=None)
-    attesting = GenerationCountGate("qualified_route", "none")
+    escalated = SimpleNamespace(verifier_provider_id="claude", escalation=object())
+    local = SimpleNamespace(verifier_provider_id="local", escalation=None)
+    claude = SimpleNamespace(verifier_provider_id="claude", escalation=None)
+    # A stored report of an old run spells the same provider ``claude-api`` (decision 456).
+    stored = SimpleNamespace(verifier_provider_id="claude-api", escalation=None)
+    attesting = GenerationCountGate("qualified_route", "none", attesting_providers=("local",))
 
     for gate in (PRIMARY_GATE, attesting):
         # A labelled escalation and a local report are never the primary arm's, whatever the gate.
@@ -845,6 +877,7 @@ def test_only_an_unescalated_claude_report_under_the_primary_gate_is_primary() -
         assert _unlabelled_claude(escalated, primary=False) is False  # type: ignore[arg-type]
         assert _unlabelled_claude(local, primary=False) is False  # type: ignore[arg-type]
     assert _primary_claude_report(claude, PRIMARY_GATE) is True  # type: ignore[arg-type]
+    assert _primary_claude_report(stored, PRIMARY_GATE) is True  # type: ignore[arg-type]
     assert _primary_claude_report(claude, attesting) is False  # type: ignore[arg-type]
 
 
@@ -864,12 +897,14 @@ async def test_a_hand_built_claude_verdict_without_the_primary_mark_is_refused(
 
 
 def test_the_production_gate_follows_the_profile_provider() -> None:
-    for provider, may_attest in (("claude-api", False), ("qwen", True)):
+    for provider, may_attest in (("claude", False), ("local", True)):
         raw = verifier_payload()
-        if provider == "qwen":
-            raw["verification"].update(provider_id="qwen", model_id="qwen35-2b")
+        if provider == "local":
+            raw["verification"].update(provider_id="local", model_id="qwen35-2b")
         resolved: ResolvedRuntimeSettings = resolve_runtime_settings(load(raw), ROOT)
-        assert generation_count_gate(resolved).verifier_may_attest is may_attest
+        gate = generation_count_gate(resolved)
+        assert gate.verifier_may_attest is may_attest
+        assert gate.primary_claude_arm is (provider == "claude")
 
 
 # --- A13, A14: concurrency and lifecycle ------------------------------------------------------
@@ -1006,7 +1041,7 @@ async def test_the_pipeline_writes_the_verifier_record_into_the_job_record(
 
     service, double, _store = make_service(tmp_path)
     document = {
-        "provider_id": "claude-api",
+        "provider_id": "claude",
         "model_id": MODEL,
         "route": VERIFIER_ROUTE_PRIMARY_CLOUD,
         "calls_dispatched": 1,
@@ -1039,10 +1074,10 @@ async def test_a_stage_with_no_record_leaves_the_key_out(tmp_path: Path) -> None
 
 def test_both_routes_always_write_the_same_seven_record_keys() -> None:
     local = LocalGenerationVerifierSource(  # type: ignore[arg-type]
-        object(), provider_id="qwen", model_id="qwen35-2b"
+        object(), provider_id="local", model_id="qwen35-2b"
     ).new_record()
     cloud = VerifierJobRecord(
-        "claude-api",
+        "claude",
         MODEL,
         VERIFIER_ROUTE_PRIMARY_CLOUD,
         "arm-x",
@@ -1130,7 +1165,8 @@ def test_the_tracked_overlay_pins_a_manifest_of_its_own_decision() -> None:
         assert json.loads(data)["authorizing_decision"] == arm["authorizing_decision"], path.name
         assert hashlib.sha256(data).hexdigest() == arm["job_manifest_sha256"], path.name
         checked += 1
-    assert checked == 2  # the arm overlay (412) and the verifier overlay (439)
+    # The arm overlay (412), the verifier overlay (439) and the measurement overlay (451).
+    assert checked == 3
 
 
 def test_claude_arm_verifier_source_from_settings_composes_the_tracked_overlay(
@@ -1145,7 +1181,7 @@ def test_claude_arm_verifier_source_from_settings_composes_the_tracked_overlay(
     assert isinstance(source, ClaudeArmGenerationVerifierSource)
     record = source.new_record().as_record()
     assert set(record) == RECORD_KEYS | {"ledger_calls"}
-    assert (record["provider_id"], record["model_id"]) == ("claude-api", MODEL)
+    assert (record["provider_id"], record["model_id"]) == ("claude", MODEL)
     assert (record["route"], record["arm_id"], record["window_decision"]) == (
         VERIFIER_ROUTE_PRIMARY_CLOUD,
         "haiku-verify-8gb-20261021",
@@ -1258,7 +1294,7 @@ def test_the_arm_and_claude_verifier_beside_the_correction_role_is_refused_at_lo
         load(raw)
 
     raw["claude"]["roles"]["verification"]["enabled"] = False
-    assert load(raw).verification.provider_id == "claude-api"
+    assert load(raw).verification.provider_id == "claude"
 
 
 def test_the_correction_role_beside_the_arm_is_refused_with_the_pipeline_off_too() -> None:
@@ -1273,7 +1309,7 @@ def test_the_correction_role_beside_the_arm_is_refused_with_the_pipeline_off_too
 def test_the_correction_role_with_claude_api_and_no_arm_still_loads() -> None:
     raw = overlay_payload(claude_verifier=False)
     raw["verification"].update(
-        provider_id="claude-api",
+        provider_id="claude",
         model_id=MODEL,
         protocol="observation_first_v1",
         timeout_seconds=raw["claude"]["request_timeout_seconds"],
@@ -1290,4 +1326,4 @@ def test_the_correction_role_with_claude_api_and_no_arm_still_loads() -> None:
     raw["merged_vlm"]["candidate_check"] = "structured_only"
     raw["generation_pipeline"]["enabled"] = False
 
-    assert load(raw).verification.provider_id == "claude-api"
+    assert load(raw).verification.provider_id == "claude"

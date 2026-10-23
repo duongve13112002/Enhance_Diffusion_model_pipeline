@@ -11,7 +11,8 @@
 schema_version: "0.5"
 profile: r3_gen_8gb_example
 verification:
-  provider_id: qwen
+  provider_id: local
+  attesting_providers: [local]
   model_id: qwen35-2b
   protocol: observation_first_v1
   timeout_seconds: 120.0
@@ -2092,6 +2093,7 @@ generation_pipeline:
       max_references_per_call: 2  # n * image_max_tokens + stage output must fit one slot
       max_image_pixels: 16777216  # per reference; above it the check is unavailable
       max_image_bytes: 16777216  # per reference; at most vision.max_image_bytes
+      reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused reply; 0 keeps the code only
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm
@@ -2588,6 +2590,7 @@ claude:
       repair_attempts: null
       job_manifest_path: null
       job_manifest_sha256: null
+      granted_roles: null
     disagreement_directory: ./runs/claude-provider/escalation-disagreements
 
 vlm:
@@ -2645,4 +2648,5 @@ merged_vlm:
   candidate_check: structured_only
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
+  reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
   concepts: null

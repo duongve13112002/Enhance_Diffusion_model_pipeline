@@ -12,6 +12,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from image_correction.safe_artifact_io import read_at_most
+from image_correction.wait_limits import bounded_wait
+
 from .dino_artifacts import DinoError, read_metadata
 from .dino_environment import dino_environment
 from .dino_identity import approved_dino_identity
@@ -102,7 +105,7 @@ def run_smoke(settings: DinoSettings, paths: ProjectPaths, args: argparse.Namesp
     inputs = []
     for path in image_paths:
         with path.open("rb") as handle:
-            raw = handle.read(settings.max_image_bytes + 1)
+            raw = read_at_most(handle, settings.max_image_bytes + 1)
         if len(raw) > settings.max_image_bytes or path.suffix.lower() not in media:
             raise DinoError("image_too_large")
         inputs.append(
@@ -128,7 +131,7 @@ def run_smoke(settings: DinoSettings, paths: ProjectPaths, args: argparse.Namesp
     driver = subprocess.run(
         ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
         capture_output=True,
-        timeout=settings.resource_probe_timeout_seconds,
+        timeout=bounded_wait(settings.resource_probe_timeout_seconds),
         check=True,
     ).stdout
     if len(driver) > 65_536:

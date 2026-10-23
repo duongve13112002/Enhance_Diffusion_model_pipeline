@@ -30,6 +30,7 @@ from image_correction.correction_jobs_api import (
 )
 from image_correction.deliverable_label import DeliverableLabel
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import bounded_wait
 from image_correction.wp8_contracts import WP8ContractError, load_strict_json
 
 # Protocol-bound reason codes the live harness writes into receipts and phase records.
@@ -188,7 +189,7 @@ class LoopbackHttpClient:
                     transport=self._factory(),
                     trust_env=False,
                     follow_redirects=False,
-                    timeout=httpx.Timeout(timeout_seconds),
+                    timeout=httpx.Timeout(bounded_wait(timeout_seconds)),
                 ) as client,
                 client.stream(
                     method,

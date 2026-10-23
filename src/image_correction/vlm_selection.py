@@ -20,11 +20,13 @@ from pydantic import (
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 
+from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
 from .model_artifacts import (
     APPROVED_LLAMA_CPP_REVISION,
     APPROVED_QWEN_MODEL_ID,
     APPROVED_VLM_GGUF_IDENTITIES,
 )
+from .vlm_served_identity import RUNTIME_SERVED_PROOFS, served_text_matches
 
 VlmRole = Literal["planner", "prompt_enhancer", "concept_cards"]
 # Protocol-bound role names; audit shares planner selection. The verification stage
@@ -113,7 +115,10 @@ class VlmProviderDescriptor(SelectionModel):
     def hashes(self) -> Self:
         import re
 
-        if not self.artifact_hashes or any(
+        # An empty table is structurally valid: a vLLM or SGLang model has no provable hash, so a
+        # served-model descriptor may declare none (``require_supported`` refuses an empty table
+        # on every registry path, which compares the exact registered hashes).
+        if any(
             not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", key)
             or not re.fullmatch(r"[0-9a-f]{64}", value)
             for key, value in self.artifact_hashes.items()
@@ -125,7 +130,56 @@ class VlmProviderDescriptor(SelectionModel):
     def digest(self) -> str:
         return identity_digest(self.model_dump(mode="json"))
 
+    def require_hash_table_declared(self, vision: Any) -> None:
+        """An empty hash table is a declared claim, allowed only beside a ``served_model`` block.
+
+        Every other path (the registry GGUF, and the registry-pinned safetensors connection that
+        never reaches ``require_supported``) binds the descriptor to exact SHA-256 values.
+        """
+
+        if not self.artifact_hashes and vision.served_model is None:
+            raise ValueError("VLM artifact hashes must be explicit SHA-256 identities")
+
+    def require_served_model(self, vision: Any) -> None:
+        """R2: a descriptor of a connection with a ``served_model`` block matches it field by field.
+
+        The id is compared byte-for-byte; nothing here proves the artifact (the block's
+        ``artifact_proof`` names how far the runtime can), it only refuses a descriptor that
+        claims another model, runtime, format, quantization, source or deployment.
+        """
+
+        expectation = vision.served_model
+        if (
+            vision.runtime not in RUNTIME_SERVED_PROOFS
+            or not RUNTIME_SERVED_PROOFS[vision.runtime].supports_served_model
+        ):
+            raise UnsupportedVlmSetupError("served_model_runtime_unsupported")
+        if not served_text_matches(
+            self.model_id, expectation.served_model_id
+        ) or not served_text_matches(self.model_id, vision.model_alias):
+            raise UnsupportedVlmSetupError("served_model_id_differs")
+        # ``family`` and ``variant`` are evidence labels with no registry entry to derive them
+        # from, so the block declares them and the descriptor must carry the same text.
+        if not served_text_matches(self.family, expectation.family) or not served_text_matches(
+            self.variant, expectation.variant
+        ):
+            raise UnsupportedVlmSetupError("served_model_label_differs")
+        if (
+            self.task != "vision_chat"
+            or self.runtime != vision.runtime
+            or self.runtime_revision != vision.runtime_revision
+            or self.endpoint_mode != vision.deployment_mode
+            or self.format != vision.required_weight_format
+            or self.quantization != vision.weight_quantization
+            or self.artifact_repository != vision.artifact_repository
+            or self.artifact_revision != vision.artifact_revision
+        ):
+            raise UnsupportedVlmSetupError("descriptor_connection_identity_mismatch")
+
     def require_supported(self, vision: Any) -> None:
+        if getattr(vision, "served_model", None) is not None:
+            self.require_served_model(vision)
+            return
         # Artifact-bound: only a registered model identity (model_artifacts registry) whose
         # family, variant, quantization, repository, revision and hashes all match.
         qualified = {
@@ -218,20 +272,26 @@ class PromptEnhancementSettings(SelectionModel):
     # configured role rewrites the prompt and the R-187 ledger check must pass.
     mode: EnhancementMode
     verify_caller_supplied: StrictBool
-    # Safety-bound ceilings: one rewrite call, one ledger-extraction call, no repair.
-    calls_per_request: StrictInt = Field(ge=1, le=1)
-    verification_calls_per_request: StrictInt = Field(ge=1, le=1)
+    # Capability-bound (protocol-bound in the le= inventory): the enhancer makes exactly one rewrite
+    # call and one ledger-extraction call and has no repair loop, so the declared budget cannot
+    # honestly be anything else. The bounds are the constants the call site uses
+    # (``contracts.ENHANCER_*_CALLS``). Not a user choice; the call budget the user sets is the
+    # ledger's.
+    calls_per_request: StrictInt = Field(ge=ENHANCER_REWRITE_CALLS, le=ENHANCER_REWRITE_CALLS)
+    verification_calls_per_request: StrictInt = Field(
+        ge=ENHANCER_LEDGER_CALLS, le=ENHANCER_LEDGER_CALLS
+    )
     # One call; the whole enhancement (all calls) must fit timeout_seconds.
-    call_timeout_seconds: StrictFloat = Field(gt=0, le=600)
-    timeout_seconds: StrictFloat = Field(gt=0, le=1800)
+    call_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Slack inside timeout_seconds beyond startup and the calls (cold-start jitter, scheduling).
     # Required when a generation profile enhances with the VLM (RuntimeSettings validates the
     # budget); absent in profiles that never use it, so their digests do not change.
     deadline_margin_seconds: StrictFloat | None = Field(
-        default=None, gt=0, le=600, exclude_if=lambda value: value is None
+        default=None, gt=0, exclude_if=lambda value: value is None, allow_inf_nan=False
     )
     # Completion budget of every call of the enhancer role, ledger extraction included.
-    max_output_tokens: StrictInt = Field(ge=1, le=65536)
+    max_output_tokens: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -418,7 +478,7 @@ def role_call_identity(resolved: Any, stage: str) -> dict[str, Any]:
         raise UnsupportedVlmSetupError("verifier_identity_not_owned_by_role_selection")
     selected = role_settings(resolved, stage)
     descriptor = selected.settings.vlm.descriptor(stage)
-    return {
+    identity: dict[str, Any] = {
         "identity_source": (
             "configured_external_expectation"
             if descriptor.endpoint_mode != "managed_local"
@@ -432,6 +492,28 @@ def role_call_identity(resolved: Any, stage: str) -> dict[str, Any]:
         ),
         "config_sha256": source_config_digest(selected),
     }
+    labels = served_proof_labels(selected.settings.require_vision(), descriptor)
+    if labels is not None:
+        # R2: the proof the evidence rests on is a named field, not only part of the connection.
+        identity["served_model_proof"] = labels
+    return identity
+
+
+def served_proof_labels(vision: Any, descriptor: VlmProviderDescriptor) -> dict[str, str] | None:
+    """Proof labels of a connection with a ``served_model`` block, or ``None`` without one.
+
+    No runtime proves a hash of a served model, so a hash table beside a block is only ever
+    ``declared``; ``none`` says the descriptor claims no hash. Without a block the registry
+    compares the exact hashes (managed artifacts by the supervisor manifest), so no label applies.
+    """
+
+    if vision.served_model is None:
+        return None
+    return {
+        "name_proof": vision.served_model.name_proof,
+        "artifact_proof": vision.served_model.artifact_proof,
+        "hash_proof": "declared" if descriptor.artifact_hashes else "none",
+    }
 
 
 def validate_role_call_identity(identity: Mapping[str, Any], *, model: str, runtime: str) -> None:
@@ -441,6 +523,8 @@ def validate_role_call_identity(identity: Mapping[str, Any], *, model: str, runt
     descriptor = VlmProviderDescriptor.model_validate(identity.get("descriptor"))
     connection = VisionSettings.model_validate(identity.get("connection"))
     descriptor.require_supported(connection)
+    if identity.get("served_model_proof") != served_proof_labels(connection, descriptor):
+        raise ValueError("VLM call identity is inconsistent")
     if (
         connection.model_alias != model
         or descriptor.runtime != runtime
@@ -464,10 +548,10 @@ def source_config_digest(resolved: Any) -> str:
 
 def configured_planner_identity(resolved: Any) -> tuple[str, str]:
     """Existing provider/model identities; registry keys and wire aliases are not corroboration."""
-    from .requirement_ledger import QWEN_PLANNER_PROVIDER_ID
+    from .requirement_ledger import LOCAL_PLANNER_PROVIDER_ID
 
     selected = role_settings(resolved, "planner")
-    return QWEN_PLANNER_PROVIDER_ID, selected.settings.vlm.descriptor("planner").model_id
+    return LOCAL_PLANNER_PROVIDER_ID, selected.settings.vlm.descriptor("planner").model_id
 
 
 def is_configured_planner_model(resolved: Any, model_id: str) -> bool:

@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
+from image_correction.wait_limits import milliseconds_to_seconds
+
 from .concurrency import (
     ConcurrencySnapshot,
     QualificationCheck,
@@ -96,7 +98,9 @@ class EditorServiceConcurrencyError(QualificationCheckError):
 
 
 class _EvidenceModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class ServiceCallerEvidence(_EvidenceModel):
@@ -113,7 +117,9 @@ class ServiceCallerEvidence(_EvidenceModel):
 
 
 class ServiceBatchEvidence(_EvidenceModel):
-    slot: StrictInt = Field(ge=0, le=1_023)
+    # The worker slot index of the deployed service (its worker count is a profile value), so
+    # the record carries no topology ceiling (decision 315).
+    slot: StrictInt = Field(ge=0)
     request_ids: tuple[str, ...] = Field(min_length=1, max_length=8)
     started_monotonic: StrictFloat = Field(ge=0)
     ended_monotonic: StrictFloat = Field(ge=0)
@@ -151,14 +157,14 @@ class ServiceCandidateEvidence(_EvidenceModel):
     candidate_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     candidate_byte_count: StrictInt = Field(ge=1)
     media_type: Literal["image/png"]
-    width: StrictInt = Field(ge=1, le=32_768)
-    height: StrictInt = Field(ge=1, le=32_768)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
     output_file: str = Field(pattern=r"^candidate-service-[a-z-]+\.png$")
     raw_candidate_retained: Literal[True]
 
 
 class ServiceWorkerCleanupEvidence(_EvidenceModel):
-    slot: StrictInt = Field(ge=0, le=1_023)
+    slot: StrictInt = Field(ge=0)
     generation: StrictInt = Field(ge=1)
     generations_reaped: StrictInt = Field(ge=1)
     compute_child_alive: Literal[False]
@@ -519,7 +525,7 @@ def run_sdxl_editor_service_concurrency_smoke(
         )
         callers.extend(happy_callers)
         results.update(happy_results)
-        short_timeout = max(0.001, local.batch_window_milliseconds / 4_000)
+        short_timeout = max(0.001, milliseconds_to_seconds(local.batch_window_milliseconds) / 4)
         isolated_callers, isolated_results = _run_callers(
             service,
             (

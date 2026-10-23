@@ -59,6 +59,13 @@ from image_correction.json_depth import (
 )
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError, publish_no_clobber
+from image_correction.wait_limits import (
+    SQLITE_COUNT_LIMIT_MAX,
+    bounded_int32,
+    bounded_offset,
+    bounded_wait,
+    milliseconds_to_seconds,
+)
 
 if TYPE_CHECKING:
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
@@ -375,15 +382,13 @@ class CorrectionStoreLimits(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
+    busy_timeout_ms: StrictInt = Field(gt=0)
     # Configurable defaults for injected stores; deployment profiles declare both.
-    handoff_max_attempts: StrictInt = Field(default=3, ge=1, le=100)
-    handoff_retry_backoff_seconds: StrictFloat = Field(
-        default=0.05, gt=0.0, le=60.0, allow_inf_nan=False
-    )
-    max_transaction_records: StrictInt = Field(gt=0, le=10_000)
-    max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
-    retention_seconds: StrictInt = Field(ge=0, le=315_360_000)
+    handoff_max_attempts: StrictInt = Field(default=3, ge=1)
+    handoff_retry_backoff_seconds: StrictFloat = Field(default=0.05, gt=0.0, allow_inf_nan=False)
+    max_transaction_records: StrictInt = Field(gt=0)
+    max_recovery_jobs: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
+    retention_seconds: StrictInt = Field(ge=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2637,8 +2642,10 @@ class CorrectionJobStore:
             or deadline
             > issuer.auto_reference_now()
             + timedelta(
-                seconds=grant.settings.use_lease_ttl_seconds
-                - grant.settings.expiry_safety_margin_seconds
+                seconds=bounded_offset(
+                    grant.settings.use_lease_ttl_seconds
+                    - grant.settings.expiry_safety_margin_seconds
+                )
             )
         ):
             raise AutoReferenceRevokedError("automatic reference lease mint binding differs")
@@ -3983,7 +3990,7 @@ class CorrectionJobStore:
         evaluated_at = datetime.now(UTC) if now is None else _validate_time(now, "now")
         if self._limits.retention_seconds == 0:
             return ()
-        cutoff = evaluated_at - timedelta(seconds=self._limits.retention_seconds)
+        cutoff = evaluated_at - timedelta(seconds=bounded_offset(self._limits.retention_seconds))
         terminal = tuple(state.value for state in CorrectionJobState if state.is_terminal)
         placeholders = ",".join("?" for _ in terminal)
         with self._connection() as connection:
@@ -4018,7 +4025,7 @@ class CorrectionJobStore:
         try:
             connection = sqlite3.connect(
                 database_path,
-                timeout=timeout_ms / 1000.0,
+                timeout=bounded_wait(milliseconds_to_seconds(timeout_ms)),
                 isolation_level=None,
             )
         except (OSError, sqlite3.Error) as error:
@@ -4027,7 +4034,7 @@ class CorrectionJobStore:
             ) from error
         try:
             self._validate_open_database(connection, pre_connect=pre_connect)
-            connection.execute(f"PRAGMA busy_timeout = {timeout_ms}")
+            connection.execute(f"PRAGMA busy_timeout = {bounded_int32(timeout_ms)}")
             connection.execute("PRAGMA foreign_keys = ON")
             yield connection
             self._validate_open_database(connection, pre_connect=None)

@@ -10,6 +10,7 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Annotated, Any, ClassVar, Final, Literal, Self, cast
@@ -32,19 +33,29 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX
+
+from .call_limits import (
+    CALL_LIMIT_KEYS,
+    CALL_LIMIT_MAPPING_KEYS,
+    UNLIMITED_WORDS,
+    CallLimit,
+    admits,
+    fits_within,
+)
 from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
-    ARM_ROLE_WINDOWS,
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_PROVIDER_ID,
     ClaudeSettings,
 )
-from .contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, Sha256Digest
+from .contracts import (
+    CONCEPT_SELECTION_REPAIR_CALLS,
+    PLANNER_ATTEMPT_PROTOCOL_LIMIT,
+    Sha256Digest,
+)
 from .deterministic_composite import (
-    MAX_INNER_FEATHER_PX,
-    MAX_MASK_DILATION_PX,
     MAX_PNG_COMPRESS_LEVEL,
-    MAX_ROUTE_RESOLUTION,
     MIN_ROUTE_RESOLUTION,
 )
 from .embedding_families import approved_identity as approved_embedding_identity
@@ -74,9 +85,6 @@ from .generation_registry import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
 )
 from .generation_registry import (
-    GEMINI_FLASH_LITE_MAX_INPUT_IMAGES as GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
-)
-from .generation_registry import (
     LEGACY_GENERATION_MESSAGE,
     GeminiGeneratorSettings,
     GeneratorSettings,
@@ -104,8 +112,14 @@ from .knowledge_text_projection import (
     TextProjection,
     validate_lexical_column_weights,
 )
-from .language_tables import configure_language_data_root_if_present
-from .model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
+from .language_tables import (
+    active_keyword_gate_tables,
+    configure_language_data_root_if_present,
+    language_data_root_configured,
+)
+from .language_tag import LanguageTag
+from .method_registry import DenseBackend, DiagnosticProvider, FusionAlgorithm, LexicalBackend
+from .model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
@@ -126,22 +140,17 @@ from .qwen_prompt_contract import (
     require_supported_condition_transport,
     require_supported_qwen_prompt_mapping,
 )
-from .reference_generation import (
-    REFERENCE_IMAGE_PIXELS_LIMIT,
-    REFERENCE_TOTAL_PIXELS_LIMIT,
-    REFERENCE_WIRE_MAX_IMAGES,
-)
+from .reference_generation import REFERENCE_WIRE_MAX_IMAGES
 from .resource_admission import check_warm_binding
 from .resource_envelope import GIB_BYTES
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
 from .rights_classes import RightsClassUse, parse_rights_class_uses
-from .sam3_contracts import SamProvenance
+from .sam3_contracts import SAM_REQUEST_MAX_QUERIES, SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
+from .verifier_attestation import verifier_provider_rule
 from .vlm_evidence import (
-    MAX_EVIDENCE_RECORDS,
-    MAX_RETENTION_SECONDS,
     EvidenceWriteFailurePolicy,
 )
 from .vlm_identity import (
@@ -152,6 +161,14 @@ from .vlm_identity import (
     expected_server_quantization_arguments,
 )
 from .vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
+from .vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_LOCAL,
+    UNKNOWN_ATTESTER_CODE,
+    attesting_provider_ids,
+    profile_provider_id,
+    resolve_pinned_window_ids,
+)
 from .vlm_runtime import (
     MAX_SEED,
     MAX_TOP_K,
@@ -169,20 +186,29 @@ from .vlm_selection import (
     VlmSelectionSettings,
     require_vision_registry_identity,
 )
+from .vlm_served_identity import (
+    IDENTITY_MISMATCH_CODE,
+    ServedModelExpectation,
+    served_text_matches,
+)
+from .wait_limits import INT32_MAX, UINT32_MAX
 
 MAX_CONFIG_BYTES = 262_144
 # Safety-bound: cap YAML container nesting, including paths through aliases,
 # before recursive composition/construction; JSON guards do not protect YAML.
 MAX_CONFIG_DEPTH = 64
-# Safety-bound maximum for configured correction execution deadlines. Keep the
-# existing profile ceiling and share it with the API; defaults remain profile-owned.
-MAX_CORRECTION_JOB_TIMEOUT_SECONDS = 86_400.0
+# Protocol-bound YAML 1.1 core tags the call-limit spelling rule reads off a scalar node.
+_YAML_STR_TAG = "tag:yaml.org,2002:str"
+_YAML_NULL_TAG = "tag:yaml.org,2002:null"
 # Safety-bound: the only (Git-ignored) profile location that may enable the paid
 # VLM diagnostic arm (R2 WP9).
 _VLM_DIAGNOSTIC_PROFILE_DIRECTORY = "configs/evaluation"
 # Vision keys added after profiles were written (R2 WP12-A2); absent means null. The warm
 # footprint is null unless the execution warm pool is on, and then it is required.
-_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint"})
+_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization", "warm_footprint", "served_model"})
+# Parser-bound: the declared shape of a served model's source (owner/name, 40-hex revision).
+_DECLARED_REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+_DECLARED_REVISION = re.compile(r"[0-9a-f]{40}")
 # Safety-bound (section 6): the digest/CLI record of offline loading, read by
 # generation_listener_digest and the SAM 3 bootstrap in cli. Evidence that bound the former
 # profile keys records these values. The loaders do not read it: each hard-wires
@@ -407,23 +433,6 @@ def validate_weellm_runtime_label(value: str, *, label: str) -> None:
         raise ValueError(f"{label} names a WeeLLM build other than the approved {approved}")
 
 
-# Parser-bound schema limits for any managed editor source canvas. They bound how
-# large a configured envelope or qualification report may be parsed; they are not a
-# qualified capability. A FLUX route is further bounded by its base qualification
-# evidence (``flux2_smoke.validate_flux2_qualification_report``). R2 WP5 measured that
-# the pinned Diffusers FLUX.2 Klein inpaint pipeline keeps a list-of-PIL source at its
-# own geometry (its 1024 * 1024 pre-resize branch only applies to a single image), so
-# no 1 MP artifact ceiling applies to the adapter's call path (N032).
-EDITOR_SOURCE_MAX_SIDE_LIMIT = 8_192
-EDITOR_SOURCE_MAX_PIXELS_LIMIT = 67_108_864
-# Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 seconds, so a
-# SAM worker startup budget plus its inference deadline must fit that wire bound.
-SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS = 600.0
-# Bound for one editor startup plus inference budget; the external editor client and
-# the process adapters accept at most 3600 seconds (protocol-bound).
-EDITOR_END_TO_END_LIMIT_SECONDS = 3_600.0
-
-
 class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
     """Reject duplicates before schema validation, including mappings used by aliases."""
 
@@ -517,8 +526,71 @@ class UniqueKeySafeLoader(yaml.SafeLoader):  # type: ignore[misc]
             raise yaml.constructor.ConstructorError(
                 None, None, "duplicate or conflicting configuration key", node.start_mark
             )
+        limit_scalars = self._call_limit_scalars(node)
         result: dict[Any, Any] = super().construct_mapping(node, deep=deep)
+        # An explicit ``None`` is no limit; PyYAML reads it as the text "None", mapped here.
+        result.update(limit_scalars)
         return result
+
+    @staticmethod
+    def _call_limit_scalars(node: Any) -> dict[str, None]:
+        """Apply the call-limit spelling rule (decisions 457, 461) to one mapping node.
+
+        Under a key of ``CALL_LIMIT_KEYS``, or below a key of ``CALL_LIMIT_MAPPING_KEYS``: an empty
+        value and ``~`` are refused (a forgotten value is not "no limit"); ``null`` and ``None`` in
+        any case, written plain, mean no limit. A quoted ``"None"`` stays text and an integer
+        stays for the model to judge. Returns the keys that were an explicit ``None`` text.
+        """
+
+        under_limit_mapping = bool(getattr(node, "_call_limit_children", False))
+        unlimited: dict[str, None] = {}
+        for key_node, value_node in node.value:
+            if (
+                not isinstance(key_node, yaml.ScalarNode)
+                or key_node.tag != _YAML_STR_TAG
+                or not isinstance(key_node.value, str)
+            ):
+                continue
+            name = key_node.value
+            if name in CALL_LIMIT_MAPPING_KEYS and isinstance(value_node, yaml.MappingNode):
+                value_node._call_limit_children = True
+            if not (under_limit_mapping or name in CALL_LIMIT_KEYS) or not isinstance(
+                value_node, yaml.ScalarNode
+            ):
+                continue
+            text = str(value_node.value)
+            if value_node.tag == _YAML_NULL_TAG:
+                if text.casefold() not in UNLIMITED_WORDS:
+                    raise yaml.constructor.ConstructorError(
+                        None,
+                        None,
+                        f"call limit {name!r} is empty or ~; write null or None for no limit",
+                        value_node.start_mark,
+                    )
+            elif (
+                value_node.tag == _YAML_STR_TAG
+                and value_node.style is None
+                and text.casefold() in UNLIMITED_WORDS
+            ):
+                unlimited[name] = None
+        return unlimited
+
+
+def load_profile_yaml(text: str) -> Any:
+    """Parse the text of a runtime profile or overlay with the strict profile loader.
+
+    Every reader that loads profile data to merge, re-dump or re-validate it goes through here, not
+    ``yaml.safe_load``: a plain safe load reads an empty call limit as ``null`` and a re-dump then
+    writes that as "no limit" (decisions 457, 461). Raises ``yaml.YAMLError`` like the loader.
+    """
+
+    # Depth is bounded by the loader itself: ``UniqueKeySafeLoader`` refuses nesting (physical or
+    # through aliases) beyond MAX_CONFIG_DEPTH and any alias cycle before a constructor runs.
+    return yaml.load(text, Loader=UniqueKeySafeLoader)
+
+
+# A float that refuses NaN and infinity, for tuple elements that cannot carry ``Field`` directly.
+_FiniteFloat = Annotated[StrictFloat, Field(allow_inf_nan=False)]
 
 
 class ConfigurationError(ValueError):
@@ -528,7 +600,9 @@ class ConfigurationError(ValueError):
 class FrozenConfigModel(BaseModel):
     """Base class for immutable configuration with strict unknown-field handling."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
 
 # Protocol-bound listener vocabulary (R2 WP12-A1). Loopback binds may stay plain HTTP
@@ -671,7 +745,7 @@ class GpuSharingSettings(FrozenConfigModel):
 
     mode: Literal["dedicated", "host_lease", "budgeted"]
     lease_directory: str = Field(min_length=1, max_length=512)
-    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0)
+    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
     host_service_set: str | None = Field(min_length=1, max_length=512)
 
     @model_validator(mode="after")
@@ -724,7 +798,7 @@ class GpuLeaseSettings(FrozenConfigModel):
     """
 
     lease_directory: str = Field(min_length=1, max_length=512)
-    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0)
+    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
     host_service_set: str | None = Field(min_length=1, max_length=512)
 
 
@@ -808,7 +882,7 @@ class WarmPoolSettings(FrozenConfigModel):
     vram_budget_bytes: StrictInt | None = Field(ge=1)
     cpu_threads_budget: StrictInt = Field(ge=1)
     shared_gpu_residency: Literal["refuse", "allow"]
-    contention_poll_seconds: StrictFloat | None = Field(gt=0.0)
+    contention_poll_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_contention_poll(self) -> WarmPoolSettings:
@@ -926,8 +1000,8 @@ class ManagedServiceApiSettings(FrozenConfigModel):
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    server_backlog: StrictInt = Field(ge=16, le=65_535)
-    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
+    server_backlog: StrictInt = Field(ge=16)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1)
     graceful_shutdown_seconds: StrictInt = Field(ge=1)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
@@ -1003,10 +1077,10 @@ class ModelSetupSettings(FrozenConfigModel):
     # Age after which an artifact-bootstrap lock whose owner stopped heartbeating may be
     # taken over (crash recovery). A live owner refreshes the lock and fails closed
     # before this age, so the value trades crash-recovery latency only (R2 WP12-A1).
-    bootstrap_stale_lock_seconds: StrictFloat = Field(ge=1.0, le=86_400.0)
+    bootstrap_stale_lock_seconds: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     # QA P3-9: how long one acquisition waits for another holder of the same artifact
     # lock before failing closed. Explicit in every profile that declares model_setup.
-    bootstrap_lock_timeout_seconds: StrictFloat = Field(gt=0.0, le=86_400.0)
+    bootstrap_lock_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def download_requires_network_permission(self) -> ModelSetupSettings:
@@ -1050,15 +1124,19 @@ class VisionStageOverrides(FrozenConfigModel):
     """
 
     thinking: StrictBool | None = None
-    thinking_budget_tokens: StrictInt | None = Field(default=None, ge=1, le=65_536)
-    max_output_tokens: StrictInt | None = Field(default=None, ge=1, le=65_536)
+    thinking_budget_tokens: StrictInt | None = Field(default=None, ge=1)
+    max_output_tokens: StrictInt | None = Field(default=None, ge=1)
     sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
     sampling_top_p: StrictFloat | None = Field(default=None, gt=0.0, le=1.0)
+    # Protocol-bound: ``MAX_TOP_K`` is the llama.cpp ``int32_t`` wire width (vlm_runtime).
     sampling_top_k: StrictInt | None = Field(default=None, ge=0, le=MAX_TOP_K)
     sampling_min_p: StrictFloat | None = Field(default=None, ge=0.0, le=1.0)
     sampling_presence_penalty: StrictFloat | None = Field(default=None, ge=-2.0, le=2.0)
     sampling_frequency_penalty: StrictFloat | None = Field(default=None, ge=-2.0, le=2.0)
-    sampling_repetition_penalty: StrictFloat | None = Field(default=None, gt=0.0, le=2.0)
+    sampling_repetition_penalty: StrictFloat | None = Field(
+        default=None, gt=0.0, allow_inf_nan=False
+    )
+    # Protocol-bound: the seed range valid on all three runtimes (``vlm_runtime.MAX_SEED``).
     sampling_seed: StrictInt | None = Field(default=None, ge=0, le=MAX_SEED)
     sampling_stop: tuple[str, ...] | None = None
 
@@ -1106,8 +1184,8 @@ class VisionReasoningEvidenceSettings(FrozenConfigModel):
     # decision 26); every other tracked profile uses ``fail``.
     on_write_failure: EvidenceWriteFailurePolicy
     # Oldest-first pruning bounds inside ``output_directory`` only.
-    retention_seconds: StrictInt = Field(ge=1, le=MAX_RETENTION_SECONDS)
-    max_records: StrictInt = Field(ge=1, le=MAX_EVIDENCE_RECORDS)
+    retention_seconds: StrictInt = Field(ge=1)
+    max_records: StrictInt = Field(ge=1)
 
     @field_validator("output_directory")
     @classmethod
@@ -1140,28 +1218,28 @@ class VisionServiceSettings(FrozenConfigModel):
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    server_backlog: StrictInt = Field(ge=16, le=65_535)
-    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
+    server_backlog: StrictInt = Field(ge=16)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1)
     graceful_shutdown_seconds: StrictInt = Field(ge=1)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
-    max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
+    max_concurrent_requests: StrictInt = Field(ge=1)
     # QA P3-10: uvicorn ``limit_concurrency``. Open connections (authenticated or not,
     # idle keep-alive included) beyond it get uvicorn's 503; below it an admission-full
     # gateway answers 429 ``overloaded``.
-    max_open_connections: StrictInt = Field(ge=2, le=65_535)
-    max_request_bytes: StrictInt = Field(ge=1_024, le=1_073_741_824)
-    max_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    max_open_connections: StrictInt = Field(ge=2)
+    max_request_bytes: StrictInt = Field(ge=1_024)
+    max_response_bytes: StrictInt = Field(ge=1_024)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # QA round 2: request-shape caps enforced before any replica sees a byte. The
     # visual verifier sends at most 66 images; the upper bounds are parser limits.
-    max_images_per_request: StrictInt = Field(ge=1, le=1_024)
+    max_images_per_request: StrictInt = Field(ge=1)
     # Pixel bound for the lazy header check of every inline image (magic bytes).
-    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
+    max_image_pixels: StrictInt = Field(ge=1)
     # ``response_format.json_schema`` bounds: compact UTF-8 bytes of the whole object
     # and container nesting of ``schema`` (the schema root counts as depth 1).
-    max_json_schema_bytes: StrictInt = Field(ge=1_024, le=1_073_741_824)
+    max_json_schema_bytes: StrictInt = Field(ge=1_024)
     max_json_schema_depth: StrictInt = Field(ge=2, le=64)
 
     @field_validator("service_id")
@@ -1264,108 +1342,109 @@ class VisionBackendSettings(FrozenConfigModel):
 
 
 class VisionSettings(FrozenConfigModel):
+    """Every field except the optional keys (``_OPTIONAL_VISION_KEYS``) is a required profile value.
+
+    ``provider`` and ``protocol`` keep their single-value defaults here: owned by vlmn R3 (P4),
+    not classified as final by the config cleanup.
+    """
+
     provider: Literal["openai_compatible"] = "openai_compatible"
     protocol: Literal["openai_chat_completions"] = "openai_chat_completions"
     # Chat runtime identity; its request fields come only from the N030 adapter table.
     runtime: VlmRuntime
     # ``attached`` (S5): the gateway fronts a vLLM or SGLang server an operator started on
     # loopback; it owns no process and no artifact (``vlm_backend.py``).
-    deployment_mode: Literal["managed_local", "external", "attached"] = "managed_local"
+    deployment_mode: Literal["managed_local", "external", "attached"]
     # R3-SERVICE-RESOURCES S3: the replicas of the VLM service (``base_url`` is an input alias
     # for one URL). A managed-local deployment is one process, so exactly one endpoint.
     endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
     dispatch: DispatchSettings
-    allow_remote_endpoint: StrictBool = False
-    service_api_key_file: str | None = None
+    allow_remote_endpoint: StrictBool
+    service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
     tls_ca_bundle_file: str | None
-    # Artifact-bound default: the approved Qwen VLM's wire alias is its application id.
-    model_alias: str = APPROVED_QWEN_MODEL_ID
+    # The wire alias of the served model, a profile value; its identity is checked against the
+    # registry or the ``served_model`` expectation (``validate_weight_identity``).
+    model_alias: str
     # Weight identity per runtime (R2 WP12-A2 decisions 31-33; ``vlm_identity.py``):
     # llama.cpp serves the 2-bit GGUF; vLLM and SGLang serve the pinned BF16 safetensors
     # identity, optionally with online FP8 (``weight_quantization``) on that server.
-    required_weight_format: Literal["gguf", "safetensors"] = "gguf"
-    required_quantization_bits: Literal[2, 16] = 2
-    quantization_variant: str | None = "UD-Q2_K_XL"
+    required_weight_format: Literal["gguf", "safetensors"]
+    required_quantization_bits: Literal[2, 16]
+    quantization_variant: str | None
     # Optional key: absent means null, the only valid value for llama.cpp.
     weight_quantization: Literal["none", "fp8"] | None = None
-    artifact_repository: str | None = "unsloth/Qwen3.5-2B-GGUF"
-    artifact_revision: str | None = "f6d5376be1edb4d416d56da11e5397a961aca8ae"
-    gguf_filename: str | None = "Qwen3.5-2B-UD-Q2_K_XL.gguf"
-    gguf_sha256: str | None = "dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb"
-    mmproj_filename: str | None = "mmproj-F16.gguf"
-    mmproj_sha256: str | None = "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7"
-    artifact_manifest_path: str | None = "./models/qwen35-2b/.artifact-manifest.json"
-    gguf_model_path: str | None = "./models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf"
-    mmproj_path: str | None = "./models/qwen35-2b/mmproj-F16.gguf"
-    runtime_os: Literal["windows", "linux"] | None = "windows"
-    runtime_architecture: Literal["x86_64", "aarch64"] | None = "x86_64"
-    runtime_accelerator: Literal["cpu", "cuda", "rocm", "vulkan"] | None = "cuda"
-    runtime_distribution: Literal["release_archive", "source_build"] | None = "release_archive"
-    runtime_release: str | None = "b10883"
-    runtime_revision: str | None = "91f6a6cf361385700bbe15981f0f39909df77498"
-    runtime_artifact_manifest_path: str | None = (
-        "./configs/artifacts/llama-b10883-windows-x86_64-cuda13.json"
-    )
-    runtime_executable_path: str | None = (
-        "./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe"
-    )
+    artifact_repository: str | None
+    artifact_revision: str | None
+    gguf_filename: str | None
+    gguf_sha256: str | None
+    mmproj_filename: str | None
+    mmproj_sha256: str | None
+    artifact_manifest_path: str | None
+    gguf_model_path: str | None
+    mmproj_path: str | None
+    runtime_os: Literal["windows", "linux"] | None
+    runtime_architecture: Literal["x86_64", "aarch64"] | None
+    runtime_accelerator: Literal["cpu", "cuda", "rocm", "vulkan"] | None
+    runtime_distribution: Literal["release_archive", "source_build"] | None
+    runtime_release: str | None
+    runtime_revision: str | None
+    runtime_artifact_manifest_path: str | None
+    runtime_executable_path: str | None
     # Managed llama.cpp launch defaults (``--reasoning``/``--reasoning-budget``). They
     # only apply to a request that omits its own thinking fields, which this client
     # never does; they are kept distinct from the per-request ``thinking`` below.
     server_reasoning: StrictBool | None
-    server_reasoning_budget_tokens: StrictInt | None = Field(ge=0, le=65_536)
+    server_reasoning_budget_tokens: StrictInt | None = Field(ge=0)
     # Per-request settings, mapped by the runtime adapter (``vlm_runtime.py``).
     thinking: StrictBool
-    thinking_budget_tokens: StrictInt | None = Field(ge=1, le=65_536)
+    thinking_budget_tokens: StrictInt | None = Field(ge=1)
     structured_output: Literal["json_schema", "json_object"]
     # Artifact-bound ceiling (B3 R11): ``qwen35.context_length`` of the pinned GGUF header is
     # 262144, the trained context of the only approved VLM identity.
-    context_size: StrictInt | None = Field(default=16_384, ge=1_024, le=262_144)
-    max_output_tokens: StrictInt = Field(ge=1, le=65_536)
+    context_size: StrictInt | None = Field(ge=1_024)
+    max_output_tokens: StrictInt = Field(ge=1)
     sampling_temperature: StrictFloat = Field(ge=0.0, le=2.0)
     sampling_top_p: StrictFloat = Field(gt=0.0, le=1.0)
+    # Protocol-bound: ``MAX_TOP_K`` is the llama.cpp ``int32_t`` wire width (vlm_runtime).
     sampling_top_k: StrictInt | None = Field(ge=0, le=MAX_TOP_K)
     sampling_min_p: StrictFloat | None = Field(ge=0.0, le=1.0)
     sampling_presence_penalty: StrictFloat = Field(ge=-2.0, le=2.0)
     sampling_frequency_penalty: StrictFloat = Field(ge=-2.0, le=2.0)
-    sampling_repetition_penalty: StrictFloat | None = Field(gt=0.0, le=2.0)
+    sampling_repetition_penalty: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
+    # Protocol-bound: the seed range valid on all three runtimes (``vlm_runtime.MAX_SEED``).
     sampling_seed: StrictInt | None = Field(ge=0, le=MAX_SEED)
     sampling_stop: tuple[str, ...]
     stage_overrides: VisionStageOverrideSet
     reasoning_evidence: VisionReasoningEvidenceSettings
-    max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
-    max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
-    max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=536_870_912)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+    max_total_image_bytes: StrictInt = Field(ge=1)
     # The bound every wire image is fitted to before it is sent (run 439); required.
     image_transfer: ImageTransferSettings
-    image_min_tokens: StrictInt | None = Field(default=1_024, ge=1, le=16_384)
-    image_max_tokens: StrictInt | None = Field(default=1_024, ge=1, le=16_384)
+    image_min_tokens: StrictInt | None = Field(ge=1)
+    image_max_tokens: StrictInt | None = Field(ge=1)
     # User timeouts: a finite positive floor, no source ceiling (decision 315).
-    request_timeout_seconds: StrictFloat = Field(default=120.0, gt=0, allow_inf_nan=False)
-    startup_timeout_seconds: StrictFloat | None = Field(default=180.0, gt=0, allow_inf_nan=False)
-    shutdown_timeout_seconds: StrictFloat | None = Field(default=10.0, gt=0, allow_inf_nan=False)
-    readiness_poll_interval_seconds: StrictFloat | None = Field(
-        default=0.1, gt=0, allow_inf_nan=False
-    )
-    readiness_probe_timeout_seconds: StrictFloat | None = Field(
-        default=2.0, gt=0, allow_inf_nan=False
-    )
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    startup_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    shutdown_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    readiness_poll_interval_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    readiness_probe_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
     # Decision 369 (Q3): the OpenAI SDK's ``max_retries`` for every VLM request (openai 3.13.0
     # retries timeouts, connection errors, 408/409/429/5xx and ``x-should-retry``; each attempt
     # gets the full request timeout). Required; committed profiles state 0 (no retry).
     transport_retries: StrictInt = Field(ge=0)
     # Concurrent sequences per engine. A managed llama-server needs 2..16 slots (checked in
     # ``validate_deployment_and_artifacts``); an attached server declares its own count.
-    server_parallel_slots: StrictInt | None = Field(default=2, ge=1)
+    server_parallel_slots: StrictInt | None = Field(ge=1)
     # llama.cpp offloads at most the model's layers, so a larger value means "all" (no ceiling).
-    server_gpu_layers: StrictInt | None = Field(default=99, ge=0)
-    server_strategy: Literal["replicated", "sharded"] | None = None
-    server_split_mode: Literal["none", "layer", "row", "tensor"] | None = None
-    server_tensor_split: tuple[StrictFloat, ...] | None = None
-    server_main_gpu: StrictInt | None = Field(default=None, ge=0, le=255)
-    server_failure_cooldown_seconds: StrictFloat | None = Field(gt=0, le=60)
-    mmproj_offload: StrictBool | None = True
+    server_gpu_layers: StrictInt | None = Field(ge=0)
+    server_strategy: Literal["replicated", "sharded"] | None
+    server_split_mode: Literal["none", "layer", "row", "tensor"] | None
+    server_tensor_split: tuple[StrictFloat, ...] | None
+    server_main_gpu: StrictInt | None = Field(ge=0, le=INT32_MAX)
+    server_failure_cooldown_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    mmproj_offload: StrictBool | None
     # B3 (decisions 364, 366): device, GPU ids (one llama-server replica per id, or one
     # sharded process over all of them, ``--device CUDA<id>``), ``--threads``, the
     # per-process VRAM budget and reserve, RAM, share, cap and lifecycle; null for an external
@@ -1376,7 +1455,7 @@ class VisionSettings(FrozenConfigModel):
     resources: ResourceSettings | None
     gpu_lease: GpuLeaseSettings | None
     # Deadline of the bounded host-memory and nvidia-smi probe behind that sizing check.
-    resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
     # S5: the declared sizing of an attached server; null for managed llama.cpp and external.
     backend: VisionBackendSettings | None
     # R2 WP12-A1: the optional authenticated gateway used by ``vlm-serve``.
@@ -1384,6 +1463,12 @@ class VisionSettings(FrozenConfigModel):
     # Footprint of one managed replica for the execution warm pool (decision 320(2)); the
     # runtime profile requires it exactly when ``execution.allow_warm_pool`` is on.
     warm_footprint: WarmFootprintSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # R3-VLM-NEUTRAL R2: the admin's pinned expectation of a vLLM or SGLang model. Absent means
+    # the registry rule (the one registered Qwen3.5-2B identity); present, every field of the
+    # block is required. Omitted from the dump while absent so existing profiles keep their digest.
+    served_model: ServedModelExpectation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -1453,6 +1538,9 @@ class VisionSettings(FrozenConfigModel):
     def validate_weight_identity(self) -> VisionSettings:
         """Bind each runtime to the one Qwen3.5-2B identity it can serve (N038)."""
 
+        if self.served_model is not None:
+            # First: a llama.cpp or managed block must be refused before the GGUF branch returns.
+            self.served_model.require_fits(self.runtime, self.deployment_mode)
         expected_format = RUNTIME_WEIGHT_FORMAT[self.runtime]
         if self.required_weight_format != expected_format:
             if self.runtime == "llama_cpp":
@@ -1471,11 +1559,41 @@ class VisionSettings(FrozenConfigModel):
             raise ValueError(f"{self.runtime} requires an explicit weight_quantization")
         if self.quantization_variant is not None:
             raise ValueError("the safetensors identity has no GGUF quantization variant")
+        if self.served_model is not None:
+            return self._validate_served_model()
         if (
             self.artifact_repository != QWEN35_2B_SAFETENSORS_REPOSITORY
             or self.artifact_revision != QWEN35_2B_SAFETENSORS_REVISION
         ):
             raise ValueError("the safetensors identity must name the pinned repository revision")
+        return self
+
+    def _validate_served_model(self) -> VisionSettings:
+        """R3-VLM-NEUTRAL R2: the admin pins the served model instead of the 2B registry entry.
+
+        The repository and revision are the admin's declared claim (the runtime cannot prove
+        them; ``served_model.artifact_proof`` says so); they must still be present and well-formed.
+        """
+
+        expectation = self.served_model
+        assert expectation is not None
+        if not served_text_matches(expectation.served_model_id, self.model_alias):
+            raise ValueError(
+                f"{IDENTITY_MISMATCH_CODE}: vision.model_alias must equal "
+                "vision.served_model.served_model_id exactly"
+            )
+        if self.artifact_repository is None or not _DECLARED_REPOSITORY.fullmatch(
+            self.artifact_repository
+        ):
+            raise ValueError(
+                "vision.served_model needs a declared artifact_repository of the form owner/name"
+            )
+        if self.artifact_revision is None or not _DECLARED_REVISION.fullmatch(
+            self.artifact_revision
+        ):
+            raise ValueError(
+                "vision.served_model needs a declared artifact_revision of 40 lowercase hex digits"
+            )
         return self
 
     def expected_server_arguments(self) -> tuple[str, ...]:
@@ -1984,23 +2102,25 @@ class SegmentationSettings(FrozenConfigModel):
     instance_threshold: StrictFloat = Field(ge=0, le=1)
     mask_threshold: StrictFloat = Field(ge=0, le=1)
     reuse_vision_features: StrictBool
-    max_queries_per_request: StrictInt = Field(ge=1, le=128)
-    max_query_bytes: StrictInt = Field(ge=1, le=65_536)
-    max_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
-    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
-    max_request_body_bytes: StrictInt = Field(ge=1, le=268_435_456)
-    max_queue_depth: StrictInt = Field(ge=2, le=4_096)
-    max_batch_size: StrictInt = Field(ge=2, le=32)
-    max_concurrent_requests: StrictInt = Field(ge=2, le=128)
-    batch_window_milliseconds: StrictInt = Field(ge=0, le=1_000)
-    request_deadline_seconds: StrictFloat = Field(gt=0, le=3_600)
+    # Protocol-bound: a SAM request carries at most ``SAM_REQUEST_MAX_QUERIES`` queries, so a
+    # larger service limit could never be reached.
+    max_queries_per_request: StrictInt = Field(ge=1, le=SAM_REQUEST_MAX_QUERIES)
+    max_query_bytes: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_request_body_bytes: StrictInt = Field(ge=1)
+    max_queue_depth: StrictInt = Field(ge=2)
+    max_batch_size: StrictInt = Field(ge=2)
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    batch_window_milliseconds: StrictInt = Field(ge=0)
+    request_deadline_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Spawn-to-ready budget of one transient SAM worker: a managed profile declares it,
     # an external profile declares null.
-    worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, le=600)
-    worker_shutdown_seconds: StrictFloat | None = Field(gt=0, le=60)
-    worker_kill_seconds: StrictFloat | None = Field(gt=0, le=60)
-    worker_max_frame_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
-    worker_max_response_bytes: StrictInt | None = Field(ge=1, le=536_870_912)
+    worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_shutdown_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_kill_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_max_frame_bytes: StrictInt | None = Field(ge=1, le=UINT32_MAX)
+    worker_max_response_bytes: StrictInt | None = Field(ge=1, le=UINT32_MAX)
     # B3: device, GPU ids, workers, CPU threads, per-worker VRAM budget and reserve, RAM,
     # share, cap and lifecycle (decisions 364, 366). ``lifecycle.unload: warm`` keeps the SAM
     # worker resident for ``idle_timeout_seconds`` under the approved ``warm_pool`` block
@@ -2120,11 +2240,6 @@ class SegmentationSettings(FrozenConfigModel):
 
         for url in endpoint_urls(self.endpoints):
             validate_base_url(url, allow_remote_endpoint=self.allow_remote_endpoint)
-        if self.end_to_end_deadline_seconds > SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS:
-            raise ValueError(
-                "segmentation worker startup plus request deadline exceeds the 600 s "
-                "SAM request contract"
-            )
         if self.max_request_body_bytes < self.max_image_bytes:
             raise ValueError("segmentation request body budget cannot be smaller than image budget")
         if self.max_batch_size > self.max_concurrent_requests:
@@ -2320,28 +2435,29 @@ class GeminiSettings(FrozenConfigModel):
 
 
 class GeminiEditorSettings(FrozenConfigModel):
-    enabled: StrictBool = True
+    enabled: StrictBool
     # Valid iff in ``gemini.approved_models`` AND reviewed as an image model (checked on the
     # runtime settings); the model, not source, decides which output sizes are admitted.
     model: StrictStr
-    api_key_file: str = "./.secrets/gemini.api-key"
+    api_key_file: str
     output_resolution: StrictInt = Field(ge=1)
-    thinking_level: Literal["minimal", "high"] = "minimal"
+    thinking_level: Literal["minimal", "high"]
     # Required (decision 314(1), R-254): the image-edit call ceiling is the user's value; the
     # ledger's storage bound (signed 64-bit SQLite integer) is the only upper limit.
-    max_calls_per_run: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
-    max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=6)
-    max_reference_images: StrictInt = Field(
-        default=4, ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES
-    )
-    max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
-    max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=268_435_456)
-    max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
-    max_output_pixels: StrictInt = Field(default=4_194_304, ge=1, le=16_777_216)
-    request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
+    # ``null`` is no limit (decisions 315, 457); the ledger counts every call, and an absent key
+    # is refused.
+    max_calls_per_run: CallLimit
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
+    max_image_bytes: StrictInt = Field(ge=1)
+    max_total_image_bytes: StrictInt = Field(ge=1)
+    max_output_bytes: StrictInt = Field(ge=1)
+    max_output_pixels: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Counted retries after a durably recorded RATE_LIMITED response (decision 319(7)); the
     # profile states 0. Each retry is one more paid dispatch charged to ``max_calls_per_run``;
-    # SDK-internal retries stay off (they are not countable before dispatch).
+    # SDK-internal retries stay off (they are not countable before dispatch). Artifact-bound: the
+    # SQLite INTEGER storage limit of the ledger count, not a deployment ceiling.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
 
     @model_validator(mode="before")
@@ -2369,7 +2485,7 @@ class GeminiEditorSettings(FrozenConfigModel):
     def validate_image_budgets(self) -> GeminiEditorSettings:
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("Gemini total image budget cannot be smaller than one image")
-        if self.transport_retries + 1 > self.max_calls_per_run:
+        if not admits(self.transport_retries + 1, self.max_calls_per_run):
             raise ValueError(
                 "Gemini editor max_calls_per_run cannot cover one call with its transport_retries"
             )
@@ -2389,7 +2505,7 @@ class QwenImageRouteSettings(FrozenConfigModel):
     vae_directory: str | None
     # Area side length the pipeline resizes every condition image to (its
     # ``output_resolution``); larger values cost more tokens, VRAM and time.
-    condition_resolution: StrictInt = Field(ge=256, le=2_048)
+    condition_resolution: StrictInt = Field(ge=256)
     condition_size_policy: Literal["runtime_default", "match_output", "match_condition"] = (
         "runtime_default"
     )
@@ -2541,7 +2657,7 @@ class ReferenceGenerationListenerSettings(FrozenConfigModel):
 
     enabled: StrictBool
     max_reference_images: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
-    max_total_pixels: StrictInt = Field(ge=1, le=REFERENCE_TOTAL_PIXELS_LIMIT)
+    max_total_pixels: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -2630,7 +2746,7 @@ class LocalEditorSettings(FrozenConfigModel):
 
     # Omission retains the existing GGUF route. New layouts have no implicit choices.
     safetensors_package: SafetensorsEditorPackageSettings | None = None
-    backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None = None
+    backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None
     flux_prompt_contract: FluxPromptContract | None = None
     qwen_prompt_contract: QwenPromptContract | None = None
     # Projections a FLUX listener accepts. ``flux_reference_compact_v1`` stays valid here
@@ -2654,66 +2770,62 @@ class LocalEditorSettings(FrozenConfigModel):
             "qwen-image-2.1-safetensors-components-v1",
         ]
         | None
-    ) = None
+    )
     # Selection identities are separate from the verified package support check below.
-    model_family: StrictStr | None = Field(default=None, min_length=1, max_length=128)
-    model_variant: StrictStr | None = Field(default=None, min_length=1, max_length=128)
-    model_task: StrictStr | None = Field(default=None, min_length=1, max_length=128)
-    model_package_layout: (
-        Literal["architecture_components", "complete_diffusers_snapshot"] | None
-    ) = None
-    model_primary_format: StrictStr | None = Field(default=None, min_length=1, max_length=128)
-    model_quantization_profile: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    model_family: StrictStr | None = Field(min_length=1, max_length=128)
+    model_variant: StrictStr | None = Field(min_length=1, max_length=128)
+    model_task: StrictStr | None = Field(min_length=1, max_length=128)
+    model_package_layout: Literal["architecture_components", "complete_diffusers_snapshot"] | None
+    model_primary_format: StrictStr | None = Field(min_length=1, max_length=128)
+    model_quantization_profile: StrictStr | None = Field(min_length=1, max_length=128)
     model_source_key_convention: (
         Literal["bfl_flux2", "diffusers_qwen21_comfy_qwen3vl", "diffusers", "comfyui"] | None
-    ) = None
-    model_package_support_status: Literal["implemented"] | None = None
-    deployment_mode: Literal["managed_local", "external"] = "managed_local"
-    external_protocol: Literal["project_editor_v1"] | None = None
-    base_url: str = "http://127.0.0.1:8100/v1"
-    allow_remote_endpoint: StrictBool = False
-    service_api_key_file: str | None = None
+    )
+    model_package_support_status: Literal["implemented"] | None
+    deployment_mode: Literal["managed_local", "external"]
+    external_protocol: Literal["project_editor_v1"] | None
+    base_url: str
+    allow_remote_endpoint: StrictBool
+    service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
     tls_ca_bundle_file: str | None
-    artifact_repository: str | None = FLUX2_KLEIN_REPOSITORY
-    artifact_revision: str | None = FLUX2_KLEIN_REVISION
-    artifact_manifest_path: str | None = FLUX2_KLEIN_COMPONENT_MANIFEST_PATH
-    model_snapshot_path: str | None = FLUX2_KLEIN_COMPONENT_SNAPSHOT_PATH
-    transformer_artifact_repository: str | None = FLUX2_KLEIN_TRANSFORMER_REPOSITORY
-    transformer_artifact_revision: str | None = FLUX2_KLEIN_TRANSFORMER_REVISION
-    transformer_artifact_manifest_path: str | None = FLUX2_KLEIN_TRANSFORMER_MANIFEST_PATH
-    transformer_gguf_path: str | None = FLUX2_KLEIN_TRANSFORMER_PATH
-    text_encoder_artifact_repository: str | None = FLUX2_KLEIN_TEXT_ENCODER_REPOSITORY
-    text_encoder_artifact_revision: str | None = FLUX2_KLEIN_TEXT_ENCODER_REVISION
-    text_encoder_artifact_manifest_path: str | None = FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_PATH
-    text_encoder_gguf_path: str | None = FLUX2_KLEIN_TEXT_ENCODER_PATH
-    weellm_revision: str | None = WEELLM_REVISION
+    artifact_repository: str | None
+    artifact_revision: str | None
+    artifact_manifest_path: str | None
+    model_snapshot_path: str | None
+    transformer_artifact_repository: str | None
+    transformer_artifact_revision: str | None
+    transformer_artifact_manifest_path: str | None
+    transformer_gguf_path: str | None
+    text_encoder_artifact_repository: str | None
+    text_encoder_artifact_revision: str | None
+    text_encoder_artifact_manifest_path: str | None
+    text_encoder_gguf_path: str | None
+    weellm_revision: str | None
     # Qwen-Image-2.1-only component and inference settings; null for every other backend.
-    qwen_image: QwenImageRouteSettings | None = None
+    qwen_image: QwenImageRouteSettings | None
     # Protocol-bound: white mask pixels mark the edit region on the Images Edit wire, so
     # mask polarity is not a profile value.
-    dtype: Literal["float32", "float16", "bfloat16"] | None = None
-    allow_tf32: StrictBool = False
-    weights_variant: Literal["fp16", "none"] | None = None
-    artifact_manifest_sha256: str | None = None
-    source_min_side: StrictInt | None = Field(default=64, ge=8, le=8_192)
-    source_max_side: StrictInt | None = Field(default=1_536, ge=8, le=EDITOR_SOURCE_MAX_SIDE_LIMIT)
-    source_max_pixels: StrictInt | None = Field(
-        default=1_048_576, ge=64, le=EDITOR_SOURCE_MAX_PIXELS_LIMIT
-    )
-    source_size_multiple: StrictInt | None = Field(default=16, ge=1, le=128)
+    dtype: Literal["float32", "float16", "bfloat16"] | None
+    allow_tf32: StrictBool
+    weights_variant: Literal["fp16", "none"] | None
+    artifact_manifest_sha256: str | None
+    source_min_side: StrictInt | None = Field(ge=8)
+    source_max_side: StrictInt | None = Field(ge=8)
+    source_max_pixels: StrictInt | None = Field(ge=64)
+    source_size_multiple: StrictInt | None = Field(ge=1)
     reference_max_aspect_error: StrictFloat = Field(gt=0, lt=1)
-    inference_steps: StrictInt | None = Field(default=4, ge=1, le=100)
-    guidance_scale: StrictFloat | None = Field(default=8.0, ge=0, le=30)
-    strength: StrictFloat | None = Field(default=0.99, gt=0, lt=1)
-    enable_model_cpu_offload: StrictBool | None = False
-    enable_vae_tiling: StrictBool | None = True
-    enable_vae_slicing: StrictBool | None = True
-    weellm_prefetch: StrictBool | None = False
+    inference_steps: StrictInt | None = Field(ge=1)
+    guidance_scale: StrictFloat | None = Field(ge=0, allow_inf_nan=False)
+    strength: StrictFloat | None = Field(gt=0, lt=1)
+    enable_model_cpu_offload: StrictBool | None
+    enable_vae_tiling: StrictBool | None
+    enable_vae_slicing: StrictBool | None
+    weellm_prefetch: StrictBool | None
     # WeeLLM ``cache_to_ram``: hold the full safetensors shards in host RAM. True loads
     # only when ``resources.ram_budget_bytes`` covers those shards on disk; the worker
     # measures them and refuses otherwise (``resources.weellm_ram_cache_fits``, decision 369).
-    weellm_cache_to_ram: StrictBool | None = False
+    weellm_cache_to_ram: StrictBool | None
     # B3 (decisions 364, 366): device, GPU ids, workers, CPU threads, the per-worker VRAM
     # budget and reserve, the per-worker RAM budget, share, cap and lifecycle; null on an
     # external listener, ``gpu_lease`` null on the CPU. The VRAM budget is allocator-level and
@@ -2725,27 +2837,27 @@ class LocalEditorSettings(FrozenConfigModel):
     resources: ResourceSettings | None
     gpu_lease: GpuLeaseSettings | None
     # Deadline of the bounded host-memory and nvidia-smi probe (no source ceiling, 315).
-    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0)
-    max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
-    max_image_pixels: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
-    max_request_body_bytes: StrictInt = Field(default=67_108_864, ge=1, le=268_435_456)
-    reference_evaluation_enabled: StrictBool = False
-    reference_hard_limit: StrictInt = Field(default=0, ge=0, le=64)
-    reference_soft_limit: StrictInt = Field(default=0, ge=0, le=64)
-    reference_overflow_mode: Literal["strict", "warning"] = "strict"
-    max_total_reference_pixels: StrictInt = Field(default=1, ge=1, le=67_108_864)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    max_image_bytes: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_request_body_bytes: StrictInt = Field(ge=1)
+    reference_evaluation_enabled: StrictBool
+    reference_hard_limit: StrictInt = Field(ge=0)
+    reference_soft_limit: StrictInt = Field(ge=0)
+    reference_overflow_mode: Literal["strict", "warning"]
+    max_total_reference_pixels: StrictInt = Field(ge=1)
     # R2 WP12-B2c decision 59: the largest single reference a managed FLUX.2 Klein
     # reference listener admits. A larger one is refused with ``reference_too_large`` and
     # never resized by the provider. Required key with no default; null on every other
     # listener (``validate_deployment_and_limits``).
-    max_pixels_per_reference: StrictInt | None = Field(ge=1, le=EDITOR_SOURCE_MAX_PIXELS_LIMIT)
+    max_pixels_per_reference: StrictInt | None = Field(ge=1)
     # Decision 447: whether that listener admits references of different sizes. Required
     # key with no default; a value exactly where ``max_pixels_per_reference`` is set. Under
     # ``per_reference`` the managed adapter installs its pinned-file-bound per-reference
     # preprocessing; under ``one_size`` the listener refuses a differing size.
     reference_size_policy: ReferenceSizePolicy | None = Field()
-    max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
-    max_prompt_characters: StrictInt = Field(default=16_384, ge=1_024, le=65_536)
+    max_output_bytes: StrictInt = Field(ge=1)
+    max_prompt_characters: StrictInt = Field(ge=1_024)
     # R3-A1: an optional negative prompt sent on every call of a managed SDXL
     # inpainting listener. Null or an empty string sends none, so the pipeline keeps
     # its zero negative embeddings (the earlier behaviour). Any other listener
@@ -2756,24 +2868,24 @@ class LocalEditorSettings(FrozenConfigModel):
         default=None, max_length=SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS
     )
     # At least 2 for a micro-batch listener, exactly 1 for ``capacity_one`` (validator).
-    max_queue_depth: StrictInt | None = Field(default=16, ge=1, le=1_024)
-    max_batch_size: StrictInt | None = Field(default=2, ge=1, le=8)
-    max_concurrent_requests: StrictInt = Field(default=2, ge=1, le=32)
-    batch_window_milliseconds: StrictInt | None = Field(default=10, ge=0, le=1_000)
-    request_deadline_seconds: StrictFloat = Field(default=300.0, gt=0, le=3_600)
+    max_queue_depth: StrictInt | None = Field(ge=1)
+    max_batch_size: StrictInt | None = Field(ge=1)
+    max_concurrent_requests: StrictInt = Field(ge=1)
+    batch_window_milliseconds: StrictInt | None = Field(ge=0)
+    request_deadline_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Spawn-to-ready budget of one transient editor worker for this route. Every
     # profile declares it (``require_explicit_profile``); external routes use null.
-    worker_startup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=1_800)
-    worker_shutdown_seconds: StrictFloat | None = Field(default=5.0, gt=0, le=60)
-    worker_kill_seconds: StrictFloat | None = Field(default=5.0, gt=0, le=60)
-    worker_max_frame_bytes: StrictInt | None = Field(default=134_217_728, ge=1, le=536_870_912)
+    worker_startup_timeout_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_shutdown_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_kill_seconds: StrictFloat | None = Field(gt=0, allow_inf_nan=False)
+    worker_max_frame_bytes: StrictInt | None = Field(ge=1, le=UINT32_MAX)
     # R3 POLICY (320): ``resources.lifecycle.unload: warm`` keeps a managed SDXL compute child
     # resident for ``idle_timeout_seconds`` under this approved block. Required key (315);
     # null on an external listener. FLUX and Qwen cores are single-use, so they refuse a warm
     # pool (``validate_editor_warm_pool``).
     warm_pool: WarmPoolSettings | None
     # Every profile declares ``service`` explicitly (``require_explicit_profile``).
-    service: ManagedServiceApiSettings | None = None
+    service: ManagedServiceApiSettings | None
     # R2 WP12-A2: the served ``POST /v1/images/edits`` endpoint; null serves none.
     images_generations: GenerationSettings | FluxGenerationSettings | None = Field(
         default=None, exclude_if=lambda v: v is None
@@ -3314,8 +3426,6 @@ class LocalEditorSettings(FrozenConfigModel):
         ):
             raise ValueError("negative_prompt applies only to a managed SDXL listener")
         validate_base_url(self.base_url, allow_remote_endpoint=self.allow_remote_endpoint)
-        if self.end_to_end_deadline_seconds > EDITOR_END_TO_END_LIMIT_SECONDS:
-            raise ValueError("editor worker startup plus request deadline exceeds 3600 s")
         if self.max_request_body_bytes < self.max_image_bytes:
             raise ValueError("editor request budget cannot be smaller than one image")
         if self.reference_soft_limit > self.reference_hard_limit:
@@ -3852,14 +3962,14 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     reference_tag_style: Literal["qwen_angle", "picture_n"] | None = None
     # Source width and height must both be multiples of this value; a violating source
     # is refused before transport and never resized.
-    source_size_multiple: StrictInt = Field(ge=1, le=256)
+    source_size_multiple: StrictInt = Field(ge=1)
     # ``live_endpoint`` declares that the bound evidence is a live production
     # qualification of this exact endpoint; it must agree with that evidence.
     production_qualification: Literal["none", "live_endpoint"]
     output_format: Literal["png", "jpeg", "webp"]
     fixed_output_width: StrictInt | None
     fixed_output_height: StrictInt | None
-    max_reference_images: StrictInt = Field(ge=0, le=64)
+    max_reference_images: StrictInt = Field(ge=0)
     # R2 WP12-B2b decision 55: the pixel cap the correction pipeline applies to every
     # reference before transport (aspect kept, size multiple kept, never upscaled).
     # Required key with no default (WP12-B2c, QA P3-3): a FLUX.2 Klein route that sends
@@ -3881,15 +3991,15 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     # its ``runtime_id`` (WP12-B2d, ``EditorSettings.validate_managed_images_edit_bindings``).
     prompt_tokenizer_path: str | None
     # 1 only for a capacity-one endpoint (decision 56), whose evidence must say so.
-    max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
-    max_input_image_bytes: StrictInt = Field(ge=1, le=67_108_864)
-    max_total_input_bytes: StrictInt = Field(ge=1, le=536_870_912)
-    max_input_pixels: StrictInt = Field(ge=1, le=268_435_456)
-    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
-    max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
-    max_output_pixels: StrictInt = Field(ge=1, le=268_435_456)
-    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
+    max_concurrent_requests: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_input_image_bytes: StrictInt = Field(ge=1)
+    max_total_input_bytes: StrictInt = Field(ge=1)
+    max_input_pixels: StrictInt = Field(ge=1)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_candidate_bytes: StrictInt = Field(ge=1)
+    max_output_pixels: StrictInt = Field(ge=1)
+    max_prompt_characters: StrictInt = Field(ge=1)
     # Decision 369 (Q3): the OpenAI SDK's ``max_retries`` for each Images Edit call (openai
     # 3.13.0 also retries a timeout, so a slow edit may run again on the service). Committed
     # profiles state 0 (no retry); a third-party binding is refused above 0 (safety-bound).
@@ -4069,12 +4179,8 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             )
         if self.max_raw_reference_pixels is not None and not (
             self.reference_max_pixels is not None
-            and self.reference_max_pixels
-            <= self.max_raw_reference_pixels
-            <= EDITOR_SOURCE_MAX_PIXELS_LIMIT
+            and self.reference_max_pixels <= self.max_raw_reference_pixels
         ):
-            # Parser/decode-safety bound (the editor source parser limit): a reference is
-            # decoded once, to be downscaled, so the ceiling stays finite.
             raise ValueError("max_raw_reference_pixels is outside its supported range")
         if (self.prompt_tokenizer_path is not None) != (flux or qwen):
             raise ValueError(
@@ -4097,10 +4203,10 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             raise ValueError("fixed output width and height must be configured together")
         if self.fixed_output_width is not None:
             assert self.fixed_output_height is not None
-            if not 1 <= self.fixed_output_width <= 16_384:
-                raise ValueError("fixed output width is outside its finite supported range")
-            if not 1 <= self.fixed_output_height <= 16_384:
-                raise ValueError("fixed output height is outside its finite supported range")
+            if self.fixed_output_width < 1:
+                raise ValueError("fixed output width must be positive")
+            if self.fixed_output_height < 1:
+                raise ValueError("fixed output height must be positive")
             if self.fixed_output_width * self.fixed_output_height > self.max_output_pixels:
                 raise ValueError("fixed output geometry exceeds the output pixel budget")
         if self.max_total_input_bytes < self.max_input_image_bytes:
@@ -4211,9 +4317,9 @@ class HttpQualificationSettings(FrozenConfigModel):
     """Finite, project-local HTTP qualification lifecycle settings for a managed FLUX route."""
 
     output_directory: str = Field(min_length=1)
-    startup_timeout_seconds: StrictFloat = Field(gt=0, le=300)
-    readiness_poll_milliseconds: StrictInt = Field(ge=10, le=1_000)
-    teardown_timeout_seconds: StrictFloat = Field(gt=0, le=120)
+    startup_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    readiness_poll_milliseconds: StrictInt = Field(ge=10)
+    teardown_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
     @field_validator("startup_timeout_seconds", "teardown_timeout_seconds")
     @classmethod
@@ -4784,15 +4890,18 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
     # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
     model: StrictStr
     # Counted retries after a recorded RATE_LIMITED response (decision 319(7)); each is one more
-    # paid dispatch under the PLANNER call limit. 0 = none.
+    # paid dispatch under the PLANNER call limit. 0 = none. Artifact-bound: the SQLite INTEGER
+    # storage limit of the ledger count, not a deployment ceiling.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     # One strict repair of a readable but untrusted reply is a further planner attempt (a
-    # distinct paid call). Capability-bound: the provider implements at most one repair.
+    # distinct paid call). Protocol-bound capability (R3-CEILING-SWEEP Q3): the provider
+    # implements at most one repair (``claude_requirement_provider``,
+    # ``claude_merged_escalation.py:95``).
     repair_attempts: StrictInt = Field(ge=0, le=1)
     sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     # Sent as ``max_output_tokens`` (thinking included); a cut reply is a response failure.
-    max_output_tokens: StrictInt = Field(ge=1, le=65_536)
+    max_output_tokens: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -4821,7 +4930,9 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
 PlannerChainMemberKind = Literal["local_vlm", "gemini", "claude", "claude_escalation"]
 # Protocol-bound: the planner service runs one primary and at most one fallback.
 PLANNER_CHAIN_MAX_MEMBERS = 2
-# Capability-bound: the local planner makes one normal call and at most one retry.
+# Artifact-bound: the local planner makes one normal call and at most one re-evaluation; the
+# ledger refuses two attempts of one kind per provider (``requirement_ledger.py:458``), so a
+# third local attempt could not be recorded. Also the bound of ``MergedVlmSettings.local_attempts``.
 PLANNER_LOCAL_MAX_ATTEMPTS = 2
 # Allowlist of orderings the planner service can execute; any other order is refused by name.
 PLANNER_CHAIN_COMBINATIONS: frozenset[tuple[PlannerChainMemberKind, ...]] = frozenset(
@@ -4921,29 +5032,32 @@ class RequirementPlannerSettings(SqliteSettings):
     # off), so ``enabled: false`` would be a second, contradictory way to say "no planner".
     enabled: Literal[True] = True
     provider: str = Field(min_length=1, max_length=256)
-    max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=64)
-    max_queue_depth: StrictInt = Field(default=16, ge=0, le=1_024)
-    request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
-    cleanup_timeout_seconds: StrictFloat = Field(default=25.0, gt=0, le=120)
-    max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=1_048_576)
+    # No source defaults: ``require_explicit_profile`` refuses any construction that omits a
+    # field, so a default here could never apply and only hid the deployment value.
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    max_queue_depth: StrictInt = Field(ge=0)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_response_bytes: StrictInt = Field(ge=1)
     # Whether requirement extraction also sends SOURCE; extraction reads the prompt only.
     include_source_image: StrictBool
     # Longest excerpt, in script-neutral units, that counts toward segment coverage.
-    max_atomic_excerpt_units: StrictInt = Field(ge=1, le=64)
-    min_blocking_uncovered_run_units: StrictInt = Field(ge=1, le=64)
+    max_atomic_excerpt_units: StrictInt = Field(ge=1)
+    min_blocking_uncovered_run_units: StrictInt = Field(ge=1)
     max_uncovered_unit_fraction: StrictFloat = Field(ge=0, lt=1)
     # Qwen audit protocol used after a complete ledger.
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
     gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
-    gemini_ledger_busy_timeout_ms: StrictInt = Field(default=5_000, ge=1, le=60_000)
-    gemini_planner_logical_call_limit: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    gemini_ledger_busy_timeout_ms: StrictInt = Field(ge=1)
+    # Paid-call limits (decisions 315, 457): an integer, or an explicit ``null`` for no limit.
+    gemini_planner_logical_call_limit: CallLimit
     # Ceiling of the D2 reference-influence evidence role (decision 106 approved 6: the
     # five-call matrix plus one reserve call); required, no source default (decision 314(1)).
-    gemini_reference_evidence_logical_call_limit: StrictInt = Field(
-        ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND
-    )
+    gemini_reference_evidence_logical_call_limit: CallLimit
     # Most provider calls one planning request may make (normal, retry, escalation, repair).
-    # Lowering it ends the sequence early into the review ledger; the evidence schema bounds it.
+    # Lowering it ends the sequence early into the review ledger; the evidence schema bounds it
+    # (protocol-bound: ``PLANNER_ATTEMPT_PROTOCOL_LIMIT`` is the longest attempt sequence the
+    # ledger evidence can carry).
     max_attempts: StrictInt = Field(ge=1, le=PLANNER_ATTEMPT_PROTOCOL_LIMIT)
     # The only source of planner order (decision 319(4)): one primary, at most one fallback.
     chain: tuple[PlannerChainMember, ...] = Field(
@@ -5051,23 +5165,26 @@ class VlmDiagnosticSettings(SqliteSettings):
     enabled: StrictBool
     purpose: Literal["evaluation_only"]
     data_boundary: Literal["third_party"]
-    provider: Literal["gemini_developer_api"]
+    # A registry key (``method_registry``): the one diagnostic client in this build.
+    provider: DiagnosticProvider
     # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
     model: StrictStr
     thinking_level: Literal["minimal", "low", "medium", "high"]
     api_key_file: str = Field(min_length=1, max_length=512)
     # The user's paid-call cap (decisions 18, 47, 48 approved 25); required, no source ceiling
-    # beyond the ledger's storage bound (decisions 314(1), 315; R-254).
-    max_paid_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # beyond the ledger's storage bound (decisions 314(1), 315; R-254). ``null`` is no cap: every
+    # call is still counted (decisions 457, 461).
+    max_paid_calls: CallLimit
     # Counted retries after a recorded 429 (decision 319(7)); ``max_attempts_per_call`` states
     # the same budget as paid dispatches per logical call and must equal 1 + transport_retries.
+    # Artifact-bound: both fields stop at the SQLite INTEGER storage limit of the ledger count.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     max_attempts_per_call: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     call_ledger_path: str = Field(min_length=1, max_length=512)
-    ledger_busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
-    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
-    max_response_bytes: StrictInt = Field(ge=1, le=1_048_576)
-    max_output_tokens: StrictInt = Field(ge=1, le=65_536)
+    ledger_busy_timeout_ms: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_output_tokens: StrictInt = Field(ge=1)
     max_total_image_bytes: StrictInt = Field(ge=1, le=GEMINI_INLINE_REQUEST_BYTE_LIMIT)
     sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
@@ -5106,7 +5223,7 @@ class VlmDiagnosticSettings(SqliteSettings):
             raise ValueError(
                 "the VLM diagnostic max_attempts_per_call must equal 1 + transport_retries"
             )
-        if self.max_attempts_per_call > self.max_paid_calls:
+        if not admits(self.max_attempts_per_call, self.max_paid_calls):
             raise ValueError(
                 "the VLM diagnostic max_paid_calls cannot cover one call with its retries"
             )
@@ -5121,16 +5238,16 @@ class VlmDiagnosticSettings(SqliteSettings):
 
 
 class KnowledgeImportSettings(FrozenConfigModel):
-    max_jsonl_bytes: StrictInt = Field(gt=0, le=268_435_456)
-    max_line_bytes: StrictInt = Field(gt=0, le=16_777_216)
-    max_records: StrictInt = Field(gt=0, le=100_000)
-    max_archive_bytes: StrictInt = Field(gt=0, le=1_073_741_824)
-    max_archive_members: StrictInt = Field(gt=0, le=100_000)
-    max_archive_uncompressed_bytes: StrictInt = Field(gt=0, le=4_294_967_296)
-    max_asset_bytes: StrictInt = Field(gt=0, le=268_435_456)
-    max_total_asset_bytes: StrictInt = Field(gt=0, le=4_294_967_296)
-    max_compression_ratio: StrictFloat = Field(ge=1.0, le=10_000.0)
-    max_image_pixels: StrictInt = Field(gt=0, le=67_108_864)
+    max_jsonl_bytes: StrictInt = Field(gt=0)
+    max_line_bytes: StrictInt = Field(gt=0)
+    max_records: StrictInt = Field(gt=0)
+    max_archive_bytes: StrictInt = Field(gt=0)
+    max_archive_members: StrictInt = Field(gt=0)
+    max_archive_uncompressed_bytes: StrictInt = Field(gt=0)
+    max_asset_bytes: StrictInt = Field(gt=0)
+    max_total_asset_bytes: StrictInt = Field(gt=0)
+    max_compression_ratio: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
+    max_image_pixels: StrictInt = Field(gt=0)
     allowed_media_types: tuple[str, ...] = Field(min_length=1, max_length=32)
 
     @field_validator("allowed_media_types")
@@ -5148,11 +5265,11 @@ class KnowledgeImportSettings(FrozenConfigModel):
 class KnowledgeStoreSettings(SqliteSettings):
     database_path: str
     blob_root: str
-    busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
-    max_records_per_transaction: StrictInt = Field(gt=0, le=100_000)
-    max_read_records: StrictInt = Field(gt=0, le=100_000)
-    max_read_connections: StrictInt = Field(ge=2, le=1_024)
-    max_write_connections: StrictInt = Field(ge=1, le=128)
+    busy_timeout_ms: StrictInt = Field(gt=0)
+    max_records_per_transaction: StrictInt = Field(gt=0)
+    max_read_records: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
+    max_read_connections: StrictInt = Field(ge=2)
+    max_write_connections: StrictInt = Field(ge=1)
     # safety-bound (R3 Batch 6, decision 315): a failed import never deletes a committed blob.
     # Blobs are content-addressed and shared across records, and the evidence digests and audit
     # events name them by hash, so retention is an integrity invariant and not a profile choice
@@ -5177,7 +5294,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     # R3-E2 (decision 160): the approved family; every shipped profile says qwen3_embedding.
     family: Literal["qwen3_embedding", "embeddinggemma2"]
     model: str
-    dimensions: StrictInt = Field(ge=1, le=65_536)
+    dimensions: StrictInt = Field(ge=1)
     # Qwen query instruction; null for embeddinggemma2 and for server-owned prompts.
     instruction: str | None = Field(min_length=1, max_length=4_096)
     # embeddinggemma2 prompt names from closed sets; the strings are read from the
@@ -5194,13 +5311,13 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     # External only: who applies the prompts, the client (Qwen envelope, third-party
     # server) or the server (our embed-serve, by the input-kind header). Null when managed.
     prompt_owner: Literal["client", "server"] | None
-    max_batch_inputs: StrictInt = Field(ge=1, le=2_048)
-    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
-    max_queue_requests: StrictInt = Field(ge=2, le=4_096)
-    max_input_characters: StrictInt = Field(ge=1, le=16_777_216)
-    max_total_characters: StrictInt = Field(ge=1, le=67_108_864)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    close_timeout_seconds: StrictFloat = Field(gt=0.0)
+    max_batch_inputs: StrictInt = Field(ge=1)
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    max_queue_requests: StrictInt = Field(ge=2)
+    max_input_characters: StrictInt = Field(ge=1)
+    max_total_characters: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     revision: str | None
     snapshot_path: str | None
     # No ``allow_download`` key: a served embedding model always loads offline from the verified
@@ -5209,11 +5326,15 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     dtype: Literal["float32", "float16", "bfloat16"] | None
     allow_tf32: StrictBool = False
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
-    max_length_tokens: StrictInt | None = Field(default=None, ge=1, le=32_768)
-    backend_close_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=600.0)
-    batch_window_seconds: StrictFloat | None = Field(default=None, ge=0.0, le=1.0)
+    max_length_tokens: StrictInt | None = Field(default=None, ge=1)
+    backend_close_timeout_seconds: StrictFloat | None = Field(
+        default=None, gt=0.0, allow_inf_nan=False
+    )
+    batch_window_seconds: StrictFloat | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     idle_ram_tolerance_bytes: StrictInt | None = Field(default=None, ge=0)
-    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(
+        default=None, gt=0.0, allow_inf_nan=False
+    )
     cache_path: str | None
     temp_path: str | None
     protocol_revision: Literal["openai-3.13.0"] | None
@@ -5229,8 +5350,10 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     tls_ca_bundle_file: str | None
     capability_evidence_path: str | None
     capability_evidence_sha256: str | None
+    # Protocol-bound wire value: the client decodes float vectors only (``openai_embeddings``),
+    # so a second format needs a decoder, not a profile choice.
     encoding_format: Literal["float"] | None
-    max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
+    max_response_bytes: StrictInt | None = Field(default=None, ge=1)
     # External only (null when managed): the SDK retry count, a required profile value
     # (committed 0). ``KnowledgeSettings`` refuses a count whose (1 + n) x request timeout does
     # not fit the enclosing knowledge deadline.
@@ -5417,8 +5540,10 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 
 class KnowledgeIndexSettings(FrozenConfigModel):
     snapshot_path: str
-    build_timeout_seconds: StrictFloat = Field(gt=0.0, le=86_400.0)
-    lexical_backend: Literal["sqlite_fts5"]
+    build_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # Registry keys (``method_registry``): the implementation is a profile choice among the
+    # registered ones; each profile names today's value.
+    lexical_backend: LexicalBackend
     # Required, no default: the indexed text form changes retrieval quality and is bound
     # into the snapshot, the persisted manifest and the threshold-set digest (N076).
     text_projection: TextProjection
@@ -5428,14 +5553,14 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     lexical_form: LexicalForm
     lexical_column_weights: dict[LexicalColumn, StrictFloat]
     rights_class_uses: dict[str, frozenset[RightsClassUse]]
-    dense_backend: Literal["exact_cosine"]
-    fusion_algorithm: Literal["weighted_sum_v1"]
+    dense_backend: DenseBackend
+    fusion_algorithm: FusionAlgorithm
     lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
     dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
-    candidate_limit: StrictInt = Field(ge=20, le=10_000)
-    per_requirement_limit: StrictInt = Field(ge=1, le=1_000)
-    max_query_characters: StrictInt = Field(ge=1, le=1_048_576)
-    sqlite_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+    candidate_limit: StrictInt = Field(ge=20, le=SQLITE_COUNT_LIMIT_MAX)
+    per_requirement_limit: StrictInt = Field(ge=1)
+    max_query_characters: StrictInt = Field(ge=1)
+    sqlite_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @field_validator("rights_class_uses", mode="before")
     @classmethod
@@ -5458,11 +5583,11 @@ class KnowledgeIndexSettings(FrozenConfigModel):
 
 class KnowledgeBundleSettings(FrozenConfigModel):
     contract_version: Literal["reference_bundle_v1"]
-    max_entries: StrictInt = Field(ge=1, le=10_000)
-    max_entries_per_requirement: StrictInt = Field(ge=1, le=1_000)
+    max_entries: StrictInt = Field(ge=1)
+    max_entries_per_requirement: StrictInt = Field(ge=1)
     cloud_projection_enabled: StrictBool
     require_cloud_retention_permission: StrictBool
-    max_age_seconds: StrictInt = Field(ge=1, le=31_536_000)
+    max_age_seconds: StrictInt = Field(ge=1)
 
 
 class ManagedEmbeddingApiSettings(FrozenConfigModel):
@@ -5479,13 +5604,13 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings | None
     default_input_kind: Literal["query", "document"] | None
-    max_request_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
-    max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
-    max_concurrent_requests: StrictInt | None = Field(default=None, ge=2, le=1_024)
-    request_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=3_600.0)
-    cleanup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=600.0)
-    server_backlog: StrictInt | None = Field(default=None, ge=16, le=65_535)
-    keep_alive_timeout_seconds: StrictInt | None = Field(default=None, ge=1, le=300)
+    max_request_bytes: StrictInt | None = Field(default=None, ge=1)
+    max_response_bytes: StrictInt | None = Field(default=None, ge=1)
+    max_concurrent_requests: StrictInt | None = Field(default=None, ge=2)
+    request_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    cleanup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    server_backlog: StrictInt | None = Field(default=None, ge=16)
+    keep_alive_timeout_seconds: StrictInt | None = Field(default=None, ge=1)
     server_graceful_shutdown_seconds: StrictInt | None = Field(default=None, ge=1)
     access_log_enabled: StrictBool | None
     proxy_headers_enabled: StrictBool | None
@@ -5598,12 +5723,12 @@ class DinoApiSettings(FrozenConfigModel):
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    max_request_bytes: StrictInt = Field(ge=1, le=268_435_456)
-    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
-    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
-    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    server_backlog: StrictInt = Field(ge=16, le=65_535)
-    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
+    max_request_bytes: StrictInt = Field(ge=1)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    server_backlog: StrictInt = Field(ge=16)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
@@ -5666,7 +5791,7 @@ class DinoSettings(FrozenConfigModel):
     ]
     model: str
     revision: str
-    dimensions: StrictInt = Field(ge=1, le=1536)
+    dimensions: StrictInt = Field(ge=1)
     # Artifact-bound: DINO checkpoints are image-only, so there is no modality choice.
     snapshot_path: str = Field(min_length=1, max_length=512)
     manifest_sha256: str
@@ -5677,11 +5802,11 @@ class DinoSettings(FrozenConfigModel):
     allow_tf32: StrictBool
     attention_implementation: Literal["eager", "sdpa", "flash_attention_2", "flex_attention"]
     pooling_mode: Literal["cls", "mean"]
-    norm_epsilon: StrictFloat = Field(gt=0.0, le=0.01)
+    norm_epsilon: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     output_format: Literal["pooled", "patch_tokens"]
     preprocessing_mode: Literal["processor", "native"]
-    rgb_mean: tuple[StrictFloat, StrictFloat, StrictFloat]
-    rgb_std: tuple[StrictFloat, StrictFloat, StrictFloat]
+    rgb_mean: tuple[_FiniteFloat, _FiniteFloat, _FiniteFloat]
+    rgb_std: tuple[_FiniteFloat, _FiniteFloat, _FiniteFloat]
     # Devices, workers, CPU threads, RAM and per-GPU VRAM budgets live in ``resources``; the
     # shape enforces the DINO capability tables above (one worker per device slot,
     # allocator-fraction cap, unload on drain with an allocator-zero proof).
@@ -5690,16 +5815,16 @@ class DinoSettings(FrozenConfigModel):
     # Deployment choices (decision 315; B2): required profile values with no source ceiling.
     # The owned loader refuses non-finite deadlines and windows.
     max_batch_size: StrictInt = Field(ge=1)
-    batch_window_seconds: StrictFloat = Field(ge=0.0)
+    batch_window_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
     max_queue_depth: StrictInt = Field(ge=2)
     max_images_per_request: StrictInt = Field(ge=1)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0)
-    close_timeout_seconds: StrictFloat = Field(gt=0.0)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_staging_bytes_per_worker: StrictInt = Field(ge=1)
-    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0)
-    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
-    max_patch_tokens: StrictInt = Field(ge=1, le=65_536)
-    max_image_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_patch_tokens: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
     allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
     cache_path: str = Field(min_length=1, max_length=512)
     temp_path: str = Field(min_length=1, max_length=512)
@@ -5772,7 +5897,7 @@ class OcrApiSettings(FrozenConfigModel):
     max_request_bytes: StrictInt = Field(ge=1)
     max_response_bytes: StrictInt = Field(ge=1)
     max_concurrent_requests: StrictInt = Field(ge=2)
-    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     server_backlog: StrictInt = Field(ge=16)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
@@ -5813,7 +5938,7 @@ class OcrPaddleSettings(FrozenConfigModel):
     task: Literal["ocr", "spotting", "table", "formula", "chart", "seal"]
     max_new_tokens: StrictInt = Field(ge=1)
     # Soft per-image decode deadline handed to ``generate(max_time=...)``.
-    max_time_seconds: StrictFloat = Field(gt=0.0)
+    max_time_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     use_cache: StrictBool
     do_sample: StrictBool
     min_pixels: StrictInt = Field(ge=1)
@@ -5845,8 +5970,8 @@ class OcrVlmSettings(FrozenConfigModel):
     max_output_tokens: StrictInt = Field(ge=1)
     # The reply's ``bbox_2d`` values run 0..coordinate_scale across the image that was sent.
     coordinate_scale: StrictFloat = Field(gt=0.0)
-    connect_timeout_seconds: StrictFloat = Field(gt=0.0)
-    call_timeout_seconds: StrictFloat = Field(gt=0.0)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(ge=1)
 
     @field_validator("api_key_file")
@@ -5921,11 +6046,11 @@ class OcrSettings(FrozenConfigModel):
     max_image_bytes: StrictInt = Field(ge=1)
     allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
     max_queue_depth: StrictInt = Field(ge=1)
-    batch_window_seconds: StrictFloat = Field(ge=0.0)
+    batch_window_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
     max_batch_images: StrictInt = Field(ge=1)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0)
-    worker_start_timeout_seconds: StrictFloat = Field(gt=0.0)
-    worker_close_timeout_seconds: StrictFloat = Field(gt=0.0)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    worker_start_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    worker_close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     worker_frame_max_bytes: StrictInt | None = Field(ge=1, le=WORKER_MAX_FRAME_BYTES)
     cache_path: str | None = Field(min_length=1, max_length=512)
     temp_path: str | None = Field(min_length=1, max_length=512)
@@ -5966,6 +6091,13 @@ class KnowledgeCurationLimits(FrozenConfigModel):
         return value
 
 
+# protocol-bound: the public page size of the versioned knowledge-v1 routes
+# (``knowledge_api._MAX_PAGE_SIZE``; config cannot import it, a unit test keeps the two equal).
+# The profile page size and retrieval limits are echoed in the wire config, so one above it names
+# a response the wire model refuses.
+KNOWLEDGE_PUBLIC_PAGE_WIRE_LIMIT = 100
+
+
 class KnowledgeApiSettings(FrozenConfigModel):
     # The listener always runs one server process (``LISTENER_SERVER_WORKERS``, safety-bound:
     # the admission queue, index builds and ledgers are in-process state); not a profile key.
@@ -5979,23 +6111,23 @@ class KnowledgeApiSettings(FrozenConfigModel):
     development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
     # The single curator identity a valid inbound key authenticates (R2 WP12-A1).
     gateway_actor_id: str | None = Field(min_length=1, max_length=128)
-    max_request_bytes: StrictInt = Field(gt=0, le=1_073_741_824)
-    max_response_bytes: StrictInt = Field(gt=0, le=1_073_741_824)
-    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    server_backlog: StrictInt = Field(ge=16, le=65_535)
-    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
+    max_request_bytes: StrictInt = Field(gt=0)
+    max_response_bytes: StrictInt = Field(gt=0)
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    server_backlog: StrictInt = Field(ge=16)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
-    record_scan_limit: StrictInt = Field(ge=1, le=1_000_000)
-    public_max_payload_bytes: StrictInt = Field(ge=1_024, le=16_777_216)
-    public_request_timeout_ms: StrictInt = Field(ge=100, le=120_000)
-    public_page_size: StrictInt = Field(ge=1, le=100)
-    public_retrieval_default_limit: StrictInt = Field(ge=1, le=100)
-    public_retrieval_max_limit: StrictInt = Field(ge=1, le=100)
+    record_scan_limit: StrictInt = Field(ge=1, le=SQLITE_COUNT_LIMIT_MAX)
+    public_max_payload_bytes: StrictInt = Field(ge=1_024)
+    public_request_timeout_ms: StrictInt = Field(ge=100)
+    public_page_size: StrictInt = Field(ge=1, le=KNOWLEDGE_PUBLIC_PAGE_WIRE_LIMIT)
+    public_retrieval_default_limit: StrictInt = Field(ge=1, le=KNOWLEDGE_PUBLIC_PAGE_WIRE_LIMIT)
+    public_retrieval_max_limit: StrictInt = Field(ge=1, le=KNOWLEDGE_PUBLIC_PAGE_WIRE_LIMIT)
     enable_asset_regions: StrictBool
     enable_conflicts: StrictBool
     curation_limits: KnowledgeCurationLimits
@@ -6091,7 +6223,7 @@ class KnowledgeServicePrincipalSettings(FrozenConfigModel):
 class KnowledgeAutoBundleBlobSettings(FrozenConfigModel):
     """Bounds of the service-scoped reference blob route (R3-A2)."""
 
-    max_blob_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    max_blob_bytes: StrictInt = Field(ge=1)
     allowed_media_types: tuple[str, ...] = Field(
         min_length=1, max_length=len(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES)
     )
@@ -6124,10 +6256,10 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
 
     enabled: StrictBool
     min_dense_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
-    per_keyword_max_references: StrictInt = Field(ge=1, le=16)
-    max_keywords: StrictInt = Field(ge=1, le=256)
-    max_age_seconds: StrictInt = Field(ge=1, le=31_536_000)
-    min_rights_validity_seconds: StrictInt = Field(ge=0, le=31_536_000)
+    per_keyword_max_references: StrictInt = Field(ge=1)
+    max_keywords: StrictInt = Field(ge=1)
+    max_age_seconds: StrictInt = Field(ge=1)
+    min_rights_validity_seconds: StrictInt = Field(ge=0)
     # Headroom both lifetimes above must keep over the longest job deadline they protect
     # (``RuntimeSettings.validate_auto_bundle_outlives_job_deadlines``). At least 1 because a
     # lifetime equal to the horizon is already dropped (``expires_at <= horizon``).
@@ -6253,6 +6385,13 @@ class ConceptPoolSettings(FrozenConfigModel):
         )
 
 
+# protocol-bound: the prompt text a concept request may carry on the versioned concept wire
+# (``concept_retrieval_contracts.MAX_WIRE_TEXT_CHARACTERS``); a profile cap above it names a
+# request the service refuses. Config cannot import the contract module, so a unit test keeps
+# the two equal.
+CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT = 65_536
+
+
 class KnowledgeConceptRetrievalSettings(FrozenConfigModel):
     """R3-CONCEPT-WIRING: the knowledge service's concept-retrieval route (null: no route).
 
@@ -6271,9 +6410,8 @@ class KnowledgeConceptRetrievalSettings(FrozenConfigModel):
     sent_concepts: StrictInt = Field(ge=1)
     model_pool_profile: str = Field(min_length=1, max_length=512)
     catalogue_directory: str = Field(min_length=1, max_length=512)
-    # protocol-bound: the wire text ceiling ``concept_retrieval_contracts.MAX_WIRE_TEXT_CHARACTERS``
-    # (config cannot import it; a unit test keeps the two equal).
-    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
+    # protocol-bound: the wire text ceiling (``CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT`` above).
+    max_prompt_characters: StrictInt = Field(ge=1, le=CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT)
     retrieval_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     catalogue_build_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concurrent_requests: StrictInt = Field(ge=1)
@@ -6322,9 +6460,8 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
     description_max_characters: StrictInt = Field(ge=1)
     # Null exactly when ``restoration`` is off (no model pool is composed then).
     model_pool_profile: str | None = Field(min_length=1, max_length=512)
-    # protocol-bound: the wire text ceiling ``concept_pool_contracts``; a unit test keeps the two
-    # equal (config cannot import the contract module).
-    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
+    # protocol-bound: the wire text ceiling ``concept_pool_contracts`` (the same limit as above).
+    max_prompt_characters: StrictInt = Field(ge=1, le=CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT)
     pool_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     catalogue_build_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_concurrent_requests: StrictInt = Field(ge=1)
@@ -6637,7 +6774,7 @@ class ExecutionSettings(FrozenConfigModel):
     max_concurrent_requests: StrictInt = Field(ge=1)
     # Decision 282c: the maximum number of same-editor edit rounds per candidate route
     # (edit, verify, re-edit only the failed part); editor fallback is a separate list.
-    max_edit_rounds: StrictInt = Field(ge=1, le=100)
+    max_edit_rounds: StrictInt = Field(ge=1)
     max_extra_vlm_calls: StrictInt = Field(ge=0)
     # R3 POLICY (320): the ``ResourceManager`` keeps a drained resource loaded for
     # ``idle_grace_seconds`` only under an approved ``warm_pool`` block. Every committed
@@ -6730,11 +6867,7 @@ class CorrectionServiceSettings(FrozenConfigModel):
     # None preserves existing profile bytes; retained data then requires the
     # references cadence or startup refuses to run without ongoing cleanup.
     auto_reference_retention_interval_seconds: StrictFloat | None = Field(
-        default=None,
-        gt=0.0,
-        le=60.0,
-        allow_inf_nan=False,
-        exclude_if=lambda value: value is None,
+        default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
     enabled: StrictBool
     service_id: str = Field(min_length=1, max_length=128)
@@ -6748,27 +6881,27 @@ class CorrectionServiceSettings(FrozenConfigModel):
     development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
     # The single job owner a valid inbound key authenticates (R2 WP12-A1).
     gateway_actor_id: str | None = Field(min_length=1, max_length=128)
-    server_backlog: StrictInt = Field(ge=16, le=65_535)
-    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
-    graceful_shutdown_seconds: StrictFloat = Field(gt=0.0)
+    server_backlog: StrictInt = Field(ge=16)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1)
+    graceful_shutdown_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     access_log_enabled: StrictBool
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
-    max_metadata_bytes: StrictInt = Field(ge=1, le=67_108_864)
-    max_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
-    max_request_bytes: StrictInt = Field(ge=1, le=1_073_741_824)
-    max_response_bytes: StrictInt = Field(ge=1, le=1_073_741_824)
-    max_image_pixels: StrictInt = Field(ge=1, le=268_435_456)
-    max_parts: StrictInt = Field(ge=1, le=1_024)
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    max_concurrent_jobs: StrictInt = Field(ge=2, le=1_024)
-    max_queue_jobs: StrictInt = Field(ge=0, le=65_535)
-    job_timeout_seconds: StrictFloat = Field(gt=0.0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS)
-    planning_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    reference_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    support_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    candidate_timeout_seconds: StrictFloat = Field(gt=0.0, le=7_200.0)
-    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    max_metadata_bytes: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+    max_request_bytes: StrictInt = Field(ge=1)
+    max_response_bytes: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_parts: StrictInt = Field(ge=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_concurrent_jobs: StrictInt = Field(ge=2)
+    max_queue_jobs: StrictInt = Field(ge=0)
+    job_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    planning_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    reference_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    support_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    candidate_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @field_validator("service_id")
     @classmethod
@@ -6843,12 +6976,13 @@ class CorrectionServiceSettings(FrozenConfigModel):
 class CorrectionStoreSettings(SqliteSettings):
     database_path: str
     artifact_root: str
-    busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
-    handoff_max_attempts: StrictInt = Field(ge=1, le=100)
-    handoff_retry_backoff_seconds: StrictFloat = Field(gt=0.0, le=60.0, allow_inf_nan=False)
-    max_transaction_records: StrictInt = Field(gt=0, le=100_000)
-    max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
-    retention_seconds: StrictInt = Field(ge=0, le=31_536_000)
+    busy_timeout_ms: StrictInt = Field(gt=0)
+    handoff_max_attempts: StrictInt = Field(ge=1)
+    handoff_retry_backoff_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_transaction_records: StrictInt = Field(gt=0)
+    # Artifact-bound: the SQLite INTEGER storage limit of a count parameter.
+    max_recovery_jobs: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
+    retention_seconds: StrictInt = Field(ge=0)
     # Safety-bound, not a profile key: on restart an interrupted job is never re-dispatched;
     # CorrectionJobStore.recover_interrupted settles it fail-closed.
 
@@ -6882,7 +7016,7 @@ class EditorPlacedSettings(FrozenConfigModel):
     # R-255: declared by the profile (digest-bound), never a source default.
     pass_policy: Literal["unverified", "visual"]
     # Also capped by ``correction.service.candidate_timeout_seconds`` at profile load.
-    timeout_seconds: StrictFloat = Field(gt=0.0, le=7_200.0, allow_inf_nan=False)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
 
 class AutomaticAddSettings(FrozenConfigModel):
@@ -6905,7 +7039,7 @@ class AutomaticAddSettings(FrozenConfigModel):
     max_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
     # Width over height of one selected box in source pixels.
     min_aspect: StrictFloat = Field(gt=0.0, le=1.0)
-    max_aspect: StrictFloat = Field(ge=1.0, le=1_000.0)
+    max_aspect: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     # R-195: read "a second mug" (2nd..999th) as a final total n and add exactly one object
     # when n - 1 are visible; false keeps it terminal.
     ordinal_requests: StrictBool
@@ -6922,7 +7056,7 @@ class AutomaticAddSettings(FrozenConfigModel):
     # sections) one ``vlm_reading`` placement call may carry; more refuses as
     # ``placement_context_limit_exceeded``. Size it inside the VLM context window per slot.
     # Null exactly when ``closed_grammar`` keeps the item caps of the F4 protocol.
-    max_placement_context_bytes: StrictInt | None = Field(ge=256, le=262_144)
+    max_placement_context_bytes: StrictInt | None = Field(ge=256)
     review_page_enabled: StrictBool
     # A bare file name below the job's run output directory.
     review_page_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.html$")
@@ -7020,8 +7154,10 @@ class AutomaticCountRemovalSettings(FrozenConfigModel):
 
     enabled: StrictBool
     # One selection call; also capped by the remaining job deadline.
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0, allow_inf_nan=False)
-    # The client spends at most one structural repair (``request_validated``).
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # The client spends at most one structural repair (``request_validated``). Protocol-bound
+    # capability (R3-CEILING-SWEEP Q3): ``QwenClient.request_validated`` and ``count_removal``
+    # run a one-shot repair, not a loop.
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
 
 
@@ -7043,8 +7179,8 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
     """
 
     set_sha256: Sha256Digest
-    min_cases: StrictInt = Field(ge=1, le=MAX_COUNT_QUALIFICATION_CASES)
-    max_false_attestations: StrictInt = Field(ge=0, le=MAX_COUNT_QUALIFICATION_CASES)
+    min_cases: StrictInt = Field(ge=1)
+    max_false_attestations: StrictInt = Field(ge=0)
     confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
     # Omitted from dumps while absent, so a threshold-only block keeps its digest stable.
     # POSIX project-relative under runs/ (no backslash, drive, dot segment or hidden name),
@@ -7074,8 +7210,6 @@ CountEnforcement = Literal["qualified_route", "verifier_status"]
 # Protocol-bound: ``SamQuery.max_candidates`` accepts at most 128 and a count query asks for
 # ``max_count + 1`` candidates (cap+1 sentinel), so ``max_count`` is at most 127.
 SAM_COUNT_MAX: Final = 127
-# Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 s.
-SAM_COUNT_TIMEOUT_MAX: Final = 600.0
 # Protocol-bound: the routes whose candidate reading production jobs can make (every route
 # but ``none``, which never attests).
 COUNT_ATTEST_READER_ROUTES: Final[frozenset[str]] = frozenset({"vlm", "claude", "sam", "agreement"})
@@ -7125,8 +7259,9 @@ class ClaudeCountRouteSettings(FrozenConfigModel):
     # The configured Claude client model; it must be ``claude.model_id`` and priced.
     model_id: StrictStr = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
     # Paid count attempts of one job (each call reserves 1 + claude.sdk_max_retries,
-    # decision 321(2)); also bounded by the escalation ledger's per-job cap.
-    max_calls_per_job: StrictInt = Field(ge=1)
+    # decision 321(2)); also bounded by the escalation ledger's per-job cap. ``null`` is no
+    # per-role cap (decisions 315, 457): the calls are still counted by the ledger.
+    max_calls_per_job: CallLimit
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
 
@@ -7139,16 +7274,12 @@ class SamCountRouteSettings(FrozenConfigModel):
     """
 
     max_count: StrictInt = Field(ge=1, le=SAM_COUNT_MAX)
-    timeout_seconds: StrictFloat = Field(gt=0.0, le=SAM_COUNT_TIMEOUT_MAX, allow_inf_nan=False)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # The VLM English-concept call of one ENTITY text (``SAM_CONCEPT_EN_V01``). Required when
     # SAM reads the candidate count (route ``sam`` or an agreement member); a SAM block used
     # only as method B's SOURCE counter makes no concept call and leaves it out.
     concept_timeout_seconds: StrictFloat | None = Field(
-        default=None,
-        gt=0.0,
-        le=SAM_COUNT_TIMEOUT_MAX,
-        allow_inf_nan=False,
-        exclude_if=lambda value: value is None,
+        default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
     # The concept copy guard (rule ``entity_copy_v2``): a converted phrase within this edit
     # distance (casefolded, accents and stroke or ligature letters folded) of a word of a claim
@@ -7270,11 +7401,18 @@ class CountVerificationSettings(FrozenConfigModel):
         return self
 
 
+# Protocol-bound: the largest seed the editor wire carries (``EditRequest.seed``) and the
+# stored placement record accepts (``AutomaticPlacementRecord.editor_seed``,
+# ``OperatorReviewDecisionFile.editor_seed``): a non-negative signed 64-bit integer. It is not
+# the VLM sampler's int32 seed (``MAX_SEED``); a unit test keeps the three equal.
+EDITOR_SEED_WIRE_MAX: Final = 0x7FFF_FFFF_FFFF_FFFF
+
+
 class CorrectionReviewSettings(FrozenConfigModel):
     mode: Literal["always_review", "policy_selectable", "automatic"]
     # Frozen before the human sees an F4 proposal; null explicitly delegates seed
     # selection to the chosen editor. Shipped correction profiles declare it.
-    placement_editor_seed: StrictInt | None = Field(default=None, ge=0, le=MAX_SEED)
+    placement_editor_seed: StrictInt | None = Field(default=None, ge=0, le=EDITOR_SEED_WIRE_MAX)
     # R3-AUTO-MODE: both keys exist only in automatic mode and must then be explicit.
     # ``refuse`` keeps the runtime from attesting protected-evidence completeness for a
     # plan (PM rule 2); ``deployment_attests_no_masks`` is the deployment owner's own
@@ -7391,10 +7529,6 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
         return (*self.ordered_service_ids, *self.fallback_service_ids)
 
 
-# Bounded parser limit for one technical-verification canvas.
-MAX_TECHNICAL_IMAGE_PIXELS = 268_435_456
-
-
 class PreservationMetricCalibrationSettings(FrozenConfigModel):
     """Hash-bound calibration evidence that a route's ``gate`` mode must present at load."""
 
@@ -7418,14 +7552,14 @@ def _omit_absent_metric(value: object) -> bool:
 
 
 class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
-    max_candidate_bytes: StrictInt = Field(ge=1, le=536_870_912)
-    max_image_pixels: StrictInt = Field(ge=1, le=MAX_TECHNICAL_IMAGE_PIXELS)
+    max_candidate_bytes: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
     outside_support_mode: Literal["off", "report", "gate"]
     max_outside_support_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
     max_protected_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
-    fixed_canvas_width: StrictInt | None = Field(default=None, ge=1, le=16_384)
-    fixed_canvas_height: StrictInt | None = Field(default=None, ge=1, le=16_384)
+    fixed_canvas_width: StrictInt | None = Field(default=None, ge=1)
+    fixed_canvas_height: StrictInt | None = Field(default=None, ge=1)
     # Omitted from dumps while absent so profiles without the metric keep their digests.
     preservation_metric: PreservationMetricSettings | None = Field(
         default=None, exclude_if=_omit_absent_metric
@@ -7457,13 +7591,6 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
         ):
             raise ValueError("fixed technical canvas exceeds the pixel budget")
         return self
-
-
-# Bounded validation limit: the widest band plus the widest dilation (run twice: once for
-# the editor mask, once when the composite re-checks it) over the largest technical canvas.
-MAX_FEATHER_PIXEL_PASSES = (
-    MAX_INNER_FEATHER_PX + 2 * MAX_MASK_DILATION_PX
-) * MAX_TECHNICAL_IMAGE_PIXELS
 
 
 class CorrectionPreservationSettings(FrozenConfigModel):
@@ -7504,17 +7631,15 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     """
 
     strategy: Literal["native_only", "deterministic_composite"]
-    inner_feather_px: StrictInt | None = Field(ge=0, le=MAX_INNER_FEATHER_PX)
+    inner_feather_px: StrictInt | None = Field(ge=0)
     png_compress_level: StrictInt | None = Field(ge=0, le=MAX_PNG_COMPRESS_LEVEL)
-    max_feather_pixel_passes: StrictInt | None = Field(ge=0, le=MAX_FEATHER_PIXEL_PASSES)
+    max_feather_pixel_passes: StrictInt | None = Field(ge=0)
     candidate_color_metadata: Literal["untagged", "undeclared"] | None
     # R3-EXPLICIT-CONFIG (decision 314): the Pillow filter that restores a downscaled
     # candidate to the source size; required key, null for ``native_only``.
     restore_resample: Literal["bilinear", "bicubic", "lanczos"] | None
-    mask_dilation_px: StrictInt = Field(default=0, ge=0, le=MAX_MASK_DILATION_PX)
-    max_resolution: StrictInt | None = Field(
-        default=None, ge=MIN_ROUTE_RESOLUTION, le=MAX_ROUTE_RESOLUTION
-    )
+    mask_dilation_px: StrictInt = Field(default=0, ge=0)
+    max_resolution: StrictInt | None = Field(default=None, ge=MIN_ROUTE_RESOLUTION)
 
     @model_validator(mode="after")
     def validate_strategy_settings(self) -> CorrectionPreservationSettings:
@@ -7570,10 +7695,10 @@ class CorrectionCloudBudgetSettings(FrozenConfigModel):
 class SupportPreviewSettings(FrozenConfigModel):
     """Explicit budgets for frozen SAM previews and interaction support."""
 
-    envelope_dilation_px: StrictInt = Field(ge=0, le=64)
+    envelope_dilation_px: StrictInt = Field(ge=0)
     max_envelope_fraction: StrictFloat = Field(gt=0.0, le=1.0)
     max_plural_candidates: StrictInt = Field(ge=1, le=128)
-    preview_max_side: StrictInt = Field(ge=1, le=4096)
+    preview_max_side: StrictInt = Field(ge=1)
     expected_external_sam_provenance: SamProvenance | None
     # N055 / user decision 148: reviewed relation support beyond both participant masks.
     # Required, no source default. ``disabled`` refuses every relation approval;
@@ -7678,15 +7803,15 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
     allow_remote_endpoint: StrictBool
     api_key_file: str = Field(min_length=1, max_length=4_096)
     tls_ca_bundle_file: str | None
-    connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
-    read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    total_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    max_attempts: StrictInt = Field(ge=1, le=5)
-    retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
-    cancel_poll_interval_seconds: StrictFloat = Field(gt=0, le=1, allow_inf_nan=False)
-    max_bundle_bytes: StrictInt = Field(ge=1_024, le=67_108_864)
-    max_blob_bytes: StrictInt = Field(ge=1, le=268_435_456)
-    max_total_blob_bytes: StrictInt = Field(ge=1, le=1_073_741_824)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    read_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    total_deadline_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    max_attempts: StrictInt = Field(ge=1)
+    retry_backoff_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
+    cancel_poll_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_bundle_bytes: StrictInt = Field(ge=1_024)
+    max_blob_bytes: StrictInt = Field(ge=1)
+    max_total_blob_bytes: StrictInt = Field(ge=1)
     allowed_media_types: tuple[str, ...] = Field(
         min_length=1, max_length=len(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES)
     )
@@ -7744,9 +7869,9 @@ class CorrectionReferenceMultipassSettings(FrozenConfigModel):
 
     enabled: StrictBool
     # Protocol-bound inventory bound, matching the maximum reference inventory.
-    max_passes: StrictInt = Field(ge=1, le=64)
+    max_passes: StrictInt = Field(ge=1)
     object_overflow_policy: Literal["refuse", "subset_non_mandatory"]
-    pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
+    pass_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
 
 class CorrectionNegationJudgementSettings(FrozenConfigModel):
@@ -7760,7 +7885,7 @@ class CorrectionNegationJudgementSettings(FrozenConfigModel):
     """
 
     mode: Literal["word_list", "vlm"]
-    timeout_seconds: StrictInt | None = Field(ge=1, le=86_400)
+    timeout_seconds: StrictInt | None = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -7820,19 +7945,17 @@ class CorrectionReferenceSettings(FrozenConfigModel):
 
     mode: Literal["off", "auto"]
     trigger: Literal["on_vlm_mismatch", "always"]
-    total_reference_limit: StrictInt = Field(ge=0, le=64)
-    per_keyword_max_references: StrictInt = Field(ge=1, le=16)
-    max_keywords: StrictInt = Field(ge=1, le=256)
-    max_audit_reference_images: StrictInt = Field(ge=0, le=64)
-    max_identity_reference_images: StrictInt = Field(ge=0, le=64)
+    total_reference_limit: StrictInt = Field(ge=0)
+    per_keyword_max_references: StrictInt = Field(ge=1)
+    max_keywords: StrictInt = Field(ge=1)
+    max_audit_reference_images: StrictInt = Field(ge=0)
+    max_identity_reference_images: StrictInt = Field(ge=0)
     synthesize_mismatch_edits: StrictBool
     mismatch_edit_operation: Literal["replace", "attribute"]
     synthesize_absent_add: StrictBool
-    retention_sweep_interval_seconds: StrictFloat = Field(gt=0, le=60, allow_inf_nan=False)
+    retention_sweep_interval_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     expiry_safety_margin_seconds: StrictFloat = Field(ge=0, allow_inf_nan=False)
-    use_lease_ttl_seconds: StrictFloat = Field(
-        gt=0, le=MAX_CORRECTION_JOB_TIMEOUT_SECONDS, allow_inf_nan=False
-    )
+    use_lease_ttl_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     knowledge: CorrectionReferenceKnowledgeSettings | None
     multipass: CorrectionReferenceMultipassSettings
     negation_judgement: CorrectionNegationJudgementSettings = Field(
@@ -7877,9 +8000,6 @@ def _omit_off_references(value: CorrectionReferenceSettings | None) -> bool:
     return value is None or (value.mode == "off" and not value.multipass.enabled)
 
 
-# Protocol-bound upper bound of one route's configured maximum, the same 64 as the
-# multipass pass and route inventory bounds; each profile chooses its value below it.
-MAX_EDITS_PER_EDITOR_REQUEST = 64
 # Protocol-bound: a batched chain exists only above the per-request maximum, so it has at
 # least two passes; a profile must fit that shortest chain.
 SHORTEST_EDIT_BATCH_CHAIN_PASSES = 2
@@ -7921,10 +8041,12 @@ class CorrectionEditBatchingSettings(FrozenConfigModel):
     """
 
     mode: Literal["batched", "one_pass", "sequential"]
-    max_edits_per_request_by_route: dict[
-        str, Annotated[StrictInt, Field(ge=1, le=MAX_EDITS_PER_EDITOR_REQUEST)]
-    ] = Field(min_length=1, max_length=64)
-    pass_timeout_seconds: StrictFloat = Field(gt=0, le=7_200, allow_inf_nan=False)
+    # Each route's own maximum is a profile value: no wire field limits the edit count
+    # (R3-CEILING-SWEEP Q2); the route set size cap is a collection cap (Sweep-2).
+    max_edits_per_request_by_route: dict[str, Annotated[StrictInt, Field(ge=1)]] = Field(
+        min_length=1, max_length=64
+    )
+    pass_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -7976,13 +8098,16 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
 
     mode: Literal["off", "on"]
     vlm_stage: Literal["verification", "audit"]
-    timeout_seconds: StrictInt = Field(ge=1, le=86_400)
+    timeout_seconds: StrictInt = Field(ge=1)
     # Bounded by ``total_reference_limit``'s own ceiling.
-    max_references_per_call: StrictInt = Field(ge=1, le=64)
+    max_references_per_call: StrictInt = Field(ge=1)
     # Protocol-bound ceilings: the inline attachment's 32768-pixel sides and the vision
     # block's own ``max_image_bytes`` ceiling (the runtime check binds the actual value).
-    max_image_pixels: StrictInt = Field(ge=1, le=32_768 * 32_768)
-    max_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
+    max_image_pixels: StrictInt = Field(ge=1)
+    max_image_bytes: StrictInt = Field(ge=1)
+    # The byte cap of the redacted reply excerpt kept with the closed code of a refused reply
+    # (decisions 449, 452; 0: code and digests only); a deployment choice about evidence size.
+    reply_excerpt_bytes: StrictInt = Field(ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -8003,35 +8128,80 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     Every value is a profile value: a missing field is refused, and nothing here is clamped in
     source except what the stage physically implements (``repair_attempts``: no repair path).
 
-    ``label`` names the evidence class written to the job record and the report; the arm is a
-    labelled Claude arm and is never Qwen evidence. ``provider_id``, ``model_id``, ``arm_role``
+    ``label`` names the evidence class written to the job record and the report and must equal the
+    class of ``provider_id`` (``experimental_claude_route_a`` for ``claude``,
+    ``experimental_local_route_a`` for ``local``); the arm is a labelled arm and is never Qwen
+    2B evidence. ``provider_id``, ``model_id``, ``arm_role``
     and ``window_key`` must equal the Claude profile's escalation model, the arm role of the
     stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
     (``RuntimeSettings.validate_claude_boundary``). ``max_calls_per_job`` bounds the route-A calls
     of one job (the ledger enforces it again as a role cap). ``max_pool_candidates`` is the
     largest pool the stage accepts; ``stage_seconds`` bounds the whole stage per job, and
     ``call_timeout_seconds`` / ``pool_timeout_seconds`` one Claude call / one pool request.
+
+    Decision 446: the stage fetches every keyword's pool first (``pool_concurrency`` at a time),
+    ranks the keywords by ``order_policy`` and spends ``max_calls_per_job`` from the top;
+    ``context_mode`` ``keyword_sentence`` sends the keyword's own sentence (at most
+    ``context_max_characters``) and needs a prompt that defines it; ``missing_context`` says what a
+    keyword whose sentence cannot be proven does (``keyword_only`` calls without it, ``skip`` makes
+    no call and spends no cap). Run 439's values are ``planner_order``, ``none``, ``keyword_only``.
+    ``reply_excerpt_bytes`` caps the redacted reply excerpt kept with the closed failure code of a
+    ``reply_invalid`` keyword.
     """
 
-    # Protocol-bound prefix: the evidence label always says "experimental" (never a Qwen label).
+    # Protocol-bound prefix: the evidence label always says "experimental" (never a Qwen label);
+    # ``validate_selection`` pins it to the evidence class of ``provider_id``.
     label: str = Field(min_length=14, max_length=64, pattern=r"^experimental_[a-z0-9_]+$")
+    # Decision 450: the provider is a profile value (``concept_selection_schema.PROVIDERS``).
+    # ``claude`` is the metered arm (``model_id`` a ``claude-*`` id, ``arm_role`` and
+    # ``window_key`` set, ``vlm_stage`` null); ``local`` serves the calls through the profile's
+    # ``vlm`` role ``vlm_stage`` (``model_id`` is that role's model; no arm, window or role). A
+    # retired spelling (``claude-api``, ``vlm-role``) is refused with ``vlm_provider_legacy_id``.
     provider_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
-    model_id: str = Field(pattern=r"^claude-[a-z0-9.-]{3,64}$")
-    arm_role: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
-    window_key: str = Field(pattern=r"^[0-9]{1,6}$")
+    model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9._/-]{2,255}$")
+    arm_role: str | None = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    window_key: str | None = Field(pattern=r"^[0-9]{1,6}$")
+    vlm_stage: str | None = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
     prompt_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     pick_relations: tuple[str, ...] = Field(max_length=2)
-    max_calls_per_job: StrictInt = Field(ge=1)
-    # Capability-bound: the stage implements no repair call, so a value above 0 would be ignored.
-    repair_attempts: StrictInt = Field(ge=0, le=0)
-    max_reason_characters: StrictInt = Field(ge=1, le=65_536)
-    # Protocol-bound ceiling: the pool wire carries at most 256 concepts.
+    # ``null`` is no per-job cap (decisions 315, 457): at most one call per keyword is made
+    # (``repair_attempts`` is 0), and the ledger still counts every call.
+    max_calls_per_job: CallLimit
+    # Capability-bound (protocol-bound in the le= inventory): the stage implements no repair call,
+    # so a value above 0 would be ignored. The bound is the constant the stage checks
+    # (``contracts.CONCEPT_SELECTION_REPAIR_CALLS``).
+    repair_attempts: StrictInt = Field(
+        ge=CONCEPT_SELECTION_REPAIR_CALLS, le=CONCEPT_SELECTION_REPAIR_CALLS
+    )
+    # A reply-length budget of the chosen model, no source ceiling (decision 315): it becomes the
+    # reply schema's ``maxLength`` and the parser's bound, like the merged-VLM reason budget.
+    max_reason_characters: StrictInt = Field(ge=1)
+    # Protocol-bound ceiling: the pool wire carries at most 256 concepts
+    # (``concept_pool_contracts.MAX_WIRE_POOL_CONCEPTS``, pinned equal by a test).
     max_pool_candidates: StrictInt = Field(ge=1, le=256)
     call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     pool_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
-    stage_seconds: StrictInt = Field(ge=1, le=86_400)
+    # No source ceiling (decision 315): the upper bound is the job deadline, which must hold the
+    # sum of every stage deadline (``GenerationPipelineSettings.concept_selection_fits_in_job``).
+    stage_seconds: StrictInt = Field(ge=1)
     max_pool_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+    # Decision 446. ``order_policy``: ``planner_order`` spends the cap in the planner's keyword
+    # order, ``score_desc`` in descending order of each pool's top retrieval score (ties in planner
+    # order); every pool is fetched first either way. ``context_mode``: ``keyword_sentence`` sends
+    # the planner segment the keyword came from (at most ``context_max_characters`` characters),
+    # ``none`` sends no sentence. ``missing_context``: a keyword whose sentence is unavailable is
+    # skipped without a call (``skip``) or called with the keyword alone (``keyword_only``).
+    # ``pool_concurrency`` bounds the parallel pool requests. The vocabularies are what the stage
+    # implements; the chosen value is the profile's, and a missing field is refused.
+    order_policy: StrictStr
+    context_mode: StrictStr
+    context_max_characters: StrictInt = Field(ge=1)
+    missing_context: StrictStr
+    pool_concurrency: StrictInt = Field(ge=1)
+    # The byte cap of the redacted reply excerpt a ``reply_invalid`` row keeps (0: code and digest
+    # only); a deployment choice about evidence size, never a source constant.
+    reply_excerpt_bytes: StrictInt = Field(ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -8040,17 +8210,76 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             raise ValueError("generation concept_selection must declare every setting")
         return value
 
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_current_provider_id(cls, value: object) -> str:
+        return profile_provider_id(value, field="generation concept_selection.provider_id")
+
     @model_validator(mode="after")
     def validate_selection(self) -> Self:
         from image_correction.concept_selection_prompts import (
             SelectionPromptError,
             resolve_prompt,
         )
+        from image_correction.concept_selection_schema import (
+            CONTEXT_MODES,
+            CONTEXT_NONE,
+            EVIDENCE_CLASS,
+            EVIDENCE_CLASS_LOCAL,
+            LOCAL_VLM_STAGES,
+            MISSING_CONTEXT_POLICIES,
+            ORDER_POLICIES,
+            PROVIDERS,
+        )
 
+        if self.provider_id not in PROVIDERS:
+            raise ValueError(f"generation concept_selection.provider_id must be one of {PROVIDERS}")
+        # The label is the evidence class of the provider, so a local block can never carry the
+        # metered arm's label (or the reverse) into a job record or a report.
+        evidence_class = (
+            EVIDENCE_CLASS if self.provider_id == PROVIDER_CLAUDE else EVIDENCE_CLASS_LOCAL
+        )
+        if self.label != evidence_class:
+            raise ValueError(
+                f"generation concept_selection.label must be {evidence_class} for provider "
+                f"{self.provider_id}"
+            )
+        if self.provider_id == PROVIDER_CLAUDE:
+            if (
+                not re.fullmatch(r"claude-[a-z0-9.-]{3,64}", self.model_id)
+                or self.arm_role is None
+                or self.window_key is None
+                or self.vlm_stage is not None
+            ):
+                raise ValueError(
+                    "generation concept_selection with provider claude needs a claude-* "
+                    "model_id, arm_role and window_key, and vlm_stage null"
+                )
+        elif self.provider_id == PROVIDER_LOCAL and (
+            self.arm_role is not None
+            or self.window_key is not None
+            or self.vlm_stage is None
+            or self.vlm_stage not in LOCAL_VLM_STAGES
+        ):
+            raise ValueError(
+                "generation concept_selection with provider local needs vlm_stage "
+                f"(one of {LOCAL_VLM_STAGES}) and arm_role and window_key null"
+            )
         try:
-            resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
+            prompt, _ = resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
         except SelectionPromptError as error:
             raise ValueError(f"generation concept_selection: {error}") from None
+        for name, allowed in (
+            ("order_policy", ORDER_POLICIES),
+            ("context_mode", CONTEXT_MODES),
+            ("missing_context", MISSING_CONTEXT_POLICIES),
+        ):
+            if getattr(self, name) not in allowed:
+                raise ValueError(f"generation concept_selection.{name} must be one of {allowed}")
+        if self.context_mode != CONTEXT_NONE and not prompt.context:
+            raise ValueError(
+                "generation concept_selection sends a sentence only to a prompt that defines it"
+            )
         return self
 
 
@@ -8086,11 +8315,11 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     """
 
     mode: Literal["off", "auto"]
-    max_keywords: StrictInt = Field(ge=1, le=256)
-    per_keyword_max_references: StrictInt = Field(ge=1, le=16)
-    total_reference_limit: StrictInt = Field(ge=1, le=64)
+    max_keywords: StrictInt = Field(ge=1)
+    per_keyword_max_references: StrictInt = Field(ge=1)
+    total_reference_limit: StrictInt = Field(ge=1)
     keyword_source: Literal["original", "original_plus_caller_enhanced"]
-    enhanced_keyword_budget_calls: StrictInt = Field(ge=0, le=2)
+    enhanced_keyword_budget_calls: StrictInt = Field(ge=0)
     pre_check: Literal["off", "reference_audit_text"]
     max_keyword_characters: StrictInt = Field(ge=1, le=KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS)
     # The admitted families mirror ``generation_keyword_gate.KeywordScript`` (a unit test
@@ -8162,11 +8391,18 @@ class GenerationRetrievalSettings(FrozenConfigModel):
             raise ValueError("generation retrieval mode auto requires the knowledge client block")
         selection = self.concept_selection
         if selection is not None:
-            # The stage never cuts its own worst case short: one pool request per keyword and
-            # every call the job cap allows.
+            # The stage never cuts its own worst case short: one pool request per keyword (in
+            # rounds of ``pool_concurrency``) and every call the job cap allows.
+            pool_rounds = -(-self.max_keywords // selection.pool_concurrency)
+            # With no job cap the calls are bounded by the keywords: one call each, no repair.
+            worst_calls = (
+                self.max_keywords
+                if selection.max_calls_per_job is None
+                else selection.max_calls_per_job
+            )
             worst = (
-                self.max_keywords * selection.pool_timeout_seconds
-                + selection.max_calls_per_job * selection.call_timeout_seconds
+                pool_rounds * selection.pool_timeout_seconds
+                + worst_calls * selection.call_timeout_seconds
             )
             if selection.stage_seconds < worst:
                 raise ValueError(
@@ -8193,11 +8429,11 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     api_key_file: str = Field(min_length=1, max_length=4_096)
     tls_ca_bundle_file: str | None
     model: str = Field(min_length=1, max_length=256)
-    connect_timeout_seconds: StrictFloat = Field(gt=0.0, le=120.0)
-    read_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
-    total_deadline_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
-    retry_backoff_seconds: StrictFloat = Field(ge=0.0, le=60.0)
-    max_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+    connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    read_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    total_deadline_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    retry_backoff_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
+    max_response_bytes: StrictInt = Field(ge=1_024)
 
     _label: ClassVar[str] = "generation DINO client"
 
@@ -8285,11 +8521,11 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
 
     identity_metric: Literal["off", "report", "gate"]
     selection: Literal["automatic", "manual"]
-    selection_deadline_seconds: StrictInt = Field(ge=1, le=604_800)
+    selection_deadline_seconds: StrictInt = Field(ge=1)
     dino: GenerationDinoClientSettings | None
     # GEN-PIPELINE: bound the references and extra calls of one identity judgement.
-    max_identity_references_per_call: StrictInt = Field(ge=1, le=64)
-    max_identity_extra_calls: StrictInt = Field(ge=0, le=8)
+    max_identity_references_per_call: StrictInt = Field(ge=1)
+    max_identity_extra_calls: StrictInt = Field(ge=0)
     identity_without_reference: Literal["cap", "uncapped"]
     quoted_identity_exempt: StrictBool
 
@@ -8685,11 +8921,13 @@ class PlacementPlanningSettings(FrozenConfigModel):
     # Largest gap, as a fraction of the image side, that still counts as "next to".
     max_adjacency_gap_fraction: StrictFloat = Field(ge=0.0, le=1.0)
     # Largest area ratio between a new instance and the mean visible instance.
-    max_instance_scale_ratio: StrictFloat = Field(ge=1.0, le=100.0)
-    # Schema repairs per placement call; the request policy may lower it further.
+    max_instance_scale_ratio: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
+    # Schema repairs per placement call; the request policy may lower it further. Protocol-bound
+    # capability (R3-CEILING-SWEEP Q3): the one-shot repair of ``audit_service`` and
+    # ``auto_reference_synthesis`` (``min(limits.max_schema_repairs, ...)``) is not a loop.
     max_schema_repairs: StrictInt = Field(ge=0, le=1)
     # Cap for each placement call and its repair, never above the vision timeout.
-    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -8782,8 +9020,13 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
     never proves that two words name unrelated objects (N056 invariant 2).
     """
 
-    # English first (decision 148): an attested prompt in any other language reviews.
-    supported_languages: tuple[Literal["en"], ...] = Field(min_length=1, max_length=1)
+    # Language tags of the attested prompts (decision 462: any RFC 5646 well-formed tag, no
+    # registry in source; committed profiles say ``[en]``). A tag is stored case-folded and must
+    # have rows keyed by that exact tag in ``configs/languages/keyword_gate.json`` whenever the
+    # profile loader has configured the language data root (no fallback from ``pt-br`` to
+    # ``pt``). The English script allowlist of the clause checklist is a separate safety-bound
+    # gate: a language whose text falls outside it still reviews.
+    supported_languages: tuple[LanguageTag, ...] = Field(min_length=1)
     veto_hypernyms: tuple[SemanticHypernymRelation, ...] = Field(max_length=SEMANTIC_MAX_HYPERNYMS)
     veto_synonyms: tuple[tuple[str, ...], ...] = Field(max_length=SEMANTIC_MAX_SYNONYM_GROUPS)
 
@@ -8822,6 +9065,18 @@ class PlacementSemanticGuardSettings(FrozenConfigModel):
     def validate_table(self) -> PlacementSemanticGuardSettings:
         if len(set(self.supported_languages)) != len(self.supported_languages):
             raise ValueError("supported languages must be unique")
+        # The row check needs the language data root: a process without one (CI, a tool that
+        # only reads profiles) cannot know the rows, and no guard path reads a per-language row,
+        # so membership in ``supported_languages`` is the whole gate either way. Syntax is always
+        # checked (``LanguageTag``).
+        if language_data_root_configured():
+            known = active_keyword_gate_tables().languages
+            unknown = [code for code in self.supported_languages if code not in known]
+            if unknown:
+                raise ValueError(
+                    f"supported languages {unknown} have no keyword gate rows "
+                    "keyed by that exact tag"
+                )
         canonical: dict[str, str] = {}
         for group in self.veto_synonyms:
             for term in group:
@@ -8871,15 +9126,33 @@ class VerificationSettings(FrozenConfigModel):
     moving from Qwen to Claude Haiku is a committed edit of this block.
     """
 
-    # Protocol-bound allowlist: ``qwen`` is the Qwen self-check, ``claude-api`` Haiku.
-    provider_id: Literal["qwen", "claude-api"]
+    # Decision 456/457: one of the registry ids (``vlm_provider_ids.PROVIDER_IDS``). ``local`` is
+    # the OpenAI-compatible local deployment, ``claude`` the labelled Haiku arm; a retired spelling
+    # (``qwen``, ``claude-api``) is refused with ``vlm_provider_legacy_id``. Whether this build can
+    # run a verifier for the provider is checked in ``validate_verification_selection``.
+    provider_id: str
     # Provider-specific model identity, never a wire alias; cross-checked at load. The
     # {2,63} length bound is protocol-bound (the lowercase identity grammar of the registry).
     model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")
     protocol: Literal["observation_first_v1", "full_payload_v06"]
     # Outer wall-clock bound of one verifier call; same bound as ``VisualVerifierSettings``.
-    timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0, allow_inf_nan=False)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     independence_scope: Literal["trust_all", "model", "provider"]
+    # Decision 457: which known providers may attest as the verifier (an admin choice; a wrong
+    # model is the admin's wrong choice, decision 456 Q2). Required: an absent key is refused, and
+    # an empty list means nobody attests. A COUNT row still attests only through a bound
+    # qualification report whatever this list says.
+    attesting_providers: tuple[str, ...]
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_current_provider_id(cls, value: object) -> str:
+        return profile_provider_id(value, field="verification.provider_id")
+
+    @field_validator("attesting_providers", mode="before")
+    @classmethod
+    def require_current_attesting_providers(cls, value: object) -> tuple[str, ...]:
+        return attesting_provider_ids(value, field="verification.attesting_providers")
 
 
 # Protocol-bound refusal texts (stable, searchable codes before the colon).
@@ -8912,7 +9185,7 @@ class GenerationEnhancementSettings(FrozenConfigModel):
     prompt_ids: dict[str, StrictStr]
     # How many allocated references the enhancer role sees; 0 shows it none. The upper
     # bound is a parser sanity bound; the context fit is checked against the role.
-    max_reference_images: StrictInt = Field(ge=0, le=32)
+    max_reference_images: StrictInt = Field(ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -8955,12 +9228,12 @@ class GenerationDeadlineSettings(FrozenConfigModel):
     seconds`` bounds it) and holds no resource.
     """
 
-    job_seconds: StrictInt = Field(ge=1, le=86_400)
-    planning_seconds: StrictInt = Field(ge=1, le=86_400)
-    retrieval_seconds: StrictInt = Field(ge=1, le=86_400)
-    enhancement_seconds: StrictInt = Field(ge=1, le=86_400)
-    generation_seconds: StrictInt = Field(ge=1, le=86_400)
-    verification_seconds: StrictInt = Field(ge=1, le=86_400)
+    job_seconds: StrictInt = Field(ge=1)
+    planning_seconds: StrictInt = Field(ge=1)
+    retrieval_seconds: StrictInt = Field(ge=1)
+    enhancement_seconds: StrictInt = Field(ge=1)
+    generation_seconds: StrictInt = Field(ge=1)
+    verification_seconds: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -9005,14 +9278,15 @@ class GenerationStoreSettings(SqliteSettings):
 
     database_path: str
     artifact_root: str
-    busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
-    idempotency_ttl_seconds: StrictInt = Field(ge=1, le=31_536_000)
-    retention_seconds: StrictInt = Field(ge=1, le=31_536_000)
-    max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
+    busy_timeout_ms: StrictInt = Field(gt=0)
+    idempotency_ttl_seconds: StrictInt = Field(ge=1)
+    retention_seconds: StrictInt = Field(ge=1)
+    # Artifact-bound: the SQLite INTEGER storage limit of a count parameter.
+    max_recovery_jobs: StrictInt = Field(gt=0, le=SQLITE_COUNT_LIMIT_MAX)
     interruption_policy: Literal["fail", "resume"]
     # Restarts one job may be resumed by (decision 246 d); the next one ends it failed. The
     # upper bound is the safety bound ``generation_jobs.MAX_RESUMES_BOUND``.
-    max_resumes_per_job: StrictInt = Field(ge=0, le=10)
+    max_resumes_per_job: StrictInt = Field(ge=0)
 
     @model_validator(mode="before")
     @classmethod
@@ -9036,15 +9310,15 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     can never grow a job record past the store's bound.
     """
 
-    max_concurrent_jobs: StrictInt = Field(ge=2, le=64)
-    max_queue_jobs: StrictInt = Field(ge=0, le=4_096)
-    max_concurrent_heavy_stages: StrictInt = Field(ge=1, le=64)
-    generator_busy_retries: StrictInt = Field(ge=0, le=10)
-    generator_busy_backoff_seconds: StrictFloat = Field(gt=0.0, le=60.0, allow_inf_nan=False)
+    max_concurrent_jobs: StrictInt = Field(ge=2)
+    max_queue_jobs: StrictInt = Field(ge=0)
+    max_concurrent_heavy_stages: StrictInt = Field(ge=1)
+    generator_busy_retries: StrictInt = Field(ge=0)
+    generator_busy_backoff_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # Characters allowed in the prompt and, separately, in the enhanced prompt of one
     # request; a longer text is refused with a 413 before a job exists. The 65_536 upper
     # bound is the prompt envelope's own limit (protocol-bound).
-    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
+    max_prompt_characters: StrictInt = Field(ge=1)
     # The cloud permission of a request that does not state one (decision 296d). True only in
     # the 8 GB profiles, whose Claude escalation then runs without a per-job opt-in; a request
     # may still set ``allow_cloud`` false. A hosted generator always needs an explicit true.
@@ -9080,6 +9354,10 @@ class GenerationRosterStyleSettings(FrozenConfigModel):
         return value
 
 
+# Safety-bound (PM ruling): decompression-bomb limit on a reference decoded once before downscaling.
+_REFERENCE_DECODE_PIXELS_LIMIT = 67_108_864
+
+
 class GenerationReferenceSendSettings(FrozenConfigModel):
     """How a retrieved reference is brought to a self-hosted generator's reference bound.
 
@@ -9088,7 +9366,7 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     ``size_multiple``, is resized down (never cropped, never upscaled) before it is sent,
     and the original and the sent size and SHA-256 are recorded. ``max_pixels`` must not
     exceed the generator listener's own ``source_max_pixels`` (a test checks every committed
-    profile); the range matches the correction cap, ``[size_multiple**2,
+    profile); a FLUX.2 generator also holds it to the correction cap's range, ``[size_multiple**2,
     FLUX_REFERENCE_MAX_PIXELS]``. ``max_decode_pixels`` bounds the decode of one original
     and ``max_aspect_error`` the relative width/height error the rounding may introduce.
     ``size_policy`` is the one-size rule for generators whose pipeline forces every reference
@@ -9098,9 +9376,11 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     size, decision 447) downscales each reference on its own and drops none for its size.
     """
 
-    max_pixels: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
+    # No family constant here (decision 315): the cap is model-dependent, so the pipeline checks it
+    # against each generator that receives references (``reference_send_fits_generators``).
+    max_pixels: StrictInt = Field(ge=1)
     size_multiple: StrictInt = Field(ge=1)
-    max_decode_pixels: StrictInt = Field(ge=1, le=REFERENCE_IMAGE_PIXELS_LIMIT)
+    max_decode_pixels: StrictInt = Field(ge=1, le=_REFERENCE_DECODE_PIXELS_LIMIT)
     max_aspect_error: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
     size_policy: Literal["keep_first_size", "per_reference"]
 
@@ -9238,15 +9518,15 @@ class GenerationCorrectionSettings(FrozenConfigModel):
 
     mode: Literal["off", "after_generation"]
     correct_when: Literal["not_passed", "always"]
-    timeout_seconds: StrictInt = Field(ge=1, le=86_400)
+    timeout_seconds: StrictInt = Field(ge=1)
     provider_profile_id: str | None = Field(
         pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$", min_length=1, max_length=128
     )
     preservation_mode: Literal["semantic", "pixel_exact"]
     # Same-editor edit rounds the correction request asks for (decision 282c, at least 1).
-    max_edit_rounds: StrictInt = Field(ge=1, le=100)
-    max_reference_images: StrictInt = Field(ge=0, le=64)
-    max_extra_vlm_calls: StrictInt = Field(ge=0, le=100)
+    max_edit_rounds: StrictInt = Field(ge=1)
+    max_reference_images: StrictInt = Field(ge=0)
+    max_extra_vlm_calls: StrictInt = Field(ge=0)
     permissions: GenerationCorrectionPermissions
 
     @model_validator(mode="before")
@@ -9303,18 +9583,27 @@ class GenerationCountReseedSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    # The material values live in the profile (R3-DAY-CEILING G2): the round count and the
-    # round size are cost choices bounded by ``deadline_share`` and the job's candidate
-    # limit. The parser bound is the protocol-bound candidate index space of one job
-    # (``MAX_CANDIDATES_PER_JOB``), the same bound the request parser uses for ``n``.
-    max_rounds: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
+    # The material values live in the profile (R3-DAY-CEILING G2). The round count is a cost
+    # choice with no source ceiling (decision 315): the loop already ends on the job's candidate
+    # limit, ``deadline_share`` and the job deadline, so a large value only means "until one of
+    # those stops it". A round that produces nothing still counts, which is why the candidate
+    # limit alone is not its bound.
+    max_rounds: StrictInt = Field(ge=1)
+    # Protocol-bound: the candidate index space of one job is ``MAX_CANDIDATES_PER_JOB`` (the
+    # bound the request parser uses for ``n``) and the pipeline clamps a round to what is left of
+    # it, so a larger round could never run.
     candidates_per_round: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
+    # Protocol-bound (mathematical domain): a share of ``job_seconds``; above 1 no round could
+    # fit the job deadline, which the start rule already checks.
     deadline_share: StrictFloat = Field(gt=0.0, le=1.0, allow_inf_nan=False)
     seed_policy: Literal["next_candidate", "new_seed"]
     # Random draws a ``new_seed`` round makes for a start disjoint from the planned seeds
-    # before it stops ``seed_range_exhausted``. A draw costs no model call. Safety-bound, not a
-    # candidate index: the upper bound only keeps the synchronous CPU loop finite.
-    max_seed_draws: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
+    # before it stops ``seed_range_exhausted``. A draw costs no model call. A retry-style choice
+    # with no source ceiling (decision 315); the integer is finite, so the loop ends. Failure
+    # mode: ``_reseed_first_seed`` is a synchronous loop (no await point) that returns on the
+    # first free start, so the full count runs only when every draw collides, and then it blocks
+    # the event loop of the serving process for that many draws; size it for the draws accepted.
+    max_seed_draws: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -9372,7 +9661,8 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             raise ValueError("generation count_reseed cannot run with interruption_policy resume")
         deadlines = self.deadlines
         round_seconds = deadlines.generation_seconds + deadlines.verification_seconds
-        if round_seconds > reseed.deadline_share * deadlines.job_seconds:
+        # Exact arithmetic: ``float * int`` raises OverflowError for an int beyond the float range.
+        if round_seconds > Fraction(reseed.deadline_share) * deadlines.job_seconds:
             raise ValueError(
                 "generation count_reseed deadline_share cannot fit one round of "
                 "generation_seconds + verification_seconds"
@@ -9395,6 +9685,31 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
                 raise ValueError(
                     "generation reference_send max_decode_pixels exceeds generator "
                     f"{generator_id!r} reference_generation.max_reference_pixels"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def reference_send_fits_generators(self) -> Self:
+        """The sent-reference cap must fit a FLUX.2 generator that receives references.
+
+        ``reference_send.max_pixels`` has no family constant of its own: a FLUX.2 Klein generator
+        targets the pinned pipeline's reference area (``FLUX_REFERENCE_MAX_PIXELS``, artifact-
+        bound). Every client's own ``reference_generation.max_reference_pixels`` already bounds
+        it, because the cap is at most ``max_decode_pixels`` and that is checked against the
+        client (``reference_send_decode_fits_clients``). A generator that cannot receive
+        references has nothing to bound."""
+
+        cap = self.reference_send.max_pixels
+        for generator_id, generator in self.generators.items():
+            client = generator.client if isinstance(generator, GeneratorSettings) else None
+            block = None if client is None else client.reference_generation
+            if client is None or block is None or not block.enabled:
+                continue
+            is_flux = isinstance(client.request, FluxGenerationSettings)
+            if is_flux and cap > FLUX_REFERENCE_MAX_PIXELS:
+                raise ValueError(
+                    "generation reference_send max_pixels exceeds the FLUX.2 reference area "
+                    f"({FLUX_REFERENCE_MAX_PIXELS}) of generator {generator_id!r}"
                 )
         return self
 
@@ -9625,8 +9940,10 @@ class MergedVlmSettings(FrozenConfigModel):
 
     mode: Literal["off", "on"]
     # Artifact-bound, like the planner's: the ledger's attempt-kind vocabulary (normal, repair,
-    # re-evaluation, fallback; unique per provider) leaves one normal and one re-evaluation
-    # attempt for a local call, so a third could not be recorded without mislabelling evidence.
+    # re-evaluation, fallback; unique per provider and kind, ``requirement_ledger.py:458``)
+    # leaves one normal and one re-evaluation attempt for a local call, so a third could not be
+    # recorded without mislabelling evidence. The stage labels every attempt after the first
+    # ``reevaluation`` (``merged_vlm_service.py``).
     local_attempts: StrictInt | None = Field(ge=1, le=PLANNER_LOCAL_MAX_ATTEMPTS)
     local_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
     escalation_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -9641,6 +9958,9 @@ class MergedVlmSettings(FrozenConfigModel):
     # equivalence judgement, one deadline for both calls). Read only under ``structured_then_vlm``;
     # a timeout refuses the rewrite and costs nothing else. Unmeasured until the GPU round.
     edit_check_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+    # The byte cap of the redacted reply excerpt the equivalence check keeps with the closed code
+    # of a refused reply (decisions 449, 452; 0: code only). Required even while the check is off.
+    reply_excerpt_bytes: StrictInt = Field(ge=0)
     # The knowledge-service concept source. Absent or null means no source: omitted from dumps
     # while null, so the digest of every profile that keeps it null is unchanged and a dumped
     # profile still validates. Every tracked profile declares it (test_concept_wiring_config);
@@ -9798,6 +10118,18 @@ class RuntimeSettings(FrozenConfigModel):
         if isinstance(value, Mapping) and "generation" in value:
             raise ValueError(LEGACY_GENERATION_MESSAGE)
         return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def resolve_pinned_run_overlays(cls, value: object) -> object:
+        """Decision 456: the byte-frozen 412/429/439 overlays still write ``claude-api``.
+
+        That one spelling, on the verifier and route-A provider fields, resolves to ``claude``
+        only inside a pinned arm window; everywhere else the field validators refuse a retired
+        id with ``vlm_provider_legacy_id`` (see ``vlm_provider_ids.resolve_pinned_window_ids``).
+        """
+
+        return resolve_pinned_window_ids(value) if isinstance(value, Mapping) else value
 
     def replication(self) -> Replication:
         """The local stores this profile's process keeps; replicable only without any.
@@ -10063,6 +10395,8 @@ class RuntimeSettings(FrozenConfigModel):
         selection = None if pipeline is None else pipeline.retrieval.concept_selection
         if selection is None:
             return self
+        if selection.provider_id != CLAUDE_PROVIDER_ID:
+            return self._validate_vlm_role_selection(selection)
         claude = self.claude
         if (
             claude is None
@@ -10097,17 +10431,46 @@ class RuntimeSettings(FrozenConfigModel):
                 "generation concept_selection books calls in the arm window, which counts calls "
                 "and not SDK attempts: claude.sdk_max_retries must be 0"
             )
-        if selection.window_key not in ARM_ROLE_WINDOWS[CLAUDE_CONCEPT_SELECT_ROLE]:
-            raise ValueError(
-                "generation concept_selection may be booked only in the window the user granted "
-                "to route A (decision 439): window_key and "
-                "claude.escalation.primary_vlm_arm.authorizing_decision are not that window"
-            )
         merged_calls = 1 + (arm.repair_attempts or 0)
-        if claude.escalation.budget.max_calls_per_job < merged_calls + selection.max_calls_per_job:
+        selection_calls = (
+            None
+            if selection.max_calls_per_job is None
+            else merged_calls + selection.max_calls_per_job
+        )
+        if not fits_within(selection_calls, claude.escalation.budget.max_calls_per_job):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold the merged call, its "
                 "repair and generation concept_selection.max_calls_per_job"
+            )
+        return self
+
+    def _validate_vlm_role_selection(
+        self, selection: GenerationConceptSelectionSettings
+    ) -> RuntimeSettings:
+        """Decision 450: a ``local`` route A needs the profile's own VLM role and its model.
+
+        The calls go to the role's endpoint, so no Claude block, cloud policy or window is needed
+        or read; the record's ``model_id`` must be the model the role is configured with, so the
+        evidence never names a model the profile does not run.
+        """
+
+        if self.merged_vlm is None or self.merged_vlm.mode != "on":
+            raise ValueError(
+                "generation concept_selection requires merged_vlm.mode on (its excluded verdict "
+                "vetoes a pick)"
+            )
+        if self.vlm is None or selection.vlm_stage is None:
+            raise ValueError("generation concept_selection with provider local needs vlm")
+        try:
+            descriptor = self.vlm.descriptor(selection.vlm_stage)
+        except Exception:
+            raise ValueError(
+                f"generation concept_selection.vlm_stage {selection.vlm_stage} is not a "
+                "configured vlm role"
+            ) from None
+        if descriptor.model_id != selection.model_id:
+            raise ValueError(
+                "generation concept_selection.model_id must equal the model of its vlm role"
             )
         return self
 
@@ -10145,8 +10508,8 @@ class RuntimeSettings(FrozenConfigModel):
                     "Claude planner escalation excludes the Claude planner roles and "
                     "the Gemini planner fallback"
                 )
-        if escalation.allows("verification") and self.verification.provider_id != "qwen":
-            raise ValueError("Claude verification escalation requires the local Qwen verifier")
+        if escalation.allows("verification") and self.verification.provider_id != PROVIDER_LOCAL:
+            raise ValueError("Claude verification escalation requires the local verifier")
         if escalation.allows("merged_vlm"):
             # R3-MERGED-VLM M4: the role escalates the merged call, which exists only with the
             # merged step on; otherwise the switch would be silently ignored.
@@ -10193,6 +10556,22 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("Claude requires its own durable call ledger")
         return self
 
+    @staticmethod
+    def _validate_attesting_providers(selection: VerificationSettings) -> None:
+        """Decision 457: the profile may list only providers this build can verify with.
+
+        The vocabulary check already ran in the field (current ids only, no duplicates); a listed
+        provider without a verifier adapter (``gemini`` until R3) could never verify, so naming it
+        is refused instead of being silently inert.
+        """
+
+        for provider in selection.attesting_providers:
+            if verifier_provider_rule(provider) is None:
+                raise ValueError(
+                    f"{UNKNOWN_ATTESTER_CODE}: verification.attesting_providers lists {provider}, "
+                    "which has no verifier adapter in this build"
+                )
+
     @model_validator(mode="after")
     def validate_verification_selection(self, info: ValidationInfo) -> RuntimeSettings:
         """Refuse a verifier selection whose provider, model, policy or role disagree."""
@@ -10200,18 +10579,33 @@ class RuntimeSettings(FrozenConfigModel):
         selection = self.verification
         claude = self.claude
         claude_role = claude is not None and claude.roles.verification.enabled
-        if selection.provider_id == "qwen":
+        self._validate_attesting_providers(selection)
+        if selection.provider_id == PROVIDER_LOCAL:
             # The verifier is the host's selected VLM: its id must be a registered VLM
-            # identity (never inferred from a filename or alias).
-            if selection.model_id not in APPROVED_VLM_GGUF_IDENTITIES:
+            # identity, or the exact id the connection's ``served_model`` block pins (never
+            # inferred from a filename or alias). A settings object derived for one role call
+            # carries that role's connection, not the primary one, and its source profile was
+            # validated in full (``role_settings``), so only the underived object checks the id.
+            derived = (info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True
+            primary = self.vision
+            expectation = None if primary is None else primary.served_model
+            if derived:
+                pass
+            elif expectation is not None:
+                if not served_text_matches(expectation.served_model_id, selection.model_id):
+                    raise ValueError(
+                        f"{IDENTITY_MISMATCH_CODE}: verification.model_id must equal "
+                        "vision.served_model.served_model_id exactly"
+                    )
+            elif selection.model_id not in APPROVED_VLM_GGUF_IDENTITIES:
                 raise ValueError(
-                    "verification.provider_id qwen requires verification.model_id to be an "
+                    "verification.provider_id local requires verification.model_id to be an "
                     f"approved VLM id: {sorted(APPROVED_VLM_GGUF_IDENTITIES)}"
                 )
             if claude_role:
                 raise ValueError(
-                    "verification.provider_id qwen refuses claude.roles.verification.enabled; "
-                    "select claude-api to switch the verifier"
+                    "verification.provider_id local refuses claude.roles.verification.enabled; "
+                    "select claude to switch the verifier"
                 )
             vision = self.vision
             if vision is not None:
@@ -10246,10 +10640,15 @@ class RuntimeSettings(FrozenConfigModel):
                 # A settings object derived for one role call swaps in that role's
                 # connection (``role_settings``); the verifier binds the primary connection,
                 # which the validated source profile already checked in full.
-                derived = (info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True
-                if not derived:
+                # A ``served_model`` block replaces the registry identity: the descriptors
+                # are then checked against the declared expectation (any weight format).
+                if not derived and expectation is None:
                     require_vision_registry_identity(vision, selection.model_id)
-                if not derived and self.vlm is not None and vision.required_weight_format == "gguf":
+                if (
+                    not derived
+                    and self.vlm is not None
+                    and (vision.required_weight_format == "gguf" or expectation is not None)
+                ):
                     for descriptor in self.vlm.providers.values():
                         if descriptor.connection == "vision":
                             descriptor.require_supported(vision)
@@ -10259,8 +10658,16 @@ class RuntimeSettings(FrozenConfigModel):
                         "resolve to it through the vlm descriptors of the vision connection"
                     )
             return self
+        if selection.provider_id != PROVIDER_CLAUDE:
+            # Allowlist (R3-VLM-NEUTRAL R0/R1): only the providers this build has a verifier for
+            # (``local``, ``claude``); ``gemini`` is in the vocabulary but has no verifier adapter
+            # yet. Never the Claude rules by elimination.
+            raise ValueError(
+                "verification.provider_id has no verifier adapter in this build "
+                f"(local and claude only): {selection.provider_id}"
+            )
         if not self.policy.allow_cloud:
-            raise ValueError("verification.provider_id claude-api requires policy.allow_cloud")
+            raise ValueError("verification.provider_id claude requires policy.allow_cloud")
         # Generation verifies through the primary arm's window (decision 412), which needs no
         # evaluation role; correction still verifies through ``claude.roles.verification``.
         pipeline = self.generation_pipeline
@@ -10272,7 +10679,7 @@ class RuntimeSettings(FrozenConfigModel):
         )
         if claude is None or not claude.enabled or not (claude_role or arm_verifier):
             raise ValueError(
-                "verification.provider_id claude-api requires claude.enabled and "
+                "verification.provider_id claude requires claude.enabled and "
                 "claude.roles.verification.enabled (or an enabled generation_pipeline with "
                 "the primary Haiku VLM arm)"
             )
@@ -10283,11 +10690,11 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 f"{CLAUDE_VERIFIER_BESIDE_ARM_CODE}: a profile that declares the primary Haiku "
                 "arm cannot also enable claude.roles.verification beside "
-                "verification.provider_id claude-api (correction would verify outside the arm "
+                "verification.provider_id claude (correction would verify outside the arm "
                 "window)"
             )
         if selection.model_id != claude.model_id:
-            raise ValueError("verification.model_id must equal claude.model_id for claude-api")
+            raise ValueError("verification.model_id must equal claude.model_id for claude")
         # The outer verifier deadline may not cut the Claude client's own deadline short.
         if selection.timeout_seconds < claude.request_timeout_seconds:
             raise ValueError(
@@ -10304,6 +10711,7 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     def _validate_managed_generation_client(self, client: GenerationClientSettings) -> None:
+        from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
         from .qwen21_editor import (
             QWEN21_MODEL_ID,
             QWEN21_PROVIDER_ID,
@@ -10321,8 +10729,6 @@ class RuntimeSettings(FrozenConfigModel):
         if self.editor.local is not None and not listeners:
             raise ValueError("managed generation requires a managed Qwen or FLUX image listener")
         if not listeners:
-            from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
-
             expected_identity = (
                 {
                     "model": FLUX2_MODEL_ID,
@@ -10348,8 +10754,6 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             # Profiles may name the primary listener again under local_services.
             for listener in matches:
-                from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
-
                 expected_identity = (
                     {
                         "model": FLUX2_MODEL_ID,
@@ -10681,7 +11085,7 @@ class RuntimeSettings(FrozenConfigModel):
         return self.model_setup
 
     @model_validator(mode="after")
-    def require_configured_qwen_profile(self) -> RuntimeSettings:
+    def require_configured_qwen_profile(self, info: ValidationInfo) -> RuntimeSettings:
         if self.vision is not None and self.vlm is None:
             raise ValueError("vision requires explicit vlm role descriptors; migrate the profile")
         if self.vlm is not None:
@@ -10689,6 +11093,17 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("VLM selection requires an explicit vision profile")
             for connection in self.vlm.connections.values():
                 VisionSettings.model_validate(connection)
+            # A role-derived object swaps the primary connection for the role's own, so only the
+            # underived (fully validated) source profile pairs descriptors with connections.
+            if (info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is not True:
+                for descriptor in self.vlm.providers.values():
+                    descriptor.require_hash_table_declared(
+                        self.vision
+                        if descriptor.connection == "vision"
+                        else VisionSettings.model_validate(
+                            self.vlm.connections[descriptor.connection]
+                        )
+                    )
             enhancement = self.vlm.enhancement
             if (
                 enhancement.mode == "vlm" or enhancement.verify_caller_supplied
@@ -10715,7 +11130,7 @@ class RuntimeSettings(FrozenConfigModel):
         """R-256: the count route block is explicit and its counters are configured.
 
         A ``vlm`` counter needs a vision profile and, under ``use: attest``, the local
-        observation-first verifier (``verification`` with ``qwen``, observation_first_v1; a
+        observation-first verifier (``verification`` with ``local``, observation_first_v1; a
         Claude verifier is route ``claude``); a ``claude`` counter is the enabled Claude
         client's own, priced model; a ``sam`` counter needs segmentation and the vision
         profile of its English-concept call (decision 316(5)).
@@ -10742,12 +11157,12 @@ class RuntimeSettings(FrozenConfigModel):
             "vlm" in counters
             and block.use == "attest"
             and (
-                self.verification.provider_id != "qwen"
+                self.verification.provider_id != PROVIDER_LOCAL
                 or self.verification.protocol != "observation_first_v1"
             )
         ):
             raise ValueError(
-                "a vlm count counter is the local qwen observation_first_v1 verifier "
+                "a vlm count counter is the local observation_first_v1 verifier "
                 "(a Claude verifier is count route claude)"
             )
         if "sam" in counters and self.segmentation is None:
@@ -10762,10 +11177,9 @@ class RuntimeSettings(FrozenConfigModel):
                     "mask_threshold stated in the profile"
                 )
             # The English concept is converted by the configured local VLM (316(5)).
-            if self.verification.provider_id != "qwen":
+            if self.verification.provider_id != PROVIDER_LOCAL:
                 raise ValueError(
-                    "a sam count route converts its English concept with the local qwen "
-                    "verification VLM"
+                    "a sam count route converts its English concept with the local verification VLM"
                 )
         claude = self.claude
         count_role = claude is not None and claude.escalation.roles.count.enabled
@@ -10782,13 +11196,13 @@ class RuntimeSettings(FrozenConfigModel):
                     "a claude count counter needs claude.escalation enabled with "
                     "roles.count (the labelled primary_count_route budget)"
                 )
-            if block.claude.max_calls_per_job > escalation.budget.max_calls_per_job:
+            if not fits_within(block.claude.max_calls_per_job, escalation.budget.max_calls_per_job):
                 raise ValueError(
                     "count_verification.claude.max_calls_per_job exceeds the Claude ledger's "
                     "per-job cap"
                 )
             # Decision 321(2): the ledger reserves 1 + sdk_max_retries attempts per call.
-            if block.claude.max_calls_per_job < claude.attempts_per_call:
+            if not admits(claude.attempts_per_call, block.claude.max_calls_per_job):
                 raise ValueError(
                     "count_verification.claude.max_calls_per_job cannot hold one call with "
                     "claude.sdk_max_retries"
@@ -10848,7 +11262,7 @@ class RuntimeSettings(FrozenConfigModel):
             )
 
     def _validate_generation_claude_verifier(self) -> None:
-        """R3-GEN-VERIFIER-SELECT: a ``claude-api`` generation verifier is the primary arm's call.
+        """R3-GEN-VERIFIER-SELECT: a ``claude`` generation verifier is the primary arm's call.
 
         Fail-closed allowlist: every gate below must hold, else the profile is refused at load
         instead of failing (or spending) at the first job. The route is the primary Haiku arm of
@@ -10868,7 +11282,7 @@ class RuntimeSettings(FrozenConfigModel):
                 "(claude.escalation.roles.merged_vlm_primary and primary_vlm_arm)"
             )
         # The Qwen-first verification escalation (a second cloud route) is refused for a
-        # ``claude-api`` verifier by the existing "requires the local Qwen verifier" rule.
+        # ``claude`` verifier by the existing "requires the local verifier" rule.
         if selection.protocol != "observation_first_v1":
             raise ValueError(
                 f"{GENERATION_CLAUDE_VERIFIER_CODE}: generation verification is "
@@ -10884,7 +11298,7 @@ class RuntimeSettings(FrozenConfigModel):
         # The job's planning call, its repair and at least one verification call are all ledger
         # calls of the one job.
         needed_calls = (2 + arm.repair_attempts) * claude.attempts_per_call
-        if escalation.budget.max_calls_per_job < needed_calls:
+        if not admits(needed_calls, escalation.budget.max_calls_per_job):
             raise ValueError(
                 f"{GENERATION_CLAUDE_VERIFIER_CODE}: claude.escalation.budget.max_calls_per_job "
                 "cannot hold the arm planning call, its repair and one verification call"
@@ -10901,7 +11315,7 @@ class RuntimeSettings(FrozenConfigModel):
         """An enabled pipeline needs the planner, a verifier and a hosting profile.
 
         Generation verifies with ``VisualVerifier.verify_generation_live``. The verifier is the
-        profile's ``verification.provider_id``: ``qwen`` (the local default) or ``claude-api``,
+        profile's ``verification.provider_id``: ``local`` (the default) or ``claude``,
         which is accepted only as the primary arm's verification
         (``_validate_generation_claude_verifier``). The decision 248 Claude verification
         escalation additionally needs the observation-first protocol. A standalone profile other
@@ -10913,7 +11327,7 @@ class RuntimeSettings(FrozenConfigModel):
             return
         if self.requirement_planner is None:
             raise ValueError("an enabled generation_pipeline requires the requirement_planner")
-        if self.verification.provider_id == "claude-api":
+        if self.verification.provider_id == PROVIDER_CLAUDE:
             self._validate_generation_claude_verifier()
         if self.service_profile not in (None, "correction"):
             raise ValueError("generation_pipeline can only be hosted by the correction service")
@@ -12873,7 +13287,7 @@ def load_runtime_settings(
             encoded = handle.read(MAX_CONFIG_BYTES + 1)
         if len(encoded) > MAX_CONFIG_BYTES:
             raise ConfigurationError("configuration exceeds the size limit")
-        raw = yaml.load(encoded.decode("utf-8"), Loader=UniqueKeySafeLoader)
+        raw = load_profile_yaml(encoded.decode("utf-8"))
     except (OSError, ProjectPathError, UnicodeError, yaml.YAMLError) as error:
         raise ConfigurationError("configuration could not be loaded") from error
     if not isinstance(raw, dict):
@@ -13048,7 +13462,9 @@ def load_runtime_settings(
     try:
         settings = RuntimeSettings.model_validate(raw)
         resolved = resolve_runtime_settings(settings, project_paths.root)
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, OverflowError) as error:
+        # OverflowError: an int beyond the float range met a custom ``float()`` or float
+        # comparison in a validator; it is a refused value like any other.
         raise ConfigurationError("configuration did not pass validation") from error
     return replace(resolved, config_path=resolved_config)
 

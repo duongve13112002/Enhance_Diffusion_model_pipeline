@@ -326,7 +326,8 @@ REFUSAL_ONLY_ROWS = {
     "roles.audit.enabled": (True,),
 }
 # Decision 412: the arm window is all-or-none (one leaf cannot be overridden alone), so its six
-# leaves have their override and refusal rows in test_claude_arm_config.py.
+# leaves (and the granted roles, fix round 1) have their override and refusal rows in
+# test_claude_arm_config.py.
 ARM_ROWS = (
     "primary_vlm_arm.authorizing_decision",
     "primary_vlm_arm.arm_id",
@@ -334,6 +335,7 @@ ARM_ROWS = (
     "primary_vlm_arm.repair_attempts",
     "primary_vlm_arm.job_manifest_path",
     "primary_vlm_arm.job_manifest_sha256",
+    "primary_vlm_arm.granted_roles",
 )
 ESCALATION_LEAVES = {*VALUE_ROWS, *SWITCH_ROWS, *REFUSAL_ONLY_ROWS, *ARM_ROWS}
 
@@ -615,11 +617,11 @@ def test_runtime_boundary_refusals() -> None:
     raw["claude"]["roles"]["verification"]["enabled"] = True
     raw["verification"] = verification_settings(
         "trust_all",
-        provider_id="claude-api",
+        provider_id="claude",
         model_id=raw["claude"]["model_id"],
         timeout_seconds=raw["claude"]["request_timeout_seconds"],
     )
-    with pytest.raises(ValidationError, match="local Qwen verifier"):
+    with pytest.raises(ValidationError, match="local verifier"):
         RuntimeSettings.model_validate(raw)
     raw = overlaid("dev")
     raw["claude"]["escalation"]["roles"]["audit"]["enabled"] = True
@@ -1401,7 +1403,7 @@ def dropped_negation_payload() -> str:
 @pytest.mark.asyncio
 async def test_planner_escalates_after_the_bounded_local_attempt(tmp_path: Path) -> None:
     controller, store, factory = controller_for(tmp_path, message(valid_payload()))
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await planner_service(controller, qwen).plan(plain())
     assert result.decision is PlannerServiceDecision.COMPLETE and result.fallback_used
     assert is_trusted_generation_ledger(result.ledger)
@@ -1412,7 +1414,7 @@ async def test_planner_escalates_after_the_bounded_local_attempt(tmp_path: Path)
     assert local_normal.escalation_trigger is None and local_repair.escalation_trigger is None
     assert local_normal.outcome is not PlannerAttemptOutcome.SUCCEEDED
     assert (claude.provider_id, claude.model_id, claude.runtime_revision) == (
-        "claude-api",
+        "claude",
         "claude-haiku-5-5",
         CLAUDE_RUNTIME_REVISION,
     )
@@ -1430,7 +1432,7 @@ async def test_planner_escalates_after_the_bounded_local_attempt(tmp_path: Path)
 @pytest.mark.asyncio
 async def test_trusted_local_plan_never_escalates(tmp_path: Path) -> None:
     controller, store, factory = controller_for(tmp_path)
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, [valid_payload()])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload()])
     result = await planner_service(controller, qwen).plan(plain())
     assert result.decision is PlannerServiceDecision.COMPLETE and not result.fallback_used
     assert is_trusted_generation_ledger(result.ledger)
@@ -1444,12 +1446,12 @@ async def test_untrusted_complete_local_plan_escalates_and_keeps_the_local_ledge
     # "no hat" is left uncovered: status complete, coverage needs review.
     controller, store, _ = controller_for(tmp_path, anthropic.APIConnectionError(request=REQUEST))
     qwen = ScriptedProvider(
-        PlannerProviderKind.QWEN, [dropped_negation_payload(), dropped_negation_payload()]
+        PlannerProviderKind.LOCAL, [dropped_negation_payload(), dropped_negation_payload()]
     )
     result = await planner_service(controller, qwen).plan(plain())
     assert not is_trusted_generation_ledger(result.ledger) and result.fallback_used
     attempts = result.ledger.planner_attempts
-    assert [item.provider_id for item in attempts][-1] == "claude-api"
+    assert [item.provider_id for item in attempts][-1] == "claude"
     assert attempts[-1].escalation_trigger == "per_request"
     assert outcomes(store) == [(PLAN_JOB, "planner", 1)]
     assert store.escalation_counts(PLAN_JOB)["no_response_24h"] == 1
@@ -1460,14 +1462,14 @@ async def test_schema_valid_claude_plan_that_drops_a_negation_stays_untrusted(
     tmp_path: Path,
 ) -> None:
     controller, store, _ = controller_for(tmp_path, message(dropped_negation_payload()))
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await planner_service(controller, qwen).plan(plain())
     # The same coverage analysis as for a local plan: schema validity is not trust.
     assert not is_trusted_generation_ledger(result.ledger)
     assert result.ledger.coverage_verdict is not CoverageVerdict.TRUSTED
     assert "no hat" not in {item.source.excerpt for item in result.ledger.requirements}
     claude = result.ledger.planner_attempts[-1]
-    assert claude.escalation_trigger == "per_request" and claude.provider_id == "claude-api"
+    assert claude.escalation_trigger == "per_request" and claude.provider_id == "claude"
     assert claude.uncovered_word_segment_count == 1
     assert store.escalation_counts()["successful_24h"] == 1  # Spent, but never trusted.
 
@@ -1476,7 +1478,7 @@ async def test_schema_valid_claude_plan_that_drops_a_negation_stays_untrusted(
 async def test_planner_window_routes_to_claude_first(tmp_path: Path) -> None:
     controller, store, _ = controller_for(tmp_path, message(valid_payload()))
     record_window(store, failed=5)
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, [])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [])
     result = await planner_service(controller, qwen).plan(plain())
     assert result.decision is PlannerServiceDecision.COMPLETE and qwen.calls == []
     assert is_trusted_generation_ledger(result.ledger)
@@ -1489,7 +1491,7 @@ async def test_planner_window_routes_to_claude_first(tmp_path: Path) -> None:
 async def test_failed_window_escalation_runs_the_local_path(tmp_path: Path) -> None:
     controller, store, _ = controller_for(tmp_path, message("{"))
     record_window(store, failed=5)
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, [valid_payload()])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload()])
     result = await planner_service(controller, qwen).plan(plain())
     assert qwen.calls == [PlannerAttemptKind.NORMAL]
     assert is_trusted_generation_ledger(result.ledger)
@@ -1501,7 +1503,7 @@ async def test_failed_window_escalation_runs_the_local_path(tmp_path: Path) -> N
 async def test_planner_without_cloud_permission_never_escalates(tmp_path: Path) -> None:
     controller, store, factory = controller_for(tmp_path, message(valid_payload()))
     record_window(store, failed=10)
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await planner_service(controller, qwen).plan(plain(allow_cloud=False))
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW and not result.fallback_used
     assert factory.calls == [] and len(outcomes(store)) == 10
@@ -1514,7 +1516,7 @@ async def test_planner_without_cloud_permission_never_escalates(tmp_path: Path) 
 @pytest.mark.asyncio
 async def test_planner_with_escalation_refuses_a_missing_job_id(tmp_path: Path) -> None:
     controller, store, factory = controller_for(tmp_path, message(valid_payload()))
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     service = planner_service(controller, qwen)
     with pytest.raises(ValueError, match="job id that every role shares"):
         await service.plan(plain(job=None))
@@ -1522,7 +1524,7 @@ async def test_planner_with_escalation_refuses_a_missing_job_id(tmp_path: Path) 
     assert service.snapshot().admitted == 0 and qwen.calls == []
     assert outcomes(store) == [] and factory.calls == []
     # Without escalation the id stays optional.
-    plain_service = planner_service(None, ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"]))
+    plain_service = planner_service(None, ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"]))
     assert (await plain_service.plan(plain(job=None))).decision is not None
 
 
@@ -1540,7 +1542,7 @@ async def test_planner_refusals_never_enter_the_window_or_escalate(
     """F5: only allowlisted model failures count; a refusal or a rate limit records nothing."""
 
     controller, store, factory = controller_for(tmp_path, message(valid_payload()))
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, [PlannerProviderError(outcome)])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [PlannerProviderError(outcome)])
     result = await planner_service(controller, qwen).plan(plain())
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW and not result.fallback_used
     assert outcomes(store) == [] and factory.calls == []
@@ -1549,10 +1551,10 @@ async def test_planner_refusals_never_enter_the_window_or_escalate(
 def test_planner_escalation_owns_the_single_fallback_slot(tmp_path: Path) -> None:
     controller, _, _ = controller_for(tmp_path)
     hook = ClaudePlannerEscalation(controller)
-    fallback = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [])
+    fallback = ScriptedProvider(PlannerProviderKind.GEMINI, [])
     with pytest.raises(ValueError, match="no other fallback"):
         make_requirement_planner_service(
-            qwen=ScriptedProvider(PlannerProviderKind.QWEN, []),
+            qwen=ScriptedProvider(PlannerProviderKind.LOCAL, []),
             fallback=fallback,
             fallback_enabled=True,
             include_source_image=False,
@@ -1565,7 +1567,7 @@ def test_planner_escalation_owns_the_single_fallback_slot(tmp_path: Path) -> Non
         )
     with pytest.raises(ValidationError):
         PlannerAttemptEvidence(
-            provider_id="claude-api",
+            provider_id="claude",
             model_id="claude-haiku-5-5",
             runtime_revision=CLAUDE_RUNTIME_REVISION,
             attempt=PlannerAttemptKind.NORMAL,
@@ -1644,7 +1646,7 @@ async def test_enhancer_escalation_runs_the_same_checks_and_labels_lineage(
     assert result.enhanced_prompt == EQUIVALENT
     lineage = result.lineage
     assert lineage["reason"] == "ledger_equivalence_verified"
-    assert lineage["enhancer_provider_id"] == "claude-api"
+    assert lineage["enhancer_provider_id"] == "claude"
     assert lineage["enhancer_model_id"] == "claude-haiku-5-5"
     label = lineage["escalation"]
     assert (label["trigger"], label["status"]) == ("per_request", "accepted")
@@ -1699,7 +1701,7 @@ async def test_wrong_claude_rewrites_fail_the_same_checks(
     assert lineage["enhancer_provider_id"] == "qwen-requirement-planner"
     claude_attempt = lineage["escalation"]["claude_attempt"]
     assert lineage["escalation"]["status"] == "failed"
-    assert claude_attempt["enhancer_provider_id"] == "claude-api"
+    assert claude_attempt["enhancer_provider_id"] == "claude"
     if reason is None:
         assert claude_attempt["reason"].startswith("candidate_")
     else:
@@ -1788,7 +1790,7 @@ def verification_request():
 
 def qwen_settings() -> VisualVerifierSettings:
     return VisualVerifierSettings(
-        verifier_provider_id="qwen",
+        verifier_provider_id="local",
         timeout_seconds=90.0,
         independence_scope="model",
         protocol="full_payload_v06",
@@ -1798,7 +1800,7 @@ def qwen_settings() -> VisualVerifierSettings:
 
 def claude_verifier_settings() -> VisualVerifierSettings:
     return VisualVerifierSettings(
-        verifier_provider_id="claude-api",
+        verifier_provider_id="claude",
         verifier_model_id="claude-haiku-5-5",
         verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
         timeout_seconds=90.0,
@@ -1905,7 +1907,7 @@ async def test_verification_escalation_is_labelled_and_keeps_evidence_apart(
         verification_request(), None
     )
     provenance = report.provenance
-    assert provenance.verifier_provider_id == "claude-api"
+    assert provenance.verifier_provider_id == "claude"
     assert provenance.verifier_model_id == "claude-haiku-5-5"
     label = provenance.escalation
     assert label is not None and label.trigger == "per_request"
@@ -1922,7 +1924,7 @@ async def test_verification_escalation_is_labelled_and_keeps_evidence_apart(
     else:
         # Decision 242: Claude filled only the check the local verifier left unverifiable.
         assert label.local_provenance is not None
-        assert label.local_provenance.verifier_provider_id == "qwen"
+        assert label.local_provenance.verifier_provider_id == "local"
         assert [(ref.kind, ref.check_id) for ref in label.claude_filled] == [
             ("requirement", "requirement-1")
         ]
@@ -1945,7 +1947,9 @@ async def test_usable_local_verdict_never_escalates(tmp_path: Path) -> None:
     report = await pipeline(
         controller, LocalVerifierDouble(valid_output()), VisualEvidenceStore(), tmp_path
     )._verify(verification_request(), None)
-    assert report.provenance.verifier_provider_id == "qwen" and report.provenance.escalation is None
+    assert (
+        report.provenance.verifier_provider_id == "local" and report.provenance.escalation is None
+    )
     assert factory.calls == [] and outcomes(store) == [("job-v", "verification", 0)]
 
 
@@ -1984,7 +1988,7 @@ async def test_schema_valid_but_incomplete_claude_verdict_is_refused(tmp_path: P
         controller, LocalVerifierDouble(unverifiable_output()), VisualEvidenceStore(), tmp_path
     )._verify(verification_request(), None)
     # The same frozen-registry validation refused Claude's reply; the local verdict stands.
-    assert report.provenance.verifier_provider_id == "qwen"
+    assert report.provenance.verifier_provider_id == "local"
     assert report.provenance.escalation is None
     assert store.escalation_counts("job-v")["successful_24h"] == 1
 
@@ -2066,7 +2070,7 @@ def provenance_of(provider: str, model: str, **updates: Any) -> VerificationProv
         "source_sha256": "b" * 64,
         "candidate_sha256": "c" * 64,
     }
-    if provider == "claude-api":
+    if provider == "claude":
         values["verifier_runtime_revision"] = CLAUDE_RUNTIME_REVISION
     return VerificationProvenance.model_validate(values | updates)
 
@@ -2128,7 +2132,7 @@ def test_merge_label_contract_and_trust_needs_both_verifiers() -> None:
         )
     with pytest.raises(ValidationError, match="local verifier's own"):
         VerificationEscalation.model_validate(
-            merged | {"local_provenance": provenance_of("claude-api", "claude-haiku-5-5")}
+            merged | {"local_provenance": provenance_of("claude", "claude-haiku-5-5")}
         )
     with pytest.raises(ValidationError, match="one global_structure check"):
         VerificationEscalation.model_validate(
@@ -2141,7 +2145,7 @@ def test_merge_label_contract_and_trust_needs_both_verifiers() -> None:
     label = VerificationEscalation.model_validate(
         merged | {"local_provenance": local, "claude_filled": [ref]}
     )
-    report = provenance_of("claude-api", "claude-haiku-5-5", escalation=label)
+    report = provenance_of("claude", "claude-haiku-5-5", escalation=label)
     assert report.is_trusted_verifier and report.is_independent_from_planner
     # Durable evidence round-trips (automatic review re-validates dumped provenance).
     assert VerificationProvenance.model_validate(report.model_dump(mode="json")) == report
@@ -2156,13 +2160,13 @@ def test_merge_label_contract_and_trust_needs_both_verifiers() -> None:
             merged | {"local_provenance": provenance_of("qwen", "qwen-model", **{field: value})}
         )
         with pytest.raises(ValidationError, match="same inputs"):
-            provenance_of("claude-api", "claude-haiku-5-5", escalation=mismatched)
+            provenance_of("claude", "claude-haiku-5-5", escalation=mismatched)
     # The merged report holds local verdicts, so an untrusted local verifier (same model
     # as the planner under scope "model") makes the merged report untrusted too.
     same_model = provenance_of("qwen", "planner")
     assert not same_model.is_trusted_verifier
     untrusted = provenance_of(
-        "claude-api",
+        "claude",
         "claude-haiku-5-5",
         escalation=VerificationEscalation.model_validate(merged | {"local_provenance": same_model}),
     )
@@ -2296,7 +2300,7 @@ def merged_report(local: VerificationPayload, claude: VerificationPayload) -> An
         claude_filled=merge.claude_filled,
         disagreements=tuple(item.check for item in merge.disagreements),
     )
-    provenance = provenance_of("claude-api", "claude-haiku-5-5", escalation=label, **digests)
+    provenance = provenance_of("claude", "claude-haiku-5-5", escalation=label, **digests)
     return merge, VerificationReport(payload=merge.payload, provenance=provenance)
 
 
@@ -2594,14 +2598,14 @@ async def test_disagreement_never_passes_and_writes_a_review_record(
     assert record["check"] == {"kind": "requirement", "check_id": "requirement-1"}
     assert record["merged_status"] == "violated"
     assert record["local"] == {
-        "verifier_provider_id": "qwen",
+        "verifier_provider_id": "local",
         "verifier_model_id": "qwen-model",
         "evidence_request_id": "verify-1",
         "status": local_status,
         "reason": f"The emblem check is {local_status}.",
     }
     assert record["claude"] == {
-        "verifier_provider_id": "claude-api",
+        "verifier_provider_id": "claude",
         "verifier_model_id": "claude-haiku-5-5",
         "evidence_request_id": "claude-escalation." + digest("verify-1")[:40],
         "status": claude_status,
@@ -2621,8 +2625,8 @@ def binding() -> Any:
         candidate_sha256="c" * 64,
         local_evidence_request_id="verify-1",
         claude_evidence_request_id="claude-escalation.x",
-        local_verifier=("qwen", "qwen-model"),
-        claude_verifier=("claude-api", "claude-haiku-5-5"),
+        local_verifier=("local", "qwen-model"),
+        claude_verifier=("claude", "claude-haiku-5-5"),
     )
 
 
@@ -2662,7 +2666,7 @@ async def test_unrecorded_or_misbound_merge_keeps_the_local_result(tmp_path: Pat
     report = await pipeline(controller, local, VisualEvidenceStore(), tmp_path)._verify(
         verification_request(), None
     )
-    assert report.provenance.verifier_provider_id == "qwen"
+    assert report.provenance.verifier_provider_id == "local"
     assert report.provenance.escalation is None
     assert report.payload.checks[0].status.value == "violated"
     # 2. The local report judged other candidate bytes: nothing is merged.
@@ -2678,7 +2682,7 @@ async def test_unrecorded_or_misbound_merge_keeps_the_local_result(tmp_path: Pat
     report = await pipeline(
         controller, misbound, VisualEvidenceStore(), tmp_path, job="job-w"
     )._verify(verification_request(), None)
-    assert report.provenance.verifier_provider_id == "qwen"
+    assert report.provenance.verifier_provider_id == "local"
     assert report.provenance.escalation is None
     assert len(review_records(tmp_path)) == 1  # Only the pre-existing conflicting file.
     assert store.escalation_counts()["successful_24h"] == 2  # Claude's calls stay charged.
@@ -2718,7 +2722,7 @@ async def test_window_routed_job_never_adds_a_per_request_call(
     deadline = time.monotonic() - 1.0 if failure == "before_reservation" else None
     report = await verifier._verify(verification_request(), deadline)
     assert spy.triggers == ["failure_rate_window"]
-    assert report.provenance.verifier_provider_id == "qwen" and local.calls == 1
+    assert report.provenance.verifier_provider_id == "local" and local.calls == 1
     sent = 0 if failure == "before_reservation" else 1
     assert len(factory.client.calls) == sent
     assert store.escalation_counts("job-v")["no_response_24h"] == sent
@@ -2743,7 +2747,7 @@ async def test_one_job_id_spans_every_role(tmp_path: Path) -> None:
         message(json.dumps(valid_output())),
     )
     job = "job-shared"
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     planned = await planner_service(controller, qwen).plan(plain(job=job))
     assert planned.fallback_used
     local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError("service_unavailable", "down")]})
@@ -2758,7 +2762,7 @@ async def test_one_job_id_spans_every_role(tmp_path: Path) -> None:
     )._verify(verification_request(), None)
     # The per-job cap (3) is spent by the planner (1) and the enhancer (2): verification
     # is refused before dispatch and its local result stands.
-    assert report.provenance.verifier_provider_id == "qwen"
+    assert report.provenance.verifier_provider_id == "local"
     assert len(factory.client.calls) == 3
     assert store.escalation_counts(job)["successful_24h"] == 3
     rows = outcomes(store)
@@ -2775,7 +2779,7 @@ async def test_generation_planning_passes_the_job_id(tmp_path: Path) -> None:
         tmp_path, message(valid_payload()), message(valid_payload())
     )
     raw = "A red fox with exactly two tails and no hat."
-    service = planner_service(controller, ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"]))
+    service = planner_service(controller, ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"]))
     with pytest.raises(ValueError, match="job id"):
         await plan_generation_prompt(
             service, request_id="gen-1", original_prompt=raw, allow_cloud=True
@@ -2788,7 +2792,7 @@ async def test_generation_planning_passes_the_job_id(tmp_path: Path) -> None:
         escalation_job_id="job-gen",
     )
     assert ledger.planner_attempts[-1].escalation_trigger == "per_request"
-    service = planner_service(controller, ScriptedProvider(PlannerProviderKind.QWEN, ["{", "{"]))
+    service = planner_service(controller, ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"]))
     plan = await plan_caller_enhanced_keywords(
         service,
         request_id="gen-1",

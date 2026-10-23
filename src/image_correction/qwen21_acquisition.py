@@ -28,6 +28,7 @@ from typing import Literal
 from uuid import uuid4
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
+from image_correction.wait_limits import bounded_wait
 
 from .model_artifacts import (
     ArtifactBootstrapError,
@@ -377,7 +378,7 @@ def _reap(
             else:
                 child.kill()
         if child is not None:
-            child.wait(timeout=teardown_seconds)
+            child.wait(timeout=bounded_wait(teardown_seconds))
     except subprocess.TimeoutExpired:
         raise Qwen21AcquisitionError(
             "teardown_failed",

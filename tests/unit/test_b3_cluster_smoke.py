@@ -1444,9 +1444,9 @@ def test_qualification_settings_overrides_and_invalid_strength() -> None:
     assert settings.seed == 7 and settings.rounds == 2 and settings.poll_milliseconds == 100
     with pytest.raises(ValidationError):
         driver.QualificationSettings.model_validate(raw | {"strength": 1.0})
-    for poll in (50, 5000):
+    for poll in (50, 5000, 5001, 10**9):
         assert driver.QualificationSettings.model_validate(raw | {"poll_milliseconds": poll})
-    for poll in (49, 5001):
+    for poll in (49,):
         with pytest.raises(ValidationError, match="poll_milliseconds"):
             driver.QualificationSettings.model_validate(raw | {"poll_milliseconds": poll})
 
@@ -3286,6 +3286,21 @@ def test_b3_omitted_correction_sam_budget_is_refused(root: Path, settings: Any, 
     assert field in f"{refused.value} {refused.value.__cause__}"
 
 
+@pytest.mark.parametrize("spelling", ["", " ~"])
+def test_b3_an_empty_call_limit_in_a_service_profile_is_refused(
+    root: Path, settings: Any, spelling: str
+) -> None:
+    """Fix round 2 (decisions 457, 461): the launcher's profile read is the strict loader too."""
+
+    path = root / settings.profile_paths["correction"]
+    text = path.read_text(encoding="utf-8")
+    key = "gemini_planner_logical_call_limit: 6"
+    assert text.count(key) == 1
+    path.write_text(text.replace(key, f"gemini_planner_logical_call_limit:{spelling}"), "utf-8")
+    with pytest.raises(yaml.YAMLError, match="call limit"):
+        driver.load_launcher_profiles(settings, root)
+
+
 def test_b3_declared_null_correction_sam_startup_budget_composes(root: Path, settings: Any) -> None:
     """A declared null startup budget (the former omitted default) still composes."""
 
@@ -3373,7 +3388,7 @@ def test_b3_holds_use_server_deadlines_and_cleanup_not_client_budgets(root: Path
     )
 
 
-@pytest.mark.parametrize("provider,expected", [("qwen", 17.0), ("claude-api", 60.0)])
+@pytest.mark.parametrize("provider,expected", [("local", 17.0), ("claude", 60.0)])
 def test_b3_vlm_deadline_follows_verification_timeout_only_for_the_qwen_verifier(
     root: Path, provider: str, expected: float
 ) -> None:

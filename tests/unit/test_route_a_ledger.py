@@ -15,11 +15,6 @@ from typing import Any
 import pytest
 
 from image_correction.claude_call_ledger import ClaudeCallLedger, ClaudeLedgerError
-from image_correction.claude_settings import (
-    ARM_ROLE_WINDOWS,
-    AUTHORIZED_ARM_WINDOWS,
-    CLAUDE_ARM_ROLES,
-)
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import USD_CALL
 from tests.unit.test_claude_arm_ledger import (
@@ -37,8 +32,8 @@ ROUTE_A = "concept_select_primary"
 MERGED = "merged_vlm_primary"
 
 
-def book(store: ClaudeCallLedger, index: int, role: str, job: str) -> Any:
-    call_id = f"route-a-test:{role}:{job}:{index}"
+def book(store: ClaudeCallLedger, index: int, role: str, job: str, decision: str = "439") -> Any:
+    call_id = f"route-a-test:{decision}:{role}:{job}:{index}"
     return store.reserve_escalation(
         call_id,
         hashlib.sha256(call_id.encode()).hexdigest(),
@@ -46,66 +41,41 @@ def book(store: ClaudeCallLedger, index: int, role: str, job: str) -> Any:
         job,
         WIDE,
         USD_CALL,
-        arm=admission(ceiling=300, decision="439"),
+        arm=admission(ceiling=300, decision=decision),
     )
 
 
-def test_the_role_window_map_covers_exactly_the_arm_roles_and_only_granted_windows() -> None:
-    assert set(ARM_ROLE_WINDOWS) == set(CLAUDE_ARM_ROLES)
-    assert all(windows <= set(AUTHORIZED_ARM_WINDOWS) for windows in ARM_ROLE_WINDOWS.values())
-    assert ARM_ROLE_WINDOWS[ROUTE_A] == {"439"}
-    # The merged call and the verification keep every window they were granted (no change).
-    assert (
-        ARM_ROLE_WINDOWS[MERGED]
-        == ARM_ROLE_WINDOWS["verification_primary"]
-        == {
-            "412",
-            "429",
-            "439",
-        }
-    )
+@pytest.mark.parametrize("decision", ["412", "429", "439", "451", "999"])
+@pytest.mark.parametrize("role", [ROUTE_A, MERGED, "verification_primary"])
+def test_every_arm_role_is_booked_in_the_window_the_profile_declares(
+    project_tmp: Path, decision: str, role: str
+) -> None:
+    # Decisions 315, 457: which window a role may use is the profile's choice (the profile
+    # validator ties route A to the declared arm window), not a source table of grants.
+    store = ledger_at(project_tmp)
+
+    slot = book(store, 0, role, "job-1", decision)
+
+    assert slot is not None and reservation_count(store) == 1 and arm_rows(store) == 1
+    status = store.arm_window_status(decision)
+    assert status is not None and status.used == 1
 
 
-@pytest.mark.parametrize("decision", ["412", "429"])
-def test_route_a_is_refused_at_admission_in_a_window_not_granted_to_it(
-    project_tmp: Path, decision: str
+def test_a_role_without_an_arm_window_and_a_window_without_an_arm_role_are_refused(
+    project_tmp: Path,
 ) -> None:
     store = ledger_at(project_tmp)
-    call_id = f"route-a-test:{decision}"
+    call_id = "route-a-test:no-window"
+    digest = hashlib.sha256(call_id.encode()).hexdigest()
 
     with pytest.raises(ClaudeLedgerError):
+        store.reserve_escalation(call_id, digest, ROUTE_A, "job-1", WIDE, USD_CALL)
+    with pytest.raises(ClaudeLedgerError):
         store.reserve_escalation(
-            call_id,
-            hashlib.sha256(call_id.encode()).hexdigest(),
-            ROUTE_A,
-            "job-1",
-            WIDE,
-            USD_CALL,
-            arm=admission(ceiling=60, decision=decision),
+            call_id, digest, "planner", "job-1", WIDE, USD_CALL, arm=admission()
         )
 
     assert reservation_count(store) == 0 and arm_rows(store) == 0
-
-
-@pytest.mark.parametrize("decision", ["412", "429", "439"])
-def test_the_sibling_roles_are_still_admitted_in_every_authorized_window(
-    project_tmp: Path, decision: str
-) -> None:
-    store = ledger_at(project_tmp)
-    for index, role in enumerate((MERGED, "verification_primary")):
-        call_id = f"sibling:{decision}:{index}"
-        slot = store.reserve_escalation(
-            call_id,
-            hashlib.sha256(call_id.encode()).hexdigest(),
-            role,
-            f"job-{index}",
-            WIDE,
-            USD_CALL,
-            arm=admission(ceiling=300 if decision == "439" else 60, decision=decision),
-        )
-        assert slot is not None
-
-    assert reservation_count(store) == 2
 
 
 def test_the_count_is_per_job_and_per_role(project_tmp: Path) -> None:

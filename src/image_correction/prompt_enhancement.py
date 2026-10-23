@@ -49,11 +49,12 @@ from pydantic import BaseModel, ConfigDict, StrictStr, ValidationError
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 
 from .audit_plan import RequirementKind
+from .contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
 from .prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from .qwen_service import SHARED_STARTUP_BUDGET, STARTUP_TIMING
 from .reference_prompt_compiler import prompt_image_indexes
 from .requirement_ledger import (
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     ExtractionMethod,
     LedgerStatus,
@@ -1432,7 +1433,7 @@ class PromptEnhancer:
         generation = self._generation
         candidate = supplied
         if candidate is None:
-            lineage["calls"] = 1
+            lineage["calls"] = ENHANCER_REWRITE_CALLS
             if generation is not None:
                 lineage["reference_images"] = [
                     {
@@ -1559,7 +1560,7 @@ class PromptEnhancer:
             previous_content=None,
             max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
         )
-        lineage["verification_calls"] = 1
+        lineage["verification_calls"] = ENHANCER_LEDGER_CALLS
         lineage["verification_prompt"] = {
             "revision": rendered.prompt_revision,
             "sha256": rendered.sha256,
@@ -1585,10 +1586,10 @@ class PromptEnhancer:
             provider_id, model_id, runtime_revision = escalated
             method = ExtractionMethod.CLAUDE
         else:
-            provider_id = QWEN_PLANNER_PROVIDER_ID
+            provider_id = LOCAL_PLANNER_PROVIDER_ID
             model_id = descriptor.get("model_id") or "enhancer-role"
             runtime_revision = descriptor.get("runtime_revision")
-            method = ExtractionMethod.QWEN
+            method = ExtractionMethod.LOCAL
         return candidate_ledger_from_reply(
             envelope,
             raw.content,

@@ -59,6 +59,8 @@ from tests.unit.test_r3_e2e_preflight import (
 SELECTION = selection_settings()
 POOL_SHA = "d" * 64
 REPLY_SHA = "e" * 64
+# A called row of a profile that sends no sentence: the payload digest, no context.
+SENT_NOTHING = {"status": "not_requested", "user_text_sha256": "f" * 64}
 ACCEPTED = (PICKED, PICKED_NONE, PICK_AMBIGUOUS, POOL_EMPTY)
 ABSENT = object()
 
@@ -79,8 +81,8 @@ def route_profile(selection: Any) -> pf.RouteAProfile:
 
 
 ROUTE_A = route_profile(SELECTION)
-PROFILE_ON = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", ARM, ROUTE_A)
-PROFILE_OFF = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", ARM)
+PROFILE_ON = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", ARM, ROUTE_A)
+PROFILE_OFF = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", ARM)
 
 POOL: dict[str, tuple[str, ...]] = {"concept-1": (ASSET_A,), "concept-2": (ASSET_B,)}
 
@@ -113,6 +115,7 @@ def picked_row() -> KeywordSelectionRecord:
         pick="concept-1",
         reply_sha256=REPLY_SHA,
         calls=1,
+        context=SENT_NOTHING,
         bound_records=["record-1"],
         reference_outcomes={ASSET_A: "sent"},
         bound_assets=[ASSET_A],
@@ -131,6 +134,7 @@ def none_row() -> KeywordSelectionRecord:
         reading="neither concept is the bridge",
         reply_sha256=REPLY_SHA,
         calls=1,
+        context=SENT_NOTHING,
     )
 
 
@@ -154,6 +158,12 @@ def real_record(
         "prompt_sha256": SELECTION.prompt_sha256,
         "pick_relations": tuple(SELECTION.pick_relations),
         "max_calls_per_job": SELECTION.max_calls_per_job,
+        "order_policy": SELECTION.order_policy,
+        "context_mode": SELECTION.context_mode,
+        "context_max_characters": SELECTION.context_max_characters,
+        "missing_context": SELECTION.missing_context,
+        "pool_concurrency": SELECTION.pool_concurrency,
+        "reply_excerpt_bytes": SELECTION.reply_excerpt_bytes,
         "calls_dispatched": 2,
         "calls_ok": 2,
         "ledger_calls": 2,
@@ -285,20 +295,75 @@ def test_each_corrupted_variant_fails_with_its_own_code(
 def test_a_wrong_window_decision_and_a_profile_window_that_differs_both_fail() -> None:
     assert direct(mutated(lambda block: block.update(window_decision="999"))) == "window_mismatch"
     other = pf.ArmView(ARM.arm_id, "440", ARM.jobs)
-    profile = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", other, ROUTE_A)
+    profile = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", other, ROUTE_A)
     assert direct(good_block(), profile=profile) == "window_mismatch"
-    no_arm = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", None, ROUTE_A)
+    no_arm = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", None, ROUTE_A)
     assert direct(good_block(), profile=no_arm) == "window_mismatch"
     # The stage's own window_key must name the arm's window even when the block matches the arm.
     other_key = dataclasses.replace(ROUTE_A, window_key="440")
-    keyed = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", ARM, other_key)
+    keyed = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", ARM, other_key)
     assert direct(good_block(), profile=keyed) == "window_mismatch"
+
+
+LOCAL_SELECTION = selection_settings(
+    provider_id="local",
+    arm_role=None,
+    window_key=None,
+    vlm_stage="planner",
+    label="experimental_local_route_a",
+)
+LOCAL_ROUTE = route_profile(LOCAL_SELECTION)
+LOCAL_PROFILE = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", None, LOCAL_ROUTE)
+
+
+def local_block(**changes: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "provider_id": "local",
+        "arm_id": None,
+        "window_decision": None,
+        "arm_role": None,
+        "vlm_stage": "planner",
+        "label": LOCAL_SELECTION.label,
+    }
+    return real_record(**(values | changes)).as_record()
+
+
+def test_a_local_vlm_role_block_passes_without_an_arm_or_a_window() -> None:
+    block = local_block()
+    assert block["route"] == "local"
+    assert block["evidence_class"] == "experimental_local_route_a"
+    assert LOCAL_ROUTE.vlm_stage == "planner"
+    assert direct(block, profile=LOCAL_PROFILE) == "pass"
+
+
+def test_a_local_block_naming_a_window_or_the_wrong_role_fails() -> None:
+    # An arm value on a vlm-role record is a record of another provider: the schema refuses it.
+    named = local_block()
+    named["window_decision"] = "451"
+    assert direct(named, profile=LOCAL_PROFILE) == "route_a_record_invalid"
+    # The provider is a closed vocabulary in the record: an unknown one never parses.
+    unknown = good_block()
+    unknown["provider_id"] = "other-provider"
+    assert direct(unknown) == "route_a_record_invalid"
+    # A local profile that still carries a window key is refused by the check itself.
+    keyed = dataclasses.replace(LOCAL_ROUTE, window_key="451")
+    keyed_profile = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", None, keyed)
+    assert direct(local_block(), profile=keyed_profile) == "window_mismatch"
+    # The VLM role the calls ran through must equal the profile's.
+    assert direct(local_block(vlm_stage="concept_cards"), profile=LOCAL_PROFILE) == (
+        "route_a_profile_mismatch"
+    )
+    # A Claude block is never a local profile's block.
+    assert direct(good_block(), profile=LOCAL_PROFILE) == "route_a_profile_mismatch"
 
 
 @pytest.mark.parametrize("outcome", [item for item in OUTCOMES if item not in ACCEPTED])
 def test_every_outcome_outside_the_policy_fails_the_run(outcome: str) -> None:
     def edit(block: dict[str, Any]) -> None:
         block["keywords"][1]["outcome"] = outcome
+        if outcome == REPLY_INVALID:
+            # A version-2 reply_invalid row always names its cause.
+            block["keywords"][1]["reply_failure"] = {"code": "truncated"}
 
     assert direct(mutated(edit)) == "route_a_keyword_failed"
 
@@ -341,7 +406,13 @@ def test_a_dispatched_call_without_a_ledger_row_is_legitimate() -> None:
     # A duplicate call id the ledger refused, or a deadline that passed before the reservation,
     # leaves a dispatched call with no ledger row: the ledger may count fewer, never more.
     refused = KeywordSelectionRecord(
-        "k2", "R2", "x", outcome=LEDGER_REFUSED, candidates=candidate_rows(POOL), calls=1
+        "k2",
+        "R2",
+        "x",
+        outcome=LEDGER_REFUSED,
+        candidates=candidate_rows(POOL),
+        calls=1,
+        context=SENT_NOTHING,
     )
     block = real_record(
         [picked_row(), refused], calls_dispatched=2, calls_ok=1, ledger_calls=1
@@ -349,6 +420,7 @@ def test_a_dispatched_call_without_a_ledger_row_is_legitimate() -> None:
     cfg = config(route_a_accepted_outcomes=[*ACCEPTED, LEDGER_REFUSED])
     assert direct(block, cfg=cfg) == "pass"
     block["keywords"][1]["outcome"] = REPLY_INVALID
+    block["keywords"][1]["reply_failure"] = {"code": "truncated"}
     cfg = config(route_a_accepted_outcomes=[*ACCEPTED, REPLY_INVALID])
     assert direct(block, cfg=cfg) == "pass"
     block["ledger_calls"] = 3  # the ledger counts a call the block never claimed
@@ -388,7 +460,6 @@ def test_the_call_count_is_proven_against_the_rows_the_cap_and_the_ledger(
     "field",
     [
         "label",
-        "provider_id",
         "model_id",
         "arm_role",
         "prompt_id",
@@ -400,7 +471,6 @@ def test_the_call_count_is_proven_against_the_rows_the_cap_and_the_ledger(
 def test_the_block_must_equal_the_profile_it_ran_under(field: str) -> None:
     other: dict[str, Any] = {
         "label": "another_label",
-        "provider_id": "other-provider",
         "model_id": "claude-other-9",
         "arm_role": "other_role",
         "prompt_id": "other_prompt",
@@ -445,7 +515,7 @@ def test_a_row_must_agree_with_its_own_relations_pick_and_calls(edit: Any, code:
 def test_a_pick_relation_decides_the_outcome_whatever_the_other_labels_are() -> None:
     profile = pf.ProfileView(
         PROFILE_SHA,
-        "qwen",
+        "local",
         "qwen35-2b",
         ARM,
         pf.route_a_profile(resolved_with(selection_settings(pick_relations=["same", "narrower"]))),
@@ -514,7 +584,7 @@ def test_a_called_row_must_prove_its_outcome_with_a_complete_set_of_known_relati
 
 def test_a_picks_prompt_records_no_relations_and_a_relations_prompt_always_does() -> None:
     picks = dataclasses.replace(ROUTE_A, pick_relations=())
-    profile = pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", ARM, picks)
+    profile = pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", ARM, picks)
 
     def as_picks(block: dict[str, Any], *, relations: bool) -> dict[str, Any]:
         block["pick_relations"] = []
@@ -730,6 +800,12 @@ def test_route_a_profile_is_read_from_the_real_settings_and_none_when_off() -> N
             prompt_sha256=SELECTION.prompt_sha256,
             pick_relations=tuple(SELECTION.pick_relations),
             max_calls_per_job=SELECTION.max_calls_per_job,
+            order_policy=SELECTION.order_policy,
+            context_mode=SELECTION.context_mode,
+            context_max_characters=SELECTION.context_max_characters,
+            missing_context=SELECTION.missing_context,
+            pool_concurrency=SELECTION.pool_concurrency,
+            reply_excerpt_bytes=SELECTION.reply_excerpt_bytes,
         )
         == ROUTE_A
     )
@@ -835,7 +911,7 @@ def case_profile(case: dict[str, Any]) -> pf.ProfileView:
     if case["kind"] == "relations":
         return PROFILE_ON
     picks = dataclasses.replace(ROUTE_A, pick_relations=())
-    return pf.ProfileView(PROFILE_SHA, "qwen", "qwen35-2b", ARM, picks)
+    return pf.ProfileView(PROFILE_SHA, "local", "qwen35-2b", ARM, picks)
 
 
 def case_relations(case: dict[str, Any]) -> dict[str, str]:

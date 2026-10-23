@@ -106,9 +106,12 @@ def _label(value: str) -> str:
 
 
 def command_profile(args: argparse.Namespace) -> int:
+    from image_correction.config import load_profile_yaml, load_runtime_settings
+
     base_path = _inside_project(args.base, under="configs")
     output_root = _inside_project(args.output_root, under="runs")
-    payload = yaml.safe_load(base_path.read_text(encoding="utf-8"))
+    # The strict loader refuses an empty call limit that a safe load would re-dump as null.
+    payload = load_profile_yaml(base_path.read_text(encoding="utf-8"))
     vision = payload.get("vision")
     if not isinstance(vision, dict) or vision.get("deployment_mode") != "managed_local":
         raise RequalificationError("the base profile must declare a managed_local vision")
@@ -132,8 +135,6 @@ def command_profile(args: argparse.Namespace) -> int:
     )
     body = yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
     _write_new(target, (header + body).encode("utf-8"))
-    from image_correction.config import load_runtime_settings
-
     load_runtime_settings(target.relative_to(ROOT).as_posix(), ROOT)
     print(target.relative_to(ROOT).as_posix())
     return 0

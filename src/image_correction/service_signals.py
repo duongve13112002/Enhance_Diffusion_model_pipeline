@@ -63,7 +63,7 @@ class CapacitySnapshot(BaseModel):
     """The shared capacity block; derived fields must agree with their sources."""
 
     # Service-specific keys (OCR image limits, editor residency) are allowed and ignored.
-    model_config = ConfigDict(extra="ignore", frozen=True)
+    model_config = ConfigDict(extra="ignore", frozen=True, allow_inf_nan=False)
 
     state: ServiceState
     accepting: StrictBool

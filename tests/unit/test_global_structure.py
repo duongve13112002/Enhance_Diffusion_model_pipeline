@@ -390,7 +390,7 @@ async def test_both_verifier_protocols_capture_global_comparison(
     instance = verifier(
         transport,
         settings=VisualVerifierSettings(
-            verifier_provider_id="qwen",
+            verifier_provider_id="local",
             timeout_seconds=90.0,
             independence_scope="trust_all",
             protocol=protocol,

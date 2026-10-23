@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from image_correction.add_counts import COUNT_VALUE_MAX
+from image_correction.call_limits import valid_limit
 from image_correction.count_source import (
     COUNT_SOURCE_SCHEMA,
     CountSourceRecord,
@@ -444,7 +445,7 @@ class ClaudeSourceCounter:
         identity: SourceCounterIdentity,
         controller: ClaudeEscalationController,
         *,
-        max_calls_per_job: int,
+        max_calls_per_job: int | None,
         timeout_seconds: float,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -454,8 +455,8 @@ class ClaudeSourceCounter:
             raise ValueError("the claude source counter needs a claude identity")
         if not controller.allows(CLAUDE_COUNT_ROLE):
             raise ValueError("the Claude count role is not enabled by the profile")
-        if type(max_calls_per_job) is not int or max_calls_per_job < 1:
-            raise ValueError("the Claude count per-job cap must be a positive integer")
+        if not valid_limit(max_calls_per_job):
+            raise ValueError("the Claude count per-job cap must be a positive integer or null")
         if (
             type(timeout_seconds) is not float
             or not math.isfinite(timeout_seconds)

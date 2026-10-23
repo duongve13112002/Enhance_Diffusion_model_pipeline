@@ -14,6 +14,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from image_correction.wait_limits import bounded_wait
+
 from .paths import ProjectPathError, resolve_project_path, resolve_project_root
 
 
@@ -492,7 +494,7 @@ class WindowsOwnedProcess:
                     except BaseException as fallback_error:
                         record(fallback_error, "Job kill-on-close fallback failed")
                 try:
-                    self.wait(timeout=max(0.0, deadline - time.monotonic()))
+                    self.wait(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
                 except BaseException as error:
                     record(error, "owned process did not reap after Job termination")
                     if self._job._handle is not None:
@@ -512,7 +514,7 @@ class WindowsOwnedProcess:
                         if not direct_terminated:
                             failures.append("direct process termination failed")
                     try:
-                        self.wait(timeout=max(0.0, deadline - time.monotonic()))
+                        self.wait(timeout=bounded_wait(max(0.0, deadline - time.monotonic())))
                     except BaseException as retry_error:
                         record(retry_error, "owned process remains unreaped")
                 if not tree_controlled:

@@ -31,6 +31,7 @@ from image_correction.knowledge_contracts import (
     validate_revision_chains,
 )
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
+from image_correction.wait_limits import bounded_ssize
 
 _NETWORK_LOCATOR = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 _HASH_READ_CHUNK_BYTES = 1_048_576
@@ -55,7 +56,9 @@ class KnowledgeImagePixelBoundError(KnowledgeImportError):
 class KnowledgeImportLimits(BaseModel):
     """Injected bounds for one JSONL and optional ZIP validation operation."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     max_jsonl_bytes: StrictInt = Field(gt=0)
     max_line_bytes: StrictInt = Field(gt=0)
@@ -258,7 +261,7 @@ class KnowledgeImportValidator:
                     if expected_payload is None:
                         raise KnowledgeImportError("asset bundle contains an unreferenced member")
                     with archive.open(info, "r") as member:
-                        data = member.read(self._limits.max_asset_bytes + 1)
+                        data = member.read(bounded_ssize(self._limits.max_asset_bytes + 1))
                     if len(data) != info.file_size or len(data) > self._limits.max_asset_bytes:
                         raise KnowledgeImportError("asset content violates its declared size")
                     total_materialized += len(data)

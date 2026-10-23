@@ -230,6 +230,7 @@ def test_contract_0_2_reports_thresholds_and_0_1_stays_byte_identical() -> None:
         image_width=4,
         image_height=4,
         queries=(SamQuery(query_id="q", text="cups"),),
+        timeout_seconds=30.0,
     )
     # An old server answering a 0.2 request with a 0.1 response is refused by the client.
     with pytest.raises(Sam3ClientError, match="contract"):
@@ -599,7 +600,7 @@ def test_a_sam_route_names_its_rule_concept_and_no_single_reader() -> None:
     assert route["kind"] == "sam" and sam["rule"] == "sam_count_v1"
     assert sam["max_count"] == 32 and sam["attention_backend"]
     assert sam["concept"]["prompt_revision"] == "SAM_CONCEPT_EN_V01"
-    assert sam["concept"]["translator"]["verification"]["provider_id"] == "qwen"
+    assert sam["concept"]["translator"]["verification"]["provider_id"] == "local"
     assert sam["concept"]["copy_guard"] == {"rule": "entity_copy_v2", "max_distance": 1}
     # No single verifier reader: F4 holds a sam reading to the route's SAM identity instead.
     with pytest.raises(CountQualificationError, match="no single reader"):

@@ -19,9 +19,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from image_correction.claude_arm_manifest import parse_arm_job_manifest
-from image_correction.claude_settings import ClaudePrimaryVlmArm
+from image_correction.claude_settings import ArmLimits, ClaudePrimaryVlmArm
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.vlm_arm import (
     ARM_DEFAULT_ROUTE,
@@ -995,7 +996,7 @@ def write_plan(root: Path, name: str, prompts: list[str]) -> Path:
     return target
 
 
-def pinned(data: bytes) -> ClaudePrimaryVlmArm:
+def pinned(data: bytes, **updates: Any) -> ClaudePrimaryVlmArm:
     return ClaudePrimaryVlmArm.model_validate(
         {
             "authorizing_decision": "412",
@@ -1004,8 +1005,22 @@ def pinned(data: bytes) -> ClaudePrimaryVlmArm:
             "repair_attempts": 1,
             "job_manifest_path": "./configs/evaluation/jobs.json",
             "job_manifest_sha256": hashlib.sha256(data).hexdigest(),
+            **updates,
         }
     )
+
+
+def runtime_profile(root: Path, decision: str = "412", **arm: Any) -> Path:
+    """A project-local runtime profile that declares the arm window of ``decision``."""
+
+    from tests.unit.test_claude_arm_config import overlaid
+
+    shutil.copytree(ROOT / "configs", root / "configs", dirs_exist_ok=True)
+    raw = overlaid()
+    raw["claude"]["escalation"]["primary_vlm_arm"].update(authorizing_decision=decision, **arm)
+    target = root / "configs/stack-registration.yaml"
+    target.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return Path("configs/stack-registration.yaml")
 
 
 def test_registration_writes_a_manifest_the_loader_accepts_and_the_step_recognises(
@@ -1014,14 +1029,20 @@ def test_registration_writes_a_manifest_the_loader_accepts_and_the_step_recognis
     register = registration_module().register
     plan = write_plan(project_tmp, "plan.json", ["a red cat", "Cho bé cầm một tô phở"])
 
+    profile = runtime_profile(project_tmp)
+
     result = register(
-        ProjectPaths(project_tmp), [plan], "412", Path("configs/evaluation/jobs.json")
+        ProjectPaths(project_tmp), [plan], "412", Path("configs/evaluation/jobs.json"), profile
     )
 
     data = (project_tmp / "configs/evaluation/jobs.json").read_bytes()
-    assert result["jobs"] == 2 and result["granted_calls"] == 60
+    assert result["jobs"] == 2 and result["window_limit"] == "60"
     assert result["job_manifest_sha256"] == hashlib.sha256(data).hexdigest()
-    manifest = parse_arm_job_manifest(data, pinned(data))
+    bound = result["bound_limits"]
+    limits = ArmLimits(**{**bound, "granted_roles": tuple(bound["granted_roles"])})
+    assert limits.window_calls == 60
+    manifest = parse_arm_job_manifest(data, pinned(data), limits)
+    assert manifest.limits == limits and manifest.limits_bound
     # The digest the step computes is the one registered, for non-ASCII text too.
     from tests.unit.merged_vlm_service_doubles import natural
 
@@ -1039,29 +1060,59 @@ def test_registration_is_create_only_and_refuses_repeats_and_unknown_decisions(
     twice = write_plan(project_tmp, "twice.json", ["same", "same"])
     out = Path("configs/evaluation/jobs.json")
 
-    register(paths, [plan], "412", out)
+    profile = runtime_profile(project_tmp)
+
+    register(paths, [plan], "412", out, profile)
 
     with pytest.raises(FileExistsError):
-        register(paths, [plan], "412", out)
+        register(paths, [plan], "412", out, profile)
     with pytest.raises(ValueError, match="repeat"):
-        register(paths, [twice], "412", Path("configs/evaluation/other.json"))
-    with pytest.raises(ValueError, match="grants no arm calls"):
-        register(paths, [plan], "413", Path("configs/evaluation/third.json"))
+        register(paths, [twice], "412", Path("configs/evaluation/other.json"), profile)
+    with pytest.raises(ValueError, match="does not declare the arm window"):
+        register(paths, [plan], "413", Path("configs/evaluation/third.json"), profile)
 
 
-def test_registration_refuses_more_jobs_than_the_decision_granted(project_tmp: Path) -> None:
+def test_registration_refuses_more_jobs_than_the_window_limit(project_tmp: Path) -> None:
     register = registration_module().register
     plan = write_plan(project_tmp, "big.json", [f"prompt {index}" for index in range(61)])
+    profile = runtime_profile(project_tmp)
 
     with pytest.raises(ValueError, match="between one job"):
-        register(ProjectPaths(project_tmp), [plan], "412", Path("configs/evaluation/big-jobs.json"))
+        register(
+            ProjectPaths(project_tmp),
+            [plan],
+            "412",
+            Path("configs/evaluation/big-jobs.json"),
+            profile,
+        )
     assert not (project_tmp / "configs/evaluation/big-jobs.json").exists()
+
+
+def test_registration_binds_an_explicit_null_window_and_lists_any_number_of_jobs(
+    project_tmp: Path,
+) -> None:
+    register = registration_module().register
+    plan = write_plan(project_tmp, "big.json", [f"prompt {index}" for index in range(61)])
+    profile = runtime_profile(project_tmp, max_window_calls=None)
+
+    result = register(
+        ProjectPaths(project_tmp),
+        [plan],
+        "412",
+        Path("configs/evaluation/open-jobs.json"),
+        profile,
+    )
+
+    data = (project_tmp / "configs/evaluation/open-jobs.json").read_bytes()
+    assert result["jobs"] == 61 and result["window_limit"] == "unlimited"
+    assert json.loads(data)["limits"]["window_calls"] is None
 
 
 def test_registration_writes_only_below_configs(project_tmp: Path) -> None:
     register = registration_module().register
     plan = write_plan(project_tmp, "plan.json", ["a red cat"])
+    profile = runtime_profile(project_tmp)
 
     for target in ("runs/jobs.json", "../jobs.json", "/tmp/jobs.json"):
         with pytest.raises(ProjectPathError):
-            register(ProjectPaths(project_tmp), [plan], "412", Path(target))
+            register(ProjectPaths(project_tmp), [plan], "412", Path(target), profile)

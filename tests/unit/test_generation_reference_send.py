@@ -91,6 +91,15 @@ NO_LISTENER_PROFILES = {
 PARTIAL_OVERLAYS = {
     "configs/overlays/gemini-generator.example.yaml": "overlay merged onto a base profile",
     "configs/overlays/route-a-generation.example.yaml": "overlay merged onto a base profile",
+    "configs/overlays/route-a-generation-context.example.yaml": (
+        "overlay applied after route-a-generation; changes only concept_selection values"
+    ),
+    "configs/overlays/route-a-local-vlm.example.yaml": (
+        "overlay applied to a copy of dev.yaml; changes only the concept_selection provider"
+    ),
+    "configs/overlays/route-a-measurement.example.yaml": (
+        "overlay applied last to a copy of dev.yaml; declares no reference_send or listener"
+    ),
 }
 PROFILES = tuple(name for name in _profiles_with_a_pipeline() if name not in PARTIAL_OVERLAYS)
 CAP = 1_048_576
@@ -446,7 +455,6 @@ def test_every_reference_send_setting_must_be_declared(name: str) -> None:
     "updates",
     [
         {"max_pixels": 0},
-        {"max_pixels": FLUX_REFERENCE_MAX_PIXELS + 1},
         {"max_pixels": 1_048_576.0},
         {"max_pixels": "1048576"},
         {"max_pixels": True},
@@ -552,6 +560,45 @@ def test_the_plan_decode_bound_cannot_exceed_a_clients_reference_decode_bound() 
     # A generator that cannot receive references has no decode to bound.
     off = GenerationPipelineSettings.model_validate(_with_client_decode_bound(1, enabled=False))
     assert off.reference_send.max_decode_pixels == plan
+
+
+def _with_send_cap(cap: int, *, enabled: bool = True, client_bound: int = 2**40) -> dict[str, Any]:
+    values = pipeline_settings().model_dump(mode="python")
+    block = values["generators"][GENERATOR]["client"]["reference_generation"]
+    block["enabled"], block["max_reference_pixels"] = enabled, client_bound
+    values["reference_send"]["max_pixels"] = cap
+    # The decode bound sits above any cap tested here; it is not what these cases check.
+    values["reference_send"]["max_decode_pixels"] = 67_108_864
+    return values
+
+
+def test_the_send_cap_has_no_source_ceiling_of_its_own() -> None:
+    """R3-CONFIG-CLEANUP A4 (decision 315): only the generators that receive references bound it."""
+
+    wide = GenerationReferenceSendSettings.model_validate(
+        {**_block(), "max_pixels": FLUX_REFERENCE_MAX_PIXELS * 4}
+    )
+    assert wide.max_pixels == FLUX_REFERENCE_MAX_PIXELS * 4
+
+
+def test_a_flux_generator_holds_the_send_cap_to_its_artifact_reference_area() -> None:
+    GenerationPipelineSettings.model_validate(_with_send_cap(FLUX_REFERENCE_MAX_PIXELS))
+    with pytest.raises(ValidationError, match=r"FLUX\.2 reference area"):
+        GenerationPipelineSettings.model_validate(_with_send_cap(FLUX_REFERENCE_MAX_PIXELS + 1))
+
+
+def test_a_client_reference_bound_still_bounds_the_send_cap_through_the_decode_bound() -> None:
+    values = _with_send_cap(CAP, client_bound=CAP - 1)
+    values["reference_send"]["max_decode_pixels"] = CAP
+    with pytest.raises(ValidationError, match="max_decode_pixels exceeds generator"):
+        GenerationPipelineSettings.model_validate(values)
+
+
+def test_a_generator_that_cannot_receive_references_leaves_the_send_cap_unbounded() -> None:
+    off = GenerationPipelineSettings.model_validate(
+        _with_send_cap(FLUX_REFERENCE_MAX_PIXELS * 4, enabled=False, client_bound=1)
+    )
+    assert off.reference_send.max_pixels == FLUX_REFERENCE_MAX_PIXELS * 4
 
 
 @pytest.mark.asyncio

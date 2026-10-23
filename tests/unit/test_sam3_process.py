@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import json
@@ -102,6 +103,7 @@ class FixtureAdapter(Sam3ProcessAdapter):
                 request_timeout_seconds=2.0,
                 shutdown_seconds=0.1,
                 kill_seconds=0.5,
+                cpu_threads=1,
                 persistent=persistent,
             )
         )
@@ -728,6 +730,73 @@ def test_windows_invalid_hidden_window_capability_fails_closed(
         monkeypatch.setattr(process_module.subprocess, "CREATE_NO_WINDOW", flag, raising=False)
     with pytest.raises(process_module.ProcessOwnershipError, match="hidden-child"):
         process_module._worker_creation_flags()
+
+
+def test_the_child_rebuilds_exactly_the_parents_config_from_the_launch_frame(
+    venv_root: Path,
+) -> None:
+    # No field of the child's config may come from a source default (decision 315).
+    for persistent in (False, True):
+        adapter = FixtureAdapter(venv_root, persistent=persistent)
+        command = Sam3ProcessAdapter._command(adapter, 1)
+        launch = json.loads(command[command.index("--launch") + 1])
+        assert launch["shutdown_seconds"] == 0.1 and launch["kill_seconds"] == 0.5
+        assert Sam3ProcessConfig.from_launch(launch, venv_root) == adapter.config
+
+
+def _config_arguments(root: Path) -> dict[str, object]:
+    return {
+        "project_root": root,
+        "adapter": Sam3AdapterConfig(
+            allow_tf32=False,
+            snapshot_path=root / "models/sam3",
+            device="cpu",
+            dtype="float32",
+            attention_backend="sdpa",
+            ram_budget_bytes=4 << 30,
+        ),
+        "startup_timeout_seconds": 30.0,
+        "request_timeout_seconds": 5.0,
+        "max_image_bytes": 1024,
+        "max_frame_bytes": 4096,
+        "max_response_bytes": 4096,
+        "shutdown_seconds": 1.0,
+        "kill_seconds": 1.0,
+        "cpu_threads": 1,
+        "persistent": False,
+    }
+
+
+def test_every_process_config_field_is_required(venv_root: Path) -> None:
+    arguments = _config_arguments(venv_root)
+    Sam3ProcessConfig(**arguments)  # type: ignore[arg-type]
+    assert {field.name for field in dataclasses.fields(Sam3ProcessConfig)} == set(arguments)
+    for name in arguments:
+        incomplete = {key: value for key, value in arguments.items() if key != name}
+        with pytest.raises(TypeError):
+            Sam3ProcessConfig(**incomplete)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("field", ["startup_timeout_seconds", "request_timeout_seconds"])
+@pytest.mark.parametrize("field_b", ["shutdown_seconds", "kill_seconds"])
+def test_time_budgets_have_no_source_ceiling_and_stay_finite_and_positive(
+    venv_root: Path, field: str, field_b: str
+) -> None:
+    arguments = _config_arguments(venv_root)
+    # Decision 315: a deployment may budget more than an hour; the old 3600 s ceiling is gone.
+    Sam3ProcessConfig(**{**arguments, field: 7200.0, field_b: 86_400.0})  # type: ignore[arg-type]
+    for invalid in (0, -1.0, float("nan"), float("inf"), True, None, "5"):
+        for name in (field, field_b):
+            with pytest.raises(ValueError, match="time budgets"):
+                Sam3ProcessConfig(**{**arguments, name: invalid})  # type: ignore[arg-type]
+
+
+def test_the_response_budget_is_a_required_integer_within_the_frame(venv_root: Path) -> None:
+    arguments = _config_arguments(venv_root)
+    for invalid in (None, 0, -1, 4097, True, 1.5):
+        with pytest.raises(ValueError):
+            changed = {**arguments, "max_response_bytes": invalid}
+            Sam3ProcessConfig(**changed)  # type: ignore[arg-type]
 
 
 def test_fixed_production_command_binds_root_venv_and_no_user_metadata(venv_root: Path) -> None:

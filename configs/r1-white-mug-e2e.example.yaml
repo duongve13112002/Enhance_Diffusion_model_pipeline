@@ -1,7 +1,8 @@
 schema_version: "0.5"
 profile: r1_white_mug_e2e
 verification:
-  provider_id: qwen
+  provider_id: local
+  attesting_providers: [local]
   model_id: qwen35-2b
   protocol: observation_first_v1
   timeout_seconds: 120.0
@@ -897,4 +898,5 @@ merged_vlm:
   candidate_check: structured_only
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
+  reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
   concepts: null

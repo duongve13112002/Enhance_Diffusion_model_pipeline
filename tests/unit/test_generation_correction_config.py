@@ -76,7 +76,7 @@ def test_every_correction_setting_must_be_declared(field: str) -> None:
         ({"correct_when": "auto"}, "correct_when"),
         ({"correct_when": None}, "correct_when"),
         ({"timeout_seconds": 0}, "timeout_seconds"),
-        ({"timeout_seconds": 86_401}, "timeout_seconds"),
+        ({"timeout_seconds": -1}, "timeout_seconds"),
         ({"timeout_seconds": True}, "timeout_seconds"),
         ({"timeout_seconds": 1.5}, "timeout_seconds"),
         ({"provider_profile_id": ""}, "provider_profile_id"),
@@ -84,15 +84,31 @@ def test_every_correction_setting_must_be_declared(field: str) -> None:
         ({"provider_profile_id": "../x"}, "provider_profile_id"),
         ({"preservation_mode": "loose"}, "preservation_mode"),
         ({"max_edit_rounds": -1}, "max_edit_rounds"),
-        ({"max_edit_rounds": 101}, "max_edit_rounds"),
-        ({"max_reference_images": 65}, "max_reference_images"),
-        ({"max_extra_vlm_calls": 101}, "max_extra_vlm_calls"),
+        ({"max_edit_rounds": None}, "max_edit_rounds"),
+        ({"max_reference_images": -1}, "max_reference_images"),
+        ({"max_extra_vlm_calls": -1}, "max_extra_vlm_calls"),
         ({"unknown_field": 1}, "unknown_field"),
     ],
 )
 def test_the_correction_block_refuses_invalid_values(updates: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         correction(**updates)
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"timeout_seconds": 86_401},
+        {"max_edit_rounds": 101},
+        {"max_reference_images": 65},
+        {"max_extra_vlm_calls": 101},
+        {"timeout_seconds": 10**9, "max_edit_rounds": 10**6, "max_reference_images": 10**6},
+    ],
+)
+def test_the_correction_budgets_have_no_source_ceiling(updates: dict[str, Any]) -> None:
+    # Decision 315: deadline, rounds, references and extra calls are profile values.
+    parsed = correction(**updates)
+    assert {key: getattr(parsed, key) for key in updates} == updates
 
 
 def test_after_generation_needs_a_provider_profile() -> None:

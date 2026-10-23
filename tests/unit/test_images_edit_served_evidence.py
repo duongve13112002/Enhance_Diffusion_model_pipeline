@@ -926,3 +926,203 @@ def test_served_report_refuses_changed_bound_field_and_accepts_changed_excluded_
     (project_tmp / "excluded").mkdir()
     path_excluded, bound_ex = _bind(project_tmp / "excluded", report_excluded_changed, evidence)
     assert _validate(project_root, editor, path_excluded, bound_ex)
+
+
+def _per_reference_editor(editor: EditorSettings, *, cap: int = 512) -> EditorSettings:
+    """The dev FLUX route made a capped two-reference ``per_reference`` route (test-owned)."""
+
+    local = editor.local_services["flux2-klein"].model_copy(
+        update={
+            "reference_evaluation_enabled": True,
+            "reference_hard_limit": 2,
+            "reference_soft_limit": 2,
+            "max_total_reference_pixels": 1_000_000,
+            "max_pixels_per_reference": cap,
+            "reference_size_policy": "per_reference",
+        }
+    )
+    binding = editor.openai_images_routes[FLUX_ROUTE].model_copy(
+        update={
+            "max_reference_images": 2,
+            "prompt_projection": "flux_reference_compact_v2",
+            "reference_max_pixels": cap,
+            "max_raw_reference_pixels": editor.openai_images_routes[FLUX_ROUTE].max_input_pixels,
+            "reference_size_policy": "per_reference",
+        }
+    )
+    return editor.model_copy(
+        update={
+            "local_services": {**editor.local_services, "flux2-klein": local},
+            "openai_images_routes": {**editor.openai_images_routes, FLUX_ROUTE: binding},
+        }
+    )
+
+
+def _mixed_case(listener: LocalEditorSettings, **changes: Any) -> dict[str, Any]:
+    multiple = listener.source_size_multiple
+    sizes = [list(size) for size in served_module.mixed_reference_sizes(multiple)]
+    return {
+        "case": "reference_mixed_sizes",
+        "status": 200,
+        "reference_count": 2,
+        "reference_sizes": sizes,
+        "expected_reference_tensor_sizes": served_module.expected_reference_tensor_sizes(
+            [tuple(size) for size in sizes]
+        ),
+        "size_multiple": multiple,
+        "pipeline_size_floor": served_module.FLUX_PIPELINE_SIZE_FLOOR,
+        "listener_reference_cap": listener.max_pixels_per_reference,
+        "candidate_check_passed": True,
+        **changes,
+    }
+
+
+def _bound_per_reference_report(
+    project_root: Path, project_tmp: Path, editor: EditorSettings, cases: Any
+) -> tuple[EditorSettings, Path, OpenAIImagesEditCapabilityEvidence]:
+    per_reference = _per_reference_editor(editor)
+    binding, listener = _route(per_reference, FLUX_ROUTE)
+    evidence = _evidence_payload(binding, listener)
+    report = _report(per_reference, evidence, project_root=project_root)
+    report["cases"] = cases(listener) if callable(cases) else cases
+    path, bound = _bind(project_tmp, report, evidence)
+    return per_reference, path, bound
+
+
+def test_a_per_reference_report_is_accepted_only_with_its_mixed_size_case(
+    project_root: Path, project_tmp: Path, editor: EditorSettings
+) -> None:
+    """Decision 449: the mixed-size case is required and verified when the report loads."""
+
+    per_reference, path, bound = _bound_per_reference_report(
+        project_root, project_tmp, editor, lambda listener: [_mixed_case(listener)]
+    )
+    assert _validate(project_root, per_reference, path, bound)["route_id"] == FLUX_ROUTE
+    for cases, message in (
+        ([], "exactly one mixed-size reference case"),
+        (None, "exactly one mixed-size reference case"),
+        ([{"case": "reference", "status": 200}], "exactly one mixed-size reference case"),
+    ):
+        (project_tmp / "refused").mkdir(exist_ok=True)
+        per_reference, path, bound = _bound_per_reference_report(
+            project_root, project_tmp / "refused", editor, cases
+        )
+        with pytest.raises(ServedReportError, match=message):
+            _validate(project_root, per_reference, path, bound)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"status": 422}, "accepted, checked request"),
+        ({"candidate_check_passed": False}, "accepted, checked request"),
+        ({"candidate_check_passed": 1}, "accepted, checked request"),
+        ({"reference_count": 1}, "accepted, checked request"),
+        ({"size_multiple": 4}, "accepted, checked request"),
+        ({"pipeline_size_floor": 8}, "accepted, checked request"),
+        ({"listener_reference_cap": 511}, "accepted, checked request"),
+        ({"reference_sizes": [[32, 16]]}, "two reference sizes"),
+        ({"reference_sizes": [[32, 16], [16, 32], [16, 32]]}, "two reference sizes"),
+        ({"reference_sizes": [[32, 16], [True, 32]]}, "two reference sizes"),
+        ({"reference_sizes": [[32, 16], [16.0, 32]]}, "two reference sizes"),
+        ({"reference_sizes": [[32, 16], [32, 16]]}, "landscape and one portrait"),
+        ({"reference_sizes": [[16, 16], [32, 32]]}, "landscape and one portrait"),
+        (
+            {
+                "reference_sizes": [[40, 8], [8, 40]],
+                "expected_reference_tensor_sizes": [[40, 8], [8, 40]],
+            },
+            "would floor",
+        ),
+        (
+            {
+                "reference_sizes": [[64, 32], [32, 64]],
+                "expected_reference_tensor_sizes": [[64, 32], [32, 64]],
+            },
+            "exceeds the listener's reference cap",
+        ),
+        ({"expected_reference_tensor_sizes": [[32, 16], [16, 16]]}, "tensor size other"),
+        ({"expected_reference_tensor_sizes": [[16, 16], [16, 16]]}, "tensor size other"),
+        ({"expected_reference_tensor_sizes": None}, "tensor size other"),
+    ],
+)
+def test_a_malformed_mixed_size_case_is_refused_on_load(
+    project_root: Path,
+    project_tmp: Path,
+    editor: EditorSettings,
+    change: dict[str, Any],
+    message: str,
+) -> None:
+    per_reference, path, bound = _bound_per_reference_report(
+        project_root, project_tmp, editor, lambda listener: [_mixed_case(listener, **change)]
+    )
+    with pytest.raises(ServedReportError, match=message):
+        _validate(project_root, per_reference, path, bound)
+
+
+def test_a_duplicate_mixed_size_case_and_a_case_on_a_one_size_route_are_refused(
+    project_root: Path, project_tmp: Path, editor: EditorSettings
+) -> None:
+    per_reference, path, bound = _bound_per_reference_report(
+        project_root,
+        project_tmp,
+        editor,
+        lambda listener: [_mixed_case(listener), _mixed_case(listener)],
+    )
+    with pytest.raises(ServedReportError, match="exactly one mixed-size reference case"):
+        _validate(project_root, per_reference, path, bound)
+    # The dev FLUX route is not a capped per_reference route: it does not carry the case.
+    binding, listener = _route(editor, FLUX_ROUTE)
+    assert binding.reference_size_policy != "per_reference"
+    evidence = _evidence_payload(binding, listener)
+    report = _report(editor, evidence, project_root=project_root)
+    (project_tmp / "plain").mkdir()
+    path, bound = _bind(project_tmp / "plain", report, evidence)
+    assert _validate(project_root, editor, path, bound)["route_id"] == FLUX_ROUTE
+    report["cases"] = [_mixed_case(listener)]
+    path, bound = _bind(project_tmp / "plain", report, evidence)
+    with pytest.raises(ServedReportError, match="does not qualify"):
+        _validate(project_root, editor, path, bound)
+
+
+def test_a_single_reference_slot_per_reference_report_needs_no_mixed_case(
+    project_root: Path, project_tmp: Path, editor: EditorSettings
+) -> None:
+    """One slot cannot hold two sizes: the case is required only from two references."""
+
+    per_reference = _per_reference_editor(editor)
+    local = per_reference.local_services["flux2-klein"].model_copy(
+        update={"reference_hard_limit": 1, "reference_soft_limit": 1}
+    )
+    binding = per_reference.openai_images_routes[FLUX_ROUTE].model_copy(
+        update={"max_reference_images": 1}
+    )
+    single = per_reference.model_copy(
+        update={
+            "local_services": {**per_reference.local_services, "flux2-klein": local},
+            "openai_images_routes": {**per_reference.openai_images_routes, FLUX_ROUTE: binding},
+        }
+    )
+    resolved_binding, listener = _route(single, FLUX_ROUTE)
+    assert not served_module.mixed_reference_case_required("per_reference", listener, 1)
+    evidence = _evidence_payload(resolved_binding, listener)
+    report = _report(single, evidence, project_root=project_root)
+    path, bound = _bind(project_tmp, report, evidence)
+    assert _validate(project_root, single, path, bound)["route_id"] == FLUX_ROUTE
+
+
+def test_the_required_case_is_scoped_to_a_capped_two_slot_per_reference_listener(
+    editor: EditorSettings,
+) -> None:
+    listener = _per_reference_editor(editor).local_services["flux2-klein"]
+    required = served_module.mixed_reference_case_required
+    assert required("per_reference", listener, 2)
+    assert not required("one_size", listener, 2)
+    assert not required(None, listener, 2)
+    assert not required("per_reference", listener, 1)
+    for update in (
+        {"max_pixels_per_reference": None},
+        {"reference_evaluation_enabled": False},
+        {"reference_hard_limit": 1},
+    ):
+        assert not required("per_reference", listener.model_copy(update=update), 2)

@@ -23,6 +23,7 @@ from image_correction.config import (
     GenerationRetrievalSettings,
     RuntimeSettings,
 )
+from image_correction.vlm_provider_ids import PINNED_LEGACY_WINDOWS
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.route_a_doubles import OVERLAY, overlay_values
@@ -42,6 +43,11 @@ PA = "concept_select_guard_pa_r1"
 PA_SHA = "11b3a3061174d70709c34df9eaf457cf6c65b838409a15e6caae658a4fa064c4"
 PB = "concept_select_guard_pb_r1"
 PB_SHA = "d6ec5644a07e0f9e61b76700da98a83f2569e0fb9424e7fe06f76d6419d722be"
+# Unmeasured (decision 446): project-side prompt of the context-aware overlay.
+R2 = "concept_select_guard_pc_r2"
+R2_SHA = "8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2"
+# The roles a window's profile grants for route A to book into it.
+ARM_ROLES = ("merged_vlm_primary", "verification_primary", "concept_select_primary")
 
 
 def stack(names: tuple[str, ...] = OVERLAYS) -> dict[str, Any]:
@@ -105,8 +111,11 @@ def test_without_the_route_a_overlay_the_stack_has_no_block() -> None:
 # --- every leaf: declared, overridable, refused when invalid -----------------------------------
 
 ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
+    # The label is the evidence class of the provider (one valid value per provider; the
+    # provider rows below pair the local one), so the "override" is the overlay value itself and
+    # the label-specific refusals are in the tests after this table.
     "label": (
-        "experimental_arm_two",
+        "experimental_claude_route_a",
         (
             "",
             "Upper",
@@ -120,9 +129,26 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
             "experimental_Upper",
         ),
     ),
+    # Decisions 450, 456: a closed vocabulary of current ids; the ``local`` override also nulls the
+    # arm values and names a VLM role (PAIRED). A retired spelling and ``gemini`` (no adapter in
+    # this build) are refused.
     "provider_id": (
-        "claude-other",
-        ("", "Claude", "1claude", "claude api", "claude-api\uff41", 7, None),
+        "local",
+        (
+            "",
+            "Claude",
+            "1claude",
+            "claude api",
+            "claude-api\uff41",
+            7,
+            None,
+            "claude-other",
+            "gpt",
+            "claude-api",
+            "vlm-role",
+            "qwen",
+            "gemini",
+        ),
     ),
     "model_id": (
         "claude-haiku-5-6",
@@ -133,24 +159,59 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
         ("", "Concept", "1role", "a b", "concept_select_primar\uff59", 7, None),
     ),
     "window_key": ("440", ("", "abc", "٣٩", "1234567", "-1", 439, None)),
+    # A claude block has no VLM role; the local switch (PAIRED) takes one of the two
+    # selection stages; verification and the enhancer are no selection stage.
+    "vlm_stage": (
+        "planner",
+        (
+            "",
+            "Planner",
+            "1planner",
+            "a b",
+            7,
+            "verification",
+            "prompt_enhancer",
+            "base",
+            "planner" + chr(0xFF41),
+        ),
+    ),
     "prompt_id": (PB, ("", "-x", "has space", "x" * 129, 7, None)),
     "prompt_sha256": (PB_SHA, ("", "0" * 63, "0" * 65, "G" * 64, "A" * 64, 7, None)),
     "pick_relations": (
         ("same", "narrower"),
         (("same", "narrower", "same"), ("narrower",), ("same", "same"), (), "same", 7, None),
     ),
-    "max_calls_per_job": (7, (0, -1, 1.5, "3", True, None)),
+    # ``None`` is no per-job cap (decisions 315, 457): see the null test below, not a refusal.
+    "max_calls_per_job": (7, (0, -1, 1.5, "3", True, 2**63)),
     "repair_attempts": (0, (1, 2, -1, 0.5, "0", None)),
-    "max_reason_characters": (50, (0, -1, 65_537, 1.5, "200", None)),
+    # No source ceiling (decision 315, A4): see the above-the-old-cap test below.
+    "max_reason_characters": (50, (0, -1, 1.5, "200", None)),
     "max_pool_candidates": (64, (0, -1, 257, 1.5, "32", None)),
     "call_timeout_seconds": (30.0, (0.0, -1.0, float("inf"), float("nan"), "60", None)),
     "pool_timeout_seconds": (45.0, (0.0, -1.0, float("inf"), float("nan"), "90", None)),
-    "stage_seconds": (900, (0, -1, 86_401, 1.5, "600", None)),
+    # No source ceiling (decision 315): the job deadline is the only upper bound, see
+    # ``test_the_stage_deadline_has_no_source_ceiling_only_the_job_deadline``.
+    "stage_seconds": (900, (0, -1, 1.5, "600", None, True, float("inf"), float("nan"))),
     "max_pool_response_bytes": (2_048, (0, 1_023, 268_435_457, 1.5, "1", None)),
+    # Decision 446: closed vocabularies (what the stage implements) and bounded numbers.
+    "order_policy": ("score_desc", ("", "random", "SCORE_DESC", "score-desc", 7, None)),
+    "context_mode": ("keyword_sentence", ("", "sentence", "NONE", "keyword", 7, None)),
+    "context_max_characters": (80, (0, -1, 1.5, "400", True, None)),
+    "missing_context": ("skip", ("", "drop", "Skip", "keyword", 7, None)),
+    "pool_concurrency": (4, (0, -1, 1.5, "1", True, None)),
+    "reply_excerpt_bytes": (64, (-1, 1.5, "512", True, None)),
 }
 
 
-PAIRED = {"prompt_id": {"prompt_sha256": PB_SHA}, "prompt_sha256": {"prompt_id": PB}}
+LOCAL = {"arm_role": None, "window_key": None, "label": "experimental_local_route_a"}
+PAIRED = {
+    "provider_id": {**LOCAL, "vlm_stage": "planner"},
+    "vlm_stage": {**LOCAL, "provider_id": "local"},
+    "prompt_id": {"prompt_sha256": PB_SHA},
+    "prompt_sha256": {"prompt_id": PB},
+    # A sentence is sent only to a prompt that defines it.
+    "context_mode": {"prompt_id": R2, "prompt_sha256": R2_SHA},
+}
 
 
 def test_every_field_has_an_override_and_refusal_row() -> None:
@@ -185,6 +246,62 @@ def test_a_value_overrides_the_overlay_and_an_invalid_one_is_refused(field: str)
     for value in invalid:
         with pytest.raises(ValidationError):
             GenerationConceptSelectionSettings.model_validate({**values, field: value, **extra})
+
+
+def test_a_null_job_cap_is_unlimited_and_the_stage_deadline_holds_one_call_per_keyword() -> None:
+    values = {**overlay_values(), "max_calls_per_job": None}
+
+    configured = GenerationConceptSelectionSettings.model_validate(values)
+
+    assert configured.max_calls_per_job is None
+    # In the runtime profile an unlimited stage cap needs an unlimited job budget (null fits only
+    # under null) and a stage deadline for ``max_keywords`` one-call keywords.
+    raw = edited("generation_pipeline.retrieval.concept_selection.max_calls_per_job", None)
+    with pytest.raises(ValidationError, match="cannot hold the merged call"):
+        RuntimeSettings.model_validate(raw)
+    raw = edited("claude.escalation.budget.max_calls_per_job", None, raw)
+    raw = edited("claude.escalation.budget.max_calls_per_day", None, raw)
+    raw = edited("claude.escalation.budget.max_calls_per_key_per_day", None, raw)
+    # 4 keywords: 4 pool requests of 90 s plus 4 one-call keywords of 60 s is 600 s.
+    raw = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 600, raw)
+    assert RuntimeSettings.model_validate(raw).generation_pipeline is not None
+    short = edited("generation_pipeline.retrieval.concept_selection.stage_seconds", 599, raw)
+    with pytest.raises(ValidationError, match="stage_seconds"):
+        RuntimeSettings.model_validate(short)
+
+
+LOCAL_VALUES = {**LOCAL, "provider_id": "local", "vlm_stage": "planner"}
+
+
+@pytest.mark.parametrize(
+    ("values", "match"),
+    [
+        pytest.param(
+            {"label": "experimental_local_route_a"},
+            "experimental_claude_route_a for provider claude",
+            id="claude-with-the-local-label",
+        ),
+        pytest.param(
+            {"label": "experimental_arm_two"}, "label must be", id="claude-with-another-label"
+        ),
+        pytest.param(
+            {**LOCAL_VALUES, "label": "experimental_claude_route_a"},
+            "experimental_local_route_a for provider local",
+            id="local-with-the-claude-label",
+        ),
+        pytest.param(
+            {**LOCAL_VALUES, "label": "experimental_arm_two"}, "label must be", id="local-other"
+        ),
+    ],
+)
+def test_the_label_must_be_the_evidence_class_of_the_provider(
+    values: dict[str, Any], match: str
+) -> None:
+    with pytest.raises(ValidationError, match=match):
+        GenerationConceptSelectionSettings.model_validate({**overlay_values(), **values})
+
+    local = GenerationConceptSelectionSettings.model_validate({**overlay_values(), **LOCAL_VALUES})
+    assert local.label == "experimental_local_route_a"
 
 
 @pytest.mark.parametrize(
@@ -235,6 +352,75 @@ def test_a_prompt_the_registry_does_not_hold_with_that_digest_and_relations_is_r
         GenerationConceptSelectionSettings.model_validate(values)
 
 
+def test_a_sentence_is_refused_for_a_prompt_that_does_not_define_it() -> None:
+    with pytest.raises(ValidationError, match="defines it"):
+        GenerationConceptSelectionSettings.model_validate(
+            {**overlay_values(), "context_mode": "keyword_sentence"}
+        )
+    # The unchanged pc_r1 prompt with no sentence is run 439's behaviour and stays valid.
+    assert (
+        GenerationConceptSelectionSettings.model_validate(overlay_values()).context_mode == "none"
+    )
+
+
+def test_the_context_overlay_changes_only_the_context_values_of_the_main_overlay() -> None:
+    base = block(stack())
+    context = block(stack((*OVERLAYS, "route-a-generation-context")))
+
+    changed = {key for key in base if base[key] != context[key]}
+    assert changed == {
+        "prompt_id",
+        "prompt_sha256",
+        "order_policy",
+        "context_mode",
+        "reply_excerpt_bytes",
+    }
+    # Decision 452: the rerun overlay reads up to 16 KiB of an invalid reply; run 439 kept 512.
+    assert (base["reply_excerpt_bytes"], context["reply_excerpt_bytes"]) == (512, 16384)
+    assert (context["order_policy"], context["context_mode"]) == ("score_desc", "keyword_sentence")
+    assert (context["missing_context"], context["pool_concurrency"]) == ("keyword_only", 1)
+    assert (context["prompt_id"], context["prompt_sha256"]) == (R2, R2_SHA)
+    # The window, the model and the cap are the main overlay's (no new grant).
+    assert all(context[key] == base[key] for key in ("window_key", "model_id", "max_calls_per_job"))
+    settings = RuntimeSettings.model_validate(stack((*OVERLAYS, "route-a-generation-context")))
+    selection = settings.generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    assert selection is not None and selection.context_mode == "keyword_sentence"
+
+
+def test_the_main_overlay_keeps_run_439s_behaviour() -> None:
+    values = block(stack())
+
+    assert (values["order_policy"], values["context_mode"]) == ("planner_order", "none")
+    assert values["prompt_id"] == "concept_select_guard_pc_r1"
+
+
+@pytest.mark.parametrize(
+    ("concurrency", "stage_seconds", "valid"),
+    [
+        pytest.param(1, 540, True, id="sequential-exact"),
+        pytest.param(1, 539, False, id="sequential-short"),
+        pytest.param(2, 360, True, id="two-rounds-of-two"),
+        pytest.param(2, 359, False, id="two-rounds-short"),
+        pytest.param(4, 270, True, id="one-round"),
+        pytest.param(4, 269, False, id="one-round-short"),
+    ],
+)
+def test_the_stage_deadline_holds_the_pool_rounds_of_the_profile_concurrency(
+    concurrency: int, stage_seconds: int, valid: bool
+) -> None:
+    raw = stack()
+    raw["generation_pipeline"]["retrieval"]["max_keywords"] = 4
+    selection = block(raw)
+    selection["pool_concurrency"] = concurrency
+    selection["stage_seconds"] = stage_seconds
+
+    if valid:
+        RuntimeSettings.model_validate(raw)
+    else:
+        with pytest.raises(ValidationError, match="stage_seconds"):
+            RuntimeSettings.model_validate(raw)
+
+
 # --- the cross-field rules ----------------------------------------------------------------------
 
 
@@ -262,7 +448,7 @@ def test_a_prompt_the_registry_does_not_hold_with_that_digest_and_relations_is_r
         pytest.param(
             "generation_pipeline.retrieval.concept_selection.provider_id",
             "claude-other",
-            "must equal the Claude arm",
+            "provider_id must be one of",
             id="provider",
         ),
         pytest.param("claude.sdk_max_retries", 1, "sdk_max_retries must be 0", id="sdk-retries"),
@@ -284,14 +470,44 @@ def test_a_block_that_does_not_match_the_arm_it_books_into_is_refused(
         RuntimeSettings.model_validate(edited(path, value))
 
 
-@pytest.mark.parametrize("decision", ["412", "429"])
-def test_route_a_is_refused_in_a_window_the_user_granted_to_another_arm(decision: str) -> None:
-    # Both windows are authorized for the merged call and the verification, never for route A.
+@pytest.mark.parametrize("decision", ["439", "451", "999"])
+def test_route_a_books_into_the_window_the_profile_declares(decision: str) -> None:
+    # Decisions 315, 457: no source table says which decision may host route A; the profile
+    # declares one window and the stage must name that same window.
     raw = edited("claude.escalation.primary_vlm_arm.authorizing_decision", decision)
     raw = edited("claude.escalation.primary_vlm_arm.max_window_calls", 60, raw)
+    raw = edited("claude.escalation.primary_vlm_arm.granted_roles", list(ARM_ROLES), raw)
+    raw = edited("generation_pipeline.retrieval.concept_selection.window_key", decision, raw)
+    if decision not in PINNED_LEGACY_WINDOWS:
+        # The frozen overlays spell ``claude-api``; only a pinned window may carry it (decision
+        # 456), so a new window writes the current id (MERGE-VLMN).
+        raw = edited("verification.provider_id", "claude", raw)
+        raw = edited("generation_pipeline.retrieval.concept_selection.provider_id", "claude", raw)
+
+    configured = RuntimeSettings.model_validate(raw)
+
+    arm = configured.claude.escalation.primary_vlm_arm
+    assert (arm.authorizing_decision, arm.max_window_calls) == (decision, 60)
+    assert arm.grants("concept_select_primary")
+
+
+@pytest.mark.parametrize("decision", ["412", "429"])
+def test_route_a_is_refused_in_a_window_whose_profile_does_not_grant_it(decision: str) -> None:
+    # The legacy grants of windows 412 and 429 are the merged call and the verification (item 4 of
+    # the fix round): route A needs ``concept_select_primary`` in the profile's ``granted_roles``.
+    raw = edited("claude.escalation.primary_vlm_arm.authorizing_decision", decision)
+    raw = edited("claude.escalation.primary_vlm_arm.max_window_calls", 60, raw)
+    raw = edited("claude.escalation.primary_vlm_arm.granted_roles", None, raw)
     raw = edited("generation_pipeline.retrieval.concept_selection.window_key", decision, raw)
 
-    with pytest.raises(ValidationError, match="granted to route A"):
+    with pytest.raises(ValidationError, match="primary Haiku VLM arm"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_route_a_in_another_window_than_the_declared_one_is_refused() -> None:
+    raw = edited("generation_pipeline.retrieval.concept_selection.window_key", "999")
+
+    with pytest.raises(ValidationError, match="window_key"):
         RuntimeSettings.model_validate(raw)
 
 
@@ -321,7 +537,9 @@ def test_the_stage_must_hold_its_worst_case_inside_stage_seconds() -> None:
     worst = 4 * base["pool_timeout_seconds"] + 3 * base["call_timeout_seconds"]
     assert base["stage_seconds"] >= worst
 
-    edited_block = {**base, "stage_seconds": int(worst) - 1}
+    # The frozen overlay still spells ``claude-api``; this builds the lower-level settings class
+    # directly (no loader), which takes the current id.
+    edited_block = {**base, "provider_id": "claude", "stage_seconds": int(worst) - 1}
     with pytest.raises(ValidationError, match="stage_seconds cannot hold"):
         GenerationRetrievalSettings.model_validate(
             {
@@ -357,6 +575,44 @@ def test_the_stage_counts_against_the_job_deadline() -> None:
         )
 
 
+def test_the_reason_length_has_no_source_ceiling() -> None:
+    above_the_old_ceiling = 65_537
+    assert (
+        GenerationConceptSelectionSettings.model_validate(
+            {**overlay_values(), "max_reason_characters": above_the_old_ceiling}
+        ).max_reason_characters
+        == above_the_old_ceiling
+    )
+
+
+def test_the_stage_deadline_has_no_source_ceiling_only_the_job_deadline() -> None:
+    above_the_old_ceiling = 86_401 * 3
+    assert GenerationConceptSelectionSettings.model_validate(
+        {**overlay_values(), "stage_seconds": above_the_old_ceiling}
+    ).stage_seconds == (above_the_old_ceiling)
+
+    raw = stack()
+    deadlines = raw["generation_pipeline"]["deadlines"]
+    verification = raw["generation_pipeline"]["retrieval"]["reference_verification"]
+    others = sum(
+        deadlines[key]
+        for key in (
+            "planning_seconds",
+            "retrieval_seconds",
+            "enhancement_seconds",
+            "generation_seconds",
+            "verification_seconds",
+        )
+    ) + (0 if verification["mode"] == "off" else verification["timeout_seconds"])
+    raw = edited(
+        "generation_pipeline.retrieval.concept_selection.stage_seconds", above_the_old_ceiling, raw
+    )
+    with pytest.raises(ValidationError, match="cannot exceed generation_pipeline job_seconds"):
+        RuntimeSettings.model_validate(raw)
+    fits = edited("generation_pipeline.deadlines.job_seconds", others + above_the_old_ceiling, raw)
+    assert RuntimeSettings.model_validate(fits).generation_pipeline is not None
+
+
 def test_retrieval_off_cannot_claim_the_block() -> None:
     raw = stack()
     retrieval = raw["generation_pipeline"]["retrieval"]
@@ -390,8 +646,13 @@ def test_no_committed_profile_declares_the_block_and_only_the_overlay_does() -> 
         if isinstance(pipeline, dict) and isinstance(pipeline.get("retrieval"), dict):
             assert "concept_selection" not in pipeline["retrieval"], path
 
-    assert declared == ["configs/overlays/route-a-generation.example.yaml"]
-    assert OVERLAY.relative_to(ROOT).as_posix() == declared[0]
+    assert declared == [
+        "configs/overlays/route-a-generation-context.example.yaml",
+        "configs/overlays/route-a-generation.example.yaml",
+        "configs/overlays/route-a-local-vlm.example.yaml",
+        "configs/overlays/route-a-measurement.example.yaml",
+    ]
+    assert OVERLAY.relative_to(ROOT).as_posix() == declared[1]
 
 
 @pytest.mark.parametrize("name", ["dev", "linux-h200"])

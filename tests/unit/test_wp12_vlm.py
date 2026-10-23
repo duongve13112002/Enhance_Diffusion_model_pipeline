@@ -6,6 +6,7 @@ import asyncio
 import base64
 import io
 import json
+import math
 import threading
 import time
 from pathlib import Path
@@ -790,12 +791,14 @@ def test_gateway_transient_lease_refusals_advise_retry_after() -> None:
             assert response.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
 
 
+@pytest.mark.parametrize("beyond_the_c_int", [False, True], ids=["configured", "beyond-c-int"])
 def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+    project_root: Path, monkeypatch: pytest.MonkeyPatch, beyond_the_c_int: bool
 ) -> None:
     import contextlib
 
     import image_correction.managed_service_server as server_module
+    from image_correction.wait_limits import INT32_MAX
 
     # Labelled double of the managed cache/temp scope: records which service it scopes
     # and whether the listener runs inside it, without creating directories.
@@ -830,7 +833,7 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
         "graceful_shutdown_seconds": 37,
         "access_log_enabled": False,
         "max_concurrent_requests": payload["server_parallel_slots"],
-        "max_open_connections": slots + 7,
+        "max_open_connections": 10**18 if beyond_the_c_int else slots + 7,
     }
     settings = RuntimeSettings.model_validate(
         {
@@ -863,7 +866,8 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
             "workers": 1,
             "backlog": 64,
             # The configured connection guard, not the admission bound (QA P3-10).
-            "limit_concurrency": slots + 7,
+            # A profile value past the listener's C int is capped at the bind (I32).
+            "limit_concurrency": INT32_MAX if beyond_the_c_int else slots + 7,
             "timeout_keep_alive": 3,
             "timeout_graceful_shutdown": 37,
             "access_log": False,
@@ -1057,7 +1061,7 @@ def vision_chat(*urls: str, **extra: object) -> dict[str, object]:
         (chat(presence_penalty=2.01), "invalid_request"),
         (chat(frequency_penalty=-2.01), "invalid_request"),
         (chat(repeat_penalty=0.0), "invalid_request"),
-        (chat(repeat_penalty=2.5), "invalid_request"),
+        (chat(repeat_penalty=0.0), "invalid_request"),
         (chat(stop=["x" * 65]), "invalid_request"),
         (chat(stop=["a", "b", "c", "d", "e"]), "invalid_request"),
         (chat(stop=["a", "a"]), "invalid_request"),
@@ -1163,11 +1167,21 @@ def test_gateway_sampler_ranges_match_the_wp10_configuration_bounds() -> None:
         metadata = {type(item).__name__: item for item in fields[f"sampling_{name}"].metadata}
         inclusive = "Ge" in metadata
         minimum = metadata["Ge"].ge if inclusive else metadata["Gt"].gt
-        return (float(minimum), float(metadata["Le"].le), inclusive)
+        maximum = float(metadata["Le"].le) if "Le" in metadata else math.inf
+        return (float(minimum), maximum, inclusive)
 
     for name, expected in gateway_module._FLOAT_SAMPLER_RANGES.items():
         assert bounds(name) == expected, name
-    assert bounds("repetition_penalty") == gateway_module._REPETITION_PENALTY_RANGE
+    # The repetition penalty has no documented ceiling: neither side carries one.
+    assert (
+        bounds("repetition_penalty")
+        == gateway_module._REPETITION_PENALTY_RANGE
+        == (
+            0.0,
+            math.inf,
+            False,
+        )
+    )
     for name, (minimum, maximum) in gateway_module._INTEGER_SAMPLER_RANGES.items():
         assert bounds(name) == (float(minimum), float(maximum), True), name
 
@@ -1231,9 +1245,9 @@ def test_gateway_example_caps_admit_the_real_client_worst_case(project_root: Pat
         (project_root / "configs" / "services" / "vlm.example.yaml").read_text(encoding="utf-8")
     )
     service = VisionServiceSettings.model_validate(example["vision"]["service"])
-    verifier_bound = VisualVerifierSettings.model_fields["max_images"].metadata
-    assert service.max_images_per_request >= max(
-        item.le for item in verifier_bound if hasattr(item, "le")
+    # The verifier's image count is a profile value (default 66) with no source ceiling.
+    assert (
+        service.max_images_per_request >= VisualVerifierSettings.model_fields["max_images"].default
     )
     requirements = [
         SimpleNamespace(kind=RequirementKind.NEGATIVE, text="\U0001f600" * MAX_LEDGER_TEXT)
@@ -1317,8 +1331,7 @@ def test_gateway_policy_comes_from_the_vision_profile(project_root: Path) -> Non
     ("override", "message"),
     [
         ({"max_images_per_request": 0}, "max_images_per_request"),
-        ({"max_images_per_request": 1_025}, "max_images_per_request"),
-        ({"max_image_pixels": 67_108_865}, "max_image_pixels"),
+        ({"max_image_pixels": 0}, "max_image_pixels"),
         ({"max_json_schema_bytes": 1_023}, "max_json_schema_bytes"),
         ({"max_json_schema_depth": 65}, "max_json_schema_depth"),
         ({"max_json_schema_depth": 1}, "max_json_schema_depth"),

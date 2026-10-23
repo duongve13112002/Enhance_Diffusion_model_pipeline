@@ -582,7 +582,6 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "claude_settings.ClaudeEscalationRoles.concept_card",
             "claude_settings.ClaudeEscalationRoles.count",
             "claude_settings.ClaudeEscalationRoles.merged_vlm",
-            "claude_settings.ClaudeEscalationRoles.merged_vlm_primary",
             "claude_settings.ClaudeEscalationRoles.planner",
             "claude_settings.ClaudeEscalationRoles.prompt_enhancement",
             "claude_settings.ClaudeEscalationRoles.verification",
@@ -1048,10 +1047,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "evidence-identity",
         "route identity field bound into the count qualification fingerprint",
         "count_qualification.py|ROUTE_VISION_FIELDS",
-        (
-            "config.VisionSettings.required_quantization_bits",
-            "config.VisionSettings.weight_quantization",
-        ),
+        ("config.VisionSettings.required_quantization_bits",),
     ),
     *_exempt(
         "evidence-identity",
@@ -1095,7 +1091,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "vlm_selection.py|VlmProviderDescriptor.require_supported",
         (
-            "vlm_selection.VlmProviderDescriptor.artifact_hashes",
             "vlm_selection.VlmProviderDescriptor.artifact_repository",
             "vlm_selection.VlmProviderDescriptor.artifact_revision",
             "vlm_selection.VlmProviderDescriptor.endpoint_mode",
@@ -1115,20 +1110,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "qwen_prompt_contract.QwenPromptContract.processor_manifest_sha256",
             "qwen_prompt_contract.QwenPromptContract.processor_repository",
             "qwen_prompt_contract.QwenPromptContract.processor_revision",
-        ),
-    ),
-    *_exempt(
-        SCHEMA_PINNED,
-        (
-            "format identity of the knowledge index: the snapshot digest, the persisted manifest "
-            "and the threshold-set digest bind these names, and a new value needs a new index "
-            "implementation, not a profile edit (artifact-bound, decision 315)"
-        ),
-        "315|knowledge_runtime.py|assemble_knowledge_runtime_settings",
-        (
-            "config.KnowledgeIndexSettings.dense_backend",
-            "config.KnowledgeIndexSettings.fusion_algorithm",
-            "config.KnowledgeIndexSettings.lexical_backend",
         ),
     ),
     # Section 10 pixel integrity (safety-bound): false is the only admitted value.
@@ -1156,14 +1137,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "approved_model_ids",
         "claude_settings.py|ClaudeSettings.coherent_profile",
         _TESTS + "test_claude_config.py::test_approved_model_ids_override_and_refusals",
-    ),
-    # Decisions 296a, 312c: the user's per-key day ceiling bounds this host's share.
-    *_gates(
-        "claude_settings.ClaudeEscalationBudget",
-        "max_calls_per_key_per_day",
-        "claude_settings.py|ClaudeEscalationBudget.job_fits_day",
-        _TESTS
-        + "test_claude_escalation.py::test_per_key_day_ceiling_is_required_and_bounds_the_share",
     ),
     # Decision 433 (R3-BUNDLE-TTL): both auto-bundle lifetimes must reach the longest protected job
     # deadline plus this margin; the validator refuses less, runtime never reads the margin.

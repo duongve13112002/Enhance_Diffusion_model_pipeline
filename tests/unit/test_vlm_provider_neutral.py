@@ -1,0 +1,801 @@
+"""R3-VLM-NEUTRAL R1 (decisions 454, 456, 457): provider-neutral ids, registry and profile field.
+
+Fail-closed invariants under test:
+
+* A profile names a provider only by a current id (``local``, ``claude``, ``gemini``). A retired
+  spelling (``qwen``, ``vlm-role``, ``claude-api``, ...) in a new profile is refused with
+  ``vlm_provider_legacy_id`` and never mapped; only the byte-frozen 412/429/439/451 overlay stacks
+  resolve ``claude-api``, and only on the two fields they write.
+* A stored record keeps its spelling; the read-side alias table maps it for comparison only.
+* ``verification.attesting_providers`` is a required validated profile field; an unknown provider
+  never attests, whatever a profile lists.
+* The registry composes ``local`` and ``claude``, refuses ``gemini`` (no adapter yet) by name and
+  never falls back from one family to another.
+
+CPU only, labelled doubles, no socket (``no_network``); nothing here is live evidence.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from collections.abc import Mapping
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+from hypothesis import given
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from image_correction.config import (
+    GenerationConceptSelectionSettings,
+    RuntimeSettings,
+    runtime_settings_identity_payload,
+)
+from image_correction.planner_attribution import planner_provider_label
+from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID, ExtractionMethod
+from image_correction.requirement_planner import PlannerProviderKind
+from image_correction.reviewed_authorizations import runtime_config_sha256
+from image_correction.vlm_provider_ids import (
+    LEGACY_ID_CODE,
+    LEGACY_PROVIDER_ALIASES,
+    PINNED_LEGACY_WINDOWS,
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_IDS,
+    PROVIDER_LOCAL,
+    UNKNOWN_ATTESTER_CODE,
+    UNKNOWN_ID_CODE,
+    LegacyProviderIdError,
+    ProviderIdError,
+    attesting_provider_ids,
+    is_provider_id,
+    may_attest,
+    profile_provider_id,
+    resolve_pinned_window_ids,
+    same_provider,
+    same_stored_identity,
+    stored_provider_id,
+)
+from image_correction.vlm_providers import (
+    UNAVAILABLE_CODE,
+    VLM_PROVIDERS,
+    ProviderBuild,
+    ProviderSetupError,
+    provider_entry,
+    provider_from_registry,
+)
+from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.claude_fixtures import ROOT
+from tests.unit.test_claude_escalation import merged
+
+pytestmark = pytest.mark.usefixtures("no_network")
+
+RETIRED = sorted(LEGACY_PROVIDER_ALIASES)
+EXPECTED_ALIASES = {
+    "qwen": "local",
+    "vlm-role": "local",
+    "qwen-requirement-planner": "local",
+    "claude-api": "claude",
+    "gemini_flash_lite": "gemini",
+}
+# Spellings that are neither a current id nor a retired one: case, whitespace, homoglyphs, near
+# names, other families, the plan's never-shipped family name.
+NEITHER = [
+    "",
+    "Local",
+    "CLAUDE",
+    " claude",
+    "claude\n",
+    "local\x00",
+    "l" + chr(0x43E) + "cal",
+    "Gemini",
+    "claude_api",
+    "claude-api2",
+    "openai-compatible",
+    "vllm",
+    "sglang",
+    "llama.cpp",
+    "codex",
+]
+
+
+def dev_raw() -> dict[str, Any]:
+    return yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+
+
+def overlay_raw(name: str) -> dict[str, Any]:
+    return yaml.safe_load((ROOT / f"configs/overlays/{name}.example.yaml").read_text("utf-8"))
+
+
+# --- the vocabulary and the one alias table ---------------------------------------------------
+
+
+def test_the_vocabulary_is_the_three_ids_and_the_alias_table_is_the_decision_456_one() -> None:
+    assert PROVIDER_IDS == ("local", "claude", "gemini")
+    assert (PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI) == PROVIDER_IDS
+    assert dict(LEGACY_PROVIDER_ALIASES) == EXPECTED_ALIASES
+    with pytest.raises(TypeError):
+        LEGACY_PROVIDER_ALIASES["x"] = "local"  # type: ignore[index]
+    # A retired spelling never doubles as a current id.
+    assert not set(LEGACY_PROVIDER_ALIASES) & set(PROVIDER_IDS)
+
+
+@pytest.mark.parametrize("provider", PROVIDER_IDS)
+def test_a_profile_accepts_each_current_id(provider: str) -> None:
+    assert profile_provider_id(provider, field="f") == provider
+
+
+@pytest.mark.parametrize("retired", RETIRED)
+def test_a_profile_refuses_a_retired_spelling_with_the_legacy_code_and_never_maps_it(
+    retired: str,
+) -> None:
+    with pytest.raises(LegacyProviderIdError) as raised:
+        profile_provider_id(retired, field="verification.provider_id")
+    assert raised.value.code == LEGACY_ID_CODE == "vlm_provider_legacy_id"
+    assert str(raised.value).startswith(f"{LEGACY_ID_CODE}: verification.provider_id")
+    assert repr(EXPECTED_ALIASES[retired]) in str(raised.value)
+
+
+@pytest.mark.parametrize("value", [*NEITHER, None, 1, b"local", ("local",)])
+def test_a_profile_refuses_anything_else_with_the_unknown_code(value: object) -> None:
+    with pytest.raises(ProviderIdError) as raised:
+        profile_provider_id(value, field="f")
+    assert not isinstance(raised.value, LegacyProviderIdError)
+    assert raised.value.code == UNKNOWN_ID_CODE == "vlm_provider_unknown"
+
+
+class _EqualStr(str):
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        return other == "local"
+
+    def __hash__(self) -> int:
+        return hash("local")
+
+
+def test_a_str_subclass_is_never_a_provider_id() -> None:
+    assert is_provider_id("local") and not is_provider_id(_EqualStr("local"))
+    assert stored_provider_id(_EqualStr("local")) is None
+    assert not same_provider(_EqualStr("local"), "local")
+    with pytest.raises(ProviderIdError):
+        profile_provider_id(_EqualStr("local"), field="f")
+
+
+@pytest.mark.parametrize(("stored", "current"), sorted(EXPECTED_ALIASES.items()))
+def test_a_stored_record_keeps_its_spelling_and_resolves_through_the_alias_table(
+    stored: str, current: str
+) -> None:
+    assert stored_provider_id(stored) == current
+    assert stored_provider_id(current) == current
+    assert same_provider(stored, current) and same_provider(current, stored)
+    assert same_stored_identity(stored, current)
+    # Resolution is for comparison only: it never changes the stored text.
+    assert stored != current
+
+
+def test_two_providers_of_different_families_are_never_the_same() -> None:
+    for left in ("local", "qwen", "vlm-role"):
+        for right in ("claude", "claude-api", "gemini", "gemini_flash_lite"):
+            assert not same_provider(left, right)
+            assert not same_stored_identity(left, right)
+
+
+@pytest.mark.parametrize("value", [*NEITHER, None, 0])
+def test_an_unknown_id_never_equals_anything_as_a_provider_but_equals_itself_as_an_identity(
+    value: object,
+) -> None:
+    assert stored_provider_id(value) is None
+    assert not same_provider(value, value)
+    assert not same_provider(value, "local")
+    assert same_stored_identity(value, value) is (type(value) is str)
+    assert not same_stored_identity(value, "local")
+
+
+SPELLINGS = [*PROVIDER_IDS, *RETIRED]
+
+
+@given(
+    st.one_of(
+        st.text(),
+        st.sampled_from(SPELLINGS),
+        st.sampled_from(SPELLINGS).map(lambda text: text.upper()),
+        st.sampled_from(SPELLINGS).map(lambda text: f" {text}"),
+        st.sampled_from(SPELLINGS).map(lambda text: f"{text}\x00"),
+        st.none(),
+        st.integers(),
+    )
+)
+def test_property_only_the_exact_spellings_resolve_and_a_profile_takes_only_current_ones(
+    value: object,
+) -> None:
+    exact = type(value) is str and value in SPELLINGS
+    assert (stored_provider_id(value) is not None) == exact
+    current = type(value) is str and value in PROVIDER_IDS
+    assert is_provider_id(value) is current
+    if current:
+        assert profile_provider_id(value, field="f") == value
+    else:
+        with pytest.raises(ProviderIdError) as raised:
+            profile_provider_id(value, field="f")
+        assert isinstance(raised.value, LegacyProviderIdError) == (
+            type(value) is str and value in LEGACY_PROVIDER_ALIASES
+        )
+    # An unlisted or unknown provider never attests; the list holds only what was validated.
+    assert may_attest(value, ()) is False
+    if not exact:
+        assert may_attest(value, PROVIDER_IDS) is False
+
+
+# --- attesting_providers: the profile list ---------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [[], ["local"], ["local", "claude"], ("claude",), ["gemini"]])
+def test_the_attesting_list_takes_current_ids_once_each(value: Any) -> None:
+    assert attesting_provider_ids(value, field="a") == tuple(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "local",
+        {"local"},
+        ["qwen"],
+        ["claude-api"],
+        ["Local"],
+        ["local", "local"],
+        ["local", 1],
+        [None],
+        [["local"]],
+        ["local", ""],
+    ],
+)
+def test_the_attesting_list_refuses_anything_else(value: Any) -> None:
+    with pytest.raises(ProviderIdError):
+        attesting_provider_ids(value, field="a")
+
+
+def test_a_retired_id_in_the_attesting_list_carries_the_legacy_code() -> None:
+    with pytest.raises(LegacyProviderIdError):
+        attesting_provider_ids(["qwen"], field="a")
+
+
+@pytest.mark.parametrize(
+    ("provider", "listed", "expected"),
+    [
+        ("local", ("local",), True),
+        ("local", (), False),
+        ("claude", ("local",), False),
+        ("claude", ("claude",), True),
+        ("qwen", ("local",), True),  # a stored spelling resolves
+        ("claude-api", ("local",), False),
+        ("claude-api", ("claude",), True),
+        ("local", None, False),
+        ("local", "local", False),  # a bare string is not a list
+        ("local", ["local"], True),
+        (None, ("local",), False),
+        ("unknown", ("unknown",), False),
+    ],
+)
+def test_may_attest_needs_a_known_provider_and_a_listing(
+    provider: object, listed: object, expected: bool
+) -> None:
+    assert may_attest(provider, listed) is expected
+
+
+# --- the loader: profile fields ----------------------------------------------------------------
+
+
+def test_the_committed_profiles_name_current_ids_and_list_only_local() -> None:
+    for name in ("dev", "linux-h200"):
+        settings = RuntimeSettings.model_validate(
+            yaml.safe_load((ROOT / f"configs/{name}.yaml").read_text(encoding="utf-8"))
+        )
+        assert settings.verification.provider_id == "local"
+        assert settings.verification.attesting_providers == ("local",)
+
+
+def with_verification(**updates: Any) -> dict[str, Any]:
+    raw = dev_raw()
+    raw["verification"].update(updates)
+    return raw
+
+
+def test_attesting_providers_override_to_nobody_and_to_a_wider_list_load() -> None:
+    nobody = RuntimeSettings.model_validate(with_verification(attesting_providers=[]))
+    assert nobody.verification.attesting_providers == ()
+    # Listing a provider with no verifier adapter in this build is refused (an unknown provider
+    # must never look like a configured attester); listing both known ones is fine.
+    both = RuntimeSettings.model_validate(
+        with_verification(attesting_providers=["local", "claude"])
+    )
+    assert both.verification.attesting_providers == ("local", "claude")
+
+
+def test_a_missing_attesting_providers_key_is_refused_and_no_default_hides_it() -> None:
+    raw = dev_raw()
+    del raw["verification"]["attesting_providers"]
+    with pytest.raises(ValidationError, match="attesting_providers"):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "value", [None, "local", ["qwen"], ["claude-api"], ["local", "local"], ["Local"], [1]]
+)
+def test_an_invalid_attesting_providers_value_is_refused(value: Any) -> None:
+    with pytest.raises(ValidationError, match=r"vlm_provider|attesting_providers"):
+        RuntimeSettings.model_validate(with_verification(attesting_providers=value))
+
+
+def test_listing_a_provider_without_a_verifier_adapter_is_refused_with_the_attester_code() -> None:
+    with pytest.raises(ValidationError, match=UNKNOWN_ATTESTER_CODE):
+        RuntimeSettings.model_validate(with_verification(attesting_providers=["local", "gemini"]))
+
+
+@pytest.mark.parametrize("retired", ["qwen", "claude-api", "vlm-role", "gemini_flash_lite"])
+def test_a_retired_verifier_provider_in_a_new_profile_is_refused_with_the_legacy_code(
+    retired: str,
+) -> None:
+    with pytest.raises(ValidationError, match=LEGACY_ID_CODE):
+        RuntimeSettings.model_validate(with_verification(provider_id=retired))
+
+
+def test_a_verifier_provider_the_build_cannot_run_is_refused_by_name() -> None:
+    with pytest.raises(ValidationError, match="no verifier adapter in this build"):
+        RuntimeSettings.model_validate(with_verification(provider_id="gemini"))
+    with pytest.raises(ValidationError, match=UNKNOWN_ID_CODE):
+        RuntimeSettings.model_validate(with_verification(provider_id="Local"))
+
+
+# --- route A (concept selection) provider ids ---------------------------------------------------
+
+
+def route_a_block() -> dict[str, Any]:
+    block = copy.deepcopy(
+        overlay_raw("route-a-generation")["generation_pipeline"]["retrieval"]["concept_selection"]
+    )
+    block["provider_id"] = "claude"
+    return block
+
+
+def test_the_route_a_block_takes_the_two_current_ids_and_refuses_the_retired_ones() -> None:
+    claude = GenerationConceptSelectionSettings.model_validate(route_a_block())
+    assert claude.provider_id == "claude"
+    for retired in ("claude-api", "vlm-role", "qwen"):
+        with pytest.raises(ValidationError, match=LEGACY_ID_CODE):
+            GenerationConceptSelectionSettings.model_validate(
+                {**route_a_block(), "provider_id": retired}
+            )
+    # ``gemini`` is in the registry vocabulary but route A has no Gemini provider yet (S2): the
+    # refusal must name the route-A vocabulary, not fail for an unrelated reason.
+    with pytest.raises(
+        ValidationError,
+        match=r"concept_selection\.provider_id must be one of \('claude', 'local'\)",
+    ):
+        GenerationConceptSelectionSettings.model_validate(
+            {**route_a_block(), "provider_id": "gemini"}
+        )
+
+
+def test_the_local_overlay_selects_the_local_provider() -> None:
+    values = overlay_raw("route-a-local-vlm")["generation_pipeline"]["retrieval"][
+        "concept_selection"
+    ]
+    assert values["provider_id"] == "local"
+
+
+# --- the pinned run overlays ---------------------------------------------------------------------
+
+PINNED_OVERLAYS = (
+    "claude-haiku-primary-arm",
+    "claude-haiku-primary-verifier",
+    "route-a-generation",
+    "route-a-generation-context",
+    "route-a-measurement",
+    "merged-concepts",
+)
+# Artifact-bound: the byte-frozen overlays of runs 412, 429, 439 and the 451 measurement window
+# (decision 456). They are evidence files: an edit means a new overlay, never a rewrite.
+PINNED_OVERLAY_SHA256 = {
+    # Decision 465 (root 56b41863) added one line to this overlay, the 2026-11 month key equal to
+    # 2026-10 (100.0); 621d8b14... is the sha before that line. Merge of 56b41863 into
+    # R3-CONFIG-CLEANUP: re-pinned to the bytes with that line, the only difference.
+    "claude-haiku-primary-arm": "0b7d0a045a12a20f0628ef90ec19f175bb07cf756d6dee0e838dbe752a3984e1",
+    "claude-haiku-primary-verifier": (
+        "ff9cf0bb32cc769411bc63bc04d78ffe14f617e9c726ff518bf3e7a009a8cf25"
+    ),
+    "route-a-generation": "7faebaf0e777ba12e7d7e1667248436a04e046fd89b1476bde9d7d4720fa00ae",
+    "route-a-generation-context": (
+        "b327e7a769e8762652ca03b164b5c12ff663111a034ac1d5678eb626e8591c55"
+    ),
+    # Decision 453 raised the day caps of this overlay to 40 (route-A tip f0deb25f); the bytes are
+    # the route-A line's, unedited by the rename.
+    "route-a-measurement": "55469a19cf8107695f111b05ed10cb90d7c9df8b8f0bb9fe563332c92987b432",
+    "merged-concepts": "da6d3e99ae56d2c874e529fdb8e2fb6f954a4d0bb7488f6168ea4813b2de93b0",
+}
+
+
+@pytest.mark.parametrize("name", PINNED_OVERLAYS)
+def test_a_pinned_overlay_file_is_byte_identical_to_the_one_the_run_used(name: str) -> None:
+    data = (ROOT / f"configs/overlays/{name}.example.yaml").read_bytes()
+    assert b"\r" not in data
+    assert hashlib.sha256(data).hexdigest() == PINNED_OVERLAY_SHA256[name]
+
+
+def test_the_pinned_overlays_still_spell_claude_api_and_the_loader_resolves_it() -> None:
+    verifier = overlay_raw("claude-haiku-primary-verifier")["verification"]
+    block = overlay_raw("route-a-generation")["generation_pipeline"]["retrieval"][
+        "concept_selection"
+    ]
+    assert verifier["provider_id"] == block["provider_id"] == "claude-api"
+
+    settings = RuntimeSettings.model_validate(stack_439())
+    assert settings.verification.provider_id == "claude"
+    assert settings.generation_pipeline is not None
+    selection = settings.generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    assert selection is not None and selection.provider_id == "claude"
+
+
+def stack_439(names: tuple[str, ...] | None = None, *, window: str | None = None) -> dict[str, Any]:
+    raw = dev_raw()
+    for name in names or (
+        "merged-concepts",
+        "claude-haiku-primary-arm",
+        "claude-haiku-primary-verifier",
+        "route-a-generation",
+    ):
+        raw = merged(raw, overlay_raw(name))
+    raw["generation_pipeline"]["enabled"] = True
+    raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
+        "qualification"
+    )
+    if window is not None:
+        raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] = window
+    return raw
+
+
+def test_the_retired_claude_api_resolves_only_in_a_pinned_window_and_only_on_two_fields() -> None:
+    assert {"412", "429", "439", "451"} == PINNED_LEGACY_WINDOWS
+    base = {
+        "claude": {"escalation": {"primary_vlm_arm": {"authorizing_decision": "439"}}},
+        "verification": {"provider_id": "claude-api", "model_id": "m"},
+        "generation_pipeline": {"retrieval": {"concept_selection": {"provider_id": "claude-api"}}},
+        "other": {"provider_id": "claude-api"},
+    }
+    resolved = resolve_pinned_window_ids(base)
+    assert resolved["verification"]["provider_id"] == "claude"  # type: ignore[index]
+    block = resolved["generation_pipeline"]["retrieval"]["concept_selection"]  # type: ignore[index]
+    assert block["provider_id"] == "claude"
+    assert resolved["other"] == {"provider_id": "claude-api"}  # untouched field
+    assert base["verification"]["provider_id"] == "claude-api"  # the input is never edited
+
+    for window in ("440", "", None, 439, "4390", "439 "):
+        outside = copy.deepcopy(base)
+        arm = outside["claude"]["escalation"]["primary_vlm_arm"]  # type: ignore[index]
+        arm["authorizing_decision"] = window
+        assert resolve_pinned_window_ids(outside) == outside
+
+
+def test_the_other_retired_spellings_are_never_resolved_even_in_a_pinned_window() -> None:
+    for retired in ("qwen", "vlm-role", "gemini_flash_lite"):
+        raw = stack_439()
+        raw["verification"]["provider_id"] = retired
+        with pytest.raises(ValidationError, match=LEGACY_ID_CODE):
+            RuntimeSettings.model_validate(raw)
+        raw = stack_439()
+        raw["generation_pipeline"]["retrieval"]["concept_selection"]["provider_id"] = retired
+        with pytest.raises(ValidationError, match=LEGACY_ID_CODE):
+            RuntimeSettings.model_validate(raw)
+
+
+def test_claude_api_outside_a_pinned_window_is_refused_in_a_new_profile() -> None:
+    raw = stack_439(window=None)
+    raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] = "500"
+    with pytest.raises(ValidationError, match=LEGACY_ID_CODE):
+        RuntimeSettings.model_validate(raw)
+    plain = dev_raw()
+    plain["verification"]["provider_id"] = "claude-api"
+    with pytest.raises(ValidationError, match=LEGACY_ID_CODE):
+        RuntimeSettings.model_validate(plain)
+
+
+# The resolved-settings pin (R0 review P3 #2). The digest of a composition is the SHA-256 of the
+# identity payload (``runtime_config_sha256``). R1 necessarily changes it - the verifier and
+# route-A ids are renamed and ``attesting_providers`` is new - so two guards stand together:
+#
+# * ``PRE_R1_DIGESTS``: the digests at the R0 commit (d1de4d9c), captured from a copy of that tree.
+#   Mapping the three renamed fields back and dropping the new one must reproduce them exactly,
+#   i.e. nothing else about the resolved settings of a pinned composition changed.
+# * ``POST_R1_DIGESTS``: the digests today, so a later edit of a profile or an overlay shows up.
+BASE_439 = (
+    "merged-concepts",
+    "claude-haiku-primary-arm",
+    "claude-haiku-primary-verifier",
+    "route-a-generation",
+)
+COMPOSITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "dev+bare": ("dev", ()),
+    "dev+arm412": ("dev", ("merged-concepts", "claude-haiku-primary-arm")),
+    "dev+base439": ("dev", BASE_439),
+    "dev+pc_r1": ("dev", (*BASE_439, "route-a-measurement")),
+    "dev+pc_r2": ("dev", (*BASE_439, "route-a-generation-context", "route-a-measurement")),
+    "dev+local": ("dev", ("merged-concepts", "route-a-generation", "route-a-local-vlm")),
+    "linux-h200+bare": ("linux-h200", ()),
+    "linux-h200+arm412": ("linux-h200", ("merged-concepts", "claude-haiku-primary-arm")),
+}
+PRE_R1_DIGESTS = {
+    "dev+bare": "2baba5bf52870d7eba26508339d6f5bcfd475f3df88e7715ac51fef240ec2bf1",
+    "dev+arm412": "d527c286958a7a7ed4e4da49b3d3ee1a360e07cd4e9265143381b11a3719b170",
+    "dev+base439": "feb804cc82fabdcac6235f401fb7088dfe4df7542463785c24e450be0a27a621",
+    # The two 451 compositions are pinned at the route-A tip f0deb25f (legacy ids), where decision
+    # 453 had raised the day caps 30 -> 40; the other six are the R0 digests, equal to that tip.
+    "dev+pc_r1": "f20c506e91deb85051d70b07662202b691c8ca68291ad1111e7d41d8df4f9733",
+    "dev+pc_r2": "914f24b36c08df35ac9209dcaf9b5819fc83fa1b2843e37ba7995f473169f4d7",
+    "dev+local": "3e4f521a52dc8e54b48170ac0258ef820de9185cb8f54a6e4aa6d5998a549bfa",
+    "linux-h200+bare": "98073ea66bb34fdcaf782689fb4348a0577abc3eff9d98889b14dd059a9ccd1b",
+    "linux-h200+arm412": "512caf9ea08336d39a87b1077f5072b6fc4109c4b41a1c18c9d9ec3db7a526dc",
+}
+POST_R1_DIGESTS = {
+    "dev+bare": "5f6568c4dfae52e2e7f8744440d2fa9673ef91e84ea3c383bda3d5c71bab22c7",
+    "dev+arm412": "c699ccab11fae5e39c3f3c0e30cb26132e90b3bb0d62797f22608099164e7f83",
+    "dev+base439": "638553d23dbc37b7b30618c0388339efb8f829586b044ea42939314b66915926",
+    "dev+pc_r1": "c3350e00b504e547ae2c2e4e75cd5ebdf54be0dc67fdb29eb24ca51e5023a602",
+    "dev+pc_r2": "1a4279c4c94ec72681f4de8dcc78eaa7ec193ebd48fc5e328272d3d6188ce974",
+    "dev+local": "18e4ebf0bfa983868a0f0d9484721a321b9eb16df19148285fd45f9a818f53a0",
+    "linux-h200+bare": "5edea809479c2d9b7cf4a29461f13ac594e7935ba8fb297baf8d7db20f13f865",
+    "linux-h200+arm412": "737ee1cd6cf95aa7b7df083d932f4a84959635d3f0ee82eddf8f51c5615a71c2",
+}
+# MERGE-VLMN (R3-CONFIG-CLEANUP A1 on top of R1): the digests of the merged tree. Each equals the
+# POST_R1 digest plus the ``claude.escalation.primary_vlm_arm.granted_roles`` leaf and nothing else
+# (the test removes that leaf and compares with POST_R1_DIGESTS).
+# Merge of root 56b41863 (VLM image transfer, decision 465): the digests below also carry the
+# required ``vision.image_transfer`` and ``claude.image_transfer`` blocks and the 2026-11 Claude
+# USD month key; the test removes those too before it compares with POST_R1_DIGESTS. The digests
+# before the merge were dev+bare 4e22b72d..., linux-h200+bare 9aacd330... (the others moved too).
+MERGED_DIGESTS = {
+    "dev+bare": "69fbea9897af848e4ecef25c5af782eaa9402e8592e1ba12ad6d225018a49c59",
+    "dev+arm412": "210924372247f80426cd99db8e9e204360181bb969e121474f881a09345cbbec",
+    "dev+base439": "690e2140276a5c203f3c54f151a21b93fcfecf177e0a4f2aa8ec9279e748255d",
+    "dev+pc_r1": "363f2a31324b3a1eac1f4e650395508eec6c49d3ecf95c3b43c43cb6d9d167e8",
+    "dev+pc_r2": "0d80f42299b744867a27d819669bed13c39e4925cfaa3e24679a2320826afce4",
+    "dev+local": "88995c134ce13f7dd8c07b25beeca5e9286e7ff64dfe90d5fb434e7abdaf2aff",
+    "linux-h200+bare": "b8cd577621fb66109ada8de848d57782eb8df090e07040262976457c575e4e39",
+    "linux-h200+arm412": "e6a3dcddb61ad9fb4f52282d096fabcfa96d3cace5c174c9dfe19df5b941154a",
+}
+
+
+PIPELINE_OFF = ("dev+bare", "dev+arm412", "linux-h200+bare", "linux-h200+arm412")
+
+
+def composition(key: str) -> RuntimeSettings:
+    profile, names = COMPOSITIONS[key]
+    raw = yaml.safe_load((ROOT / f"configs/{profile}.yaml").read_text(encoding="utf-8"))
+    for name in names:
+        raw = merged(raw, overlay_raw(name))
+        if name == "merged-concepts" and profile == "linux-h200":
+            # The concepts overlay carries the 8 GB retrieval deadline; the H200 profile's
+            # planning deadline is tighter (as in test_claude_arm_config).
+            raw["merged_vlm"]["concepts"]["retrieval_seconds"] = 20.0
+    if key not in PIPELINE_OFF:
+        raw["generation_pipeline"]["enabled"] = True
+        raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
+            "qualification"
+        )
+    return RuntimeSettings.model_validate(raw)
+
+
+def canonical_sha256(payload: Mapping[str, Any]) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()
+    ).hexdigest()
+
+
+@pytest.mark.parametrize("key", sorted(COMPOSITIONS))
+def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_but_for_the_rename(
+    key: str,
+) -> None:
+    settings = composition(key)
+    assert runtime_config_sha256(SimpleNamespace(settings=settings)) == MERGED_DIGESTS[key]
+
+    # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
+    payload = runtime_settings_identity_payload(settings)
+    del payload["claude"]["escalation"]["primary_vlm_arm"]["granted_roles"]
+    # Merge of 56b41863: the image-transfer blocks and the 2026-11 month key are the only other
+    # keys on top of the R1 digests.
+    del payload["vision"]["image_transfer"]
+    del payload["claude"]["image_transfer"]
+    del payload["claude"]["escalation"]["budget"]["usd"]["monthly_credit_usd"]["2026-11"]
+    assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
+
+    # Reverse the three R1 edits (and only those) and the R0 digest must come back.
+    old_verifier = {"local": "qwen", "claude": "claude-api"}
+    payload["verification"]["provider_id"] = old_verifier[payload["verification"]["provider_id"]]
+    del payload["verification"]["attesting_providers"]
+    pipeline = payload.get("generation_pipeline")
+    if pipeline is not None and pipeline["retrieval"].get("concept_selection") is not None:
+        block = pipeline["retrieval"]["concept_selection"]
+        block["provider_id"] = {"local": "vlm-role", "claude": "claude-api"}[block["provider_id"]]
+    assert canonical_sha256(payload) == PRE_R1_DIGESTS[key]
+
+
+@pytest.mark.parametrize("key", ["dev+base439", "dev+pc_r1", "dev+pc_r2"])
+def test_the_439_and_451_stacks_resolve_to_the_primary_claude_arm_and_attest_nothing(
+    key: str,
+) -> None:
+    settings = composition(key)
+    arm = settings.claude.escalation.primary_vlm_arm  # type: ignore[union-attr]
+    assert arm.authorizing_decision == ("439" if key == "dev+base439" else "451")
+    assert arm.arm_id and arm.max_window_calls
+    assert (settings.verification.provider_id, settings.verification.attesting_providers) == (
+        "claude",
+        ("local",),
+    )
+    from image_correction.verifier_attestation import verifier_may_attest
+
+    assert not verifier_may_attest(
+        settings.verification.provider_id, settings.verification.attesting_providers
+    )
+
+
+# --- the registry ------------------------------------------------------------------------------
+
+
+def test_the_registry_has_one_row_per_current_id_and_gemini_has_no_adapter_yet() -> None:
+    assert tuple(VLM_PROVIDERS) == PROVIDER_IDS
+    assert [row.provider_id for row in VLM_PROVIDERS.values()] == list(PROVIDER_IDS)
+    assert VLM_PROVIDERS["local"].cloud is False and VLM_PROVIDERS["local"].metered is False
+    assert VLM_PROVIDERS["claude"].cloud is True and VLM_PROVIDERS["claude"].metered is True
+    assert VLM_PROVIDERS["local"].factory is not None
+    assert VLM_PROVIDERS["claude"].factory is not None
+    assert VLM_PROVIDERS["gemini"].factory is None
+    with pytest.raises(TypeError):
+        VLM_PROVIDERS["x"] = VLM_PROVIDERS["local"]  # type: ignore[index]
+
+
+def test_the_registry_refuses_gemini_by_name_and_never_falls_back_to_another_family() -> None:
+    build = ProviderBuild(model_id="m", call_prefix="p")
+    with pytest.raises(ProviderSetupError, match=UNAVAILABLE_CODE):
+        provider_from_registry("gemini", SimpleNamespace(), build)
+
+
+@pytest.mark.parametrize("retired", RETIRED)
+def test_the_registry_refuses_a_retired_spelling_and_does_not_map_it(retired: str) -> None:
+    with pytest.raises(LegacyProviderIdError, match=LEGACY_ID_CODE):
+        provider_entry(retired)
+    with pytest.raises(LegacyProviderIdError):
+        provider_from_registry(
+            retired, SimpleNamespace(), ProviderBuild(model_id="m", call_prefix="p")
+        )
+
+
+@pytest.mark.parametrize("value", [*NEITHER, None, 3])
+def test_the_registry_refuses_an_unknown_id(value: object) -> None:
+    with pytest.raises(ProviderIdError, match=UNKNOWN_ID_CODE):
+        provider_entry(value)
+
+
+def test_the_claude_family_needs_its_profile_ledger_and_role_and_does_not_become_local() -> None:
+    from image_correction.claude_capabilities import ClaudeSetupError
+
+    resolved = SimpleNamespace(settings=SimpleNamespace(claude=None))
+    with pytest.raises(ClaudeSetupError):
+        provider_from_registry(
+            "claude", resolved, ProviderBuild(model_id="m", call_prefix="p", vlm_stage="planner")
+        )
+
+
+def test_the_local_family_needs_its_stage_and_planner_and_does_not_become_claude() -> None:
+    resolved = SimpleNamespace(settings=SimpleNamespace(requirement_planner=None))
+    with pytest.raises(ProviderSetupError):
+        provider_from_registry(
+            "local", resolved, ProviderBuild(model_id="m", call_prefix="p", claude_role="planner")
+        )
+
+
+# --- the planner vocabulary (decision 456) --------------------------------------------------------
+
+
+def test_the_planner_kinds_and_methods_use_the_current_ids() -> None:
+    assert LOCAL_PLANNER_PROVIDER_ID == "local"
+    assert PlannerProviderKind.LOCAL.value == ExtractionMethod.LOCAL.value == "local"
+    assert PlannerProviderKind.GEMINI.value == ExtractionMethod.GEMINI.value == "gemini"
+    assert PlannerProviderKind.CLAUDE.value == ExtractionMethod.CLAUDE.value == "claude"
+    assert not any(hasattr(PlannerProviderKind, name) for name in ("QWEN", "GEMINI_FLASH_LITE"))
+    assert not any(hasattr(ExtractionMethod, name) for name in ("QWEN", "GEMINI_FLASH_LITE"))
+
+
+@pytest.mark.parametrize("enum", [PlannerProviderKind, ExtractionMethod])
+@pytest.mark.parametrize(
+    ("stored", "member"),
+    [("qwen", "LOCAL"), ("gemini_flash_lite", "GEMINI"), ("claude-api", "CLAUDE")],
+)
+def test_a_stored_planner_value_reads_through_the_alias_table(
+    enum: Any, stored: str, member: str
+) -> None:
+    assert enum(stored) is enum[member]
+    assert enum[member].value == stored_provider_id(stored)
+
+
+@pytest.mark.parametrize("enum", [PlannerProviderKind, ExtractionMethod])
+@pytest.mark.parametrize("value", ["Qwen", "vlm", "gemini ", "", "gemini-flash-lite-planner"])
+def test_an_unknown_planner_value_is_refused(enum: Any, value: str) -> None:
+    with pytest.raises(ValueError):
+        enum(value)
+
+
+def ledger_with_producers(providers: list[str]) -> Any:
+    """A labelled double: only the fields ``planner_provider_label`` reads."""
+
+    return SimpleNamespace(
+        requirements=[
+            SimpleNamespace(source=SimpleNamespace(provider_id=item)) for item in providers
+        ],
+        planner_attempts=(),
+    )
+
+
+def test_a_stored_claude_api_ledger_still_counts_as_the_claude_producer() -> None:
+    assert planner_provider_label(ledger_with_producers(["claude-api"])) == "claude_haiku"
+    assert planner_provider_label(ledger_with_producers(["claude"])) == "claude_haiku"
+    assert planner_provider_label(ledger_with_producers(["claude-api", "claude"])) == "claude_haiku"
+    assert planner_provider_label(ledger_with_producers(["qwen-requirement-planner"])) == "local"
+    assert planner_provider_label(ledger_with_producers(["local", "claude"])) == "mixed"
+
+
+def test_the_gemini_planner_descriptor_names_the_provider_and_a_configured_model() -> None:
+    from image_correction.requirement_runtime import _gemini_descriptor
+
+    descriptor = _gemini_descriptor("gemini-3.1-flash-lite")
+    assert descriptor.provider_id == "gemini"
+    assert descriptor.provider_kind is PlannerProviderKind.GEMINI
+    assert descriptor.model_id == "gemini-3.1-flash-lite"
+
+
+def _route(provider_id: str) -> dict[str, Any]:
+    return {"kind": "claude", "claude": {"provider_id": provider_id, "model_id": "m"}}
+
+
+@pytest.mark.parametrize("retired", ["qwen", "claude-api"])
+def test_a_report_route_naming_a_retired_id_is_refused_with_the_requalification_code(
+    retired: str,
+) -> None:
+    from image_correction.count_qualification import (
+        REQUALIFICATION_CODE,
+        CountQualificationError,
+        refuse_stale_route,
+    )
+
+    assert REQUALIFICATION_CODE == "count_route_requalification_required"
+    with pytest.raises(CountQualificationError, match=REQUALIFICATION_CODE) as raised:
+        refuse_stale_route(_route(retired), what="the bound report")
+    assert retired in str(raised.value)
+    nested = {"kind": "agreement", "agreement": {"members": {"vlm": _route(retired)}}}
+    with pytest.raises(CountQualificationError, match=REQUALIFICATION_CODE):
+        refuse_stale_route(nested, what="member report vlm")
+
+
+@pytest.mark.parametrize("current", ["local", "claude", "gemini", "unknown", ""])
+def test_a_report_route_naming_a_current_or_unknown_id_is_not_a_stale_route(current: str) -> None:
+    from image_correction.count_qualification import refuse_stale_route
+
+    refuse_stale_route(_route(current), what="the bound report")
+
+
+def test_a_stored_verification_provenance_keeps_its_spelling_and_unknown_ids_are_refused() -> None:
+    from pydantic import TypeAdapter
+
+    from image_correction.visual_verifier import StoredVerifierProviderId
+
+    adapter = TypeAdapter(StoredVerifierProviderId)
+    for spelling in ("qwen", "claude-api", "local", "claude"):
+        assert adapter.validate_python(spelling) == spelling
+    for spelling in ("gemini", "gemini_flash_lite", "Claude", "claude ", "", 7, None):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(spelling)

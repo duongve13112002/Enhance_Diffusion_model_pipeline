@@ -34,6 +34,7 @@ from image_correction.correction_runtime import CorrectionRuntimeError
 from image_correction.editor_contracts import MaskTransport
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_prompt_contract import QWEN_PROMPT_ALGORITHM_REVISION
+from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
 from tests.support.signal_doubles import signal_settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -788,6 +789,41 @@ def test_server_and_retention_helpers_forward_validated_configuration(monkeypatc
     monkeypatch.setattr(production_module, "correction_store_from_runtime", lambda _r: store)
     plan = correction_retention_plan(resolved, evaluated_at=now)  # type: ignore[arg-type]
     assert plan == (str(now),)
+
+
+def test_graceful_shutdown_beyond_the_platform_wait_limit_reaches_the_listener_capped(
+    monkeypatch,
+) -> None:
+    service = SimpleNamespace(
+        bind_host="127.0.0.1",
+        port=8765,
+        server_backlog=23,
+        keep_alive_timeout_seconds=7,
+        graceful_shutdown_seconds=1e300,
+        access_log_enabled=False,
+        proxy_headers_enabled=False,
+        server_header_enabled=False,
+        inbound_api_key_file=None,
+        gateway_actor_id=None,
+        tls=SimpleNamespace(
+            mode="none", certificate_file=None, private_key_file=None, trusted_proxy_addresses=()
+        ),
+    )
+    resolved = SimpleNamespace(
+        project_paths=ProjectPaths(ROOT),
+        settings=signal_settings(correction=SimpleNamespace(service=service)),
+    )
+    monkeypatch.setattr(
+        production_module,
+        "correction_production_from_settings",
+        lambda *_args, **_kwargs: SimpleNamespace(app=object()),
+    )
+    calls: list[dict[str, object]] = []
+    serve_correction_jobs(
+        resolved,  # type: ignore[arg-type]
+        run_server=lambda _app, **kwargs: calls.append(kwargs),
+    )
+    assert calls[0]["timeout_graceful_shutdown"] == int(WAIT_PLATFORM_MAX_SECONDS)
 
 
 def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeypatch) -> None:

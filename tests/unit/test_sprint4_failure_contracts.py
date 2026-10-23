@@ -293,7 +293,7 @@ def test_composition_route_and_canvas_fail_closed() -> None:
         ({"max_image_pixels": True}, "pixel bound"),
         ({"max_image_pixels": 0}, "pixel bound"),
         ({"max_request_body_bytes": 1_999_999}, "body bound"),
-        ({"max_candidate_bytes": 70_000_000}, "contract"),
+        ({"max_candidate_bytes": 70_000_000}, "response bound"),
         ({"max_response_bytes": 1}, "response bound"),
     ],
 )
@@ -312,8 +312,7 @@ def test_external_client_helpers_are_strict_and_lifecycle_is_explicit() -> None:
         editor_response_body_limit(True)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="candidate bound"):
         editor_response_body_limit(0)
-    with pytest.raises(ValueError, match="candidate bound"):
-        editor_response_body_limit(70_000_000)
+    assert editor_response_body_limit(70_000_000) > 70_000_000
     for body in (b"[]", b'{"a":1,"a":2}', b'{"a":NaN}', b"\xff"):
         with pytest.raises(ValueError, match="JSON"):
             _parse_object(body)
@@ -497,13 +496,10 @@ def test_external_client_rejects_request_and_candidate_image_tampering() -> None
         ({"max_batch_size": 5}, "batch size"),
         ({"worker_count": 5}, "worker count"),
         ({"batch_window_seconds": -0.1}, "batch window"),
-        ({"batch_window_seconds": 1.1}, "batch window"),
         ({"request_deadline_seconds": 0}, "deadline"),
-        ({"request_deadline_seconds": 3_601}, "deadline"),
         ({"worker_startup_timeout_seconds": 0.0}, "startup deadline"),
         ({"worker_startup_timeout_seconds": float("nan")}, "startup deadline"),
         ({"worker_startup_timeout_seconds": True}, "startup deadline"),
-        ({"request_deadline_seconds": 3_000, "worker_startup_timeout_seconds": 700.0}, "3600"),
     ],
 )
 def test_editor_service_config_rejects_incoherent_capacity(
@@ -525,6 +521,27 @@ def test_editor_service_config_rejects_incoherent_capacity(
     values.update(updates)
     with pytest.raises(ValueError, match=message):
         make_editor_service_config(**values)  # type: ignore[arg-type]
+
+
+def test_editor_service_config_has_no_source_ceiling_on_window_deadline_or_startup() -> None:
+    config = make_editor_service_config(
+        max_image_bytes=1_000,
+        max_image_pixels=10_000,
+        max_request_body_bytes=2_000,
+        max_output_bytes=1_000,
+        max_queue_size=4,
+        max_batch_size=2,
+        max_concurrent_requests=4,
+        worker_count=2,
+        batch_window_seconds=1.1,
+        request_deadline_seconds=3_601,
+        worker_startup_timeout_seconds=7_200.0,
+    )
+    assert (
+        config.batch_window_seconds,
+        config.request_deadline_seconds,
+        config.worker_startup_timeout_seconds,
+    ) == (1.1, 3_601, 7_200.0)
 
 
 class FakeBackend:
@@ -598,10 +615,8 @@ def test_registry_and_work_items_reject_unsafe_backend_behavior() -> None:
         ({"inference_steps": True}, "positive"),
         ({"source_min_side": 33}, "geometry"),
         ({"source_size_multiple": 129}, "geometry"),
-        ({"inference_steps": 101}, "geometry"),
         ({"guidance_scale": math.nan}, "finite"),
         ({"strength": True}, "finite"),
-        ({"guidance_scale": 31}, "outside"),
         ({"strength": 1}, "outside"),
         ({"max_output_bytes": True}, "output byte"),
         ({"max_output_bytes": 0}, "output byte"),
@@ -613,6 +628,11 @@ def test_sdxl_config_rejects_unsupported_runtime_values(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         backend_config(project_tmp, **updates)
+
+
+def test_sdxl_config_has_no_source_ceiling_on_steps_or_guidance(project_tmp: Path) -> None:
+    config = backend_config(project_tmp, inference_steps=101, guidance_scale=31)
+    assert (config.inference_steps, config.guidance_scale) == (101, 31)
 
 
 @pytest.mark.parametrize(
@@ -946,9 +966,7 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
         ({"max_parts": 0}, "positive integers"),
         ({"max_total_body_bytes": 2, "max_metadata_bytes": 1, "max_image_bytes": 2}, "body limit"),
         ({"max_deadline_seconds": 0}, "deadline limit"),
-        ({"max_deadline_seconds": 86_400.1}, "deadline limit"),
         ({"cleanup_timeout_seconds": 0}, "cleanup timeout"),
-        ({"cleanup_timeout_seconds": 31}, "cleanup timeout"),
     ],
 )
 def test_correction_api_limits_reject_unbounded_requests(
@@ -956,6 +974,11 @@ def test_correction_api_limits_reject_unbounded_requests(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         make_correction_api_limits(**updates)  # type: ignore[arg-type]
+
+
+def test_correction_api_limits_have_no_source_ceiling_on_deadline_or_cleanup() -> None:
+    limits = make_correction_api_limits(max_deadline_seconds=86_400.1, cleanup_timeout_seconds=31)
+    assert (limits.max_deadline_seconds, limits.cleanup_timeout_seconds) == (86_400.1, 31)
 
 
 def binary_metadata(

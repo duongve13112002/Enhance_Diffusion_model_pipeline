@@ -57,6 +57,7 @@ def technical_report() -> object:
             max_image_pixels=100,
             support_mask_png=encode_binary_mask(support),
             outside_support_mode="gate",
+            pixel_change_threshold=0,
         )
     )
 

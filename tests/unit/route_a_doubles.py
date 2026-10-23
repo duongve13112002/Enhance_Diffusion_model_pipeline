@@ -18,6 +18,8 @@ import yaml
 
 from image_correction.claude_arm_manifest import ArmJobManifest
 from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_client import ClaudeStageClient
+from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_settings import ClaudeSettings
 from image_correction.concept_pool_client import ConceptPoolClientError
 from image_correction.concept_pool_contracts import (
@@ -32,9 +34,16 @@ from image_correction.concept_pool_contracts import (
 from image_correction.config import GenerationConceptSelectionSettings
 from image_correction.generation_concept_selection import ConceptSelectionStage
 from image_correction.generation_references import GenerationKeyword
-from tests.unit.claude_fixtures import ROOT, message
+from image_correction.route_a_reply_capture import capturing_client_factory
+from tests.unit.claude_fixtures import (
+    ROOT,
+    DummySecretLoader,
+    FakeFactory,
+    message,
+    paths,
+)
 from tests.unit.test_claude_arm_config import arm_raw
-from tests.unit.test_claude_escalation import ScriptedClaude, controller_for
+from tests.unit.test_claude_escalation import ScriptedClaude
 
 OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
 ORIGINAL_SHA = "a" * 64
@@ -43,11 +52,24 @@ GUARD = "concept_select_guard_pc_r1"
 SHA = "b" * 64
 
 
-def overlay_values() -> dict[str, Any]:
-    """The tracked overlay's ``concept_selection`` block (the values the tests start from)."""
+def overlay_file_values() -> dict[str, Any]:
+    """The tracked overlay's ``concept_selection`` block as the byte-frozen file writes it."""
 
     raw = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
     return dict(raw["generation_pipeline"]["retrieval"]["concept_selection"])
+
+
+def overlay_values() -> dict[str, Any]:
+    """The overlay's block as the loader resolves it (decision 456: ``claude-api`` is ``claude``).
+
+    The overlay is a frozen run-439 artifact that still spells the retired id; the settings
+    classes take only current ids, so tests that build them start from the resolved block.
+    """
+
+    values = overlay_file_values()
+    if values["provider_id"] == "claude-api":
+        values["provider_id"] = "claude"
+    return values
 
 
 def selection_settings(**updates: Any) -> GenerationConceptSelectionSettings:
@@ -81,7 +103,11 @@ class PoolDouble:
         error: str | None = None,
         failed: str | None = None,
         restored: str | None = None,
+        top_scores: dict[str, float] | None = None,
     ) -> None:
+        # ``top_scores``: the top retrieval score of a query's pool (default 0.89); each lower
+        # rank is 0.01 below the one before.
+        self.top_scores = top_scores or {}
         self.pools = pools or {}
         self.default = tuple(default)
         self.error = error
@@ -99,13 +125,14 @@ class PoolDouble:
         if self.failed is not None:
             return failed_pool_response(request, self.failed, seconds=0.01)
         entries = self.pools.get(request.text, self.default)
+        top = self.top_scores.get(request.text, 0.89)
         wires = tuple(
             PoolConceptWire(
                 concept_id=concept_id,
                 name=name,
                 description=f"{name} description.",
                 rank=rank,
-                score=round(0.9 - 0.01 * rank, 4),
+                score=round(top - 0.01 * (rank - 1), 4),
                 asset_ids=tuple(assets),
             )
             for rank, (concept_id, name, assets) in enumerate(entries, start=1)
@@ -147,6 +174,33 @@ def same(*wires: str, of: int) -> Any:
     return reply({f"C{i}": "same" if f"C{i}" in wires else "unrelated" for i in range(1, of + 1)})
 
 
+def controller_for(
+    root: Path, *steps: Any, configured: ClaudeSettings, capture: bool = True
+) -> tuple[ClaudeEscalationController, ClaudeCallLedger, FakeFactory]:
+    """The controller of a route-A stage as production composes it: the real client over the
+    scripted Messages double, behind the capture wrapper of ``route_a_reply_capture`` (``capture``
+    false: no wrapper, to prove what the stage stores when nothing vouched for a reply)."""
+
+    project_paths = paths(root)
+    ledger = ClaudeCallLedger(project_paths, configured.ledger)
+    factory = FakeFactory(ScriptedClaude(*steps))
+    transport = ClaudeStageClient(
+        project_paths,
+        configured,
+        ledger,
+        DummySecretLoader(),  # type: ignore[arg-type]
+        allow_cloud=True,
+        client_factory=(
+            capturing_client_factory(  # type: ignore[arg-type]
+                factory, configured.model_id
+            )
+            if capture
+            else factory
+        ),
+    )
+    return ClaudeEscalationController(transport, ledger, allow_cloud=True), ledger, factory
+
+
 def stage_for(
     root: Path,
     *steps: Any,
@@ -156,6 +210,7 @@ def stage_for(
     arm: dict[str, Any] | None = None,
     job_cap: int = 8,
     day_cap: int = 1000,
+    capture: bool = True,
 ) -> tuple[ConceptSelectionStage, ClaudeCallLedger, ScriptedClaude, PoolDouble]:
     raw = arm_raw(
         **{
@@ -171,7 +226,9 @@ def stage_for(
     # The day caps (decision 423) are the run's pacing, not under test here.
     budget["max_calls_per_day"] = budget["max_calls_per_key_per_day"] = day_cap
     configured = ClaudeSettings.model_validate(raw)
-    controller, store, factory = controller_for(root, *steps, configured=configured)
+    controller, store, factory = controller_for(
+        root, *steps, configured=configured, capture=capture
+    )
     manifest = ArmJobManifest(
         "439",
         "0" * 64,

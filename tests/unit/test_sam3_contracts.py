@@ -36,10 +36,31 @@ def test_request_accepts_text_box_and_combined_queries() -> None:
             query(query_id="q2", text=None, boxes=(box,), box_labels=(1,)),
             query(query_id="q3", boxes=(box,), box_labels=(0,)),
         ),
+        timeout_seconds=45.0,
     )
 
     assert len(request.queries) == 3
     assert request.queries[1].text is None
+    assert request.timeout_seconds == 45.0
+
+
+def test_request_timeout_has_no_source_default_and_refuses_invalid_values() -> None:
+    """R3-CONFIG-CLEANUP A4: the caller states the deadline; a missing or bad one is refused."""
+
+    assert SamRequest.model_fields["timeout_seconds"].is_required()
+    base: dict[str, object] = {
+        "request_id": "r1",
+        "image_id": "i1",
+        "image_sha256": "a" * 64,
+        "image_width": 1,
+        "image_height": 1,
+        "queries": (query(),),
+    }
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        SamRequest.model_validate(base)
+    for invalid in (0.0, -1.0, float("nan"), float("inf"), "30", True):
+        with pytest.raises(ValueError):
+            SamRequest.model_validate({**base, "timeout_seconds": invalid})
 
 
 @pytest.mark.parametrize(
@@ -66,6 +87,7 @@ def test_request_rejects_duplicate_query_ids_and_invalid_digest() -> None:
             image_width=1,
             image_height=1,
             queries=(query(), query()),
+            timeout_seconds=30.0,
         )
     with pytest.raises(ValueError, match="digest"):
         SamRequest(
@@ -75,6 +97,7 @@ def test_request_rejects_duplicate_query_ids_and_invalid_digest() -> None:
             image_width=1,
             image_height=1,
             queries=(query(),),
+            timeout_seconds=30.0,
         )
 
 

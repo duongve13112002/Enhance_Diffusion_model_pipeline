@@ -22,18 +22,18 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import tzinfo
 from fractions import Fraction
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
 from image_correction import claude_usd_budget as usd_budget
+from image_correction.call_limits import admits, limit_label, remaining, valid_limit
 from image_correction.claude_settings import (
-    ARM_ROLE_WINDOWS,
-    AUTHORIZED_ARM_WINDOWS,
     CLAUDE_ARM_DECISION,
     CLAUDE_ARM_ID,
     CLAUDE_ARM_ROLES,
     CLAUDE_ESCALATION_CALL_ROLES,
+    CLAUDE_ESCALATION_STORAGE_BOUND,
     CLAUDE_ESCALATION_TRIGGERS,
     CLAUDE_ROLES,
     ClaudeCallRole,
@@ -41,14 +41,15 @@ from image_correction.claude_settings import (
     ClaudeEscalationWindow,
     ClaudeLedgerSettings,
     ClaudeUsdBudget,
-    arm_ledger_path_pinned,
     escalation_label_admitted,
+    normalized_ledger_path,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall, UsdRefusal, UsdSpend, UsdStatus
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver
+from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 
 ClaudeCallState = Literal[
     "reserved",
@@ -125,42 +126,63 @@ class ClaudeArmAdmission:
     """The window a primary-arm call is admitted under (decision 412).
 
     The window is keyed on ``authorizing_decision``: the ledger holds one window per decision, so
-    a new ``arm_id`` or a larger ``ceiling`` never grants calls.
+    a new ``arm_id`` never grants calls. ``ceiling`` is the profile's call limit for the window
+    (decisions 315, 457): an integer of at least one or ``None`` for no limit; the ledger counts
+    every call either way. ``limits_sha256`` (the profile's call-limit table, ``ArmLimits``) and
+    ``manifest_sha256`` (the pinned job manifest) are stored with every call and with every
+    change to an open window, so a raised or removed limit leaves a trace. ``ledger_path`` is the
+    normalized path the profile counts the window in (it must be this ledger's own) and
+    ``granted_roles`` the arm roles the profile lets book it; both are bound into
+    ``limits_sha256`` through ``ArmLimits``, and the ledger refuses a call of any other role.
     """
 
     authorizing_decision: str
     arm_id: str
-    ceiling: int
+    ceiling: int | None
+    limits_sha256: str
+    manifest_sha256: str
+    ledger_path: str
+    granted_roles: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        grant = (
-            AUTHORIZED_ARM_WINDOWS.get(self.authorizing_decision)
-            if isinstance(self.authorizing_decision, str)
-            else None
-        )
         if (
-            grant is None
+            not isinstance(self.authorizing_decision, str)
             or not CLAUDE_ARM_DECISION.fullmatch(self.authorizing_decision)
             or not isinstance(self.arm_id, str)
             or not CLAUDE_ARM_ID.fullmatch(self.arm_id)
-            or type(self.ceiling) is not int
-            or not 1 <= self.ceiling <= grant.ceiling
+            or not valid_limit(self.ceiling)
+            or not isinstance(self.limits_sha256, str)
+            or not _DIGEST.fullmatch(self.limits_sha256)
+            or not isinstance(self.manifest_sha256, str)
+            or not _DIGEST.fullmatch(self.manifest_sha256)
+            or not isinstance(self.ledger_path, str)
+            or not self.ledger_path
+            or normalized_ledger_path(self.ledger_path) != self.ledger_path
+            or not isinstance(self.granted_roles, tuple)
+            or not self.granted_roles
+            or len(set(self.granted_roles)) != len(self.granted_roles)
+            or any(role not in CLAUDE_ARM_ROLES for role in self.granted_roles)
         ):
             raise ClaudeLedgerError()
 
 
 @dataclass(frozen=True, slots=True)
 class ArmWindowStatus:
-    """Read-only state of one decision's window: its id, ceiling and the calls it counts."""
+    """Read-only state of one decision's window: its id, the limit in force and the calls it
+    counts (``ceiling`` is ``None`` when the window has no limit)."""
 
     authorizing_decision: str
     arm_id: str
-    ceiling: int
+    ceiling: int | None
     used: int
 
     @property
-    def remaining(self) -> int:
-        return max(0, self.ceiling - self.used)
+    def remaining(self) -> int | None:
+        return remaining(self.used, self.ceiling)
+
+    @property
+    def limit_label(self) -> str:
+        return limit_label(self.ceiling)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,7 +190,8 @@ class EscalationBatchCapacity:
     """The escalation budget against one planned batch (``escalation_batch_capacity``)."""
 
     calls: int
-    day_calls_left: int
+    # ``None``: the profile's per-day limit is ``null`` (no limit; the calls are still counted).
+    day_calls_left: int | None
     api_error_stop: bool
     usd_worst_case: Fraction
     usd_refusal: UsdRefusal | None
@@ -179,7 +202,7 @@ class EscalationBatchCapacity:
 
         if self.api_error_stop:
             return "api_error_stop"
-        if self.day_calls_left < self.calls:
+        if self.day_calls_left is not None and self.day_calls_left < self.calls:
             return "day_calls_short"
         return self.usd_refusal
 
@@ -188,7 +211,9 @@ class EscalationBatchCapacity:
 
         return {
             "calls": self.calls,
-            "day_calls_left": self.day_calls_left,
+            "day_calls_left": limit_label(self.day_calls_left)
+            if self.day_calls_left is None
+            else self.day_calls_left,
             "api_error_stop": self.api_error_stop,
             "usd_worst_case": f"{float(self.usd_worst_case):.6f}",
             "refusal": self.refusal,
@@ -251,6 +276,7 @@ class ClaudeCallLedger:
                 ).fetchone()
                 if row is None or row[0] != self._budget_hash():
                     raise ClaudeLedgerError()
+            self._pin_ledger_path(connection)
             self._migrate(connection)
             # Additive, idempotent, no schema-version change: call ids of in-flight calls a
             # resumed generation job is not charged for (decision 246 (b)).
@@ -266,6 +292,20 @@ class ClaudeCallLedger:
                 ceiling INTEGER NOT NULL, opened_at REAL NOT NULL)""")
             connection.execute("""CREATE TABLE IF NOT EXISTS claude_arm_calls (
                 call_id TEXT PRIMARY KEY, authorizing_decision TEXT NOT NULL)""")
+            # Additive, idempotent (decisions 315, 457): the window limit is a profile value, so
+            # the window row keeps only the value it was opened with and every later change is
+            # appended here (``limit_calls`` NULL = no limit); the used count never resets.
+            connection.execute("""CREATE TABLE IF NOT EXISTS claude_arm_window_limits (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, authorizing_decision TEXT NOT NULL,
+                event TEXT NOT NULL, limit_calls INTEGER, previous_calls INTEGER,
+                used_calls INTEGER NOT NULL, changed_at REAL NOT NULL,
+                profile_limits_sha256 TEXT NOT NULL, manifest_sha256 TEXT NOT NULL)""")
+            # Additive, idempotent: the limits in force when each call was admitted, as decimal
+            # text or ``unlimited``; a column is NULL where the limit does not apply to the call.
+            connection.execute("""CREATE TABLE IF NOT EXISTS claude_call_limits (
+                call_id TEXT PRIMARY KEY, window_limit TEXT, job_limit TEXT, day_limit TEXT,
+                role_limit TEXT, total_limit TEXT, usd_credit TEXT NOT NULL,
+                limits_sha256 TEXT, manifest_sha256 TEXT)""")
             connection.execute("""CREATE TABLE IF NOT EXISTS claude_escalation_spend (
                 call_id TEXT PRIMARY KEY, model_id TEXT NOT NULL, input_tokens_upper INTEGER
                 NOT NULL, max_output_tokens INTEGER NOT NULL, us_inference INTEGER NOT NULL)""")
@@ -281,6 +321,27 @@ class ClaudeCallLedger:
                     "ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1"
                 )
         self._file_identity = self._identity(self._path)
+
+    def _pin_ledger_path(self, connection: SqliteConnection) -> None:
+        """Bind the ledger to the profile path it was created for, beside the budget hash.
+
+        The lifetime budget hash excludes ``path`` (a ledger written before the pin keeps opening),
+        so the path is stored on its own: a ledger file opened under another profile path is
+        refused, and a ledger written before the pin adopts the path it is first opened with. A
+        second ledger file still starts a fresh lifetime and day count; that is per-ledger by
+        design (the arm window has its own cross-file guard, ``_refuse_foreign_witness``).
+        """
+
+        pinned = normalized_ledger_path(self._settings.path)
+        row = connection.execute(
+            "SELECT value FROM claude_ledger_meta WHERE key='ledger_path'"
+        ).fetchone()
+        if row is None:
+            connection.execute(
+                "INSERT INTO claude_ledger_meta VALUES ('ledger_path', ?)", (pinned,)
+            )
+        elif row[0] != pinned:
+            raise ClaudeLedgerError()
 
     @staticmethod
     def _migrate(connection: SqliteConnection) -> None:
@@ -397,7 +458,9 @@ class ClaudeCallLedger:
                 raise ClaudeLedgerError()
             with closing(
                 self._sqlite.connect(
-                    self._path, timeout=self._settings.busy_timeout_ms / 1000, isolation_level=None
+                    self._path,
+                    timeout=bounded_wait(milliseconds_to_seconds(self._settings.busy_timeout_ms)),
+                    isolation_level=None,
                 )
             ) as connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -459,13 +522,15 @@ class ClaudeCallLedger:
                 for stored_role, state, n in rows
                 if state in _SPEND_STATES and stored_role == role
             )
+            total_limit = self._settings.max_successful_calls
+            role_limit = getattr(self._settings.role_limits, role)
             if (
-                spent + weight > self._settings.max_successful_calls
+                not admits(spent + weight, total_limit)
                 or errors_held >= self._settings.max_api_errors
-                or role_spent + weight > getattr(self._settings.role_limits, role)
+                or not admits(role_spent + weight, role_limit)
             ):
                 raise ClaudeBudgetExhaustedError()
-            self._admit_usd(connection, usd, zone, now, worst_case)
+            status = self._admit_usd(connection, usd, zone, now, worst_case)
             reservation = ClaudeReservation(call_id, request_sha256, role, uuid4().hex)
             connection.execute(
                 "INSERT INTO claude_call_reservations (call_id, request_sha256, role, "
@@ -473,6 +538,13 @@ class ClaudeCallLedger:
                 (call_id, request_sha256, role, reservation.commit_token, now),
             )
             self._record_admission(connection, call_id, usd_call)
+            self._record_limits(
+                connection,
+                call_id,
+                usd_credit=status.credit_label,
+                total=limit_label(total_limit),
+                role=limit_label(role_limit),
+            )
             return reservation
 
     def reserve_escalation(
@@ -509,11 +581,18 @@ class ClaudeCallLedger:
             or not _IDENTIFIER.fullmatch(job_id)
             or not isinstance(budget, ClaudeEscalationBudget)
             or not isinstance(usd_call, ClaudeUsdCall)
-            or not (role_cap is None or (type(role_cap) is int and role_cap >= 1))
+            or not valid_limit(role_cap)
             or (role in CLAUDE_ARM_ROLES) != (arm is not None)
             or not (arm is None or isinstance(arm, ClaudeArmAdmission))
-            # The role may be spent only from a window the user granted it (ARM_ROLE_WINDOWS).
-            or (arm is not None and arm.authorizing_decision not in ARM_ROLE_WINDOWS[role])
+            # The window's profile must grant this role (``primary_vlm_arm.granted_roles``), and
+            # it must count the window in this ledger's file.
+            or (
+                arm is not None
+                and (
+                    role not in arm.granted_roles
+                    or arm.ledger_path != normalized_ledger_path(self._settings.path)
+                )
+            )
         ):
             raise ClaudeLedgerError()
         now = self._now()
@@ -526,8 +605,9 @@ class ClaudeCallLedger:
             if existing is not None:
                 raise ClaudeLedgerError()
             self._check_rows(connection)
+            window_limit: int | None = None
             if arm is not None:
-                self._admit_arm(connection, arm, now)
+                window_limit = self._admit_arm(connection, arm, now)
             spend = ",".join("?" for _ in _SPEND_STATES)
             held = ",".join("?" for _ in _ERROR_HELD_STATES)
             # A call a crash left in flight and a resumed job then exempted is not charged to
@@ -550,13 +630,17 @@ class ClaudeCallLedger:
             )
             weight = usd_call.attempts
             if (
-                job_spent + weight > budget.max_calls_per_job
-                or day_spent + weight > budget.max_calls_per_day
+                not admits(job_spent + weight, budget.max_calls_per_job)
+                or not admits(day_spent + weight, budget.max_calls_per_day)
+                # Decision 296a: this host's own rolling-day rows can never exceed the key's cap.
+                # Other hosts' rows are not visible to this ledger, so their share of the key is
+                # kept inside it by the profiles' planning, not here.
+                or not admits(day_spent + weight, budget.max_calls_per_key_per_day)
                 or errors_held >= budget.max_api_errors
-                or (role_cap is not None and role_spent + weight > role_cap)
+                or not admits(role_spent + weight, role_cap)
             ):
                 raise ClaudeBudgetExhaustedError()
-            self._admit_usd(connection, budget.usd, zone, now, worst_case)
+            status = self._admit_usd(connection, budget.usd, zone, now, worst_case)
             reservation = ClaudeReservation(call_id, request_sha256, role, uuid4().hex)
             connection.execute(
                 "INSERT INTO claude_call_reservations (call_id, request_sha256, role, "
@@ -565,6 +649,17 @@ class ClaudeCallLedger:
                 (call_id, request_sha256, role, reservation.commit_token, job_id, now),
             )
             self._record_admission(connection, call_id, usd_call)
+            self._record_limits(
+                connection,
+                call_id,
+                usd_credit=status.credit_label,
+                window=None if arm is None else limit_label(window_limit),
+                job=limit_label(budget.max_calls_per_job),
+                day=limit_label(budget.max_calls_per_day),
+                role=limit_label(role_cap),
+                limits_sha256=None if arm is None else arm.limits_sha256,
+                manifest_sha256=None if arm is None else arm.manifest_sha256,
+            )
             if arm is not None:
                 connection.execute(
                     "INSERT INTO claude_arm_calls (call_id, authorizing_decision) VALUES (?, ?)",
@@ -595,21 +690,6 @@ class ClaudeCallLedger:
     def _arm_witness_path(self, authorizing_decision: str) -> Path:
         return self._path.with_name(f"{self._path.name}.arm-{authorizing_decision}.witness")
 
-    def _require_pinned_ledger(self, arm: ClaudeArmAdmission) -> None:
-        """Refuse a window counted anywhere but in the one ledger the decision granted it in.
-
-        The settings path must be the registry's, and the file this ledger really opened must be
-        that path under the project root with no link or junction in between, so no spelling,
-        alias or redirected directory can give the same decision a second, empty window.
-        """
-
-        grant = AUTHORIZED_ARM_WINDOWS[arm.authorizing_decision]
-        pinned = self._paths.root.joinpath(*PurePosixPath(grant.ledger_path).parts)
-        if not arm_ledger_path_pinned(arm.authorizing_decision, self._settings.path) or (
-            self._path != pinned
-        ):
-            raise ClaudeLedgerError()
-
     def _check_arm_witness(
         self, connection: SqliteConnection, arm: ClaudeArmAdmission, admitted: int
     ) -> None:
@@ -619,7 +699,12 @@ class ClaudeCallLedger:
         and the admissions made. A deleted or replaced ledger (new identity, no window) or an
         older copy restored over it (fewer admissions) is then refused instead of opening a fresh
         window. A witness that is absent is accepted (the ledger is the authority); deleting
-        the ledger and its witness together is not detectable here.
+        the ledger and its witness together is not detectable here. Deleting only the witness
+        reopens the window too: a second ledger file beside it then finds no witness for
+        ``_refuse_foreign_witness`` to see, and for the four legacy decisions (schema v1
+        manifests, which bind no ledger file) nothing else stops it. A new window is bound to its
+        ledger file by the schema v2 manifest. The second ledger's own rows cannot show the first
+        window, so no in-ledger check closes this; it is an accepted residual (decisions 457, 461).
         """
 
         witness = self._arm_witness_path(arm.authorizing_decision)
@@ -645,6 +730,24 @@ class ClaudeCallLedger:
             or admitted < record["admitted"]
         ):
             raise ClaudeLedgerError()
+
+    def _refuse_foreign_witness(self, authorizing_decision: str) -> None:
+        """Refuse to open the decision's window when another ledger file already counted it.
+
+        A window is counted in one ledger file. A witness for the same decision beside a different
+        ledger name means a window was opened there, so this file would start a second, empty one
+        and let the limit be spent twice. Only the ledger's own directory is searched, and only
+        while the witness exists; a ledger in another directory, or beside a deleted witness, is
+        caught by the path the manifest (schema v2) binds, not here.
+        """
+
+        own = self._arm_witness_path(authorizing_decision)
+        try:
+            for other in self._path.parent.glob(f"*.arm-{authorizing_decision}.witness"):
+                if other.name != own.name and not (own.exists() and os.path.samefile(other, own)):
+                    raise ClaudeLedgerError()
+        except OSError:
+            raise ClaudeLedgerError() from None
 
     def _write_arm_witness(self, arm: ClaudeArmAdmission, admitted: int) -> None:
         """Record the admissions made so far (called inside the reservation's transaction)."""
@@ -674,10 +777,63 @@ class ClaudeCallLedger:
             ).fetchone()[0]
         )
 
-    def _admit_arm(self, connection: SqliteConnection, arm: ClaudeArmAdmission, now: float) -> None:
-        """Open the decision's window on first use, bind it, and refuse when it is spent."""
+    @staticmethod
+    def _arm_current_limit(
+        connection: SqliteConnection, authorizing_decision: str, opening_ceiling: int
+    ) -> int | None:
+        """The window's limit in force: the latest history row, else the opening ceiling.
 
-        self._require_pinned_ledger(arm)
+        A window opened before limits were profile values has no history row; its ``ceiling``
+        column is the limit it was opened with. ``None`` is no limit.
+        """
+
+        row = connection.execute(
+            "SELECT limit_calls FROM claude_arm_window_limits WHERE authorizing_decision=? "
+            "ORDER BY seq DESC LIMIT 1",
+            (authorizing_decision,),
+        ).fetchone()
+        stored = opening_ceiling if row is None else row[0]
+        if not valid_limit(stored):
+            raise ClaudeLedgerError()
+        return None if stored is None else int(stored)
+
+    @staticmethod
+    def _append_window_limit(
+        connection: SqliteConnection,
+        arm: ClaudeArmAdmission,
+        *,
+        event: str,
+        previous: int | None,
+        used: int,
+        now: float,
+    ) -> None:
+        connection.execute(
+            "INSERT INTO claude_arm_window_limits (authorizing_decision, event, limit_calls, "
+            "previous_calls, used_calls, changed_at, profile_limits_sha256, manifest_sha256) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                arm.authorizing_decision,
+                event,
+                arm.ceiling,
+                previous,
+                used,
+                now,
+                arm.limits_sha256,
+                arm.manifest_sha256,
+            ),
+        )
+
+    def _admit_arm(
+        self, connection: SqliteConnection, arm: ClaudeArmAdmission, now: float
+    ) -> int | None:
+        """Open the decision's window on first use, bind it, and refuse when it is spent.
+
+        The window's call limit is the profile's (decisions 315, 457). A different value for an
+        open window keeps the window id and its count and is appended to the limit history with
+        the profile's limit-table digest and the pinned manifest digest. Returns the limit in
+        force (``None`` for no limit); the calls are counted whatever it is.
+        """
+
         self._check_arm_witness(
             connection, arm, self._arm_admitted(connection, arm.authorizing_decision)
         )
@@ -690,16 +846,37 @@ class ClaudeCallLedger:
                 "SELECT 1 FROM claude_arm_windows WHERE arm_id=?", (arm.arm_id,)
             ).fetchone():
                 raise ClaudeLedgerError()
+            self._refuse_foreign_witness(arm.authorizing_decision)
+            # The legacy column is NOT NULL, so "no limit" opens at the storage bound; the
+            # history row below holds the real value (NULL).
+            opening = CLAUDE_ESCALATION_STORAGE_BOUND if arm.ceiling is None else arm.ceiling
             connection.execute(
                 "INSERT INTO claude_arm_windows (authorizing_decision, arm_id, ceiling, opened_at) "
                 "VALUES (?, ?, ?, ?)",
-                (arm.authorizing_decision, arm.arm_id, arm.ceiling, now),
+                (arm.authorizing_decision, arm.arm_id, opening, now),
             )
-        elif row[0] != arm.arm_id or row[1] != arm.ceiling:
-            # A second window under one decision, or a changed ceiling, grants nothing.
+            self._append_window_limit(
+                connection, arm, event="opened", previous=None, used=0, now=now
+            )
+            current = arm.ceiling
+        elif row[0] != arm.arm_id:
+            # A second window under one decision grants nothing.
             raise ClaudeLedgerError()
-        if self._arm_used(connection, arm.authorizing_decision) >= arm.ceiling:
+        else:
+            current = self._arm_current_limit(connection, arm.authorizing_decision, int(row[1]))
+            if current != arm.ceiling:
+                self._append_window_limit(
+                    connection,
+                    arm,
+                    event="changed",
+                    previous=current,
+                    used=self._arm_used(connection, arm.authorizing_decision),
+                    now=now,
+                )
+                current = arm.ceiling
+        if not admits(self._arm_used(connection, arm.authorizing_decision) + 1, current):
             raise ClaudeArmWindowExhaustedError()
+        return current
 
     def arm_window_status(self, authorizing_decision: str) -> ArmWindowStatus | None:
         """Read-only: the decision's window and the calls it counts, ``None`` before first use."""
@@ -719,9 +896,92 @@ class ClaudeCallLedger:
             return ArmWindowStatus(
                 authorizing_decision,
                 str(row[0]),
-                int(row[1]),
+                self._arm_current_limit(connection, authorizing_decision, int(row[1])),
                 self._arm_used(connection, authorizing_decision),
             )
+
+    def arm_limit_history(self, authorizing_decision: str) -> list[dict[str, object]]:
+        """Read-only: every limit the window was opened or changed to, oldest first."""
+
+        if not isinstance(authorizing_decision, str) or not CLAUDE_ARM_DECISION.fullmatch(
+            authorizing_decision
+        ):
+            raise ClaudeLedgerError()
+        with self._transaction() as connection:
+            rows = connection.execute(
+                "SELECT event, limit_calls, previous_calls, used_calls, changed_at, "
+                "profile_limits_sha256, manifest_sha256 FROM claude_arm_window_limits "
+                "WHERE authorizing_decision=? ORDER BY seq",
+                (authorizing_decision,),
+            ).fetchall()
+        return [
+            {
+                "event": str(event),
+                "limit": limit_label(None if limit is None else int(limit)),
+                "previous": (
+                    None
+                    if event == "opened"
+                    else limit_label(None if previous is None else int(previous))
+                ),
+                "used_calls": int(used),
+                "changed_at": float(at),
+                "profile_limits_sha256": str(limits_sha),
+                "manifest_sha256": str(manifest_sha),
+            }
+            for event, limit, previous, used, at, limits_sha, manifest_sha in rows
+        ]
+
+    def call_limits(self, call_id: str) -> dict[str, str | None] | None:
+        """Read-only: the limits in force when ``call_id`` was admitted (``None`` if unknown)."""
+
+        if not isinstance(call_id, str) or not _IDENTIFIER.fullmatch(call_id):
+            raise ClaudeLedgerError()
+        with self._transaction() as connection:
+            row = connection.execute(
+                "SELECT window_limit, job_limit, day_limit, role_limit, total_limit, usd_credit, "
+                "limits_sha256, manifest_sha256 FROM claude_call_limits WHERE call_id=?",
+                (call_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        names = (
+            "window",
+            "job",
+            "day",
+            "role",
+            "total",
+            "usd_credit",
+            "limits_sha256",
+            "manifest_sha256",
+        )
+        return {
+            name: None if value is None else str(value)
+            for name, value in zip(names, row, strict=True)
+        }
+
+    @staticmethod
+    def _record_limits(
+        connection: SqliteConnection,
+        call_id: str,
+        *,
+        usd_credit: str,
+        window: str | None = None,
+        job: str | None = None,
+        day: str | None = None,
+        role: str | None = None,
+        total: str | None = None,
+        limits_sha256: str | None = None,
+        manifest_sha256: str | None = None,
+    ) -> None:
+        """Store the limits in force for the call just admitted (decision 457: every call is
+        counted, and the limit it was counted under is written down, a number or ``unlimited``)."""
+
+        connection.execute(
+            "INSERT INTO claude_call_limits (call_id, window_limit, job_limit, day_limit, "
+            "role_limit, total_limit, usd_credit, limits_sha256, manifest_sha256) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (call_id, window, job, day, role, total, usd_credit, limits_sha256, manifest_sha256),
+        )
 
     @staticmethod
     def _job_role_spent(connection: SqliteConnection, job_id: str, role: str, spend: str) -> int:
@@ -805,7 +1065,7 @@ class ClaudeCallLedger:
         zone: tzinfo,
         now: float,
         worst_case: Fraction,
-    ) -> None:
+    ) -> UsdStatus:
         """Refuse the reservation when the credit or the day's allowance cannot cover it.
 
         Runs inside the caller's IMMEDIATE transaction over the rows of both purposes, so two
@@ -816,6 +1076,7 @@ class ClaudeCallLedger:
         status = usd_budget.evaluate_usd(usd, zone, now, spends, worst_case, unpriced)
         if status.refusal is not None:
             raise ClaudeUsdBudgetExhaustedError(status.refusal)
+        return status
 
     @staticmethod
     def _record_admission(
@@ -940,7 +1201,7 @@ class ClaudeCallLedger:
         status = usd_budget.evaluate_usd(budget.usd, zone, now, spends, total, unpriced)
         return EscalationBatchCapacity(
             calls=sum(call.attempts for call in calls),
-            day_calls_left=max(0, budget.max_calls_per_day - int(day_spent)),
+            day_calls_left=remaining(int(day_spent), budget.max_calls_per_day),
             api_error_stop=int(errors_held) >= budget.max_api_errors,
             usd_worst_case=total,
             usd_refusal=status.refusal,
@@ -1299,7 +1560,9 @@ def read_ledger_state_counts(
     driver = SqliteDriver(settings.sqlite_policy())
     with closing(
         driver.connect(
-            f"{path.as_uri()}?mode=ro", uri=True, timeout=settings.busy_timeout_ms / 1000
+            f"{path.as_uri()}?mode=ro",
+            uri=True,
+            timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
         )
     ) as connection:
         rows = connection.execute(

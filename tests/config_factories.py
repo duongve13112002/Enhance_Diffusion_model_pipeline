@@ -32,7 +32,6 @@ from image_correction.config import (
 )
 from image_correction.correction_api import CorrectionApiLimits, create_correction_app
 from image_correction.editor_client import EditorExternalClientConfig
-from image_correction.editor_contracts import MAX_CANDIDATE_IMAGE_BYTES
 from image_correction.editor_package_identity import (
     PACKAGE_IDENTITY_SCHEMA,
     EditorPackageIdentity,
@@ -55,14 +54,15 @@ from image_correction.gemini_flash_lite_planner import (
 from image_correction.image_transfer import ImageTransferSettings
 from image_correction.llama_build import LlamaBuildConfig
 from image_correction.local_editor import SdxlBackendConfig
-from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, ArtifactPlatform
+from image_correction.model_artifacts import (
+    APPROVED_QWEN_MODEL_ID,
+    APPROVED_VLM_GGUF_IDENTITIES,
+    ArtifactPlatform,
+)
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientConfig as RuntimeQwenClientConfig
 from image_correction.qwen_service import QwenServerConfig
-from image_correction.requirement_planner import (
-    MAX_PLANNER_RESPONSE_BYTES,
-    RequirementPlannerService,
-)
+from image_correction.requirement_planner import RequirementPlannerService
 from image_correction.resource_settings import ResourceSettings
 from image_correction.sam3_client import Sam3ExternalClientConfig
 from image_correction.vlm_evidence import EvidenceWriteFailurePolicy, VlmCompletionEvidenceSink
@@ -73,7 +73,8 @@ def verification_settings(scope: str = "model", **overrides: object) -> dict[str
     """Return an explicit test-owned ``verification`` block: the Qwen self-check."""
 
     block: dict[str, object] = {
-        "provider_id": "qwen",
+        "provider_id": "local",
+        "attesting_providers": ["local"],
         "model_id": APPROVED_QWEN_MODEL_ID,
         "protocol": "observation_first_v1",
         "timeout_seconds": 120.0,
@@ -81,6 +82,52 @@ def verification_settings(scope: str = "model", **overrides: object) -> dict[str
     }
     block.update(overrides)
     return block
+
+
+def declared_vlm_identity(raw: dict[str, Any]) -> str | None:
+    """The VLM id the loader binds for a raw runtime profile, else ``None``.
+
+    The same order as ``RuntimeSettings.validate_verification_selection``: a ``vision.served_model``
+    block pins the id first; otherwise the ``vlm.providers[*].model_id`` of the descriptors bound
+    to the ``vision`` connection (which must agree on one id); with none bound the loader falls
+    back to the wire alias ``vision.model_alias``. A profile without a ``vision`` block declares
+    no VLM (``None``).
+    """
+
+    vision = raw.get("vision")
+    if not vision:
+        return None
+    served = vision.get("served_model")
+    if served:
+        return str(served["served_model_id"])
+    providers = (raw.get("vlm") or {}).get("providers") or {}
+    bound = {
+        str(descriptor["model_id"])
+        for descriptor in providers.values()
+        if descriptor.get("connection") == "vision"
+    }
+    if not bound:
+        return str(vision["model_alias"])
+    if len(bound) != 1:
+        raise AssertionError(f"vision connection binds {sorted(bound)} VLM ids, expected one")
+    return next(iter(bound))
+
+
+def verification_identity_problem(raw: dict[str, Any]) -> str | None:
+    """Why the profile's verification identity is not its own VLM identity, else ``None``.
+
+    With no declared VLM the loader's own rule applies: an approved VLM id.
+    """
+
+    model_id = raw["verification"]["model_id"]
+    declared = declared_vlm_identity(raw)
+    if declared is None:
+        if model_id in APPROVED_VLM_GGUF_IDENTITIES:
+            return None
+        return f"verification.model_id {model_id!r} is not an approved VLM id"
+    if model_id != declared:
+        return f"verification.model_id {model_id!r} is not the declared VLM {declared!r}"
+    return None
 
 
 def vlm_evidence_sink(
@@ -316,7 +363,7 @@ def make_gemini_editor_settings(**kwargs: Any) -> GeminiEditorSettings:
                 "max_concurrency": 2,
                 "max_reference_images": 4,
                 "max_input_image_bytes": 16_777_216,
-                "max_candidate_bytes": MAX_CANDIDATE_IMAGE_BYTES,
+                "max_candidate_bytes": 64 * 1024 * 1024,
                 "max_output_pixels": 4_194_304,
                 "max_total_input_bytes": 256 * 1024 * 1024,
                 "max_safe_transport_attempts": 1,
@@ -333,7 +380,7 @@ def make_gemini_planner_settings(**kwargs: Any) -> GeminiFlashLitePlannerSetting
                 "model_id": GEMINI_FLASH_LITE_PLANNER_MODEL,
                 "secret_path": ".secrets/gemini.api-key",
                 "timeout_seconds": 120.0,
-                "max_response_bytes": MAX_PLANNER_RESPONSE_BYTES,
+                "max_response_bytes": 1_048_576,
                 "sampling_temperature": None,
             },
         )
@@ -358,7 +405,7 @@ def make_requirement_planner_service[PlannerT: RequirementPlannerService](
                 "max_queue_size": 8,
                 "timeout_seconds": 120.0,
                 "cleanup_timeout_seconds": 25.0,
-                "max_response_bytes": MAX_PLANNER_RESPONSE_BYTES,
+                "max_response_bytes": 1_048_576,
             },
         )
     )

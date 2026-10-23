@@ -45,6 +45,7 @@ import binascii
 import hashlib
 import importlib.metadata
 import json
+import math
 import platform
 import re
 import ssl
@@ -89,18 +90,32 @@ MAX_REPORT_BYTES: Final = 4 * 1024 * 1024
 # v7 (R2 P4a, D3) records the listener's editor package identity. v8 (R3-MULTIREF-SIZE,
 # decision 447) records the report's ``reference_size_policy``; a ``per_reference`` listener has
 # no ``reference_geometry_mismatch`` refusal, so that case is required only under ``one_size``.
-MICRO_BATCH_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v8"
+# v9 (R3-Q2-EDITOR, decision 449) makes the ``reference_mixed_sizes`` acceptance case a required,
+# load-verified case of every ``per_reference`` report that has references.
+MICRO_BATCH_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v9"
 MICRO_BATCH_REPORT_TEST: Final = "managed_images_edit_endpoint"
 # v2 (R2 WP12-B2e): the compared runtime identity. v3 binds Git provenance. v4 (R2 P4a)
-# records the listener's editor package identity. v5 (R3-MULTIREF-SIZE) records the policy.
-CAPACITY_ONE_REPORT_SCHEMA_VERSION: Final = "images_edit_capacity_one_qualification_v5"
+# records the listener's editor package identity. v5 (R3-MULTIREF-SIZE) records the policy. v6
+# (R3-Q2-EDITOR) moves in step with the shared report builder; a capacity-one binding has no
+# references, so the mixed-size case never applies to it.
+CAPACITY_ONE_REPORT_SCHEMA_VERSION: Final = "images_edit_capacity_one_qualification_v6"
 CAPACITY_ONE_REPORT_TEST: Final = "managed_images_edit_capacity_one_endpoint"
 # Protocol-bound: TLS/key-aware B3 reports never use the anonymous normal schemas. Each
-# is one version above its normal schema (R2 P4a and R3-MULTIREF-SIZE moved both).
-MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v9_loopback_tls_v1"
-CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION: Final = (
-    "images_edit_capacity_one_qualification_v6_loopback_tls_v1"
+# is one version above its normal schema (R2 P4a, R3-MULTIREF-SIZE and R3-Q2-EDITOR moved both).
+MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION: Final = (
+    "images_edit_served_qualification_v10_loopback_tls_v1"
 )
+CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION: Final = (
+    "images_edit_capacity_one_qualification_v7_loopback_tls_v1"
+)
+# Protocol-bound case name of the mixed-size reference acceptance case (decision 449).
+MIXED_REFERENCE_CASE: Final = "reference_mixed_sizes"
+# Artifact-bound: the pinned Diffusers FLUX.2 Klein reference preprocessing floors each side to a
+# multiple of ``vae_scale_factor * 2`` = 16 (``Flux2ImageProcessor`` default 16, built with
+# ``vae_scale_factor * 2`` in ``pipeline_flux2_klein_inpaint.py``). A reference whose sides are
+# multiples of it keeps its own size: no floor, so no crop; no padding because each reference
+# is preprocessed on its own (the per-reference hook, decision 447).
+FLUX_PIPELINE_SIZE_FLOOR: Final = 16
 LOOPBACK_SERVED_SECURITY_SCHEMA: Final = "images_edit_loopback_security_v1"
 # Protocol-bound: the FLUX.2 global-edit driver (decisions 299c, 300) has no TLS/key-aware
 # variant and refuses loopback test security, so it has only this normal schema. v2
@@ -277,6 +292,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "resources.py",
     "runtime_pins.py",
     "safe_artifact_io.py",
+    "wait_limits.py",
     "sam3_contracts.py",
     "sam3_process_ownership.py",
     "secrets.py",
@@ -352,6 +368,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "concept_retrieval_service.py",
     "concept_retrieval_stack.py",
     "concept_selection_prompts.py",
+    "concept_selection_schema.py",
     "concept_window_scoring.py",
     "concept_window_stage.py",
     "diacritics_restoration.py",
@@ -412,6 +429,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "reference_pipeline.py",
     "reference_prompt_compiler.py",
     "reference_retrieval.py",
+    "reply_failure_evidence.py",
     "requirement_ledger.py",
     "requirement_planner.py",
     "requirement_reconciliation.py",
@@ -423,7 +441,9 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "placement_authority.py",
     "reviewed_plan_lineage.py",
     "rights_classes.py",
+    "route_a_credential_shape.py",
     "route_a_evidence.py",
+    "route_a_reply_failure.py",
     "sam3_client.py",
     "support_assembly.py",
     "support_preview.py",
@@ -437,6 +457,9 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "verification_merge.py",
     "visual_composition.py",
     "visual_verifier.py",
+    "verifier_attestation.py",
+    "vlm_provider_ids.py",
+    "vlm_served_identity.py",
     "vlm_evidence.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
@@ -560,6 +583,116 @@ TLS_SERVED_REPORT_KINDS: Final = tuple(
 
 class ServedReportError(ValueError):
     """A served qualification report does not describe the current code or settings."""
+
+
+# Test-fixture geometry of the mixed-size reference case: a landscape and a portrait
+# uniform reference of 2x1 and 1x2 units, the unit being the least common multiple of the
+# listener's size multiple and the pipeline floor, so no side is floored or refused.
+_MIXED_REFERENCE_UNITS: Final = (2, 1)
+_MIXED_REFERENCE_COUNT: Final = 2
+
+
+def mixed_reference_case_required(
+    policy: str | None, listener: LocalEditorSettings, binding_references: int
+) -> bool:
+    """Return whether a served report must carry the mixed-size reference case.
+
+    It applies to a ``per_reference`` capped FLUX reference listener that serves, and whose
+    binding sends, at least two references (one reference cannot differ in size from another);
+    a ``one_size`` listener refuses mixed sizes, and an uncapped one has no policy.
+    """
+
+    return (
+        policy == "per_reference"
+        and binding_references >= _MIXED_REFERENCE_COUNT
+        and listener.max_pixels_per_reference is not None
+        and listener.reference_evaluation_enabled
+        and listener.reference_hard_limit >= _MIXED_REFERENCE_COUNT
+    )
+
+
+def mixed_reference_sizes(size_multiple: int) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Return the (landscape, portrait) sent sizes of the mixed-size case."""
+
+    unit = math.lcm(size_multiple, FLUX_PIPELINE_SIZE_FLOOR)
+    long_side, short_side = (side * unit for side in _MIXED_REFERENCE_UNITS)
+    return (long_side, short_side), (short_side, long_side)
+
+
+def expected_reference_tensor_sizes(
+    sizes: Sequence[tuple[int, int]],
+) -> list[list[int]]:
+    """Return each reference's own size floored to the pipeline's multiple (no pad, no crop)."""
+
+    floor = FLUX_PIPELINE_SIZE_FLOOR
+    return [[width // floor * floor, height // floor * floor] for width, height in sizes]
+
+
+def _int_pair(value: Any) -> tuple[int, int] | None:
+    if (
+        isinstance(value, list)
+        and len(value) == 2
+        and all(type(side) is int and side > 0 for side in value)
+    ):
+        return value[0], value[1]
+    return None
+
+
+def require_mixed_reference_case(
+    cases: Any, *, size_multiple: int | None, cap: int | None
+) -> Mapping[str, Any]:
+    """Require exactly one well-formed, passing mixed-size reference case; return it.
+
+    Decision 449, fail-closed: a landscape and a portrait reference, each side a multiple of
+    the listener's size multiple and of the pipeline floor, each under the cap, an accepted
+    request with a passing candidate check, and a recorded per-reference tensor size equal to
+    both the floor of the own size and the own size itself (nothing padded or cropped). The
+    tensor sizes are the driver's expectation from the sent sizes; the live tensor shape is
+    checked in the GPU round.
+    """
+
+    if size_multiple is None or size_multiple < 1 or cap is None:
+        raise ValueError("the mixed-size reference case has no listener geometry")
+    found = [
+        case
+        for case in (cases if isinstance(cases, list) else ())
+        if isinstance(case, Mapping) and case.get("case") == MIXED_REFERENCE_CASE
+    ]
+    if len(found) != 1:
+        raise ValueError("it does not carry exactly one mixed-size reference case")
+    case = found[0]
+    raw = case.get("reference_sizes")
+    pairs = [_int_pair(item) for item in raw] if isinstance(raw, list) else []
+    if len(pairs) != 2 or any(pair is None for pair in pairs):
+        raise ValueError("its mixed-size case does not record two reference sizes")
+    sizes = [pair for pair in pairs if pair is not None]
+    if sorted(width > height for width, height in sizes) != [False, True] or any(
+        width == height for width, height in sizes
+    ):
+        raise ValueError("its mixed-size case is not one landscape and one portrait reference")
+    if any(
+        side % size_multiple or side % FLUX_PIPELINE_SIZE_FLOOR
+        for width, height in sizes
+        for side in (width, height)
+    ):
+        raise ValueError("its mixed-size case has a side the pipeline would floor")
+    if any(width * height > cap for width, height in sizes):
+        raise ValueError("its mixed-size case exceeds the listener's reference cap")
+    tensors = expected_reference_tensor_sizes(sizes)
+    if case.get("expected_reference_tensor_sizes") != tensors or tensors != [
+        list(size) for size in sizes
+    ]:
+        raise ValueError("its mixed-size case records a tensor size other than the own size")
+    if (
+        case.get("status") != 200
+        or case.get("reference_count") != 2
+        or case.get("candidate_check_passed") is not True
+        or case.get("size_multiple") != size_multiple
+        or case.get("pipeline_size_floor") != FLUX_PIPELINE_SIZE_FLOOR
+        or case.get("listener_reference_cap") != cap
+    ):
+        raise ValueError("its mixed-size case was not an accepted, checked request")
+    return case
 
 
 def require_loopback_served_transport(
@@ -964,6 +1097,28 @@ def validate_served_report(
     _require_current_files(report, kind)
     _require_current_runtime(report)
     _require_route_identity(report, editor, service_id, binding, test_mode=test_mode)
+    mixed_required = (
+        kind.listener_mode == "micro_batch"
+        and kind != GLOBAL_EDIT_REPORT_KIND
+        and mixed_reference_case_required(
+            binding.reference_size_policy, listener, binding.max_reference_images
+        )
+    )
+    cases = report.get("cases")
+    if mixed_required:
+        try:
+            require_mixed_reference_case(
+                cases,
+                size_multiple=listener.source_size_multiple,
+                cap=listener.max_pixels_per_reference,
+            )
+        except ValueError as error:
+            raise ServedReportError(str(error)) from error
+    elif isinstance(cases, list) and any(
+        isinstance(case, Mapping) and case.get("case") == MIXED_REFERENCE_CASE for case in cases
+    ):
+        # Fail closed: a route that does not qualify mixed sizes does not carry the case.
+        raise ServedReportError("it carries a mixed-size reference case the route does not qualify")
     recorded_listener = report.get("listener")
     if not isinstance(recorded_listener, Mapping):
         raise ServedReportError("it recorded no listener settings")
@@ -1279,6 +1434,7 @@ __all__ = [
     "CAPACITY_ONE_REPORT_SCHEMA_VERSION",
     "CAPACITY_ONE_REPORT_TEST",
     "CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION",
+    "FLUX_PIPELINE_SIZE_FLOOR",
     "GLOBAL_EDIT_IMPLEMENTATION_FILES",
     "GLOBAL_EDIT_REPORT_KIND",
     "GLOBAL_EDIT_REPORT_SCHEMA_VERSION",
@@ -1290,17 +1446,22 @@ __all__ = [
     "MICRO_BATCH_REPORT_SCHEMA_VERSION",
     "MICRO_BATCH_REPORT_TEST",
     "MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION",
+    "MIXED_REFERENCE_CASE",
     "REPORT_NAME",
     "SERVED_REPORT_KINDS",
     "SERVED_RUNTIME_DISTRIBUTIONS",
     "TLS_SERVED_REPORT_KINDS",
     "ServedReportError",
     "ServedReportKind",
+    "expected_reference_tensor_sizes",
     "implementation_files_sha256",
     "implementation_sha256",
     "loopback_served_security_identity",
     "loopback_served_security_report",
+    "mixed_reference_case_required",
+    "mixed_reference_sizes",
     "require_loopback_served_transport",
+    "require_mixed_reference_case",
     "served_package_identity",
     "served_runtime_identity",
     "tls_report_schema_version",

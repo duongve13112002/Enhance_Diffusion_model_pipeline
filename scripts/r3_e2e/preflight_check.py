@@ -60,16 +60,31 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import yaml
 from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, field_validator
 
+from image_correction.call_limits import record_limit
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_capabilities import ClaudeSetupError
+from image_correction.claude_settings import ArmLimits
 from image_correction.concept_pool_contracts import CONCEPT_POOL_CONTRACT_VERSION
 from image_correction.concept_selection_prompts import PARSER_VERSION, RELATIONS
 from image_correction.concept_selection_schema import (
+    CONTEXT_NONE,
+    CONTEXT_SENT,
+    CONTEXT_SENTENCE,
+    CONTEXT_UNAVAILABLE,
+    CONTEXT_UNAVAILABLE_KEYWORD_ONLY,
+    JOB_CAP,
+    MISSING_KEYWORD_ONLY,
+    MISSING_SKIP,
+    ORDER_PLANNER,
+    ORDER_SCORE,
     OUTCOMES,
     PICK_AMBIGUOUS,
     PICKED,
     PICKED_NONE,
     POOL_EMPTY,
+    PROVIDER_CLAUDE,
+    RECORD_VERSION_2,
+    RECORD_VERSION_3,
     ConceptSelectionRecord,
     KeywordRecord,
     StageFailureRecord,
@@ -108,6 +123,8 @@ from image_correction.knowledge_store import (
 )
 from image_correction.paths import ProjectPathError
 from image_correction.references import AssertionStatus, RightsAction, RightsDecision
+from image_correction.route_a_context import ContextFailure, recompute_context
+from image_correction.vlm_provider_ids import stored_provider_id
 
 if TYPE_CHECKING or __package__:
     from .tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
@@ -132,7 +149,12 @@ ACCEPTED_STATUS: Final = "accepted"
 FALLBACK_STATUS: Final = "fallback"
 # Protocol-bound: the Claude verifier provider id (`VerificationSettings.provider_id`). A
 # verifier of this provider is billed through the ledger, so its calls need an attributed count.
-CLAUDE_VERIFIER: Final = "claude-api"
+# Records written before the rename (decision 456) spell it `claude-api`; they are read through
+# `stored_provider_id`, so both spellings name this provider.
+CLAUDE_VERIFIER: Final = PROVIDER_CLAUDE
+# Protocol-bound: the route-A record versions that carry the ordering and context fields (decision
+# 446); version 3 (decision 456) only renames the provider ids.
+CONTEXT_RECORD_VERSIONS: Final = (RECORD_VERSION_2, RECORD_VERSION_3)
 # Protocol-bound: scratch files of the knowledge store copy (SQLite database, WAL, shared memory).
 STORE_DATABASE: Final = "knowledge.sqlite3"
 STORE_BLOBS: Final = "blobs"
@@ -324,12 +346,23 @@ class RouteAProfile:
     label: str
     provider_id: str
     model_id: str
-    arm_role: str
-    window_key: str
+    # Decision 450: the arm values belong to the claude provider; a local profile has none
+    # (``None``) and names the VLM role that served the calls instead.
+    arm_role: str | None
+    window_key: str | None
     prompt_id: str
     prompt_sha256: str
     pick_relations: tuple[str, ...]
-    max_calls_per_job: int
+    # The record's value: the integer cap, or ``unlimited`` for a ``null`` profile cap.
+    max_calls_per_job: int | str
+    # Decision 446: how the profile orders the cap's spend and which sentence it sends.
+    order_policy: str
+    context_mode: str
+    context_max_characters: int
+    missing_context: str
+    pool_concurrency: int
+    reply_excerpt_bytes: int
+    vlm_stage: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -840,11 +873,9 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _plan_original_text(job_dir: Path | None, config: PreflightConfig, original: str) -> str:
-    """The plan case text whose UTF-8 SHA-256 is `original`; no match is a refusal.
-
-    The nearest plan copy is the only one read (a copy of another job above it never rescues a
-    wrong one), and the text is hashed as stored: no Unicode, line-ending or whitespace folding."""
+def _plan_cases(job_dir: Path | None, config: PreflightConfig) -> list[Any]:
+    """The cases of the nearest plan copy (a copy of another job above it never rescues a wrong
+    one)."""
 
     found = (
         None
@@ -861,7 +892,15 @@ def _plan_original_text(job_dir: Path | None, config: PreflightConfig, original:
     cases = body.get("cases") if isinstance(body, Mapping) else None
     if not isinstance(cases, list):
         raise _CheckError("prompt_plan_unbound", reason="plan_shape")
-    for case in cases:
+    return cases
+
+
+def _plan_original_text(job_dir: Path | None, config: PreflightConfig, original: str) -> str:
+    """The plan case text whose UTF-8 SHA-256 is `original`; no match is a refusal.
+
+    The text is hashed as stored: no Unicode, line-ending or whitespace folding."""
+
+    for case in _plan_cases(job_dir, config):
         text = case.get("prompt") if isinstance(case, Mapping) else None
         if not isinstance(text, str):
             raise _CheckError("prompt_plan_unbound", reason="plan_shape")
@@ -872,6 +911,30 @@ def _plan_original_text(job_dir: Path | None, config: PreflightConfig, original:
         if digest == original:
             return text
     raise _CheckError("prompt_plan_unbound", reason="plan_prompt_not_found")
+
+
+def _plan_enhanced_text(
+    job_dir: Path | None, config: PreflightConfig, enhanced: str | None
+) -> str | None:
+    """The plan case `enhanced_prompt` whose SHA-256 is `enhanced`, or None when no artefact the
+    gate reads holds it (the job record keeps only the digest and the length of that prompt)."""
+
+    if enhanced is None:
+        return None
+    try:
+        cases = _plan_cases(job_dir, config)
+    except _CheckError:
+        return None
+    for case in cases:
+        text = case.get("enhanced_prompt") if isinstance(case, Mapping) else None
+        if not isinstance(text, str):
+            continue
+        try:
+            if _sha256_text(text) == enhanced:
+                return text
+        except UnicodeEncodeError:
+            continue
+    return None
 
 
 def _bind_roster_to_trim(
@@ -1084,7 +1147,7 @@ def _checked_block(block: object, where: str) -> Mapping[str, Any]:
             "field_inconsistent", field=f"{where}.calls_ok", calls_ok=ok, dispatched=dispatched
         )
     # The cloud route is the Claude verifier and only that one (`CLAUDE_VERIFIER`).
-    if (route == ROUTE_PRIMARY_CLOUD) != (provider == CLAUDE_VERIFIER):
+    if (route == ROUTE_PRIMARY_CLOUD) != (stored_provider_id(provider) == CLAUDE_VERIFIER):
         raise _CheckError(
             "field_inconsistent", field=f"{where}.route", route=route, provider=provider
         )
@@ -1125,7 +1188,11 @@ def _recorded_identity(
         if env_file is None:
             raise _CheckError("verifier_identity_unrecorded", missing=config.environment_file_name)
         _bind_run_profile(env_file, config, profile)
-        return {"provider": block["provider_id"], "model": block["model_id"]}, block, "job_record"
+        return (
+            {"provider": _current_provider(block["provider_id"]), "model": block["model_id"]},
+            block,
+            "job_record",
+        )
     if arm_file is None:
         raise _CheckError("verifier_identity_unrecorded", missing=config.arm_file_name)
     if env_file is None:
@@ -1140,10 +1207,17 @@ def _recorded_identity(
     if len(roles) != 1:
         raise _CheckError("verifier_identity_unrecorded", roles_found=len(roles))
     recorded = {
-        "provider": _need_type(roles[0], str, "provider"),
+        "provider": _current_provider(_need_type(roles[0], str, "provider")),
         "model": _need_type(roles[0], str, "model"),
     }
     return recorded, None, "arm_file"
+
+
+def _current_provider(recorded: str) -> str:
+    """A recorded provider id read as the current id (a pre-rename record keeps its old spelling
+    on disk); an id the vocabulary does not know stays as written and fails the comparison."""
+
+    return stored_provider_id(recorded) or recorded
 
 
 def _check_cloud_block(
@@ -1299,9 +1373,11 @@ def _route_a_problems(error: ValidationError) -> list[dict[str, str]]:
 def _route_a_profile_differences(block: ConceptSelectionRecord, route: RouteAProfile) -> list[str]:
     recorded = {
         "label": block.label,
-        "provider_id": block.provider_id,
+        # A version 1 or 2 record spells the provider as it was before the rename.
+        "provider_id": _current_provider(block.provider_id),
         "model_id": block.model_id,
         "arm_role": block.arm_role,
+        "vlm_stage": block.vlm_stage,
         "prompt_id": block.prompt_id,
         "prompt_sha256": block.prompt_sha256,
         "pick_relations": tuple(block.pick_relations),
@@ -1315,6 +1391,21 @@ def _route_a_profile_differences(block: ConceptSelectionRecord, route: RouteAPro
         "parser_version": PARSER_VERSION,
         "pool_contract": CONCEPT_POOL_CONTRACT_VERSION,
     }
+    if block.record_version in CONTEXT_RECORD_VERSIONS:
+        names = (
+            "order_policy",
+            "context_mode",
+            "context_max_characters",
+            "missing_context",
+            "pool_concurrency",
+            "reply_excerpt_bytes",
+        )
+        recorded |= {name: getattr(block, name) for name in names}
+        configured |= {name: getattr(route, name) for name in names}
+    elif (route.order_policy, route.context_mode) != (ORDER_PLANNER, CONTEXT_NONE):
+        # A version-1 record ran the planner order with no sentence: it proves nothing for a
+        # profile that orders by score or sends one.
+        recorded["record_version"], configured["record_version"] = "1", RECORD_VERSION_2
     return sorted(name for name in recorded if recorded[name] != configured[name])
 
 
@@ -1331,7 +1422,7 @@ def _check_route_a_calls(
         "keyword_calls": by_keyword,
         "ledger_calls": block.ledger_calls,
     }
-    if dispatched > route.max_calls_per_job:
+    if isinstance(route.max_calls_per_job, int) and dispatched > route.max_calls_per_job:
         raise _CheckError("calls_over_cap", cap=route.max_calls_per_job, **detail)
     ledger = block.ledger_calls
     if ledger is None:
@@ -1410,8 +1501,121 @@ def _is_hash(value: object) -> bool:
     return isinstance(value, str) and HASH_PATTERN.fullmatch(value) is not None
 
 
+def _check_route_a_context(
+    block: ConceptSelectionRecord,
+    route: RouteAProfile,
+    record: Mapping[str, Any],
+    job_dir: Path | None,
+    config: PreflightConfig,
+) -> None:
+    """Record version 2 (decision 446): the cap was spent in the profile's order and each call
+    carried the sentence the profile says, recomputed from the plan's prompt text.
+
+    Version-1 records carry none of this and are checked by the profile equality alone."""
+
+    if block.record_version not in CONTEXT_RECORD_VERSIONS:
+        return
+    texts: dict[str, str] = {}
+    for row in block.keywords:
+        where = {"requirement_id": row.requirement_id, "outcome": row.outcome}
+        context = row.context
+        if context is None:
+            raise _CheckError("field_inconsistent", reason="context_missing", **where)
+        status, called = context.status, row.calls >= 1
+        mismatch = (
+            (route.context_mode == CONTEXT_NONE and status != "not_requested")
+            or (
+                route.context_mode == CONTEXT_SENTENCE
+                and called
+                and status not in (CONTEXT_SENT, CONTEXT_UNAVAILABLE_KEYWORD_ONLY)
+            )
+            or (status == CONTEXT_UNAVAILABLE) != (row.outcome == CONTEXT_UNAVAILABLE)
+            or (status == CONTEXT_UNAVAILABLE and route.missing_context != MISSING_SKIP)
+            or (
+                status == CONTEXT_UNAVAILABLE_KEYWORD_ONLY
+                and route.missing_context != MISSING_KEYWORD_ONLY
+            )
+        )
+        if mismatch:
+            raise _CheckError("context_policy_mismatch", status=status, **where)
+        if called and context.user_text_sha256 is None:
+            raise _CheckError("field_inconsistent", reason="called_row_without_payload", **where)
+        if status != CONTEXT_SENT:
+            continue
+        # The schema made source, offsets and digests present on a sent context.
+        source, start, end = context.source, context.start, context.end
+        span = (context.span_start, context.span_end)
+        if source is None or start is None or end is None or None in span:
+            raise _CheckError("field_inconsistent", reason="sent_context_unlocated", **where)
+        if end - start > route.context_max_characters:
+            raise _CheckError("context_over_limit", limit=route.context_max_characters, **where)
+        original = _need_hash(record, "original_prompt_sha256")
+        prompt = record.get("prompt")
+        enhanced = prompt.get("enhanced_prompt_sha256") if isinstance(prompt, Mapping) else None
+        if context.source_sha256 != (original if source == "original" else enhanced):
+            raise _CheckError("context_source_unbound", source=source, **where)
+        if source in texts:
+            text = texts[source]
+        elif source == "original":
+            text = texts[source] = _plan_original_text(job_dir, config, original)
+        else:
+            held = _plan_enhanced_text(job_dir, config, context.source_sha256)
+            if held is None:
+                # No artefact the gate reads holds the enhanced prompt, so its sentence cannot be
+                # recomputed: a sent sentence of that source is never accepted on its digests alone.
+                raise _CheckError("context_enhanced_unverifiable", **where)
+            text = texts[source] = held
+        # The cut is a pure function of the prompt, the keyword span and the limit.
+        again = recompute_context(
+            {source: text},
+            source,
+            span[0] or 0,
+            span[1] or 0,
+            route.context_max_characters,
+            context.source_sha256,
+        )
+        if isinstance(again, ContextFailure) or (again.start, again.end, again.sha256) != (
+            start,
+            end,
+            context.sha256,
+        ):
+            raise _CheckError("context_text_mismatch", **where)
+    _check_route_a_order(block, route)
+
+
+def _check_route_a_order(block: ConceptSelectionRecord, route: RouteAProfile) -> None:
+    """The ranks are 1..n, follow the profile's order policy, match each pool's top score, and a
+    keyword the cap left out never ranks above one that was called."""
+
+    ranked = [row for row in block.keywords if row.pool_rank is not None]
+    ranks = sorted(row.pool_rank for row in ranked if row.pool_rank is not None)
+    if ranks != list(range(1, len(ranks) + 1)):
+        raise _CheckError("rank_inconsistent", ranks=ranks)
+    position = {row.keyword_id: index for index, row in enumerate(block.keywords)}
+
+    def key(row: KeywordRecord) -> tuple[float, int]:
+        score = row.rank_score if route.order_policy == ORDER_SCORE and row.rank_score else 0.0
+        return (-float(score), position[row.keyword_id])
+
+    ordered = sorted(ranked, key=lambda row: row.pool_rank or 0)
+    if [key(row) for row in ordered] != sorted(key(row) for row in ordered):
+        raise _CheckError("rank_order_mismatch", policy=route.order_policy)
+    for row in ranked:
+        top = max((item.score for item in row.candidates), default=None)
+        if row.rank_score != top:
+            raise _CheckError("rank_score_mismatch", requirement_id=row.requirement_id)
+    capped = [row.pool_rank for row in ranked if row.outcome == JOB_CAP and row.pool_rank]
+    spent = [row.pool_rank for row in ranked if row.calls >= 1 and row.pool_rank]
+    if capped and spent and min(capped) < max(spent):
+        raise _CheckError("cap_spent_out_of_order", capped=sorted(capped), spent=sorted(spent))
+
+
 def check_route_a(
-    job: Mapping[str, Any], kind: str, profile: ProfileView, config: PreflightConfig
+    job: Mapping[str, Any],
+    kind: str,
+    profile: ProfileView,
+    config: PreflightConfig,
+    job_dir: Path | None = None,
 ) -> dict[str, Any]:
     """The route-A block, when the profile declares the stage, is complete and proven.
 
@@ -1449,14 +1653,21 @@ def check_route_a(
     differences = _route_a_profile_differences(block, route)
     if differences:
         raise _CheckError("route_a_profile_mismatch", fields=differences, **detail)
-    arm = profile.arm
-    if arm is None:
-        raise _CheckError("window_mismatch", reason="profile_declares_no_arm", **detail)
-    expected = {"arm_id": arm.arm_id, "window_decision": arm.authorizing_decision}
-    if (block.arm_id, block.window_decision) != (arm.arm_id, arm.authorizing_decision) or (
-        route.window_key != arm.authorizing_decision
+    if route.provider_id == PROVIDER_CLAUDE:
+        arm = profile.arm
+        if arm is None:
+            raise _CheckError("window_mismatch", reason="profile_declares_no_arm", **detail)
+        expected = {"arm_id": arm.arm_id, "window_decision": arm.authorizing_decision}
+        if (block.arm_id, block.window_decision) != (arm.arm_id, arm.authorizing_decision) or (
+            route.window_key != arm.authorizing_decision
+        ):
+            raise _CheckError("window_mismatch", expected=expected, **detail)
+    elif (block.arm_id, block.window_decision, block.arm_role) != (None, None, None) or (
+        route.window_key is not None
     ):
-        raise _CheckError("window_mismatch", expected=expected, **detail)
+        # A local block books no window (decision 450): any arm value is a record from another
+        # provider, never a window to prove.
+        raise _CheckError("window_mismatch", reason="local_provider_names_a_window", **detail)
     detail["window_decision"] = block.window_decision
     accepted = set(config.route_a_accepted_outcomes)
     failed = [
@@ -1468,6 +1679,7 @@ def check_route_a(
         raise _CheckError("route_a_keyword_failed", failed=failed, **detail)
     _check_route_a_calls(block, route, detail)
     _check_route_a_rows(block, route, detail)  # also names the pick-set proof of each row
+    _check_route_a_context(block, route, record, job_dir, config)
     outside = assets_outside_pick(block)
     if outside:
         raise _CheckError(
@@ -1565,7 +1777,7 @@ def evaluate(
         "prompt": lambda: check_prompt(job, config, job_dir),
         "verifier": lambda: check_verifier(job, job_dir, config, profile),
         "arm_window": lambda: check_arm_window(job, resolved_kind, profile),
-        "route_a": lambda: check_route_a(job, resolved_kind, profile, config),
+        "route_a": lambda: check_route_a(job, resolved_kind, profile, config, job_dir),
     }
     for name in CHECKS:
         if resolved_kind == KIND_EDIT and name in config.edit_not_applicable_checks:
@@ -1746,7 +1958,14 @@ def route_a_profile(resolved: Any) -> RouteAProfile | None:
         prompt_id=selection.prompt_id,
         prompt_sha256=selection.prompt_sha256,
         pick_relations=tuple(selection.pick_relations),
-        max_calls_per_job=selection.max_calls_per_job,
+        max_calls_per_job=record_limit(selection.max_calls_per_job),
+        order_policy=selection.order_policy,
+        context_mode=selection.context_mode,
+        context_max_characters=selection.context_max_characters,
+        missing_context=selection.missing_context,
+        pool_concurrency=selection.pool_concurrency,
+        reply_excerpt_bytes=selection.reply_excerpt_bytes,
+        vlm_stage=selection.vlm_stage,
     )
 
 
@@ -1763,7 +1982,7 @@ def arm_view(resolved: Any) -> ArmView | None:
     if not arm.declared:
         return None
     try:
-        manifest = load_arm_job_manifest(resolved.project_paths, arm)
+        manifest = load_arm_job_manifest(resolved.project_paths, arm, ArmLimits.of(claude))
     except (ClaudeSetupError, ProjectPathError, OSError) as error:
         raise ToolError("arm_manifest_unreadable") from error
     if arm.arm_id is None or arm.authorizing_decision is None:  # `declared` implies both

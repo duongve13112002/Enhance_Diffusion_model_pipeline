@@ -121,32 +121,34 @@ class CollectorConfig(StrictModel):
     commons_endpoint: StrictStr
     openverse_endpoint: StrictStr
     user_agent: StrictStr
-    per_concept_limit: StrictInt = Field(ge=1, le=300)
-    total_limit: StrictInt = Field(ge=1, le=300)
-    minimum_total: StrictInt = Field(ge=1, le=300)
-    max_pages_per_query: StrictInt = Field(ge=1, le=100)
+    # Counts and byte budgets below are profile values without a source ceiling (decision 315);
+    # the consistency validator ties them to each other, and the page sizes follow the API.
+    per_concept_limit: StrictInt = Field(ge=1)
+    total_limit: StrictInt = Field(ge=1)
+    minimum_total: StrictInt = Field(ge=1)
+    max_pages_per_query: StrictInt = Field(ge=1)
     # Commons gsrlimit (results per search page).
     page_size: StrictInt = Field(ge=1, le=COMMONS_MAX_PAGE_SIZE)
     # Openverse page_size: the collector is anonymous, so the anonymous limit is the ceiling.
     openverse_page_size: StrictInt = Field(ge=1, le=OPENVERSE_ANONYMOUS_MAX_PAGE_SIZE)
-    max_total_bytes: StrictInt = Field(ge=1, le=600_000_000)  # User-approved storage ceiling.
+    max_total_bytes: StrictInt = Field(ge=1)  # The user-approved storage budget, per profile.
     # Part of max_total_bytes that image admission never uses: the end-of-run report (and review
     # records) must still fit when the images fill the cap. Declared in every profile.
-    report_reserve_bytes: StrictInt = Field(ge=1, le=100_000_000)
+    report_reserve_bytes: StrictInt = Field(ge=1)
     max_bytes: StrictInt = Field(ge=1)
     max_pixels: StrictInt = Field(ge=1)
     max_api_bytes: StrictInt = Field(ge=1)
     # Long side requested from the source API (Commons iiurlwidth/iiurlheight). Commons may
     # round a request up to a pregenerated size (T360589), so the accepted delivered long
     # side has its own ceiling. Both are user storage/quality choices, declared in every profile.
-    rendition_long_side: StrictInt = Field(ge=512, le=2048)
-    rendition_max_long_side: StrictInt = Field(ge=512, le=4096)
+    rendition_long_side: StrictInt = Field(ge=512)
+    rendition_max_long_side: StrictInt = Field(ge=512)
     accepted_licenses: list[StrictStr] = Field(min_length=1)
     request_timeout: StrictFloat = Field(gt=0)
-    retries: StrictInt = Field(ge=0, le=10)
+    retries: StrictInt = Field(ge=0)
     backoff_seconds: StrictFloat = Field(gt=0)
     max_backoff_seconds: StrictFloat = Field(gt=0)
-    requests_per_second: StrictFloat = Field(gt=0, le=1.0)  # PM conservative client ceiling.
+    requests_per_second: StrictFloat = Field(gt=0)  # The client rate this profile chooses.
     max_consecutive_throttles: StrictInt = Field(ge=1)
     output_directory: StrictStr
     # Directory of --metadata-only reports: each run writes one new file inside it (N-6).
@@ -200,10 +202,15 @@ class GeneratorConfig(StrictModel):
 class ReviewConfig(StrictModel):
     model_profile: StrictStr
     batch_size: StrictInt = Field(ge=1)
-    sample_size: StrictInt = Field(ge=1, le=300)
+    sample_size: StrictInt = Field(ge=1)
     sample_seed: StrictInt = Field(ge=0, le=SEED_MAX)
     selection_file: StrictStr
-    max_claude_calls: StrictInt = Field(ge=0, le=60)
+    # Call budgets are profile values (decision 315): this review's own call cap, and the widest
+    # ledger the Claude profile may carry for it (the run is refused when the profile exceeds
+    # either ledger ceiling, so a wider profile cannot spend past the budget approved here).
+    max_claude_calls: StrictInt = Field(ge=0)
+    max_ledger_successful_calls: StrictInt = Field(ge=1)
+    max_ledger_api_errors: StrictInt = Field(ge=0)
     model_id: Literal["claude-haiku-5-5"]
     quarantine_directory: StrictStr
     approved_directory: StrictStr
@@ -219,7 +226,7 @@ class PromptSetConfig(StrictModel):
 class HardCaseConfig(StrictModel):
     classes: list[StrictStr] = Field(min_length=1)
     minimum_requirements: StrictInt = Field(ge=1)
-    references_per_prompt: StrictInt = Field(ge=1, le=300)
+    references_per_prompt: StrictInt = Field(ge=1)
 
     @model_validator(mode="after")
     def valid_classes(self) -> Self:
@@ -257,7 +264,7 @@ class AgentReviewConfig(StrictModel):
     # Holds verdicts-batch-N.json and batch-N.json for N in 1..batch_count (fixed file names).
     directory: StrictStr
     reviewer_label: StrictStr = Field(min_length=1)
-    batch_count: StrictInt = Field(ge=1, le=60)
+    batch_count: StrictInt = Field(ge=1)
     user_decisions_file: StrictStr
     user_decision_id: StrictStr = Field(min_length=1)
     # Leading hex of the images the PM spot-checked as correct (recorded as provenance).

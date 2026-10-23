@@ -41,6 +41,7 @@ from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.call_limits import ledger_ceiling
 from image_correction.config import (
     GEMINI_INLINE_REQUEST_BYTE_LIMIT,
     VLM_DIAGNOSTIC_STAGES,
@@ -108,7 +109,9 @@ from image_correction.verification_contracts import (
     VerificationValidationContext,
 )
 from image_correction.vlm_prompts import ImageManifestEntry
+from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 from image_correction.vlm_runtime import VlmStageRole
+from image_correction.wait_limits import bounded_wait
 
 # Artifact-bound: the SDK release whose request surface this client was checked against.
 VLM_DIAGNOSTIC_RUNTIME_REVISION: Literal["google-genai-2.23.0"] = GEMINI_PLANNER_RUNTIME_REVISION
@@ -1014,7 +1017,7 @@ def provider_error_evidence(error: object, api_key: str) -> dict[str, str | None
 def _http_options(timeout_seconds: float) -> types.HttpOptions:
     # google-genai 2.23.0 maps attempts=1 to tenacity.stop_after_attempt(1).
     return types.HttpOptions(
-        timeout=int(timeout_seconds * 1000),
+        timeout=int(bounded_wait(timeout_seconds) * 1000),
         retry_options=types.HttpRetryOptions(attempts=1),
         client_args={"follow_redirects": False},
         async_client_args={"follow_redirects": False},
@@ -1077,7 +1080,7 @@ class GeminiDiagnosticStageClient:
             limit = ledger.limit_for(GeminiCallRole.DIAGNOSTIC)
         except GeminiCallLedgerError as error:
             raise VlmDiagnosticError("the ledger has no diagnostic role") from error
-        if limit != settings.max_paid_calls:
+        if limit != ledger_ceiling(settings.max_paid_calls):
             raise VlmDiagnosticError("the ledger limit differs from vlm_diagnostic.max_paid_calls")
         self._settings = settings
         self._ledger = ledger
@@ -1497,7 +1500,9 @@ def run_qwen_stage(
     result = DiagnosticStageResult(
         case_id=case_id,
         arm=arm,
-        provider="qwen",
+        # Decision 456: the OpenAI-compatible family is ``local`` whatever model it serves (the
+        # model field names it); the retired ``qwen`` is never written by a new record.
+        provider=PROVIDER_LOCAL,
         model=model,
         stage_role=request.stage_role,
         stage_name=request.stage_name,
@@ -1550,9 +1555,9 @@ class PlannerStageValue:
 
 
 _ARM_EXTRACTION: Mapping[DiagnosticArm, tuple[ExtractionMethod, str]] = {
-    "qwen_thinking_off": (ExtractionMethod.QWEN, "qwen-diagnostic-thinking-off"),
-    "qwen_thinking_on": (ExtractionMethod.QWEN, "qwen-diagnostic-thinking-on"),
-    "gemini_diagnostic": (ExtractionMethod.GEMINI_FLASH_LITE, "gemini-vlm-diagnostic"),
+    "qwen_thinking_off": (ExtractionMethod.LOCAL, "qwen-diagnostic-thinking-off"),
+    "qwen_thinking_on": (ExtractionMethod.LOCAL, "qwen-diagnostic-thinking-on"),
+    "gemini_diagnostic": (ExtractionMethod.GEMINI, "gemini-vlm-diagnostic"),
 }
 
 

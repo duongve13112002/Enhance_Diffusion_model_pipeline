@@ -124,7 +124,7 @@ async def test_a_4096x2430_reference_is_fitted_and_the_report_binds_the_original
     verifier = VisualVerifier(
         ROOT,
         verifier_settings(
-            verifier_provider_id="claude-api",
+            verifier_provider_id="claude",
             verifier_model_id="claude-haiku-5-5",
             verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
         ),
@@ -142,14 +142,14 @@ async def test_a_4096x2430_reference_is_fitted_and_the_report_binds_the_original
                 keyword_id="G3", description="a horse", image=reference, requirement_ids=(ids[0],)
             ),
         ),
-        planner_provider_id="claude-api",
+        planner_provider_id="claude",
         planner_model_id="claude-haiku-5-5",
         allow_cloud=True,
     )
 
     report = await verifier.verify_generation_live(request)
 
-    assert report.provenance.verifier_provider_id == "claude-api"
+    assert report.provenance.verifier_provider_id == "claude"
     transfers = sent_images(fake)
     assert transfers, "the verification call must reach the Claude client"
     largest = max(transfers, key=len)
@@ -195,7 +195,7 @@ async def test_a_refused_claude_transfer_keeps_a_closed_reason_and_no_text_or_by
     error = await refused(ClaudeImageTransferError(f"{MARKER} {image_b64}", code=code))
     assert (error.code, error.reason) == ("claude_request_refused", code)
     assert error.__cause__ is None
-    record = VerifierJobRecord("claude-api", "claude-haiku-5-5", VERIFIER_ROUTE_PRIMARY_CLOUD)
+    record = VerifierJobRecord("claude", "claude-haiku-5-5", VERIFIER_ROUTE_PRIMARY_CLOUD)
     record.failures.append({"request_id": "r-1", "code": error.code, "reason": error.reason or ""})
     dump = json.dumps(record.as_record()) + str(error) + repr(error.args)
     assert MARKER not in dump and image_b64 not in dump
@@ -240,7 +240,7 @@ async def test_the_job_record_lists_each_failed_call_with_its_closed_reason() ->
         async def verify_generation_live(self, request: Any, **_: Any) -> Any:
             raise error
 
-    record = VerifierJobRecord("claude-api", "claude-haiku-5-5", VERIFIER_ROUTE_PRIMARY_CLOUD)
+    record = VerifierJobRecord("claude", "claude-haiku-5-5", VERIFIER_ROUTE_PRIMARY_CLOUD)
     counting = _CountingVerifier(Failing(), record)  # type: ignore[arg-type]
     with pytest.raises(VisualVerifierError):
         request = SimpleNamespace(request_id="req-1")

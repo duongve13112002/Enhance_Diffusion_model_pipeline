@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, Final, cast
 
+from image_correction.wait_limits import bounded_wait
+
 from . import ocr_worker_wire as wire
 from .gpu_lease import (
     GpuLease,
@@ -251,7 +253,7 @@ class WorkerChild:
             self._timed_out.set()
             kill_tree(self.process)
 
-        timer = threading.Timer(seconds, expire)
+        timer = threading.Timer(bounded_wait(seconds), expire)
         timer.daemon = True
         timer.start()
         return timer
@@ -343,7 +345,7 @@ class WorkerChild:
                 }:
                     allocator = int(release["allocator_bytes"])
                     reserved = int(release["reserved_bytes"])
-            self.process.wait(timeout=max(timeout, 1.0))
+            self.process.wait(timeout=bounded_wait(max(timeout, 1.0)))
         except (OcrError, subprocess.TimeoutExpired):
             pass
         finally:

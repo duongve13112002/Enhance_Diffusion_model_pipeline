@@ -29,6 +29,7 @@ from pydantic import (
 
 from image_correction.contracts import Sha256Digest
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam_mask_rle import RunLengthMask
 
 DUMP_SCHEMA: Final = "sam-count-dump/1"
@@ -45,7 +46,9 @@ class DumpError(Exception):
 
 
 class _Rec(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class DumpModel(_Rec):
@@ -256,7 +259,7 @@ def read_dump(path: Path, *, max_bytes: int) -> DumpData:
 
     try:
         with path.open("rb") as handle:
-            data = handle.read(max_bytes + 1)
+            data = read_at_most(handle, max_bytes + 1)
     except OSError as error:
         raise DumpError("the dump could not be read") from error
     if len(data) > max_bytes:

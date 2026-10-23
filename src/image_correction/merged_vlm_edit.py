@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Final, Literal, Self
 
@@ -77,6 +78,7 @@ from image_correction.prompt_enhancement import (
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import QwenClientError
 from image_correction.reference_prompt_compiler import prompt_image_indexes
+from image_correction.reply_failure_evidence import EquivalenceReplyFailure, role_reply_failure
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -131,6 +133,8 @@ class MergedEditRewriteEvidence(BaseModel):
     text). A refused or withdrawn candidate keeps only the digest of what the model wrote and
     the closed reason. ``pending_check`` is internal to the gate and never leaves it.
     ``check_calls`` counts the model calls the check made (omitted while no check ran).
+    ``reply_failure`` says why the equivalence reply was refused (a closed code and a bounded
+    redacted excerpt; omitted otherwise, so every other record keeps its bytes).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -140,6 +144,9 @@ class MergedEditRewriteEvidence(BaseModel):
     prompt_sha256: Sha256Digest | None = None
     check_calls: StrictInt | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
+    )
+    reply_failure: EquivalenceReplyFailure | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
 
@@ -445,6 +452,7 @@ class MergedEditPlanner:
         if pending is None:
             return rewrite
         calls = [0]
+        refusals: list[EquivalenceReplyFailure] = []
         cap = self._service.edit_check_timeout_seconds
 
         def refused(reason: str) -> MergedEditRewrite:
@@ -454,6 +462,7 @@ class MergedEditPlanner:
                     reason=reason,
                     prompt_sha256=pending.text_sha256,
                     check_calls=calls[0],
+                    reply_failure=refusals[0] if refusals else None,
                 ),
                 None,
             )
@@ -463,7 +472,7 @@ class MergedEditPlanner:
             return refused(CANDIDATE_CHECK_DEADLINE)
         try:
             async with self._service.text_session(job_id=job_id, timeout_seconds=cap) as session:
-                outcome = await self._judge(session, pending, ledger, calls)
+                outcome = await self._judge(session, pending, ledger, calls, refusals)
         except PlannerBusyError:
             return refused(CANDIDATE_CHECK_BUSY)
         except TimeoutError:
@@ -501,6 +510,7 @@ class MergedEditPlanner:
         pending: PendingRewrite,
         ledger: RequirementLedger,
         calls: list[int],
+        refusals: list[EquivalenceReplyFailure],
     ) -> EditModelCheck | str:
         """The two calls and the rules between them: the model check record, or a closed reason."""
 
@@ -579,6 +589,19 @@ class MergedEditPlanner:
                 second.content, request, max_response_bytes=limits.max_response_bytes
             )
         except EquivalenceReplyError as error:
+            # The reply text is in hand whichever provider answered; the sent texts are redacted
+            # from the excerpt before the byte cut.
+            # Evidence only: a record that cannot be built never changes the refusal.
+            with suppress(ValueError):
+                refusals.append(
+                    role_reply_failure(
+                        EquivalenceReplyFailure,
+                        error.failure_code,
+                        second.content,
+                        self._service.reply_excerpt_bytes,
+                        (rendered.system_text, rendered.user_text),
+                    )
+                )
             if error.code == "pair_ids":
                 return EQUIVALENCE_PAIRING_INVALID
             return EQUIVALENCE_REPLY_INVALID

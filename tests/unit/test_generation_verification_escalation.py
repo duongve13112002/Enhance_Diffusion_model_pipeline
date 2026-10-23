@@ -131,7 +131,7 @@ UNVERIFIED = FinalResultStatus.NEEDS_REVIEW
 def claude_settings() -> VisualVerifierSettings:
     return VisualVerifierSettings(
         independence_scope="trust_all",
-        verifier_provider_id="claude-api",
+        verifier_provider_id="claude",
         verifier_model_id=CLAUDE_MODEL,
         verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
         protocol="observation_first_v1",
@@ -299,13 +299,13 @@ def test_all_candidates_verify_locally_then_one_claude_call_for_the_top_failing_
     label = escalated.provenance.escalation
     assert (label.trigger, label.local_outcome) == ("per_request", "unverifiable")
     assert label.local_evidence_request_id == candidate_request_id(JOB_ID, 0)
-    assert escalated.provenance.verifier_provider_id == "claude-api"
+    assert escalated.provenance.verifier_provider_id == "claude"
     assert escalated.provenance.verifier_model_id == CLAUDE_MODEL
     # The unescalated candidates keep their local evidence and are never passes.
     for index in (1, 2):
         verification = verdicts[index].verification
         assert verification is not None and verification.provenance.escalation is None
-        assert verification.provenance.verifier_provider_id == "qwen"
+        assert verification.provenance.verifier_provider_id == "local"
     assert verdicts[1].status is UNVERIFIED
     assert verdicts[2].status is FinalResultStatus.NOT_COMPLETED
     assert store.escalation_counts(JOB_ID)["successful_24h"] == 1
@@ -889,7 +889,7 @@ def test_a_failed_claude_verification_keeps_the_local_result(
     assert not any(code.startswith("claude_") for code in verdicts[1].reason_codes)
     first = verdicts[0].verification
     assert first is not None and first.provenance.escalation is None  # Local evidence only.
-    assert first.provenance.verifier_provider_id == "qwen"
+    assert first.provenance.verifier_provider_id == "local"
     assert len(claude.calls) == 1  # No retry, no second candidate: one call per job.
 
 
@@ -1174,7 +1174,7 @@ def _shared_label_material() -> GenerationVerificationProvenance:
 def test_the_ranking_summary_labels_the_escalation(tmp_path: Path) -> None:
     verdict = escalated_verdict(tmp_path)
     summary = verdict_summary(verdict, 1)
-    assert summary["escalation"]["provider_id"] == "claude-api"
+    assert summary["escalation"]["provider_id"] == "claude"
     assert summary["escalation"]["model_id"] == CLAUDE_MODEL
     assert summary["escalation"]["trigger"] == "per_request"
     assert summary["escalation"]["local_outcome"] == "unverifiable"

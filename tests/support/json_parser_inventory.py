@@ -72,6 +72,10 @@ SAFE_MEMBERS = frozenset(
         "yaml.MappingStartEvent",
         "yaml.SequenceStartEvent",
         "yaml.constructor.ConstructorError",
+        # PyYAML 6.0.3 nodes.py: passive composed-node classes the strict loader's call-limit
+        # spelling rule reads (isinstance checks, tag and style); they decode nothing.
+        "yaml.ScalarNode",
+        "yaml.MappingNode",
         "orjson.dumps",
         "orjson.JSONDecodeError",
         "orjson.JSONEncodeError",
@@ -322,6 +326,13 @@ def tree_inventory(filename: str, tree: ast.AST, model_names: set[str]) -> list[
         return {spelling}
 
     def carries_capability(expression: ast.expr) -> bool:
+        # The result of a parser call is data, whatever its spelling (the call text of a
+        # ``yaml.load(...)`` result would otherwise match the ``yaml.*load*`` origin rule below
+        # and read as a parser). The call itself stays a recorded inventory row.
+        if isinstance(expression, ast.Call) and any(
+            capability(origin) for origin in resolve(expression.func)
+        ):
+            return False
         origins = resolve(expression)
         if any(
             capability(origin) or origin.endswith("JSONDecoder") or origin in PARSER_ROOTS

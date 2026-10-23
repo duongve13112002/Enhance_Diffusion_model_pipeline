@@ -397,6 +397,33 @@ def test_handle_rate_limiting_and_user_agent() -> None:
     assert calls[0]["Accept-Encoding"] == "identity"
 
 
+def test_a_retry_count_above_the_old_ceiling_does_not_overflow_the_backoff() -> None:
+    """R3-CONFIG-CLEANUP A4: ``retries`` has no source ceiling, so 2**attempt must not overflow."""
+
+    waits: list[float] = []
+    calls: list[int] = []
+
+    def exchange(url: str, maximum: int, headers: dict[str, str]):
+        calls.append(1)
+        return 503, {}, b""
+
+    cfg = config().collector.model_copy(
+        update={
+            "retries": 1200,
+            "backoff_seconds": 0.001,
+            "max_backoff_seconds": 2.0,
+            "requests_per_second": 1000.0,
+            "max_consecutive_throttles": 5000,
+        }
+    )
+    with pytest.raises(ToolError, match="retries_exhausted"):
+        c.OfficialClient(cfg, exchange=exchange, sleep=waits.append, clock=lambda: 0.0).get(
+            "https://commons.wikimedia.org/w/api.php"
+        )
+    assert len(calls) == 1201
+    assert max(waits) == 2.0 and all(0.0 < wait <= 2.0 for wait in waits)
+
+
 @pytest.mark.parametrize("status", [400, 401, 403, 404])
 def test_no_retry_on_4xx(status: int) -> None:
     calls = []
@@ -552,6 +579,8 @@ OVERRIDES: dict[str, dict[str, Any]] = {
         "model_profile": "configs/reviewer.yaml",
         "batch_size": 5,
         "max_claude_calls": 3,
+        "max_ledger_successful_calls": 30,
+        "max_ledger_api_errors": 10,
         "sample_size": 12,
         "sample_seed": 19,
         "selection_file": "data/private/r3-e2e/other-sample.json",

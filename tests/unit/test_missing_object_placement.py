@@ -196,7 +196,7 @@ def make_ledger(
         original=original,
         enhanced=None,
         payload=payload,
-        extraction_method=ExtractionMethod.QWEN,
+        extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=max_excerpt_units,

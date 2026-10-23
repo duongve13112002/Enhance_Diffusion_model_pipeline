@@ -325,7 +325,7 @@ def produced_ledger(
                 update={
                     "source": item.source.model_copy(
                         update={
-                            "extraction_method": ExtractionMethod.QWEN,
+                            "extraction_method": ExtractionMethod.LOCAL,
                             "provider_id": producers[index % len(producers)],
                         }
                     )

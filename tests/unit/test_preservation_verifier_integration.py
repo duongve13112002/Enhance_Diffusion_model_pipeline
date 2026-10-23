@@ -128,6 +128,7 @@ def make_request(
         global_edit=global_edit,
         outside_support_mode=mode,
         preservation_metric=binding(mode) if metric == "by-mode" else metric,
+        pixel_change_threshold=0,
     )
 
 

@@ -29,7 +29,7 @@ from image_correction.qwen_client import (
     qwen_client_config_from_settings,
 )
 from image_correction.requirement_ledger import (
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -86,7 +86,7 @@ def test_every_planner_consumer_reads_the_same_identity(alias: str) -> None:
     raw["vision"]["model_alias"] = alias
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
     provider, model = configured_planner_identity(resolved)
-    assert (provider, model) == (QWEN_PLANNER_PROVIDER_ID, APPROVED_QWEN_MODEL_ID)
+    assert (provider, model) == (LOCAL_PLANNER_PROVIDER_ID, APPROVED_QWEN_MODEL_ID)
     assert _qwen_descriptor(resolved).model_id == model
     assert _qwen_descriptor(resolved).provider_id == provider
     assert is_configured_planner_model(resolved, model)
@@ -137,7 +137,7 @@ def test_placement_proposal_binds_the_descriptor_id_not_the_wire_alias(
             "max_image_bytes": correction.service.max_image_bytes,
             "max_metadata_bytes": correction.service.max_metadata_bytes,
             "max_image_pixels": correction.service.max_image_pixels,
-            "planner_provider_id": QWEN_PLANNER_PROVIDER_ID,
+            "planner_provider_id": LOCAL_PLANNER_PROVIDER_ID,
             "planner_model_id": APPROVED_QWEN_MODEL_ID,
             "editor_seed": None,
         }
@@ -157,7 +157,7 @@ def test_stored_canonical_id_evidence_is_accepted_and_the_dotted_id_is_refused()
     def attempts(model: str) -> tuple[PlannerAttemptEvidence, ...]:
         return tuple(
             PlannerAttemptEvidence(
-                provider_id=QWEN_PLANNER_PROVIDER_ID,
+                provider_id=LOCAL_PLANNER_PROVIDER_ID,
                 model_id=model,
                 attempt=kind,
                 outcome=PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
@@ -273,7 +273,10 @@ def test_enhancement_deadline_must_cover_every_call() -> None:
         with pytest.raises(ValueError):
             enhancement(**{field: 0.0})
         with pytest.raises(ValueError):
-            enhancement(**{field: 100000.0})
+            enhancement(**{field: float("nan")})
+    # No source ceiling: a deadline far above the former 1800 s limit is a valid choice.
+    wide = enhancement(call_timeout_seconds=100000.0, timeout_seconds=1e18)
+    assert (wide.call_timeout_seconds, wide.timeout_seconds) == (100000.0, 1e18)
 
 
 def test_verify_caller_supplied_requires_caller_supplied_mode() -> None:

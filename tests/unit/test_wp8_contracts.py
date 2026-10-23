@@ -94,6 +94,16 @@ def _block_c2(raw: dict[str, Any]) -> None:
     }
 
 
+def test_phase_caps_have_no_source_ceiling_and_refuse_negative_or_non_integer_values() -> None:
+    """R3-CONFIG-CLEANUP A4 (decision 315): the former 1000 per-phase ceiling is gone."""
+
+    wide = settings_with(_set("budget.phase_caps.sdxl.initial", 5_000))
+    assert wide.budget.phase_caps[EditorFamily.SDXL][GenerationPhase.INITIAL] == 5_000
+    for bad in (-1, True, 1.5, "3"):
+        with pytest.raises(ValueError):
+            settings_with(_set("budget.phase_caps.sdxl.initial", bad))
+
+
 def test_tool_thresholds_are_profile_values() -> None:
     settings = settings_with(
         lambda raw: (
@@ -380,10 +390,12 @@ def test_include_mode_needs_decision_131_and_a_base_route() -> None:
 def test_local_http_timeout_is_consumed_and_bounded() -> None:
     settings = settings_with(_set("resources.local_http_timeout_seconds", 2.5))
     assert settings.resources.local_http_timeout_seconds == 2.5
-    with pytest.raises(WP8ContractError, match="settings are invalid"):
-        settings_with(_set("resources.local_http_timeout_seconds", 60.5))
-    with pytest.raises(WP8ContractError, match="settings are invalid"):
-        settings_with(_set("resources.local_http_timeout_seconds", 0.0))
+    # No source ceiling: a value above the former 60 s limit is a valid deployment choice.
+    wide = settings_with(_set("resources.local_http_timeout_seconds", 60.5))
+    assert wide.resources.local_http_timeout_seconds == 60.5
+    for refused in (0.0, float("nan"), float("inf")):
+        with pytest.raises(WP8ContractError, match="settings are invalid"):
+            settings_with(_set("resources.local_http_timeout_seconds", refused))
 
 
 def test_non_default_dilation_and_budget_overrides_change_the_sheet(suite: EvaluationSuite) -> None:
@@ -494,7 +506,7 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("generations-2", _set("generation.quality_generations_per_row", 2)),
     ("two-heavy-models", _set("resources.max_resident_heavy_models", 2)),
     ("poll-above-wait", _set("resources.resource_poll_interval_seconds", 301.0)),
-    ("probe-timeout-61", _set("resources.resource_probe_timeout_seconds", 61.0)),
+    ("probe-timeout-nan", _set("resources.resource_probe_timeout_seconds", float("nan"))),
     ("run-root-outside-runs", _set("paths.run_root", "outputs/wp8/{run_id}")),
     ("run-root-no-template", _set("paths.run_root", "runs/r2-editor-comparison/fixed")),
     ("run-root-traversal", _set("paths.run_root", "runs/../{run_id}")),
@@ -553,7 +565,7 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
             {"initial": 0, "placement": 0, "diagnostic": 0, "cancel_probe": 0, "dilation": 0},
         ),
     ),
-    ("local-http-timeout-61", _set("resources.local_http_timeout_seconds", 61.0)),
+    ("local-http-timeout-inf", _set("resources.local_http_timeout_seconds", float("inf"))),
     ("duplicate-case", _set("suite.case_ids.1", "C01")),
     ("w-not-included", _set("suite.reference_variant_case_ids", ["C01", "C15"])),
     ("cloud-supplement", _set("suite.supplement_policy.allow_cloud", True)),
@@ -1055,7 +1067,7 @@ def test_watchdog_evidence_accepts_frozen_triggered_and_calibrating_forms() -> N
         ),
         ({"baseline_sha256": None}, "frozen baseline"),
         ({"baseline_status": "calibrating"}, "frozen baseline"),
-        ({"step_slowdown_factor": float("inf")}, "finite and above 1"),
+        ({"step_slowdown_factor": float("inf")}, "finite"),  # refused by the model config first
         ({"step_slowdown_factor": 1.0}, "finite and above 1"),
         ({"steps_completed": 31}, "exceed"),
         ({"elapsed_seconds": float("nan")}, "finite"),
@@ -1107,7 +1119,7 @@ def release(**update: Any) -> dict[str, Any]:
         ({"gpu_used_delta_mib": None}, "exactly when devices"),
         ({"devices": [0, 0]}, "unique"),
         ({"waited_seconds": float("inf")}, "finite"),
-        ({"devices": [1024]}, "devices"),
+        ({"devices": [-1]}, "devices"),
     ],
     ids=[
         "ack-without-cancel",
@@ -1116,7 +1128,7 @@ def release(**update: Any) -> dict[str, Any]:
         "device-without-delta",
         "duplicate-device",
         "infinite-wait",
-        "device-out-of-range",
+        "negative-device",
     ],
 )
 def test_release_evidence_refuses_contradictions(update: dict[str, Any], message: str) -> None:
@@ -1128,3 +1140,15 @@ def test_release_evidence_refuses_contradictions(update: dict[str, Any], message
     )
     with pytest.raises(ValueError, match=message):
         ReleaseEvidence.model_validate(release(**update))
+
+
+def test_release_evidence_takes_any_non_negative_device_index_from_the_local_probe() -> None:
+    # The index comes from the local NVIDIA inventory (``InventoryProbe``), not from another
+    # service, so the record keeps no index ceiling; the integrity check is the producer's:
+    # ``verify_release`` refuses a device set that differs from the probed one.
+    for index in (0, 1_023, 1_024, 10**6):
+        assert ReleaseEvidence.model_validate(release(devices=[index])).devices == (index,)
+    many = list(range(65))
+    assert ReleaseEvidence.model_validate(release(devices=many)).devices == tuple(many)
+    with pytest.raises(ValueError, match="devices"):
+        ReleaseEvidence.model_validate(release(devices=[True]))

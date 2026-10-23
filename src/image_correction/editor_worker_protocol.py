@@ -11,6 +11,7 @@ from typing import Any, BinaryIO
 from pydantic import ValidationError
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.wait_limits import UINT32_MAX
 
 from .auto_reference_access import explicit_bytes
 from .editor_contracts import EditorResult, EditRequest
@@ -21,7 +22,8 @@ from .sam3_worker_protocol import (
 )
 
 PROTOCOL_VERSION = "editor-worker-1"
-MAX_FRAME_BYTES = 512 * 1024 * 1024
+# Protocol-bound: the u32 length prefix (``!I``); the profile chooses the actual frame limit.
+MAX_FRAME_BYTES = UINT32_MAX
 MAX_BATCH_ITEMS = 8
 MAX_GENERATION = 2**63 - 1
 RESULT_FRAME_ENVELOPE_BYTES = 4 * 1024

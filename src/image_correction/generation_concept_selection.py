@@ -23,22 +23,19 @@ produces a reference on its own and never raises into the pipeline.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
+from image_correction.call_limits import admits, record_limit
 from image_correction.claude_arm_manifest import ArmJobManifest
 from image_correction.claude_call_ledger import ClaudeLedgerError
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_client import ClaudeStageRequest
-from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
-from image_correction.claude_settings import (
-    CLAUDE_CONCEPT_SELECT_ROLE,
-    CLAUDE_PRIMARY_VLM_TRIGGER,
-    CLAUDE_PROVIDER_ID,
-)
+from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.concept_pool_client import ConceptPoolClientError, KnowledgeConceptPoolClient
 from image_correction.concept_pool_contracts import (
     CONCEPT_POOL_CONTRACT_VERSION,
@@ -60,14 +57,23 @@ from image_correction.concept_selection_schema import (
     CLAUDE_REFUSAL,
     CLAUDE_TIMEOUT,
     CLOUD_NOT_ALLOWED,
+    CONTEXT_NONE,
+    CONTEXT_NOT_REQUESTED,
+    CONTEXT_SENT,
+    CONTEXT_UNAVAILABLE,
+    CONTEXT_UNAVAILABLE_KEYWORD_ONLY,
+    CURRENT_RECORD_VERSION,
     EVIDENCE_CLASS,
+    EVIDENCE_CLASS_LOCAL,
     JOB_CAP,
     JOB_NOT_REGISTERED,
     LEDGER_REFUSED,
     MAX_RECORD_TEXT,
+    MISSING_SKIP,
     MODEL_UNVERIFIED,
     NO_REFERENCE_BOUND,
     NOT_ATTEMPTED,
+    ORDER_SCORE,
     OUTCOMES,
     PICK_AMBIGUOUS,
     PICKED,
@@ -76,8 +82,12 @@ from image_correction.concept_selection_schema import (
     POOL_FAILED,
     POOL_TOO_LARGE,
     POOL_UNAVAILABLE,
+    PROVIDER_ERROR,
+    PROVIDER_TIMEOUT,
     REPLY_INVALID,
+    REPLY_UNCLASSIFIED,
     RESUMED_JOB,
+    ROUTE_LOCAL,
     ROUTE_PRIMARY_CLOUD,
     SETUP_REFUSED,
     STAGE_ERROR,
@@ -86,26 +96,50 @@ from image_correction.concept_selection_schema import (
     USD_BUDGET_EXHAUSTED,
     WINDOW_EXHAUSTED,
 )
+from image_correction.contracts import CONCEPT_SELECTION_REPAIR_CALLS
+from image_correction.prompt_segments import PromptSegment
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
-from image_correction.resources import run_non_abandonable_thread
+from image_correction.route_a_context import (
+    NO_SOURCE_TEXT,
+    ContextFailure,
+    KeywordContext,
+    cut_context,
+    segments_of,
+)
 from image_correction.route_a_evidence import RouteAPick
+from image_correction.route_a_provider import (
+    ClaudeSelectionProvider,
+    SelectionProvider,
+    SelectionRequest,
+    SelectionSetupError,
+)
+from image_correction.route_a_reply_capture import CREDENTIAL_IN_REPLY, ReplyCapture
+from image_correction.route_a_reply_failure import reply_failure_row
 from image_correction.secrets import SecretLoadError
 
 if TYPE_CHECKING:
     from image_correction.config import GenerationConceptSelectionSettings
     from image_correction.generation_references import GenerationKeyword, GenerationReferenceBundle
 
-# Protocol-bound: the ledger call-id prefix (one call per job and keyword; no repair exists).
-_CALL_PREFIX: Final = "claude-concept-select"
-# Protocol-bound: the manifest job mode of a generation job.
-_ARM_GENERATION_MODE: Final = "generate"
+# Protocol-bound detail of a keyword that took no call because the provider's session (a leased VLM
+# server) could not be opened.
+SESSION_FAILED: Final = "provider_session_failed"
 
 _LEDGER_REFUSALS: Final = {
     PlannerEscalationFailureCode.BUDGET_EXHAUSTED: BUDGET_EXHAUSTED,
     PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED: USD_BUDGET_EXHAUSTED,
     PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED: WINDOW_EXHAUSTED,
 }
+
+
+@dataclass(frozen=True, slots=True)
+class PromptSources:
+    """The prompt texts the keywords were extracted from, keyed by keyword source (``original``,
+    ``caller_enhanced``), with the digest the keyword set recorded for each (``None``: none)."""
+
+    texts: Mapping[str, str]
+    sha256: Mapping[str, str | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +196,13 @@ class KeywordSelectionRecord:
     # Sorted, unique asset ids of the references that entered the bundle for the keyword; empty
     # unless the pick was bound (R3-PREFLIGHT-WIRE proves they lie inside the pick).
     bound_assets: list[str] = field(default_factory=list)
+    # Decision 446 (record version 2): the keyword's place in the spend order (1 = first; None
+    # without a usable pool), its pool's top score, and which text its call carried.
+    pool_rank: int | None = None
+    rank_score: float | None = None
+    context: dict[str, Any] = field(default_factory=lambda: {"status": CONTEXT_NOT_REQUESTED})
+    # Why a ``reply_invalid`` row was invalid: a closed code and a bounded redacted excerpt.
+    reply_failure: dict[str, Any] | None = None
 
     def as_record(self) -> dict[str, Any]:
         row: dict[str, Any] = {
@@ -180,9 +221,14 @@ class KeywordSelectionRecord:
             "bound_records": list(self.bound_records),
             "reference_outcomes": dict(self.reference_outcomes),
             "bound_assets": sorted(set(self.bound_assets)),
+            "pool_rank": self.pool_rank,
+            "rank_score": self.rank_score,
+            "context": dict(self.context),
         }
         if self.detail is not None:
             row["detail"] = self.detail
+        if self.reply_failure is not None:
+            row["reply_failure"] = dict(self.reply_failure)
         return row
 
 
@@ -198,13 +244,23 @@ class ConceptSelectionJobRecord:
     label: str
     provider_id: str
     model_id: str
-    arm_id: str
-    window_decision: str
-    arm_role: str
+    # The window of a metered provider (``None``: an unmetered provider has no arm).
+    arm_id: str | None
+    window_decision: str | None
+    arm_role: str | None
     prompt_id: str
     prompt_sha256: str
     pick_relations: tuple[str, ...]
-    max_calls_per_job: int
+    # ``None``: the profile's per-job cap is ``null`` (no cap; every call is still counted).
+    max_calls_per_job: int | None
+    order_policy: str
+    context_mode: str
+    context_max_characters: int
+    missing_context: str
+    pool_concurrency: int
+    reply_excerpt_bytes: int
+    # The VLM role a ``local`` provider served the calls through (``None`` on Claude).
+    vlm_stage: str | None = None
     calls_dispatched: int = 0
     calls_ok: int = 0
     ledger_calls: int | None = None
@@ -218,11 +274,12 @@ class ConceptSelectionJobRecord:
         return None
 
     def as_record(self) -> dict[str, Any]:
+        local = self.vlm_stage is not None
         record: dict[str, Any] = {
             "label": self.label,
-            "evidence_class": EVIDENCE_CLASS,
+            "evidence_class": EVIDENCE_CLASS_LOCAL if local else EVIDENCE_CLASS,
             "qwen_2b_evidence": False,
-            "route": ROUTE_PRIMARY_CLOUD,
+            "route": ROUTE_LOCAL if local else ROUTE_PRIMARY_CLOUD,
             "provider_id": self.provider_id,
             "model_id": self.model_id,
             "arm_id": self.arm_id,
@@ -233,69 +290,95 @@ class ConceptSelectionJobRecord:
             "parser_version": PARSER_VERSION,
             "pick_relations": list(self.pick_relations),
             "pool_contract": CONCEPT_POOL_CONTRACT_VERSION,
-            "max_calls_per_job": self.max_calls_per_job,
+            "max_calls_per_job": record_limit(self.max_calls_per_job),
             "calls_dispatched": self.calls_dispatched,
             "calls_ok": self.calls_ok,
             "ledger_calls": self.ledger_calls,
             "keywords": [item.as_record() for item in self.keywords],
+            "record_version": CURRENT_RECORD_VERSION,
+            "order_policy": self.order_policy,
+            "context_mode": self.context_mode,
+            "context_max_characters": self.context_max_characters,
+            "missing_context": self.missing_context,
+            "pool_concurrency": self.pool_concurrency,
+            "reply_excerpt_bytes": self.reply_excerpt_bytes,
         }
+        if local:
+            # Only a local record names its role; the Claude record keeps run 439's exact keys.
+            record["vlm_stage"] = self.vlm_stage
         if self.refusal is not None:
             record["refusal"] = self.refusal
         return record
 
 
 class ConceptSelectionStage:
-    """The route-A stage of one deployment: pool client, arm controller, manifest and prompt."""
+    """The route-A stage of one deployment: pool client, provider and prompt.
+
+    The provider (decision 450) is the profile's choice: pass ``provider`` directly, or the Claude
+    ``controller`` and ``manifest`` of the metered arm (the pre-seam call, kept for run 439).
+    """
 
     def __init__(
         self,
         *,
         settings: GenerationConceptSelectionSettings,
-        controller: ClaudeEscalationController,
-        manifest: ArmJobManifest,
         pool_client: Callable[[], KnowledgeConceptPoolClient],
+        provider: SelectionProvider | None = None,
+        controller: ClaudeEscalationController | None = None,
+        manifest: ArmJobManifest | None = None,
     ) -> None:
-        if not controller.allows(CLAUDE_CONCEPT_SELECT_ROLE):
-            raise ClaudeSetupError("the route-A concept pick is not enabled by the Claude profile")
-        arm = controller.arm_admission()
-        if (
-            manifest.authorizing_decision != arm.authorizing_decision
-            or settings.window_key != arm.authorizing_decision
-            or settings.arm_role != CLAUDE_CONCEPT_SELECT_ROLE
-            or settings.provider_id != CLAUDE_PROVIDER_ID
-            or settings.model_id != controller.model_id
-        ):
-            raise ClaudeSetupError("the route-A settings name another window, role or model")
-        if settings.repair_attempts != 0:
+        if provider is None:
+            if controller is None or manifest is None:
+                raise ClaudeSetupError("the route-A stage needs a provider")
+            provider = ClaudeSelectionProvider(
+                settings=settings, controller=controller, manifest=manifest
+            )
+        elif controller is not None or manifest is not None:
+            raise ClaudeSetupError("the route-A stage takes a provider or an arm, not both")
+        if settings.provider_id != provider.provider_id or settings.model_id != provider.model_id:
+            raise ClaudeSetupError("the route-A settings name another provider or model")
+        if settings.repair_attempts != CONCEPT_SELECTION_REPAIR_CALLS:
             # Capability-bound: the stage has no repair call, so a value above 0 would be ignored.
             raise ClaudeSetupError("the route-A stage implements no repair call")
         self._prompt, self._pick_relations = resolve_prompt(
             settings.prompt_id, settings.prompt_sha256, settings.pick_relations
         )
         self._settings = settings
-        self._controller = controller
-        self._manifest = manifest
-        self._arm_id = arm.arm_id
-        self._decision = arm.authorizing_decision
+        self._provider = provider
         self._pool_client = pool_client
 
     @property
     def prompt(self) -> SelectionPrompt:
         return self._prompt
 
+    async def close(self) -> None:
+        """Drain the provider's cancellation cleanup (a leased VLM server); a no-op for Claude."""
+
+        closer = getattr(self._provider, "close", None)
+        if closer is not None:
+            await closer()
+
     def new_record(self) -> ConceptSelectionJobRecord:
         settings = self._settings
+        arm = self._provider.arm
         return ConceptSelectionJobRecord(
             label=settings.label,
             provider_id=settings.provider_id,
             model_id=settings.model_id,
-            arm_id=self._arm_id,
-            window_decision=self._decision,
-            arm_role=settings.arm_role,
+            arm_id=None if arm is None else arm.arm_id,
+            window_decision=None if arm is None else arm.window_decision,
+            arm_role=None if arm is None else arm.arm_role,
+            vlm_stage=self._provider.vlm_stage,
             prompt_id=self._prompt.prompt_id,
             prompt_sha256=self._prompt.sha256,
             pick_relations=self._pick_relations,
             max_calls_per_job=settings.max_calls_per_job,
+            order_policy=settings.order_policy,
+            context_mode=settings.context_mode,
+            context_max_characters=settings.context_max_characters,
+            missing_context=settings.missing_context,
+            pool_concurrency=settings.pool_concurrency,
+            reply_excerpt_bytes=settings.reply_excerpt_bytes,
         )
 
     async def select(
@@ -306,17 +389,20 @@ class ConceptSelectionStage:
         original_prompt_sha256: str,
         keywords: Sequence[GenerationKeyword],
         record: ConceptSelectionJobRecord,
+        sources: PromptSources | None = None,
     ) -> ConceptSelection:
-        """The picks of one job's requested keywords; never raises, always leaves ``record``."""
+        """The picks of one job's requested keywords; never raises, always leaves ``record``.
+
+        Every keyword's pool is fetched first (retrieval only, no paid call, at most
+        ``pool_concurrency`` at a time); the keywords with a usable pool are then ranked by the
+        profile's ``order_policy`` and the cap is spent from the top. ``sources`` are the prompt
+        texts the keywords came from, needed only by ``context_mode: keyword_sentence``.
+        """
 
         picks: dict[str, ConceptPick] = {}
-        refusal: str | None = None
-        if allow_cloud is not True:
-            refusal = CLOUD_NOT_ALLOWED
-        elif not self._manifest.admits(
-            mode=_ARM_GENERATION_MODE, original_sha256=original_prompt_sha256
-        ):
-            refusal = JOB_NOT_REGISTERED
+        refusal = self._provider.admission_refusal(
+            allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256
+        )
         if refusal is not None:
             # Before any pool request, ledger access or transport: nothing is reserved or sent.
             return self._refuse(record, keywords, refusal)
@@ -330,19 +416,37 @@ class ConceptSelectionStage:
             record.ledger_calls = existing
             return ConceptSelection({})
         try:
+            rows = []
             for keyword in keywords:
                 row = KeywordSelectionRecord(
                     keyword.keyword_id, keyword.requirement_id, keyword.query
                 )
                 record.keywords.append(row)
-                try:
-                    pick = await self._select_keyword(job_id, keyword, row, record)
-                except Exception:
-                    # A bug or an unforeseen failure of one keyword never reaches the pipeline.
-                    row.outcome = STAGE_ERROR
-                    pick = None
-                if pick is not None:
-                    picks[keyword.requirement_id] = pick
+                rows.append((keyword, row))
+            pools = await self._fetch_pools(job_id, rows)
+            segments: dict[str, tuple[PromptSegment, ...] | ContextFailure] = {}
+            order = self._spend_order(rows, pools)
+            # One provider session holds the calls of the job together (a leased VLM server is
+            # started once and released when they end; the Claude provider holds nothing). A job
+            # with nothing to call opens none.
+            async with AsyncExitStack() as stack:
+                opened = await self._open_session(stack, bool(order))
+                for index, pool in order:
+                    keyword, row = rows[index]
+                    if not opened:
+                        row.outcome, row.detail = SETUP_REFUSED, SESSION_FAILED
+                        continue
+                    try:
+                        pick = await self._select_keyword(
+                            job_id, keyword, row, record, pool, sources, segments
+                        )
+                    except Exception:
+                        # A bug or an unforeseen failure of one keyword never reaches the
+                        # pipeline.
+                        row.outcome = STAGE_ERROR
+                        pick = None
+                    if pick is not None:
+                        picks[keyword.requirement_id] = pick
         except BaseException:
             # An overrun, a job cancel or an unforeseen failure drops every pick (the pipeline
             # retrieves without any), so no row may still claim one.
@@ -366,18 +470,102 @@ class ConceptSelectionStage:
         return ConceptSelection({})
 
     async def _reservations(self, job_id: str) -> int | None:
-        """The ledger's count of the job's route-A reservations (``None``: unreadable)."""
+        """The provider's count of the job's route-A calls: the ledger's reservations for the
+        metered arm, the provider's own tally otherwise (``None``: unreadable)."""
 
+        return await self._provider.reservations(job_id)
+
+    async def _open_session(self, stack: AsyncExitStack, needed: bool) -> bool:
+        """Open the provider session on ``stack``; ``False`` when it cannot be opened (the keywords
+        then end ``setup_refused`` with no call; a cancel still propagates)."""
+
+        if not needed:
+            return True
         try:
-            return int(
-                await run_non_abandonable_thread(
-                    self._controller.ledger.escalation_role_reservations,
-                    job_id,
-                    CLAUDE_CONCEPT_SELECT_ROLE,
-                )
+            await stack.enter_async_context(
+                self._provider.session(float(self._settings.stage_seconds))
             )
         except Exception:
-            return None
+            return False
+        return True
+
+    async def _fetch_pools(
+        self, job_id: str, rows: Sequence[tuple[GenerationKeyword, KeywordSelectionRecord]]
+    ) -> list[ConceptPoolResponse | None]:
+        """Every keyword's pool, in keyword order; a row with no usable pool already says why.
+
+        A usable pool's candidates, digest and top score are recorded on its row here, so a keyword
+        the cap leaves out still shows the pool it was ranked by.
+        """
+
+        gate = asyncio.Semaphore(self._settings.pool_concurrency)
+
+        async def fetch(keyword: GenerationKeyword, row: KeywordSelectionRecord) -> Any:
+            async with gate:
+                try:
+                    return await self._pool(job_id, keyword, row)
+                except Exception:
+                    row.outcome = STAGE_ERROR
+                    return None
+
+        pools = list(await asyncio.gather(*(fetch(keyword, row) for keyword, row in rows)))
+        for (_, row), pool in zip(rows, pools, strict=True):
+            if pool is None:
+                continue
+            row.pool_sha256 = pool.pool_sha256
+            row.restoration = pool.restoration
+            row.rank_score = max(item.score for item in pool.pool)
+            row.candidates = [
+                {
+                    "wire_id": wire,
+                    "concept_id": item.concept_id,
+                    "name": item.name,
+                    "score": item.score,
+                    "asset_ids": [],
+                }
+                for wire, item in zip(wire_ids(len(pool.pool)), pool.pool, strict=True)
+            ]
+        return pools
+
+    def _spend_order(
+        self,
+        rows: Sequence[tuple[GenerationKeyword, KeywordSelectionRecord]],
+        pools: Sequence[ConceptPoolResponse | None],
+    ) -> list[tuple[int, ConceptPoolResponse]]:
+        """The keywords with a usable pool in the order the cap is spent, ranked 1..n on the rows.
+
+        ``planner_order`` keeps the keyword order; ``score_desc`` sorts by the pool's top score,
+        descending, with the keyword order breaking ties (so the order is total and stable).
+        """
+
+        usable = [(index, pool) for index, pool in enumerate(pools) if pool is not None]
+        if self._settings.order_policy == ORDER_SCORE:
+            usable.sort(key=lambda item: (-_top_score(rows[item[0]][1]), item[0]))
+        for rank, (index, _) in enumerate(usable, start=1):
+            rows[index][1].pool_rank = rank
+        return usable
+
+    def _context(
+        self,
+        keyword: GenerationKeyword,
+        sources: PromptSources | None,
+        segments: dict[str, tuple[PromptSegment, ...] | ContextFailure],
+    ) -> tuple[KeywordContext, str] | ContextFailure:
+        """The keyword's sentence cut from the prompt it came from, with the digest of that prompt
+        (``context_mode`` keyword_sentence)."""
+
+        texts = {} if sources is None else sources.texts
+        digests = {} if sources is None else sources.sha256
+        text, digest = texts.get(keyword.source), digests.get(keyword.source)
+        if keyword.source not in segments:
+            segments[keyword.source] = segments_of(text, digest)
+        held = segments[keyword.source]
+        if isinstance(held, ContextFailure):
+            return held
+        if text is None or digest is None:
+            return ContextFailure(NO_SOURCE_TEXT)
+        cut = cut_context(text, held, keyword.source_span, self._settings.context_max_characters)
+        return cut if isinstance(cut, ContextFailure) else (cut, digest)
 
     async def _select_keyword(
         self,
@@ -385,34 +573,55 @@ class ConceptSelectionStage:
         keyword: GenerationKeyword,
         row: KeywordSelectionRecord,
         record: ConceptSelectionJobRecord,
+        pool: ConceptPoolResponse,
+        sources: PromptSources | None,
+        segments: dict[str, tuple[PromptSegment, ...] | ContextFailure],
     ) -> ConceptPick | None:
         settings = self._settings
-        if record.calls_dispatched >= settings.max_calls_per_job:
+        if not admits(record.calls_dispatched + 1, settings.max_calls_per_job):
             row.outcome = JOB_CAP
             return None
-        pool = await self._pool(job_id, keyword, row)
-        if pool is None:
-            return None
+        context_text: str | None = None
+        if settings.context_mode != CONTEXT_NONE:
+            cut = self._context(keyword, sources, segments)
+            if not isinstance(cut, ContextFailure):
+                sentence, source_sha256 = cut
+                context_text = sentence.text
+                row.context = {
+                    "status": CONTEXT_SENT,
+                    "source": keyword.source,
+                    "start": sentence.start,
+                    "end": sentence.end,
+                    "span_start": sentence.span_start,
+                    "span_end": sentence.span_end,
+                    "sha256": sentence.sha256,
+                    "source_sha256": source_sha256,
+                }
+            elif settings.missing_context == MISSING_SKIP:
+                # The profile makes the sentence a precondition: no call, no cap spent.
+                row.outcome, row.detail = CONTEXT_UNAVAILABLE, cut.code
+                row.context = {"status": CONTEXT_UNAVAILABLE, "reason": cut.code}
+                return None
+            else:
+                row.context = {"status": CONTEXT_UNAVAILABLE_KEYWORD_ONLY, "reason": cut.code}
         ids = wire_ids(len(pool.pool))
         wire_to_concept = dict(zip(ids, pool.pool, strict=True))
-        row.pool_sha256 = pool.pool_sha256
-        row.restoration = pool.restoration
-        row.candidates = [
-            {
-                "wire_id": wire,
-                "concept_id": item.concept_id,
-                "name": item.name,
-                "score": item.score,
-                "asset_ids": [],
-            }
-            for wire, item in wire_to_concept.items()
-        ]
         user_text = selection_user_text(
             keyword.query,
             pool.restored_text,
             [(wire, item.name, item.description) for wire, item in wire_to_concept.items()],
+            context_text,
         )
-        reply = await self._call(job_id, keyword, row, record, ids, user_text)
+        row.context["user_text_sha256"] = hashlib.sha256(user_text.encode("utf-8")).hexdigest()
+        # What a reply must not echo back into the evidence: the instructions and the payload.
+        echo = [self._prompt.system, user_text]
+        if context_text:
+            # Whatever its length: a sentence equal to the query is redacted like a longer one.
+            echo.append(context_text)
+        reply = await self._call(job_id, keyword, row, record, ids, user_text, echo)
+        if row.calls == 0:
+            # Nothing was sent (a setup refusal before the call): no payload is claimed.
+            row.context.pop("user_text_sha256", None)
         if reply is None:
             return None
         row.reading = reply.reason
@@ -476,46 +685,66 @@ class ConceptSelectionStage:
         record: ConceptSelectionJobRecord,
         ids: Sequence[str],
         user_text: str,
+        echo: Sequence[str],
     ) -> ParsedReply | None:
         settings = self._settings
         prompt = self._prompt
         max_reason = settings.max_reason_characters
         pick_relations = self._pick_relations
+        # The parser code of the dispatcher's own parse (the client only sees a ValueError).
+        rejected: list[str | None] = []
 
         def validated(payload: Mapping[str, Any]) -> ParsedReply:
-            parsed = prompt.parse(
+            parsed, code = prompt.parse_with_code(
                 json.dumps(payload, ensure_ascii=False), ids, max_reason, pick_relations
             )
             if parsed is None:
+                rejected.append(code)
                 raise ValueError("the reply is not a valid selection")
             return parsed
+
+        def note_failure(code: str | None, text: str | None) -> None:
+            # Only the reply the capture wrapper read and found free of the configured key is
+            # stored: a reply that held the key (the client's own check misses escaped forms), or
+            # one the wrapper never saw, leaves no text.
+            if seen.code == CREDENTIAL_IN_REPLY:
+                code, text = CREDENTIAL_IN_REPLY, None
+            elif text != seen.text:
+                text = None
+            if text is not None and code in (None, "not_json"):
+                # The client's "not a single JSON object" and a validator refusal are coarse: the
+                # strict parser, run on the same text, names the first defect.
+                code = prompt.parse_with_code(text, ids, max_reason, pick_relations)[1] or code
+            row.reply_failure = reply_failure_row(
+                code or REPLY_UNCLASSIFIED, text, settings.reply_excerpt_bytes, echo
+            )
 
         row.calls += 1
         record.calls_dispatched += 1
         sent = True
+        seen = ReplyCapture()
         try:
-            request = ClaudeStageRequest(
-                role=CLAUDE_CONCEPT_SELECT_ROLE,
-                call_id=await self._controller.resumed_call_id(
-                    escalation_call_id(_CALL_PREFIX, job_id, keyword.keyword_id)
-                ),
+            request = SelectionRequest(
+                call_id=await self._provider.call_id(job_id, keyword.keyword_id),
                 prompt_revision=prompt.prompt_id,
                 system_text=prompt.system,
                 user_text=user_text,
                 schema=prompt.schema(ids, max_reason),
             )
-            completion = await self._controller.complete(
+            completion = await self._provider.complete(
                 request,
                 validated,
                 job_id=job_id,
-                trigger=CLAUDE_PRIMARY_VLM_TRIGGER,
                 deadline=asyncio.get_running_loop().time() + settings.call_timeout_seconds,
                 role_cap=settings.max_calls_per_job,
+                seen=seen,
             )
         except PlannerProviderError as error:
-            row.outcome, sent = _classify(error)
+            row.outcome, sent = _classify(error, metered=self._provider.metered)
             row.reply_sha256 = error.response_sha256
-        except (ClaudeSetupError, SecretLoadError):
+            if row.outcome == REPLY_INVALID:
+                note_failure(_provider_code(error, seen, rejected), seen.text)
+        except (ClaudeSetupError, SecretLoadError, SelectionSetupError):
             row.outcome, sent = SETUP_REFUSED, False
         except ClaudeLedgerError:
             # A ledger failure may follow a reservation, so it counts as a call (never undercounts).
@@ -529,13 +758,16 @@ class ConceptSelectionStage:
             raise
         else:
             row.reply_sha256 = completion.sha256
-            if completion.receipt.get("response_identity_verified") is not True:
+            if not completion.identity_verified:
                 row.outcome = MODEL_UNVERIFIED
                 return None
             # The content, not the dispatcher's parse, is the truth: parse it again, strictly.
-            parsed = prompt.parse(completion.content, ids, max_reason, pick_relations)
+            parsed, code = prompt.parse_with_code(
+                completion.content, ids, max_reason, pick_relations
+            )
             if parsed is None:
                 row.outcome = REPLY_INVALID
+                note_failure(code, completion.content)
                 return None
             record.calls_ok += 1
             return parsed
@@ -545,8 +777,33 @@ class ConceptSelectionStage:
         return None
 
 
-def _classify(error: PlannerProviderError) -> tuple[str, bool]:
-    """The closed outcome of a failed call and whether the ledger admitted (sent) it."""
+def _top_score(row: KeywordSelectionRecord) -> float:
+    """The pool's top retrieval score a row was ranked by (a row with a pool always has one)."""
+
+    return float("-inf") if row.rank_score is None else row.rank_score
+
+
+def _provider_code(
+    error: PlannerProviderError, seen: ReplyCapture, rejected: Sequence[str | None]
+) -> str | None:
+    """The real cause of a failed reply: the capture wrapper's code, else the dispatcher's parser
+    code, else the truncation the error carries; ``None`` when nothing names it."""
+
+    if seen.code is not None:
+        return seen.code
+    if rejected and rejected[-1] is not None:
+        return rejected[-1]
+    if error.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED:
+        return "truncated"
+    return None
+
+
+def _classify(error: PlannerProviderError, *, metered: bool) -> tuple[str, bool]:
+    """The closed outcome of a failed call and whether the provider admitted (sent) it.
+
+    The metered Claude arm keeps its ``claude_*`` codes (run 439's vocabulary); any other provider
+    reports the neutral ``provider_*`` ones, so a local failure is never named after a cloud one.
+    """
 
     refused = (
         None
@@ -558,12 +815,12 @@ def _classify(error: PlannerProviderError) -> tuple[str, bool]:
         return refused, False
     outcome = error.outcome
     if outcome is PlannerAttemptOutcome.SAFETY_BLOCKED:
-        return CLAUDE_REFUSAL, True
+        return (CLAUDE_REFUSAL if metered else PROVIDER_ERROR), True
     if outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED:
-        return CLAUDE_TIMEOUT, True
+        return (CLAUDE_TIMEOUT if metered else PROVIDER_TIMEOUT), True
     if outcome is PlannerAttemptOutcome.RESPONSE_FAILURE:
         return REPLY_INVALID, True
-    return CLAUDE_ERROR, True
+    return (CLAUDE_ERROR if metered else PROVIDER_ERROR), True
 
 
 def mark_unbound(record: ConceptSelectionJobRecord, detail: str) -> None:
@@ -669,6 +926,7 @@ __all__ = [
     "ConceptSelectionJobRecord",
     "ConceptSelectionStage",
     "KeywordSelectionRecord",
+    "PromptSources",
     "mark_stage_overrun",
     "mark_unbound",
     "record_binding",

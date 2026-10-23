@@ -172,7 +172,7 @@ class EchoProvider:
     """Labelled double: replies from the rendered prompt and records what it was given."""
 
     def __init__(self, *, corrupt: Any = None) -> None:
-        self.descriptor = descriptor(PlannerProviderKind.QWEN)
+        self.descriptor = descriptor(PlannerProviderKind.LOCAL)
         self.corrupt = corrupt
         self.calls: list[tuple[PlannerAttemptKind, bool, bool]] = []
         self.original_texts: list[str] = []
@@ -552,7 +552,7 @@ def test_crlf_prompt_bytes_are_bound_unchanged() -> None:
 
 def test_review_ledger_is_returned_unchanged() -> None:
     qwen = ScriptedProvider(
-        PlannerProviderKind.QWEN, [PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)]
+        PlannerProviderKind.LOCAL, [PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)]
     )
     ledger = run(
         plan_generation_prompt(
@@ -566,7 +566,7 @@ def test_review_ledger_is_returned_unchanged() -> None:
 
 
 def test_text_only_ledger_keeps_negative_and_count_kinds() -> None:
-    qwen = ScriptedProvider(PlannerProviderKind.QWEN, [valid_payload()])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload()])
     ledger = run(
         plan_generation_prompt(
             make_service(qwen), request_id="gen-1", original_prompt=PROSE, allow_cloud=False
@@ -616,7 +616,7 @@ def test_qwen_text_only_request_has_no_image_and_context_closes() -> None:
                 sha256=hashlib.sha256(content.encode()).hexdigest(),
                 utf8_bytes=len(content.encode()),
                 response_id="double-response",
-                model=descriptor(PlannerProviderKind.QWEN).model_id,
+                model=descriptor(PlannerProviderKind.LOCAL).model_id,
                 finish_reason="stop",
             )
 
@@ -629,7 +629,7 @@ def test_qwen_text_only_request_has_no_image_and_context_closes() -> None:
             events.append("exit")
 
     provider = QwenRequirementPlannerProvider(
-        descriptor=descriptor(PlannerProviderKind.QWEN),
+        descriptor=descriptor(PlannerProviderKind.LOCAL),
         client_context=context,
         request_timeout_seconds=30.0,
     )
@@ -648,7 +648,7 @@ def gemini_fallback_scenario(allow_cloud: bool) -> tuple[Any, Any]:
     models = FakeModels(gemini_response(valid_payload()))
     raw, factory, loader = gemini_provider(models)
     qwen = ScriptedProvider(
-        PlannerProviderKind.QWEN,
+        PlannerProviderKind.LOCAL,
         [
             PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE),
             PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE),
@@ -724,7 +724,7 @@ def test_providers_refuse_include_without_image(tmp_path: Path) -> None:
         yield cast(AsyncQwenClient, object())
 
     qwen = QwenRequirementPlannerProvider(
-        descriptor=descriptor(PlannerProviderKind.QWEN),
+        descriptor=descriptor(PlannerProviderKind.LOCAL),
         client_context=context,
         request_timeout_seconds=30.0,
     )

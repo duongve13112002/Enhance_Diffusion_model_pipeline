@@ -66,6 +66,7 @@ _EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
     "configs/r1-white-mug-e2e.example.yaml": ("sdxl",),
     "configs/vlm-llamacpp.example.yaml": None,
     "configs/vlm-sglang.example.yaml": None,
+    "configs/vlm-vllm-served-model.example.yaml": None,
     "configs/vlm-vllm.example.yaml": None,
 }
 

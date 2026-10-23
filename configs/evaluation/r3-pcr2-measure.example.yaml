@@ -1,0 +1,42 @@
+# R3-PCR2-MEASURE harness profile (decisions 450, 451, 452; R-261). Read by
+# scripts/r3_e2e/pcr2_measure.py only; not a runtime profile.
+#
+# What it measures: the same 20 single-keyword items judged by the guard prompts pc_r1 and pc_r2
+# (the unmeasured context-aware prompt) against the PM-confirmed gold of
+# evaluation-data/r3-a0/kb-keyword-map-v1.json (not a user-labelled set). Planned calls: 20 items
+# x 2 arms = 40, no repair. Each judge run belongs to the arm its runtime profile declares (the
+# context overlay makes pc_r2). The measurement overlay holds the day caps at 40 (decision 453), so
+# both arms may run on one day; the count is the ledger's shared rolling 24 h.
+#
+#   (Run 439 keeps its 30/30 caps: while the 40 measurement calls are inside the rolling 24 h it is
+#   refused, and the measurement needs a 24 h window with no other escalation call.)
+# Order of a run (the PM runs it; each paid call needs the user's per-run go, decision 365):
+#   1. manifest     free, offline: writes manifest_path (the 451 job manifest of the item prompts).
+#   2. build-items  free, needs the knowledge service (GPU): run only after the user says the GPU
+#                   is free; writes items_path, then the PM pins its printed sha256.
+#   3. smoke        free, local VLM (GPU), same signal; optional check of the local provider.
+#   4. judge        PAID, CPU, once per arm, behind --confirm-paid, --max-calls and
+#                   --items-sha256; refuses when the planned calls exceed min(--max-calls,
+#                   call_budget), the window or the day caps cannot hold them, or the runtime
+#                   profile is not in window_decision.
+#   5. report       free, offline.
+schema: r3-pcr2-measure-profile-v1
+# The ledger window every call is booked in (decision 451, ceiling 1000 in claude_settings).
+window_decision: '451'
+# Hard stop of the harness itself: judge refuses a run planning more calls than this.
+call_budget: 40
+spec_path: evaluation-data/r3-pcr2/item-spec-v1.json
+items_path: evaluation-data/r3-pcr2/items-v1.json
+manifest_path: configs/evaluation/pcr2-measure-jobs-451.json
+output_directory: runs/r3-pcr2
+arms:
+  pc_r1:
+    prompt_id: concept_select_guard_pc_r1
+    prompt_sha256: f9e0d77664933467b515e638baf7ba630520274bcabc11f734bde644c2ee6f0c
+    pick_relations: [same]
+    context_mode: none
+  pc_r2:
+    prompt_id: concept_select_guard_pc_r2
+    prompt_sha256: 8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2
+    pick_relations: [same]
+    context_mode: keyword_sentence

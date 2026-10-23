@@ -36,6 +36,7 @@ from image_correction.openai_transport_safety import (
 from image_correction.outbound_tls import client_verify, require_https_for_bundle
 from image_correction.qwen_client import CredentialProvider, validate_base_url
 from image_correction.sdk_dispatch import AsyncSdkDispatcher, SyncSdkDispatcher, build_sdk_pool
+from image_correction.wait_limits import bounded_ssize, bounded_wait
 
 OPENAI_EMBEDDINGS_PROTOCOL: Literal["openai_embeddings"] = "openai_embeddings"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
@@ -46,7 +47,6 @@ EMBEDDING_PROBE_REVISION: Literal["openai_embeddings_probe_v2"] = "openai_embedd
 EMBEDDING_ROLE_PROBE_REVISION: Literal["openai_embeddings_role_probe_v1"] = (
     "openai_embeddings_role_probe_v1"
 )
-MAX_EMBEDDING_DIMENSIONS = 65_536
 
 
 def _unique_service_info_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -70,7 +70,9 @@ class OpenAIEmbeddingError(RuntimeError):
 class OpenAIEmbeddingConfig(BaseModel):
     """Explicit operational settings for one external Embeddings endpoint."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     protocol: Literal["openai_embeddings"]
     protocol_revision: Literal["openai-3.13.0"]
@@ -134,21 +136,19 @@ class OpenAIEmbeddingConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_operational_bounds(self) -> OpenAIEmbeddingConfig:
-        if self.dimensions is not None and not 1 <= self.dimensions <= MAX_EMBEDDING_DIMENSIONS:
-            raise ValueError("dimensions is outside its finite supported range")
-        integer_bounds = {
-            "max_batch_size": (self.max_batch_size, 1, 2_048),
-            "max_concurrent_requests": (self.max_concurrent_requests, 2, 1_024),
-            "max_input_characters": (self.max_input_characters, 1, 16_777_216),
-            "max_response_bytes": (self.max_response_bytes, 1, 268_435_456),
+        if self.dimensions is not None and self.dimensions < 1:
+            raise ValueError("dimensions is below its supported minimum 1")
+        integer_floors = {
+            "max_batch_size": (self.max_batch_size, 1),
+            "max_concurrent_requests": (self.max_concurrent_requests, 2),
+            "max_input_characters": (self.max_input_characters, 1),
+            "max_response_bytes": (self.max_response_bytes, 1),
         }
-        for name, (value, lower, upper) in integer_bounds.items():
-            if not lower <= value <= upper:
-                raise ValueError(f"{name} is outside its finite supported range")
-        if not math.isfinite(self.request_timeout_seconds) or not (
-            0.0 < self.request_timeout_seconds <= 3_600.0
-        ):
-            raise ValueError("request_timeout_seconds must be finite and in (0, 3600]")
+        for name, (value, lower) in integer_floors.items():
+            if value < lower:
+                raise ValueError(f"{name} is below its supported minimum {lower}")
+        if not math.isfinite(self.request_timeout_seconds) or self.request_timeout_seconds <= 0.0:
+            raise ValueError("request_timeout_seconds must be finite and positive")
         if self.transport_retries < 0:
             raise ValueError("transport_retries cannot be negative")
         return self
@@ -210,10 +210,10 @@ class EmbeddingProbeEvidence(BaseModel):
 
     @model_validator(mode="after")
     def validate_observation(self) -> EmbeddingProbeEvidence:
-        if not 1 <= self.dimensions <= MAX_EMBEDDING_DIMENSIONS:
-            raise ValueError("dimensions is outside its finite supported range")
-        if not 1 <= self.observed_batch_size <= 2_048:
-            raise ValueError("observed_batch_size is outside its finite supported range")
+        if self.dimensions < 1:
+            raise ValueError("dimensions is below its supported minimum 1")
+        if self.observed_batch_size < 1:
+            raise ValueError("observed_batch_size is below its supported minimum 1")
         return self
 
 
@@ -304,10 +304,10 @@ class EmbeddingRoleProbeEvidence(BaseModel):
 
     @model_validator(mode="after")
     def validate_observation(self) -> EmbeddingRoleProbeEvidence:
-        if not 1 <= self.dimensions <= MAX_EMBEDDING_DIMENSIONS:
-            raise ValueError("dimensions is outside its finite supported range")
-        if not 1 <= self.observed_batch_size <= 2_048:
-            raise ValueError("observed_batch_size is outside its finite supported range")
+        if self.dimensions < 1:
+            raise ValueError("dimensions is below its supported minimum 1")
+        if self.observed_batch_size < 1:
+            raise ValueError("observed_batch_size is below its supported minimum 1")
         if tuple(role.input_kind for role in self.roles) != _PROBED_ROLES:
             raise ValueError("a role probe exercises exactly the query and document roles")
         if self.roles[0].vectors_sha256 == self.roles[1].vectors_sha256:
@@ -401,7 +401,7 @@ class _OfficialEmbeddingTransport:
             project="",
             webhook_secret="",
             base_url=config.base_url,
-            timeout=config.request_timeout_seconds,
+            timeout=bounded_wait(config.request_timeout_seconds),
             max_retries=config.transport_retries,
             default_headers={},
             default_query={},
@@ -468,7 +468,7 @@ class _OfficialAsyncEmbeddingTransport:
             project="",
             webhook_secret="",
             base_url=config.base_url,
-            timeout=config.request_timeout_seconds,
+            timeout=bounded_wait(config.request_timeout_seconds),
             max_retries=config.transport_retries,
             default_headers={},
             default_query={},
@@ -483,7 +483,7 @@ class _OfficialAsyncEmbeddingTransport:
             "GET",
             config.base_url.rstrip("/") + "/service-info",
             headers={"Authorization": "Bearer " + self._client.api_key},
-            timeout=config.request_timeout_seconds,
+            timeout=bounded_wait(config.request_timeout_seconds),
         ) as response:
             response.raise_for_status()
             content = bytearray()
@@ -1186,7 +1186,7 @@ def _validate_embedding_inputs(
     if isinstance(input_texts, (str, bytes)) or not isinstance(input_texts, Sequence):
         raise TypeError("input_texts must be a sequence of strings")
     try:
-        texts = tuple(islice(iter(input_texts), config.max_batch_size + 1))
+        texts = tuple(islice(iter(input_texts), bounded_ssize(config.max_batch_size + 1)))
     except Exception:
         raise OpenAIEmbeddingError(
             "embedding_input_invalid",
@@ -1259,9 +1259,7 @@ def _validate_embedding_response(
                 "embedding_vector_invalid",
                 "Embedding response vector is invalid.",
             )
-        if len(raw_vector) > MAX_EMBEDDING_DIMENSIONS or (
-            expected_dimensions is not None and len(raw_vector) != expected_dimensions
-        ):
+        if expected_dimensions is not None and len(raw_vector) != expected_dimensions:
             raise OpenAIEmbeddingError(
                 "embedding_dimension_mismatch",
                 "Embedding response dimensions are inconsistent.",

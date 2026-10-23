@@ -26,6 +26,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from PIL import Image
+from pydantic import ValidationError
 
 import image_correction.language_tables as language_tables
 from image_correction.count_qualification import load_set, read_claim, set_digest
@@ -268,6 +269,53 @@ def test_plan_refusals(mutate: Any, message: str) -> None:
     mutate(document)
     with pytest.raises(Exception, match=message):
         gen.Plan.model_validate(document)
+
+
+RUN_VALUES_WITHOUT_CEILING = {
+    "chunk_size": 5000,
+    "image_timeout_seconds": 200000.0,
+    "image_retries": 50,
+    "cool_max_wait_seconds": 200000.0,
+    "cool_poll_seconds": 7200.0,
+    "gpu_index": 200,
+    "listener_start_timeout_seconds": 7200.0,
+    "listener_poll_seconds": 300.0,
+    "listener_stop_seconds": 3600.0,
+    "max_regenerations": 12,
+    "min_candidate_images": 1,
+}
+
+
+@pytest.mark.parametrize(("field", "value"), RUN_VALUES_WITHOUT_CEILING.items())
+def test_run_values_have_no_source_ceiling(field: str, value: Any) -> None:
+    """R3-CONFIG-CLEANUP A4 (decision 315): the former 1000/86400/10/3600/63/8 ceilings are gone."""
+
+    defaults = example_document()["defaults"]
+    defaults[field] = value
+    if field == "max_regenerations":
+        defaults["reseed_stride"] = 1_000_000
+    assert getattr(gen.Defaults.model_validate(defaults), field) == value
+
+
+@pytest.mark.parametrize("field", RUN_VALUES_WITHOUT_CEILING)
+def test_run_values_refuse_invalid_numbers_and_a_missing_value(field: str) -> None:
+    defaults = example_document()["defaults"]
+    invalid_values: list[Any] = [-1, None, float("nan"), float("inf")]
+    if isinstance(RUN_VALUES_WITHOUT_CEILING[field], int):  # the integer fields are strict
+        invalid_values += ["1", True]
+    for invalid in invalid_values:
+        with pytest.raises(ValidationError):
+            gen.Defaults.model_validate({**defaults, field: invalid})
+    del defaults[field]
+    with pytest.raises(ValidationError, match=field):
+        gen.Defaults.model_validate(defaults)
+
+
+def test_the_protocol_bound_run_values_keep_their_range() -> None:
+    defaults = example_document()["defaults"]
+    for field, value in (("cool_below_celsius", 101), ("reseed_stride", gen.MAX_SEED + 1)):
+        with pytest.raises(Exception, match="less than or equal"):
+            gen.Defaults.model_validate({**defaults, field: value})
 
 
 def test_two_reusers_need_two_distinct_images() -> None:
@@ -725,6 +773,40 @@ def test_timeouts_and_retries() -> None:
 
     with pytest.raises(gen.PlanError, match="refused the request: unsupported_size"):
         asyncio.run(gen.generate_one(job, 1, TEST_SIZE, refused, timeout=5, retries=3))
+
+
+def test_a_huge_image_timeout_is_capped_before_it_reaches_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the `le=` caps gone, the sink caps the wait (R3-CONFIG-CLEANUP A4)."""
+
+    from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
+
+    seen: list[float] = []
+    real = asyncio.timeout
+    monkeypatch.setattr(asyncio, "timeout", lambda delay: (seen.append(delay), real(delay))[1])
+    job = gen.ImageJob("x", "count", "prompt", 1, "runs/x.png")
+    reply = asyncio.run(
+        gen.generate_one(job, 5, TEST_SIZE, fake_generate, timeout=1e300, retries=0)
+    )
+    assert reply.data == make_png(5)
+    assert seen == [WAIT_PLATFORM_MAX_SECONDS]
+
+
+def test_a_huge_listener_stop_timeout_is_capped_at_construction(tmp_path: Path) -> None:
+    from image_correction.wait_limits import WAIT_PLATFORM_MAX_SECONDS
+
+    listener = gen.ManagedListener(
+        [sys.executable, "-B", "-c", "pass"],
+        cwd=tmp_path,
+        stdout=tmp_path / "out.log",
+        stderr=tmp_path / "err.log",
+        health_url="http://127.0.0.1:9/health",
+        start_timeout=1,
+        poll=0.1,
+        stop_timeout=1e300,
+    )
+    assert listener._stop_timeout == WAIT_PLATFORM_MAX_SECONDS
 
 
 @pytest.mark.parametrize(

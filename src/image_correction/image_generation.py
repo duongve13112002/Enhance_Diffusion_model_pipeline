@@ -14,6 +14,7 @@ import itertools
 import json
 import math
 import re
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -167,7 +168,13 @@ class GenerationError(ValueError):
 
 
 class GenerationModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=False, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        strict=False,
+        hide_input_in_errors=True,
+        allow_inf_nan=False,
+    )
 
 
 class GenerationEncodingSettings(GenerationModel):
@@ -224,22 +231,22 @@ class GenerationSettings(GenerationModel):
     n: StrictInt
     output_format: Literal["png", "jpeg", "webp"]
     precision: Literal["bfloat16", "float32"]
-    min_side: StrictInt = Field(ge=1, le=8192)
-    max_side: StrictInt = Field(ge=1, le=8192)
-    max_pixels: StrictInt = Field(ge=1, le=67_108_864)
-    min_steps: StrictInt = Field(ge=1, le=100)
-    max_steps: StrictInt = Field(ge=1, le=100)
-    min_cfg: StrictFloat = Field(ge=1.0, le=30.0)
-    max_cfg: StrictFloat = Field(ge=1.0, le=30.0)
+    min_side: StrictInt = Field(ge=1)
+    max_side: StrictInt = Field(ge=1)
+    max_pixels: StrictInt = Field(ge=1)
+    min_steps: StrictInt = Field(ge=1)
+    max_steps: StrictInt = Field(ge=1)
+    min_cfg: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
+    max_cfg: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     max_seed: StrictInt = Field(ge=0, le=SEED_LIMIT)
     # Protocol-bound per-call image count: it mirrors the worker batch limit
     # (``editor_worker_protocol.MAX_BATCH_ITEMS``, enforced again against the listener's
     # ``max_batch_size``), so ``le=8`` is not a product maximum. The product ``n`` has no
     # profile maximum (decision 278); ``generation_registry.plan_generation_calls`` splits it
     # into calls of at most this size and the rest are queued (decision 282a).
-    max_n: StrictInt = Field(ge=1, le=8)
-    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
-    max_prompt_tokens: StrictInt = Field(ge=1, le=8192)
+    max_n: StrictInt = Field(ge=1)
+    max_prompt_characters: StrictInt = Field(ge=1)
+    max_prompt_tokens: StrictInt = Field(ge=1)
     output_formats: tuple[Literal["png", "jpeg", "webp"], ...] = Field(min_length=1, max_length=3)
     encoding: GenerationEncodingSettings | None
     evidence_path: StrictStr | None
@@ -290,7 +297,7 @@ class GenerationSettings(GenerationModel):
 class FluxGenerationSettings(GenerationSettings):
     """Required FLUX fields; legacy Qwen policy and evidence bytes stay unchanged."""
 
-    geometry_multiple: StrictInt = Field(ge=1, le=128)
+    geometry_multiple: StrictInt = Field(ge=1)
     min_seed: StrictInt = Field(ge=0, le=SEED_LIMIT)
 
     def geometry_divisor(self) -> int:
@@ -730,7 +737,7 @@ async def read_generation_json(request: Any, *, max_bytes: int) -> dict[str, Any
     return raw
 
 
-def implementation_files() -> tuple[Path, ...]:
+def _walk_implementation_files() -> tuple[Path, ...]:
     """Full static/dynamic import and subprocess-entry closure, without exemptions."""
     here = Path(__file__).parent
     modules = {path.stem for path in here.glob("*.py")}
@@ -805,17 +812,61 @@ def implementation_files() -> tuple[Path, ...]:
     return tuple(here / (name + ".py") for name in sorted(visited))
 
 
+def _hash_implementation_files(files: Sequence[Path]) -> dict[str, str]:
+    return {path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+
+
+# Decision 449: the source scope (the import closure and its file hashes) is computed once per
+# process. The running process executes the code it imported at startup, so this identity
+# describes the code that serves; restart to pick up a source change. A failed walk (a
+# missing file) caches nothing, so the next call fails again.
+_SCOPE_LOCK: Final = threading.Lock()
+_frozen_scope: tuple[tuple[Path, ...], dict[str, str]] | None = None
+
+
+def _source_scope() -> tuple[tuple[Path, ...], dict[str, str]]:
+    global _frozen_scope
+    with _SCOPE_LOCK:
+        if _frozen_scope is None:
+            files = _walk_implementation_files()
+            _frozen_scope = (files, _hash_implementation_files(files))
+        return _frozen_scope
+
+
+def freeze_source_scope() -> None:
+    """Compute the scope now (idempotent), so a service hashes the code it starts with.
+
+    A service entry point calls this before it serves or checks any evidence; a failed walk or
+    read raises as ``implementation_digest`` does and caches nothing.
+    """
+
+    _source_scope()
+
+
+def reset_source_scope_for_tests() -> None:
+    """Test-only: drop the frozen scope so the next call recomputes it."""
+
+    global _frozen_scope
+    with _SCOPE_LOCK:
+        _frozen_scope = None
+
+
+def implementation_files() -> tuple[Path, ...]:
+    return _source_scope()[0]
+
+
 def implementation_digest() -> str:
     """Hash the closure's code plus the language tables its readers use.
 
     A table edit changes behaviour as a source edit does, so the verified table digests of the
-    closure's consumer modules are part of the identity (the root must be configured).
+    closure's consumer modules are part of the identity (the root must be configured). The
+    table digests are read live (in memory); the source hashes are the startup-frozen ones.
     """
 
-    files = implementation_files()
+    files, hashes = _source_scope()
     return json_digest(
         {
-            **{path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in files},
+            **hashes,
             **language_data_bindings(path.name for path in files),
         }
     )

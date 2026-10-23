@@ -303,6 +303,15 @@ def _batch(**updates: object) -> dict[str, object]:
     }
 
 
+def test_service_batch_evidence_slot_has_no_topology_ceiling() -> None:
+    """R3-CONFIG-CLEANUP A4 (decision 315): the worker count is a profile value, not 1024."""
+
+    assert ServiceBatchEvidence.model_validate(_batch(slot=5_000)).slot == 5_000
+    for bad in (-1, True, 1.5, "0"):
+        with pytest.raises(ValueError):
+            ServiceBatchEvidence.model_validate(_batch(slot=bad))
+
+
 def test_service_batch_evidence_admission_times() -> None:
     """R2 P2-A: admission times are optional for legacy evidence and strict when present."""
 

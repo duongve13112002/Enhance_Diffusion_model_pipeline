@@ -68,6 +68,7 @@ def work_item() -> SamWorkItem:
             image_width=1,
             image_height=1,
             queries=(SamQuery(query_id="query", text="cup"),),
+            timeout_seconds=30.0,
         ),
         data,
     )
@@ -96,6 +97,8 @@ def launch_config(root: Path) -> dict[str, object]:
         "cpu_threads": 2,
         "startup_timeout_seconds": 30.0,
         "request_timeout_seconds": 45.0,
+        "shutdown_seconds": 3.0,
+        "kill_seconds": 4.0,
         "persistent": False,
     }
 

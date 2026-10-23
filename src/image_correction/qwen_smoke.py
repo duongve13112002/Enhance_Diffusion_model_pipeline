@@ -46,6 +46,7 @@ from image_correction.vlm_prompts import (
     VlmPromptRenderer,
 )
 from image_correction.vlm_runtime import VlmStageRole, runtime_adapter
+from image_correction.wait_limits import bounded_wait
 
 
 class _WindowsProcessMemoryCounters(ctypes.Structure):
@@ -76,7 +77,7 @@ class VisionSmokeObservation(BaseModel):
 
     subject: Literal["fox", "car", "other"]
     dominant_color: str = Field(min_length=1, max_length=64)
-    object_count: StrictInt = Field(ge=0, le=100)
+    object_count: StrictInt = Field(ge=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,8 +206,8 @@ def run_qwen_concurrency_smoke(
         owner_run_id = f"qwen-concurrency-smoke-{run_token}-{index + 1}"
         try:
             with clients.session(stage="base") as session:
-                lease_barrier.wait(timeout=startup_wait)
-                if not request_gate.wait(timeout=request_wait):
+                lease_barrier.wait(timeout=bounded_wait(startup_wait))
+                if not request_gate.wait(timeout=bounded_wait(request_wait)):
                     raise QwenLiveSmokeError("Qwen concurrency request gate did not open")
                 started = time.perf_counter()
                 prompt = _concurrency_prompt(attachment.manifest)
@@ -250,7 +251,7 @@ def run_qwen_concurrency_smoke(
     try:
         for caller in callers:
             caller.start()
-        lease_barrier.wait(timeout=startup_wait)
+        lease_barrier.wait(timeout=bounded_wait(startup_wait))
         pair_started = time.perf_counter()
         startup_to_both_leases_seconds = pair_started - startup_started
         max_active_leases = sum(item.active_leases for item in pool.supervisors)
@@ -264,7 +265,7 @@ def run_qwen_concurrency_smoke(
         )
         request_gate.set()
         for caller in callers:
-            caller.join(timeout=join_wait)
+            caller.join(timeout=bounded_wait(join_wait))
             if caller.is_alive():
                 raise QwenLiveSmokeError(
                     "Qwen concurrency calls did not finish before their deadline"
@@ -277,7 +278,7 @@ def run_qwen_concurrency_smoke(
         lease_barrier.abort()
         request_gate.set()
         for caller in callers:
-            caller.join(timeout=join_wait)
+            caller.join(timeout=bounded_wait(join_wait))
         _stop_qwen_pool(pool)
         resource_samples.append(_resource_sample(None, resolved.settings.execution.gpu_ids))
         _write_new_evidence(

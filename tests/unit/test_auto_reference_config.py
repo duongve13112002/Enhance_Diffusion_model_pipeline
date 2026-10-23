@@ -265,7 +265,7 @@ def test_auto_mode_is_dumped_and_keeps_every_non_default_value() -> None:
         ({"total_reference_limit": -1}, "total_reference_limit"),
         ({"per_keyword_max_references": 0}, "per_keyword_max_references"),
         ({"max_keywords": 0}, "max_keywords"),
-        ({"max_keywords": 257}, "max_keywords"),
+        ({"max_keywords": None}, "max_keywords"),
     ],
 )
 def test_reference_block_validation(updates: dict[str, Any], message: str) -> None:
@@ -352,7 +352,8 @@ def test_add_synthesis_needs_enabled_observation_first_placement() -> None:
         ({"allowed_media_types": ["image/gif"]}, "raster check"),
         ({"connect_timeout_seconds": float("nan")}, "connect_timeout_seconds"),
         ({"read_timeout_seconds": float("inf")}, "read_timeout_seconds"),
-        ({"max_attempts": 6}, "max_attempts"),
+        ({"max_attempts": 0}, "max_attempts"),
+        ({"max_attempts": None}, "max_attempts"),
         ({"max_bundle_bytes": 1_023}, "max_bundle_bytes"),
     ],
 )
@@ -467,7 +468,7 @@ def test_auto_mode_cannot_exceed_a_co_declared_knowledge_service(
         RuntimeSettings.model_validate(_with_enabled_auto_bundle(block))
 
 
-@pytest.mark.parametrize("value", [0.0, -1.0, 61.0, float("inf"), float("nan"), True, "1.0"])
+@pytest.mark.parametrize("value", [0.0, -1.0, float("inf"), float("nan"), True, "1.0"])
 def test_retention_interval_rejects_invalid_values(value: Any) -> None:
     with pytest.raises(ValueError):
         CorrectionReferenceSettings.model_validate(
@@ -542,7 +543,7 @@ def test_independent_retention_interval_overrides_retrieval_cadence(
     assert seen["auto_reference_retention_interval_seconds"] == 0.37
 
 
-@pytest.mark.parametrize("value", [0.0, -1.0, 60.1, float("inf"), float("nan"), True, "1.0"])
+@pytest.mark.parametrize("value", [0.0, -1.0, float("inf"), float("nan"), True, "1.0"])
 def test_independent_retention_interval_refuses_invalid_values(value: Any) -> None:
     raw = _dev()
     raw["correction"]["service"]["auto_reference_retention_interval_seconds"] = value
@@ -550,9 +551,42 @@ def test_independent_retention_interval_refuses_invalid_values(value: Any) -> No
         RuntimeSettings.model_validate(raw)
 
 
-@pytest.mark.parametrize("value", [0.0, -1.0, 1.1, float("inf"), float("nan"), True, "0.1"])
+@pytest.mark.parametrize("value", [0.0, -1.0, float("inf"), float("nan"), True, "0.1"])
 def test_cancel_poll_interval_rejects_invalid_values(value: Any) -> None:
     with pytest.raises(ValueError):
         CorrectionReferenceKnowledgeSettings.model_validate(
             _client(cancel_poll_interval_seconds=value)
         )
+
+
+# Decision 315: these are deployment choices, so the source holds no ceiling; the floor and the
+# type checks above stay.
+@pytest.mark.parametrize("keywords", [257, 10**6, 10**18])
+def test_the_keyword_cap_has_no_source_ceiling(keywords: int) -> None:
+    parsed = CorrectionReferenceSettings.model_validate(_references(max_keywords=keywords))
+    assert parsed.max_keywords == keywords
+
+
+@pytest.mark.parametrize("attempts", [6, 10**6, 10**18])
+def test_the_knowledge_client_attempts_have_no_source_ceiling(attempts: int) -> None:
+    # The deadline must still cover the retries (a relation, not a ceiling).
+    parsed = CorrectionReferenceKnowledgeSettings.model_validate(
+        _client(max_attempts=attempts, total_deadline_seconds=1e30)
+    )
+    assert parsed.max_attempts == attempts
+
+
+@pytest.mark.parametrize("seconds", [61.0, 3_600.0, 1e18])
+def test_retention_and_cancel_poll_intervals_have_no_source_ceiling(seconds: float) -> None:
+    sweep = CorrectionReferenceSettings.model_validate(
+        _references(retention_sweep_interval_seconds=seconds)
+    )
+    assert sweep.retention_sweep_interval_seconds == seconds
+    poll = CorrectionReferenceKnowledgeSettings.model_validate(
+        _client(cancel_poll_interval_seconds=seconds)
+    )
+    assert poll.cancel_poll_interval_seconds == seconds
+    raw = _dev()
+    raw["correction"]["service"]["auto_reference_retention_interval_seconds"] = seconds
+    service = RuntimeSettings.model_validate(raw).correction.service  # type: ignore[union-attr]
+    assert service.auto_reference_retention_interval_seconds == seconds

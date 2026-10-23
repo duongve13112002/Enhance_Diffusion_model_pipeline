@@ -84,11 +84,9 @@ class TechnicalVerificationProfile:
                 (self.outside_support_mode == "gate") != (manifest is not None)
             ):
                 raise ValueError("preservation metric binding disagrees with the verification mode")
-        if type(self.max_candidate_bytes) is not int or not 0 < self.max_candidate_bytes <= (
-            512 * 1024 * 1024
-        ):
+        if type(self.max_candidate_bytes) is not int or self.max_candidate_bytes < 1:
             raise ValueError("technical candidate byte bound is invalid")
-        if type(self.max_image_pixels) is not int or not 0 < self.max_image_pixels <= 268_435_456:
+        if type(self.max_image_pixels) is not int or self.max_image_pixels < 1:
             raise ValueError("technical image pixel bound is invalid")
         for value in (
             self.max_outside_support_change_ratio,

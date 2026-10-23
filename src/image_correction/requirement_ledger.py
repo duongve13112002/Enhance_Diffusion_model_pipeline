@@ -31,14 +31,20 @@ from image_correction.prompt_segments import (
     uncovered_alnum_runs,
 )
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    stored_provider_id,
+)
 
 LEDGER_CONTRACT_VERSION: Literal["3"] = "3"
 MAX_LEDGER_REQUIREMENTS = 512
 MAX_LEDGER_TEXT = 4_096
 # Protocol-bound evidence schema bound; the configured cap is ``requirement_planner.max_attempts``.
 MAX_PLANNER_ATTEMPTS = PLANNER_ATTEMPT_PROTOCOL_LIMIT
-# Protocol identity of the provider selected by requirement_planner.provider.
-QWEN_PLANNER_PROVIDER_ID = "qwen-requirement-planner"
+# Protocol identity of the local provider selected by requirement_planner.provider (decision 456).
+LOCAL_PLANNER_PROVIDER_ID = PROVIDER_LOCAL
 # Fixed schema-failure labels. The wire-v1 labels remain valid so that durable
 # evidence recorded before planner wire v2 can still be revalidated.
 PlannerSchemaCode = Literal[
@@ -88,10 +94,16 @@ class CoverageVerdict(StrEnum):
 
 class ExtractionMethod(StrEnum):
     STRUCTURED = "structured"
-    QWEN = "qwen"
-    GEMINI_FLASH_LITE = "gemini_flash_lite"
-    CLAUDE = "claude"
+    LOCAL = PROVIDER_LOCAL
+    GEMINI = PROVIDER_GEMINI
+    CLAUDE = PROVIDER_CLAUDE
     REVIEWED_REPLAY = "reviewed_replay"
+
+    @classmethod
+    def _missing_(cls, value: object) -> ExtractionMethod | None:
+        # Read side only: a stored ledger keeps ``qwen`` / ``gemini_flash_lite`` (decision 456).
+        resolved = stored_provider_id(value) if isinstance(value, str) else None
+        return cls(resolved) if resolved is not None and resolved != value else None
 
 
 class PlannerAttemptKind(StrEnum):

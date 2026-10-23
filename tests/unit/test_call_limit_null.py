@@ -1,0 +1,1253 @@
+"""Call limits are profile values and an explicit ``null`` is unlimited (decisions 315, 457, 461).
+
+R3-CONFIG-CLEANUP A1. Fail-closed invariant: an absent or invalid limit is refused at the
+settings layer; only an explicit ``null`` means no limit, and then the ledger still counts every
+call and records the limit it was counted under. CPU only: the real settings models and the real
+SQLite ledger under the test's project directory; no client, network or paid call.
+
+Rows below cover every call limit the profile carries: ``ledger.max_successful_calls``,
+``ledger.role_limits.*``, ``escalation.budget.max_calls_per_job`` / ``_per_key_per_day`` /
+``_per_day`` and the USD month credit. The window limit rows are in ``test_claude_arm_config`` and
+the count route's cap in ``test_count_routes``.
+"""
+
+from __future__ import annotations
+
+import ast
+import copy
+import hashlib
+import itertools
+import shutil
+import sqlite3
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from hypothesis import HealthCheck, given
+from hypothesis import settings as hypothesis_settings
+from hypothesis import strategies as st
+from pydantic import ValidationError
+
+from image_correction.call_limits import (
+    CALL_LIMIT_KEYS,
+    CALL_LIMIT_MAPPING_KEYS,
+    CALL_LIMIT_STORAGE_BOUND,
+    admits,
+    fits_within,
+    limit_label,
+    remaining,
+    valid_limit,
+)
+from image_correction.claude_call_ledger import (
+    ArmWindowStatus,
+    ClaudeArmWindowExhaustedError,
+    ClaudeBudgetExhaustedError,
+    ClaudeCallLedger,
+    ClaudeLedgerError,
+    ClaudeUsdBudgetExhaustedError,
+)
+from image_correction.claude_settings import (
+    LEGACY_ARM_GRANTS,
+    ClaudeSettings,
+    normalized_ledger_path,
+)
+from image_correction.concept_cards import ConceptCardSettings
+from image_correction.config import (
+    GeminiEditorSettings,
+    GenerationConceptSelectionSettings,
+    RequirementPlannerSettings,
+    RuntimeSettings,
+    UniqueKeySafeLoader,
+    VlmDiagnosticSettings,
+)
+from image_correction.evaluation_cases import load_evaluation_suite
+from image_correction.generation_registry import GeminiGeneratorSettings
+from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.claude_fixtures import USD_CALL, escalation_budget, reserve_evaluation
+from tests.unit.route_a_doubles import overlay_values
+from tests.unit.test_claude_arm_config import arm_raw
+from tests.unit.test_claude_arm_ledger import (
+    admission,
+    arm_rows,
+    reservation_count,
+    reserve,
+    settle,
+    window_used,
+)
+from tests.unit.test_claude_escalation import (
+    Clock,
+    escalation_raw,
+    ledger_at,
+    merged,
+    read_leaf,
+    set_leaf,
+)
+from tests.unit.test_claude_usd_budget import DOLLAR, at, budget_for, fixed_zone  # noqa: F401
+from tests.unit.test_concept_cards import raw_settings as card_raw
+from tests.unit.test_evaluation_cases import suite_payload, write_manifest
+from tests.unit.test_gemini_generator import gemini_block
+from tests.unit.test_gemini_generator import overlaid as gemini_overlaid
+
+pytestmark = pytest.mark.usefixtures("no_network")
+
+EXAMPLE = itertools.count()
+BAD = (0, -1, True, 1.5, "3", [])
+UNLIMITED_LEDGER: dict[str, Any] = {
+    "max_successful_calls": None,
+    "role_limits": {"planner": None, "audit": None, "verification": None},
+    # Unsettled reservations count toward the API-error stop; this test only reserves.
+    "max_api_errors": 1000,
+}
+
+# key -> (override, the key's section in the raw profile). ``escalation`` keys live under
+# ``budget``; ledger keys under ``ledger``.
+LIMIT_ROWS: dict[str, int] = {
+    "ledger.max_successful_calls": 1000,
+    "ledger.role_limits.planner": 7,
+    "ledger.role_limits.audit": 8,
+    "ledger.role_limits.verification": 9,
+    "escalation.budget.max_calls_per_job": 2,
+    "escalation.budget.max_calls_per_key_per_day": 30,
+    "escalation.budget.max_calls_per_day": 25,
+}
+
+
+def raw_profile() -> dict[str, Any]:
+    return escalation_raw()
+
+
+def with_limit(key: str, value: Any) -> dict[str, Any]:
+    raw = raw_profile()
+    set_leaf(raw, key, value)
+    return raw
+
+
+def test_the_rows_cover_every_call_limit_field_of_the_profile() -> None:
+    raw = raw_profile()
+    committed = {
+        "ledger.max_successful_calls",
+        *(f"ledger.role_limits.{name}" for name in raw["ledger"]["role_limits"]),
+        "escalation.budget.max_calls_per_job",
+        "escalation.budget.max_calls_per_key_per_day",
+        "escalation.budget.max_calls_per_day",
+    }
+    assert committed == set(LIMIT_ROWS)
+
+
+# --- settings: override, refusal, null
+
+
+@pytest.mark.parametrize("key", sorted(LIMIT_ROWS))
+def test_a_call_limit_is_the_profiles_value(key: str) -> None:
+    configured = ClaudeSettings.model_validate(with_limit(key, LIMIT_ROWS[key]))
+
+    assert read_leaf(configured.model_dump(), key) == LIMIT_ROWS[key]
+
+
+@pytest.mark.parametrize("key", sorted(LIMIT_ROWS))
+@pytest.mark.parametrize("bad", BAD, ids=repr)
+def test_an_invalid_call_limit_is_refused(key: str, bad: Any) -> None:
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(with_limit(key, bad))
+
+
+@pytest.mark.parametrize("key", sorted(LIMIT_ROWS))
+def test_an_absent_call_limit_is_refused_not_read_as_unlimited(key: str) -> None:
+    raw = raw_profile()
+    *path, leaf = key.split(".")
+    section: Any = raw
+    for part in path:
+        section = section[part]
+    del section[leaf]
+
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+def unlimited_profile() -> dict[str, Any]:
+    raw = raw_profile()
+    raw["ledger"]["max_successful_calls"] = None
+    raw["ledger"]["role_limits"] = dict.fromkeys(raw["ledger"]["role_limits"])
+    raw["escalation"]["budget"].update(
+        max_calls_per_job=None, max_calls_per_key_per_day=None, max_calls_per_day=None
+    )
+    return raw
+
+
+@pytest.mark.parametrize("key", sorted(LIMIT_ROWS))
+def test_an_explicit_null_call_limit_is_unlimited(key: str) -> None:
+    raw = unlimited_profile()
+    # Every other limit stays unlimited too: a finite global limit would refuse a null role.
+    configured = ClaudeSettings.model_validate(raw)
+
+    assert read_leaf(configured.model_dump(), key) is None
+
+
+def test_a_null_limit_beside_a_finite_enclosing_limit_is_refused() -> None:
+    raw = raw_profile()
+    raw["ledger"]["role_limits"]["planner"] = None
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+    raw = raw_profile()
+    raw["escalation"]["budget"]["max_calls_per_job"] = None
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_an_unlimited_enclosing_limit_holds_a_finite_inner_one() -> None:
+    raw = raw_profile()
+    raw["ledger"]["max_successful_calls"] = None
+    raw["escalation"]["budget"]["max_calls_per_day"] = None
+    raw["escalation"]["budget"]["max_calls_per_key_per_day"] = None
+
+    configured = ClaudeSettings.model_validate(raw)
+
+    assert configured.ledger.max_successful_calls is None
+    assert configured.ledger.role_limits.planner == 60
+
+
+# --- the shared helpers
+
+
+@given(st.one_of(st.none(), st.integers(min_value=-5, max_value=2**64)), st.integers(0, 2**40))
+def test_admits_is_the_cap_comparison_and_none_admits_everything(
+    limit: int | None, used_after: int
+) -> None:
+    assert admits(used_after, limit) is (limit is None or used_after <= limit)
+
+
+@given(
+    st.one_of(st.none(), st.integers(1, 100)),
+    st.one_of(st.none(), st.integers(1, 100)),
+)
+def test_none_is_the_largest_limit(inner: int | None, outer: int | None) -> None:
+    assert fits_within(inner, outer) is (outer is None or (inner is not None and inner <= outer))
+
+
+def test_the_helpers_label_and_validate_limits() -> None:
+    assert (limit_label(None), limit_label(60)) == ("unlimited", "60")
+    assert remaining(5, None) is None and remaining(5, 7) == 2 and remaining(5, 3) == 0
+    assert valid_limit(None) and valid_limit(1)
+    assert not any(valid_limit(value) for value in (0, -1, True, False, 1.0, "1"))
+
+
+# --- the ledger counts without a limit
+
+
+def test_an_unlimited_window_counts_every_call_and_records_the_limit(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    arm = admission(ceiling=None)
+
+    for index in range(70):
+        reserve(store, index, arm)
+
+    assert window_used(store) == 70 and reservation_count(store) == 70
+    status = store.arm_window_status("412")
+    assert status == ArmWindowStatus("412", "arm-one", None, 70)
+    assert status is not None and status.remaining is None and status.limit_label == "unlimited"
+    assert [row["limit"] for row in store.arm_limit_history("412")] == ["unlimited"]
+    record = store.call_limits("claude-primary-merged:69")
+    assert record is not None and record["window"] == "unlimited"
+
+
+def test_a_finite_window_records_its_number_on_every_call(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    reserve(store, 0, admission(ceiling=60))
+
+    record = store.call_limits("claude-primary-merged:0")
+
+    assert record is not None
+    assert (record["window"], record["limits_sha256"]) == ("60", admission().limits_sha256)
+    assert record["manifest_sha256"] == admission().manifest_sha256
+    assert store.call_limits("claude-primary-merged:unknown") is None
+    with pytest.raises(ClaudeLedgerError):
+        store.call_limits("not a call id")
+
+
+def test_moving_a_window_between_a_number_and_unlimited_keeps_its_count(
+    project_tmp: Path,
+) -> None:
+    store = ledger_at(project_tmp)
+    for index in range(3):
+        reserve(store, index, admission(ceiling=3))
+    with pytest.raises(ClaudeArmWindowExhaustedError):
+        reserve(store, 3, admission(ceiling=3))
+
+    reserve(store, 3, admission(ceiling=None))
+    reserve(store, 4, admission(ceiling=None))
+    with pytest.raises(ClaudeArmWindowExhaustedError):
+        reserve(store, 5, admission(ceiling=5))
+
+    assert window_used(store) == 5 and arm_rows(store) == 5
+    assert [
+        (row["event"], row["limit"], row["previous"], row["used_calls"])
+        for row in store.arm_limit_history("412")
+    ] == [
+        ("opened", "3", None, 0),
+        ("changed", "unlimited", "3", 3),
+    ]
+
+
+@hypothesis_settings(
+    max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(
+    plan=st.lists(
+        st.tuples(st.one_of(st.none(), st.integers(1, 6)), st.booleans()), min_size=1, max_size=16
+    )
+)
+def test_the_window_count_is_monotone_and_never_skipped_whatever_the_limit(
+    project_tmp: Path, plan: list[tuple[int | None, bool]]
+) -> None:
+    # Invariant (decision 457): the count is the number of admitted, non-cancelled calls; it only
+    # grows, advances by exactly one per admission, and a limit decides admission, never counting.
+    store = ledger_at(project_tmp / f"count-{next(EXAMPLE)}")
+    expected = 0
+    for index, (limit, cancel) in enumerate(plan):
+        before = window_used(store) if expected else 0
+        try:
+            slot = reserve(store, index, admission(ceiling=limit))
+        except ClaudeArmWindowExhaustedError:
+            assert limit is not None and expected + 1 > limit
+            assert (window_used(store) if expected else 0) == before == expected
+            continue
+        assert limit is None or expected + 1 <= limit
+        expected += 1
+        if cancel:
+            settle(store, slot, "cancelled")
+            expected -= 1
+        assert expected >= before - 1
+        assert (window_used(store) if expected else 0) == expected
+
+
+def test_a_null_window_race_counts_every_admission_exactly_once(project_tmp: Path) -> None:
+    arm = admission(ceiling=None)
+    ledger_at(project_tmp)
+    ledgers = [ledger_at(project_tmp) for _ in range(8)]
+
+    def attempt(index: int) -> bool:
+        reserve(ledgers[index], index, arm)
+        return True
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        admitted = sum(pool.map(attempt, range(8)))
+
+    assert admitted == 8 and window_used(ledgers[0]) == 8
+    assert reservation_count(ledgers[0]) == 8 and arm_rows(ledgers[0]) == 8
+
+
+def test_two_reservations_race_for_the_last_job_call_and_one_wins(project_tmp: Path) -> None:
+    budget = escalation_budget(
+        max_calls_per_job=3, max_calls_per_day=100, max_calls_per_key_per_day=100
+    )
+    seed = ledger_at(project_tmp)
+    for index in range(2):
+        seed.reserve_escalation(
+            f"claude-race:{index}", hashlib.sha256(b"%d" % index).hexdigest(), "planner",
+            "job-1", budget, USD_CALL,
+        )  # fmt: skip
+    ledgers = [ledger_at(project_tmp) for _ in range(2)]
+
+    def attempt(index: int) -> str:
+        try:
+            ledgers[index].reserve_escalation(
+                f"claude-race:last-{index}", hashlib.sha256(b"last%d" % index).hexdigest(),
+                "planner", "job-1", budget, USD_CALL,
+            )  # fmt: skip
+        except ClaudeBudgetExhaustedError:
+            return "refused"
+        return "admitted"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = sorted(pool.map(attempt, range(2)))
+
+    assert results == ["admitted", "refused"]
+    assert reservation_count(seed) == 3
+
+
+def test_unlimited_job_day_and_key_caps_admit_and_record_every_call(project_tmp: Path) -> None:
+    budget = escalation_budget(
+        max_calls_per_job=None, max_calls_per_day=None, max_calls_per_key_per_day=None
+    )
+    store = ledger_at(project_tmp)
+
+    for index in range(15):
+        store.reserve_escalation(
+            f"claude-open:{index}", hashlib.sha256(b"%d" % index).hexdigest(), "planner",
+            "job-1", budget, USD_CALL,
+        )  # fmt: skip
+
+    assert reservation_count(store) == 15
+    record = store.call_limits("claude-open:14")
+    assert record is not None
+    assert (record["job"], record["day"]) == ("unlimited", "unlimited")
+
+
+def test_finite_caps_refuse_past_the_number_and_record_it(project_tmp: Path) -> None:
+    budget = escalation_budget(
+        max_calls_per_job=2, max_calls_per_day=30, max_calls_per_key_per_day=30
+    )
+    store = ledger_at(project_tmp)
+    for index in range(2):
+        store.reserve_escalation(
+            f"claude-cap:{index}", hashlib.sha256(b"%d" % index).hexdigest(), "planner",
+            "job-1", budget, USD_CALL,
+        )  # fmt: skip
+
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        store.reserve_escalation(
+            "claude-cap:2", hashlib.sha256(b"2").hexdigest(), "planner", "job-1", budget, USD_CALL
+        )
+
+    record = store.call_limits("claude-cap:1")
+    assert record is not None and (record["job"], record["day"]) == ("2", "30")
+    assert reservation_count(store) == 2
+
+
+def test_an_unlimited_lifetime_ledger_counts_and_records_the_limits(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp, **UNLIMITED_LEDGER)
+
+    for index in range(25):
+        reserve_evaluation(store, f"eval-{index}")
+
+    assert reservation_count(store) == 25
+    record = store.call_limits("eval-24")
+    assert record is not None and (record["total"], record["role"]) == ("unlimited", "unlimited")
+
+
+def test_a_finite_lifetime_ledger_refuses_past_its_number_and_records_it(
+    project_tmp: Path,
+) -> None:
+    store = ledger_at(
+        project_tmp,
+        max_successful_calls=2,
+        role_limits={"planner": 2, "audit": 1, "verification": 1},
+    )
+    reserve_evaluation(store, "eval-0")
+    reserve_evaluation(store, "eval-1")
+
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve_evaluation(store, "eval-2")
+
+    record = store.call_limits("eval-1")
+    assert record is not None and (record["total"], record["role"]) == ("2", "2")
+
+
+def test_a_role_limit_refuses_its_own_role_only_while_the_total_has_room(
+    project_tmp: Path,
+) -> None:
+    store = ledger_at(
+        project_tmp,
+        max_successful_calls=5,
+        role_limits={"planner": 1, "audit": 2, "verification": 2},
+    )
+    reserve_evaluation(store, "eval-0", "planner")
+
+    with pytest.raises(ClaudeBudgetExhaustedError):
+        reserve_evaluation(store, "eval-1", "planner")
+    reserve_evaluation(store, "eval-2", "audit")
+
+    assert reservation_count(store) == 2
+
+
+def test_the_lifetime_limits_are_bound_to_the_ledger_file(project_tmp: Path) -> None:
+    unlimited = UNLIMITED_LEDGER
+    first = ledger_at(project_tmp, **unlimited)
+    reserve_evaluation(first, "eval-0")
+
+    again = ledger_at(project_tmp, **unlimited)
+    reserve_evaluation(again, "eval-1")
+    assert reservation_count(again) == 2
+    with pytest.raises(ClaudeLedgerError):
+        ledger_at(project_tmp, max_successful_calls=1000)
+
+
+# --- USD credit
+
+
+def test_an_explicit_null_month_is_unlimited_and_an_absent_month_is_refused(
+    project_tmp: Path,
+    fixed_zone: None,  # noqa: F811
+) -> None:
+    unlimited = budget_for({"2026-10": None})  # type: ignore[dict-item]
+    store = ledger_at(project_tmp, Clock(at(10)))
+
+    for index in range(5):
+        store.reserve_escalation(
+            f"claude-usd:{index}", hashlib.sha256(b"%d" % index).hexdigest(), "planner",
+            f"job-{index}", unlimited, DOLLAR,
+        )  # fmt: skip
+
+    status = store.usd_status(unlimited)
+    assert status.unlimited and status.refusal is None and status.credit is None
+    assert status.credit_label == "unlimited" and status.as_record()["credit_limit"] == "unlimited"
+    record = store.call_limits("claude-usd:4")
+    assert record is not None and record["usd_credit"] == "unlimited"
+    # Another month is not named by the profile: refused, never read as unlimited.
+    other = budget_for({"2026-11": None})  # type: ignore[dict-item]
+    with pytest.raises(ClaudeUsdBudgetExhaustedError):
+        store.reserve_escalation(
+            "claude-usd:other", hashlib.sha256(b"other").hexdigest(), "planner", "job-x",
+            other, DOLLAR,
+        )  # fmt: skip
+    assert store.usd_status(other).refusal == "usd_no_credit_for_month"
+    assert reservation_count(store) == 5
+
+
+def test_a_null_month_beside_a_finite_one_leaves_the_finite_cap_in_force(
+    project_tmp: Path,
+    fixed_zone: None,  # noqa: F811
+) -> None:
+    budget = budget_for({"2026-10": 2.0, "2026-11": None})  # type: ignore[dict-item]
+    store = ledger_at(project_tmp, Clock(at(10)))
+    for index in range(2):
+        store.reserve_escalation(
+            f"claude-usd:{index}", hashlib.sha256(b"%d" % index).hexdigest(), "planner",
+            f"job-{index}", budget, DOLLAR,
+        )  # fmt: skip
+
+    with pytest.raises(ClaudeUsdBudgetExhaustedError):
+        store.reserve_escalation(
+            "claude-usd:2", hashlib.sha256(b"2").hexdigest(), "planner", "job-2", budget, DOLLAR
+        )
+
+    record = store.call_limits("claude-usd:1")
+    assert record is not None and record["usd_credit"] == "2.000000"
+
+
+# --- additive migration
+
+NEW_TABLES = ("claude_arm_window_limits", "claude_call_limits")
+
+
+# The ledger schema as the code before decisions 315/457 created it, written out as literal text
+# (the DDL of that release, schema version 2), not derived from the current code. An old ledger
+# also has no ``ledger_path`` meta row and none of the two additive tables.
+OLD_SCHEMA_DDL = """
+CREATE TABLE claude_ledger_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE claude_call_reservations (
+    call_id TEXT PRIMARY KEY, request_sha256 TEXT NOT NULL, role TEXT NOT NULL,
+    commit_token TEXT NOT NULL UNIQUE, state TEXT NOT NULL,
+    receipt_json TEXT NOT NULL DEFAULT '{}',
+    purpose TEXT NOT NULL DEFAULT 'evaluation', job_id TEXT, reserved_at REAL, settled_at REAL);
+CREATE TABLE claude_escalation_outcomes (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, role TEXT NOT NULL,
+    failed INTEGER NOT NULL, recorded_at REAL NOT NULL);
+CREATE TABLE claude_escalation_cooldowns (
+    cooldown_id INTEGER PRIMARY KEY AUTOINCREMENT, started_at REAL NOT NULL,
+    outcome_floor_seq INTEGER NOT NULL, window_jobs INTEGER NOT NULL,
+    failed_jobs INTEGER NOT NULL, cooldown_jobs INTEGER NOT NULL);
+CREATE TABLE claude_escalation_routes (
+    job_id TEXT PRIMARY KEY, cooldown_id INTEGER NOT NULL, routed_at REAL NOT NULL);
+CREATE TABLE claude_escalation_resumed (
+    call_id TEXT PRIMARY KEY, job_id TEXT NOT NULL, exempted_at REAL NOT NULL);
+CREATE TABLE claude_arm_windows (
+    authorizing_decision TEXT PRIMARY KEY, arm_id TEXT NOT NULL UNIQUE,
+    ceiling INTEGER NOT NULL, opened_at REAL NOT NULL);
+CREATE TABLE claude_arm_calls (
+    call_id TEXT PRIMARY KEY, authorizing_decision TEXT NOT NULL);
+CREATE TABLE claude_escalation_spend (
+    call_id TEXT PRIMARY KEY, model_id TEXT NOT NULL, input_tokens_upper INTEGER NOT NULL,
+    max_output_tokens INTEGER NOT NULL, us_inference INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1);
+"""
+OLD_TABLES = {
+    "claude_ledger_meta",
+    "claude_call_reservations",
+    "claude_escalation_outcomes",
+    "claude_escalation_cooldowns",
+    "claude_escalation_routes",
+    "claude_escalation_resumed",
+    "claude_arm_windows",
+    "claude_arm_calls",
+    "claude_escalation_spend",
+}
+
+
+def downgrade_to_the_old_schema(store: ClaudeCallLedger) -> None:
+    """Replace the ledger file by one created from the literal old DDL, with the same rows.
+
+    Every row the old code could have written is copied across; the ``ledger_path`` meta row and
+    the two additive tables are what the old code did not know.
+    """
+
+    path = store._path
+    rebuilt = path.with_name("old-schema-rebuild.sqlite3")
+    rebuilt.unlink(missing_ok=True)
+    with closing(sqlite3.connect(rebuilt)) as connection:
+        connection.executescript(OLD_SCHEMA_DDL)
+        connection.execute("ATTACH DATABASE ? AS current", (str(path),))
+        for table in sorted(OLD_TABLES):
+            columns = ", ".join(
+                str(item[1]) for item in connection.execute(f"PRAGMA main.table_info({table})")
+            )
+            where = " WHERE key != 'ledger_path'" if table == "claude_ledger_meta" else ""
+            connection.execute(
+                f"INSERT INTO main.{table} ({columns}) SELECT {columns} FROM current.{table}{where}"
+            )
+        connection.commit()
+        connection.execute("DETACH DATABASE current")
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+    rebuilt.replace(path)
+
+
+def table_names(path: Path) -> set[str]:
+    with closing(sqlite3.connect(path)) as connection:
+        return {
+            str(name)
+            for (name,) in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+
+
+def old_ledger(root: Path, calls: int = 4, ceiling: int = 6) -> ClaudeCallLedger:
+    store = ledger_at(root)
+    for index in range(calls):
+        reserve(store, index, admission(ceiling=ceiling))
+    downgrade_to_the_old_schema(store)
+    return store
+
+
+def test_an_old_ledger_opens_additively_and_keeps_its_rows(project_tmp: Path) -> None:
+    old = old_ledger(project_tmp)
+    assert table_names(old._path) == OLD_TABLES
+    with closing(sqlite3.connect(old._path)) as connection:
+        assert (
+            connection.execute(
+                "SELECT 1 FROM claude_ledger_meta WHERE key='ledger_path'"
+            ).fetchall()
+            == []
+        )
+        before = connection.execute(
+            "SELECT call_id, state FROM claude_call_reservations ORDER BY call_id"
+        ).fetchall()
+        window = connection.execute("SELECT * FROM claude_arm_windows").fetchall()
+
+    migrated = ledger_at(project_tmp)
+
+    assert table_names(migrated._path) == OLD_TABLES | set(NEW_TABLES)
+    with closing(sqlite3.connect(migrated._path)) as connection:
+        # The ledger adopts the profile path it is first opened with.
+        assert connection.execute(
+            "SELECT value FROM claude_ledger_meta WHERE key='ledger_path'"
+        ).fetchall() == [(normalized_ledger_path(migrated._settings.path),)]
+        assert (
+            connection.execute(
+                "SELECT call_id, state FROM claude_call_reservations ORDER BY call_id"
+            ).fetchall()
+            == before
+        )
+        assert connection.execute("SELECT * FROM claude_arm_windows").fetchall() == window
+    # The old window reads with its opening ceiling and its count; no history yet, no limit
+    # record for calls booked before the migration.
+    assert migrated.arm_window_status("412") == ArmWindowStatus("412", "arm-one", 6, 4)
+    assert migrated.arm_limit_history("412") == []
+    assert migrated.call_limits("claude-primary-merged:0") is None
+
+
+def test_an_old_window_continues_its_count_under_the_same_limit_without_a_history_row(
+    project_tmp: Path,
+) -> None:
+    old_ledger(project_tmp)
+    migrated = ledger_at(project_tmp)
+
+    reserve(migrated, 4, admission(ceiling=6))
+    reserve(migrated, 5, admission(ceiling=6))
+    with pytest.raises(ClaudeArmWindowExhaustedError):
+        reserve(migrated, 6, admission(ceiling=6))
+
+    assert window_used(migrated) == 6 and arm_rows(migrated) == 6
+    assert migrated.arm_limit_history("412") == []
+    record = migrated.call_limits("claude-primary-merged:5")
+    assert record is not None and record["window"] == "6"
+
+
+@pytest.mark.parametrize("new_limit", [9, None, 5])
+def test_an_old_window_changed_by_the_profile_is_appended_to_the_history(
+    project_tmp: Path, new_limit: int | None
+) -> None:
+    old_ledger(project_tmp)
+    migrated = ledger_at(project_tmp)
+
+    reserve(migrated, 4, admission(ceiling=new_limit))
+
+    assert window_used(migrated) == 5
+    history = migrated.arm_limit_history("412")
+    assert [
+        (row["event"], row["limit"], row["previous"], row["used_calls"]) for row in history
+    ] == [("changed", limit_label(new_limit), "6", 4)]
+    status = migrated.arm_window_status("412")
+    assert status is not None and status.ceiling == new_limit
+
+
+def test_an_old_reservation_settles_after_the_migration(project_tmp: Path) -> None:
+    store = ledger_at(project_tmp)
+    slot = reserve(store, 0, admission(ceiling=6))
+    downgrade_to_the_old_schema(store)
+
+    migrated = ledger_at(project_tmp)
+    settle(migrated, slot, "succeeded")
+
+    assert window_used(migrated) == 1
+    with closing(sqlite3.connect(migrated._path)) as connection:
+        assert connection.execute("SELECT state FROM claude_call_reservations").fetchall() == [
+            ("succeeded",)
+        ]
+
+
+def test_the_witness_check_is_unchanged_by_the_migration(project_tmp: Path) -> None:
+    old = old_ledger(project_tmp)
+    backup = project_tmp / "old-ledger-backup.sqlite3"
+    shutil.copyfile(old._path, backup)
+    migrated = ledger_at(project_tmp)
+    reserve(migrated, 4, admission(ceiling=6))
+    reserve(migrated, 5, admission(ceiling=6))
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{migrated._path}{suffix}").unlink(missing_ok=True)
+    shutil.copyfile(backup, migrated._path)
+
+    restored = ledger_at(project_tmp)
+
+    # An older, pre-migration copy is consistent but behind the witness: no call is admitted.
+    assert window_used(restored) == 4
+    with pytest.raises(ClaudeLedgerError):
+        reserve(restored, 6, admission(ceiling=6))
+    assert reservation_count(restored) == 4
+
+
+def test_the_migration_is_idempotent(project_tmp: Path) -> None:
+    old_ledger(project_tmp)
+    for _ in range(3):
+        ledger_at(project_tmp)
+
+    assert window_used(ledger_at(project_tmp)) == 4
+
+
+# --- profiles keep today's numbers
+
+
+def test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unlimited() -> None:
+    root = Path(__file__).resolve().parents[2]
+    for name in sorted((root / "configs").rglob("*.y*ml")):
+        text = name.read_text(encoding="utf-8")
+        # ``max_window_calls: null`` is the undeclared arm (every arm field null), not a limit.
+        for key in sorted(set(CALL_LIMIT_KEYS) - {"max_window_calls"}):
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.startswith(f"{key}:"):
+                    value = stripped.split(":", 1)[1].split("#")[0].strip()
+                    assert value.casefold() not in {"null", "none", "~", ""}, (name.name, stripped)
+
+
+# --- byte-identity of today's arm overlays and manifests (decisions 412, 429, 439, 451)
+
+ROOT = Path(__file__).resolve().parents[2]
+PINNED_FILES: dict[str, str] = {
+    # Decision 465 (root 56b41863) added the single line ``'2026-11': 100.0``; 621d8b14... is the
+    # sha before it (the merge of 56b41863 re-pins; the line is the only difference).
+    "configs/overlays/claude-haiku-primary-arm.example.yaml": (
+        "0b7d0a045a12a20f0628ef90ec19f175bb07cf756d6dee0e838dbe752a3984e1"
+    ),
+    "configs/overlays/claude-haiku-primary-verifier.example.yaml": (
+        "ff9cf0bb32cc769411bc63bc04d78ffe14f617e9c726ff518bf3e7a009a8cf25"
+    ),
+    # Route-A tip f0deb25f: comment-only change on the day-cap paragraph (no value moved).
+    "configs/overlays/route-a-measurement.example.yaml": (
+        "55469a19cf8107695f111b05ed10cb90d7c9df8b8f0bb9fe563332c92987b432"
+    ),
+    "configs/overlays/route-a-generation.example.yaml": (
+        "7faebaf0e777ba12e7d7e1667248436a04e046fd89b1476bde9d7d4720fa00ae"
+    ),
+    "configs/overlays/merged-concepts.example.yaml": (
+        "da6d3e99ae56d2c874e529fdb8e2fb6f954a4d0bb7488f6168ea4813b2de93b0"
+    ),
+    "configs/evaluation/haiku-arm-jobs.example.json": (
+        "ac87de1234710ddf20d520313756ce7d4159ff59d6b23b275192b409e4611158"
+    ),
+    "configs/evaluation/haiku-arm-jobs-20261017.json": (
+        "b3c229f02c69db965844ed1227cbd5e191cba76851c6c1d80f7ab36aa05685c8"
+    ),
+    "configs/evaluation/haiku-arm-jobs-439-20261021.json": (
+        "10f1d5c1d443450541aa7bdb3ebb217abd41823102a1c9e5bf92bb3e1e312981"
+    ),
+    "configs/evaluation/pcr2-measure-jobs-451.json": (
+        "4ece2bf98cbc10acf88b89120e10f531510516f8e95a14ccccf4e0599f2318ae"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(PINNED_FILES))
+def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) -> None:
+    # The shipped bytes (and so every digest bound to them) did not move with the limit move.
+    data = (ROOT / name).read_bytes()
+
+    assert hashlib.sha256(data).hexdigest() == PINNED_FILES[name]
+
+
+# overlay -> (decision, window limit) as the committed overlay resolves today.
+TODAYS_WINDOWS: dict[str, tuple[str, int]] = {
+    "configs/overlays/claude-haiku-primary-arm.example.yaml": ("412", 60),
+    "configs/overlays/claude-haiku-primary-verifier.example.yaml": ("439", 300),
+    "configs/overlays/route-a-measurement.example.yaml": ("451", 1000),
+}
+
+
+@pytest.mark.parametrize("name", sorted(TODAYS_WINDOWS))
+def test_each_committed_overlay_declares_todays_window_in_the_profile(name: str) -> None:
+    overlay = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))
+    arm = overlay["claude"]["escalation"]["primary_vlm_arm"]
+
+    assert (arm["authorizing_decision"], arm["max_window_calls"]) == TODAYS_WINDOWS[name]
+
+
+# --- fix round 1, item 2: the YAML spelling rule (decisions 457, 461)
+
+UNLIMITED_SPELLINGS = ("null", "Null", "NULL", "None", "none", "NONE")
+
+
+def load_text(text: str) -> Any:
+    return yaml.load(text, Loader=UniqueKeySafeLoader)
+
+
+@pytest.mark.parametrize("key", sorted(CALL_LIMIT_KEYS))
+@pytest.mark.parametrize("spelling", UNLIMITED_SPELLINGS)
+def test_every_unlimited_spelling_loads_as_no_limit_for_every_call_limit_key(
+    key: str, spelling: str
+) -> None:
+    assert load_text(f"section:\n  {key}: {spelling}\n") == {"section": {key: None}}
+    assert load_text(f"section: {{{key}: {spelling}}}\n") == {"section": {key: None}}
+
+
+@pytest.mark.parametrize("key", sorted(CALL_LIMIT_KEYS))
+@pytest.mark.parametrize("empty", ["", "~", " ", "# nothing here"], ids=repr)
+def test_an_empty_or_tilde_call_limit_is_refused_for_every_call_limit_key(
+    key: str, empty: str
+) -> None:
+    with pytest.raises(yaml.YAMLError, match="empty or ~"):
+        load_text(f"section:\n  {key}: {empty}\n")
+
+
+@pytest.mark.parametrize("key", sorted(CALL_LIMIT_KEYS))
+def test_an_empty_call_limit_in_flow_style_is_refused_too(key: str) -> None:
+    with pytest.raises(yaml.YAMLError, match="empty or ~"):
+        load_text(f"section: {{{key}: ~}}\n")
+    with pytest.raises(yaml.YAMLError, match="empty or ~"):
+        load_text(f"section: {{{key}: , other: 1}}\n")
+
+
+@pytest.mark.parametrize("quoted", ['"None"', "'None'", '"null"', "'none'"])
+def test_a_quoted_none_stays_text_and_the_profile_refuses_it(quoted: str) -> None:
+    loaded = load_text(f"section:\n  max_calls_per_job: {quoted}\n")
+    assert isinstance(loaded["section"]["max_calls_per_job"], str)
+
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(
+            with_limit(
+                "escalation.budget.max_calls_per_job", loaded["section"]["max_calls_per_job"]
+            )
+        )
+
+
+def test_the_children_of_a_limit_mapping_follow_the_same_rule() -> None:
+    for mapping in sorted(CALL_LIMIT_MAPPING_KEYS):
+        assert load_text(f"{mapping}:\n  planner: None\n  audit: null\n  '2026-10': none\n") == {
+            mapping: {"planner": None, "audit": None, "2026-10": None}
+        }
+        for empty in ("", "~"):
+            with pytest.raises(yaml.YAMLError, match="empty or ~"):
+                load_text(f"{mapping}:\n  planner: {empty}\n")
+
+
+def test_other_keys_keep_their_plain_yaml_reading() -> None:
+    # The rule is scoped to the call-limit keys: a note, a path or a model name is not a limit.
+    assert load_text("note: None\nother:\ntilde: ~\nword: none\n") == {
+        "note": "None",
+        "other": None,
+        "tilde": None,
+        "word": "none",
+    }
+
+
+def test_the_key_tables_name_every_call_limit_field_of_the_source() -> None:
+    # An AST scan of every ``CallLimit`` / ``CallLimitOrZero`` annotation: a new cap field that is
+    # missing from CALL_LIMIT_KEYS would let an empty YAML value pass as "no limit".
+    annotated: set[str] = set()
+    for folder in ("src", "scripts"):
+        for source in (ROOT / folder).rglob("*.py"):
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+                if (
+                    isinstance(node, ast.AnnAssign)
+                    and isinstance(node.target, ast.Name)
+                    and isinstance(node.annotation, ast.Name)
+                    and node.annotation.id in {"CallLimit", "CallLimitOrZero"}
+                ):
+                    annotated.add(node.target.id)
+    role_fields = {"planner", "audit", "verification"}  # children of role_limits
+
+    assert role_fields <= annotated
+    assert annotated - role_fields == set(CALL_LIMIT_KEYS)
+
+
+# --- fix round 1, item 3: every paid or cloud cap is a CallLimit (override, refusal, null)
+
+
+def dev_raw() -> dict[str, Any]:
+    text = (ROOT / "configs/dev.yaml").read_text(encoding="utf-8")
+    return yaml.safe_load(text)  # type: ignore[no-any-return]
+
+
+class CapRow:
+    def __init__(
+        self,
+        base: Callable[[], dict[str, Any]],
+        model: Any,
+        key: str,
+        override: int,
+        *,
+        zero: dict[str, Any] | None = None,
+        lift: dict[str, Any] | None = None,
+    ) -> None:
+        # ``zero``: the changes beside the key under which 0 is valid (None: 0 is refused);
+        # ``lift``: the enclosing cap set to unlimited so the key itself can be anything.
+        self.base, self.model, self.key, self.override = base, model, key, override
+        self.zero, self.lift = zero, lift or {}
+
+    def build(self, **changes: Any) -> Any:
+        return self.model.model_validate({**self.base(), **changes})
+
+
+CAP_ROWS: dict[str, CapRow] = {
+    "concept_selection.max_calls_per_job": CapRow(
+        overlay_values, GenerationConceptSelectionSettings, "max_calls_per_job", 2
+    ),
+    "editor.gemini.max_calls_per_run": CapRow(
+        lambda: dev_raw()["editor"]["gemini"], GeminiEditorSettings, "max_calls_per_run", 7
+    ),
+    "requirement_planner.gemini_planner_logical_call_limit": CapRow(
+        lambda: dev_raw()["requirement_planner"],
+        RequirementPlannerSettings,
+        "gemini_planner_logical_call_limit",
+        7,
+    ),
+    "requirement_planner.gemini_reference_evidence_logical_call_limit": CapRow(
+        lambda: dev_raw()["requirement_planner"],
+        RequirementPlannerSettings,
+        "gemini_reference_evidence_logical_call_limit",
+        7,
+    ),
+    "vlm_diagnostic.max_paid_calls": CapRow(
+        lambda: dev_raw()["vlm_diagnostic"], VlmDiagnosticSettings, "max_paid_calls", 30
+    ),
+    "gemini_generator.max_calls_per_job": CapRow(
+        lambda: gemini_block(gemini_overlaid()),
+        GeminiGeneratorSettings,
+        "max_calls_per_job",
+        3,
+        lift={"max_calls_total": None},
+    ),
+    "gemini_generator.max_calls_total": CapRow(
+        lambda: gemini_block(gemini_overlaid()), GeminiGeneratorSettings, "max_calls_total", 30
+    ),
+    "concept_cards.max_cloud_calls_per_run": CapRow(
+        lambda: card_raw(),
+        ConceptCardSettings,
+        "max_cloud_calls_per_run",
+        10,
+        zero={"max_cloud_calls_per_calendar_day": None},
+        lift={"max_cloud_calls_per_calendar_day": None},
+    ),
+    "concept_cards.max_cloud_calls_per_calendar_day": CapRow(
+        lambda: card_raw(),
+        ConceptCardSettings,
+        "max_cloud_calls_per_calendar_day",
+        50,
+        zero={"max_cloud_calls_per_run": 0},
+    ),
+}
+
+
+@pytest.mark.parametrize("row", sorted(CAP_ROWS))
+def test_a_converted_cap_is_a_call_limit_key_with_todays_number_in_the_profile(row: str) -> None:
+    cap = CAP_ROWS[row]
+
+    assert cap.key in CALL_LIMIT_KEYS
+    assert isinstance(cap.base()[cap.key], int)
+    assert cap.build().__getattribute__(cap.key) == cap.base()[cap.key]
+
+
+@pytest.mark.parametrize("row", sorted(CAP_ROWS))
+def test_a_converted_cap_takes_the_profiles_number(row: str) -> None:
+    cap = CAP_ROWS[row]
+
+    assert getattr(cap.build(**{cap.key: cap.override, **cap.lift}), cap.key) == cap.override
+    assert getattr(cap.build(**{cap.key: CALL_LIMIT_STORAGE_BOUND, **cap.lift}), cap.key) == (
+        CALL_LIMIT_STORAGE_BOUND
+    )
+
+
+@pytest.mark.parametrize("row", sorted(CAP_ROWS))
+@pytest.mark.parametrize(
+    "bad", [-1, True, False, 1.5, "3", "None", [], CALL_LIMIT_STORAGE_BOUND + 1, 2**70], ids=repr
+)
+def test_a_converted_cap_refuses_an_invalid_value(row: str, bad: Any) -> None:
+    cap = CAP_ROWS[row]
+
+    with pytest.raises(ValidationError):
+        cap.build(**{cap.key: bad})
+
+
+@pytest.mark.parametrize("row", sorted(CAP_ROWS))
+def test_a_converted_cap_takes_zero_only_where_the_profile_documents_it(row: str) -> None:
+    cap = CAP_ROWS[row]
+
+    if cap.zero is not None:
+        assert getattr(cap.build(**{cap.key: 0, **cap.zero}), cap.key) == 0
+    else:
+        with pytest.raises(ValidationError):
+            cap.build(**{cap.key: 0})
+
+
+@pytest.mark.parametrize("row", sorted(CAP_ROWS))
+def test_an_absent_converted_cap_is_refused_not_read_as_unlimited(row: str) -> None:
+    cap = CAP_ROWS[row]
+    values = cap.base()
+    del values[cap.key]
+
+    with pytest.raises(ValidationError):
+        cap.model.model_validate(values)
+
+
+@pytest.mark.parametrize("row", sorted(CAP_ROWS))
+def test_an_explicit_null_converted_cap_is_unlimited(row: str) -> None:
+    cap = CAP_ROWS[row]
+
+    assert getattr(cap.build(**{cap.key: None, **cap.lift}), cap.key) is None
+
+
+def test_a_null_inner_cap_beside_a_finite_enclosing_cap_is_refused() -> None:
+    with pytest.raises(ValidationError, match="max_calls_total"):
+        CAP_ROWS["gemini_generator.max_calls_per_job"].build(max_calls_per_job=None)
+    with pytest.raises(ValidationError, match="calendar day"):
+        CAP_ROWS["concept_cards.max_cloud_calls_per_run"].build(max_cloud_calls_per_run=None)
+
+
+def eval_text(ceiling: str) -> str:
+    text = (ROOT / "configs/evaluation/sprint4-cases.yaml").read_text(encoding="utf-8")
+    assert "gemini_call_ceiling: 6\n" in text
+    return text.replace("gemini_call_ceiling: 6\n", ceiling, 1)
+
+
+@pytest.mark.parametrize("spelling", ["null", "None", "none"])
+def test_the_evaluation_ceiling_is_unlimited_when_written_null(
+    project_root: Path, project_tmp: Path, spelling: str
+) -> None:
+    path = project_tmp / "evaluation.yaml"
+    path.write_text(eval_text(f"gemini_call_ceiling: {spelling}\n"), encoding="utf-8")
+
+    assert load_evaluation_suite(project_root, path).gemini_call_ceiling is None
+
+
+@pytest.mark.parametrize("ceiling", ["gemini_call_ceiling:\n", "gemini_call_ceiling: ~\n", ""])
+def test_the_evaluation_ceiling_empty_or_absent_is_refused(
+    project_root: Path, project_tmp: Path, ceiling: str
+) -> None:
+    path = project_tmp / "evaluation.yaml"
+    path.write_text(eval_text(ceiling), encoding="utf-8")
+
+    with pytest.raises((ValidationError, ValueError)):
+        load_evaluation_suite(project_root, path)
+
+
+def test_the_evaluation_ceiling_and_case_calls_take_numbers_and_zero(
+    project_root: Path, project_tmp: Path
+) -> None:
+    payload = suite_payload(project_root)
+    payload["gemini_call_ceiling"] = 9
+    assert load_evaluation_suite(project_root, write_manifest(project_tmp, payload)) is not None
+
+    for bad in (0, -1, True, "6", 1.5, CALL_LIMIT_STORAGE_BOUND + 1):
+        payload["gemini_call_ceiling"] = bad
+        with pytest.raises((ValidationError, ValueError)):
+            load_evaluation_suite(project_root, write_manifest(project_tmp, payload))
+
+    payload = suite_payload(project_root)
+    payload["gemini_call_ceiling"] = None
+    payload["cases"][2]["providers"]["max_gemini_calls"] = None  # type: ignore[index]
+    assert load_evaluation_suite(project_root, write_manifest(project_tmp, payload)) is not None
+
+    payload = suite_payload(project_root)
+    del payload["cases"][2]["providers"]["max_gemini_calls"]  # type: ignore[attr-defined,index]
+    with pytest.raises((ValidationError, ValueError)):
+        load_evaluation_suite(project_root, write_manifest(project_tmp, payload))
+
+
+# --- fix round 1, item 4: role-to-window grants are a profile value
+
+
+@pytest.mark.parametrize("decision", sorted(LEGACY_ARM_GRANTS))
+@pytest.mark.parametrize("how", ["null", "absent"])
+def test_a_legacy_window_without_grants_resolves_to_the_grants_it_had(
+    decision: str, how: str
+) -> None:
+    raw = arm_raw(authorizing_decision=decision, granted_roles=None)
+    if how == "absent":
+        del raw["escalation"]["primary_vlm_arm"]["granted_roles"]
+
+    arm = ClaudeSettings.model_validate(raw).escalation.primary_vlm_arm
+
+    assert arm.granted_roles == LEGACY_ARM_GRANTS[decision]
+
+
+def test_the_legacy_grants_are_exactly_the_four_pinned_windows() -> None:
+    assert dict(LEGACY_ARM_GRANTS) == {
+        "412": ("merged_vlm_primary", "verification_primary"),
+        "429": ("merged_vlm_primary", "verification_primary"),
+        "439": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
+        "451": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
+    }
+
+
+@pytest.mark.parametrize("decision", ["413", "500", "4120"])
+def test_a_new_window_without_grants_is_refused(decision: str) -> None:
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(arm_raw(authorizing_decision=decision, granted_roles=None))
+
+
+ARM_ROLE_NAMES = ("merged_vlm_primary", "verification_primary", "concept_select_primary")
+# Every non-empty ordered subset of the roles, as a list a profile could write.
+ROLE_LISTS = [
+    list(chosen)
+    for size in range(1, len(ARM_ROLE_NAMES) + 1)
+    for chosen in itertools.permutations(ARM_ROLE_NAMES, size)
+]
+
+
+@pytest.mark.parametrize("decision", sorted(LEGACY_ARM_GRANTS))
+@pytest.mark.parametrize("roles", ROLE_LISTS, ids=lambda roles: "+".join(r[:4] for r in roles))
+def test_a_legacy_windows_grants_are_fixed_and_an_explicit_list_may_only_repeat_them(
+    decision: str, roles: list[str]
+) -> None:
+    # Fix round 2, item 4: the four byte-pinned windows have grants their v1 manifests do not
+    # bind, so a profile list that widens or narrows them is refused; the same roles in any order
+    # (what a dump of the resolved profile holds) pass and keep the fixed grants.
+    raw = arm_raw(authorizing_decision=decision, granted_roles=roles)
+
+    if sorted(roles) != sorted(LEGACY_ARM_GRANTS[decision]):
+        with pytest.raises(ValidationError, match="fixed by its pre-registered window"):
+            ClaudeSettings.model_validate(raw)
+        return
+    arm = ClaudeSettings.model_validate(raw).escalation.primary_vlm_arm
+    assert arm.granted_roles is not None
+    assert sorted(arm.granted_roles) == sorted(LEGACY_ARM_GRANTS[decision])
+
+
+def test_an_explicit_grant_list_of_a_new_window_is_its_value() -> None:
+    raw = arm_raw(authorizing_decision="413", granted_roles=["merged_vlm_primary"])
+
+    arm = ClaudeSettings.model_validate(raw).escalation.primary_vlm_arm
+
+    assert arm.granted_roles == ("merged_vlm_primary",)
+    assert arm.grants("merged_vlm_primary") and not arm.grants("verification_primary")
+
+
+@pytest.mark.parametrize("bad", ["merged_vlm_primary", 7, {"merged_vlm_primary": True}])
+def test_a_malformed_grant_value_of_a_legacy_window_is_refused(bad: Any) -> None:
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(arm_raw(authorizing_decision="439", granted_roles=bad))
+
+
+@pytest.mark.parametrize(
+    "roles",
+    [[], ["merged_vlm_primary", "merged_vlm_primary"], ["verification_primary"], ["planner"], "x"],
+    ids=repr,
+)
+def test_a_grant_list_must_be_closed_unique_and_name_the_merged_call(roles: Any) -> None:
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(arm_raw(granted_roles=roles))
+
+
+# --- fix round 1, item 5: the resolved settings of every shipped stack did not move
+
+ARM_OVERLAYS = ("merged-concepts", "claude-haiku-primary-arm")
+VERIFIER_OVERLAYS = (*ARM_OVERLAYS, "claude-haiku-primary-verifier")
+ROUTE_A_OVERLAYS = (*VERIFIER_OVERLAYS, "route-a-generation")
+
+
+def resolved_stack(base: str, names: tuple[str, ...], decision: str | None = None) -> Any:
+    raw = yaml.safe_load((ROOT / f"configs/{base}.yaml").read_text(encoding="utf-8"))
+    for name in names:
+        overlay = yaml.safe_load(
+            (ROOT / f"configs/overlays/{name}.example.yaml").read_text(encoding="utf-8")
+        )
+        raw = merged(raw, overlay)
+    if "claude-haiku-primary-verifier" in names:
+        raw["generation_pipeline"]["enabled"] = True
+        raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
+            "qualification"
+        )
+    if decision is not None:
+        raw = copy.deepcopy(raw)
+        raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] = decision
+    return RuntimeSettings.model_validate(raw)
+
+
+STACKS: dict[str, Callable[[], Any]] = {
+    "412": lambda: resolved_stack("dev", ARM_OVERLAYS),
+    "429": lambda: resolved_stack("dev", ARM_OVERLAYS, "429"),
+    "439": lambda: resolved_stack("dev", VERIFIER_OVERLAYS),
+    "451": lambda: resolved_stack("dev", (*ROUTE_A_OVERLAYS, "route-a-measurement")),
+    "claude-escalation": lambda: resolved_stack("dev", ("claude-escalation",)),
+    "dev": lambda: resolved_stack("dev", ()),
+    "linux-h200": lambda: resolved_stack("linux-h200", ()),
+}
+# model_dump_json sha256 of each resolved stack, minus the new ``granted_roles`` leaf. Before the
+# R3-VLM-NEUTRAL merge the values were those of the tree before this change (5eaaeb8c): moving a
+# limit into the profile, a null spelling or a grant did not change a single resolved value of a
+# shipped stack (4ff452a2 412, d198a03f 429, d7b012c1 439, a403ac39 451, dd15d09f
+# claude-escalation, 306a61d9 dev, 4b315177 linux-h200).
+# MERGE-VLMN (decisions 456, 457): the merge moved every stack by the VLM-NEUTRAL R1 keys alone,
+# proven key by key on dumps of the A1 parent de9874ff and the vlmn parent ceadc330 (set-stable,
+# PYTHONHASHSEED=0): A1 -> merged differs in ``verification.provider_id`` (qwen -> local; the
+# legacy-window stacks 439 and 451 claude-api -> claude through the pinned-window alias),
+# ``verification.attesting_providers`` (new, ["local"]) and, in the 451 stack,
+# ``concept_selection.provider_id`` (claude-api -> claude); vlmn -> merged differs in the
+# ``granted_roles`` leaf only, which this dump excludes. R2 ``served_model`` moved no stack.
+# Merge of root 56b41863 (VLM image transfer, decision 465): every stack moved by exactly three
+# keys, ``vision.image_transfer``, ``claude.image_transfer`` and the
+# ``claude.escalation.budget.usd.monthly_credit_usd`` 2026-11 month. Proof: deleting those three
+# keys from each merged dump and re-serialising reproduces the previous pins (5e951eea 412,
+# 729c70fc 429, ceceb8d9 439, d37d51ae 451, ca866095 claude-escalation, 52ec48bf dev, a3a08d5e
+# linux-h200) for all seven stacks.
+RESOLVED_STACK_SHA256: dict[str, str] = {
+    "412": "8d224dd90511c7dbbc3decac1e1e38d0a160401a58b142137c0b4b3e5b6b0aea",
+    "429": "61c985ea78850425e7824b69e1bcd4a6da72dff85b9b105b71caae748c2e2c80",
+    "439": "271af17a995a63b679ebb3069399a2396ca41f0cdc79ab55f8dc59b68cd805e1",
+    "451": "a7e0e7219858b5d650b8c94aa0bf86a416a68b712b05fa8e4916273ada6b5b3c",
+    "claude-escalation": "95cc5922444026e58f12c814cd6169f0c0223293cddbbf3eab6c33c310aa7df0",
+    "dev": "8606cc760e14c973c96c11a4efa2b36aba22aee47c5cf6503fe390922430435f",
+    "linux-h200": "811f9ec2c347aef427823aebf10498e0eca1716195ae63e687a6caed6f92cd30",
+}
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_resolved_settings_of_every_shipped_stack_are_unchanged(name: str) -> None:
+    settings = STACKS[name]()
+    dump = settings.model_dump_json(
+        exclude={"claude": {"escalation": {"primary_vlm_arm": {"granted_roles"}}}}
+    )
+
+    assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == RESOLVED_STACK_SHA256[name]
+
+
+@pytest.mark.parametrize("name", ["412", "429", "439", "451"])
+def test_the_pinned_overlays_resolve_to_their_legacy_grants(name: str) -> None:
+    arm = STACKS[name]().claude.escalation.primary_vlm_arm
+
+    assert arm.granted_roles == LEGACY_ARM_GRANTS[arm.authorizing_decision]

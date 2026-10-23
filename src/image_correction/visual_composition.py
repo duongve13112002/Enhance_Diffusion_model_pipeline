@@ -65,6 +65,7 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL
 
 if TYPE_CHECKING:
     from image_correction.claude_escalation import ClaudeEscalationController
@@ -307,7 +308,7 @@ class QwenVisualVerifierTransport:
                 raise VisualCompositionError(
                     "visual_transport_closed", "Visual verification transport is closed."
                 )
-        if call.model_id != self._expected_model_id or call.evidence_source != "qwen_live":
+        if call.model_id != self._expected_model_id or call.evidence_source != "local_live":
             raise VisualCompositionError(
                 "visual_model_mismatch", "Visual verification model identity changed."
             )
@@ -836,7 +837,7 @@ def visual_verifier_settings_from_runtime(
 
     selection = settings.verification
     selected_protocol = selection.protocol if protocol is None else protocol
-    if selection.provider_id == "claude-api":
+    if selection.provider_id == PROVIDER_CLAUDE:
         claude = settings.claude
         if claude is None or not claude.enabled or not claude.roles.verification.enabled:
             raise ValueError("Claude verification is not enabled by the runtime profile")
@@ -844,7 +845,7 @@ def visual_verifier_settings_from_runtime(
 
         return VisualVerifierSettings(
             independence_scope=selection.independence_scope,
-            verifier_provider_id="claude-api",
+            verifier_provider_id=PROVIDER_CLAUDE,
             verifier_model_id=selection.model_id,
             verifier_runtime_revision=verified_claude_runtime_revision(),
             protocol=selected_protocol,
@@ -853,11 +854,11 @@ def visual_verifier_settings_from_runtime(
             max_prompt_bytes=claude.max_prompt_bytes,
             max_images=claude.max_images,
         )
-    if selection.provider_id == "qwen":
+    if selection.provider_id == PROVIDER_LOCAL:
         vision = settings.require_vision()
         return VisualVerifierSettings(
             independence_scope=selection.independence_scope,
-            verifier_provider_id="qwen",
+            verifier_provider_id=PROVIDER_LOCAL,
             verifier_model_id=selection.model_id,
             protocol=selected_protocol,
             timeout_seconds=selection.timeout_seconds,
@@ -879,8 +880,8 @@ def qwen_visual_verifier_from_settings(
     qualification runner (R-073) share this one composition.
     """
 
-    if resolved.settings.verification.provider_id != "qwen":
-        raise ValueError("verification provider is not qwen")
+    if resolved.settings.verification.provider_id != PROVIDER_LOCAL:
+        raise ValueError("verification provider is not local")
     qwen_settings = visual_verifier_settings_from_runtime(resolved.settings)
     vision = resolved.settings.require_vision()
     owned_clients: ManagedQwenClientPool | None = None
@@ -920,16 +921,16 @@ def visual_pipeline_verifier_from_settings(
 ) -> PipelineVisualVerifier:
     """Compose the one verifier named by ``verification.provider_id``.
 
-    Allowlist dispatch: ``claude-api`` or ``qwen``, nothing else. There is no implicit
+    Allowlist dispatch: ``claude`` or ``local``, nothing else. There is no implicit
     selection from the Claude role flags and no fallback to the other provider on any error.
-    The only cloud path from ``qwen`` is the explicit, labelled decision-236 escalation,
+    The only cloud path from ``local`` is the explicit, labelled decision-236 escalation,
     composed when the request allows cloud, a job id is given and the profile enables it.
     ``count_source_references`` (decision 304 method B) is the stored SAM count of each
     relative COUNT (``count_source.count_source_references``); empty under method A.
     """
 
     provider_id = resolved.settings.verification.provider_id
-    if provider_id == "claude-api":
+    if provider_id == PROVIDER_CLAUDE:
         from image_correction.claude_runtime import claude_stage_client_from_settings
         from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
 
@@ -949,7 +950,7 @@ def visual_pipeline_verifier_from_settings(
             allow_cloud=allow_cloud,
             count_source_references=count_source_references,
         )
-    if provider_id != "qwen":
+    if provider_id != PROVIDER_LOCAL:
         raise ValueError("verification provider is not allowlisted")
     verifier, transport = qwen_visual_verifier_from_settings(
         resolved, managed_clients=managed_clients, evidence_store=evidence_store
@@ -988,7 +989,7 @@ def claude_verifier_settings_from_runtime(
     selection = resolved.settings.verification
     return VisualVerifierSettings(
         independence_scope=selection.independence_scope,
-        verifier_provider_id="claude-api",
+        verifier_provider_id=PROVIDER_CLAUDE,
         verifier_model_id=controller.model_id,
         verifier_runtime_revision=verified_claude_runtime_revision(),
         protocol=selection.protocol,

@@ -284,7 +284,7 @@ def test_the_proposal_configuration_check_binds_the_chain_head_it_is_given(
     """The check compares the proposal's route with the job's chain head, not the profile's."""
 
     from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID
-    from image_correction.requirement_ledger import QWEN_PLANNER_PROVIDER_ID
+    from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID
     from image_correction.reviewed_authorizations import runtime_config_sha256
     from image_correction.reviewed_placement import (
         _configured_sam_provenance,
@@ -311,7 +311,7 @@ def test_the_proposal_configuration_check_binds_the_chain_head_it_is_given(
             "max_image_bytes": correction.service.max_image_bytes,
             "max_metadata_bytes": correction.service.max_metadata_bytes,
             "max_image_pixels": correction.service.max_image_pixels,
-            "planner_provider_id": QWEN_PLANNER_PROVIDER_ID,
+            "planner_provider_id": LOCAL_PLANNER_PROVIDER_ID,
             "planner_model_id": APPROVED_QWEN_MODEL_ID,
             "editor_seed": None,
         }

@@ -521,15 +521,13 @@ def _load_vlm_profile(root: Path, profile: str) -> Any:
 
     from dataclasses import replace
 
-    import yaml
-
-    from image_correction.config import load_runtime_settings
+    from image_correction.config import load_profile_yaml, load_runtime_settings
 
     path = inside(root, Path(profile))
     resolved = load_runtime_settings(path, root)
     if resolved.vlm_source_config_json is not None:
         return resolved
-    source = json.dumps(yaml.safe_load(path.read_bytes().decode("utf-8")))
+    source = json.dumps(load_profile_yaml(path.read_bytes().decode("utf-8")))
     return replace(resolved, vlm_source_config_json=source)
 
 

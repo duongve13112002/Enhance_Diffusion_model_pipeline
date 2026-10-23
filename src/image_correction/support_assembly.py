@@ -422,7 +422,7 @@ class SupportAssemblyRequest:
         if (
             isinstance(self.sam_timeout_seconds, bool)
             or not isinstance(self.sam_timeout_seconds, (int, float))
-            or not 0 < self.sam_timeout_seconds <= 600
+            or not (math.isfinite(self.sam_timeout_seconds) and self.sam_timeout_seconds > 0)
         ):
             raise ValueError("support assembly SAM timeout is invalid")
         if self.deadline_monotonic is not None and not math.isfinite(self.deadline_monotonic):

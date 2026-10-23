@@ -208,16 +208,6 @@
   },
   {
     "file": "b3_cluster_smoke.py",
-    "function": "load_launcher_profiles",
-    "parser": "yaml.safe_load",
-    "ordinal": 1,
-    "call": "yaml.safe_load(path.read_text(encoding='utf-8'))",
-    "bounded": false,
-    "class": "DEFERRED-B3",
-    "reason": "All four external boundaries owned by the R2 B3 branch; excluded by PM ruling 2."
-  },
-  {
-    "file": "b3_cluster_smoke.py",
     "function": "request",
     "parser": "response.json",
     "ordinal": 1,
@@ -543,13 +533,13 @@
   },
   {
     "file": "concept_selection_prompts.py",
-    "function": "load_strict_reply",
+    "function": "read_strict_reply",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Claude route-A reply content: one bounded reply (the client caps the response), decoded at the request-wire depth with duplicate keys and non-finite constants refused, then validated strictly; any failure is reply_invalid. R3-ROUTE-A-W2."
+    "reason": "Claude route-A reply content: one bounded reply (the client caps the response), decoded at the request-wire depth with duplicate keys and non-finite constants refused, then validated strictly; any failure is reply_invalid. R3-ROUTE-A-W2. Also the reader of the R3-REF-VERIFY reply (parse_verdicts_with_code: at most 65536 characters checked first, a four-byte-per-character size ceiling here) and of the equivalence check's failure code (R3-Q2-PARSERS)."
   },
   {
     "file": "config.py",
@@ -563,13 +553,13 @@
   },
   {
     "file": "config.py",
-    "function": "load_runtime_settings",
+    "function": "load_profile_yaml",
     "parser": "yaml.load",
     "ordinal": 1,
-    "call": "yaml.load(encoded.decode('utf-8'), Loader=UniqueKeySafeLoader)",
+    "call": "yaml.load(text, Loader=UniqueKeySafeLoader)",
     "bounded": false,
     "class": "YAML-separate",
-    "reason": "PyYAML 6.0.3 SafeConstructor only; UniqueKeySafeLoader rejects duplicates, caps physical/alias container depth at 64 and refuses cycles before construction. load_runtime_settings reads at most MAX_CONFIG_BYTES + 1 and refuses above 262144 bytes. yaml.constructor.ConstructorError and mapping/sequence start events are passive types, individually enumerated in SAFE_MEMBERS; unsafe constructors remain inventoried/refused."
+    "reason": "PyYAML 6.0.3 SafeConstructor only; UniqueKeySafeLoader rejects duplicates, refuses container nesting (physical and through aliases) beyond MAX_CONFIG_DEPTH (64, safety-bound) and alias cycles before any constructor runs (tests/unit/test_residual_yaml.py, including through load_profile_yaml). The text is bounded by the caller: load_runtime_settings reads at most MAX_CONFIG_BYTES + 1; the other readers parse operator-owned profile files. Passive node and event types are enumerated in SAFE_MEMBERS."
   },
   {
     "file": "correction_api.py",
@@ -1107,12 +1097,12 @@
   {
     "file": "evaluation_cases.py",
     "function": "load_evaluation_suite",
-    "parser": "yaml.safe_load",
+    "parser": "yaml.load",
     "ordinal": 1,
-    "call": "yaml.safe_load(manifest.read_text(encoding='utf-8'))",
+    "call": "yaml.load(manifest.read_text(encoding='utf-8'), Loader=UniqueKeySafeLoader)",
     "bounded": false,
     "class": "YAML-separate",
-    "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
+    "reason": "PyYAML 6.0.3 SafeConstructor only; UniqueKeySafeLoader rejects duplicates, caps physical/alias container depth at 64 and refuses cycles before construction. Operator-owned evaluation manifest read with the strict profile loader (decisions 457, 461); the JSON scanner is not a YAML composer. yaml.constructor.ConstructorError, mapping/sequence start events and the scalar and mapping node classes are passive types, individually enumerated in SAFE_MEMBERS; unsafe constructors remain inventoried/refused."
   },
   {
     "file": "external_openai_services.py",
@@ -1289,7 +1279,7 @@
     "function": "_interaction_call.create",
     "parser": "client.aio.interactions.create",
     "ordinal": 1,
-    "call": "client.aio.interactions.create(model=self._settings.model_id, input=wire_blocks, response_format={'type': 'image', 'image_size': f'{self._settings.output_resolution // 1024}K', 'mime_type': 'image/jpeg'}, generation_config={'thinking_level': self._settings.thinking_level}, background=False, store=False, stream=False, timeout=self._settings.timeout_seconds)",
+    "call": "client.aio.interactions.create(model=self._settings.model_id, input=wire_blocks, response_format={'type': 'image', 'image_size': f'{self._settings.output_resolution // 1024}K', 'mime_type': 'image/jpeg'}, generation_config={'thinking_level': self._settings.thinking_level}, background=False, store=False, stream=False, timeout=bounded_wait(self._settings.timeout_seconds))",
     "bounded": false,
     "class": "LIBRARY-INTERNAL",
     "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
@@ -1455,16 +1445,6 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Stored verdict record of a manual-selection wait: bytes re-hashed against verdict_record_sha256 in the job record and bounded by MAX_ARTIFACT_BYTES in the store before parsing; stored depth ceiling MAX_STORED_JSON_DEPTH, a ValueError is a fail-closed non-pass."
-  },
-  {
-    "file": "generation_reference_verification.py",
-    "function": "parse_verdicts",
-    "parser": "loads_bounded",
-    "ordinal": 1,
-    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",
-    "bounded": true,
-    "class": "BOUNDED",
-    "reason": "R3-REF-VERIFY VLM reply: at most 65536 characters, request depth ceiling MAX_REQUEST_JSON_DEPTH, duplicate keys and non-finite constants refused; a ValueError or RecursionError is an unavailable verification."
   },
   {
     "file": "generation_resume.py",
@@ -2430,7 +2410,7 @@
     "function": "create_completion",
     "parser": "self._client.chat.completions.create",
     "ordinal": 1,
-    "call": "self._client.chat.completions.create(messages=messages, model=model, timeout=timeout_seconds, n=1, stream=False, response_format=response_format, **fields.sdk_arguments, extra_body=dict(fields.extra_body))",
+    "call": "self._client.chat.completions.create(messages=messages, model=model, timeout=bounded_wait(timeout_seconds), n=1, stream=False, response_format=response_format, **fields.sdk_arguments, extra_body=dict(fields.extra_body))",
     "bounded": false,
     "class": "LIBRARY-INTERNAL",
     "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
@@ -2441,7 +2421,7 @@
     "function": "create_completion",
     "parser": "self._client.chat.completions.create",
     "ordinal": 2,
-    "call": "self._client.chat.completions.create(messages=messages, model=model, timeout=timeout_seconds, n=1, stream=False, response_format=response_format, **fields.sdk_arguments, extra_body=dict(fields.extra_body))",
+    "call": "self._client.chat.completions.create(messages=messages, model=model, timeout=bounded_wait(timeout_seconds), n=1, stream=False, response_format=response_format, **fields.sdk_arguments, extra_body=dict(fields.extra_body))",
     "bounded": false,
     "class": "LIBRARY-INTERNAL",
     "reason": "SDK-owned container decoding, explicitly residual; downstream validation is not a pre-parser claim.",
@@ -3032,6 +3012,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "vlm_providers.py",
+    "function": "complete",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Reply of the profile's own VLM role (the local provider): one bounded reply, checked for a credential shape first, decoded at the request-wire depth and required to be an object before the stage's strict parser validates it; any failure is a response failure. Decisions 450-452."
+  },
+  {
     "file": "vlm_selection.py",
     "function": "role_settings",
     "parser": "validate_json_bounded",
@@ -3080,16 +3070,6 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
-  },
-  {
-    "file": "wp8_evaluation.py",
-    "function": "load_profile_source",
-    "parser": "yaml.safe_load",
-    "ordinal": 1,
-    "call": "yaml.safe_load(data.decode('utf-8'))",
-    "bounded": false,
-    "class": "YAML-separate",
-    "reason": "Operator-owned YAML configuration; JSON scanner is not a YAML composer; R3 YAML depth residual."
   },
   {
     "file": "wp8_live.py",

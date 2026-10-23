@@ -203,7 +203,9 @@ def union_overlap_area(first: Sequence[Box], second: Sequence[Box] | None = None
 
 
 class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 BoxField = Annotated[tuple[float, float, float, float], Field()]
@@ -301,7 +303,7 @@ class PlacementProposal(_Strict):
     instance_boxes: Annotated[
         tuple[BoxField, ...], Field(min_length=1, max_length=MAX_PROPOSAL_INSTANCES)
     ]
-    placement_calls: StrictInt = Field(ge=0, le=16)
+    placement_calls: StrictInt = Field(ge=0)
     schema_repairs: StrictInt = Field(ge=0, le=16)
 
     @field_validator("host_box", mode="before")

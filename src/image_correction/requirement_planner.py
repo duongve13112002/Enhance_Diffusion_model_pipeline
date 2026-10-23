@@ -63,10 +63,15 @@ from image_correction.requirement_ledger import (
     resolve_planner_payload,
     untyped_planner_segments,
 )
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    stored_provider_id,
+)
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
 PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V14"
-MAX_PLANNER_RESPONSE_BYTES = 1_048_576
 # Protocol-bound diagnostic code of a repair that dropped or re-typed a first-reply item.
 REPAIR_DROPPED_REQUIREMENT_CODE = "planner_repair_dropped_requirement"
 
@@ -76,10 +81,17 @@ class PlannerModel(BaseModel):
 
 
 class PlannerProviderKind(StrEnum):
-    QWEN = "qwen"
-    GEMINI_FLASH_LITE = "gemini_flash_lite"
-    CLAUDE = "claude"
+    LOCAL = PROVIDER_LOCAL
+    GEMINI = PROVIDER_GEMINI
+    CLAUDE = PROVIDER_CLAUDE
     LUNA_AGENT_SIMULATION = "luna_agent_simulation"
+
+    @classmethod
+    def _missing_(cls, value: object) -> PlannerProviderKind | None:
+        # Read side only: a stored record keeps its retired spelling (``qwen``,
+        # ``gemini_flash_lite``) and resolves to the current member (decision 456).
+        resolved = stored_provider_id(value) if isinstance(value, str) else None
+        return cls(resolved) if resolved is not None and resolved != value else None
 
 
 class PlannerDeploymentMode(StrEnum):
@@ -161,8 +173,8 @@ class PlannerImage(PlannerModel):
     image_id: RegistryId
     sha256: Sha256Digest
     media_type: Literal["image/png", "image/jpeg", "image/webp"]
-    width: StrictInt = Field(ge=1, le=32_768)
-    height: StrictInt = Field(ge=1, le=32_768)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
     data: Annotated[bytes, Field(min_length=1, max_length=134_217_728, repr=False)]
 
     @model_validator(mode="after")
@@ -410,12 +422,12 @@ class RequirementPlannerService:
         if escalation is not None and (
             fallback_enabled
             or fallback is not None
-            or primary.descriptor.provider_kind is not PlannerProviderKind.QWEN
+            or primary.descriptor.provider_kind is not PlannerProviderKind.LOCAL
         ):
             # Four attempt slots: local normal, local retry, one escalation, one repair.
             raise ValueError("Claude escalation needs a local Qwen planner and no other fallback")
         if primary.descriptor.provider_kind not in {
-            PlannerProviderKind.QWEN,
+            PlannerProviderKind.LOCAL,
             *_CLOUD_PRIMARIES,
         }:
             raise ValueError(
@@ -425,14 +437,14 @@ class RequirementPlannerService:
             raise ValueError("the primary requirement planner must be production eligible")
         local_fallback = (
             fallback is not None
-            and primary.descriptor.provider_kind is PlannerProviderKind.GEMINI_FLASH_LITE
-            and fallback.descriptor.provider_kind is PlannerProviderKind.QWEN
+            and primary.descriptor.provider_kind is PlannerProviderKind.GEMINI
+            and fallback.descriptor.provider_kind is PlannerProviderKind.LOCAL
         )
         if (
             fallback is not None
             and not local_fallback
             and fallback.descriptor.provider_kind
-            not in {PlannerProviderKind.GEMINI_FLASH_LITE, PlannerProviderKind.CLAUDE}
+            not in {PlannerProviderKind.GEMINI, PlannerProviderKind.CLAUDE}
         ):
             raise ValueError(
                 "the production fallback must be configured Gemini Flash-Lite or Claude "
@@ -450,9 +462,9 @@ class RequirementPlannerService:
             isinstance(timeout_seconds, bool)
             or not isinstance(timeout_seconds, (int, float))
             or not math.isfinite(timeout_seconds)
-            or not 0 < timeout_seconds <= 3_600
+            or not timeout_seconds > 0
         ):
-            raise ValueError("planner timeout must be finite and in (0, 3600]")
+            raise ValueError("planner timeout must be finite and positive")
         if (
             isinstance(cleanup_timeout_seconds, bool)
             or not isinstance(cleanup_timeout_seconds, (int, float))
@@ -460,12 +472,8 @@ class RequirementPlannerService:
             or not 0 < cleanup_timeout_seconds < timeout_seconds
         ):
             raise ValueError("planner cleanup timeout must fit inside its absolute deadline")
-        if (
-            type(max_response_bytes) is not int
-            or max_response_bytes < 1
-            or max_response_bytes > MAX_PLANNER_RESPONSE_BYTES
-        ):
-            raise ValueError("planner response limit is outside its protocol bound")
+        if type(max_response_bytes) is not int or max_response_bytes < 1:
+            raise ValueError("planner response limit must be a positive integer")
         if type(include_source_image) is not bool:
             raise TypeError("planner source-image inclusion must be boolean")
         if type(max_atomic_excerpt_units) is not int or not 1 <= max_atomic_excerpt_units <= 64:
@@ -634,7 +642,7 @@ class RequirementPlannerService:
 
         return (
             provider is self._primary
-            or provider.descriptor.provider_kind is PlannerProviderKind.QWEN
+            or provider.descriptor.provider_kind is PlannerProviderKind.LOCAL
         )
 
     def _attempt_allowed(self, attempts: list[PlannerAttemptEvidence]) -> bool:
@@ -696,7 +704,7 @@ class RequirementPlannerService:
                 fallback_used=False,
             )
 
-        if self._primary.descriptor.provider_kind is PlannerProviderKind.GEMINI_FLASH_LITE:
+        if self._primary.descriptor.provider_kind is PlannerProviderKind.GEMINI:
             return await self._plan_gemini_first(
                 invocation,
                 attempts,
@@ -809,7 +817,7 @@ class RequirementPlannerService:
             else PlannerAttemptKind.REEVALUATION
         )
         if (
-            self._primary.descriptor.provider_kind is PlannerProviderKind.QWEN
+            self._primary.descriptor.provider_kind is PlannerProviderKind.LOCAL
             and self._local_attempts >= 2
             and outcome in _QWEN_RETRY_OUTCOMES
             and self._attempt_allowed(attempts)
@@ -1301,7 +1309,7 @@ _FALLBACK_TRIGGER_OUTCOMES = _QWEN_RETRY_OUTCOMES
 # Review code of a request that may not use the cloud when a cloud planner stands alone.
 PLANNER_CLOUD_NOT_PERMITTED_CODE = "planner_cloud_not_permitted"
 # Providers that may stand first in the chain besides the local planner.
-_CLOUD_PRIMARIES = frozenset({PlannerProviderKind.CLAUDE, PlannerProviderKind.GEMINI_FLASH_LITE})
+_CLOUD_PRIMARIES = frozenset({PlannerProviderKind.CLAUDE, PlannerProviderKind.GEMINI})
 # Decision 236 trigger (a) allowlist: response, schema and coverage failures of the
 # bounded local attempt (an untrusted complete ledger also escalates). A refusal or a
 # rate limit never escalates to another model.

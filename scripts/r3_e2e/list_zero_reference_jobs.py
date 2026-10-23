@@ -1,0 +1,183 @@
+"""List the jobs of one finished run that sent no reference (decision 446, the route-A rerun).
+
+Read-only and offline: it walks a run directory for ``job.json`` files (never through a link or
+junction), reads each strictly and bounded, and prints one JSON document: every job with its case,
+state, retrieval status and reference count, the route-A outcomes it recorded, and the cases whose
+LATEST attempt sent no reference (``rerun_cases``). It makes no model, network or paid call, reads
+no credential and writes nothing; the later GPU rerun is a separate, user-approved run.
+
+Why a job sent none is the field ``cause``: ``retrieval_skipped`` (the planner ledger was not
+trusted or retrieval did not run: route A cannot help), ``no_reference_sent`` (retrieval ran and
+the bundle held none: ``route_a.capped_keywords`` says whether the cap left keywords out) and
+``has_references``. Nothing here decides a rerun; the PM reads the list.
+
+A rerun is a new run with a new run id: the service issues a fresh ``gen-<24 hex>`` job id per
+submission, so the old job's route-A ledger rows (which make a same-id job a ``resumed_job`` skip)
+stay under the old id, and the arm manifest admits the job by its mode and original-prompt digest,
+which a rerun keeps.
+
+Usage:
+  list_zero_reference_jobs.py --project-root . runs/<run directory>
+
+Exit codes: 0 listed, 2 refused (unsafe path, unreadable or malformed record).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import stat
+import sys
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, Final
+
+if __package__:
+    from .tool_config import ToolError, project_path, read_bounded, strict_json
+else:
+    from tool_config import ToolError, project_path, read_bounded, strict_json
+
+# Protocol-bound: the file name of a job record and the evidence root.
+JOB_FILE: Final = "job.json"
+EVIDENCE_ROOT: Final = "runs"
+# Safety-bound: one record is read at most this many bytes (a larger one is refused, never cut).
+MAX_RECORD_BYTES: Final = 16 * 1024 * 1024
+# Safety-bound: a run directory holds at most this many job records (a larger tree is refused).
+MAX_JOBS: Final = 10_000
+
+CAUSE_SKIPPED: Final = "retrieval_skipped"
+CAUSE_NONE_SENT: Final = "no_reference_sent"
+CAUSE_REFERENCES: Final = "has_references"
+
+
+def _is_link(path: Path) -> bool:
+    info = path.lstat()
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )
+
+
+def job_files(run_dir: Path) -> list[Path]:
+    """Every ``job.json`` below ``run_dir``, in a stable order, never through a link."""
+
+    found: list[Path] = []
+    for directory, names, files in os.walk(run_dir, followlinks=False):
+        here = Path(directory)
+        names[:] = sorted(name for name in names if not _is_link(here / name))
+        if JOB_FILE in files and not _is_link(here / JOB_FILE):
+            found.append(here / JOB_FILE)
+            if len(found) > MAX_JOBS:
+                raise ToolError("too_many_jobs")
+    return sorted(found)
+
+
+def _mapping(value: object) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _route_a(block: object) -> dict[str, Any] | None:
+    """The route-A facts of a job: outcome counts and which keywords the cap left out."""
+
+    if not isinstance(block, Mapping):
+        return None
+    rows = [row for row in block.get("keywords", []) if isinstance(row, Mapping)]
+    return {
+        "record_version": block.get("record_version", "1"),
+        "outcomes": dict(sorted(Counter(str(row.get("outcome")) for row in rows).items())),
+        "capped_keywords": sorted(
+            str(row.get("keyword_id")) for row in rows if row.get("outcome") == "job_cap"
+        ),
+        "calls_dispatched": block.get("calls_dispatched"),
+        "max_calls_per_job": block.get("max_calls_per_job"),
+        "refusal": block.get("refusal"),
+        "stage_outcome": block.get("stage_outcome"),
+    }
+
+
+def describe(path: Path, run_dir: Path) -> dict[str, Any]:
+    """One job record as the list row; a malformed record is refused, never skipped."""
+
+    document = strict_json(read_bounded(path, MAX_RECORD_BYTES))
+    if not isinstance(document, Mapping):
+        raise ToolError("job_record_not_an_object")
+    record = _mapping(document.get("record"))
+    retrieval = _mapping(record.get("retrieval"))
+    references = retrieval.get("references")
+    status = retrieval.get("status")
+    if status == "skipped":
+        cause = CAUSE_SKIPPED
+    elif type(references) is int and references == 0:
+        cause = CAUSE_NONE_SENT
+    else:
+        cause = CAUSE_REFERENCES
+    return {
+        "path": path.parent.relative_to(run_dir).as_posix(),
+        "case_id": path.parent.name,
+        "job_id": document.get("job_id"),
+        "state": document.get("state"),
+        "created_at": document.get("created_at"),
+        "original_prompt_sha256": record.get("original_prompt_sha256"),
+        "retrieval_status": status,
+        "retrieval_reason": retrieval.get("reason"),
+        "references": references if type(references) is int else None,
+        "cause": cause,
+        "route_a": _route_a(record.get("concept_selection")),
+    }
+
+
+def summarize(run_dir: Path) -> dict[str, Any]:
+    jobs = [describe(path, run_dir) for path in job_files(run_dir)]
+    latest: dict[str, dict[str, Any]] = {}
+    for job in jobs:
+        held = latest.get(job["case_id"])
+        # ISO timestamps sort as text; a missing one sorts first, so a dated attempt wins.
+        if held is None or str(job["created_at"] or "") >= str(held["created_at"] or ""):
+            latest[job["case_id"]] = job
+    for job in jobs:
+        job["latest_attempt"] = latest[job["case_id"]] is job
+    rerun = [
+        {
+            "case_id": case_id,
+            "job_id": job["job_id"],
+            "cause": job["cause"],
+            "original_prompt_sha256": job["original_prompt_sha256"],
+            "route_a_capped_keywords": (job["route_a"] or {}).get("capped_keywords", []),
+        }
+        for case_id, job in sorted(latest.items())
+        if job["cause"] != CAUSE_REFERENCES
+    ]
+    return {
+        "run_dir": run_dir.name,
+        "jobs_total": len(jobs),
+        "cases_total": len(latest),
+        "rerun_cases": rerun,
+        "jobs": jobs,
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument("--project-root", type=Path, required=True)
+    parser.add_argument("run_dir", help="run directory under runs/ (relative to the project root)")
+    args = parser.parse_args(argv)
+    try:
+        root = args.project_root.absolute()
+        run_dir = project_path(root, args.run_dir, area=Path(EVIDENCE_ROOT))
+        if not run_dir.is_dir():
+            raise ToolError("run_dir_missing")
+        if run_dir == (root / EVIDENCE_ROOT).resolve():
+            raise ToolError("run_dir_is_the_evidence_root")
+        report = summarize(run_dir)
+    except (ToolError, OSError, UnicodeDecodeError, ValueError) as error:
+        print(f"refused: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

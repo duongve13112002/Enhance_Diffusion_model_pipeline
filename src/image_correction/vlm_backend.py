@@ -10,8 +10,11 @@ closed on any doubt:
 * the backend answers its health route with 200;
 * ``/v1/models`` lists exactly the configured alias (exact string equality);
 * the backend reports the declared release (vLLM ``GET /version``, SGLang ``GET /server_info``);
-* every 200 chat answer echoes the alias as ``model`` (a consistency check, not an identity proof:
-  both servers echo the request's model name).
+* every 200 chat answer echoes the alias as ``model`` (a consistency check: vLLM v0.30.0 answers
+  with its first served name, SGLang v0.5.20 echoes the request's model name, so only the
+  ``/v1/models`` poll above proves the served name; ``docs/note/R3-served-model-identity.md``);
+* with a ``vision.served_model.reported_root`` the listing's ``root`` equals it exactly (vLLM lists
+  the raw ``--model`` argument; a self-report, not a revision or a hash).
 
 A backend that cannot be read, that answers outside the pinned protocol, or that reports another
 alias or version is never served, and nothing falls back to another backend, replica or model. The
@@ -38,11 +41,14 @@ from typing import Any, Literal, Protocol
 
 import httpx
 
+from image_correction.wait_limits import bounded_wait
+
 from .concurrency import ServiceBusyError
 from .json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from .service_signal_front import SignalCounters
 from .service_signals import BACKEND_MISMATCH_CODE, SERVICE_STARTING_CODE, ServiceState
 from .vlm_runtime import attached_freshness_seconds
+from .vlm_served_identity import ServedModelExpectation, served_text_matches
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -135,6 +141,22 @@ def require_listed_alias(body: bytes, alias: str) -> None:
         identifiers.append(identifier)
     if identifiers != [alias]:
         raise BackendIdentityError("backend does not serve exactly the configured model alias")
+
+
+def require_listed_served_model(body: bytes, alias: str, reported_root: str | None) -> None:
+    """``require_listed_alias`` plus, when the profile pins one, the listing's exact ``root``.
+
+    ``reported_root`` is ``vision.served_model.reported_root`` (R3-VLM-NEUTRAL R2): vLLM lists
+    the raw ``--model`` argument there. A missing, non-text or different root is an identity
+    mismatch; ``None`` (artifact_proof ``declared_only``) asks the runtime for nothing more.
+    """
+
+    require_listed_alias(body, alias)
+    if reported_root is None:
+        return
+    listed = _json_object(body)["data"]
+    if not served_text_matches(reported_root, listed[0].get("root")):
+        raise BackendIdentityError("backend model root differs from the pinned reported root")
 
 
 def parse_reported_version(body: bytes) -> str:
@@ -251,7 +273,9 @@ def get_from_backend(url: str, *, timeout_seconds: float, max_bytes: int) -> tup
     began = time.monotonic()
     with (
         httpx.Client(
-            trust_env=False, follow_redirects=False, timeout=httpx.Timeout(timeout_seconds)
+            trust_env=False,
+            follow_redirects=False,
+            timeout=httpx.Timeout(bounded_wait(timeout_seconds)),
         ) as client,
         client.stream("GET", url) as response,
     ):
@@ -313,6 +337,8 @@ class AttachedBackendSpec:
 
     kind: AttachedKind
     alias: str
+    # ``vision.served_model.reported_root``; None = the runtime is asked for no root (declared).
+    reported_root: str | None
     release: str
     base_url: str
     probe_timeout_seconds: float
@@ -410,7 +436,7 @@ class AttachedBackend:
             status, body = self._get("/v1/models")
             if status != 200:
                 return self._unready(started, REASON_UNHEALTHY)
-            require_listed_alias(body, spec.alias)
+            require_listed_served_model(body, spec.alias, spec.reported_root)
             status, body = self._get(self._protocol.version_path)
             if status != 200:
                 # A route that does not answer is a transient outage, not a different release.
@@ -739,6 +765,14 @@ class AttachedAdapter:
         return status, payload
 
 
+def _pinned_root(expectation: ServedModelExpectation | None) -> str | None:
+    """The root the listing must report: only an ``artifact_proof`` of ``reported_root`` asks."""
+
+    if expectation is None or expectation.artifact_proof != "reported_root":
+        return None
+    return expectation.reported_root
+
+
 def attached_spec(vision: Any) -> AttachedBackendSpec:
     """The poller spec of a validated ``attached`` vision profile."""
 
@@ -750,6 +784,7 @@ def attached_spec(vision: Any) -> AttachedBackendSpec:
     return AttachedBackendSpec(
         kind=vision.runtime,
         alias=vision.model_alias,
+        reported_root=_pinned_root(vision.served_model),
         release=vision.runtime_release,
         base_url=vision.base_url.rstrip("/"),
         probe_timeout_seconds=vision.readiness_probe_timeout_seconds,
@@ -797,4 +832,5 @@ __all__ = [
     "parse_reported_version",
     "release_matches",
     "require_listed_alias",
+    "require_listed_served_model",
 ]

@@ -103,8 +103,6 @@ from image_correction.count_observation import (
 from image_correction.count_removal import CountBinding
 from image_correction.count_source import SAM_CROSS_CHECK, relative_attested
 from image_correction.editor_contracts import (
-    MAX_CANDIDATE_IMAGE_BYTES,
-    MAX_SOURCE_IMAGE_BYTES,
     ImageDescriptor,
     ImageMediaType,
     ImagePayload,
@@ -121,6 +119,7 @@ from image_correction.observation_verify import (
 )
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.preservation_calibration import clopper_pearson_upper
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamThresholds
 from image_correction.sam_count_route import (
     CONCEPT_COPY_RULE,
@@ -154,6 +153,11 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     observation_prompt,
 )
+from image_correction.vlm_provider_ids import (
+    LEGACY_PROVIDER_ALIASES,
+    PROVIDER_LOCAL,
+    same_provider,
+)
 from image_correction.vlm_selection import identity_digest
 
 SET_SCHEMA: Final = "count-verifier-set/1"
@@ -179,7 +183,6 @@ ROW_FIXED_BYTES: Final = 6144
 REPORT_RESERVE_BYTES: Final = 1024 * 1024
 MAX_ROUTE_BYTES: Final = 256 * 1024
 # Protocol-bound: the run's own concurrency bound (the server's slots bound it further).
-MAX_CONCURRENCY: Final = 64
 # Protocol-bound project areas: set images, the set file, and reports.
 IMAGE_DIRECTORIES: Final = frozenset({"data", "runs"})
 SET_DIRECTORIES: Final = frozenset({"configs", "data", "runs"})
@@ -678,7 +681,7 @@ def _json_defect(value: Any, path: tuple[str, ...] = ()) -> str | None:
 def _read_json(path: Path, *, limit: int, label: str) -> Any:
     try:
         with path.open("rb") as handle:
-            data = handle.read(limit + 1)
+            data = read_at_most(handle, limit + 1)
     except OSError as error:
         raise CountQualificationError(f"{label} could not be read") from error
     if len(data) > limit:
@@ -940,8 +943,8 @@ class KindSummary(_Model):
 
 
 class Thresholds(_Model):
-    min_cases: StrictInt = Field(ge=1, le=MAX_COUNT_QUALIFICATION_CASES)
-    max_false_attestations: StrictInt = Field(ge=0, le=MAX_COUNT_QUALIFICATION_CASES)
+    min_cases: StrictInt = Field(ge=1)
+    max_false_attestations: StrictInt = Field(ge=0)
     confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
 
 
@@ -1093,7 +1096,7 @@ class CountQualificationReport(_Model):
     route: FrozenJsonMapping
     thresholds: Thresholds
     # Calls in flight during the run; latency is measured under it.
-    concurrency: StrictInt = Field(ge=1, le=MAX_CONCURRENCY)
+    concurrency: StrictInt = Field(ge=1)
     rows: Annotated[tuple[TrialRow, ...], Field(min_length=1)]
     summary: QualificationSummary
     passed: StrictBool
@@ -1580,9 +1583,9 @@ def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     verification request parameters (the call leases the verification client)."""
 
     selection = settings.verification
-    if selection.provider_id != "qwen":
+    if selection.provider_id != PROVIDER_LOCAL:
         raise CountQualificationError(
-            "the sam route's English concept is converted by the local qwen verifier only"
+            "the sam route's English concept is converted by the local verifier only"
         )
     try:
         vision = settings.require_vision()
@@ -1752,15 +1755,15 @@ def reader_identity(route: Mapping[str, Any]) -> tuple[str, str]:
 def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """The local VLM counter: every value that changes the reading, plus the prompt fingerprints.
 
-    Only the Qwen observation-first verifier reads typed counts that F4 can attest; claude-api
-    (route ``claude``) and the full-payload protocol are refused by name.
+    Only the local observation-first verifier reads typed counts that F4 can attest; the claude
+    verifier (route ``claude``) and the full-payload protocol are refused by name.
     """
 
     selection = settings.verification
-    if selection.provider_id != "qwen":
+    if selection.provider_id != PROVIDER_LOCAL:
         raise CountQualificationError(
             f"verification provider {selection.provider_id} cannot be qualified; "
-            "only the qwen observation-first route can"
+            "only the local observation-first route can"
         )
     if selection.protocol != "observation_first_v1":
         raise CountQualificationError(
@@ -1770,7 +1773,7 @@ def vlm_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
     try:
         vision = settings.require_vision()
     except ConfigurationError as error:
-        raise CountQualificationError("the qwen verifier route needs a vision profile") from error
+        raise CountQualificationError("the local verifier route needs a vision profile") from error
     parameters = asdict(vision.request_parameters("verification"))
     parameters["stop"] = list(parameters["stop"])
     return {
@@ -1797,6 +1800,40 @@ def _flatten(value: Any, path: tuple[str, ...] = ()) -> dict[tuple[str, ...], st
             flat.update(_flatten(item, (*path, str(key))))
         return flat
     return {path: json.dumps(value, sort_keys=True)}
+
+
+# Protocol-bound stable code (decision 456 Q4): a report measured before the provider ids were
+# renamed carries ``qwen`` / ``claude-api`` in its route identity, so its ``route_sha256`` is not
+# the current route's. It is refused by this code, never accepted and never rewritten; the routes
+# are requalified (>= 60 images, at most one false attestation) in the GPU/Vast round.
+REQUALIFICATION_CODE: Final = "count_route_requalification_required"
+
+
+def _retired_provider_ids(node: Any) -> tuple[str, ...]:
+    """The retired provider spellings a stored route identity names (``provider_id`` values)."""
+
+    found: list[str] = []
+    if isinstance(node, Mapping):
+        for key, value in node.items():
+            if key == "provider_id" and type(value) is str and value in LEGACY_PROVIDER_ALIASES:
+                found.append(value)
+            else:
+                found.extend(_retired_provider_ids(value))
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            found.extend(_retired_provider_ids(item))
+    return tuple(sorted(set(found)))
+
+
+def refuse_stale_route(stored: Mapping[str, Any], *, what: str) -> None:
+    """Refuse a stored route identity that names a retired provider id (requalification code)."""
+
+    retired = _retired_provider_ids(stored)
+    if retired:
+        raise CountQualificationError(
+            f"{REQUALIFICATION_CODE}: {what} was measured before the provider rename "
+            f"(it names {', '.join(retired)}); qualify the route again"
+        )
 
 
 def route_differences(stored: Mapping[str, Any], current: Mapping[str, Any]) -> tuple[str, ...]:
@@ -1904,7 +1941,7 @@ class QualifiedCountRoute:
         return (
             reader is not None
             and counter in VERIFIER_CALL_ROUTES
-            and provenance.verifier_provider_id == reader[0]
+            and same_provider(provenance.verifier_provider_id, reader[0])
             and provenance.verifier_model_id == reader[1]
             and provenance.escalation is None
             and provenance.prompt_revision == KIND_REVISIONS.get(kind)
@@ -1947,7 +1984,7 @@ class QualifiedCountRoute:
         if (
             not values
             or self.route_kind not in VERIFIER_CALL_ROUTES
-            or provenance.verifier_provider_id != self.provider_id
+            or not same_provider(provenance.verifier_provider_id, self.provider_id)
             or provenance.verifier_model_id != self.model_id
             or provenance.escalation is not None
         ):
@@ -2047,6 +2084,7 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
         raise CountQualificationError(
             f"the report qualified route {kind}, not the configured route {count_block.route}"
         )
+    refuse_stale_route(comparable_route(report), what="the bound report")
     differing = route_differences(comparable_route(report), route_identity(settings))
     if differing:
         raise CountQualificationError(
@@ -2110,17 +2148,22 @@ class CountVerifier(Protocol):
 
 
 def read_image(
-    project_paths: ProjectPaths, relative: str, sha256: str, role: ImageRole, max_pixels: int
+    project_paths: ProjectPaths,
+    relative: str,
+    sha256: str,
+    role: ImageRole,
+    max_pixels: int,
+    max_bytes: int,
 ) -> ImagePayload:
     """Read one set image; its bytes must hash to the registered digest and decode a header."""
 
-    limit = MAX_SOURCE_IMAGE_BYTES if role is ImageRole.SOURCE else MAX_CANDIDATE_IMAGE_BYTES
+    limit = max_bytes
     try:
         path = project_paths.resolve(
             relative, approved_directories=IMAGE_DIRECTORIES, require_exists=True
         )
         with path.open("rb") as handle:
-            data = handle.read(limit + 1)
+            data = read_at_most(handle, limit + 1)
     except (ProjectPathError, OSError) as error:
         raise CountQualificationError(f"count set image {relative} could not be read") from error
     if len(data) > limit:
@@ -2190,15 +2233,26 @@ def _trial_request(
     reader: tuple[str, str],
     allow_cloud: bool,
     max_pixels: int,
+    max_bytes: int,
 ) -> VisualVerificationRequest:
     """The request of one trial; the images are re-read, so the bytes sent are the bytes just
     hashed against the registration."""
 
     source = read_image(
-        project_paths, case.source_image, case.source_sha256, ImageRole.SOURCE, max_pixels
+        project_paths,
+        case.source_image,
+        case.source_sha256,
+        ImageRole.SOURCE,
+        max_pixels,
+        max_bytes,
     )
     candidate = read_image(
-        project_paths, case.candidate_image, case.candidate_sha256, ImageRole.CANDIDATE, max_pixels
+        project_paths,
+        case.candidate_image,
+        case.candidate_sha256,
+        ImageRole.CANDIDATE,
+        max_pixels,
+        max_bytes,
     )
     return trial_request(
         request_id=f"{trial.case_id}.{trial.index}",
@@ -2223,6 +2277,7 @@ async def _run_trial(
     reader: tuple[str, str],
     allow_cloud: bool,
     max_pixels: int,
+    max_bytes: int,
     clock: Callable[[], float],
 ) -> TrialRow:
     request = await asyncio.to_thread(
@@ -2233,6 +2288,7 @@ async def _run_trial(
         reader=reader,
         allow_cloud=allow_cloud,
         max_pixels=max_pixels,
+        max_bytes=max_bytes,
     )
     started = clock()
     try:
@@ -2242,7 +2298,7 @@ async def _run_trial(
     latency = clock() - started
     provenance = report.provenance
     if (
-        provenance.verifier_provider_id != reader[0]
+        not same_provider(provenance.verifier_provider_id, reader[0])
         or provenance.verifier_model_id != reader[1]
         or provenance.evidence_source is not VerificationEvidenceSource.LIVE_SERVICE
         or provenance.escalation is not None
@@ -2266,12 +2322,16 @@ def _prepared_run(
     count_set: CountVerifierSet,
     concurrency: int,
 ) -> tuple[
-    CountVerifierQualificationSettings, dict[str, Any], int, dict[str, CountCase], tuple[Trial, ...]
+    CountVerifierQualificationSettings,
+    dict[str, Any],
+    tuple[int, int],
+    dict[str, CountCase],
+    tuple[Trial, ...],
 ]:
     """Every refusal a run makes before any call (shared by every route)."""
 
-    if type(concurrency) is not int or not 1 <= concurrency <= MAX_CONCURRENCY:
-        raise CountQualificationError(f"concurrency must be an integer in 1..{MAX_CONCURRENCY}")
+    if type(concurrency) is not int or concurrency < 1:
+        raise CountQualificationError("concurrency must be a positive integer")
     block = qualification_settings(settings)
     if block.set_sha256 == UNREGISTERED_SHA256:
         raise CountQualificationError("set_sha256 is not registered (all zeros)")
@@ -2288,9 +2348,15 @@ def _prepared_run(
     if correction is None:  # qualification_settings already refused; kept for the type checker
         raise CountQualificationError("correction is not configured")
     max_pixels = correction.service.max_image_pixels
+    max_bytes = correction.service.max_image_bytes
     for case in count_set.cases:
         read_image(
-            project_paths, case.source_image, case.source_sha256, ImageRole.SOURCE, max_pixels
+            project_paths,
+            case.source_image,
+            case.source_sha256,
+            ImageRole.SOURCE,
+            max_pixels,
+            max_bytes,
         )
         read_image(
             project_paths,
@@ -2298,9 +2364,10 @@ def _prepared_run(
             case.candidate_sha256,
             ImageRole.CANDIDATE,
             max_pixels,
+            max_bytes,
         )
     cases = {case.case_id: case for case in count_set.cases}
-    return block, route, max_pixels, cases, count_set.trials()
+    return block, route, (max_pixels, max_bytes), cases, count_set.trials()
 
 
 async def run_qualification(
@@ -2324,7 +2391,7 @@ async def run_qualification(
     without a report.
     """
 
-    block, route, max_pixels, cases, trials = _prepared_run(
+    block, route, (max_pixels, max_bytes), cases, trials = _prepared_run(
         settings, project_paths, count_set, concurrency
     )
     reader = reader_identity(route)
@@ -2339,6 +2406,7 @@ async def run_qualification(
                     reader=reader,
                     allow_cloud=allow_cloud,
                     max_pixels=max_pixels,
+                    max_bytes=max_bytes,
                 )
                 for trial in trials
             )
@@ -2358,6 +2426,7 @@ async def run_qualification(
                 reader=reader,
                 allow_cloud=allow_cloud,
                 max_pixels=max_pixels,
+                max_bytes=max_bytes,
                 clock=clock,
             )
 
@@ -2465,6 +2534,7 @@ def combine_agreement(
         if report.thresholds != thresholds:
             raise CountQualificationError(f"member report {kind} has other thresholds")
         expected = {"kind": kind, kind: identities[kind]}
+        refuse_stale_route(comparable_route(report), what=f"member report {kind}")
         differences = route_differences(comparable_route(report), expected)
         if differences:
             raise CountQualificationError(
@@ -2662,7 +2732,7 @@ async def run_sam_qualification(
     or resource-limited count is a measured unverifiable reading.
     """
 
-    block, route, max_pixels, cases, trials = _prepared_run(
+    block, route, (max_pixels, max_bytes), cases, trials = _prepared_run(
         settings, project_paths, count_set, concurrency
     )
     count_block = settings.count_verification
@@ -2732,7 +2802,7 @@ async def run_sam_qualification(
     pending = iter(tuple(needed.values()))
 
     def count_image(path: str, sha256: str, role: ImageRole, phrases: list[str]) -> None:
-        payload = read_image(project_paths, path, sha256, role, max_pixels)
+        payload = read_image(project_paths, path, sha256, role, max_pixels, max_bytes)
         started = clock()
         records = count_on_image(
             executor=sam_executor,
@@ -2842,6 +2912,7 @@ __all__ = [
     "REPORT_ROUTE_KINDS",
     "REPORT_SCHEMA",
     "REPORT_SCHEMA_V1",
+    "REQUALIFICATION_CODE",
     "SAM_FAILED_CALLS",
     "SAM_KIND_REVISIONS",
     "SET_SCHEMA",
@@ -2884,6 +2955,7 @@ __all__ = [
     "read_image",
     "read_member_report",
     "reader_identity",
+    "refuse_stale_route",
     "report_bytes_bound",
     "report_digest",
     "report_language_sets",

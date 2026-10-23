@@ -20,6 +20,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol
 
+from image_correction.call_limits import admits
 from image_correction.count_qualification import CountKind, trial_request
 
 if TYPE_CHECKING:
@@ -294,7 +295,9 @@ class ClaudeCountRouteReader:
             spent = self._reader.calls_spent(job_id)
         except ClaudeLedgerError:
             return CountRouteReadings((), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
-        if spent + len(items) * self._reader.attempts_per_call > self._reader.max_calls_per_job:
+        if not admits(
+            spent + len(items) * self._reader.attempts_per_call, self._reader.max_calls_per_job
+        ):
             return CountRouteReadings((), COUNT_ROUTE_CLAUDE_BUDGET_REFUSED)
         readings: list[CountRouteReading] = []
         for row in items:

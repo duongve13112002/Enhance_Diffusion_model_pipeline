@@ -238,7 +238,7 @@ def test_reserve_is_required() -> None:
         EvaluationConfig.model_validate(raw)
 
 
-@pytest.mark.parametrize("value", [0, -1, True, 1.5, "10", 100_000_001, 600_000_000, None])
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "10", 600_000_000, None])
 def test_reserve_refusals(value: Any) -> None:
     with pytest.raises(ValueError):
         EvaluationConfig.model_validate(example_with(report_reserve_bytes=value))

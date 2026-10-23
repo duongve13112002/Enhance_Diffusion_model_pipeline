@@ -261,9 +261,12 @@ def build_profile_payload(
 
 
 def command_profile(args: argparse.Namespace, root: Path) -> int:
+    from image_correction.config import load_profile_yaml, load_runtime_settings
+
     base_path = _inside(root, args.base, under="configs")
     output_root = _inside(root, args.output_root, under="runs")
-    base = yaml.safe_load(base_path.read_text(encoding="utf-8"))
+    # The strict loader refuses an empty call limit that a safe load would re-dump as null.
+    base = load_profile_yaml(base_path.read_text(encoding="utf-8"))
     if not isinstance(base, dict):
         raise DiagnosticDriverError("the base profile must be a mapping")
     payload = build_profile_payload(
@@ -280,7 +283,6 @@ def command_profile(args: argparse.Namespace, root: Path) -> int:
     )
     body = yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
     _write_new(target, (header + body).encode("utf-8"))
-    from image_correction.config import load_runtime_settings
 
     try:
         load_runtime_settings(target.relative_to(root).as_posix(), root)
@@ -428,7 +430,7 @@ def _plan_document(
             "model": diagnostic.model,
             "thinking_level": diagnostic.thinking_level,
             "response_format_mode": diagnostic.response_format_mode,
-            "max_paid_calls": diagnostic.max_paid_calls,
+            "max_paid_calls": _record_cap(diagnostic.max_paid_calls),
             "transport_retries": diagnostic.transport_retries,
             "max_attempts_per_call": diagnostic.max_attempts_per_call,
             "stage_routes": diagnostic.stage_routes.model_dump(mode="json"),
@@ -437,7 +439,7 @@ def _plan_document(
         "parity_caveats": _parity_caveats(context, qwen_arms),
         "planned_gemini_calls": context.plan.gemini_calls,
         "planned_qwen_calls": context.plan.qwen_calls,
-        "within_cap": context.plan.gemini_calls <= diagnostic.max_paid_calls,
+        "within_cap": context.plan.gemini_calls <= _cap(diagnostic.max_paid_calls),
         "stages": [stage.as_json() for stage in context.plan.stages],
         "cases": prompts,
     }
@@ -525,7 +527,7 @@ def command_run(args: argparse.Namespace, root: Path) -> int:
         if not plan["within_cap"]:
             raise DiagnosticDriverError(
                 f"planned {plan['planned_gemini_calls']} Gemini calls exceed the cap of "
-                f"{context.diagnostic.max_paid_calls}"
+                f"{_record_cap(context.diagnostic.max_paid_calls)}"
             )
         return 0
     return _run_live(args, root, context, plan)
@@ -545,9 +547,10 @@ def _run_live(
 
     diagnostic = context.diagnostic
     planned = context.plan.gemini_calls
-    if planned > diagnostic.max_paid_calls:
+    if planned > _cap(diagnostic.max_paid_calls):
         raise DiagnosticDriverError(
-            f"planned {planned} Gemini calls exceed the cap of {diagnostic.max_paid_calls}"
+            f"planned {planned} Gemini calls exceed the cap of "
+            f"{_record_cap(diagnostic.max_paid_calls)}"
         )
     if args.confirm_paid_calls != planned:
         raise DiagnosticDriverError(
@@ -568,17 +571,17 @@ def _run_live(
             sqlite_policy=diagnostic.sqlite_policy,
             image_edit_limit=None,
             planner_limit=None,
-            diagnostic_limit=diagnostic.max_paid_calls,
+            diagnostic_limit=_cap(diagnostic.max_paid_calls),
             busy_timeout_ms=diagnostic.ledger_busy_timeout_ms,
         )
         used_before = asyncio.run(ledger.used(GeminiCallRole.DIAGNOSTIC))
     except GeminiCallLedgerError as error:
         # Preflight: nothing was dispatched, so no manifest is written for this refusal.
         raise DiagnosticDriverError("the diagnostic call ledger could not be read") from error
-    if used_before + planned > diagnostic.max_paid_calls:
+    if used_before + planned > _cap(diagnostic.max_paid_calls):
         raise DiagnosticDriverError(
             f"the ledger already records {used_before} diagnostic calls; {planned} more "
-            f"would exceed the cap of {diagnostic.max_paid_calls}"
+            f"would exceed the cap of {_record_cap(diagnostic.max_paid_calls)}"
         )
     run_token = uuid4().hex[:12]
     manifest: dict[str, Any] = {
@@ -626,7 +629,7 @@ def _run_live(
         raise
     finally:
         manifest["wall_seconds"] = round(time.monotonic() - started, 2)
-        _finish_manifest(manifest, ledger, planned, diagnostic.max_paid_calls)
+        _finish_manifest(manifest, ledger, planned, _cap(diagnostic.max_paid_calls))
         if planned == 1:
             # A one-call run is the canary; state the runbook's next step.
             manifest["next_step"] = canary_next_step(manifest)
@@ -643,6 +646,22 @@ def _run_live(
                 f"(response format {step['response_format']}): {step['reason']}"
             )
     return exit_code
+
+
+def _cap(limit: int | None) -> int:
+    """The ledger ceiling of the profile's ``max_paid_calls`` (``null`` is the storage bound)."""
+
+    from image_correction.call_limits import ledger_ceiling
+
+    return ledger_ceiling(limit)
+
+
+def _record_cap(limit: int | None) -> int | str:
+    """The manifest value of ``max_paid_calls``: the integer, or ``unlimited``."""
+
+    from image_correction.call_limits import record_limit
+
+    return record_limit(limit)
 
 
 def _finish_manifest(manifest: dict[str, Any], ledger: Any, planned: int, cap: int) -> None:

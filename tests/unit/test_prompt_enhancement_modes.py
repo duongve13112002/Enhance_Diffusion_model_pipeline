@@ -19,6 +19,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from image_correction.contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
 from image_correction.image_generation import GenerationError, normalize_generation
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.prompt_enhancement import (
@@ -101,7 +102,7 @@ def trusted_ledger(text: str, items: tuple[tuple[str, str], ...] = FOX_ITEMS) ->
         original=envelope,
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(json.loads(reply(items))),
-        extraction_method=ExtractionMethod.QWEN,
+        extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=8,
@@ -328,6 +329,28 @@ async def test_vlm_rewrite_is_verified_by_one_ledger_call_inside_one_lease() -> 
     assert ledger_call["images"] == () and rewrite_call["images"] == ()
     assert lineage["candidate_ledger_sha256"] is not None
     assert lineage["verification_prompt"]["sha256"]
+
+
+@pytest.mark.asyncio
+async def test_the_declared_call_budget_is_the_pinned_number_of_calls_the_stage_issues() -> None:
+    harness = Harness({REWRITE_STAGE: [rewrite(EQUIVALENT)], LEDGER_STAGE: [reply(FOX_ITEMS)]})
+    result = await harness.run()
+    settings = enhancement_settings()
+    pinned = (ENHANCER_REWRITE_CALLS, ENHANCER_LEDGER_CALLS)
+    stages = [call["stage"] for call in harness.calls]
+    assert (stages.count(REWRITE_STAGE), stages.count(LEDGER_STAGE)) == pinned
+    assert (result.lineage["calls"], result.lineage["verification_calls"]) == pinned
+    assert (settings.calls_per_request, settings.verification_calls_per_request) == pinned
+    for name, pin in zip(
+        ("calls_per_request", "verification_calls_per_request"), pinned, strict=True
+    ):
+        bounds = {
+            key: getattr(item, key)
+            for item in PromptEnhancementSettings.model_fields[name].metadata
+            for key in ("ge", "le")
+            if hasattr(item, key)
+        }
+        assert bounds == {"ge": pin, "le": pin}, name
 
 
 @pytest.mark.asyncio

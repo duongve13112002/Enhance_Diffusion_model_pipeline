@@ -52,6 +52,7 @@ from image_correction.contracts import (
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.language_tables import language_data_bindings
+from image_correction.language_tag import LanguageTag
 from image_correction.observation_audit import (
     EMPTY_SEMANTIC_VETOES,
     MAX_ADDED_INSTANCES,
@@ -73,12 +74,15 @@ from image_correction.observation_audit import (
 )
 from image_correction.placement_authority import payload_edit_facts, plan_content
 from image_correction.requirement_ledger import (
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     LedgerStatus,
     RequirementLedger,
 )
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamProvenance
+from image_correction.vlm_provider_ids import same_stored_identity
+from image_correction.wait_limits import bounded_offset
 
 if TYPE_CHECKING:
     from image_correction.correction_jobs import (
@@ -649,7 +653,7 @@ def validate_proposal_configuration(
         or correction.review.placement_editor_seed != proposal.editor_seed
         or _configured_sam_provenance(settings.segmentation) != proposal.expected_sam_provenance
         or settings.requirement_planner is None
-        or proposal.planner_provider_id != QWEN_PLANNER_PROVIDER_ID
+        or not same_stored_identity(proposal.planner_provider_id, LOCAL_PLANNER_PROVIDER_ID)
         or configured_planner_identity(resolved)[1] != proposal.planner_model_id
         or not route_chain
         or route_chain[0] != proposal.service_id
@@ -894,7 +898,9 @@ def publish_pending_placement(
             if not path.is_relative_to(run_root):
                 raise ValueError("placement response belongs to another run")
             with path.open("rb") as response_file:
-                response_bytes = response_file.read(correction.service.max_metadata_bytes + 1)
+                response_bytes = read_at_most(
+                    response_file, correction.service.max_metadata_bytes + 1
+                )
         if (
             len(response_bytes) > correction.service.max_metadata_bytes
             or hashlib.sha256(response_bytes).hexdigest() != digest
@@ -933,7 +939,7 @@ def publish_pending_placement(
         capability_id=capability_id,
         editor_seed=correction.review.placement_editor_seed,
         expected_sam_provenance=_configured_sam_provenance(settings.segmentation),
-        planner_provider_id=QWEN_PLANNER_PROVIDER_ID,
+        planner_provider_id=LOCAL_PLANNER_PROVIDER_ID,
         planner_model_id=outcome.placement_receipt.model_id,
         prompt_revision=PLACEMENT_REVISION,
         prompt_sha256=outcome.placement_prompt_sha256,
@@ -946,7 +952,8 @@ def publish_pending_placement(
         created_at=job.updated_at,
         deadline_at=min(
             job.deadline_at,
-            job.updated_at + timedelta(seconds=correction.service.job_timeout_seconds),
+            job.updated_at
+            + timedelta(seconds=bounded_offset(correction.service.job_timeout_seconds)),
         ),
     )
     artifact, _ = runtime.store.add_artifact(
@@ -1063,9 +1070,9 @@ class PlacementSourceAttestation(_PlacementData):
     schema_version: Literal["correction-placement-source-attestation-v1"]
     proposal_id: RegistryId
     proposal_sha256: Sha256Digest
-    # A language tag, so an unsupported language refuses explicitly instead of failing
-    # to decode.
-    prompt_language: str = Field(pattern=r"^[a-z]{2,3}$")
+    # A language tag (the shared RFC 5646 validator, case-folded), so an unsupported language
+    # refuses explicitly instead of failing to decode.
+    prompt_language: LanguageTag
     count_policy: Literal["physical-instances-v1"]
     required_total: int | None = Field(ge=1, le=MAX_EXISTING_INSTANCES + MAX_ADDED_INSTANCES)
     clause_verdicts: Annotated[
@@ -1074,7 +1081,7 @@ class PlacementSourceAttestation(_PlacementData):
     source_instances: Annotated[
         tuple[SourceInstanceAttestation, ...], Field(max_length=MAX_EXISTING_INSTANCES)
     ]
-    unlisted_source_instances: int | None = Field(ge=0, le=1_000)
+    unlisted_source_instances: int | None = Field(ge=0)
 
 
 class PlacementAttestationRecord(_PlacementData):
@@ -2092,7 +2099,9 @@ def _attestation_review_html(
         "<h2>Attestation checklist</h2>"
         + problem_html
         + _COUNT_SCOPE_HTML
-        + f"<p>Supported languages: {escaped(', '.join(guard.supported_languages))}. Counting "
+        + f"<p>Supported languages: {escaped(', '.join(guard.supported_languages))}. "
+        f"Veto table: {len(guard.veto_synonyms)} synonym groups, "
+        f"{len(guard.veto_hypernyms)} hypernym relations. Counting "
         f"policy {COUNT_POLICY_ID}: count only real, physically present, distinct "
         "instances; depictions, reflections and toys are excluded unless the prompt names "
         "them; an occluded instance counts only if it is distinct, otherwise mark it "

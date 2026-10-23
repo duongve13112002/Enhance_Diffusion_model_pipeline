@@ -31,7 +31,7 @@ from image_correction.prompt_segments import (
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole, TagToken
 from image_correction.requirement_ledger import (
     LEDGER_CONTRACT_VERSION,
-    QWEN_PLANNER_PROVIDER_ID,
+    LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     ExtractionMethod,
     LedgerStatus,
@@ -45,6 +45,7 @@ from image_correction.requirement_ledger import (
     planner_segments,
     resolve_planner_payload,
 )
+from image_correction.vlm_provider_ids import same_stored_identity
 
 # Safety-bound recognition allowlist. A segment can only be proven affirmative when every
 # character of its recognition view (see `_build_view`) is in one of the closed classes
@@ -319,7 +320,7 @@ def require_qwen_failure_proof(
     if not reason_codes or not set(reason_codes).issubset(LEDGER_FAILURE_CODES):
         raise ReviewedLedgerError("ledger_parent_failure_not_allowed")
     expected_provider = (
-        QWEN_PLANNER_PROVIDER_ID if qwen_provider == "configured_vision" else qwen_provider
+        LOCAL_PLANNER_PROVIDER_ID if qwen_provider == "configured_vision" else qwen_provider
     )
     if ledger is not None and (
         ledger.contract_version != LEDGER_CONTRACT_VERSION
@@ -329,10 +330,10 @@ def require_qwen_failure_proof(
         or ledger.planner_attempts != attempts
         or any(
             item.source.extraction_method
-            not in {ExtractionMethod.STRUCTURED, ExtractionMethod.QWEN}
+            not in {ExtractionMethod.STRUCTURED, ExtractionMethod.LOCAL}
             or (
-                item.source.extraction_method is ExtractionMethod.QWEN
-                and item.source.provider_id != expected_provider
+                item.source.extraction_method is ExtractionMethod.LOCAL
+                and not same_stored_identity(item.source.provider_id, expected_provider)
             )
             for item in ledger.requirements
         )

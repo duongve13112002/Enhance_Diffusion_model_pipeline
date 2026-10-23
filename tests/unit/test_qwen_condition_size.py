@@ -362,6 +362,20 @@ def test_atk_geom_07_match_output_enforces_scaled_reference_pixel_budget() -> No
         plan(sizes=((1536, 1024), (256, 256), (256, 256)), max_reference_pixels=2_000_000)
 
 
+def test_a_none_geometry_bound_is_left_to_the_route_and_a_given_bound_still_refuses() -> None:
+    """R3-CEILING-SWEEP: the production sizing plan carries no source constant as a bound."""
+
+    sizes = ((1536, 1024), (256, 256), (256, 256))
+    unbounded = plan(sizes=sizes, max_side=None, max_pixels=None, max_reference_pixels=None)
+    assert unbounded.requested_output_size == (1536, 1024)
+    with pytest.raises(QwenSizingError, match="condition_geometry_exceeded"):
+        plan(sizes=sizes, max_side=1024, max_pixels=None, max_reference_pixels=None)
+    with pytest.raises(QwenSizingError, match="condition_geometry_exceeded"):
+        plan(sizes=sizes, max_side=None, max_pixels=1_000_000, max_reference_pixels=None)
+    with pytest.raises(QwenSizingError, match="reference_pixel_budget_exceeded"):
+        plan(sizes=sizes, max_side=None, max_pixels=None, max_reference_pixels=2_000_000)
+
+
 @pytest.mark.asyncio
 async def test_atk_proto_01_images_edit_endpoint_refuses_match_condition() -> None:
     record = {"batches": [], "lock": threading.Lock()}
@@ -802,12 +816,19 @@ def test_atk_cfg_03_non_qwen_routes_forbid_condition_size_policy() -> None:
 
 
 @pytest.mark.parametrize("policy", ["runtime_default", "match_output", "match_condition"])
-@pytest.mark.parametrize("resolution", [1000, 128, True, 2080])
+@pytest.mark.parametrize("resolution", [1000, 128, True])
 def test_atk_cfg_04_invalid_condition_resolution_fails_under_all_policies(
     policy: str, resolution: int
 ) -> None:
     with pytest.raises(ValidationError):
         contract(policy, resolution)
+
+
+@pytest.mark.parametrize("policy", ["runtime_default", "match_output", "match_condition"])
+def test_condition_resolution_above_the_former_2048_ceiling_is_a_profile_value(
+    policy: str,
+) -> None:
+    assert contract(policy, 2080).condition_resolution == 2080
 
 
 @given(st.integers(8, 64), st.integers(8, 64))

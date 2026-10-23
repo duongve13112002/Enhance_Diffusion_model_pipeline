@@ -331,8 +331,8 @@ def test_gpu_sharing_settings_fail_closed() -> None:
         ({"lease_timeout_seconds": None}, "finite lease timeout"),
         ({"lease_timeout_seconds": 0.0}, "greater than 0"),
         ({"lease_timeout_seconds": -1.0}, "greater than 0"),
-        ({"lease_timeout_seconds": float("inf")}, "finite lease timeout"),
-        ({"lease_timeout_seconds": float("nan")}, "greater than 0|finite lease timeout"),
+        ({"lease_timeout_seconds": float("inf")}, "finite"),
+        ({"lease_timeout_seconds": float("nan")}, "greater than 0|finite"),
         ({"mode": "budgeted"}, "budgeted GPU sharing requires a declared host profile"),
         ({"lease_directory": "./runs/leases"}, ".tmp subdirectory"),
         ({"lease_directory": "./.tmp"}, ".tmp subdirectory"),
@@ -412,7 +412,7 @@ def test_model_setup_stale_lock_age_is_required_bounded_and_forwarded(
     }
     with pytest.raises(ValueError, match="bootstrap_stale_lock_seconds"):
         ModelSetupSettings.model_validate(base)
-    for value in (0.5, 86_400.5, float("nan")):
+    for value in (0.5, float("inf"), float("nan"), "3600", None):
         with pytest.raises(ValueError):
             ModelSetupSettings.model_validate(
                 {
@@ -424,7 +424,7 @@ def test_model_setup_stale_lock_age_is_required_bounded_and_forwarded(
     # QA P3-9: the acquisition lock wait is required and bounded too.
     with pytest.raises(ValueError, match="bootstrap_lock_timeout_seconds"):
         ModelSetupSettings.model_validate({**base, "bootstrap_stale_lock_seconds": 3600.0})
-    for value in (0.0, -1.0, 86_400.5, float("inf"), float("nan")):
+    for value in (0.0, -1.0, float("inf"), float("nan")):
         with pytest.raises(ValueError):
             ModelSetupSettings.model_validate(
                 {
@@ -433,6 +433,18 @@ def test_model_setup_stale_lock_age_is_required_bounded_and_forwarded(
                     "bootstrap_lock_timeout_seconds": value,
                 }
             )
+    # Decision 315: both waits are profile values with no one-day source ceiling.
+    above = ModelSetupSettings.model_validate(
+        {
+            **base,
+            "bootstrap_stale_lock_seconds": 86_400.5,
+            "bootstrap_lock_timeout_seconds": 86_400.5,
+        }
+    )
+    assert (above.bootstrap_stale_lock_seconds, above.bootstrap_lock_timeout_seconds) == (
+        86_400.5,
+        86_400.5,
+    )
 
     payload = _payload(project_root, "configs/dev.yaml")
     payload["model_setup"]["bootstrap_stale_lock_seconds"] = 77.25

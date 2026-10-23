@@ -27,6 +27,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 import image_correction.cli as cli
+import image_correction.language_tables as language_tables
 from image_correction.audit_service import QwenAuditService
 from image_correction.candidate_coordinator import (
     PLACEMENT_FINAL_COUNT_REQUIRED,
@@ -159,7 +160,7 @@ def _attestation_attacks() -> list[tuple[str, Any]]:
         ("unknown-verdict-word", verdict(0, "unrelated")),
         ("language-vietnamese", lambda p: {"prompt_language": "vi"}),
         ("language-french", lambda p: {"prompt_language": "fr"}),
-        ("language-uppercase", lambda p: {"prompt_language": "EN"}),
+        ("language-regional-tag-not-configured", lambda p: {"prompt_language": "en-US"}),
         ("language-unresolved", lambda p: {"prompt_language": "unresolved"}),
         ("count-policy-other", lambda p: {"count_policy": "physical-instances-v2"}),
         ("total-unresolved", lambda p: {"required_total": None}),
@@ -918,7 +919,11 @@ def _guard(**changes: Any) -> dict[str, Any]:
     "changes",
     [
         {"supported_languages": []},
-        {"supported_languages": ["vi"]},
+        {"supported_languages": ["EN_us"]},
+        {"supported_languages": ["english"]},
+        {"supported_languages": ["e"]},
+        {"supported_languages": [""]},
+        {"supported_languages": "en"},
         {"supported_languages": ["en", "en"]},
         {"veto_hypernyms": [{"term": "Animal", "covers": ["dog"]}]},
         {"veto_hypernyms": [{"term": "animal", "covers": []}]},
@@ -963,6 +968,19 @@ def test_r3_invalid_guard_fails_validation(changes: dict[str, Any]) -> None:
         PlacementSemanticGuardSettings.model_validate(_guard(**changes))
 
 
+def test_r3_supported_languages_are_a_list_checked_against_the_language_tables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Name the real project root so the guard reads configs/languages/keyword_gate.json.
+    monkeypatch.setattr(language_tables, "_ROOT", ROOT)
+    monkeypatch.setattr(language_tables, "_KEYWORD_GATE", None)
+    assert "es" in language_tables.active_keyword_gate_tables().languages
+    guard = PlacementSemanticGuardSettings.model_validate(_guard(supported_languages=["en", "es"]))
+    assert guard.supported_languages == ("en", "es")
+    with pytest.raises(ValidationError, match="have no keyword gate rows"):
+        PlacementSemanticGuardSettings.model_validate(_guard(supported_languages=["en", "zz"]))
+
+
 @pytest.mark.parametrize("missing", ["supported_languages", "veto_hypernyms", "veto_synonyms"])
 def test_r3_guard_must_declare_every_setting(missing: str) -> None:
     raw = _guard()
@@ -1001,7 +1019,7 @@ def test_r3_profile_override_and_absent_guard(tmp_path: Path, profile: str) -> N
     relative = c2._write_profile(tmp_path, "configs/guard-absent.yaml", payload)
     assert load_runtime_settings(relative, tmp_path).settings.placement_semantic_guard is None
     # A broken table fails the whole profile load.
-    payload["placement_semantic_guard"] = _guard(supported_languages=["fr"])
+    payload["placement_semantic_guard"] = _guard(supported_languages=["e"])
     relative = c2._write_profile(tmp_path, "configs/guard-broken.yaml", payload)
     with pytest.raises(ConfigurationError):
         load_runtime_settings(relative, tmp_path)
@@ -1248,7 +1266,7 @@ def _heldout_ledger(case: dict[str, Any]) -> Any:
         original=original,
         enhanced=None,
         payload=payload,
-        extraction_method=ExtractionMethod.QWEN,
+        extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
         max_atomic_excerpt_units=4,

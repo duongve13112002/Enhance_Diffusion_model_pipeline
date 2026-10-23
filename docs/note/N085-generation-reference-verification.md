@@ -32,6 +32,11 @@ Keyword retrieval cannot see negation or word sense: "a man without a hat" retri
 - `timeout_seconds`: counted against `deadlines.job_seconds`.
 - `max_references_per_call`: must fit the stage's per-slot context and the connection's total image bytes.
 - `max_image_pixels`, `max_image_bytes`: at most the selected connection's `max_image_bytes`.
+- `reply_excerpt_bytes` (decisions 449, 452; integer >= 0, no source ceiling): the byte cap of the redacted reply excerpt kept when a reply is refused; 0 keeps the code only. 512 in the base profiles; 16384 in the R3 run overlays (`overlays/route-a-generation*.example.yaml`), a measurement value to choose the cap from observed lengths.
+
+## Why a reply was refused (decisions 449, 450, 452)
+
+`failure` stays `vlm_reply_invalid` (hash-bound, unchanged). The run record `reference_verification` gains `reply_failure` (omitted otherwise): `schema_version` 1, a closed `code` (`reply_failure_evidence.REFERENCE_VERIFY_FAILURE_CODES`: the six generic JSON defects shared with route A, `schema_violation:<verdicts|entry|reference_id|verdict|reason|coverage>`, the provider codes of the capture wrapper and `response_unclassified`), `cap_bytes` and the excerpt with its length and sha256. The excerpt is redacted first (sent system text, sent payload, credential shapes) and cut after, on a character boundary; the bundle never holds it. Provider-neutral: a local Qwen or OpenAI-compatible reply is in hand (`reply.content`); a provider whose client discards the reply passes the capture of `route_a_reply_capture` through `ReferenceVerifierError.capture` (only text the wrapper read verbatim and found free of the configured key is kept). There is no Claude verifier route for this stage yet; the seam needs no parser change when one is added.
 
 ## Verification status
 

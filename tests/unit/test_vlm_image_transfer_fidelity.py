@@ -612,7 +612,7 @@ async def test_the_claude_job_record_carries_the_receipt_transfer_entries(tmp_pa
     verifier = VisualVerifier(
         ROOT,
         verifier_settings(
-            verifier_provider_id="claude-api",
+            verifier_provider_id="claude",
             verifier_model_id="claude-haiku-5-5",
             verifier_runtime_revision=CLAUDE_RUNTIME_REVISION,
         ),
@@ -632,12 +632,12 @@ async def test_the_claude_job_record_carries_the_receipt_transfer_entries(tmp_pa
                 requirement_ids=(ledger.requirements[0].id,),
             ),
         ),
-        planner_provider_id="claude-api",
+        planner_provider_id="claude",
         planner_model_id="claude-haiku-5-5",
         allow_cloud=True,
     )
     record = VerifierJobRecord(
-        "claude-api", "claude-haiku-5-5", VERIFIER_ROUTE_PRIMARY_CLOUD, transfers=log
+        "claude", "claude-haiku-5-5", VERIFIER_ROUTE_PRIMARY_CLOUD, transfers=log
     )
     await _CountingVerifier(verifier, record).verify_generation_live(request)
 

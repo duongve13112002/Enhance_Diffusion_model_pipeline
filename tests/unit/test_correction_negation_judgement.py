@@ -220,7 +220,8 @@ def test_default_is_word_list_and_left_out_of_dumps_and_digest() -> None:
         ({"mode": "vlm_judgement", "timeout_seconds": 30}, "mode"),
         ({"mode": "", "timeout_seconds": None}, "mode"),
         ({"mode": "vlm", "timeout_seconds": 0}, "timeout_seconds"),
-        ({"mode": "vlm", "timeout_seconds": 86_401}, "timeout_seconds"),
+        ({"mode": "vlm", "timeout_seconds": -1}, "timeout_seconds"),
+        ({"mode": "vlm", "timeout_seconds": "30"}, "timeout_seconds"),
         ({"mode": "vlm", "timeout_seconds": True}, "timeout_seconds"),
         ({"mode": "vlm", "timeout_seconds": 1.5}, "timeout_seconds"),
         ({"mode": "vlm", "timeout_seconds": 30, "extra": 1}, "extra"),
@@ -229,6 +230,15 @@ def test_default_is_word_list_and_left_out_of_dumps_and_digest() -> None:
 def test_invalid_judgement_settings_are_refused_6_1(block: dict[str, Any], match: str) -> None:
     with pytest.raises(ValidationError, match=match):
         CorrectionNegationJudgementSettings.model_validate(block)
+
+
+@pytest.mark.parametrize("seconds", [86_401, 10**9, 10**18])
+def test_the_judgement_timeout_is_a_profile_value_without_a_source_ceiling(seconds: int) -> None:
+    # Decision 315: the deployment chooses the deadline; only the floor (>= 1) is refused.
+    settings = CorrectionNegationJudgementSettings.model_validate(
+        {"mode": "vlm", "timeout_seconds": seconds}
+    )
+    assert settings.timeout_seconds == seconds
 
 
 def test_vlm_judgement_needs_references_mode_auto() -> None:
