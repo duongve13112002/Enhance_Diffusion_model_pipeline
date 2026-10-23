@@ -750,8 +750,10 @@ def test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unl
 
 ROOT = Path(__file__).resolve().parents[2]
 PINNED_FILES: dict[str, str] = {
+    # Decision 465 (root 56b41863) added the single line ``'2026-11': 100.0``; 621d8b14... is the
+    # sha before it (the merge of 56b41863 re-pins; the line is the only difference).
     "configs/overlays/claude-haiku-primary-arm.example.yaml": (
-        "621d8b14d50051d6b42dd50dd73cece651285a8df8c10c8ac4be90090a14b477"
+        "0b7d0a045a12a20f0628ef90ec19f175bb07cf756d6dee0e838dbe752a3984e1"
     ),
     "configs/overlays/claude-haiku-primary-verifier.example.yaml": (
         "ff9cf0bb32cc769411bc63bc04d78ffe14f617e9c726ff518bf3e7a009a8cf25"
@@ -1216,14 +1218,20 @@ STACKS: dict[str, Callable[[], Any]] = {
 # ``verification.attesting_providers`` (new, ["local"]) and, in the 451 stack,
 # ``concept_selection.provider_id`` (claude-api -> claude); vlmn -> merged differs in the
 # ``granted_roles`` leaf only, which this dump excludes. R2 ``served_model`` moved no stack.
+# Merge of root 56b41863 (VLM image transfer, decision 465): every stack moved by exactly three
+# keys, ``vision.image_transfer``, ``claude.image_transfer`` and the
+# ``claude.escalation.budget.usd.monthly_credit_usd`` 2026-11 month. Proof: deleting those three
+# keys from each merged dump and re-serialising reproduces the previous pins (5e951eea 412,
+# 729c70fc 429, ceceb8d9 439, d37d51ae 451, ca866095 claude-escalation, 52ec48bf dev, a3a08d5e
+# linux-h200) for all seven stacks.
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "5e951eea95f61f8e6beffb77a9c63a6cfe8d9303957ca818c795a11d7bfc69f7",
-    "429": "729c70fc9f559eb1f6af8e9ce0a61778edf5c102b94c75b457eca624a521ab99",
-    "439": "ceceb8d9d8614a262c602239f4da0d0bd8b7bc0f7526361226ab478109c7ca08",
-    "451": "d37d51aed22b18272b5920bacd73c73442ab52aa45a041825cf9f325143a7a31",
-    "claude-escalation": "ca866095158246d70896fda232810642a00392055ac8f6dd16da7f218259082c",
-    "dev": "52ec48bf05d59c6e4bb6bb9fcec24ba9b32e662e5b0111f31d17da666bc5c596",
-    "linux-h200": "a3a08d5e1cd9feaa0d20b54d0521ddaf4008344f4f71c3fa73f941fc2cbfe15d",
+    "412": "8d224dd90511c7dbbc3decac1e1e38d0a160401a58b142137c0b4b3e5b6b0aea",
+    "429": "61c985ea78850425e7824b69e1bcd4a6da72dff85b9b105b71caae748c2e2c80",
+    "439": "271af17a995a63b679ebb3069399a2396ca41f0cdc79ab55f8dc59b68cd805e1",
+    "451": "a7e0e7219858b5d650b8c94aa0bf86a416a68b712b05fa8e4916273ada6b5b3c",
+    "claude-escalation": "95cc5922444026e58f12c814cd6169f0c0223293cddbbf3eab6c33c310aa7df0",
+    "dev": "8606cc760e14c973c96c11a4efa2b36aba22aee47c5cf6503fe390922430435f",
+    "linux-h200": "811f9ec2c347aef427823aebf10498e0eca1716195ae63e687a6caed6f92cd30",
 }
 
 

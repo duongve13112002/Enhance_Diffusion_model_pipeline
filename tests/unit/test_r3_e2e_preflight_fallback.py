@@ -507,7 +507,8 @@ def test_a_sent_trim_with_send_true_and_no_roster_fails(tmp_path: Path, roster: 
 def test_retrieved_references_that_were_not_sent_do_not_bind_an_empty_roster(
     tmp_path: Path, roster: str
 ) -> None:
-    # Sibling: send false, a non-empty trim, nothing in the roster -> the trim is not the roster.
+    # Sibling: send false, a non-empty trim, nothing in the roster -> the trim is not the roster,
+    # and the failure is its own code (a capped runtime state, not a binding corruption).
     job_dir = fallback_dir(
         tmp_path,
         subjects=(),
@@ -515,7 +516,8 @@ def test_retrieved_references_that_were_not_sent_do_not_bind_an_empty_roster(
         trim_ids=("asset-1",),
         basis=None if roster == "absent" else basis_of((), ()),
     )
-    failed_with(job_dir, "prompt_roster_unbound")
+    result = failed_with(job_dir, "prompt_references_not_sent")
+    assert result["detail"]["references_planned"] == 1
 
 
 def test_a_corrupted_trim_digest_fails_even_when_the_roster_is_empty(tmp_path: Path) -> None:
@@ -574,7 +576,7 @@ def test_a_pre_change_plain_job_needs_send_false_and_an_empty_trim(tmp_path: Pat
     ok = fallback_dir(tmp_path, subjects=(), ids=(), basis=None, plan_text=None)
     assert prompt_of(ok)["detail"]["outcome"] == "prompt_fallback_plain"
     sent = fallback_dir(tmp_path / "s", subjects=(), ids=(), basis=None, trim_ids=("asset-1",))
-    failed_with(sent, "prompt_roster_unbound")
+    failed_with(sent, "prompt_references_not_sent")
 
 
 # --- PM ruling: a plain fallback is proven by the three equal hashes, not by the plan --------

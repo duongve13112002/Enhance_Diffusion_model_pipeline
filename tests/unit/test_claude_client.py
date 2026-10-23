@@ -570,12 +570,19 @@ async def test_image_snapshot_edge_base64_and_many_image_limits(tmp_path: Path) 
     from image_correction.claude_capabilities import ClaudeModelCapabilities
     from image_correction.claude_client import _normalise_image
 
+    transfer = transport.settings.image_transfer
     raw = model.model_dump()
     raw["max_base64_image_bytes"] = 10
     with pytest.raises(ClaudeSetupError):
-        _normalise_image(image(), ClaudeModelCapabilities.model_validate(raw), 1)
-    with pytest.raises(ClaudeSetupError):
-        _normalise_image(image(size=(2001, 1)), model, 21)
+        _normalise_image(image(), ClaudeModelCapabilities.model_validate(raw), transfer, 1)
+    # At the many-image threshold itself the image is not scaled.
+    _, at_threshold = _normalise_image(image(size=(4000, 1000)), model, transfer, 20)
+    assert at_threshold["transfer_scaled"] is False
+    # Above the many-image threshold the image is scaled uniformly to that edge, not refused.
+    _, manifest = _normalise_image(image(size=(4000, 1000)), model, transfer, 21)
+    assert (manifest["width"], manifest["height"]) == (2000, 500)
+    assert (manifest["original_width"], manifest["original_height"]) == (4000, 1000)
+    assert manifest["transfer_scaled"] is True
     assert not factory.calls and ledger.counts()["consumed_or_held"] == 0
 
 
@@ -747,7 +754,10 @@ def test_planner_context_accepts_displayed_exif_geometry_and_binds_both_conventi
     transport, budget, _ = client(tmp_path)
     _, receipt = transport.prepare(request(images=(supplied,)))
     record = receipt["images"][0]
-    assert (record["original_width"], record["original_height"]) == (8, 4)
+    # The original is recorded in the oriented (displayed) frame; the stored size is kept apart.
+    expected = (4, 8) if orientation in (5, 6, 7, 8) else (8, 4)
+    assert (record["original_width"], record["original_height"]) == expected
+    assert (record["encoded_width"], record["encoded_height"]) == (8, 4)
     assert (record["declared_width"], record["declared_height"]) == (
         supplied.width,
         supplied.height,

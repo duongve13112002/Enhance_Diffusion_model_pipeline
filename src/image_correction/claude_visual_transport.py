@@ -9,11 +9,17 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
-from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
+from image_correction.claude_client import (
+    ClaudeImage,
+    ClaudeStageClient,
+    ClaudeStageRequest,
+    transfer_entries,
+)
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
 from image_correction.claude_settings import ClaudeEscalationTrigger, ClaudeFallbackTrigger
+from image_correction.image_transfer import ImageTransferLog
 from image_correction.qwen_client import InlineImageAttachment, OwnedRawResponse
 from image_correction.visual_verifier import (
     VisualVerificationRequest,
@@ -106,6 +112,7 @@ class ClaudeVisualVerifierTransport:
         *,
         allow_cloud: bool = False,
         escalation: ClaudeVisualEscalationBinding | None = None,
+        transfers: ImageTransferLog | None = None,
     ) -> None:
         from image_correction.visual_composition import VisualEvidenceStore
 
@@ -115,6 +122,8 @@ class ClaudeVisualVerifierTransport:
         self._escalation = escalation
         self._allow_cloud = allow_cloud is True
         self._evidence = evidence_store or VisualEvidenceStore()
+        # Memory-only per-image transfer entries of the completed calls, for the job record.
+        self._transfers = transfers
         self._closed = False
         self._lock = Lock()
         self._active: dict[asyncio.Task[Any], asyncio.AbstractEventLoop] = {}
@@ -150,6 +159,14 @@ class ClaudeVisualVerifierTransport:
                     role_cap=escalation.role_cap,
                 )
             )
+            if self._transfers is not None:
+                self._transfers.add(
+                    call.request_id,
+                    "visual_verification",
+                    transfer_entries(
+                        cast(Sequence[Mapping[str, object]], completed.receipt["images"])
+                    ),
+                )
             response = OwnedRawResponse(
                 owner_run_id=call.request_id,
                 stage="verify",
@@ -240,6 +257,12 @@ class ClaudeVisualVerifierTransport:
         with self._lock:
             if self._closed:
                 raise ValueError("Claude visual transport is closed")
+        if self._transfers is not None:
+            self._transfers.add(
+                owner_run_id,
+                "identity_judgement",
+                transfer_entries(cast(Sequence[Mapping[str, object]], completed.receipt["images"])),
+            )
         return completed.content, completed.sha256
 
     def close(self) -> None:
@@ -250,7 +273,9 @@ class ClaudeVisualVerifierTransport:
 
 
 # Decision 236 trigger (a) allowlist: the local verifier answered nothing usable.
-# Input, prompt and binding errors are not local VLM failures and never escalate.
+# Input, prompt and binding errors are not local VLM failures and never escalate. A request the
+# Claude client refused locally (``claude_request_refused``, for example an image that cannot be
+# fitted to the transfer bound) is deliberately absent: it says nothing about the local VLM.
 _LOCAL_FAILURE_CODES = frozenset(
     {
         "visual_verifier_unavailable",

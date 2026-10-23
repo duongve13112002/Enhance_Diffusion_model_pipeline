@@ -359,6 +359,7 @@ IMPLEMENTATION_FILES = (
     "local_filesystem.py",
     "os_file_locks.py",
     "image_headers.py",
+    "image_transfer.py",
     "images_edit_endpoint.py",
     "images_edit_served_evidence.py",
     "immutables.py",

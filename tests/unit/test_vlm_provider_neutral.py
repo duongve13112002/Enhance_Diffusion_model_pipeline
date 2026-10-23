@@ -402,7 +402,10 @@ PINNED_OVERLAYS = (
 # Artifact-bound: the byte-frozen overlays of runs 412, 429, 439 and the 451 measurement window
 # (decision 456). They are evidence files: an edit means a new overlay, never a rewrite.
 PINNED_OVERLAY_SHA256 = {
-    "claude-haiku-primary-arm": "621d8b14d50051d6b42dd50dd73cece651285a8df8c10c8ac4be90090a14b477",
+    # Decision 465 (root 56b41863) added one line to this overlay, the 2026-11 month key equal to
+    # 2026-10 (100.0); 621d8b14... is the sha before that line. Merge of 56b41863 into
+    # R3-CONFIG-CLEANUP: re-pinned to the bytes with that line, the only difference.
+    "claude-haiku-primary-arm": "0b7d0a045a12a20f0628ef90ec19f175bb07cf756d6dee0e838dbe752a3984e1",
     "claude-haiku-primary-verifier": (
         "ff9cf0bb32cc769411bc63bc04d78ffe14f617e9c726ff518bf3e7a009a8cf25"
     ),
@@ -549,15 +552,19 @@ POST_R1_DIGESTS = {
 # MERGE-VLMN (R3-CONFIG-CLEANUP A1 on top of R1): the digests of the merged tree. Each equals the
 # POST_R1 digest plus the ``claude.escalation.primary_vlm_arm.granted_roles`` leaf and nothing else
 # (the test removes that leaf and compares with POST_R1_DIGESTS).
+# Merge of root 56b41863 (VLM image transfer, decision 465): the digests below also carry the
+# required ``vision.image_transfer`` and ``claude.image_transfer`` blocks and the 2026-11 Claude
+# USD month key; the test removes those too before it compares with POST_R1_DIGESTS. The digests
+# before the merge were dev+bare 4e22b72d..., linux-h200+bare 9aacd330... (the others moved too).
 MERGED_DIGESTS = {
-    "dev+bare": "4e22b72d3317cf8455f8b84123469558931dcd7c9e1b00c46ba6a1ff252c21c9",
-    "dev+arm412": "34d3777fea75253b76327d2a921f96c9d98bfc34140ca2da031e81e1cc8d44d1",
-    "dev+base439": "161828776e8042035d6464f5a5eb6c335b2ea1fb2275f810ca5fd9514af0622f",
-    "dev+pc_r1": "feb145da1faa55166a99047f8aa9670a7dd1537b662f19bb17a2a50980abef7b",
-    "dev+pc_r2": "30329905e55eff7798a3c24689968e290f4b4e57e93ebc0c60cf48b597e9f3b2",
-    "dev+local": "fca3167134ad2c950444594a7c34e30c8d730ea08ca0e349d7d682a9520a041b",
-    "linux-h200+bare": "9aacd330805048e67804045a04aeea8f1f26e0c504511f961b5561e6f99ccb90",
-    "linux-h200+arm412": "eca9e7c2a8b9cd9f80d52c42471e00e864a9e91710e810bb32ce2cac3d30253e",
+    "dev+bare": "69fbea9897af848e4ecef25c5af782eaa9402e8592e1ba12ad6d225018a49c59",
+    "dev+arm412": "210924372247f80426cd99db8e9e204360181bb969e121474f881a09345cbbec",
+    "dev+base439": "690e2140276a5c203f3c54f151a21b93fcfecf177e0a4f2aa8ec9279e748255d",
+    "dev+pc_r1": "363f2a31324b3a1eac1f4e650395508eec6c49d3ecf95c3b43c43cb6d9d167e8",
+    "dev+pc_r2": "0d80f42299b744867a27d819669bed13c39e4925cfaa3e24679a2320826afce4",
+    "dev+local": "88995c134ce13f7dd8c07b25beeca5e9286e7ff64dfe90d5fb434e7abdaf2aff",
+    "linux-h200+bare": "b8cd577621fb66109ada8de848d57782eb8df090e07040262976457c575e4e39",
+    "linux-h200+arm412": "e6a3dcddb61ad9fb4f52282d096fabcfa96d3cace5c174c9dfe19df5b941154a",
 }
 
 
@@ -599,6 +606,11 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
     payload = runtime_settings_identity_payload(settings)
     del payload["claude"]["escalation"]["primary_vlm_arm"]["granted_roles"]
+    # Merge of 56b41863: the image-transfer blocks and the 2026-11 month key are the only other
+    # keys on top of the R1 digests.
+    del payload["vision"]["image_transfer"]
+    del payload["claude"]["image_transfer"]
+    del payload["claude"]["escalation"]["budget"]["usd"]["monthly_credit_usd"]["2026-11"]
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

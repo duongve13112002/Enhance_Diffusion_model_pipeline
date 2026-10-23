@@ -142,8 +142,6 @@ def claude_count_verifier_settings(settings: RuntimeSettings) -> VisualVerifierS
         timeout_seconds=block.claude.timeout_seconds,
         max_response_bytes=claude.max_response_bytes,
         max_prompt_bytes=claude.max_prompt_bytes,
-        max_image_bytes=claude.max_total_image_bytes,
-        max_total_image_bytes=claude.max_total_image_bytes,
         max_images=claude.max_images,
     )
 

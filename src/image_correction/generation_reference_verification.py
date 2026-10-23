@@ -47,6 +47,7 @@ from image_correction.generation_references import (
     build_generation_bundle,
 )
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_transfer import transfer_entries
 from image_correction.qwen_client import (
     InlineImageAttachment,
     OwnedRawResponse,
@@ -102,6 +103,8 @@ class VerifierReply:
     content: str
     sha256: str
     model: str
+    # What the client sent per image (original and transfer size and sha256); empty when none.
+    image_transfers: tuple[Mapping[str, Any], ...] = ()
 
     def __repr__(self) -> str:
         return f"VerifierReply(sha256={self.sha256!r}, content=<redacted>)"
@@ -172,7 +175,12 @@ def qwen_reference_verifier(
                 item.sha256 for item in error.raw_responses if isinstance(item, OwnedRawResponse)
             ]
             raise ReferenceVerifierError(error.code, received[-1:]) from None
-        return VerifierReply(content=raw.content, sha256=raw.sha256, model=raw.model)
+        return VerifierReply(
+            content=raw.content,
+            sha256=raw.sha256,
+            model=raw.model,
+            image_transfers=raw.image_transfers,
+        )
 
     return verify
 
@@ -187,6 +195,9 @@ class ReferenceVerificationResult:
     # Why a reply was refused (a closed code and a bounded redacted excerpt); run-record evidence
     # only, never part of the hash-bound bundle.
     reply_failure: ReferenceVerifyReplyFailure | None = None
+    # The images each VLM call actually received (stage, call, original and transfer
+    # size and sha256), so a downscaled reference is recorded with the size that was sent.
+    image_transfers: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def evidence(self) -> dict[str, Any]:
@@ -194,6 +205,8 @@ class ReferenceVerificationResult:
 
         record = self.bundle.reference_verification
         summary: dict[str, Any] = {"status": self.status}
+        if self.image_transfers:
+            summary["image_transfers"] = [dict(item) for item in self.image_transfers]
         if record is not None:
             summary |= {
                 "failure": record.failure,
@@ -265,6 +278,7 @@ def verify_generation_references(
         "verified" if failure is None else "unavailable",
         failure,
         run.reply_failure,
+        tuple(run.image_transfers),
     )
 
 
@@ -464,6 +478,7 @@ class _Verification:
     verdicts: dict[str, tuple[str, str]] = field(default_factory=dict)
     reply_sha256s: list[str] = field(default_factory=list)
     reply_failure: ReferenceVerifyReplyFailure | None = None
+    image_transfers: list[dict[str, Any]] = field(default_factory=list)
 
     def ask(
         self,
@@ -537,6 +552,15 @@ class _Verification:
                 return f"vlm_{error.code}"[:64] if _CODE.fullmatch(error.code) else "vlm_failed"
             except Exception:
                 return "vlm_failed"
+            if isinstance(reply, VerifierReply):
+                # Recorded before the reply is judged: the images were sent either way.
+                self.image_transfers.extend(
+                    transfer_entries(
+                        "reference_verification",
+                        f"{owner_run_id}#{self.calls}",
+                        reply.image_transfers,
+                    )
+                )
             if not _bound(reply):
                 return "vlm_reply_unbound"
             self.reply_sha256s.append(reply.sha256)

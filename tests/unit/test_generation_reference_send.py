@@ -876,7 +876,9 @@ async def test_an_unrecorded_job_with_candidates_is_refused_when_a_reference_wou
         tmp_path, at="generate2", stages=stages, settings=settings_, service_kwargs=DATED
     )
     assert "reference_send" not in job_of(crashed).record
-    assert crashed.store.get_job(crashed.job_id).record["progress"]["candidates"]  # type: ignore[union-attr]
+    stored = crashed.store.get_job(crashed.job_id)
+    assert stored is not None
+    assert stored.record["progress"]["candidates"]
     service, second, _ = await restart(
         crashed, tmp_path, stages=_family_clone(stages, settings_, "flux2"), **DATED
     )
@@ -894,7 +896,9 @@ async def test_a_job_stored_before_the_record_existed_without_candidates_resumes
     crashed = await crash(
         tmp_path, at="generate1", stages=stages, settings=settings_, service_kwargs=DATED
     )
-    assert not crashed.store.get_job(crashed.job_id).record.get("progress", {}).get("candidates")  # type: ignore[union-attr]
+    stored = crashed.store.get_job(crashed.job_id)
+    assert stored is not None
+    assert not stored.record.get("progress", {}).get("candidates")
     service, second, _ = await restart(
         crashed, tmp_path, stages=_family_clone(stages, settings_, "flux2"), **DATED
     )

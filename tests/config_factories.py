@@ -51,6 +51,7 @@ from image_correction.gemini_flash_lite_planner import (
     GEMINI_FLASH_LITE_PLANNER_MODEL,
     GeminiFlashLitePlannerSettings,
 )
+from image_correction.image_transfer import ImageTransferSettings
 from image_correction.llama_build import LlamaBuildConfig
 from image_correction.local_editor import SdxlBackendConfig
 from image_correction.model_artifacts import (
@@ -185,6 +186,15 @@ class TestQwenClientConfig(RuntimeQwenClientConfig):
         kwargs.setdefault("max_response_bytes", 1_048_576)
         kwargs.setdefault("max_image_bytes", 16_777_216)
         kwargs.setdefault("max_total_image_bytes", 67_108_864)
+        kwargs.setdefault(
+            "image_transfer",
+            ImageTransferSettings(
+                max_transfer_bytes=16_777_216,
+                max_edge_px=16_384,
+                min_edge_px=512,
+                max_aspect_error=0.01,
+            ),
+        )
         kwargs.setdefault("transport_retries", 0)
         kwargs.setdefault("allow_remote_endpoint", False)
         kwargs.setdefault("structured_output", "json_schema")

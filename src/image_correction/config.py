@@ -101,6 +101,7 @@ from .image_generation import (
     strict_generation_json,
 )
 from .image_generation_client import GenerationClientSettings
+from .image_transfer import ImageTransferSettings
 from .knowledge_contracts import (
     MAX_CONFLICT_MEMBERS,
     MAX_CONFLICT_PAYLOAD_BYTES,
@@ -1418,6 +1419,8 @@ class VisionSettings(FrozenConfigModel):
     max_response_bytes: StrictInt = Field(ge=1)
     max_image_bytes: StrictInt = Field(ge=1)
     max_total_image_bytes: StrictInt = Field(ge=1)
+    # The bound every wire image is fitted to before it is sent (run 439); required.
+    image_transfer: ImageTransferSettings
     image_min_tokens: StrictInt | None = Field(ge=1)
     image_max_tokens: StrictInt | None = Field(ge=1)
     # User timeouts: a finite positive floor, no source ceiling (decision 315).
@@ -1889,6 +1892,8 @@ class VisionSettings(FrozenConfigModel):
                 raise ValueError("Qwen artifact marker must stay beside the configured pair")
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("total image budget cannot be smaller than one image budget")
+        if self.image_transfer.max_transfer_bytes > self.max_image_bytes:
+            raise ValueError("image transfer bound cannot exceed the per-image byte budget")
         if (
             self.image_min_tokens is not None
             and self.image_max_tokens is not None

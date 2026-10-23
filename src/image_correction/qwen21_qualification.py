@@ -308,6 +308,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "flux2_editor.py",
     "local_editor.py",
     "image_headers.py",
+    "image_transfer.py",
     "resource_envelope.py",
     # R3-SERVICE-RESOURCES B1: the shared resource block, its admission and the embedding
     # resource rules config.py now imports, with the modules they pull in.

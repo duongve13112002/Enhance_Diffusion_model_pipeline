@@ -284,7 +284,17 @@ EXPECTED_PROFILE_DIGESTS = {
     # verification.provider_id "qwen" and dropping attesting_providers gives the A1 pin
     # (cfd6097c... dev, 3cd558d2... linux-h200). Both checked with this test's procedure
     # (MERGE-VLMN, tasks/R3_CONFIG_CLEANUP_TASK.md).
-    "configs/dev.yaml": "4e22b72d3317cf8455f8b84123469558931dcd7c9e1b00c46ba6a1ff252c21c9",
+    # R3-VLM-IMAGE-TRANSFER (run 439): the required vision.image_transfer block in all nine
+    # profiles and claude.image_transfer in dev and linux-h200; every pin changed by these keys
+    # alone (pre-change dev 2db55301..., linux-h200 8cd87711..., klein-9b f0fc37bf..., klein
+    # 7c878e8a..., r1-c06 ae975bf1..., r1-gemini 63e83053..., r1-private cf784144..., r1-white-mug
+    # 0d05a0c4..., services/correction.example 680548b1...).
+    # Decision 465: the 2026-11 Claude USD month key in dev and linux-h200; both pins changed by
+    # this key alone (pre-change dev 1fd749e0..., linux-h200 3c5f3a84...).
+    # Merge of 56b41863 into R3-CONFIG-CLEANUP: both sides' keys are in the merged profiles, so
+    # all nine pins are recomputed with this test's own procedure (ours before the merge: dev
+    # 4e22b72d..., linux-h200 9aacd330...; root: dev 42126f50..., linux-h200 7787c1bd...).
+    "configs/dev.yaml": "69fbea9897af848e4ecef25c5af782eaa9402e8592e1ba12ad6d225018a49c59",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -309,8 +319,10 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (fc07dad8... is the previous digest).
     # Batch 1 merge: loopback plus bundle-TTL keys (see the dev comment above).
     # Batch 4 merge: reference_send and reference_size_policy keys (9bbf68dc... is the previous).
-    # VLM-NEUTRAL R1 keys and the A1 granted_roles leaf (see the dev comment above).
-    "configs/linux-h200.yaml": "9aacd330805048e67804045a04aeea8f1f26e0c504511f961b5561e6f99ccb90",
+    # VLM-NEUTRAL R1 keys and the A1 granted_roles leaf, plus the image_transfer blocks and the
+    # decision-465 2026-11 month key (see the dev comment above). Merge of 56b41863: neither
+    # side's digest is right (ours 9aacd330..., root 7787c1bd...); recomputed with this procedure.
+    "configs/linux-h200.yaml": "b8cd577621fb66109ada8de848d57782eb8df090e07040262976457c575e4e39",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -321,7 +333,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (51ca0193... is the previous).
     "configs/services/correction.example.yaml": (
-        "1df431d994140c098d0df4c6bc01900bbc91c457aede698454d37203a911efd7"
+        "10a9b98b7f19e669de699e690e3979088297ce1cda3e07524764580ba528ca8c"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
@@ -333,7 +345,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (bf12d906... is the previous digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (be0746b9... is the previous).
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "51ff48521c5a1bfadf6268473937027936ca900aab7f7ed9c94b603c723ff992"
+        "a203ca6024aec04537c495b1cef7dc0baa5f49bf3e32a8cce1ec99df82eb62df"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
@@ -345,7 +357,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (d09bf156... is the previous digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (3d35eb76... is the previous).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "eea43f1e79640e8114467d167c07482ba6c4f783d0851cb4a39e4ed07687a49a"
+        "da8a0f2bd49748d69245dd9f3edf66743710967503c61ae5e2e868155d2cee2f"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
@@ -357,7 +369,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (f53e032f... is the previous digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (ddade0ca... is the previous).
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "0c3ade216a4eefda543cc4f820622053ceb0d1030ea2bd2fc7ea5648a221ebe2"
+        "a166a55b8c1a9ef66222b7796fab454f254785040d365241294c490ece801f85"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (e2318599... is the pre-change digest).
@@ -370,7 +382,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (a1709e0d... is the previous digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (a045900b... is the previous).
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "032868408cd9e552e09dce679cc23433653fb3355130b0910993a9612ef3452a"
+        "4321e7084e2657ee02a009ae7e4b2b2672f07e47b09bea3e27051ddbb110ca0e"
     ),
     # R3-FIX-282-A: candidate window 1400 s for two rounds, plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (209e4582... is the
@@ -382,7 +394,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (bda3fdcd... is the previous digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (6c371438... is the previous).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "11d558fb498a68fa0d7ad9dbf4c809abc7b1af813e3d90f194f7851139cde3fe"
+        "018e22e56bb496d4989192d6a2c152bc041fe0d5e8e5adec13df5c1e8f9d282f"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).
@@ -395,7 +407,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (eaaecfbb... is the previous digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (d96961cb... is the previous).
     "configs/r1-white-mug-e2e.example.yaml": (
-        "e3b75b75471cf3c6d13eb50e4aa9e7dcffe0e5f5cb777bc9fb0d744019461bee"
+        "166ec484209a28122256850c84c6dcb12564965fec2f2fdab9a0f5beba5a13cd"
     ),
 }
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).

@@ -185,6 +185,7 @@ IMPLEMENTATION_FILES = (
     "flux2_editor.py",
     "local_editor.py",
     "image_headers.py",
+    "image_transfer.py",
     "qwen_smoke.py",
     "prompt_enhancement.py",
     "qwen_client.py",

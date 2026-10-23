@@ -103,6 +103,11 @@ vision:
   max_response_bytes: 1048576
   max_image_bytes: 16777216
   max_total_image_bytes: 67108864
+  image_transfer:
+    max_transfer_bytes: 16777216
+    max_edge_px: 16384
+    min_edge_px: 512
+    max_aspect_error: 0.01
   image_min_tokens: 1024
   image_max_tokens: 1024
   request_timeout_seconds: 120.0

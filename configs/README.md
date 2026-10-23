@@ -415,6 +415,19 @@ Examples: `overlays/concept-pool-route-a.example.yaml` (service) and `overlays/r
 | `reply_excerpt_bytes: 16384` | Decision 452, rerun and measurement overlays only; the run-439 overlay stays 512 (a test pins both). |
 | [`evaluation/r3-pcr2-measure.example.yaml`](evaluation/r3-pcr2-measure.example.yaml) | Harness profile of `scripts/r3_e2e/pcr2_measure.py`: `window_decision`, `call_budget`, the spec, item, manifest and output paths, and the two arms (`prompt_id`, `prompt_sha256`, `pick_relations`, `context_mode`); every key required, the item file's sha256 is a CLI value. [Harness](../scripts/r3_e2e/README.md#pc_r2-measurement-harness-pcr2_measurepy). |
 
+## VLM image transfer keys (R3-VLM-IMAGE-TRANSFER, run 439)
+
+Required block `claude.image_transfer` (Claude) and `vision.image_transfer` (local OpenAI-compatible VLM); a missing, unknown or invalid key is refused (decision 315). Every image sent to the Claude and local OpenAI-compatible VLM routes is passed through unchanged when it fits; otherwise it is re-encoded as a PNG scaled uniformly (Lanczos, never an upscale, never a crop; alpha kept; 16-bit samples rescaled by range) until it fits. No check on the original byte count precedes the fit. A set over the total bound is scaled jointly. Each transfer records the original (oriented frame) and transfer sha256 and sizes; an image that cannot fit at or above `min_edge_px` is refused (`image_transfer_unfittable`, `_total_unfittable`, `_multiframe`, `_unsupported_mode`, `_oversized`), never dropped, never cut to a first frame, and never escalated to a paid call. Guarded automatic references are sent as stored and recorded. The entry names a 16-bit rescale (`tone_transform`). `image_transfer` is part of the count-route identity of both readers, so a count report qualified at one bound does not carry over to another. Not wired (residual): the Gemini diagnostic, editor and Flash-Lite planner (`gemini_flash_lite_planner.py:232`). Limits and design: [note](../docs/note/R3-vlm-image-transfer-limits.md).
+
+| Key | Effect | Committed value |
+|---|---|---|
+| `max_transfer_bytes` | largest encoded transfer image. Claude: `4 * ceil(n / 3)` must not exceed the capability snapshot's `max_base64_image_bytes` (10,000,000); vision: at most `vision.max_image_bytes` | Claude 7,500,000; vision = its `max_image_bytes` |
+| `max_edge_px` | largest long edge of a transfer image. Claude: at most the snapshot's `max_image_edge` (8000) | Claude 8000; vision 16384 (no effective cap) |
+| `min_edge_px` | smallest long edge a fit may reach; at most `max_edge_px` | 512 (pending PM review) |
+| `max_aspect_error` | relative error of the transfer width/height ratio against the original's, in (0, 1) | 0.01 |
+
+The Gemini diagnostic keeps its own inline request bound (`max_total_image_bytes`, at most 20 MiB) and sends identical images to every arm, so it is not fitted.
+
 ## Switching recipe
 
 Switching the managed editor route, or which routes durable correction tries and in what order, is configuration plus a restart; it never requires a code change. See the [capability table](../docs/editors.md#capability-table) for what each backend can do before switching to it.

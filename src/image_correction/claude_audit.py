@@ -26,6 +26,7 @@ from image_correction.claude_client import (
     ClaudeStageCompletion,
     ClaudeStageRequest,
 )
+from image_correction.image_transfer import MAX_SOURCE_READ_BYTES
 from image_correction.observation_audit import (
     assemble_audit_plan,
     parse_edit_proposals,
@@ -223,12 +224,12 @@ class ClaudeAuditService:
 
     def _images(self, attachments: tuple[LocalImageAttachment, ...]) -> tuple[ClaudeImage, ...]:
         result: list[ClaudeImage] = []
-        model_limit = self._client.settings.max_total_image_bytes
         for attachment in attachments:
             path = self._paths.resolve(attachment.path, approved_directories={"runs"})
+            # Memory guard of a file read; the transfer bound applies to the fitted bytes.
             with path.open("rb") as stream:
-                data = read_at_most(stream, model_limit + 1)
-            if len(data) > model_limit:
+                data = read_at_most(stream, MAX_SOURCE_READ_BYTES + 1)
+            if len(data) > MAX_SOURCE_READ_BYTES:
                 raise ValueError("Claude audit image exceeds its bound")
             with Image.open(io.BytesIO(data)) as opened:
                 media_type = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}.get(

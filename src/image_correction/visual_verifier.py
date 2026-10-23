@@ -41,6 +41,7 @@ from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_transfer import IMAGE_TRANSFER_CODES
 from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.observation_verify import (
     COUNT_SYSTEM_TEXT,
@@ -62,7 +63,7 @@ from image_correction.observation_verify import (
     verification_schema,
 )
 from image_correction.paths import resolve_project_root
-from image_correction.qwen_client import parse_single_json_object
+from image_correction.qwen_client import QwenClientError, parse_single_json_object
 from image_correction.structural_verification import STRUCTURAL_SYSTEM_TEXT
 from image_correction.verification_contracts import (
     LEGACY_VISUAL_REVISION,
@@ -110,12 +111,41 @@ _FENCE_PATTERN = re.compile(r"```text\r?\n(.*?)\r?\n```", re.DOTALL)
 _VARIABLE_PATTERN = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
 
 
-class VisualVerifierError(RuntimeError):
-    """Fixed, redacted verification failure safe for application handling."""
+# Closed vocabulary of a failure reason: a code attribute of an allowlisted exception class,
+# never its message (a message may carry text or pixels).
+_FAILURE_REASON = re.compile(r"[a-z][a-z0-9_]{0,63}")
+TRANSPORT_ERROR_REASON = "transport_error"
 
-    def __init__(self, code: str, message: str) -> None:
+
+class VisualVerifierError(RuntimeError):
+    """Fixed, redacted verification failure safe for application handling.
+
+    ``reason`` is the closed cause behind a generic ``code`` (for example the refusal code of
+    a Claude request that was never sent); it is ``None`` when there is none.
+    """
+
+    def __init__(self, code: str, message: str, *, reason: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.reason = reason
+
+
+def failure_reason(error: BaseException) -> str:
+    """The closed reason of a transport exception: an allowlisted code, else a generic label."""
+
+    from image_correction.requirement_planner import PlannerProviderError
+
+    if isinstance(error, ClaudeSetupError | QwenClientError):
+        code: object = error.code
+    elif isinstance(error, PlannerProviderError):
+        code = error.outcome.value
+    else:
+        return TRANSPORT_ERROR_REASON
+    return (
+        code
+        if isinstance(code, str) and _FAILURE_REASON.fullmatch(code)
+        else TRANSPORT_ERROR_REASON
+    )
 
 
 class VerificationRequirementInput(VerificationModel):
@@ -636,11 +666,8 @@ class VisualVerifierSettings(VerificationModel):
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1)
     max_prompt_bytes: StrictInt = Field(default=294_912, ge=1)
-    max_image_bytes: StrictInt = Field(default=32 * 1024 * 1024, ge=1)
-    max_total_image_bytes: StrictInt = Field(
-        default=128 * 1024 * 1024,
-        ge=1,
-    )
+    # No original-byte budget lives here: the bytes that count are the fitted transfer bytes,
+    # bounded by the provider client after the transfer fit (``image_transfer``).
     max_images: StrictInt = Field(default=66, ge=2)
 
     @field_validator("verifier_provider_id", mode="before")
@@ -652,12 +679,6 @@ class VisualVerifierSettings(VerificationModel):
         if current not in VERIFIER_PROVIDER_RULES:
             raise ValueError("verifier_provider_id has no verifier adapter in this build")
         return current
-
-    @model_validator(mode="after")
-    def validate_image_budgets(self) -> Self:
-        if self.max_total_image_bytes < self.max_image_bytes:
-            raise ValueError("total image budget cannot be smaller than the per-image budget")
-        return self
 
     @model_validator(mode="after")
     def validate_provider_revision(self) -> Self:
@@ -949,8 +970,6 @@ class VisualVerifier:
                     )
                 spatial_images.append(image)
             for spatial in spatial_images:
-                if len(spatial.data) > self._settings.max_image_bytes:
-                    raise ClaudeSetupError("Claude spatial image bytes exceed their bound")
                 refuse_noncanonical_spatial_exif(spatial.data)
         except ClaudeSpatialEvidenceError as error:
             raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
@@ -979,15 +998,33 @@ class VisualVerifier:
             raise
         except ClaudeSpatialEvidenceError as error:
             raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
+        except ClaudeSetupError as error:
+            # A Claude request refused locally, before credentials, ledger and network: not an
+            # outage, and the cause is a closed code, never the message.
+            raise VisualVerifierError(
+                "claude_request_refused",
+                "Claude request was refused before it was sent.",
+                reason=failure_reason(error),
+            ) from None
         except TimeoutError as error:
             raise VisualVerifierError(
                 "visual_verifier_timeout",
                 "Visual verification exceeded its deadline.",
             ) from error
         except Exception as error:
+            reason = failure_reason(error)
+            if reason in IMAGE_TRANSFER_CODES:
+                # A local client refused to send an image it could not fit: a property of the
+                # input, not of the verifier, so it is not an outage and never escalates.
+                raise VisualVerifierError(
+                    "visual_image_transfer_refused",
+                    "A verification image could not be fitted to the transfer bound.",
+                    reason=reason,
+                ) from None
             raise VisualVerifierError(
                 "visual_verifier_unavailable",
                 "Visual verification service is unavailable.",
+                reason=reason,
             ) from error
         return call, raw
 
@@ -1003,19 +1040,6 @@ class VisualVerifier:
             raise VisualVerifierError(
                 "visual_image_count_exceeded",
                 "Visual verification image count exceeds its budget.",
-            )
-        total_image_bytes = 0
-        for image in images:
-            if image.byte_count > self._settings.max_image_bytes:
-                raise VisualVerifierError(
-                    "visual_image_too_large",
-                    "A visual verification image exceeds its byte budget.",
-                )
-            total_image_bytes += image.byte_count
-        if total_image_bytes > self._settings.max_total_image_bytes:
-            raise VisualVerifierError(
-                "visual_image_budget_exceeded",
-                "Visual verification images exceed the total byte budget.",
             )
         return images
 

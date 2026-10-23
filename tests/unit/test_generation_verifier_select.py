@@ -451,7 +451,16 @@ async def test_an_arm_verification_is_labelled_counted_in_the_window_and_recorde
         1,
     )
     assert (document["window_decision"], document["arm_id"]) == ("412", "haiku-test-arm")
-    assert set(document) == RECORD_KEYS | {"ledger_calls"}
+    # The job record carries the receipt's transfer entries (the same fields as the local route).
+    assert set(document) == RECORD_KEYS | {"ledger_calls", "image_transfers"}
+    entries = document["image_transfers"]
+    assert entries and {
+        "stage",
+        "call_id",
+        "image_id",
+        "original_sha256",
+        "transfer_sha256",
+    } <= set(entries[0])
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,7 @@ The hook tests run against the real pinned ``Flux2ImageProcessor`` and
 
 from __future__ import annotations
 
+import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -319,6 +320,33 @@ def test_the_wrong_classes_or_missing_hook_points_are_refused(which: str) -> Non
     with pytest.raises(LocalEditorError) as caught:
         verify_per_reference_hook_points(pipeline)
     assert caught.value.code == "unsupported_runtime"
+
+
+def test_a_hook_class_whose_module_is_not_loaded_is_refused_by_the_none_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`inspect.getmodule` is `sys.modules.get(cls.__module__)`: a class whose `__module__` is
+    missing from `sys.modules` has no module. The distribution check is replaced by one that
+    approves everything, so only the `module is None` branch can refuse it."""
+
+    pipeline = _real_pipeline()
+    flux2_editor.verify_per_reference_hook_points(pipeline)
+    seen: list[Any] = []
+
+    def approve(module: Any, distribution: Any, relative: str) -> bool:
+        seen.append(module)
+        return True
+
+    monkeypatch.setattr(flux2_editor, "module_is_from_distribution", approve)
+    flux2_editor.verify_per_reference_hook_points(pipeline)
+    assert seen and all(module is not None for module in seen)
+
+    seen.clear()
+    monkeypatch.delitem(sys.modules, type(pipeline).__module__)
+    with pytest.raises(LocalEditorError) as caught:
+        flux2_editor.verify_per_reference_hook_points(pipeline)
+    assert caught.value.code == "unsupported_runtime"
+    assert seen == []  # refused before the distribution check saw a missing module
 
 
 def _per_reference_backend(project_tmp: Path, pipeline: Any, **updates: Any) -> Any:

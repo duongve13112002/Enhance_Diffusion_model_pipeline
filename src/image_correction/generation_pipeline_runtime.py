@@ -1214,8 +1214,10 @@ class ProductionGenerationStages:
             self._rights.pop(job_id, None)
             self._cloud_references.pop(job_id, None)
             self._enhancement_timing.pop(job_id, None)
-            self._verifier_records.pop(job_id, None)
+            verifier_record = self._verifier_records.pop(job_id, None)
             self._concept_records.pop(job_id, None)
+            if verifier_record is not None:
+                verifier_record.release()
         if self._enhancer is not None:
             await self._enhancer.close()
         if self._concept_stage is not None:
@@ -1352,6 +1354,7 @@ def build_production_stages(
             verifier,
             provider_id=qwen_settings.verifier_provider_id,
             model_id=qwen_settings.verifier_model_id,
+            transfers=transport.image_transfers,
         )
     retrieval = pipeline.retrieval
 

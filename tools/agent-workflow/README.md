@@ -38,7 +38,7 @@ under `<root>/.tmp/` (`pm-state/`, `cli-jobs/`, `agy-work/`). Run them from the 
 | `doc_id_unique.py` | Report duplicate `docs/note` N-numbers (`N078a-` is its own id; tracked and untracked) and duplicate decision ids; renames nothing | stdlib, both |
 | `settings_drift.py` | Compare `settings.example.json` with the live hook settings (`--live`, read-only), footer rule 10 with `test_slot.py` and the `cli_worker.py` MCP docstring with its `--mcp` default | stdlib, both |
 | `pm-supervisor.ps1` | One line per agent-job event (Codex, Gemini, Claude) and per CLI-worker event (`dead_launcher`, `stalled`, `finished`); `-Companion` or `$env:CODEX_COMPANION` locates the Codex plugin script | PowerShell |
-| `gemini-ws.ps1`, `gemini-launch.ps1` | Build a Gemini workspace from a committed head; validate a one-line prompt before `scripts/agy-runner/invoke-job.ps1` | PowerShell |
+| `gemini-ws.ps1`, `gemini-launch.ps1` | Build a Gemini workspace from a committed head (`-ExtraNotes <project .md files>` copies them into `notes/`); validate a one-line prompt (path lint of the prompt and `notes/*.md`, review suffix, `-TimeoutMinutes` 20, `-ExpectFile REVIEW.md` (validated before submit; a notice shows when the default applies), refuse while AgyRunner runs, exit 2 `INCOMPLETE`) before `scripts/agy-runner/invoke-job.ps1`; helpers in `scripts/agy-runner/agy-lib.ps1`; tests `tests/test_agy_lib.py` | Windows PowerShell 5.1 only |
 
 Not moved (still `.tmp/pm-scripts`, session-specific or ad hoc): task scripts, review prompts, scout and checker templates, `verify_any.py`. Every tool that also exists there is older in `.tmp/pm-scripts`; use the tracked one.
 

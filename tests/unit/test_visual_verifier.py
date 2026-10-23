@@ -305,23 +305,16 @@ async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
 
 
 @pytest.mark.asyncio
-async def test_image_hash_header_and_byte_budgets_fail_before_transport() -> None:
+async def test_image_hash_and_header_fail_before_transport_and_no_original_byte_budget() -> None:
     request = verification_request()
     transport = RecordingTransport(valid_output())
-    settings = VisualVerifierSettings(
-        verifier_provider_id="local",
-        timeout_seconds=90.0,
-        independence_scope="model",
-        protocol="full_payload_v06",
-        verifier_model_id="qwen-model",
-        max_image_bytes=len(request.source.data) - 1,
-        max_total_image_bytes=1_000,
-    )
-    with pytest.raises(VisualVerifierError) as error:
-        await verifier(transport, settings=settings).verify_live(request)
-    assert error.value.code == "visual_image_too_large"
-    assert not transport.calls
+    # The verifier holds no original-byte budget: the provider client bounds the fitted bytes.
+    assert "max_image_bytes" not in VisualVerifierSettings.model_fields
+    assert "max_total_image_bytes" not in VisualVerifierSettings.model_fields
+    await verifier(transport).verify_live(request)
+    assert transport.calls
 
+    transport = RecordingTransport(valid_output())
     corrupt_source = request.source.model_copy(update={"data": b"corrupt"})
     corrupted = request.model_copy(update={"source": corrupt_source})
     with pytest.raises(VisualVerifierError) as error:

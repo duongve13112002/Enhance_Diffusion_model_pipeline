@@ -30,6 +30,7 @@ from image_correction.claude_visual_transport import (
     ClaudeVisualEscalationBinding,
     ClaudeVisualVerifierTransport,
 )
+from image_correction.image_transfer import ImageTransferLog
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.visual_verifier import (
     GenerationVerificationReport,
@@ -82,9 +83,32 @@ class VerifierJobRecord:
     calls_ok: int = 0
     ledger_calls: int | None = None
     refusal: str | None = None
+    # One closed entry per call that ended in a ``VisualVerifierError`` (request id, code and the
+    # closed reason behind it); never the exception message or any image bytes.
+    failures: list[dict[str, str]] = field(default_factory=list)
+    # The per-image transfer entries of both routes (stage, call id, original and transfer size
+    # and sha256), read lazily from ``transfers`` for each request the job verified; the cloud
+    # route's entries come from the Claude receipt ``images`` manifest.
+    transfers: ImageTransferLog | None = field(default=None, repr=False, compare=False)
+    request_ids: list[str] = field(default_factory=list, repr=False, compare=False)
+
+    def image_transfers(self) -> list[dict[str, Any]]:
+        if self.transfers is None:
+            return []
+        return [item for rid in self.request_ids for item in self.transfers.entries(rid)]
+
+    def release(self) -> None:
+        """Drop the transfer entries held in memory for this job's requests."""
+
+        if self.transfers is not None:
+            for rid in self.request_ids:
+                self.transfers.discard(rid)
 
     def as_record(self) -> dict[str, Any]:
-        """The ``job.json`` block: the same seven keys on both routes (null window on local)."""
+        """The ``job.json`` block: the same seven keys on both routes (null window on local).
+
+        ``failures`` is added only when a call failed, like ``refusal``.
+        """
 
         record: dict[str, Any] = {
             "provider_id": self.provider_id,
@@ -99,6 +123,11 @@ class VerifierJobRecord:
             record["ledger_calls"] = self.ledger_calls
             if self.refusal is not None:
                 record["refusal"] = self.refusal
+        if self.failures:
+            record["failures"] = [dict(item) for item in self.failures]
+        sent = self.image_transfers()
+        if sent:
+            record["image_transfers"] = sent
         return record
 
 
@@ -113,9 +142,18 @@ class _CountingVerifier:
         self, request: GenerationVerificationRequest, *, deadline_monotonic: float | None = None
     ) -> GenerationVerificationReport:
         self._record.calls_dispatched += 1
-        report = await self._inner.verify_generation_live(
-            request, deadline_monotonic=deadline_monotonic
-        )
+        if request.request_id not in self._record.request_ids:
+            self._record.request_ids.append(request.request_id)
+        try:
+            report = await self._inner.verify_generation_live(
+                request, deadline_monotonic=deadline_monotonic
+            )
+        except VisualVerifierError as error:
+            entry = {"request_id": request.request_id, "code": error.code}
+            if error.reason is not None:
+                entry["reason"] = error.reason
+            self._record.failures.append(entry)
+            raise
         self._record.calls_ok += 1
         return report
 
@@ -151,13 +189,23 @@ class GenerationVerifierSource(Protocol):
 class LocalGenerationVerifierSource:
     """The ``qwen`` route: the one shared local verifier, never the cloud."""
 
-    def __init__(self, verifier: GenerationVerifier, *, provider_id: str, model_id: str) -> None:
+    def __init__(
+        self,
+        verifier: GenerationVerifier,
+        *,
+        provider_id: str,
+        model_id: str,
+        transfers: ImageTransferLog | None = None,
+    ) -> None:
         self._verifier = verifier
         self._provider_id = provider_id
         self._model_id = model_id
+        self._transfers = transfers
 
     def new_record(self) -> VerifierJobRecord:
-        return VerifierJobRecord(self._provider_id, self._model_id, VERIFIER_ROUTE_LOCAL)
+        return VerifierJobRecord(
+            self._provider_id, self._model_id, VERIFIER_ROUTE_LOCAL, transfers=self._transfers
+        )
 
     @asynccontextmanager
     async def session(
@@ -214,6 +262,7 @@ class ClaudeArmGenerationVerifierSource:
         self._controller = controller
         self._manifest = manifest
         self._settings = settings
+        self._transfers = ImageTransferLog()
 
     def new_record(self) -> VerifierJobRecord:
         verifier = self._settings.verifier
@@ -223,6 +272,7 @@ class ClaudeArmGenerationVerifierSource:
             VERIFIER_ROUTE_PRIMARY_CLOUD,
             arm_id=self._settings.arm_id,
             window_decision=self._settings.authorizing_decision,
+            transfers=self._transfers,
         )
 
     @asynccontextmanager
@@ -253,6 +303,7 @@ class ClaudeArmGenerationVerifierSource:
             escalation=ClaudeVisualEscalationBinding(
                 self._controller, job_id, CLAUDE_PRIMARY_VLM_TRIGGER, CLAUDE_PRIMARY_VERIFY_ROLE
             ),
+            transfers=self._transfers,
         )
         try:
             verifier = VisualVerifier(

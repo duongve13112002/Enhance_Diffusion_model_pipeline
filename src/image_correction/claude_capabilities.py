@@ -19,7 +19,20 @@ MAX_SNAPSHOT_BYTES = 262_144
 
 
 class ClaudeSetupError(ValueError):
-    """Fixed setup refusal which cannot reflect credentials or provider text."""
+    """Fixed setup refusal which cannot reflect credentials or provider text.
+
+    ``code`` is the closed reason a caller may record; the message is never recorded.
+    """
+
+    code: str = "claude_setup_refused"
+
+
+class ClaudeImageTransferError(ClaudeSetupError):
+    """An image the transfer fit refused (``image_transfer_unfittable`` or ``..._undecodable``)."""
+
+    def __init__(self, message: str, *, code: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class ClaudeSpatialEvidenceError(ClaudeSetupError):
@@ -141,6 +154,14 @@ def validate_capabilities(model: ClaudeModelCapabilities, settings: ClaudeSettin
         or settings.max_total_image_bytes > model.max_request_bytes
     ):
         raise ClaudeSetupError("Claude image budget exceeds the snapshot limit")
+    transfer = settings.image_transfer
+    # The profile states the bound the deployment works to; the documented API limit (the
+    # snapshot) is the ceiling it may not exceed, on the base64 form that is actually sent.
+    if (
+        4 * ((transfer.max_transfer_bytes + 2) // 3) > model.max_base64_image_bytes
+        or transfer.max_edge_px > model.max_image_edge
+    ):
+        raise ClaudeSetupError("Claude image transfer bound exceeds the snapshot limit")
     if (
         settings.sampling_temperature is not None
         and settings.sampling_temperature not in model.allowed_temperatures
