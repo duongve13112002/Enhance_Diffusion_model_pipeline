@@ -1118,6 +1118,7 @@ def test_the_verification_record_of_a_merged_bundle_keeps_both_records() -> None
         verdicts={"R1": ("keep", "ok"), "R2": ("keep", "ok")},
         failure=None,
         vlm_stage="verification",
+        template_id="generation_reference_verify_v02",
         vlm_model="m",
         calls=1,
         reply_sha256s=(SHA_A,),

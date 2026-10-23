@@ -3900,7 +3900,7 @@ class GenerationPipelineService:
             if (
                 record is not None
                 and result.status == record.status
-                and is_verification_of(bundle, result.bundle)
+                and is_verification_of(bundle, result.bundle, template_id=settings.template_id)
             ):
                 run.record["reference_verification"] = result.evidence
                 return result.bundle
@@ -3910,6 +3910,7 @@ class GenerationPipelineService:
             verdicts=None,
             failure=failure or "orchestrator_error",
             vlm_stage=settings.vlm_stage,
+            template_id=settings.template_id,
             vlm_model=None,
             calls=0,
             reply_sha256s=(),

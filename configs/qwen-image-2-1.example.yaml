@@ -779,6 +779,7 @@ generation_pipeline:
     reference_verification:
       mode: "on"  # on | off (quote both)
       vlm_stage: verification  # verification | audit: the VLM stage connection used
+      template_id: generation_reference_verify_v02  # code-owned system text: generation_reference_verify_v01 | generation_reference_verify_v02
       timeout_seconds: 120  # counted with the stage deadlines against job_seconds
       max_references_per_call: 2  # n * image_max_tokens + stage output must fit one slot
       max_image_pixels: 16777216  # per reference; above it the check is unavailable

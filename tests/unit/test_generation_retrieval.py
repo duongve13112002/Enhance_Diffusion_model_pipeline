@@ -130,6 +130,7 @@ KNOWLEDGE: dict[str, Any] = {
 REFERENCE_VERIFICATION: dict[str, Any] = {
     "mode": "on",
     "vlm_stage": "verification",
+    "template_id": "generation_reference_verify_v02",
     "timeout_seconds": 30,
     "max_references_per_call": 2,
     "max_image_pixels": 4096 * 4096,

@@ -562,14 +562,14 @@ POST_R1_DIGESTS = {
 # compares with POST_R1_DIGESTS (all eight reproduce, so the block is the only other key). The
 # digests before the merge were dev+bare 69fbea98..., linux-h200+bare b8cd5776....
 MERGED_DIGESTS = {
-    "dev+bare": "52a5000691f1eb0919d3cf1a4836df81c55ee814ccdd7b3d62af51a84ba44b8d",
-    "dev+arm412": "cbb1e36774211aee9a4d2a5cdff68188ba74a31f62e3bb7e213d3c27a36f6284",
-    "dev+base439": "3ed6a6cb090e7935312a20cfc79a9b62975d332c21843a558b67b25447143929",
-    "dev+pc_r1": "c15e68a6063f51057e83f77febecff8936722b16589dec3b7ac4136f5a414843",
-    "dev+pc_r2": "455c2d0dd72477b4121ade1a9349d58b85cee4bf256e9783396fa27d6da368f9",
-    "dev+local": "55862eb0721beea16124a7e3807951b01b171d3f8f2f5afe7bf0cf60e0060799",
-    "linux-h200+bare": "7409ad32a62ecbc7b718cb547f7437a16f090052bd3aa783970210e56f35b70b",
-    "linux-h200+arm412": "fc8980db029bfe3aaeb210bf7fa1177eae0d894ec1c4ddbfefc4d977fe09673e",
+    "dev+bare": "549d0ec79cfd44892d664514e57fc99f175c5fbeb0e7d1aa9c1d5edf72712c44",
+    "dev+arm412": "2a6ed7cc42e42f5749c123841bcb2d56c132e7f90d6180f2ab5655b5eccc537f",
+    "dev+base439": "17290851ad4126e8ec752a6978b1d02d3e6dc2652afdf81082d5b8f7555745e6",
+    "dev+pc_r1": "7df51acaddd2cb21bd692240e8d4b59971776bc7cc6272c6f721b987dab52c06",
+    "dev+pc_r2": "45d5d9e68465353149e84feb3ee6c60de15fdc2f94c54aab69c214bd9eca0d36",
+    "dev+local": "0e86e952570319ee3a7963f5547b786d2046ee07d08e0cc379a4d31e8a1a1c89",
+    "linux-h200+bare": "62710127daad2360cf60ebf6de687c2deed4b684dbf0e799738a791302068493",
+    "linux-h200+arm412": "a83803b32a40cff374407494ce5d80508cbc1ddc3adfcd509b8bdf4839934c4d",
 }
 
 
@@ -620,6 +620,8 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     pipeline = payload.get("generation_pipeline")
     if pipeline is not None:
         del pipeline["output_size"]
+        # R3-REFVERIFY-V02: the required template_id is the only other key (decision 315).
+        del pipeline["retrieval"]["reference_verification"]["template_id"]
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

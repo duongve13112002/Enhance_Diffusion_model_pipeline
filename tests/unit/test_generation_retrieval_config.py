@@ -640,6 +640,7 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
     settings = _verification(
         mode="off",
         vlm_stage="audit",
+        template_id="generation_reference_verify_v01",
         timeout_seconds=17,
         max_references_per_call=5,
         max_image_pixels=640 * 480,
@@ -649,6 +650,7 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
     assert settings.model_dump(mode="json") == {
         "mode": "off",
         "vlm_stage": "audit",
+        "template_id": "generation_reference_verify_v01",
         "timeout_seconds": 17,
         "max_references_per_call": 5,
         "max_image_pixels": 640 * 480,

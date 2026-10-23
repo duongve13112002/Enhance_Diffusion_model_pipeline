@@ -8094,10 +8094,15 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
     of one call (the runtime check fits it into the stage's per-slot context);
     ``max_image_pixels`` and ``max_image_bytes`` bound each reference shown, and a
     reference above them makes the verification unavailable (it is never resampled).
+    ``template_id`` selects the code-owned system text (R3-REFVERIFY-V02); it is recorded with its
+    digest in the evidence, and ``v01`` stays selectable for replays.
     """
 
     mode: Literal["off", "on"]
     vlm_stage: Literal["verification", "audit"]
+    # Artifact-bound ids of the code-owned templates (a test pins them to the registry in
+    # ``generation_reference_verification``, which this module never imports).
+    template_id: Literal["generation_reference_verify_v01", "generation_reference_verify_v02"]
     timeout_seconds: StrictInt = Field(ge=1)
     # Bounded by ``total_reference_limit``'s own ceiling.
     max_references_per_call: StrictInt = Field(ge=1)
