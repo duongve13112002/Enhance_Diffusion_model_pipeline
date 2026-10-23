@@ -9529,7 +9529,9 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     # Same-editor edit rounds the correction request asks for (decision 282c, at least 1).
     max_edit_rounds: StrictInt = Field(ge=1)
     max_reference_images: StrictInt = Field(ge=0)
-    max_extra_vlm_calls: StrictInt = Field(ge=0)
+    # Optional VLM calls the handoff asks of the correction job (decision 476: 3); an explicit
+    # ``null`` asks for unlimited (still counted), which the correction deployment must allow.
+    max_extra_vlm_calls: CallLimitOrZero
     permissions: GenerationCorrectionPermissions
 
     @model_validator(mode="before")

@@ -1842,7 +1842,7 @@ generation_pipeline:
     # Decision 282c: rounds asked of the correction service (its execution.max_edit_rounds caps it).
     max_edit_rounds: 2
     max_reference_images: 4
-    max_extra_vlm_calls: 1
+    max_extra_vlm_calls: 3
     # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
     # matching policy.allow_*. The flow starts closed.
     permissions:

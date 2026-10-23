@@ -331,8 +331,10 @@ class SuiteSettings(_Strict):
             raise ValueError("reference variants must name included cases")
         policy = self.supplement_policy
         # The shared request contract has defaults; this strict profile names every
-        # permission so an omitted field never takes one silently.
-        if set(type(policy).model_fields) - policy.model_fields_set:
+        # permission so an omitted field never takes one silently. The explicit-unlimited flag
+        # is admission's marker (omitted from the wire while false), not a permission.
+        required = set(type(policy).model_fields) - {"extra_vlm_calls_unlimited"}
+        if required - policy.model_fields_set:
             raise ValueError("supplement_policy must name every policy field")
         if (
             policy.allow_cloud

@@ -88,7 +88,8 @@ CEILING_FREE_INT_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
     ("config", "GenerationAdmissionSettings", "max_prompt_characters", False),
     ("config", "GenerationAdmissionSettings", "max_queue_jobs", False),
     ("config", "GenerationCorrectionSettings", "max_edit_rounds", False),
-    ("config", "GenerationCorrectionSettings", "max_extra_vlm_calls", False),
+    # GenerationCorrectionSettings.max_extra_vlm_calls is a CallLimitOrZero (decision 476: null is
+    # unlimited); test_call_limit_null and test_generation_correction_config cover it.
     ("config", "GenerationCorrectionSettings", "max_reference_images", False),
     ("config", "GenerationCorrectionSettings", "timeout_seconds", False),
     ("config", "GenerationDeadlineSettings", "enhancement_seconds", False),

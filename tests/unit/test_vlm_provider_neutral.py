@@ -565,15 +565,20 @@ POST_R1_DIGESTS = {
 # 3 (it was 1) in both profiles and nothing else; the test sets it back to 1 before it compares
 # with POST_R1_DIGESTS (all eight reproduce, so that key is the only cause). The digests before
 # the change were dev+bare 52a50006..., linux-h200+bare 7409ad32....
+# Decision 476 (PM ruling): the digests below also carry
+# ``generation_pipeline.correction.max_extra_vlm_calls`` 3 (it was 1) in all eight
+# compositions; the test sets it back to 1 as well, and all eight still reproduce
+# POST_R1_DIGESTS. The digests before were dev+bare 284a8a97...,
+# linux-h200+bare 5c8baa69....
 MERGED_DIGESTS = {
-    "dev+bare": "284a8a979fe7ff39c02f6978d8478786f24c58b65498b11ea04bd253a142be9c",
-    "dev+arm412": "c7df0150846b2934ed539d270940138102ba9fc27879da44d1f4d2a7e0fbbd43",
-    "dev+base439": "303f4edc9896af9cb85e3cb114b60d5fb1b15cd42e44e8b4fee83df232f720a1",
-    "dev+pc_r1": "2d85e3c83225f1f558c60bd3ed0f0d6bbd3fa37f34ea1852342aa7d8d9c4172b",
-    "dev+pc_r2": "6a232cfbe0b101f3294c1c670157526a2259ea24abc335f4781fe35e0628365c",
-    "dev+local": "8ae11e61a7706530d46eb74766202c63a8a2f9a42866e797ff250a9c51c0baad",
-    "linux-h200+bare": "5c8baa695001e615148817f65562907f9cf123e17348639a0b3bc7a39b659538",
-    "linux-h200+arm412": "3af106f2dbc6d6f98f187b54ff73d6657ce2cd37e766555d12ebaf4d074a897c",
+    "dev+bare": "f2e256f94c6972e3d65818d264abac14cc463883885fc078b65db543f6d982a6",
+    "dev+arm412": "72f7b88f1daa5e89035f242bfab5605a3a9b7bb15e2e49048bfa69dd01c536bc",
+    "dev+base439": "420d08ac34f9cfd49d06e8c50f27bc4fef4a1cb5de3861e9784b72a9f22e23c1",
+    "dev+pc_r1": "5a01ad35a9b63b0f7c296fbfa63ad267422bbb29272f62883e809cb529c112ad",
+    "dev+pc_r2": "b5f0613c18cca60a1f56ab42283d76404c4899fa4b5fe504a173b860355dbd49",
+    "dev+local": "d34ebfcbfe8837afedbdbdd5e2ea2303e8c07a9bbf4881ad216feb61c51bbe3b",
+    "linux-h200+bare": "e4c8b26927c64530689f0dd6d5e97595100b3aeeaf5a87d32e45b8f2448c890d",
+    "linux-h200+arm412": "27664ed4a487127a186caaeebad55dbb42f6a46708ac3fd5a9d8fd3af54d3e07",
 }
 
 
@@ -627,6 +632,9 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     # Decision 476: the deployment cap 3 (was 1) is the only other key.
     assert payload["execution"]["max_extra_vlm_calls"] == 3
     payload["execution"]["max_extra_vlm_calls"] = 1
+    if pipeline is not None:
+        assert pipeline["correction"]["max_extra_vlm_calls"] == 3
+        pipeline["correction"]["max_extra_vlm_calls"] = 1
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

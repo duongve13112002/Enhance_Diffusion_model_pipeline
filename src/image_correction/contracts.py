@@ -144,7 +144,9 @@ class CorrectionPolicy(ContractModel):
     # ``extra_vlm_calls_unlimited`` flag (calls are still counted). A request value above a
     # finite cap is refused.
     max_extra_vlm_calls: StrictInt | None = Field(default=None, ge=0)
-    # Set only by admission, from an explicit ``None`` deployment cap. An unresolved policy
+    # Set by admission from an explicit ``None`` deployment cap, or by a request that asks for
+    # unlimited (generation correction, explicit ``null``); a finite deployment cap refuses the
+    # latter. An unresolved policy
     # (``max_extra_vlm_calls`` None, flag false) is never treated as unlimited: every consumer
     # refuses it with ``EXTRA_VLM_CALLS_UNRESOLVED``. Omitted from the wire form when false.
     extra_vlm_calls_unlimited: StrictBool = Field(default=False, exclude_if=lambda value: not value)

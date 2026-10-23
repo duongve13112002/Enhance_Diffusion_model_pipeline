@@ -1238,14 +1238,19 @@ STACKS: dict[str, Callable[[], Any]] = {
 # ``execution.max_extra_vlm_calls`` 1 -> 3 (the deployment cap default). Proof: replacing that
 # one value 3 -> 1 in each dump reproduces the previous pins (75cb9d66 412, f616cd50 429,
 # 5c4d4f04 439, 42c8da51 451, 951a263e claude-escalation, fce80b5b dev, d690e8d2 linux-h200).
+# Decision 476 (PM ruling after attempt 3): the cap covers the whole extra-VLM-call limit, so
+# every stack moved by one more key, ``generation_pipeline.correction.max_extra_vlm_calls``
+# 1 -> 3. Proof: replacing that one value 3 -> 1 in each dump reproduces the previous pins
+# (5d5fefbf 412, 90f9dde8 429, 33fc35c0 439, af6068ea 451, e7f851d1 claude-escalation,
+# 60ffc5b7 dev, d0294226 linux-h200).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "5d5fefbfa1a858c6e6f4411690791b1212207684496a727374535f4ca183a13d",
-    "429": "90f9dde867400f1a30a77871d049fc18a0ada24c50615100dbb2d6871fa0c42c",
-    "439": "33fc35c03c435c85b327bd71efadf9b7b1c63947017e5a0220c29e23194a3a7d",
-    "451": "af6068ea051e26025a2a8f3172867df1f28938b0fe27e2afcc65fad10d46b87d",
-    "claude-escalation": "e7f851d1c75b564311869422014b78c9610b87eb7a910597cea260b88f6892a3",
-    "dev": "60ffc5b7efd0eb64ae36ee222d6c4dbd8beb3127b34786782898cbb32a1f3756",
-    "linux-h200": "d0294226132019cdc9e5df9bef3147292c5598517046e6b6fba2f0f7875afd03",
+    "412": "afd2d656f76d9d243d31b2d757db598a0b5e45088b9388904c08b1a3f06d6e93",
+    "429": "ac328ddf8d063203bc8f6d8a228b3b80954b48db86300caf4ceda85ce401eafe",
+    "439": "14ea6891d625115936edb2d320e60cdbbb7ba5961a73bd42e9a1e35cf6a07e49",
+    "451": "5012dc7211f67ba9ad1d8b12b28154bdec1fc909bd9595b83248d1fba17f1f1b",
+    "claude-escalation": "2176c198ae31444af06245a214d14bfa1b7d1a8409a8cf245da4f5a8a141347d",
+    "dev": "d7deadefc38c217b1aaa61fe67769b75c7659c4eb21436e264e4419292633136",
+    "linux-h200": "43f1fb221b6d64528e984e4a5e277c693ad3322f02757ff901c8810ea294cdb8",
 }
 
 

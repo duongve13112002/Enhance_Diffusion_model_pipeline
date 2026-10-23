@@ -1376,7 +1376,7 @@ generation_pipeline:
     preservation_mode: semantic
     max_edit_rounds: 1
     max_reference_images: 4
-    max_extra_vlm_calls: 1
+    max_extra_vlm_calls: 3
     # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
     # matching policy.allow_*. The flow starts closed.
     permissions:
