@@ -234,6 +234,7 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
+from image_correction.likeness_block import LIKENESS_REFUSAL_CODE, matching_names
 from image_correction.merged_vlm_generation import RECORD_KEY as MERGED_RECORD_KEY
 from image_correction.merged_vlm_generation import MergedGenerationPlan
 from image_correction.prompts import PromptRole
@@ -1992,6 +1993,12 @@ class GenerationPipelineService:
             mode = pipeline.enhancement.mode
             if mode not in _CALLER_ENHANCED_MODES:
                 raise GenerationPipelineError(f"enhanced_prompt_refused_mode_{mode}")
+        likeness = pipeline.likeness
+        if likeness.block_named_persons and matching_names(
+            likeness.named_person_names, prompt, *(() if enhanced is None else (enhanced,))
+        ):
+            # Decision 342, best effort: a text match on the deployment's list, no job exists.
+            raise GenerationPipelineError(LIKENESS_REFUSAL_CODE)
         if submission.allow_cloud is not None and type(submission.allow_cloud) is not bool:
             raise GenerationPipelineError("allow_cloud_invalid")
         allow_cloud = (

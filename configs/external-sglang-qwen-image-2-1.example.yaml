@@ -847,6 +847,11 @@ generation_pipeline:
     flux2: image_n
     qwen_image: qwen_angle
     gemini: image_n
+  # Decision 342: optional named-person block (best effort, not a safety control). false serves
+  # every prompt; true refuses a prompt that contains a listed name (at least one name needed).
+  likeness:
+    block_named_persons: false
+    named_person_names: []
   # R3-GEN-REF-DOWNSCALE: a FLUX reference is downscaled as on the correction path; a Qwen-Image
   # reference above max_pixels is dropped (recorded), never resized or sent. max_pixels must not
   # exceed the generator listener's source_max_pixels (a test checks every committed profile).

@@ -364,6 +364,7 @@ IMPLEMENTATION_FILES = (
     "image_transfer.py",
     "call_limits.py",
     "language_tag.py",
+    "likeness_block.py",
     "method_registry.py",
     "images_edit_endpoint.py",
     "images_edit_served_evidence.py",

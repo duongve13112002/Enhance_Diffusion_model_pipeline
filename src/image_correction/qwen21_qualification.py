@@ -311,6 +311,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "image_transfer.py",
     "call_limits.py",
     "language_tag.py",
+    "likeness_block.py",
     "method_registry.py",
     "resource_envelope.py",
     # R3-SERVICE-RESOURCES B1: the shared resource block, its admission and the embedding

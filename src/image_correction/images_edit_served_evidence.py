@@ -195,6 +195,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "image_transfer.py",
     "call_limits.py",
     "language_tag.py",
+    "likeness_block.py",
     "method_registry.py",
     "editor_contracts.py",
     "editor_process.py",

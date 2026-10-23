@@ -188,6 +188,7 @@ IMPLEMENTATION_FILES = (
     "image_transfer.py",
     "call_limits.py",
     "language_tag.py",
+    "likeness_block.py",
     "method_registry.py",
     "qwen_smoke.py",
     "prompt_enhancement.py",
