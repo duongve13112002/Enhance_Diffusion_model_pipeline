@@ -4206,6 +4206,12 @@ def _result_summary(
         "job_id": result.job_id,
         "preservation_strategy": result.preservation_strategy.value,
         "support_envelopes": [item.model_dump(mode="json") for item in result.support_envelopes],
+        # R3-OBJECT-FIT: present only for a fitted replacement, so earlier summaries keep shape.
+        **(
+            {"object_fit": [item.model_dump(mode="json") for item in result.object_fit]}
+            if result.object_fit
+            else {}
+        ),
         # N055: present only for a reviewed relation, so earlier summaries keep shape.
         **(
             {

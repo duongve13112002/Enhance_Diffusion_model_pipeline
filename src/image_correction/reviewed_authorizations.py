@@ -2700,6 +2700,10 @@ def runtime_config_sha256(resolved: object) -> str:
     return hashlib.sha256(_canonical_json(runtime_settings_identity_payload(settings))).hexdigest()
 
 
+def _object_fit_enabled(support: SupportAssemblyRequest) -> bool:
+    return support.object_fit_settings is not None and support.object_fit_settings.enabled
+
+
 def _encode_authorization(
     authorization: ReviewedExecutionAuthorization, *, placement_authority: object = None
 ) -> bytes:
@@ -2731,6 +2735,9 @@ def _encode_authorization(
     support.pop("user_mask", None)
     support.pop("dropped_edit_ids", None)
     support.pop("rewritten_intent", None)
+    if not _object_fit_enabled(authorization.support_request):
+        # R3-OBJECT-FIT: an off profile leaves the stored bytes unchanged.
+        support.pop("object_fit_settings", None)
     payload = {
         "schema_version": (
             "reviewed-execution-authorization-v3"

@@ -7733,6 +7733,39 @@ class SupportPreviewSettings(FrozenConfigModel):
         return self
 
 
+class ObjectFitSettings(FrozenConfigModel):
+    """Object-fit margin for object-replacement edits (R3-OBJECT-FIT, decisions 473, 474).
+
+    Required in every profile, no source default. ``enabled: false`` is today's behaviour and
+    carries null values; ``enabled: true`` is the administrator's labelled permission to give a
+    replaced object's support a centred margin (its bounding box scaled by ``factor``), clipped
+    to the frame, the user mask, every protected mask and every other region's support. The
+    margin is extra editable support and is reported as such. ``per_side_cap_px`` (null = no
+    cap) bounds how far one side may grow; ``keep_aspect`` shrinks the scale uniformly instead
+    of clipping a side alone. No source ceiling: ``factor`` is a deployment choice (decision 315).
+    """
+
+    enabled: StrictBool
+    factor: StrictFloat | None = Field(gt=1.0, allow_inf_nan=False)
+    per_side_cap_px: StrictInt | None = Field(ge=1)
+    keep_aspect: StrictBool | None
+
+    @model_validator(mode="after")
+    def validate_enabled_shape(self) -> ObjectFitSettings:
+        if self.enabled:
+            if self.factor is None or self.keep_aspect is None:
+                raise ValueError("object_fit enabled requires factor and keep_aspect")
+        elif (
+            self.factor is not None
+            or self.per_side_cap_px is not None
+            or self.keep_aspect is not None
+        ):
+            raise ValueError(
+                "object_fit disabled must set factor, per_side_cap_px and keep_aspect to null"
+            )
+        return self
+
+
 def validate_knowledge_client_url(
     base_url: str, *, allow_remote_endpoint: bool, label: str = "knowledge client"
 ) -> str:
@@ -8585,6 +8618,9 @@ class CorrectionSettings(FrozenConfigModel):
     preservation: dict[str, CorrectionPreservationSettings]
     cloud_budget: CorrectionCloudBudgetSettings
     support_preview: SupportPreviewSettings
+    # R3-OBJECT-FIT (decisions 473, 474): required, never defaulted; every tracked profile
+    # states ``enabled: false`` (today's behaviour). A missing block is refused.
+    object_fit: ObjectFitSettings
     # R3-ALWAYS-IMAGE (decision 315): required, never defaulted; a missing block is refused.
     best_effort_edit: CorrectionBestEffortEditSettings
     # R3-ALWAYS-IMAGE B4b (decisions 315, 378; example E6): how many times the planning gate asks
@@ -12636,6 +12672,9 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             block = payload["correction"].get("references")
             if block is not None:
                 block.pop("multipass", None)
+        # A disabled object-fit block is inert (nulls only): omit it so OFF digests stay put.
+        if not settings.correction.object_fit.enabled:
+            payload["correction"].pop("object_fit", None)
     return payload
 
 

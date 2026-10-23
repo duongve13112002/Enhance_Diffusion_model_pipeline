@@ -730,6 +730,9 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "deadline_monotonic",
         "frozen_support_preview",
         "support_preview_settings",
+        # R3-OBJECT-FIT: serialized only when enabled; off keeps today's authorization bytes
+        # (tests/unit/test_object_fit.py).
+        "object_fit_settings",
         # A3 route overlays are ephemeral: nonempty values cannot be persisted,
         # and empty values are omitted from the v2/v3 authorization bytes.
         "auto_references",

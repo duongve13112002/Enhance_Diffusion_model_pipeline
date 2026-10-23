@@ -32,7 +32,7 @@ from .audit_plan import (
 from .auto_reference_access import AutomaticReferenceEvidence
 from .auto_reference_evidence import AutoReferenceOverlay
 from .automatic_review import AUTOMATIC_REVIEWER_ID
-from .config import SupportPreviewSettings
+from .config import ObjectFitSettings, SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
@@ -75,6 +75,14 @@ from .masking import (
     masks_overlap,
     select_candidate_masks,
     validate_mask_png,
+)
+from .object_fit import (
+    OBJECT_FIT_DILATION_FORBIDDEN,
+    OBJECT_FIT_MASK_UNSUPPORTED,
+    OBJECT_FIT_MIXED_OPERATIONS,
+    OBJECT_FIT_SCOPE_UNSUPPORTED,
+    ObjectFitEvidence,
+    fit_object,
 )
 from .observation_audit import MIN_HOST_SUPPORT_FRACTION
 from .reference_multipass import ReferencePass
@@ -358,10 +366,17 @@ class SupportAssemblyRequest:
     # from the hash-bound durable bundle. Set only on a route attempt, never stored in an
     # authorization; it is added to the editor request and changes no support or mask.
     rewritten_intent: RewrittenIntent | None = None
+    # R3-OBJECT-FIT (decisions 473, 474): the profile's ``correction.object_fit``, set by the
+    # review operator. ``None`` and a disabled block both leave every support untouched.
+    object_fit_settings: ObjectFitSettings | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
             raise ValueError("support assembly identities must not be empty")
+        # A disabled block is the same request as none, so an authorization that omits it
+        # (off keeps today's stored bytes) reloads equal to the request that was stored.
+        if self.object_fit_settings is not None and not self.object_fit_settings.enabled:
+            object.__setattr__(self, "object_fit_settings", None)
         if self.rewritten_intent is not None and not isinstance(
             self.rewritten_intent, RewrittenIntent
         ):
@@ -632,6 +647,20 @@ def _assemble_support(
             None,
         )
     dropped = scope
+    fitted = _apply_object_fit(
+        request, strategy, source, region_masks, relation_masks, narrowed_plan(plan, dropped)
+    )
+    if isinstance(fitted, _SupportFailure):
+        return _pipeline_input(
+            request,
+            strategy,
+            requirements,
+            frozen_preservation,
+            fitted.status,
+            fitted.reason,
+            None,
+        )
+    region_masks, object_fit = fitted
     dropped_requirements = withheld_requirement_ids(plan, dropped)
     if dropped:
         # Narrow after full-plan admission (evidence, approvals and SAM bind the full plan):
@@ -743,6 +772,7 @@ def _assemble_support(
         diagnostic_support_mask_png=diagnostic_support_mask_png,
         dropped_edit_ids=dropped,
         dropped_requirement_ids=dropped_requirements,
+        object_fit=object_fit,
         relation_envelopes=tuple(evidence for evidence, _ in relation),
         support_envelopes=tuple(
             EnvelopeSupportEvidence(
@@ -2014,6 +2044,91 @@ def _edit_request(
     )
 
 
+def _apply_object_fit(
+    request: SupportAssemblyRequest,
+    strategy: PreservationStrategy,
+    source: ImagePayload,
+    region_masks: dict[str, ValidatedMask],
+    relation_masks: tuple[bytes, ...],
+    plan: AuditPlan,
+) -> tuple[dict[str, ValidatedMask], tuple[ObjectFitEvidence, ...]] | _SupportFailure:
+    """Give each replaced object's support its configured margin (R3-OBJECT-FIT).
+
+    Off (no settings or ``enabled: false``) returns the masks unchanged, the same mapping
+    object. On, only a region whose every edit is a replacement of a singular visible or
+    host-bound object is widened; any other shape that a replacement touches is refused by
+    name, never skipped. The margin stays inside the frame and the user mask and outside every
+    protected mask and the supports of all other regions.
+    """
+
+    settings = request.object_fit_settings
+    if settings is None or not settings.enabled:
+        return region_masks, ()
+    replaced = {
+        region_id
+        for edit in plan.edits
+        if edit.operation is EditOperationKind.REPLACE
+        for region_id in edit.region_ids
+    }
+    # A hosted sub-region's parent is only its host, never an edit target of its own.
+    targets = tuple(region_id for region_id in _effective_region_ids(plan) if region_id in replaced)
+    if not targets:
+        return region_masks, ()
+    capabilities = request.capabilities
+    assert capabilities is not None
+    if capabilities.mask_transport is not MaskTransport.NATIVE_MASK:
+        # A hint or mask-free route cannot hold the margin as a hard edit boundary.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, OBJECT_FIT_MASK_UNSUPPORTED)
+    if strategy.mask_dilation_px:
+        # A second downstream dilation would widen the margin past what is recorded.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, OBJECT_FIT_DILATION_FORBIDDEN)
+    region_by_id = {region.id: region for region in plan.regions}
+    for region_id in targets:
+        region = region_by_id[region_id]
+        if (
+            region.kind not in {RegionKind.EXISTING, RegionKind.HOST_SUBREGION}
+            or region.selection in PLURAL_SELECTIONS
+            or region.selection is RegionSelection.COUNT
+            or relation_masks
+        ):
+            return _SupportFailure(SupportStatus.UNSUPPORTED, OBJECT_FIT_SCOPE_UNSUPPORTED)
+        if any(
+            edit.operation is not EditOperationKind.REPLACE
+            for edit in plan.edits
+            if region_id in edit.region_ids
+        ):
+            return _SupportFailure(SupportStatus.UNSUPPORTED, OBJECT_FIT_MIXED_OPERATIONS)
+    assert request.evidence is not None
+    size = source.descriptor.size
+    protected = _protected_mask(request.evidence.protected_masks, size)
+    fitted = dict(region_masks)
+    records: list[ObjectFitEvidence] = []
+    for region_id in targets:
+        parent_id = region_by_id[region_id].parent_region_id
+        # Per target: only this target and its own host are free to the margin; every other
+        # region, another target and another target's host included, keeps its pixels.
+        others = tuple(
+            mask.png
+            for other_id, mask in region_masks.items()
+            if other_id not in {region_id, parent_id}
+        )
+        others_png = (
+            None if not others else combine_masks(others, width=size.width, height=size.height).png
+        )
+        result = fit_object(
+            region_masks[region_id],
+            region_id=region_id,
+            settings=settings,
+            allowed_png=request.user_mask,
+            host_png=None if parent_id is None else region_masks[parent_id].png,
+            protected_png=None if protected is None else protected.png,
+            others_png=others_png,
+        )
+        fitted[region_id] = result.mask
+        records.append(result.evidence)
+    return fitted, tuple(records)
+
+
 def _clip_to_user_mask(request: SupportAssemblyRequest, support: ValidatedMask) -> ValidatedMask:
     """Clip the planned support to the user's mask (``AND``); an empty clip is refused.
 
@@ -2244,6 +2359,7 @@ def _pipeline_input(
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = (),
     dropped_edit_ids: tuple[str, ...] = (),
     dropped_requirement_ids: tuple[str, ...] = (),
+    object_fit: tuple[ObjectFitEvidence, ...] = (),
 ) -> CorrectionPipelineInput:
     work = CorrectionPipelineInput(
         job_id=request.job_id,
@@ -2269,6 +2385,7 @@ def _pipeline_input(
         ),
         dropped_edit_ids=dropped_edit_ids,
         dropped_requirement_ids=dropped_requirement_ids,
+        object_fit=object_fit,
     )
     work._auto_reference_use = request.auto_reference_use
     return work

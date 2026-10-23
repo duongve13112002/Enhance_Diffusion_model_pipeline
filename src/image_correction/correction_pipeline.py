@@ -85,6 +85,7 @@ from image_correction.editor_placed_exterior import (
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay
 from image_correction.masking import combine_masks
+from image_correction.object_fit import ObjectFitEvidence
 from image_correction.reference_downscale import (
     REFERENCE_ASPECT_DISTORTED,
     ReferenceAspectDistortedError,
@@ -246,6 +247,11 @@ class CorrectionPipelineInput(PipelineModel):
     deadline_monotonic: StrictFloat | None = None
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
     support_preview_sha256: Sha256Digest | None = None
+    # R3-OBJECT-FIT: one record per fitted replacement region (requested box, applied box, clip
+    # reasons); omitted from dumps when empty, so an off profile keeps its bytes and digest.
+    object_fit: tuple[ObjectFitEvidence, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
     # N055: versioned reviewed relation envelopes; omitted from dumps when empty.
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = Field(
         default=(), max_length=1, exclude_if=lambda value: not value
@@ -417,6 +423,9 @@ class CorrectionPipelineResult(PipelineModel):
         default=None, exclude_if=lambda value: value is None
     )
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
+    object_fit: tuple[ObjectFitEvidence, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = Field(
         default=(), max_length=1, exclude_if=lambda value: not value
     )
@@ -2761,6 +2770,9 @@ def _support_identity_sha256(work: CorrectionPipelineInput) -> str:
         "canvas": None if request is None else request.canvas.model_dump(mode="json"),
         "preservation_mode": None if request is None else request.preservation_mode.value,
     }
+    if work.object_fit:
+        # Only a fitted job carries the key, so every off identity stays unchanged.
+        document["object_fit"] = [item.model_dump(mode="json") for item in work.object_fit]
     if work.user_mask_png is not None:
         # Only a masked job carries the key, so every mask-free identity stays unchanged.
         document["user_mask_sha256"] = digest(work.user_mask_png)
@@ -2829,6 +2841,7 @@ def _result(
             requirements=work.requirements, preservation_goals=work.preservation_goals
         ),
         support_envelopes=work.support_envelopes,
+        object_fit=work.object_fit,
         relation_envelopes=work.relation_envelopes,
         compiled_instruction=compiled,
         editor_result=editor_result,

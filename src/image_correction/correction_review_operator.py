@@ -483,6 +483,7 @@ def preview_reviewed_support(
             (job.deadline_at - evaluated_at).total_seconds(),
         ),
         support_preview_settings=correction.support_preview,
+        object_fit_settings=correction.object_fit,
     )
     store = composition.runtime.store
     existing = [
@@ -604,6 +605,7 @@ def check_plan_region(
                 time.monotonic() + correction.service.support_timeout_seconds,
             ),
             support_preview_settings=correction.support_preview,
+            object_fit_settings=correction.object_fit,
         )
         payload = create_support_preview(
             support,
@@ -1060,6 +1062,7 @@ def propose_relation_envelope(
         sam_timeout_seconds=correction.service.support_timeout_seconds,
         deadline_monotonic=None,
         support_preview_settings=correction.support_preview,
+        object_fit_settings=correction.object_fit,
     )
     support = replace(
         support, frozen_support_preview=load_stored_preview(composition.runtime.store, support)
@@ -1528,6 +1531,7 @@ def register_human_reviewed_plan(
         sam_timeout_seconds=support_timeout,
         deadline_monotonic=None,
         support_preview_settings=correction.support_preview,
+        object_fit_settings=correction.object_fit,
     )
     if evidence.preview_artifact_id is not None:
         payload = load_stored_preview(composition.runtime.store, support)
