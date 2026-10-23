@@ -120,6 +120,7 @@ from image_correction.generation_reference_verification import (
 from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
+    GenerationRefillCandidate,
     RosterStyle,
     compile_generation_roster,
     prompt_conflicts_with_roster,
@@ -177,7 +178,7 @@ from image_correction.requirement_planner import (
 from image_correction.route_a_evidence import RouteAPick
 from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
 from image_correction.visual_verifier import VisualVerifier
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL
 from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
@@ -303,6 +304,7 @@ class ProductionGenerationStages:
         escalation: Callable[[], GenerationEscalation | None] | None = None,
         resume_job: Callable[[str], Awaitable[None]] | None = None,
         reference_verifier: ReferenceVerifyCallable | None = None,
+        reference_admission: Callable[..., str | None] | None = None,
         count_gate: GenerationCountGate | None = None,
         merged: MergedGenerationStep | None = None,
         verifier_source: GenerationVerifierSource | None = None,
@@ -321,6 +323,9 @@ class ProductionGenerationStages:
         # R3-REF-VERIFY: without a configured verifier every check fails closed (the job is
         # text-only and capped), never skipped.
         self._reference_verifier = reference_verifier or _unconfigured_reference_verifier
+        # The verifier provider's answer for a job it may not serve at all (the Claude verifier
+        # refuses a job that forbids cloud use or is not in the arm manifest); None: no rule.
+        self._reference_admission = reference_admission
         self._planner_settings = planner_settings
         self._planner = planner
         self._enhancer = enhancer
@@ -656,6 +661,7 @@ class ProductionGenerationStages:
         plan: PlanOutcome,
         bundle: GenerationReferenceBundle,
         images: Mapping[str, bytes],
+        reserve: Sequence[GenerationRefillCandidate] = (),
     ) -> ReferenceVerificationResult:
         settings = self._settings.retrieval.reference_verification
         # Each call's timeout is bounded by both the stage budget and the job deadline.
@@ -664,6 +670,14 @@ class ProductionGenerationStages:
         def remaining() -> float:
             return min(stage_end, context.deadline_monotonic) - time.monotonic()
 
+        refusal = (
+            None
+            if self._reference_admission is None
+            else self._reference_admission(
+                allow_cloud=context.submission.allow_cloud,
+                original_prompt_sha256=plan.ledger.original_prompt_sha256,
+            )
+        )
         return verify_generation_references(
             self._reference_verifier,
             bundle=bundle,
@@ -677,6 +691,8 @@ class ProductionGenerationStages:
             owner_run_id=context.job_id,
             remaining_seconds=remaining,
             cancelled=context.cancelled,
+            reserve=reserve,
+            refusal=refusal,
         )
 
     def _remember_rights(self, job_id: str, outcome: GenerationRetrievalOutcome) -> None:
@@ -1410,6 +1426,15 @@ def build_production_stages(
             raise StageFailureError("generator_unavailable")
         return build_generator_budget(resolved.project_paths, generator)
 
+    reference_verifier, reference_admission = reference_verifier_from_settings(
+        resolved,
+        local_context=(
+            verification_context
+            if retrieval.reference_verification.vlm_stage == "verification"
+            else audit_context
+        ),
+        ledger=getattr(requirement_runtime, "claude_call_ledger", None),
+    )
     return ProductionGenerationStages(
         settings=pipeline,
         planner_settings=planner_settings,
@@ -1434,13 +1459,45 @@ def build_production_stages(
         ),
         verifier_source=verifier_source,
         resume_job=_claude_resume_hook(resolved),
-        reference_verifier=qwen_reference_verifier(
-            verification_context
-            if retrieval.reference_verification.vlm_stage == "verification"
-            else audit_context
-        ),
+        reference_verifier=reference_verifier,
+        reference_admission=reference_admission,
         count_gate=generation_count_gate(resolved),
         concept_stage=concept_stage,
+    )
+
+
+def reference_verifier_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    local_context: Callable[[], Any],
+    ledger: ClaudeCallLedger | None,
+) -> tuple[ReferenceVerifyCallable, Callable[..., str | None] | None]:
+    """The reference verifier the profile's ``reference_verification.provider_id`` names, and its
+    admission rule (R3-REFVERIFY-B, decisions 454, 457, 477).
+
+    An allowlist on the provider id: ``local`` leases the stage client (``local_context``) and
+    has no admission rule; ``claude`` composes the metered arm verifier (the Claude profile, the
+    shared ledger, the arm window and its manifest; it refuses a job that forbids cloud use or is
+    not registered). Any other id composes nothing and is refused by name, never served by the
+    other family. With the check ``off`` nothing cloud is composed. Inert: nothing is sent and no
+    credential is read here.
+    """
+
+    from image_correction.claude_capabilities import ClaudeSetupError
+    from image_correction.claude_reference_verifier import claude_reference_verifier_from_settings
+
+    pipeline = resolved.settings.generation_pipeline
+    if pipeline is None:
+        raise ClaudeSetupError("the reference verifier needs the generation pipeline profile")
+    check = pipeline.retrieval.reference_verification
+    if check.mode == "off" or check.provider_id == PROVIDER_LOCAL:
+        return qwen_reference_verifier(local_context), None
+    if check.provider_id == PROVIDER_CLAUDE:
+        verifier = claude_reference_verifier_from_settings(resolved, ledger=ledger)
+        return verifier, verifier.admission_refusal
+    raise ClaudeSetupError(
+        f"vlm_provider_unavailable: reference_verification.provider_id {check.provider_id!r} "
+        "has no adapter in this build"
     )
 
 

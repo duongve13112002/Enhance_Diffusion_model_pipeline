@@ -31,7 +31,7 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
 from typing import Final, Literal, Self, get_args
@@ -335,12 +335,92 @@ class GenerationReferenceVerdictRecord(_Model):
         return self
 
 
+RefillStatus = Literal["verified", "unavailable", "none_available"]
+# Protocol-bound: the drop reason of a refill candidate whose verification call failed (decision
+# 477: the candidate is never sent and the first-round verdicts stand).
+REFILL_VERIFICATION_UNAVAILABLE: Final = "refill_verification_unavailable"
+# Protocol-bound: the reason a dropped reference got no refill because its keyword had no approved
+# candidate left (decision 477).
+REFILL_NONE_AVAILABLE: Final = "refill_none_available"
+_REFILL_CODE: Final = r"^[a-z][a-z0-9_]{0,63}$"
+
+
+class GenerationReferenceRefillRecord(_Model):
+    """One refill of a verifier-dropped reference by the next approved extra of its keyword.
+
+    ``replaces_*`` names the dropped reference (possibly itself an earlier refill) and
+    ``candidate_*`` the extra that took its place. ``verified`` rows hold the candidate's own
+    verdict, which is also a row of the verification's ``verdicts`` (``reference_id``);
+    ``unavailable`` rows name a candidate whose call failed (``failure`` is the closed code of
+    the call; the candidate is never sent and keeps its ``dropped_by_keyword_limit`` outcome);
+    ``none_available`` rows name a drop that had no approved candidate. ``call`` is the ordinal
+    of the verification call that carried the candidate and ``call_id`` the provider's own id of
+    that call when it has one (the ledger id of a Claude call).
+    """
+
+    keyword_id: str = Field(min_length=1, max_length=64)
+    replaces_record_id: str = Field(min_length=1, max_length=256)
+    replaces_asset_id: RegistryId
+    replaces_blob_id: Sha256Digest
+    status: RefillStatus
+    candidate_record_id: str | None = Field(min_length=1, max_length=256)
+    candidate_asset_id: RegistryId | None
+    candidate_blob_id: Sha256Digest | None
+    reference_id: str | None = Field(pattern=r"^R[1-9][0-9]{0,2}$")
+    verdict: Literal["keep", "drop_conflict", "drop_off_concept", "unknown"] | None
+    call: StrictInt | None = Field(ge=1)
+    call_id: str | None = Field(min_length=1, max_length=128)
+    failure: str | None = Field(pattern=_REFILL_CODE)
+    # The closed reason a dropped reference got no replacement from this step (never sent):
+    # ``refill_verification_unavailable`` (the candidate's call failed; ``failure`` is the call's
+    # code) or ``refill_none_available`` (no approved candidate was left).
+    drop_reason: str | None = Field(pattern=_REFILL_CODE)
+
+    @model_validator(mode="after")
+    def validate_row(self) -> Self:
+        expected_reason = {
+            "verified": None,
+            "unavailable": REFILL_VERIFICATION_UNAVAILABLE,
+            "none_available": REFILL_NONE_AVAILABLE,
+        }[self.status]
+        if self.drop_reason != expected_reason:
+            raise ValueError("a refill row records the reason its step sent nothing")
+        candidate = (self.candidate_record_id, self.candidate_asset_id, self.candidate_blob_id)
+        if (self.status == "none_available") != all(item is None for item in candidate):
+            raise ValueError("a refill row names a candidate exactly when one was tried")
+        if any(item is None for item in candidate) and any(item is not None for item in candidate):
+            raise ValueError("a candidate is named by record, asset and blob")
+        verified = self.status == "verified"
+        if verified != (self.verdict is not None):
+            raise ValueError("only a verified refill carries a verdict")
+        if (self.status == "unavailable") != (self.failure is not None):
+            raise ValueError("only an unavailable refill carries its failure")
+        if (self.status == "none_available") != (self.reference_id is None):
+            raise ValueError("a tried candidate has its wire id, an absent one has none")
+        # An unavailable row may name no call: the stop (cancel, deadline) came before it was made.
+        if (self.status == "verified") and self.call is None:
+            raise ValueError("a verified refill names the call that carried it")
+        if self.status == "none_available" and (self.call is not None or self.call_id is not None):
+            raise ValueError("a refill without a candidate made no call")
+        if (self.candidate_asset_id, self.candidate_blob_id) == (
+            self.replaces_asset_id,
+            self.replaces_blob_id,
+        ):
+            raise ValueError("a reference cannot replace itself")
+        return self
+
+
 class GenerationReferenceVerificationRecord(_Model):
     """The VLM verification of a bundle's retrieved references (R-250).
 
     It binds the original request digest, the ledger digest, the code-owned template,
     the VLM stage and the model the endpoint reported, every reply digest and one verdict
     per retrieved reference. ``retrieved_bundle_sha256`` is the bundle before the drops.
+
+    Decision 477 (refill) and R3-REFVERIFY-B add three optional fields, each outside the digest
+    at its default so a bundle without them keeps its bytes and digest: ``provider_id`` (the
+    verifier provider when it is not the local one), ``max_refills`` (the profile's refills per
+    keyword when above zero) and ``refills`` (one row per refill step, in order).
     """
 
     status: Literal["verified", "unavailable"]
@@ -355,6 +435,11 @@ class GenerationReferenceVerificationRecord(_Model):
     calls: StrictInt = Field(ge=0)
     reply_sha256s: tuple[Sha256Digest, ...]
     verdicts: tuple[GenerationReferenceVerdictRecord, ...] = Field(min_length=1)
+    provider_id: RegistryId | None = Field(default=None, exclude_if=lambda value: value is None)
+    max_refills: StrictInt = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
+    refills: tuple[GenerationReferenceRefillRecord, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def validate_record(self) -> Self:
@@ -367,15 +452,47 @@ class GenerationReferenceVerificationRecord(_Model):
         unverified = {item.verdict == "unverified" for item in self.verdicts}
         if unverified != {self.status == "unavailable"}:
             raise ValueError("an unavailable verification verifies nothing; a verified one all")
+        refill_failures = sum(1 for item in self.refills if item.status == "unavailable")
         if self.status == "verified" and (
             self.vlm_model is None
             or not self.reply_sha256s
-            or len(self.reply_sha256s) != self.calls
+            # A refill call that failed may have produced no reply; every other call has one.
+            or not self.calls - refill_failures <= len(self.reply_sha256s) <= self.calls
         ):
             raise ValueError("a verified record binds every reply and the reporting model")
         if len(self.reply_sha256s) > self.calls:
             raise ValueError("more reply digests than calls")
+        self._validate_refills()
         return self
+
+    def _validate_refills(self) -> None:
+        if not self.refills:
+            return
+        if self.status != "verified" or self.max_refills < 1:
+            raise ValueError("a refill needs a verified record and a positive refill limit")
+        verdict_of = {item.reference_id: item for item in self.verdicts}
+        tried = [item for item in self.refills if item.status != "none_available"]
+        if len({item.candidate_record_id for item in tried}) != len(tried) or len(
+            {item.reference_id for item in tried}
+        ) != len(tried):
+            raise ValueError("a candidate is tried once")
+        if len({(item.keyword_id, item.replaces_record_id) for item in self.refills}) != len(
+            self.refills
+        ):
+            raise ValueError("a dropped reference is replaced once")
+        for keyword_id in {item.keyword_id for item in tried}:
+            if sum(1 for item in tried if item.keyword_id == keyword_id) > self.max_refills:
+                raise ValueError("more refills than the stored limit per keyword")
+        for item in self.refills:
+            if item.status == "verified":
+                answer = verdict_of.get(item.reference_id or "")
+                if (
+                    answer is None
+                    or answer.verdict != item.verdict
+                    or (answer.reference_asset_id, answer.blob_id)
+                    != (item.candidate_asset_id, item.candidate_blob_id)
+                ):
+                    raise ValueError("a verified refill needs its own verdict row")
 
 
 class GenerationReferenceBundleBody(_Model):
@@ -644,6 +761,44 @@ class GenerationReferenceBundleBody(_Model):
         kept = {key for key, item in verdict_of.items() if item.verdict == "keep"}
         if kept != {(item.reference_asset_id, item.blob_id) for item in self.references}:
             raise ValueError("a keep verdict names a reference that is not sent")
+        self._validate_refill_rows(record)
+
+    def _validate_refill_rows(self, record: GenerationReferenceVerificationRecord) -> None:
+        """Each refill row names a verifier-dropped reference of its own keyword, and a candidate
+        that is that keyword's allocation with the outcome its row implies (decision 477)."""
+
+        if not record.refills:
+            return
+        if self.cap is not None and len(self.references) > self.cap:
+            raise ValueError("a refill never exceeds the total reference limit")
+        allocation_of = {(item.keyword_id, item.record_id): item for item in self.allocations}
+        drops = set(VERIFICATION_DROP_OUTCOMES.values())
+        for row in record.refills:
+            replaced = allocation_of.get((row.keyword_id, row.replaces_record_id))
+            if (
+                replaced is None
+                or replaced.outcome not in drops
+                or (replaced.reference_asset_id, replaced.blob_id)
+                != (row.replaces_asset_id, row.replaces_blob_id)
+            ):
+                raise ValueError("a refill replaces a verifier-dropped reference of its keyword")
+            if row.status == "none_available":
+                continue
+            candidate = allocation_of.get((row.keyword_id, row.candidate_record_id or ""))
+            if candidate is None or (candidate.reference_asset_id, candidate.blob_id) != (
+                row.candidate_asset_id,
+                row.candidate_blob_id,
+            ):
+                raise ValueError("a refill candidate is an allocation of its keyword")
+            expected = (
+                "dropped_by_keyword_limit"
+                if row.status == "unavailable"
+                else "sent"
+                if row.verdict == "keep"
+                else VERIFICATION_DROP_OUTCOMES[row.verdict or ""]
+            )
+            if candidate.outcome != expected:
+                raise ValueError("a refill candidate's outcome differs from its row")
 
 
 class GenerationReferenceBundle(GenerationReferenceBundleBody):
@@ -740,12 +895,34 @@ def frozen_bundle_withheld(
 
 
 @dataclass(frozen=True, slots=True)
+class GenerationRefillCandidate:
+    """An approved same-keyword extra that the keyword limit left out (decision 477).
+
+    It passed every approval test a sent reference passes (binding, transfer text, subject gate,
+    rights horizon) and has the identity of its keyword's top, so a verifier drop may be refilled
+    with it. The record's ``roster_index`` is a placeholder: the refill gives the final one. The
+    candidate is in-memory only; nothing of it is stored until it is sent.
+    """
+
+    keyword_id: str
+    requirement_id: str
+    reference: GenerationReferenceRecord
+    data: bytes = field(repr=False)
+
+    @property
+    def record_id(self) -> str:
+        return self.reference.record_id
+
+
+@dataclass(frozen=True, slots=True)
 class GenerationAllocation:
     references: tuple[GenerationReferenceRecord, ...]
     allocations: tuple[GenerationAllocationRecord, ...]
     cap: int
     cap_reasons: tuple[str, ...]
     resolutions: Mapping[str, Resolution]
+    # Per keyword, in the allocator's rank order: the approved ``dropped_by_keyword_limit`` extras.
+    reserve: tuple[GenerationRefillCandidate, ...] = ()
 
 
 @dataclass(slots=True)
@@ -850,24 +1027,27 @@ def allocate_generation_references(
             outcome=result,
         )
 
-    def try_send(
-        keyword: GenerationKeyword, entry: AutoBundleEntry, projection: AutoProjectionEntry
-    ) -> AllocationOutcome:
+    def screen(
+        keyword: GenerationKeyword, entry: AutoBundleEntry
+    ) -> tuple[AllocationOutcome | None, tuple[object, ...], str, str]:
+        """The per-entry approval tests shared by a send and a refill candidate (no state):
+        the refusal (None when approved), the binding identity, the subject key and its text."""
+
         if whole_set_drop is not None:
-            return whole_set_drop
+            return whole_set_drop, (), "", ""
         rights_expiry = entry.rights.expires_at
         # A validated service bundle never outlives an entry's rights; kept fail-closed.
         if rights_expiry is not None and rights_expiry <= horizon:
-            return "dropped_rights_expiring"
+            return "dropped_rights_expiring", (), "", ""
         binding = entry.binding
         if (
             binding.decision is not BindingDecision.ACCEPTED
             or binding.requirement_id != keyword.requirement_id
             or binding.reference_sha256 != entry.blob.blob_id
         ):
-            return "dropped_binding_conflict"
+            return "dropped_binding_conflict", (), "", ""
         if not all(transfer_text_is_safe(text) for text in binding.allowed_transfers):
-            return "dropped_unsafe_transfer_text"
+            return "dropped_unsafe_transfer_text", (), "", ""
         # The open-vocabulary subject gate (R3-VOCAB-WIDEN): no denial cue, image noun,
         # deixis, numeral or control character, one script, the editor subject bound; a
         # number word lifts only where the keyword's ledger sense waived it (R-239), a
@@ -881,7 +1061,7 @@ def allocate_generation_references(
                 frozenset() if prompt_image_indexes(keyword.subject) else keyword.waived_digits
             ),
         ):
-            return "dropped_subject_unresolved"
+            return "dropped_subject_unresolved", (), "", ""
         display = " ".join(keyword.subject.split())
         subject = display.casefold()
         identity = (
@@ -892,6 +1072,15 @@ def allocate_generation_references(
             binding.allowed_transfers,
             binding.prohibited_transfers,
         )
+        return None, identity, subject, display
+
+    def try_send(
+        keyword: GenerationKeyword, entry: AutoBundleEntry, projection: AutoProjectionEntry
+    ) -> AllocationOutcome:
+        refused, identity, subject, display = screen(keyword, entry)
+        if refused is not None:
+            return refused
+        binding = entry.binding
         prior = sent.get(binding.reference_asset_id)
         if prior is not None:
             if prior.identity != identity or prior.subject != subject:
@@ -951,6 +1140,7 @@ def allocate_generation_references(
         for entry, projection in keyword_usable[keyword.keyword_id]
     }
     extra_counts: dict[str, int] = {}
+    limited: list[tuple[GenerationKeyword, AutoBundleEntry]] = []
     for keyword, entry in extras:
         keyword_id = keyword.keyword_id
         if top_outcome[keyword_id] != "sent":
@@ -959,6 +1149,7 @@ def allocate_generation_references(
             continue
         if extra_counts.get(keyword_id, 0) + 1 >= per_keyword_max_references:
             record(keyword, entry, "dropped_by_keyword_limit")
+            limited.append((keyword, entry))
             continue
         if entry.identity_key != top_entries[keyword_id].identity_key:
             # ATK-NEG-04: more than one image per keyword only for the same identity.
@@ -979,12 +1170,47 @@ def allocate_generation_references(
         _reference_record(index, asset_id, item)
         for index, (asset_id, item) in enumerate(sent.items(), start=1)
     )
+    # Decision 477: the extras the keyword limit left out are the refill candidates of their
+    # keyword, in rank order, when they pass the approval tests of a sent reference, have the
+    # identity of the keyword's top (the check the keyword-limit drop skipped) and are not an
+    # image that is already sent.
+    reserve: list[GenerationRefillCandidate] = []
+    tried: set[tuple[str, str]] = set()
+    for keyword, entry in limited:
+        asset_id = entry.binding.reference_asset_id
+        refused, identity, subject, display = screen(keyword, entry)
+        if (
+            refused is not None
+            or entry.identity_key != top_entries[keyword.keyword_id].identity_key
+            or asset_id in sent
+            or (keyword.keyword_id, asset_id) in tried
+        ):
+            continue
+        tried.add((keyword.keyword_id, asset_id))
+        item = _Sent(
+            entry=entry,
+            projection=projections[(keyword.keyword_id, entry.record_id)],
+            identity=identity,
+            subject=subject,
+            display=display,
+            keyword_ids=[keyword.keyword_id],
+            requirement_ids=[keyword.requirement_id],
+        )
+        reserve.append(
+            GenerationRefillCandidate(
+                keyword_id=keyword.keyword_id,
+                requirement_id=keyword.requirement_id,
+                reference=_reference_record(1, asset_id, item),
+                data=material.blobs[entry.blob.blob_id],
+            )
+        )
     return GenerationAllocation(
         references=references,
         allocations=tuple(records.values()),
         cap=cap,
         cap_reasons=tuple(sorted(cap_reasons)),
         resolutions=MappingProxyType(resolutions),
+        reserve=tuple(reserve),
     )
 
 
@@ -1194,6 +1420,8 @@ __all__ = [
     "GENERATION_BUNDLE_VERSION",
     "MAX_VERDICT_REASON_CHARACTERS",
     "REFERENCE_VERIFICATION_UNAVAILABLE",
+    "REFILL_NONE_AVAILABLE",
+    "REFILL_VERIFICATION_UNAVAILABLE",
     "ROSTER_STYLES",
     "VERIFICATION_DROP_OUTCOMES",
     "AllocationOutcome",
@@ -1209,10 +1437,13 @@ __all__ = [
     "GenerationReferenceBundleBody",
     "GenerationReferenceError",
     "GenerationReferenceRecord",
+    "GenerationReferenceRefillRecord",
     "GenerationReferenceVerdictRecord",
     "GenerationReferenceVerificationRecord",
+    "GenerationRefillCandidate",
     "GenerationRoster",
     "KeywordStatus",
+    "RefillStatus",
     "Resolution",
     "RosterStyle",
     "allocate_generation_references",

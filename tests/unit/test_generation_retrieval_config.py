@@ -640,26 +640,40 @@ def test_every_reference_verification_field_flows_through_with_non_default_value
     settings = _verification(
         mode="off",
         vlm_stage="audit",
+        template_id="generation_reference_verify_v01",
         timeout_seconds=17,
         max_references_per_call=5,
         max_image_pixels=640 * 480,
         max_image_bytes=1234,
         reply_excerpt_bytes=2048,
+        provider_id="claude",
+        max_refills_per_concept=3,
     ).reference_verification
     assert settings.model_dump(mode="json") == {
         "mode": "off",
         "vlm_stage": "audit",
+        "template_id": "generation_reference_verify_v01",
         "timeout_seconds": 17,
         "max_references_per_call": 5,
         "max_image_pixels": 640 * 480,
         "max_image_bytes": 1234,
         "reply_excerpt_bytes": 2048,
+        "provider_id": "claude",
+        "max_refills_per_concept": 3,
     }
 
 
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
+        ({"provider_id": "maybe"}, "provider"),
+        ({"provider_id": "LOCAL"}, "provider"),
+        ({"provider_id": ""}, "provider|at least 1"),
+        ({"provider_id": None}, "provider|valid string"),
+        ({"max_refills_per_concept": -1}, "greater than or equal to 0"),
+        ({"max_refills_per_concept": 1.0}, "valid integer"),
+        ({"max_refills_per_concept": True}, "valid integer"),
+        ({"max_refills_per_concept": None}, "valid integer"),
         ({"mode": "maybe"}, "Input should be"),
         ({"mode": True}, "Input should be"),
         ({"vlm_stage": "planner"}, "Input should be"),

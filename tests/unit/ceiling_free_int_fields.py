@@ -102,6 +102,7 @@ CEILING_FREE_INT_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
     ("config", "GenerationReferenceVerificationSettings", "max_image_bytes", False),
     ("config", "GenerationReferenceVerificationSettings", "max_image_pixels", False),
     ("config", "GenerationReferenceVerificationSettings", "max_references_per_call", False),
+    ("config", "GenerationReferenceVerificationSettings", "max_refills_per_concept", False),
     ("config", "GenerationReferenceVerificationSettings", "timeout_seconds", False),
     ("config", "GenerationRetrievalSettings", "enhanced_keyword_budget_calls", False),
     ("config", "GenerationRetrievalSettings", "max_keywords", False),

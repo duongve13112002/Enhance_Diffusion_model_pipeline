@@ -48,6 +48,7 @@ from image_correction.generation_reference_verification import (
 from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
+    GenerationRefillCandidate,
 )
 from image_correction.generation_registry import GenerationCall, plan_generation_calls
 from image_correction.generation_retrieval import (
@@ -261,6 +262,7 @@ class ScriptedStages:
         plan: PlanOutcome,
         bundle: GenerationReferenceBundle,
         images: Mapping[str, bytes],
+        reserve: Sequence[GenerationRefillCandidate] = (),
     ) -> ReferenceVerificationResult:
         """The real verification over ``reference_verifier`` (a labelled scripted VLM)."""
         self._log("verify_references", context)
@@ -282,6 +284,7 @@ class ScriptedStages:
             owner_run_id=context.job_id,
             remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
             cancelled=context.cancelled,
+            reserve=reserve,
         )
 
     async def prepare_prompt(

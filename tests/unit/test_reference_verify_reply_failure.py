@@ -18,7 +18,6 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction.generation_reference_verification import (
-    _SYSTEM,
     VERDICTS,
     ReferenceVerifierError,
     VerifierReply,
@@ -26,6 +25,7 @@ from image_correction.generation_reference_verification import (
     parse_verdicts,
     parse_verdicts_with_code,
     qwen_reference_verifier,
+    reference_verify_template,
 )
 from image_correction.generation_references import MAX_VERDICT_REASON_CHARACTERS
 from image_correction.reply_failure_evidence import (
@@ -49,6 +49,8 @@ from tests.unit.test_generation_reference_verification import (
 )
 
 IDS = ["R1", "R2"]
+# The template the test settings select (REFERENCE_VERIFICATION.template_id).
+_SYSTEM = reference_verify_template("generation_reference_verify_v02").system
 OK = {"reference_id": "R1", "verdict": "keep", "reason": "shows it"}
 OK2 = {**OK, "reference_id": "R2"}
 
@@ -302,6 +304,7 @@ def test_the_excerpt_follows_the_profile_cap_and_never_the_bundle(cap: int) -> N
         verdicts=None,
         failure="vlm_reply_invalid",
         vlm_stage="verification",
+        template_id="generation_reference_verify_v02",
         vlm_model=MODEL,
         calls=1,
         reply_sha256s=(hashlib.sha256(content.encode()).hexdigest(),),

@@ -779,11 +779,14 @@ generation_pipeline:
     reference_verification:
       mode: "on"  # on | off (quote both)
       vlm_stage: verification  # verification | audit: the VLM stage connection used
+      template_id: generation_reference_verify_v02  # code-owned system text: generation_reference_verify_v01 | generation_reference_verify_v02
       timeout_seconds: 120  # counted with the stage deadlines against job_seconds
       max_references_per_call: 2  # n * image_max_tokens + stage output must fit one slot
       max_image_pixels: 16777216  # per reference; above it the check is unavailable
       max_image_bytes: 16777216  # per reference; at most vision.max_image_bytes
       reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused reply; 0 keeps the code only
+      provider_id: local  # local | claude: the VLM provider of this check (independent of verification.provider_id); claude is metered in the primary-VLM arm window (decisions 454, 477)
+      max_refills_per_concept: 1  # per concept, approved same-keyword extras that may replace a dropped reference (decision 477); 0 = no refill
   enhancement:
     mode: "off"  # off | caller_supplied | vlm | caller_or_vlm (R-188, R-231); quote off
     verify_caller_supplied: false  # one ledger call on a caller prompt; needs caller_supplied or caller_or_vlm

@@ -293,6 +293,50 @@ def test_moving_a_window_between_a_number_and_unlimited_keeps_its_count(
     ]
 
 
+def test_decision_478_the_439_window_moves_to_500_in_total_and_refuses_the_501st(
+    project_tmp: Path,
+) -> None:
+    # User decision 478 ("Tui cho tong han muc la 500 cho task hien tai"): the run-439 generation
+    # rerun may spend 500 calls in total, the 24 already booked included. The limit is the
+    # profile's `max_window_calls`, not a source value (decision 315): a window opened at 104
+    # keeps its id and its 24 calls when the profile says 500, and the 501st call is refused.
+    wide = escalation_budget(
+        max_calls_per_job=1000,
+        max_calls_per_day=1000,
+        max_calls_per_key_per_day=1000,
+        max_api_errors=1000,
+    )
+    store = ledger_at(project_tmp)
+    opened = admission(ceiling=104, decision="439", arm_id="haiku-verify-8gb-20261021")
+    moved = admission(ceiling=500, decision="439", arm_id="haiku-verify-8gb-20261021")
+    for index in range(24):
+        reserve(store, index, opened, budget=wide)
+
+    for index in range(24, 500):
+        reserve(store, index, moved, budget=wide)
+    with pytest.raises(ClaudeArmWindowExhaustedError):
+        reserve(store, 500, moved, budget=wide)
+
+    status = store.arm_window_status("439")
+    assert status == ArmWindowStatus("439", "haiku-verify-8gb-20261021", 500, 500)
+    assert arm_rows(store) == 500
+    assert [
+        (row["event"], row["limit"], row["previous"], row["used_calls"])
+        for row in store.arm_limit_history("439")
+    ] == [("opened", "104", None, 0), ("changed", "500", "104", 24)]
+
+
+def test_decision_478_changes_no_committed_window_and_no_other_decision() -> None:
+    # The 500 is a run profile value for window 439: every committed overlay keeps its number,
+    # and no other decision's grant moved with it (edit rerun: asked separately).
+    assert {name: limit for name, (_, limit) in TODAYS_WINDOWS.items()} == {
+        "configs/overlays/claude-haiku-primary-arm.example.yaml": 60,
+        "configs/overlays/claude-haiku-primary-verifier.example.yaml": 300,
+        "configs/overlays/route-a-measurement.example.yaml": 1000,
+    }
+    assert sorted(LEGACY_ARM_GRANTS) == ["412", "429", "439", "451"]
+
+
 @hypothesis_settings(
     max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
 )
@@ -1109,7 +1153,13 @@ def test_the_legacy_grants_are_exactly_the_four_pinned_windows() -> None:
     assert dict(LEGACY_ARM_GRANTS) == {
         "412": ("merged_vlm_primary", "verification_primary"),
         "429": ("merged_vlm_primary", "verification_primary"),
-        "439": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
+        # R3-REFVERIFY-B (PM answer): the reference verifier's arm role is granted in 439 only.
+        "439": (
+            "merged_vlm_primary",
+            "verification_primary",
+            "concept_select_primary",
+            "reference_verify_primary",
+        ),
         "451": ("merged_vlm_primary", "verification_primary", "concept_select_primary"),
     }
 
@@ -1233,14 +1283,23 @@ STACKS: dict[str, Callable[[], Any]] = {
 # stack, no removed or changed key; deleting them reproduces the previous pins (8d224dd9 412,
 # 61c985ea 429, 271af17a 439, a7e0e721 451, 95cc5922 claude-escalation, 8606cc76 dev,
 # 811f9ec2 linux-h200).
+# R3-REFVERIFY-V02 (b5d93a55) added the required ``reference_verification.template_id`` to every
+# full profile without re-pinning this table (its tests re-pinned the golden and neutral digests
+# only), and R3-REFVERIFY-B added ``reference_verification.provider_id`` and
+# ``max_refills_per_concept``: every stack moved by exactly those three keys and nothing else.
+# Proof: the stacks of b5d93a55 (an unmodified copy of HEAD) differ from the previous pins, and
+# deleting the three leaves from the resolved dumps of the B tree (pydantic ``exclude``, set-stable,
+# PYTHONHASHSEED=0 and unset) reproduces the previous pins for all seven stacks (75cb9d66 412,
+# f616cd50 429, 5c4d4f04 439, 42c8da51 451, 951a263e claude-escalation, fce80b5b dev, d690e8d2
+# linux-h200). Window 439's new ``reference_verify_primary`` grant is the excluded leaf above.
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "75cb9d667b98065c18e37f243295ea14c87352640c238c3918da7c6e6e54670c",
-    "429": "f616cd50a9884d600c4a0713efda0a81294e843b6e0d690ba062535e62e0ef44",
-    "439": "5c4d4f04a6bcb400223d5eee152b95d1bc8db57a96a8d7df21a7070cc386d54e",
-    "451": "42c8da51c504b26d6947e33a34ab3992d22a2a85c3407980ad972076b15e7e74",
-    "claude-escalation": "951a263eda34d6b28bac44f88618a4f3c760afbd67d6f24f88a2c7c2f7eb3090",
-    "dev": "fce80b5b760d72540e4933f2a7290f3f295a8eb8d653d67a69b1d850458fe1ac",
-    "linux-h200": "d690e8d222f7fc8e8c616d464b2f4bbc31339ba03ce1a1d5d31350857a7c8c9b",
+    "412": "25ebe14d1add87bd691eef29787f9b534c8f5cce6812bac3a608cb8b1e2109ad",
+    "429": "1b4addd364d3eaaee6f6bcfbbf85db5c58b8ff31c18ea29f418e53ee55d8789e",
+    "439": "9a5692c823252cb053123a5bc0d35bce1ef81ae95017f6c9dbdf941d4f537fba",
+    "451": "c26b2f0b5e1ace17963b9be954ac34406f3e768d4a0229027976520a03367fd1",
+    "claude-escalation": "41aea5a60124ec96bb67877c5af003dbc8d4d254794be557c334018e0546c691",
+    "dev": "86abf48fa83fb374dad5722e3041b2e984de43049afe698ac6e272aec7c8faae",
+    "linux-h200": "a61ca420c14ca6f7084b83ab8e1b97bae8168e801d4bd6754807a181e7142de8",
 }
 
 

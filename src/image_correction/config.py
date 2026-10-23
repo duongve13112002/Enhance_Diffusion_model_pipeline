@@ -47,6 +47,7 @@ from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_PROVIDER_ID,
+    CLAUDE_REFERENCE_VERIFY_ROLE,
     ClaudeSettings,
 )
 from .contracts import (
@@ -165,6 +166,7 @@ from .vlm_provider_ids import (
     PROVIDER_CLAUDE,
     PROVIDER_LOCAL,
     UNKNOWN_ATTESTER_CODE,
+    UNKNOWN_ID_CODE,
     attesting_provider_ids,
     profile_provider_id,
     resolve_pinned_window_ids,
@@ -8094,10 +8096,25 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
     of one call (the runtime check fits it into the stage's per-slot context);
     ``max_image_pixels`` and ``max_image_bytes`` bound each reference shown, and a
     reference above them makes the verification unavailable (it is never resampled).
+    ``template_id`` selects the code-owned system text (R3-REFVERIFY-V02); it is recorded with its
+    digest in the evidence, and ``v01`` stays selectable for replays.
+
+    ``provider_id`` picks the VLM provider of this stage from the provider vocabulary, independent
+    of ``verification.provider_id`` (decisions 454, 457): ``local`` leases ``vlm_stage``'s role,
+    ``claude`` books the calls in the primary Haiku arm window under the arm role
+    ``reference_verify_primary`` (``RuntimeSettings.validate_reference_verification_provider``).
+    ``max_refills_per_concept`` (decision 477) is how many times a reference the verifier dropped
+    may be replaced by the next approved asset of the same concept; each refill is one more
+    verification call, and ``0`` keeps every dropped reference dropped (decision 286b).
     """
 
     mode: Literal["off", "on"]
     vlm_stage: Literal["verification", "audit"]
+    provider_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
+    max_refills_per_concept: StrictInt = Field(ge=0)
+    # Artifact-bound ids of the code-owned templates (a test pins them to the registry in
+    # ``generation_reference_verification``, which this module never imports).
+    template_id: Literal["generation_reference_verify_v01", "generation_reference_verify_v02"]
     timeout_seconds: StrictInt = Field(ge=1)
     # Bounded by ``total_reference_limit``'s own ceiling.
     max_references_per_call: StrictInt = Field(ge=1)
@@ -8115,6 +8132,13 @@ class GenerationReferenceVerificationSettings(FrozenConfigModel):
         if isinstance(value, Mapping) and set(cls.model_fields) - set(value):
             raise ValueError("generation reference verification must declare every setting")
         return value
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_current_provider_id(cls, value: object) -> str:
+        return profile_provider_id(
+            value, field="generation_pipeline.retrieval.reference_verification.provider_id"
+        )
 
 
 class GenerationConceptSelectionSettings(FrozenConfigModel):
@@ -10441,6 +10465,49 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold the merged call, its "
                 "repair and generation concept_selection.max_calls_per_job"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_reference_verification_provider(self) -> RuntimeSettings:
+        """R3-REFVERIFY-B: the reference verifier's provider is its own profile value.
+
+        A provider without a verifier adapter in this build (``gemini`` until R3) is refused by
+        name. ``claude`` books every call in the primary Haiku arm window under
+        ``reference_verify_primary``, so it needs the Claude profile, the cloud policy, the arm
+        window granting that role and an SDK without retries (the window counts calls, not
+        attempts). ``local`` needs none of that and reads no Claude block.
+        """
+
+        pipeline = self.generation_pipeline
+        block = None if pipeline is None else pipeline.retrieval.reference_verification
+        if block is None or block.mode != "on":
+            return self
+        if verifier_provider_rule(block.provider_id) is None:
+            raise ValueError(
+                f"{UNKNOWN_ID_CODE}: generation_pipeline.retrieval.reference_verification."
+                f"provider_id {block.provider_id} has no verifier adapter in this build"
+            )
+        if block.provider_id != CLAUDE_PROVIDER_ID:
+            return self
+        claude = self.claude
+        if (
+            claude is None
+            or not claude.enabled
+            or not claude.escalation.allows(CLAUDE_REFERENCE_VERIFY_ROLE)
+        ):
+            raise ValueError(
+                "reference_verification.provider_id claude needs claude.enabled and the primary "
+                "Haiku VLM arm window granting reference_verify_primary"
+            )
+        if self.policy.allow_cloud is not True:
+            raise ValueError(
+                "reference_verification.provider_id claude requires policy.allow_cloud"
+            )
+        if claude.sdk_max_retries != 0:
+            raise ValueError(
+                "reference_verification.provider_id claude books calls in the arm window, which "
+                "counts calls and not SDK attempts: claude.sdk_max_retries must be 0"
             )
         return self
 

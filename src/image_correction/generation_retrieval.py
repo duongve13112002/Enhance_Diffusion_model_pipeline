@@ -70,6 +70,7 @@ from image_correction.generation_references import (
     GenerationKeywordSource,
     GenerationReferenceBundle,
     GenerationReferenceError,
+    GenerationRefillCandidate,
     KeywordStatus,
     Resolution,
     allocate_generation_references,
@@ -212,6 +213,8 @@ class GenerationRetrievalOutcome:
     service_bundle_bytes: bytes | None
     route_a_picks: tuple[RouteAPick, ...] = ()
     route_a_refusal: str | None = None
+    # Decision 477: the approved extras a verifier drop may be refilled with, in memory only.
+    reserve: tuple[GenerationRefillCandidate, ...] = ()
 
 
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
@@ -756,6 +759,7 @@ def retrieve_generation_references(
         retrieved.bundle_bytes,
         route_a_picks=tuple(by_keyword[key] for key in sorted(by_keyword)),
         route_a_refusal=route_a_refusal,
+        reserve=allocation.reserve,
     )
 
 

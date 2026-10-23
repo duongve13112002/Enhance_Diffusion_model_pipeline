@@ -204,6 +204,7 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "merged_vlm_primary",
         "verification_primary",
         "concept_select_primary",
+        "reference_verify_primary",
     }
     known = role in roles and trigger in {
         "per_request",
@@ -217,6 +218,7 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "merged_vlm_primary": "primary_vlm_route",
         "verification_primary": "primary_vlm_route",
         "concept_select_primary": "primary_vlm_route",
+        "reference_verify_primary": "primary_vlm_route",
     }
     expected = known and (
         trigger == own[role] if role in own else trigger in {"per_request", "failure_rate_window"}

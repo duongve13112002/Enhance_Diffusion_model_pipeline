@@ -561,15 +561,18 @@ POST_R1_DIGESTS = {
 # the required ``generation_pipeline.output_size`` block; the test removes it too before it
 # compares with POST_R1_DIGESTS (all eight reproduce, so the block is the only other key). The
 # digests before the merge were dev+bare 69fbea98..., linux-h200+bare b8cd5776....
+# R3-REFVERIFY-B: the digests below also carry reference_verification.provider_id and
+# max_refills_per_concept (pre-change dev+bare 549d0ec7..., linux-h200+bare 62710127...); the
+# test removes both leaves too and all eight reproduce POST_R1_DIGESTS.
 MERGED_DIGESTS = {
-    "dev+bare": "52a5000691f1eb0919d3cf1a4836df81c55ee814ccdd7b3d62af51a84ba44b8d",
-    "dev+arm412": "cbb1e36774211aee9a4d2a5cdff68188ba74a31f62e3bb7e213d3c27a36f6284",
-    "dev+base439": "3ed6a6cb090e7935312a20cfc79a9b62975d332c21843a558b67b25447143929",
-    "dev+pc_r1": "c15e68a6063f51057e83f77febecff8936722b16589dec3b7ac4136f5a414843",
-    "dev+pc_r2": "455c2d0dd72477b4121ade1a9349d58b85cee4bf256e9783396fa27d6da368f9",
-    "dev+local": "55862eb0721beea16124a7e3807951b01b171d3f8f2f5afe7bf0cf60e0060799",
-    "linux-h200+bare": "7409ad32a62ecbc7b718cb547f7437a16f090052bd3aa783970210e56f35b70b",
-    "linux-h200+arm412": "fc8980db029bfe3aaeb210bf7fa1177eae0d894ec1c4ddbfefc4d977fe09673e",
+    "dev+bare": "e59e140daf51f3effb4f04f78fe712d54936e8a850f2a34eacc450062736b849",
+    "dev+arm412": "06451c43236a9646442f321b550161962c5e99f97d1b60108ee408072c205387",
+    "dev+base439": "8bc1ebe55f58bf3cbf97289004cc73094542258b29e70b7c7096c10a3e86e5d6",
+    "dev+pc_r1": "b58827ad840f69d5583caa9b3ecd00e9e85a7e0a93ac93d224796501b8f48789",
+    "dev+pc_r2": "8618db306b43d009633b845a3a13aaa92af1e368e1250a32df14a0975d38a84d",
+    "dev+local": "64083ca2d56019edc6be80ac89372ab1b695f8e42a22445ac2ecd12798fc57c3",
+    "linux-h200+bare": "ac61d337efc7b36253d6f24d43d3d2028b05aa675dc9dc46fd8d2c1ec22d0c9d",
+    "linux-h200+arm412": "6d5c7ea2779d0b2eb4aabdc02c8a26074ff5d558ab3535d56d0d02c2b0a40ccc",
 }
 
 
@@ -620,6 +623,12 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     pipeline = payload.get("generation_pipeline")
     if pipeline is not None:
         del pipeline["output_size"]
+        # R3-REFVERIFY-V02: the required template_id is the only other key (decision 315).
+        del pipeline["retrieval"]["reference_verification"]["template_id"]
+        # R3-REFVERIFY-B (decisions 454, 477): the required provider_id and max_refills_per_concept
+        # are the only other keys; dropping both reproduces the pre-change pin exactly.
+        del pipeline["retrieval"]["reference_verification"]["provider_id"]
+        del pipeline["retrieval"]["reference_verification"]["max_refills_per_concept"]
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.
