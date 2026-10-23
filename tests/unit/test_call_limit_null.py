@@ -1234,14 +1234,18 @@ STACKS: dict[str, Callable[[], Any]] = {
 # stack, no removed or changed key; deleting them reproduces the previous pins (8d224dd9 412,
 # 61c985ea 429, 271af17a 439, a7e0e721 451, 95cc5922 claude-escalation, 8606cc76 dev,
 # 811f9ec2 linux-h200).
+# Decision 476 (R3-RESIDUAL-P3 attempt 3): every stack moved by exactly one key,
+# ``execution.max_extra_vlm_calls`` 1 -> 3 (the deployment cap default). Proof: replacing that
+# one value 3 -> 1 in each dump reproduces the previous pins (75cb9d66 412, f616cd50 429,
+# 5c4d4f04 439, 42c8da51 451, 951a263e claude-escalation, fce80b5b dev, d690e8d2 linux-h200).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "75cb9d667b98065c18e37f243295ea14c87352640c238c3918da7c6e6e54670c",
-    "429": "f616cd50a9884d600c4a0713efda0a81294e843b6e0d690ba062535e62e0ef44",
-    "439": "5c4d4f04a6bcb400223d5eee152b95d1bc8db57a96a8d7df21a7070cc386d54e",
-    "451": "42c8da51c504b26d6947e33a34ab3992d22a2a85c3407980ad972076b15e7e74",
-    "claude-escalation": "951a263eda34d6b28bac44f88618a4f3c760afbd67d6f24f88a2c7c2f7eb3090",
-    "dev": "fce80b5b760d72540e4933f2a7290f3f295a8eb8d653d67a69b1d850458fe1ac",
-    "linux-h200": "d690e8d222f7fc8e8c616d464b2f4bbc31339ba03ce1a1d5d31350857a7c8c9b",
+    "412": "5d5fefbfa1a858c6e6f4411690791b1212207684496a727374535f4ca183a13d",
+    "429": "90f9dde867400f1a30a77871d049fc18a0ada24c50615100dbb2d6871fa0c42c",
+    "439": "33fc35c03c435c85b327bd71efadf9b7b1c63947017e5a0220c29e23194a3a7d",
+    "451": "af6068ea051e26025a2a8f3172867df1f28938b0fe27e2afcc65fad10d46b87d",
+    "claude-escalation": "e7f851d1c75b564311869422014b78c9610b87eb7a910597cea260b88f6892a3",
+    "dev": "60ffc5b7efd0eb64ae36ee222d6c4dbd8beb3127b34786782898cbb32a1f3756",
+    "linux-h200": "d0294226132019cdc9e5df9bef3147292c5598517046e6b6fba2f0f7875afd03",
 }
 
 

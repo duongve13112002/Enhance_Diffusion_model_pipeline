@@ -330,7 +330,7 @@ execution:
   max_gpu_workers: 1
   max_concurrent_requests: 1
   max_edit_rounds: 1
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false

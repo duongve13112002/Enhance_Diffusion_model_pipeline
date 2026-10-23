@@ -25,8 +25,10 @@ from image_correction.audit_plan import (
     Recommendation,
 )
 from image_correction.contracts import (
+    EXTRA_VLM_CALLS_UNRESOLVED,
     CorrectionPolicy,
     CorrectionRequest,
+    ExtraVlmCallsUnresolvedError,
     RegistryId,
     Sha256Digest,
 )
@@ -229,6 +231,15 @@ class AuditExecution:
     observation: tuple[ObservationVerdict, ...] | None = None
 
 
+def _policy_limit(policy: CorrectionPolicy) -> int | None:
+    """The admitted call limit; an unresolved policy refuses instead of passing as unlimited."""
+
+    try:
+        return policy.extra_vlm_calls_limit()
+    except ExtraVlmCallsUnresolvedError:
+        raise AuditExecutionError(EXTRA_VLM_CALLS_UNRESOLVED) from None
+
+
 def _repair_budget(policy: CorrectionPolicy) -> int:
     """The ``extra_call_budget`` of a client call: the policy limit, or 1 when it is unlimited.
 
@@ -236,7 +247,7 @@ def _repair_budget(policy: CorrectionPolicy) -> int:
     is at least one, so an unlimited limit admits that one repair; the call is still counted.
     """
 
-    limit = policy.max_extra_vlm_calls
+    limit = _policy_limit(policy)
     return 1 if limit is None else limit
 
 
@@ -393,6 +404,8 @@ class QwenAuditService:
         ):
             raise AuditExecutionError("observation-audit-requires-ledger")
         request = invocation.request
+        # An unresolved call limit refuses here, before the first Qwen call.
+        _policy_limit(request.policy)
         context = invocation.validation_context()
         if self._editor_placed:
             # The configured mode is the only grant of ``editor_placed`` regions.
@@ -468,7 +481,7 @@ class QwenAuditService:
                                 responses=responses,
                                 prompt=prompt,
                                 started=started,
-                                extra_call_budget=request.policy.max_extra_vlm_calls,
+                                extra_call_budget=_policy_limit(request.policy),
                             )
                     else:
                         placements = None
@@ -754,7 +767,10 @@ class QwenAuditService:
             return CountSelectionOutcome(None, "count_removal_deadline_exceeded"), None
         request = invocation.request
         # The request policy may lower, never raise, the configured repair.
-        repairs = request.policy.cap_extra_vlm_calls(limits.max_schema_repairs)
+        limit = _policy_limit(request.policy)
+        repairs = (
+            limits.max_schema_repairs if limit is None else min(limits.max_schema_repairs, limit)
+        )
         timeout = min(limits.request_timeout_seconds, deadline_seconds / (1 + repairs))
         prompt, schema = render_selection_prompt(task, invocation.source_image.manifest)
         namespace = f"count-removal-{uuid4().hex}"

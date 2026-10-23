@@ -561,15 +561,19 @@ POST_R1_DIGESTS = {
 # the required ``generation_pipeline.output_size`` block; the test removes it too before it
 # compares with POST_R1_DIGESTS (all eight reproduce, so the block is the only other key). The
 # digests before the merge were dev+bare 69fbea98..., linux-h200+bare b8cd5776....
+# Decision 476 (R3-RESIDUAL-P3 attempt 3): the digests below carry ``execution.max_extra_vlm_calls``
+# 3 (it was 1) in both profiles and nothing else; the test sets it back to 1 before it compares
+# with POST_R1_DIGESTS (all eight reproduce, so that key is the only cause). The digests before
+# the change were dev+bare 52a50006..., linux-h200+bare 7409ad32....
 MERGED_DIGESTS = {
-    "dev+bare": "52a5000691f1eb0919d3cf1a4836df81c55ee814ccdd7b3d62af51a84ba44b8d",
-    "dev+arm412": "cbb1e36774211aee9a4d2a5cdff68188ba74a31f62e3bb7e213d3c27a36f6284",
-    "dev+base439": "3ed6a6cb090e7935312a20cfc79a9b62975d332c21843a558b67b25447143929",
-    "dev+pc_r1": "c15e68a6063f51057e83f77febecff8936722b16589dec3b7ac4136f5a414843",
-    "dev+pc_r2": "455c2d0dd72477b4121ade1a9349d58b85cee4bf256e9783396fa27d6da368f9",
-    "dev+local": "55862eb0721beea16124a7e3807951b01b171d3f8f2f5afe7bf0cf60e0060799",
-    "linux-h200+bare": "7409ad32a62ecbc7b718cb547f7437a16f090052bd3aa783970210e56f35b70b",
-    "linux-h200+arm412": "fc8980db029bfe3aaeb210bf7fa1177eae0d894ec1c4ddbfefc4d977fe09673e",
+    "dev+bare": "284a8a979fe7ff39c02f6978d8478786f24c58b65498b11ea04bd253a142be9c",
+    "dev+arm412": "c7df0150846b2934ed539d270940138102ba9fc27879da44d1f4d2a7e0fbbd43",
+    "dev+base439": "303f4edc9896af9cb85e3cb114b60d5fb1b15cd42e44e8b4fee83df232f720a1",
+    "dev+pc_r1": "2d85e3c83225f1f558c60bd3ed0f0d6bbd3fa37f34ea1852342aa7d8d9c4172b",
+    "dev+pc_r2": "6a232cfbe0b101f3294c1c670157526a2259ea24abc335f4781fe35e0628365c",
+    "dev+local": "8ae11e61a7706530d46eb74766202c63a8a2f9a42866e797ff250a9c51c0baad",
+    "linux-h200+bare": "5c8baa695001e615148817f65562907f9cf123e17348639a0b3bc7a39b659538",
+    "linux-h200+arm412": "3af106f2dbc6d6f98f187b54ff73d6657ce2cd37e766555d12ebaf4d074a897c",
 }
 
 
@@ -620,6 +624,9 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     pipeline = payload.get("generation_pipeline")
     if pipeline is not None:
         del pipeline["output_size"]
+    # Decision 476: the deployment cap 3 (was 1) is the only other key.
+    assert payload["execution"]["max_extra_vlm_calls"] == 3
+    payload["execution"]["max_extra_vlm_calls"] = 1
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

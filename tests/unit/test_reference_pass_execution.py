@@ -894,13 +894,38 @@ def test_an_unlimited_policy_records_the_marker_and_still_spends_calls(
     )
     judge = ScriptedJudge(default="mismatch", fail=failed_calls)
     harness = Harness(tmp_path, ledger, settings=references, judge=judge)
-    request = _request(policy=CorrectionPolicy(max_extra_vlm_calls=None))
+    request = _request(policy=CorrectionPolicy(extra_vlm_calls_unlimited=True))
     evidence = _run(harness, ledger, original, _source(tmp_path), request=request).evidence
     # Decision 457: no remainder exists, so the marker is bound; the audit still ran, counted.
     assert judge.calls
     assert evidence.execution_extra_vlm_calls_remaining is None
     assert evidence.execution_extra_vlm_calls_unlimited is True
     assert evidence.audit_calls == len(evidence.audit_response_sha256s)
+
+
+def test_an_unresolved_policy_is_refused_by_the_stage_and_never_audits(tmp_path: Any) -> None:
+    from image_correction.contracts import EXTRA_VLM_CALLS_UNRESOLVED, CorrectionPolicy
+    from tests.unit.auto_reference_doubles import ScriptedJudge
+    from tests.unit.test_auto_reference_stage import Harness, _ledger, _request, _run, _source
+
+    original, ledger = _ledger()
+    references = _references(
+        multipass={
+            "enabled": True,
+            "max_passes": 2,
+            "object_overflow_policy": "refuse",
+            "pass_timeout_seconds": 1.0,
+        }
+    )
+    judge = ScriptedJudge(default="mismatch")
+    harness = Harness(tmp_path, ledger, settings=references, judge=judge)
+    request = _request(policy=CorrectionPolicy())
+    evidence = _run(harness, ledger, original, _source(tmp_path), request=request).evidence
+    # No optional call, and no remainder or marker: the pass execution then refuses it too.
+    assert not judge.calls
+    assert evidence.retrieval_failure == EXTRA_VLM_CALLS_UNRESOLVED
+    assert evidence.execution_extra_vlm_calls_remaining is None
+    assert evidence.execution_extra_vlm_calls_unlimited is False
 
 
 def test_whole_reference_hash_tamper_fails_closed(monkeypatch: Any) -> None:

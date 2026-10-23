@@ -6,7 +6,7 @@ import hashlib
 import re
 from collections.abc import Mapping
 from pathlib import PurePosixPath
-from typing import Annotated, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -99,6 +99,15 @@ class ContractModel(BaseModel):
     )
 
 
+# Closed reason code of a consumer reached with a policy whose VLM-call limit admission never
+# resolved (decision 457: unresolved is not unlimited).
+EXTRA_VLM_CALLS_UNRESOLVED: Final = "extra_vlm_calls_unresolved"
+
+
+class ExtraVlmCallsUnresolvedError(ValueError):
+    """The request policy's optional-VLM-call limit was not resolved at admission."""
+
+
 class ImageSize(ContractModel):
     """Canonical, EXIF-normalized image dimensions in pixels."""
 
@@ -131,9 +140,14 @@ class CorrectionPolicy(ContractModel):
     max_reference_images: StrictInt | None = Field(default=None, ge=0)
     # Optional VLM calls (query/resolve/placement/schema repair) this request allows (decision
     # 457). None follows the deployment cap ``execution.max_extra_vlm_calls``; admission
-    # resolves it to that cap, where None again means unlimited (calls are still counted), and a
-    # request value above a finite cap is refused.
+    # resolves it to that cap: an integer, or, for an explicit ``None`` cap, the separate
+    # ``extra_vlm_calls_unlimited`` flag (calls are still counted). A request value above a
+    # finite cap is refused.
     max_extra_vlm_calls: StrictInt | None = Field(default=None, ge=0)
+    # Set only by admission, from an explicit ``None`` deployment cap. An unresolved policy
+    # (``max_extra_vlm_calls`` None, flag false) is never treated as unlimited: every consumer
+    # refuses it with ``EXTRA_VLM_CALLS_UNRESOLVED``. Omitted from the wire form when false.
+    extra_vlm_calls_unlimited: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def refuse_pixel_integrity_bypass(self) -> Self:
@@ -141,14 +155,32 @@ class CorrectionPolicy(ContractModel):
             raise ValueError("reference pasting and generated-region reinsertion are never allowed")
         return self
 
+    @model_validator(mode="after")
+    def refuse_unlimited_with_a_count(self) -> Self:
+        if self.extra_vlm_calls_unlimited and self.max_extra_vlm_calls is not None:
+            raise ValueError("extra_vlm_calls_unlimited excludes max_extra_vlm_calls")
+        return self
+
+    def extra_vlm_calls_limit(self) -> int | None:
+        """The admitted optional-VLM-call limit: a count, or ``None`` for an explicit unlimited.
+
+        Raises ``ExtraVlmCallsUnresolvedError`` for a policy admission has not resolved, so an
+        unresolved value can never pass as unlimited (decision 457).
+        """
+
+        if self.extra_vlm_calls_unlimited:
+            return None
+        if self.max_extra_vlm_calls is None:
+            raise ExtraVlmCallsUnresolvedError(EXTRA_VLM_CALLS_UNRESOLVED)
+        return self.max_extra_vlm_calls
+
     def extra_vlm_calls_left(self, spent: int = 0) -> int | None:
         """Optional VLM calls left after ``spent``; ``None`` when the admitted limit is unlimited.
 
-        Admission resolves ``max_extra_vlm_calls`` to the deployment cap, where ``None`` means
-        no limit (decision 457). The calls are still counted: ``spent`` always grows.
+        The calls are still counted: ``spent`` always grows. Refuses an unresolved policy.
         """
 
-        return remaining(spent, self.max_extra_vlm_calls)
+        return remaining(spent, self.extra_vlm_calls_limit())
 
     def cap_extra_vlm_calls(self, configured: int, spent: int = 0) -> int:
         """A configured per-stage count, narrowed (never raised) by the calls left."""

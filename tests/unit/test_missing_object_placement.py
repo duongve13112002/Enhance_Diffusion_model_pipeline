@@ -228,15 +228,13 @@ def verdicts(*pairs: tuple[RequirementStatus, ObservationType]) -> tuple[Observa
 
 
 def approved(**changes: Any) -> CorrectionPolicy:
-    return CorrectionPolicy.model_validate(
-        {
-            "allow_global_edit": True,
-            "placement_approval": "approved_scope",
-            "preservation_mode": "semantic",
-            "max_extra_vlm_calls": 1,
-            **changes,
-        }
-    )
+    values: dict[str, Any] = {
+        "allow_global_edit": True,
+        "placement_approval": "approved_scope",
+        "preservation_mode": "semantic",
+        "max_extra_vlm_calls": None if changes.get("extra_vlm_calls_unlimited") else 1,
+    }
+    return CorrectionPolicy.model_validate({**values, **changes})
 
 
 def add(target: str, instruction: str = "Add the missing object.") -> EditProposal:
@@ -2267,9 +2265,13 @@ def test_no_repair_budget_routes_a_broken_reply_to_review(
     assert len(execution.raw_response_artifacts) == 3
 
 
-@pytest.mark.parametrize("policy_calls", [1, None])
+@pytest.mark.parametrize(
+    "policy_calls",
+    [{"max_extra_vlm_calls": 1}, {"extra_vlm_calls_unlimited": True}],
+    ids=["one", "unlimited"],
+)
 def test_failed_repair_routes_to_review_and_keeps_both_replies(
-    project_tmp: Path, policy_calls: int | None
+    project_tmp: Path, policy_calls: dict[str, Any]
 ) -> None:
     # None is an unlimited policy (decision 457): the configured repair is spent and counted.
     broken = cat_reply()
@@ -2278,12 +2280,26 @@ def test_failed_repair_routes_to_review_and_keeps_both_replies(
         [*_scripted_cat_calls(), json.dumps(broken), _repair_envelope(broken)]
     )
     execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
-        _invocation(project_tmp, reviewed(max_extra_vlm_calls=policy_calls))
+        _invocation(project_tmp, reviewed(**policy_calls))
     )
 
     assert len(transport.calls) == 4
     assert execution.review_reason_codes == (PlacementCode.RESPONSE_INVALID.value,)
     assert len(execution.raw_response_artifacts) == 4
+
+
+def test_an_unresolved_call_limit_refuses_the_audit_before_any_call(
+    project_tmp: Path,
+) -> None:
+    # Decision 457: a policy admission never resolved is not "unlimited"; no Qwen call is made.
+    transport = ScriptedTransport(_scripted_cat_calls())
+    with pytest.raises(AuditExecutionError) as caught:
+        _service(project_tmp, transport, LIMITS).audit(
+            _invocation(project_tmp, reviewed(max_extra_vlm_calls=None))
+        )
+
+    assert caught.value.code == "extra_vlm_calls_unresolved"
+    assert not transport.calls
 
 
 def _bench_and_cat_calls() -> tuple[list[str], dict[str, Any]]:

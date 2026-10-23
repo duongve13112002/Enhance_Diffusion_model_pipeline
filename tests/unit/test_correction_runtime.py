@@ -1205,6 +1205,8 @@ def test_unset_request_vlm_calls_follow_the_deployment_cap(
     planning = _submit_with_extra_calls(runtime, png_bytes(), requested, "extra-calls")
     assert planning.policy.max_extra_vlm_calls == expected
     assert planning.policy.extra_vlm_calls_left() == expected
+    # The explicit unlimited flag is set only by an explicit None cap and an unset request.
+    assert planning.policy.extra_vlm_calls_unlimited is (deployment is None and requested is None)
     stored = runtime.store.get_job(planning.request_id)
     assert stored is not None
 
@@ -1228,6 +1230,8 @@ def test_an_unlimited_deployment_cap_admits_and_still_counts(project_tmp: Path) 
 
     # No limit is stored and none is substituted: the remainder is None however much was spent.
     assert policy.max_extra_vlm_calls is None
+    assert policy.extra_vlm_calls_unlimited is True
+    assert policy.extra_vlm_calls_limit() is None
     assert [policy.extra_vlm_calls_left(spent) for spent in (0, 1, 10**9)] == [None] * 3
     # A configured per-stage count is neither narrowed nor raised, and the spend is still passed.
     assert policy.cap_extra_vlm_calls(2, spent=50) == 2
@@ -1244,12 +1248,59 @@ def test_a_finite_deployment_cap_refuses_a_request_that_asks_for_unlimited(
     project_tmp: Path,
 ) -> None:
     runtime = composed_runtime(project_tmp, max_extra_vlm_calls=3)
-    baseline = request(png_bytes())
-    policy = baseline.policy.model_copy(update={"max_extra_vlm_calls": None})
-    # Admission resolves the unset value to the cap, so the unlimited form can only arrive from
-    # an unlimited deployment; the guard itself still refuses it when it is reached directly.
+    source = png_bytes()
+    baseline = request(source)
+    policy = baseline.policy.model_copy(update={"extra_vlm_calls_unlimited": True})
+    asking = baseline.model_copy(update={"policy": policy})
+    # The flag belongs to admission: a client cannot set it to dodge a finite cap, at the door
+    # or when the guard is reached directly.
     with pytest.raises(CorrectionRuntimeError, match="unlimited requested, deployment allows 3"):
-        runtime._validate_request_policy(baseline.model_copy(update={"policy": policy}))
+        runtime.submit(
+            asking,
+            actor_id="actor-1",
+            source_bytes=source,
+            source_media_type="image/png",
+            reference_bundle=None,
+            idempotency_key="extra-calls-flag",
+            evaluated_at=datetime.now(UTC),
+        )
+    with pytest.raises(CorrectionRuntimeError, match="unlimited requested, deployment allows 3"):
+        runtime._validate_request_policy(asking)
+
+
+@pytest.mark.parametrize("deployment", [3, None])
+def test_an_unresolved_policy_is_refused_never_read_as_unlimited(
+    project_tmp: Path, deployment: int | None
+) -> None:
+    from image_correction.contracts import EXTRA_VLM_CALLS_UNRESOLVED, ExtraVlmCallsUnresolvedError
+
+    unresolved = CorrectionPolicy()
+    assert unresolved.max_extra_vlm_calls is None and not unresolved.extra_vlm_calls_unlimited
+    for call in (
+        lambda: unresolved.extra_vlm_calls_limit(),
+        lambda: unresolved.extra_vlm_calls_left(),
+        lambda: unresolved.extra_vlm_calls_left(5),
+        lambda: unresolved.cap_extra_vlm_calls(2),
+    ):
+        with pytest.raises(ExtraVlmCallsUnresolvedError, match=EXTRA_VLM_CALLS_UNRESOLVED):
+            call()
+    runtime = composed_runtime(project_tmp, max_extra_vlm_calls=deployment)
+    baseline = request(png_bytes())
+    with pytest.raises(CorrectionRuntimeError, match=EXTRA_VLM_CALLS_UNRESOLVED):
+        runtime._validate_request_policy(baseline.model_copy(update={"policy": unresolved}))
+
+
+def test_the_unlimited_flag_excludes_a_count_and_is_omitted_when_false() -> None:
+    with pytest.raises(ValueError, match="excludes max_extra_vlm_calls"):
+        CorrectionPolicy(max_extra_vlm_calls=2, extra_vlm_calls_unlimited=True)
+    assert "extra_vlm_calls_unlimited" not in CorrectionPolicy(max_extra_vlm_calls=2).model_dump(
+        mode="json"
+    )
+    flagged = CorrectionPolicy(extra_vlm_calls_unlimited=True)
+    assert flagged.model_dump(mode="json")["extra_vlm_calls_unlimited"] is True
+    assert flagged.extra_vlm_calls_limit() is None
+    with pytest.raises(ValueError, match="extra_vlm_calls_unlimited"):
+        CorrectionPolicy.model_validate({"extra_vlm_calls_unlimited": 1})
 
 
 def test_the_deployment_cap_is_a_required_profile_value() -> None:

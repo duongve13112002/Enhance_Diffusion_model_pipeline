@@ -444,7 +444,9 @@ def test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses(
     if unlimited_cap:
         from image_correction.support_assembly import policy_sha256
 
-        policy = support.policy.model_copy(update={"max_extra_vlm_calls": None})
+        policy = support.policy.model_copy(
+            update={"max_extra_vlm_calls": None, "extra_vlm_calls_unlimited": True}
+        )
         support = replace(
             support,
             policy=policy,
@@ -511,6 +513,18 @@ def test_the_unlimited_marker_is_omitted_unless_set_and_excludes_a_remainder() -
                 "execution_extra_vlm_calls_remaining": 1,
             }
         )
+
+
+def test_the_pass_execution_refuses_an_unresolved_policy_with_the_closed_code(
+    monkeypatch: Any,
+) -> None:
+    from image_correction.contracts import EXTRA_VLM_CALLS_UNRESOLVED
+
+    support = support_request()
+    unresolved = support.policy.model_copy(update={"max_extra_vlm_calls": None})
+    support = replace(support, policy=unresolved)
+    result, editor, *_ = execute(monkeypatch, support_override=support)
+    assert result.reason_codes == (EXTRA_VLM_CALLS_UNRESOLVED,) and not editor.requests
 
 
 @pytest.mark.parametrize("reverse", [False, True])

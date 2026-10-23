@@ -1065,7 +1065,7 @@ execution:
   max_concurrent_requests: 16
   # Decision 282c: same-editor edit rounds maximum (edit, verify, re-edit the missing part).
   max_edit_rounds: 2
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
