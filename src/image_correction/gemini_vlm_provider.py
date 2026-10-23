@@ -40,7 +40,6 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Final, Protocol, TypeVar, cast
 
-from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
@@ -48,6 +47,7 @@ from httpx import NetworkError, TimeoutException
 
 from image_correction.claude_escalation import escalation_call_id
 from image_correction.concept_selection_schema import CLOUD_NOT_ALLOWED, JOB_NOT_REGISTERED
+from image_correction.gemini_client_pin import GEMINI_API_ORIGIN, pinned_gemini_client
 from image_correction.gemini_flash_lite_planner import _project_provider_json_schema
 from image_correction.gemini_vlm_ledger import (
     GeminiVlmBudgetExhaustedError,
@@ -91,9 +91,6 @@ _LOGGER = logging.getLogger(__name__)
 # Artifact-bound: the SDK revision this adapter was verified against (types, errors, call surface).
 GEMINI_VLM_SDK_VERSION: Final = "2.23.0"
 GEMINI_VLM_RUNTIME_REVISION: Final = f"google-genai-{GEMINI_VLM_SDK_VERSION}"
-# Safety-bound (data boundary): the one origin a key or an image may be sent to. It is passed to the
-# SDK explicitly because the SDK otherwise lets ``GOOGLE_GEMINI_BASE_URL`` redirect the request.
-GEMINI_API_ORIGIN: Final = "https://generativelanguage.googleapis.com/"
 # Protocol-bound: image types the inline request accepts here (the planner's list).
 _IMAGE_MEDIA_TYPES: Final = frozenset({"image/png", "image/jpeg", "image/webp"})
 # Protocol-bound: finish reasons that are a safety stop (not a defective reply).
@@ -232,12 +229,10 @@ class GeminiClientFactory(Protocol):
 
 
 def official_gemini_client(*, api_key: str, http_options: types.HttpOptions) -> _GeminiClient:
-    """The SDK client of one call. The Gemini Developer API is chosen explicitly (never from the
-    ``GOOGLE_GENAI_USE_*`` environment) and the key is the one argument."""
+    """The SDK client of one call, from the project's one pinned construction
+    (``gemini_client_pin``): the Gemini Developer API, the Google origin, no redirects."""
 
-    return cast(
-        _GeminiClient, genai.Client(api_key=api_key, vertexai=False, http_options=http_options)
-    )
+    return cast(_GeminiClient, pinned_gemini_client(api_key=api_key, http_options=http_options))
 
 
 def require_sdk_version() -> None:

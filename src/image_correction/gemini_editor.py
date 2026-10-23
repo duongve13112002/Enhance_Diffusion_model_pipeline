@@ -62,6 +62,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallReservation,
     GeminiCallRole,
 )
+from image_correction.gemini_client_pin import pinned_gemini_client
 from image_correction.gemini_models import (
     GEMINI_REVIEWED_MODELS,
     GeminiModelKind,
@@ -179,7 +180,7 @@ class GeminiEditorPreflight:
             raise TypeError("settings must be GeminiEditorSettings")
         self._settings = settings
         self._secret_loader = secret_loader
-        self._client_factory = client_factory or cast(GeminiClientFactory, genai.Client)
+        self._client_factory = client_factory or cast(GeminiClientFactory, pinned_gemini_client)
 
     def _new_client(self, api_key: str) -> _GeminiClient:
         return self._client_factory(

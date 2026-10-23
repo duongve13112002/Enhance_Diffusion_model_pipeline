@@ -165,6 +165,7 @@ from .vlm_identity import (
 from .vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 from .vlm_provider_ids import (
     PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
     PROVIDER_LOCAL,
     UNKNOWN_ATTESTER_CODE,
     attesting_provider_ids,
@@ -8132,11 +8133,13 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
 
     ``label`` names the evidence class written to the job record and the report and must equal the
     class of ``provider_id`` (``experimental_claude_route_a`` for ``claude``,
-    ``experimental_local_route_a`` for ``local``); the arm is a labelled arm and is never Qwen
-    2B evidence. ``provider_id``, ``model_id``, ``arm_role``
-    and ``window_key`` must equal the Claude profile's escalation model, the arm role of the
-    stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
-    (``RuntimeSettings.validate_claude_boundary``). ``max_calls_per_job`` bounds the route-A calls
+    ``experimental_local_route_a`` for ``local``, ``experimental_gemini_route_a`` for ``gemini``);
+    the arm is a labelled arm and is never Qwen 2B evidence. For ``claude``, ``provider_id``,
+    ``model_id``, ``arm_role`` and ``window_key`` must equal the Claude profile's escalation model,
+    the arm role of the stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
+    (``RuntimeSettings.validate_claude_boundary``); for ``gemini`` they must equal the profile's
+    ``gemini_vlm`` model, the stage ``concept_select`` and its ``window.authorizing_decision``
+    (``RuntimeSettings._validate_gemini_selection``). ``max_calls_per_job`` bounds the route-A calls
     of one job (the ledger enforces it again as a role cap). ``max_pool_candidates`` is the
     largest pool the stage accepts; ``stage_seconds`` bounds the whole stage per job, and
     ``call_timeout_seconds`` / ``pool_timeout_seconds`` one Claude call / one pool request.
@@ -8226,21 +8229,19 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
         from image_correction.concept_selection_schema import (
             CONTEXT_MODES,
             CONTEXT_NONE,
-            EVIDENCE_CLASS,
-            EVIDENCE_CLASS_LOCAL,
+            GEMINI_CONCEPT_STAGE,
             LOCAL_VLM_STAGES,
             MISSING_CONTEXT_POLICIES,
             ORDER_POLICIES,
             PROVIDERS,
+            evidence_class_of,
         )
 
         if self.provider_id not in PROVIDERS:
             raise ValueError(f"generation concept_selection.provider_id must be one of {PROVIDERS}")
         # The label is the evidence class of the provider, so a local block can never carry the
         # metered arm's label (or the reverse) into a job record or a report.
-        evidence_class = (
-            EVIDENCE_CLASS if self.provider_id == PROVIDER_CLAUDE else EVIDENCE_CLASS_LOCAL
-        )
+        evidence_class = evidence_class_of(self.provider_id)
         if self.label != evidence_class:
             raise ValueError(
                 f"generation concept_selection.label must be {evidence_class} for provider "
@@ -8266,6 +8267,17 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             raise ValueError(
                 "generation concept_selection with provider local needs vlm_stage "
                 f"(one of {LOCAL_VLM_STAGES}) and arm_role and window_key null"
+            )
+        elif self.provider_id == PROVIDER_GEMINI and (
+            self.arm_role != GEMINI_CONCEPT_STAGE
+            or self.window_key is None
+            or self.vlm_stage is not None
+        ):
+            # Decisions 454/456: the window is the profile's ``gemini_vlm.window`` (checked against
+            # it in ``RuntimeSettings``); the stage the call books under is the fixed route-A one.
+            raise ValueError(
+                "generation concept_selection with provider gemini needs arm_role "
+                f"{GEMINI_CONCEPT_STAGE}, a window_key and vlm_stage null"
             )
         try:
             prompt, _ = resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
@@ -10446,6 +10458,8 @@ class RuntimeSettings(FrozenConfigModel):
         selection = None if pipeline is None else pipeline.retrieval.concept_selection
         if selection is None:
             return self
+        if selection.provider_id == PROVIDER_GEMINI:
+            return self._validate_gemini_selection(selection)
         if selection.provider_id != CLAUDE_PROVIDER_ID:
             return self._validate_vlm_role_selection(selection)
         claude = self.claude
@@ -10492,6 +10506,46 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "claude.escalation.budget.max_calls_per_job cannot hold the merged call, its "
                 "repair and generation concept_selection.max_calls_per_job"
+            )
+        return self
+
+    def _validate_gemini_selection(
+        self, selection: GenerationConceptSelectionSettings
+    ) -> RuntimeSettings:
+        """Decisions 454/456: a ``gemini`` route A is served by the profile's own ``gemini_vlm``.
+
+        Its calls book into that block's window and ledger, so the block must be enabled for this
+        stage and every identity value of the route-A block must equal the block's (no value is
+        read from two places); the per-job cap cannot exceed the block's.
+        """
+
+        from image_correction.concept_selection_schema import GEMINI_CONCEPT_STAGE
+
+        block = self.gemini_vlm
+        if block is None or not block.enabled or GEMINI_CONCEPT_STAGE not in block.stages:
+            raise ValueError(
+                "generation concept_selection with provider gemini needs an enabled gemini_vlm "
+                f"that lists the stage {GEMINI_CONCEPT_STAGE}"
+            )
+        if self.policy.allow_cloud is not True:
+            raise ValueError("generation concept_selection requires policy.allow_cloud")
+        if self.merged_vlm is None or self.merged_vlm.mode != "on":
+            raise ValueError(
+                "generation concept_selection requires merged_vlm.mode on (its excluded verdict "
+                "vetoes a pick)"
+            )
+        if (
+            selection.model_id != block.model
+            or selection.window_key != block.window.authorizing_decision
+        ):
+            raise ValueError(
+                "generation concept_selection model_id and window_key must equal gemini_vlm.model "
+                "and gemini_vlm.window.authorizing_decision"
+            )
+        if not fits_within(selection.max_calls_per_job, block.max_calls_per_job):
+            raise ValueError(
+                "gemini_vlm.max_calls_per_job cannot hold generation "
+                "concept_selection.max_calls_per_job"
             )
         return self
 

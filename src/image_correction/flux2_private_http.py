@@ -392,6 +392,7 @@ IMPLEMENTATION_FILES = (
     "correction_runtime.py",
     "evaluation_replay.py",
     "gemini_call_ledger.py",
+    "gemini_client_pin.py",
     "gemini_flash_lite_planner.py",
     "gemini_models.py",
     "gemini_requirement_provider.py",

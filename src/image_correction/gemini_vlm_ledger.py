@@ -434,7 +434,8 @@ class GeminiVlmCallLedger:
                 (job_id, job_mode, original_sha256),
             ).fetchone()
             if clash is not None:
-                raise GeminiVlmLedgerError()
+                # The id belongs to another registered job: this job is not admitted under it.
+                raise GeminiVlmUnregisteredJobError()
             window_limit = self._windows.admit(connection, self._admission, now, self._instance_id)
             spend = ",".join("?" for _ in _SPEND_STATES)
             held = ",".join("?" for _ in _ERROR_HELD_STATES)

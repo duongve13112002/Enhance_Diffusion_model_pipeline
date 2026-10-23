@@ -33,7 +33,6 @@ from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
 import yaml
-from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
@@ -55,6 +54,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallReservation,
     GeminiCallRole,
 )
+from image_correction.gemini_client_pin import pinned_gemini_client
 from image_correction.gemini_flash_lite_planner import GEMINI_PLANNER_RUNTIME_REVISION
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
@@ -1086,7 +1086,7 @@ class GeminiDiagnosticStageClient:
         self._ledger = ledger
         self._secret_loader = secret_loader
         self._evidence = evidence
-        self._client_factory = client_factory or cast(GeminiClientFactory, genai.Client)
+        self._client_factory = client_factory or cast(GeminiClientFactory, pinned_gemini_client)
 
     def __repr__(self) -> str:
         return (

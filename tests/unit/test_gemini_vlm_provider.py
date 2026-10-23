@@ -41,7 +41,6 @@ from image_correction.gemini_vlm_provider import (
     IMAGE_UNFIT,
     IMAGES_NOT_ALLOWED,
     JOB_NOT_ADMITTED,
-    LEDGER_UNAVAILABLE,
     PROVIDER_NOT_ENABLED,
     REQUEST_INVALID,
     SCHEMA_UNSUPPORTED,
@@ -475,7 +474,8 @@ def test_the_ledger_refuses_a_job_that_is_not_the_one_admitted_for_that_job_id(
             seen=ReplyCapture(),
         )
 
-    with pytest.raises(ProviderSetupError, match=LEDGER_UNAVAILABLE):
+    # Decision 475 ruling: the id of another registered job is "not admitted", not a ledger error.
+    with pytest.raises(ProviderSetupError, match=JOB_NOT_ADMITTED):
         asyncio.run(second())
     assert rig.states() == ["succeeded"] and len(rig.calls) == 1
 

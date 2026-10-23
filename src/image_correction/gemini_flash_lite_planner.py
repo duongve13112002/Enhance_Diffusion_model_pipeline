@@ -14,7 +14,6 @@ import re
 from contextlib import suppress
 from typing import Any, Literal, Protocol, cast
 
-from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
@@ -29,6 +28,7 @@ from pydantic import (
     field_validator,
 )
 
+from image_correction.gemini_client_pin import pinned_gemini_client
 from image_correction.gemini_models import (
     GEMINI_REVIEWED_MODELS,
     GeminiModelKind,
@@ -179,7 +179,7 @@ class GeminiFlashLitePlannerProvider:
         self._position = position
         self._secret_loader = secret_loader
         self.descriptor = descriptor
-        self._client_factory = client_factory or cast(GeminiClientFactory, genai.Client)
+        self._client_factory = client_factory or cast(GeminiClientFactory, pinned_gemini_client)
 
     def __repr__(self) -> str:
         return (

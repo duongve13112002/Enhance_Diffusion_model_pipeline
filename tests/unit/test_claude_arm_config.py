@@ -221,6 +221,30 @@ def _settings(
             enabled=diagnostic, provider="gemini_developer_api", model="gemini-x"
         ),
         placement_planning=SimpleNamespace(enabled=placement),
+        generation_pipeline=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "extra"),
+    [("gemini", [("concept_select", "gemini", "gemini-x")]), ("claude", []), ("local", [])],
+)
+def test_only_a_gemini_route_a_adds_a_role_row(provider_id: str, extra: list[Any]) -> None:
+    from types import SimpleNamespace
+
+    settings = _settings()
+    selection = SimpleNamespace(provider_id=provider_id, model_id="gemini-x")
+    settings.generation_pipeline = SimpleNamespace(
+        retrieval=SimpleNamespace(concept_selection=selection)
+    )
+
+    roles = vlm_arm_from_settings(settings).roles
+
+    assert [row for row in roles if row[0] == "concept_select"] == extra
+    # The merged-call arm label and the other rows do not move.
+    assert vlm_arm_from_settings(_settings()).arm == vlm_arm_from_settings(settings).arm
+    assert [row for row in roles if row[0] != "concept_select"] == list(
+        vlm_arm_from_settings(_settings()).roles
     )
 
 

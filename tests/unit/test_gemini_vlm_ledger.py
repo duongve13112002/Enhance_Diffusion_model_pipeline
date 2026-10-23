@@ -490,8 +490,9 @@ def test_a_job_id_names_one_registered_job_so_it_cannot_dodge_its_cap_by_renamin
     ledger = build(project_tmp, **{"max_calls_per_job": 2})
     reserve(ledger, 0, job=0)
 
-    # The same id for another registered job is a clash, not a fresh budget.
-    with pytest.raises(GeminiVlmLedgerError):
+    # The same id for another registered job is a clash, not a fresh budget: the job is not
+    # admitted under that id (the closed ``job_not_admitted`` at the provider).
+    with pytest.raises(GeminiVlmUnregisteredJobError):
         ledger.reserve(
             "gemini-vlm:clash",
             digest("c"),

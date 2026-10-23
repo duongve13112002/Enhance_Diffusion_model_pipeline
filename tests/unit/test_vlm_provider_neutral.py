@@ -373,14 +373,19 @@ def test_the_route_a_block_takes_the_two_current_ids_and_refuses_the_retired_one
             GenerationConceptSelectionSettings.model_validate(
                 {**route_a_block(), "provider_id": retired}
             )
-    # ``gemini`` is in the registry vocabulary but route A has no Gemini provider yet (S2): the
-    # refusal must name the route-A vocabulary, not fail for an unrelated reason.
-    with pytest.raises(
-        ValidationError,
-        match=r"concept_selection\.provider_id must be one of \('claude', 'local'\)",
-    ):
+    # ``gemini`` is a route-A provider since R3-VLMN-R3 A3: the Claude block's label does not fit
+    # it, so it is refused for the label (the cross-field rules: test_gemini_route_a_config).
+    with pytest.raises(ValidationError, match="label must be experimental_gemini_route_a"):
         GenerationConceptSelectionSettings.model_validate(
             {**route_a_block(), "provider_id": "gemini"}
+        )
+    # A provider outside the route-A vocabulary names that vocabulary.
+    with pytest.raises(
+        ValidationError,
+        match=r"concept_selection\.provider_id must be one of \('local', 'claude', 'gemini'\)",
+    ):
+        GenerationConceptSelectionSettings.model_validate(
+            {**route_a_block(), "provider_id": "openai"}
         )
 
 

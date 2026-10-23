@@ -41,7 +41,6 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum
 from typing import Any, Literal, cast
 
-from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
@@ -56,6 +55,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallReservation,
     GeminiCallRole,
 )
+from image_correction.gemini_client_pin import pinned_gemini_client
 from image_correction.gemini_editor import (
     _NEXTGEN_ZERO_RETRY_ATTEMPTS,
     GEMINI_RUNTIME_REVISION,
@@ -243,7 +243,7 @@ class GeminiGenerator:
         self._settings = settings
         self._secret_loader = secret_loader
         self._ledger = call_ledger
-        self._client_factory = client_factory or cast(GeminiClientFactory, genai.Client)
+        self._client_factory = client_factory or cast(GeminiClientFactory, pinned_gemini_client)
         self._clock = clock or (lambda: datetime.now(UTC))
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
 

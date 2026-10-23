@@ -14,7 +14,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import cast
 
-from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
@@ -23,6 +22,7 @@ from PIL import Image, UnidentifiedImageError
 from image_correction.config import ResolvedRuntimeSettings, load_runtime_settings
 from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
+from image_correction.gemini_client_pin import pinned_gemini_client
 from image_correction.gemini_flash_lite_planner import (
     GEMINI_FLASH_LITE_PLANNER_MODEL,
     GeminiClientFactory,
@@ -215,7 +215,7 @@ async def run_probe(
         raise ValueError("multimodal Gemini probe requires nine planner and four image-edit rows")
     loaded = (secret_loader or SecretLoader(resolved.project_paths)).load(secret_path)
     options = _http_options(timeout_seconds)
-    factory = client_factory or cast(GeminiClientFactory, genai.Client)
+    factory = client_factory or cast(GeminiClientFactory, pinned_gemini_client)
     client = factory(api_key=loaded.value, http_options=options)
     reservation = None
     claimed = False
