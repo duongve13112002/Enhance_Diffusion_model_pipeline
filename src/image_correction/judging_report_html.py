@@ -19,6 +19,7 @@ from urllib.parse import quote
 from image_correction.judging_report import (
     CRITERIA,
     FLOWS,
+    MAX_NOTE_CHARACTERS,
     USER_VERDICTS_SCHEMA,
     Case,
     CellState,
@@ -31,6 +32,14 @@ from image_correction.judging_report import (
     cell_t3,
     cell_t8,
     cell_t9,
+)
+
+# default-src 'none' plus only what the page needs: its own inline style and script, and the run
+# folder's images (``file:`` because the page is opened from disk next to them). No network.
+CONTENT_SECURITY_POLICY: Final = (
+    "default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; "
+    "script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; "
+    "frame-src 'none'; object-src 'none'"
 )
 
 FLOW_LABELS: Final = {
@@ -165,7 +174,8 @@ def _user_cell(case: Case) -> str:
     note = case.user.note if case.user is not None else ""
     return (
         f'<td class="user"><h4>Người dùng</h4>{radios}<div>{"".join(selects)}</div>'
-        f'<textarea rows="2" placeholder="ghi chú">{esc(note)}</textarea></td>'
+        f'<textarea rows="2" maxlength="{MAX_NOTE_CHARACTERS}" placeholder="ghi chú">'
+        f"{esc(note)}</textarea></td>"
     )
 
 
@@ -212,7 +222,8 @@ def _flow_table(summary: FlowSummary, report: Report) -> str:
     )
     return (
         f"<h3>{esc(FLOW_LABELS[summary.flow])} — {_badge(summary.status, METRIC_LABELS)}</h3>"
-        f"<p>{summary.total} ca, {summary.judged} đã được người dùng chấm.</p>{short}"
+        f"<p>{summary.total} ca ({summary.canvas_cases} ca canvas, bảng riêng bên dưới), "
+        f"{summary.judged} đã được người dùng chấm.</p>{short}"
         '<table class="flow"><thead><tr><th>Tiêu chí</th><th>Giá trị</th><th>Ngưỡng</th>'
         f"<th>Trạng thái</th><th>Chi tiết</th></tr></thead><tbody>{_metric_rows(summary.metrics)}"
         "</tbody></table>"
@@ -233,6 +244,7 @@ def _canvas_section(report: Report) -> str:
             "<tr><td>Người dùng đạt / không đạt</td>"
             f"<td>{canvas.user_pass} / {canvas.user_fail}</td></tr>"
             f"<tr><td>Đạt giả</td><td>{canvas.false_pass}</td></tr>"
+            f"<tr><td>Rò chữ/watermark (không đạt)</td><td>{canvas.leaks}</td></tr>"
             f"<tr><td>Giữ nguyên so với ảnh tham chiếu (đạt / không)</td>"
             f"<td>{canvas.preservation_pass} / {canvas.preservation_fail}</td></tr></tbody></table>"
             + _case_table(cases, report, "Các ca nhánh canvas")
@@ -240,8 +252,9 @@ def _canvas_section(report: Report) -> str:
     )
     return (
         "<h2>Nhánh canvas (ảnh tham chiếu làm nền)</h2>"
-        "<p>Tách riêng, không tính vào T1-T9 của ba luồng. Độ giữ nguyên đo so với ảnh tham chiếu, "
-        "không phải ảnh người dùng gửi.</p>" + body
+        "<p>Chỉ T4 được tách riêng khỏi bảng chính (độ giữ nguyên đo so với ảnh tham chiếu, "
+        "không phải ảnh người dùng gửi); các ca này vẫn tính vào T1-T3 và T5-T9 của luồng.</p>"
+        + body
     )
 
 
@@ -282,16 +295,26 @@ _SCRIPT: Final = """
           criteria[selects[j].getAttribute('data-criterion')] = selects[j].value;
         }
       }
+      var note = row.querySelector('textarea').value;
+      if (Array.from(note).length > data.max_note_characters) {
+        return {too_long: row.getAttribute('data-case')};
+      }
       verdicts.push({case_id: row.getAttribute('data-case'), verdict: chosen.value,
-                     criteria: criteria, note: row.querySelector('textarea').value});
+                     criteria: criteria, note: note});
     }
     return {schema: data.user_schema, run_id: data.run_id,
             report_digest: data.report_digest, verdicts: verdicts};
   }
   document.getElementById('export').addEventListener('click', function () {
-    var text = JSON.stringify(collect(), null, 2);
-    out.value = text;
     var link = document.getElementById('download');
+    var result = collect();
+    if (result.too_long !== undefined) {
+      link.hidden = true;
+      out.value = data.messages.note_too_long + ' ' + result.too_long;
+      return;
+    }
+    var text = JSON.stringify(result, null, 2);
+    out.value = text;
     link.href = URL.createObjectURL(new Blob([text], {type: 'application/json'}));
     var safe = data.run_id.replace(/[^A-Za-z0-9._-]/g, '_');
     link.download = 'judging-user-verdicts-' + safe + '.json';
@@ -340,9 +363,11 @@ def _data_block(report: Report) -> str:
         "run_id": report.run_id,
         "report_digest": report.report_digest,
         "user_schema": USER_VERDICTS_SCHEMA,
+        "max_note_characters": MAX_NOTE_CHARACTERS,
         "messages": {
             "bad": "Tệp không phải JSON hợp lệ.",
             "other_run": "Tệp thuộc một lần chạy khác (run_id hoặc report_digest khác).",
+            "note_too_long": "Ghi chú quá dài, chưa xuất. Rút ngắn ghi chú của ca:",
             "loaded": "Đã nạp. Bấm “Xuất JSON” để xuất lại.",
         },
     }
@@ -378,8 +403,7 @@ def render_page(report: Report) -> str:
     return (
         "<!DOCTYPE html>\n"
         '<html lang="vi"><head><meta charset="utf-8">'
-        '<meta http-equiv="Content-Security-Policy" content="connect-src \'none\'; '
-        "form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'\">"
+        f'<meta http-equiv="Content-Security-Policy" content="{CONTENT_SECURITY_POLICY}">'
         f"<title>R-261 — {esc(report.run_id)}</title><style>{_STYLE}</style></head><body>"
         f"<h1>Báo cáo chấm điểm R-261: {esc(report.run_id)}</h1>"
         f"<p>Phần cứng: <b>{esc(report.hardware)}</b> — {esc(gate)}. "

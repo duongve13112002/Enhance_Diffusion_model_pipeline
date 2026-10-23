@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
@@ -24,6 +25,7 @@ from image_correction.judging_report import (
     AGENT_VERDICTS_SCHEMA,
     CANVAS_LABEL,
     CASES_SCHEMA,
+    MAX_NOTE_CHARACTERS,
     USER_VERDICTS_SCHEMA,
     Automatic,
     Case,
@@ -31,6 +33,7 @@ from image_correction.judging_report import (
     Report,
     ReportError,
     Verdict,
+    _read_case_file,
     automatic_verdict,
     build_report,
     export_document,
@@ -389,10 +392,11 @@ def test_three_verdicts_render_and_count_agreement_and_false_pass(tmp_path: Path
     report = three_verdict_report(tmp_path)
     page, reader = parse(report)
     agreement = report.agreement
-    # judged main-flow cases: g2 (auto pass, user fail), g3 (unverified, user pass), g4 (agree).
-    assert (agreement.pairs, agreement.agree, agreement.false_pass) == (3, 1, 1)
+    # judged cases: g2 (auto pass, user fail), g3 (unverified, user pass), g4 and the canvas c1
+    # (both agree; decision 493 leaves a canvas case out of the main T4 only).
+    assert (agreement.pairs, agreement.agree, agreement.false_pass) == (4, 2, 1)
     assert (agreement.agent_pairs, agreement.agent_agree) == (1, 1)
-    assert "1/3" in page
+    assert "2/4" in page
     # g1: automatic pass, PM fail, no user verdict: three distinct cells, user still pending.
     cells = reader.rows["g1"]
     assert "auto" in cells[2]["class"] and "pass" in cells[2]["class"]
@@ -503,6 +507,35 @@ def test_two_false_passes_break_t2_and_one_does_not(tmp_path: Path) -> None:
     # 28/30 = 93.3 % intent and 93.3 % agreement still meet the bounds; 26/30 = 86.7 % does not.
     assert statuses(2)["T1"] == "met"
     assert statuses(4)["T1"] == "not_met" and statuses(4)["T3"] == "met"
+
+
+def test_a_non_pass_without_reasons_breaks_t2_even_when_every_pass_is_judged(
+    tmp_path: Path,
+) -> None:
+    def t2(reasons: list[str]) -> tuple[str, str]:
+        ids = [f"g{i:02d}" for i in range(31)]
+        rows = {case_id: row_pass() for case_id in ids[:30]}
+        rows[ids[30]] = row_fail(deliverable_reason_codes=reasons)
+        run = make_run(tmp_path / str(len(reasons)), rows)
+        cases = cases_doc([case_entry(case_id) for case_id in ids])
+        first = build_report(run, profile(), hardware="h200", cases_data=cases)
+        entries = [
+            verdict(case_id, "pass", criteria={"T4": "pass", "T5": "na", "T7": "pass"})
+            for case_id in ids[:30]
+        ]
+        report = build_report(
+            run,
+            profile(),
+            hardware="h200",
+            cases_data=cases,
+            user_data=verdicts_doc(first, "user", entries),
+        )
+        metric = next(m for m in report.flows[0].metrics if m.code == "T2")
+        return metric.status, metric.detail
+
+    # Every automatic pass is judged and passed, so only the reasonless non-pass can fail T2.
+    assert t2([]) == ("not_met", "1 không lý do; 0 chờ")
+    assert t2(["requirement_unmet"]) == ("met", "0 không lý do; 0 chờ")
 
 
 def test_too_few_jobs_never_reach_met(tmp_path: Path) -> None:
@@ -620,15 +653,22 @@ def test_the_8gb_hardware_is_report_only(tmp_path: Path) -> None:
 # --- the canvas arm --------------------------------------------------------------------------
 
 
-def test_a_canvas_case_is_in_its_own_table_and_outside_the_flow_tables(tmp_path: Path) -> None:
+def test_a_canvas_case_has_its_own_table_but_counts_in_its_flow(tmp_path: Path) -> None:
     report = three_verdict_report(tmp_path)
     canvas = report.canvas
     assert (canvas.total, canvas.automatic_pass, canvas.user_pass, canvas.judged) == (1, 1, 1, 1)
     assert canvas.preservation_pass == 1
-    assert [flow.flow for flow in report.flows if flow.total] == ["generation", "edit"]
-    assert next(f for f in report.flows if f.flow == "generate_edit").total == 0
-    # Not in the agreement count either: c1 was judged but is not a main-flow case.
-    assert report.agreement.pairs == 3
+    assert [flow.flow for flow in report.flows if flow.total] == [
+        "generation",
+        "edit",
+        "generate_edit",
+    ]
+    ge = next(f for f in report.flows if f.flow == "generate_edit")
+    assert (ge.total, ge.canvas_cases, ge.judged) == (1, 1, 1)
+    # Decision 493 takes the canvas case out of the main T4 only: c1 is in the agreement count.
+    assert report.agreement.pairs == 4
+    t4 = next(m for m in ge.metrics if m.code == "T4")
+    assert t4.status == "na" and "1 ca canvas tính riêng" in t4.detail
     page = render_page(report)
     assert page.count('data-case="c1"') == 1
     assert page.index('data-case="c1"') > page.index("Nhánh canvas")
@@ -647,7 +687,69 @@ def test_the_canvas_label_is_read_from_the_terminal_row_when_no_cases_file(tmp_p
     )
     report = build_report(run, profile(), hardware="h200")
     assert {c.case_id for c in report.cases if c.is_canvas} == {"a", "b"}
-    assert report.flows[0].total == 1
+    assert (report.flows[0].total, report.flows[0].canvas_cases) == (3, 2)
+
+
+def _canvas_run(tmp_path: Path, *, main: int = 30, canvas: int = 3) -> tuple[Path, bytes, Report]:
+    rows = {f"g{i:02d}": row_pass() for i in range(main)}
+    rows |= {f"k{i:02d}": row_pass() for i in range(canvas)}
+    run = make_run(tmp_path, rows)
+    entries = [case_entry(f"g{i:02d}") for i in range(main)]
+    entries += [case_entry(f"k{i:02d}", labels=[CANVAS_LABEL]) for i in range(canvas)]
+    cases = cases_doc(entries)
+    return run, cases, build_report(run, profile(), hardware="h200", cases_data=cases)
+
+
+def test_canvas_false_passes_and_leaks_still_gate_their_flow(tmp_path: Path) -> None:
+    # The reviewer's probe: 30 judged passes plus 3 canvas auto passes the user failed, with leaks.
+    run, cases, first = _canvas_run(tmp_path)
+    entries = [
+        verdict(f"g{i:02d}", "pass", criteria={"T4": "pass", "T5": "na", "T7": "pass"})
+        for i in range(30)
+    ]
+    entries += [
+        verdict(f"k{i:02d}", "fail", criteria={"T4": "fail", "T5": "na", "T7": "fail"})
+        for i in range(3)
+    ]
+    report = build_report(
+        run,
+        profile(),
+        hardware="h200",
+        cases_data=cases,
+        user_data=verdicts_doc(first, "user", entries),
+    )
+    flow = report.flows[0]
+    metrics = {m.code: m for m in flow.metrics}
+    assert (metrics["T2"].value, metrics["T2"].status) == ("3", "not_met")
+    assert (metrics["T7"].value, metrics["T7"].status) == ("3", "not_met")
+    assert metrics["T1"].value.startswith("30/33")  # the canvas cases are in the T1 denominator
+    assert flow.status == "not_met"
+    assert (report.canvas.false_pass, report.canvas.leaks) == (3, 3)
+    assert report.agreement.false_pass == 3
+
+
+def test_canvas_preservation_leaves_only_the_main_t4(tmp_path: Path) -> None:
+    run, cases, first = _canvas_run(tmp_path)
+    entries = [
+        verdict(f"g{i:02d}", "pass", criteria={"T4": "pass", "T5": "na", "T7": "pass"})
+        for i in range(30)
+    ]
+    entries += [
+        verdict(f"k{i:02d}", "pass", criteria={"T4": "fail", "T5": "na", "T7": "pass"})
+        for i in range(3)
+    ]
+    report = build_report(
+        run,
+        profile(),
+        hardware="h200",
+        cases_data=cases,
+        user_data=verdicts_doc(first, "user", entries),
+    )
+    metrics = {m.code: m for m in report.flows[0].metrics}
+    assert (metrics["T4"].value, metrics["T4"].status) == ("30/30 (100.0%)", "met")
+    assert "3 ca canvas tính riêng" in metrics["T4"].detail
+    assert metrics["T7"].status == "met" and metrics["T2"].status == "met"
+    assert (report.canvas.preservation_pass, report.canvas.preservation_fail) == (0, 3)
 
 
 # --- flows without a cases file --------------------------------------------------------------
@@ -923,6 +1025,85 @@ def test_only_images_inside_the_run_folder_are_linked(tmp_path: Path) -> None:
     assert "escape.png" not in page
 
 
+def _page_attribute(page: str, tag: str, name: str) -> str:
+    match = re.search(rf"<{tag}\b[^>]*\b{name}=\"([^\"]*)\"", page)
+    assert match is not None, (tag, name)
+    return match.group(1)
+
+
+def test_the_page_policy_denies_everything_it_does_not_need(tmp_path: Path) -> None:
+    page = render_page(three_verdict_report(tmp_path))
+    policy = {
+        part.split(" ", 1)[0]: part.split(" ", 1)[1]
+        for part in _page_attribute(page, "meta", "content").split("; ")
+    }
+    assert policy["default-src"] == "'none'"
+    assert policy["script-src"] == "'unsafe-inline'" and policy["style-src"] == "'unsafe-inline'"
+    assert policy["img-src"] == "'self' file:"
+    for denied in ("connect-src", "form-action", "base-uri", "frame-src", "object-src"):
+        assert policy[denied] == "'none'"
+    assert not {"font-src", "media-src", "worker-src", "manifest-src"} & set(policy)
+
+
+def test_the_note_field_is_capped_at_the_loader_limit_and_the_export_refuses_a_longer_note(
+    tmp_path: Path,
+) -> None:
+    page = render_page(three_verdict_report(tmp_path))
+    assert _page_attribute(page, "textarea", "maxlength") == str(MAX_NOTE_CHARACTERS) == "4000"
+    data = json.loads(page.split('id="report-data">', 1)[1].split("</script>", 1)[0])
+    assert data["max_note_characters"] == MAX_NOTE_CHARACTERS
+    # The export stops (no download link) on a note a programmatic import made longer than the
+    # field allows, and names the case; the loader still refuses a hand-edited over-long file.
+    assert "Array.from(note).length > data.max_note_characters" in page
+    assert "link.hidden = true;" in page.split("result.too_long !== undefined", 1)[1][:200]
+    assert data["messages"]["note_too_long"]
+    run, cases = three_verdict_run(tmp_path / "second")
+    first = build_report(run, profile(), hardware="h200", cases_data=cases)
+    edge = verdicts_doc(first, "user", [verdict("g2", "pass", note="x" * MAX_NOTE_CHARACTERS)])
+    loaded = build_report(run, profile(), hardware="h200", cases_data=cases, user_data=edge)
+    assert len(next(c for c in loaded.cases if c.case_id == "g2").user.note) == 4000  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("case_id", ["..", ".", "../x", "a/b", "a\\b", "", ".hidden", "x" * 129])
+def test_a_case_id_that_is_not_one_safe_segment_is_refused(tmp_path: Path, case_id: str) -> None:
+    run = make_run(tmp_path, {"g1": row_pass()})
+    (tmp_path / "runs" / "terminal.json").write_text(json.dumps(row_pass()), encoding="utf-8")
+    with pytest.raises(ReportError) as refused:
+        build_report(run, profile(), hardware="h200", cases_data=cases_doc([case_entry(case_id)]))
+    assert refused.value.code == "cases_invalid"
+
+
+def test_no_file_outside_the_run_folder_is_read_by_case_id(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"g1": row_pass()})
+    (run.parent / "terminal.json").write_text(json.dumps(row_pass()), encoding="utf-8")
+    for case_id in ("..", ".", "../run-a", "g1/..", "g1/../../run-a"):
+        assert _read_case_file(run, case_id, "terminal.json") is None
+    assert _read_case_file(run, "g1", "terminal.json") is not None
+    assert _read_case_file(run, "g1", "../terminal.json") is None
+    # Ids that stay inside the run folder are still refused unless they are one safe segment.
+    for inside in ("g1/sub", ".hidden", "x" * 129):
+        folder = run.joinpath(*inside.split("/"))
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "terminal.json").write_text(json.dumps(row_pass()), encoding="utf-8")
+        assert _read_case_file(run, inside, "terminal.json") is None, inside
+    # Without a cases file the listing finds only real child folders of the run.
+    assert [case.case_id for case in build_report(run, profile(), hardware="h200").cases] == ["g1"]
+
+
+def test_a_symlinked_case_folder_or_terminal_file_is_not_read(tmp_path: Path) -> None:
+    run = make_run(tmp_path, {"g1": row_pass()})
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "terminal.json").write_text(json.dumps(row_pass()), encoding="utf-8")
+    try:
+        (run / "linked").symlink_to(outside, target_is_directory=True)
+        (run / "g1" / "other.json").symlink_to(outside / "terminal.json")
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+    assert _read_case_file(run, "linked", "terminal.json") is None
+    assert _read_case_file(run, "g1", "other.json") is None
+
+
 def test_a_symlinked_image_is_not_linked(tmp_path: Path) -> None:
     run = make_run(tmp_path, {"g1": row_pass(candidate_files=["candidates/link.png"])})
     target = tmp_path / "outside.png"
@@ -979,18 +1160,29 @@ def test_property_an_unjudged_case_blocks_every_met_rate_and_agreement_counts_pa
 
 @settings(max_examples=100, derandomize=True)
 @given(st.lists(st.tuples(_STATES, _USER), min_size=1, max_size=8))
-def test_property_the_canvas_arm_never_enters_a_flow(pairs: list[tuple[str, str | None]]) -> None:
+def test_property_a_canvas_label_changes_only_the_main_t4(
+    pairs: list[tuple[str, str | None]],
+) -> None:
     plain = tuple(_case(i, s, u) for i, (s, u) in enumerate(pairs))
-    canvas = tuple(
-        Case(c.case_id + "k", c.flow, None, None, (CANVAS_LABEL,), None, c.automatic, None, c.user)
-        for c in plain
-    )
-    base = summarise("r", "h200", "d" * 64, profile(min_jobs_per_flow=1), plain, None, False)
-    both = summarise(
-        "r", "h200", "d" * 64, profile(min_jobs_per_flow=1), plain + canvas, None, False
-    )
-    assert base.flows == both.flows and base.agreement == both.agreement
-    assert both.canvas.total == len(plain)
+
+    def labelled(label: tuple[str, ...]) -> tuple[Case, ...]:
+        return tuple(
+            Case(c.case_id + "k", c.flow, None, None, label, None, c.automatic, None, c.user)
+            for c in plain
+        )
+
+    def summary(cases: tuple[Case, ...]) -> Report:
+        return summarise("r", "h200", "d" * 64, profile(min_jobs_per_flow=1), cases, None, False)
+
+    unlabelled = summary(plain + labelled(()))
+    canvas = summary(plain + labelled((CANVAS_LABEL,)))
+    for with_label, without in zip(canvas.flows, unlabelled.flows, strict=True):
+        assert (with_label.total, with_label.judged) == (without.total, without.judged)
+        assert [m for m in with_label.metrics if m.code != "T4"] == [
+            m for m in without.metrics if m.code != "T4"
+        ]
+    assert canvas.agreement == unlabelled.agreement
+    assert canvas.canvas.total == len(plain)
 
 
 # --- the script ------------------------------------------------------------------------------

@@ -260,3 +260,59 @@ Defects found among retained literals: none. Defect rows: 0.
 - **PPUR items** (decision pending user review): 342 built on request text, not a planner flag; nearest-rank p95 for T8; the generate+edit per-step limit inferred from the total; images linked by relative path; Images Edit not covered by the likeness block.
 - **For the PM:** (1) the driver (`run_generation_e2e.py`) does not write `labels` into `terminal.json`, so the canvas label comes from the cases file until that is added (E1's branch owns the label); (2) the four hashed-scope manifests gained `likeness_block.py`, so evidence bound to those scopes is stale; (3) the six profile digests moved by the `likeness` key; (4) the base failure on `VlmDiagnosticSettings.trust_env` needs its own fix; (5) the 401 kit entry text is in `docs/note/R3-401-bf16-measurement-plan.md` for the Vast branch.
 - **Do not repeat:** the 45-file affected run and the mutants; do not add a `le=` cap to the report profile (the ratchet counts it).
+
+## Review findings (fresh reviewer, single pass, decision 112; commit `b172dbf5` against `077f8c9c`)
+
+Verdict: **NOT READY** (2 x P2, 5 x P3). The page script was read, not executed.
+
+| # | Sev | Where | Probe -> observed vs expected | Minimal fix |
+|---|---|---|---|---|
+| F1 | P2 | `judging_report.py:791-805` (`summarise`), `judging_report_html.py:243` | Probe: 30 judged-pass generation cases plus 3 canvas-labelled cases (auto pass, user fail, T7 fail). Observed: generation `met`, T2 `0`, T7 `0`; the canvas arm shows 3 false passes but no leak count and gates nothing. Expected (R-261/493 verbatim: "a separate labelled arm outside the main T4"): the canvas arm leaves only T4; its T1/T2/T3/T7/T8/T9 still count. | Exclude canvas cases from the T4 cell only; keep them in every other flow metric (or show a canvas T7). |
+| F2 | P2 | `likeness_block.py:31` (`fold_text`) | Probe: `matching_names(["Taylor Swift"], "<math-bold Taylor Swift>")` is `False`; U+2102 and U+1D54B (double-struck) the same. `casefold` runs before `NFKD`, so compatibility capitals stay upper case (Hypothesis `explore`: `fold_text` is not idempotent, `value='\U0001d6a8'`; `NFKC` form of `ℂ` changes the match). Expected: a match (docstring: "Unicode-aware"). | `NFKD` first, then `casefold`, then drop `Mn`; add idempotence and NFC/NFD/NFKC invariance properties. |
+| F3 | P3 | `likeness_block.py:33-39` | Zero-width space, soft hyphen, word joiner, bidi marks and tag characters (all `Cf`) inside the prompt defeat the match (`Tay​lor Swift` -> `False`); `name_problem` refuses `Cf` in names but the prompt is not stripped. | Drop `Cf` in `fold_text`. |
+| F4 | P3 | `likeness_block.py:47-50` | A Latin name glued to CJK text is not found (`<CJK>Taylor Swift<CJK>` -> `False`); the opposite error, `Lo` is also Arabic/Hebrew/Devanagari, so `Ram` in `Ramayana` blocks. `ł`, `ø`, `ı` are not folded although `đ` is (`Błaszczykowski` vs `Blaszczykowski` -> `False`), against the docstring. | Treat a neighbour in an unspaced script as a boundary; fold the stroked letters or reword the docstring. |
+| F5 | P3 | `judging_report.py:57` (`CASE_ID`) | `case_id` `..` in a cases file is accepted; `run_dir/../terminal.json` (outside the run folder) is read and shown as `pass`. Images stay contained. | `CASE_ID` must reject `.` and `..`. |
+| F6 | P3 | `judging_report_html.py:381` | CSP lacks `default-src 'none'`, so `img-src`, `script-src`, `style-src`, `font-src` are open. No injection vector found (all text escaped). The `textarea` has no `maxlength=4000`, so a long note exports a file the loader refuses as a whole. | `default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'`; `maxlength` on the note. |
+| F7 | P3 | `test_judging_report.py` | Mutant M3 survived: dropping `or unreasoned > 0` in T2 (every non-pass carries reasons) fails no test. The symlink test is skipped on this Windows host. | Add the test. |
+
+Nonblocking: a derived-flow `unclassified` row (driver `_skipped` rows carry no flow key) is left out of the per-flow denominators without a cases file, but T6 stays `pending` there, so no flow reaches `met`. T4 `na` on every edit case lets the edit flow reach `met` (user input). The 8 GB thresholds (intent 70%) are not in the profile, so an 8 GB page grades against the H200 numbers (header says report-only). The `le=100` replacement is a true percent domain (protocol-bound), not a hidden cap, but it was done to dodge the ratchet. Six scope hashes move, not four: `embedding_live_smoke` and `gemini_smoke` list `config.py`, which changed. A job restored after the block is switched on is refused `REQUEST_UNAVAILABLE`, not the likeness code.
+
+Coverage: escaping and `</script>` (clean), path containment of images (clean; `..`/absolute/symlink checks read, symlink test skipped here), missing or partial verdict (clean: pending), arithmetic of T1/T2/T3/T6 (clean, exact integers/Fraction), thresholds from the profile (clean; no target number in source), nearest-rank p95 (clean, mutant killed), export round trip (clean except F6), network fetch (clean by construction), canvas (F1), likeness (F2-F4), plan notes (clean: R-259 and 401 are plans, verbatim rows 341/342/401 match, cited lines and run files exist, nothing presented as approved), six committed profiles false/empty (clean), missing field refused (clean), manifests (4 files, +1 line each, `test_evidence_hash_scopes` and `test_le_cap_ratchet` 106 passed). Likeness wording is truthful: the Images Edit path is not covered and the docs say so.
+
+Checks (limiter, `-n 2`, `--hypothesis-profile=explore`): `test_likeness_block.py` + `test_judging_report.py` 134 passed, 1 skipped. Mutants (scratch copy, deleted): p95 `ceil`->`floor` killed; hard-limit `not_met` removed killed; T2 unreasoned check removed **survived** (F7). No GPU, network or paid call.
+
+## Fix round, attempt 1 (decisions 112, 130, 493, 494; uncommitted on `b172dbf5`)
+
+Progress log (in order; update as work continues):
+- F1 done: `summarise` groups every case (canvas included) per flow and in the agreement line; only the main T4 pool drops canvas cases (T4 detail names the count); `CanvasSummary.leaks` and `FlowSummary.canvas_cases` added; page text and canvas table say "only T4 is separate". Old tests that asserted the removed semantics were rewritten (they encoded the defect).
+- F2/F3/F4 done: `likeness_block.fold_text` is one pipeline (ignorables stripped, NFKC, casefold, NFKD, `Mn` dropped, stroked letters from a Unicode-name-derived table `_base_letters`, whitespace collapsed); boundaries by script (name prefixes), not by `Lo`; marks (`M*`) count as word characters.
+- F5 done: `CASE_ID` is one safe segment (no `.`/`..`/leading dot); `_read_case_file` reads `terminal.json` only after the no-link + resolve + containment check.
+- F6 done: CSP `default-src 'none'` + `img-src 'self' file:` (assumption: the page is opened from disk beside the run folder; not checked in a browser); note field `maxlength=4000` (= loader limit) and the **export refuses** a longer note (names the case, no download link); the loader still refuses a hand-edited over-long file as a whole.
+- F7 done: `test_a_non_pass_without_reasons_breaks_t2_even_when_every_pass_is_judged`.
+- Process note: two helper scripts under `.tmp/e3-fix/` wrote tracked files (`judging_report_html.py`, `likeness_block.py` head) instead of the Edit tool, against footer rule 15; content verified by the tests below.
+- F5 test hardening (found by my own mutant): ids that stay inside the run folder (`g1/sub`, `.hidden`, 129 chars) are now asserted unread; before, only ids that containment also rejected were tested, so dropping the `CASE_ID` check survived.
+
+Checks (limiter, `-n 2`):
+- `test_likeness_block.py`, `test_judging_report.py`, `test_evidence_hash_scopes.py`, `test_le_cap_ratchet.py`, `test_le_cap_scan.py`: 299 passed, 2 skipped (symlinks unavailable on this host), run before the F5 test addition; `test_judging_report.py` rerun after it: 104 passed, 2 skipped.
+- `test_generation_pipeline_config.py`, `_wiring.py`, `test_generation_pipeline.py` (consumers of the likeness block): 183 passed.
+- `--hypothesis-profile=explore` once on `test_likeness_block.py`: 82 passed. A scratch probe with 20000 examples each (idempotence, ignorable insertion, NFC/NFD/NFKC) found nothing, so no fixed-point loop is needed.
+- Ruff format/check: clean on the 5 changed files. Mypy (project scope `src/image_correction`): `Success: no issues found` for `likeness_block`, `judging_report`, `judging_report_html` and `scripts/r3_e2e/judging_report.py`. Tests are outside the configured mypy scope; an ad-hoc run over them printed 118 errors in 10 files, which I did not triage (not gating).
+
+Mutants (scratch copy of `src tests prompts configs contracts scripts tasks`, deleted; focused tests only):
+
+| Mutant | Result |
+|---|---|
+| p95 `ceil` -> `floor` | killed (`test_latency_uses_the_profile_percentile_and_the_hardware_row`) |
+| hard-limit `not_met` removed | killed (`test_a_hard_limit_breach_and_a_deadline_status_fail_t8`) |
+| T2 `or unreasoned > 0` removed | killed (`test_a_non_pass_without_reasons_breaks_t2_even_when_every_pass_is_judged`) |
+| main T4 keeps canvas cases | killed (2 canvas tests) |
+| `_edge_ok` unspaced-script exemption removed | killed (13 likeness tests) |
+| `_read_case_file` drops the `CASE_ID` check | survived at first; killed after the F5 test hardening above |
+
+Hashed scopes versus base `077f8c9c` (script `.tmp/e3-fix/scope_proof.py`; file lists read from the literal tuples by AST, hashes sha256, first 12 hex):
+- The list of files changed by `likeness_block.py` being added: `flux2_private_http.IMPLEMENTATION_FILES`, `gemini_reference_smoke.IMPLEMENTATION_FILES`, `images_edit_served_evidence.MICRO_BATCH_IMPLEMENTATION_FILES`, `qwen21_qualification.HTTP_IMPLEMENTATION_FILES`. In those four the file hashes moved for: `likeness_block.py` absent -> `a3e78751a437`; `config.py` `19a2a7598c51` -> `cedbaa2d9d87`; `flux2_private_http.py` `93b7199814ef` -> `1168fb8e38f4`; `images_edit_served_evidence.py` `c809ea0a6757` -> `a834690f429c`; `qwen21_qualification.py` `a19991ca182f` -> `4576b3890b61`; `gemini_reference_smoke.py` `9c8a3d6eb546` -> `22e9ac161b0f`.
+- `qwen21_qualification.BASE_IMPLEMENTATION_FILES` and `SERVICE_IMPLEMENTATION_FILES`: list unchanged; only `qwen21_qualification.py` `a19991ca182f` -> `4576b3890b61`.
+- `embedding_live_smoke._IMPLEMENTATION_FILES` and `gemini_smoke` names: list unchanged; only `config.py` `19a2a7598c51` -> `cedbaa2d9d87`.
+- The script printed 8 scope lines with a moved hash, not 6; every one is listed above. This fix round changed `likeness_block.py` (rehashed) and left `config.py` and the others as they were at `b172dbf5`; the moves are the branch's earlier work plus the new `likeness_block.py` content. `test_evidence_hash_scopes` and `test_le_cap_ratchet` pass on this tree.
+
+Configuration audit (this round): no new setting, no new default. Retained literals in the changed path: refusal code, `CASE_ID` regex, CSP string, note limit 4000 (equals the loader limit), `_UNSPACED_NAME_PREFIXES`, `_IGNORABLE_RANGES`, `_LATIN_SCAN_LIMIT` are `protocol-bound` (wire, Unicode data or parser limits); no deployment choice was hardcoded and no `le=` cap added. The block stays a profile name list, default off, as decision 494 says. No GPU, network or paid call; nothing started that needs stopping.

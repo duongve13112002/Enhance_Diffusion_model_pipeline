@@ -23,6 +23,7 @@ from image_correction.config import GenerationLikenessSettings, GenerationPipeli
 from image_correction.generation_pipeline import GenerationPipelineError, GenerationSubmission
 from image_correction.likeness_block import (
     LIKENESS_REFUSAL_CODE,
+    _base_letters,
     fold_text,
     matching_names,
     name_problem,
@@ -239,3 +240,176 @@ def test_property_a_bounded_token_is_always_found(token: str, left: str, right: 
 def test_property_a_token_glued_to_a_letter_is_never_found(token: str, letter: str) -> None:
     glued = f"{letter}{token}{letter}"
     assert matching_names((token,), glued) == ()
+
+
+# --- the folding pipeline (decision 494: harden the text match) ------------------------------
+
+_IGNORABLES = (
+    "​",  # zero-width space
+    "‍",  # zero-width joiner
+    "­",  # soft hyphen
+    "⁠",  # word joiner
+    "‎",  # left-to-right mark
+    "‮",  # right-to-left override
+    "﻿",  # byte order mark
+    "\U000e0041",  # tag latin capital letter a
+    "️",  # variation selector-16
+    "͏",  # combining grapheme joiner
+    "ㅤ",  # hangul filler
+)
+
+
+DOUBLE_STRUCK_C = chr(0x2102)
+DOTLESS_I = chr(0x131)
+
+
+def fullwidth(text: str) -> str:
+    """The fullwidth compatibility forms of the ASCII letters of ``text``."""
+
+    return "".join(chr(ord(ch) + 0xFEE0) if ch.isascii() and ch.isalpha() else ch for ch in text)
+
+
+def math_bold(text: str) -> str:
+    """The Mathematical Bold letters (compatibility forms) of the ASCII letters of ``text``."""
+
+    return "".join(
+        chr(0x1D400 + ord(ch) - ord("A"))
+        if ch.isascii() and ch.isupper()
+        else chr(0x1D41A + ord(ch) - ord("a"))
+        if ch.isascii() and ch.islower()
+        else ch
+        for ch in text
+    )
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        math_bold("Taylor Swift"),
+        "\U0001d54baylor \U0001d54awift",  # double-struck capitals
+        fullwidth("TAYLOR") + chr(0x3000) + fullwidth("SWIFT"),  # with an ideographic space
+        "Tay​lor Swift",
+        "Tay­lor Swi⁠ft",
+        "‮Taylor‎ Swift‬",
+        "T\U000e0061aylor Swift",
+        "Taylor️ Swift",
+    ],
+)
+def test_compatibility_forms_and_ignorable_characters_cannot_hide_a_listed_name(
+    prompt: str,
+) -> None:
+    assert matching_names(("Taylor Swift",), prompt) == ("Taylor Swift",)
+
+
+def test_a_compatibility_capital_in_the_listed_name_matches_its_plain_form() -> None:
+    assert matching_names((DOUBLE_STRUCK_C + "arl",), "carl on a boat") == (
+        DOUBLE_STRUCK_C + "arl",
+    )
+    assert matching_names(("carl",), DOUBLE_STRUCK_C + "ARL on a boat") == ("carl",)
+
+
+@pytest.mark.parametrize(
+    ("listed", "typed"),
+    [
+        ("Błaszczykowski", "Blaszczykowski"),
+        ("Blaszczykowski", "BŁASZCZYKOWSKI"),
+        ("Søren Ørsted", "Soren Orsted"),
+        ("Soren Orsted", "Søren Ørsted"),
+        ("Đặng Thùy Trâm", "dang thuy tram"),
+        ("Hakk" + DOTLESS_I, "hakki"),
+        ("Łukasz", "lukasz"),
+    ],
+)
+def test_letters_without_a_decomposition_fold_to_their_base_letter(listed: str, typed: str) -> None:
+    assert matching_names((listed,), f"photo of {typed} today") == (listed,)
+
+
+def test_the_base_letter_table_comes_from_the_unicode_names() -> None:
+    table = _base_letters()
+    stroked = "đłø" + DOTLESS_I
+    assert {chr(code): letter for code, letter in table.items() if chr(code) in stroked} == {
+        "đ": "d",
+        "ł": "l",
+        "ø": "o",
+        DOTLESS_I: "i",
+    }
+    assert all(len(letter) == 1 and letter.isascii() for letter in table.values())
+    assert all(unicodedata.decomposition(chr(code)) == "" for code in table)
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "我喜欢Taylor Swift的歌",
+        "Taylor Swift的歌",
+        "ที่Taylor Swiftมา",
+        "テイラーTaylor Swiftスイフト",
+    ],
+)
+def test_a_latin_name_next_to_text_in_an_unspaced_script_is_found(prompt: str) -> None:
+    assert matching_names(("Taylor Swift",), prompt) == ("Taylor Swift",)
+
+
+@pytest.mark.parametrize(
+    ("listed", "prompt"),
+    [
+        ("Ram", "Ramayana epic scene"),
+        ("Ram", "the Ramadan table"),
+        ("राम", "रामायण का दृश्य"),
+        ("דוד", "דודים בשדה"),
+        ("علي", "عليه السلام"),
+        ("Taylor Swift", "Taylor Swiftie"),
+    ],
+)
+def test_a_name_inside_a_longer_word_of_a_spaced_script_is_not_found(
+    listed: str, prompt: str
+) -> None:
+    assert matching_names((listed,), prompt) == ()
+
+
+def test_a_name_in_a_spaced_non_latin_script_is_found_on_boundaries() -> None:
+    assert matching_names(("राम",), "राम और सीता") == ("राम",)
+    assert matching_names(("علي",), "صورة علي هنا") == ("علي",)
+
+
+@pytest.mark.parametrize("name", ["周杰倫", "テイラー", "ไทเลอร์", "ເທເລີ", "ថេល័រ", "တေလာ", "ཊེ་ལར"])
+def test_a_name_in_an_unspaced_script_needs_no_boundary(name: str) -> None:
+    assert matching_names((name,), f"abc{name}def") == (name,)
+
+
+_TEXT = st.text(max_size=40)
+_FORMS = ("NFC", "NFD", "NFKC", "NFKD")
+
+
+@settings(max_examples=300, derandomize=True)
+@given(text=_TEXT)
+def test_property_fold_text_is_idempotent(text: str) -> None:
+    once = fold_text(text)
+    assert fold_text(once) == once
+
+
+@settings(max_examples=300, derandomize=True)
+@given(
+    text=_TEXT,
+    inserts=st.lists(
+        st.tuples(st.integers(min_value=0, max_value=40), st.sampled_from(_IGNORABLES)),
+        max_size=6,
+    ),
+)
+def test_property_inserted_ignorable_characters_never_change_the_fold(
+    text: str, inserts: list[tuple[int, str]]
+) -> None:
+    mixed = text
+    for index, ignorable in inserts:
+        position = min(index, len(mixed))
+        mixed = mixed[:position] + ignorable + mixed[position:]
+    assert fold_text(mixed) == fold_text(text)
+
+
+@settings(max_examples=300, derandomize=True)
+@given(name=st.text(min_size=1, max_size=20).filter(lambda value: name_problem(value) is None))
+def test_property_every_normal_form_of_a_listed_name_matches(name: str) -> None:
+    for form in _FORMS:
+        assert fold_text(unicodedata.normalize(form, name)) == fold_text(name)
+        prompt = f"x {unicodedata.normalize(form, name)} y"
+        assert matching_names((name,), prompt) == (name,)

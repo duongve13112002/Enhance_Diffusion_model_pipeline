@@ -17,8 +17,11 @@ Fail-closed invariants (decision 130 allowlists):
 - a verdict file is accepted only when it names this run and its ``report_digest``, every
   ``case_id`` is a known case listed once, and every value is inside its allowlist;
 - the PM/agent verdict never feeds T1-T9 (they compare the automatic verdict with the user's);
-- a case labelled ``reference_used_as_canvas`` (decision 493) is counted only in the canvas
-  arm, never in the per-flow tables or T4;
+- a case labelled ``reference_used_as_canvas`` (decision 493) leaves only the main T4 of its
+  flow (its preservation is measured against the reference photo and is reported in the canvas
+  arm); it still counts in every other metric (T1-T3, T5-T9) and in the agreement line;
+- every file the report reads is named by a ``case_id`` that is one safe path segment and is
+  opened only after a no-link, resolve-and-contain check against the run folder;
 - every threshold comes from the profile; this module holds no target number.
 """
 
@@ -54,7 +57,7 @@ UNCLASSIFIED: Final = "unclassified"
 # Parser bounds (real limits): one run document, one note, one case id.
 MAX_DOCUMENT_BYTES: Final = 16_777_216
 MAX_NOTE_CHARACTERS: Final = 4_000
-CASE_ID: Final = re.compile(r"[A-Za-z0-9._-]{1,128}")
+CASE_ID: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 _IMAGE_PART: Final = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _IMAGE_SUFFIXES: Final = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 
@@ -231,6 +234,7 @@ class FlowSummary:
     judged: int
     metrics: tuple[Metric, ...]
     status: Literal["met", "not_met", "pending"]
+    canvas_cases: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +247,7 @@ class CanvasSummary:
     false_pass: int
     preservation_pass: int
     preservation_fail: int
+    leaks: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,11 +278,16 @@ class Report:
 # --- reading ---------------------------------------------------------------------------------
 
 
-def _read_file(path: Path) -> bytes | None:
+def _read_case_file(run_dir: Path, case_id: str, name: str) -> bytes | None:
+    """``<run_dir>/<case_id>/<name>`` when ``case_id`` is one safe segment and the file stays
+    inside the run folder (no link on the way, containment after resolve), else ``None``."""
+
+    if CASE_ID.fullmatch(case_id) is None:
+        return None
+    if _contained(run_dir, (case_id, name)) is None:
+        return None
     try:
-        if path.is_symlink() or not path.is_file():
-            return None
-        with path.open("rb") as stream:
+        with (run_dir / case_id / name).open("rb") as stream:
             data = read_at_most(stream, MAX_DOCUMENT_BYTES + 1)
     except OSError:
         return None
@@ -503,7 +513,7 @@ def build_report(
     if not listed:
         raise ReportError("no_cases")
     terminal: dict[str, bytes | None] = {
-        case_id: _read_file(run_dir / case_id / "terminal.json") for case_id, _ in listed
+        case_id: _read_case_file(run_dir, case_id, "terminal.json") for case_id, _ in listed
     }
     digest = _digest(terminal.items())
     ids = set(terminal)
@@ -666,23 +676,34 @@ def _flow_metrics(
         _rate_metric("T3", agree, total, len(users), targets.t3_agreement_min_percent, enough)
     )
 
+    # Decision 493: a canvas case's preservation is measured against the reference photo, so it
+    # leaves the main T4 only; the canvas arm reports its own T4.
+    canvas_cases = sum(1 for case in cases if case.is_canvas)
     for code, key, minimum in (
         ("T4", "T4", targets.t4_preservation_min_percent),
         ("T5", "T5", targets.t5_cultural_min_percent),
     ):
-        values = [cell_criterion(case, key) for case in cases]
+        pool = [case for case in cases if not (key == "T4" and case.is_canvas)]
+        values = [cell_criterion(case, key) for case in pool]
         applicable = [value for value in values if value in {"pass", "fail"}]
         passed = sum(1 for value in applicable if value == "pass")
         open_cases = sum(1 for value in values if value == "pending")
         value_text = _percent(passed, len(applicable))
         threshold = f"≥ {minimum}%"
+        outside = f"; {canvas_cases} ca canvas tính riêng" if key == "T4" and canvas_cases else ""
         if open_cases == 0 and not applicable:
-            metrics.append(Metric(code, "-", threshold, "na", "không có ca áp dụng"))
+            metrics.append(Metric(code, "-", threshold, "na", f"không có ca áp dụng{outside}"))
         elif open_cases > 0 or not enough:
-            metrics.append(Metric(code, value_text, threshold, "pending", f"{open_cases} chờ"))
+            metrics.append(
+                Metric(code, value_text, threshold, "pending", f"{open_cases} chờ{outside}")
+            )
         else:
             ok = 100 * passed >= minimum * len(applicable)
-            metrics.append(Metric(code, value_text, threshold, "met" if ok else "not_met"))
+            metrics.append(
+                Metric(
+                    code, value_text, threshold, "met" if ok else "not_met", outside.lstrip("; ")
+                )
+            )
 
     metrics.append(_t6(cases, targets.t6_max_messy_drop_points, enough))
 
@@ -788,10 +809,9 @@ def summarise(
     reviewer: str | None,
     user_loaded: bool,
 ) -> Report:
-    main = tuple(case for case in cases if not case.is_canvas)
     flows: list[FlowSummary] = []
     for flow in FLOWS:
-        group = tuple(case for case in main if case.flow == flow)
+        group = tuple(case for case in cases if case.flow == flow)
         metrics = _flow_metrics(group, profile, hardware, flow)
         statuses = {metric.status for metric in metrics if metric.status != "na"}
         status: Literal["met", "not_met", "pending"] = (
@@ -799,7 +819,12 @@ def summarise(
         )
         flows.append(
             FlowSummary(
-                flow, len(group), sum(1 for c in group if c.user is not None), metrics, status
+                flow,
+                len(group),
+                sum(1 for c in group if c.user is not None),
+                metrics,
+                status,
+                sum(1 for c in group if c.is_canvas),
             )
         )
     canvas_cases = tuple(case for case in cases if case.is_canvas)
@@ -814,9 +839,10 @@ def summarise(
         ),
         preservation_pass=sum(1 for c in canvas_cases if cell_criterion(c, "T4") == "pass"),
         preservation_fail=sum(1 for c in canvas_cases if cell_criterion(c, "T4") == "fail"),
+        leaks=sum(1 for c in canvas_cases if cell_criterion(c, "T7") == "fail"),
     )
-    judged = [case for case in main if case.user is not None]
-    agent_pairs = [case for case in main if case.user is not None and case.agent is not None]
+    judged = [case for case in cases if case.user is not None]
+    agent_pairs = [case for case in cases if case.user is not None and case.agent is not None]
     agreement = Agreement(
         pairs=len(judged),
         agree=sum(1 for case in judged if cell_t3(case) == "pass"),
@@ -828,7 +854,7 @@ def summarise(
             if case.agent and case.user and case.agent.verdict == case.user.verdict
         ),
     )
-    unclassified = tuple(case.case_id for case in main if case.flow not in FLOWS)
+    unclassified = tuple(case.case_id for case in cases if case.flow not in FLOWS)
     return Report(
         run_id=run_id,
         hardware=hardware,
