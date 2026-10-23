@@ -81,7 +81,9 @@ class EmbeddingLiveSmokeError(RuntimeError):
 
 
 class SemanticPairEvidence(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     case_id: str = Field(pattern=r"^embedding-case-[1-4]$")
     positive_score: StrictFloat

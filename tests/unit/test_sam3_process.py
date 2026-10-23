@@ -793,7 +793,8 @@ def test_the_response_budget_is_a_required_integer_within_the_frame(venv_root: P
     arguments = _config_arguments(venv_root)
     for invalid in (None, 0, -1, 4097, True, 1.5):
         with pytest.raises(ValueError):
-            Sam3ProcessConfig(**{**arguments, "max_response_bytes": invalid})  # type: ignore[arg-type]
+            changed = {**arguments, "max_response_bytes": invalid}
+            Sam3ProcessConfig(**changed)  # type: ignore[arg-type]
 
 
 def test_fixed_production_command_binds_root_venv_and_no_user_metadata(venv_root: Path) -> None:

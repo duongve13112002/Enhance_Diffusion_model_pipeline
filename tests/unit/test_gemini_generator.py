@@ -166,10 +166,10 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "max_reference_images": (2, (-1, 14, True)),
     "max_reference_image_bytes": (1000, (0, 134_217_729, True)),
     "max_total_reference_bytes": (33_554_432, (0, 100, True)),
-    "max_input_tokens": (32_768, (0, 1_048_577, True, "65536", 8191.5)),
+    "max_input_tokens": (32_768, (0, True, "65536", 8191.5)),
     "max_tokens_per_character": (2, (0, 17, True, "4", 1.5)),
     "max_prompt_characters": (4_096, (0, 1_048_577, True, "8192")),
-    "max_tokens_per_reference_image": (1_500, (0, 1_119, 1_048_577, True, "2240", 2240.5)),
+    "max_tokens_per_reference_image": (1_500, (0, 1_119, True, "2240", 2240.5)),
     "api_key_file": (
         "./.secrets/generation-gemini.api-key",
         ("", "other/key", ".secrets/a/b", "../.secrets/k", ".secrets/..", "/.secrets/k", 4),
@@ -205,6 +205,16 @@ def test_invalid_value_is_refused(field: str, bad: Any) -> None:
     gemini_block(raw)[field] = bad
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("field", ["max_input_tokens", "max_tokens_per_reference_image"])
+def test_token_figures_have_no_source_ceiling(field: str) -> None:
+    """R3-CONFIG-CLEANUP A4 (decision 315): the model's window is a profile value."""
+
+    raw = overlaid()
+    gemini_block(raw)[field] = 4_000_000
+    settings = RuntimeSettings.model_validate(raw).enabled_gemini_generators()["gemini"]
+    assert getattr(settings, field) == 4_000_000
 
 
 @pytest.mark.parametrize("seconds", [600.5, 1e9, 1e18])

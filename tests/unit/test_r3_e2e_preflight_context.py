@@ -62,7 +62,9 @@ def profile_for(**changes: Any) -> pf.ProfileView:
 PROFILE_CTX = profile_for()
 SEGMENTS = segments_of(VI, sha(VI))
 START = VI.index("khăn đóng")
-SENTENCE = cut_context(VI, SEGMENTS, (START, START + len("khăn đóng")), 400)  # type: ignore[arg-type]
+SPAN = (START, START + len("khăn đóng"))
+SENTENCE = cut_context(VI, SEGMENTS, SPAN, 400)  # type: ignore[arg-type]
+SENTENCE_END = SENTENCE.end  # type: ignore[union-attr]
 
 
 def sent_context(**changes: Any) -> dict[str, Any]:
@@ -231,7 +233,7 @@ PAYLOAD = "f" * 64
         pytest.param(sent_context(user_text_sha256=None), "field_inconsistent", id="no-payload"),
         pytest.param(sent_context(sha256="a" * 64), "context_text_mismatch", id="forged-digest"),
         pytest.param(sent_context(start=1), "context_text_mismatch", id="forged-start"),
-        pytest.param(sent_context(end=SENTENCE.end - 1), "context_text_mismatch", id="forged-end"),  # type: ignore[union-attr]
+        pytest.param(sent_context(end=SENTENCE_END - 1), "context_text_mismatch", id="forged-end"),
         pytest.param(
             sent_context(source_sha256="a" * 64), "context_source_unbound", id="foreign-prompt"
         ),
@@ -258,6 +260,7 @@ ENHANCED_SENTENCE = cut_context(
     (ENHANCED_START, ENHANCED_START + len("nón lá")),
     400,
 )
+ENHANCED_END = ENHANCED_SENTENCE.end  # type: ignore[union-attr]
 
 
 def enhanced_context(**changes: Any) -> dict[str, Any]:
@@ -297,7 +300,7 @@ def test_an_enhanced_sentence_is_proven_only_by_the_enhanced_prompt_text(tmp_pat
     [
         pytest.param({"sha256": "a" * 64}, id="forged-digest"),
         pytest.param({"start": 0}, id="forged-start"),
-        pytest.param({"end": ENHANCED_SENTENCE.end - 1}, id="forged-end"),  # type: ignore[union-attr]
+        pytest.param({"end": ENHANCED_END - 1}, id="forged-end"),
     ],
 )
 def test_a_forged_enhanced_sentence_fails_once_the_text_is_available(

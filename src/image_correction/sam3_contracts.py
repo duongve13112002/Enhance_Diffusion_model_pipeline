@@ -27,6 +27,9 @@ _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 SamContractVersion = Literal["0.1", "0.2"]
 SAM_THRESHOLDS_VERSION: Literal["0.2"] = "0.2"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+# Protocol-bound: queries one SAM request can carry (versioned request schema). The service
+# setting ``segmentation.max_queries_per_request`` follows this bound, never the reverse.
+SAM_REQUEST_MAX_QUERIES = 64
 MAX_MASK_BYTES = 32 * 1024 * 1024
 
 
@@ -107,8 +110,9 @@ class SamRequest(SamContractModel):
     image_sha256: str
     image_width: StrictInt = Field(ge=1)
     image_height: StrictInt = Field(ge=1)
-    queries: tuple[SamQuery, ...] = Field(min_length=1, max_length=64)
-    timeout_seconds: StrictFloat = Field(default=120.0, gt=0, allow_inf_nan=False)
+    queries: tuple[SamQuery, ...] = Field(min_length=1, max_length=SAM_REQUEST_MAX_QUERIES)
+    # No source default: the caller states the deadline of this request (the service enforces it).
+    timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
     @field_validator("request_id", "image_id")
     @classmethod

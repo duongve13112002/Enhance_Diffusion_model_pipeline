@@ -98,7 +98,9 @@ class EditorServiceConcurrencyError(QualificationCheckError):
 
 
 class _EvidenceModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class ServiceCallerEvidence(_EvidenceModel):
@@ -115,7 +117,9 @@ class ServiceCallerEvidence(_EvidenceModel):
 
 
 class ServiceBatchEvidence(_EvidenceModel):
-    slot: StrictInt = Field(ge=0, le=1_023)
+    # The worker slot index of the deployed service (its worker count is a profile value), so
+    # the record carries no topology ceiling (decision 315).
+    slot: StrictInt = Field(ge=0)
     request_ids: tuple[str, ...] = Field(min_length=1, max_length=8)
     started_monotonic: StrictFloat = Field(ge=0)
     ended_monotonic: StrictFloat = Field(ge=0)
@@ -160,7 +164,7 @@ class ServiceCandidateEvidence(_EvidenceModel):
 
 
 class ServiceWorkerCleanupEvidence(_EvidenceModel):
-    slot: StrictInt = Field(ge=0, le=1_023)
+    slot: StrictInt = Field(ge=0)
     generation: StrictInt = Field(ge=1)
     generations_reaped: StrictInt = Field(ge=1)
     compute_child_alive: Literal[False]

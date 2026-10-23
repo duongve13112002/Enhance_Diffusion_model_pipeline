@@ -624,7 +624,9 @@ class Qwen21QualificationError(QualificationCheckError):
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     @model_serializer(mode="wrap")
     def compatibility_dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

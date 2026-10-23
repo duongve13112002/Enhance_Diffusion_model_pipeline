@@ -203,7 +203,9 @@ def union_overlap_area(first: Sequence[Box], second: Sequence[Box] | None = None
 
 
 class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 BoxField = Annotated[tuple[float, float, float, float], Field()]

@@ -142,7 +142,9 @@ AUTO_REFERENCE_AUTHORITY_REVOKED = "auto_reference_authority_revoked"
 class PipelineModel(BaseModel):
     """Immutable orchestration record with no executable configuration fields."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class SupportStatus(StrEnum):

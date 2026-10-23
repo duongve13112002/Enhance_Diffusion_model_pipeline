@@ -21,7 +21,7 @@ Evidence for the sweep that removed `le`/`lt` ceilings from user and deployment 
 | `limit + 1` bound into SQLite | `OverflowError` at 2^63 | `SQLITE_COUNT_LIMIT_MAX = 2**62` |
 | `islice(it, stop)`, `ZipExtFile.read(n)` with `limit + 1` | `ValueError` / `OverflowError` above `sys.maxsize` (measured, fix round 2) | `wait_limits.bounded_ssize` |
 | `torch.set_num_threads(n)` | `OverflowError` for a Python int beyond C `int` | `bounded_int32` (OCR worker: inline `2**31 - 1`, it imports no package code) |
-| wait-style float fields (DINO and OCR batch windows and timeouts, OCR lease timeout) | `inf` accepted on purpose: "wait as long as the platform allows" | `bounded_wait` caps it; NaN is refused |
+| wait-style float fields (DINO and OCR batch windows and timeouts, OCR lease timeout) | `inf` and NaN refused (R3-CONFIG-CLEANUP A3: `allow_inf_nan=False` on every timeout-like float; an infinite timeout is a hang) | a finite value above the platform limit is capped by `bounded_wait`; "no limit" is `None` where the field allows it |
 | worker frame `!I` length prefix | 32-bit unsigned | `UINT32_MAX` (editor and SAM protocols); the OCR wire keeps the same `2**32 - 1` literal because it is stdlib-only (reader venvs hold no package), pinned by a test |
 | worker frame read | a declared size of up to 4 GiB must not become one `read(n)` allocation | all three protocols read in 1 MiB chunks (OCR fixed in fix round 1) |
 
@@ -32,6 +32,15 @@ Evidence for the sweep that removed `le`/`lt` ceilings from user and deployment 
 - **One-shot retry and repair caps stay artifact-bound** (Q3); each comment names the code that runs exactly one repair. Counts that drive a generic loop are configurable.
 - **`placement_semantic_guard.supported_languages`** is a unique list of language codes checked against `configs/languages/keyword_gate.json` whenever the profile loader configured the language data root (a bare constructor call without the root checks only the code shape). Profile value stays `[en]`. The English script allowlist of the clause checklist is a separate safety-bound gate.
 - Residuals: the SDXL setup error names the failure class; the listener digest comment says what holds.
+
+## R3-CONFIG-CLEANUP A4 (decisions 315, 457, 462; R-265)
+
+- **Scope widened and inventoried.** Besides the `le=` caps ([inventory](../../tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md), 294 rows, 0 configurable) the AST scanner `tests/support/bound_scan.py` covers `lt=` in the runtime source, `le=`/`lt=` in `scripts/` and numeric `Field(default=N)`: 56 retained rows, each with a class and a reason ([inventory](../../tasks/R3_CONFIG_CLEANUP_BOUND_SCOPE.md)); a new bound or numeric default without a row fails `test_bound_scope_ratchet.py`.
+- **Dropped in A4:** the count-reseed `max_rounds`, the concept-selection `max_reason_characters`, `reference_send.max_pixels` (FLUX.2 generators are held to `FLUX_REFERENCE_MAX_PIXELS` by a pipeline validator), the Gemini token figures, the phase caps, worker slot evidence, every `scripts/r3_e2e` count, size, retry and rate cap (and the hard-wired 60 and 20 ledger ceilings of the reference reviewer, now `review.max_ledger_*`), and the dead source defaults of the planner service block, `SamRequest.timeout_seconds` and the technical-verifier pixel threshold.
+- **Sinks capped for the dropped caps:** `collect_references` back-off exponent (`MAX_BACKOFF_EXPONENT`, float overflow at `2.0 ** 1024`) and `generate_count_sets` waits (`wait_limits.bounded_wait`).
+- **Finiteness sweep (A3 review P3):** `test_service_bounds_table.py` walks all 817 pydantic models of the package, container elements included, under each model's own config. It found 123 float fields that accepted `inf`/`nan` (timeouts, deadlines, scales, budgets, scores) and 25 that accepted a bool; all are fixed by `allow_inf_nan=False` in the model config or `StrictFloat`, except seven models whose `mode="before"` validator already refuses both (listed in the test, validator run by a test). The name regex test stays as the table of timeout rows.
+- **`max_seed_draws`** is a synchronous loop that returns on the first free start; it runs to its full count only when every draw collides, then the round stops `seed_range_exhausted` (no model call). A very large value blocks the event loop of the serving process for that many draws (documented in `configs/README.md`).
+- **Not decided here (flag to the PM):** `CorrectionPolicy.max_extra_vlm_calls` defaults to 1 as a request-contract default; a deployment cap of 0 refuses a default request. `ReviewConfig.model_id` is a single-value `Literal["claude-haiku-5-5"]` pin in `scripts/` (outside the `le`/`lt` scope).
 
 ## Verification status
 

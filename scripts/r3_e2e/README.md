@@ -199,8 +199,12 @@ Only evaluated images acquire review records. Reruns resume the frozen sample wi
 replenishing it. Pool/configuration changes refuse against `review.selection_file`;
 PM must intentionally choose a new selection path for a new collection. The manifest
 binds pool provenance hashes, prompt registry identity, selected hashes, concept strata
-and hard-case selections. Global ceilings are 60 successful calls and 20 API errors,
-with exact `claude-haiku-5-5` evaluation identity.
+and hard-case selections. The ledger ceilings the reviewer accepts are the required config values
+`review.max_ledger_successful_calls` and `review.max_ledger_api_errors` (the checked-in example
+holds 60 and 20; R3-CONFIG-CLEANUP A4, decision 315: no constant in the script), with exact
+`claude-haiku-5-5` evaluation identity. Count, size and retry values of the `collector`,
+`review`, `hard_cases` and `agent_review` blocks have no source ceiling; only the provider API
+page sizes and the seed wire range keep one.
 
 ```powershell
 & $python scripts/r3_e2e/review_references.py review --project-root . --config configs/evaluation/r3-e2e-collector.local.yaml --prompts .tmp/pm-input/E2E_PROMPTS.json --dry-run

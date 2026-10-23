@@ -127,7 +127,9 @@ class ConceptCardError(ValueError):
 class ConceptCardSettings(BaseModel):
     """Validated card profile; every key is required (no hidden defaults, decision 315)."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     language_list: tuple[StrictStr, ...] = Field(min_length=1)
     folded_copy_languages: tuple[StrictStr, ...]

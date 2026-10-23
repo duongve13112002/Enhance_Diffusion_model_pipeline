@@ -111,9 +111,10 @@ def test_committed_licenses_exclude_pdm() -> None:
 @pytest.mark.parametrize(
     "field,value",
     [
-        ("max_total_bytes", 600000001),
         ("max_total_bytes", 0),
         ("max_total_bytes", True),
+        ("report_reserve_bytes", 0),
+        ("report_reserve_bytes", False),
     ],
 )
 def test_storage_ceiling_refusal(field, value):
@@ -122,6 +123,21 @@ def test_storage_ceiling_refusal(field, value):
     raw = config().model_dump()
     raw["collector"][field] = value
     with pytest.raises(ValueError):
+        EvaluationConfig.model_validate(raw)
+
+
+def test_storage_budget_has_no_source_ceiling():
+    """R3-CONFIG-CLEANUP A4 (decision 315): the byte budgets are profile values."""
+
+    from scripts.r3_e2e.tool_config import EvaluationConfig
+
+    raw = config().model_dump()
+    raw["collector"]["max_total_bytes"] = 6_000_000_000
+    raw["collector"]["report_reserve_bytes"] = 500_000_000
+    wide = EvaluationConfig.model_validate(raw).collector
+    assert (wide.max_total_bytes, wide.report_reserve_bytes) == (6_000_000_000, 500_000_000)
+    raw["collector"]["report_reserve_bytes"] = 6_000_000_000
+    with pytest.raises(ValueError, match="invalid_report_reserve"):
         EvaluationConfig.model_validate(raw)
 
 
@@ -332,11 +348,33 @@ async def test_partial_failure_only_records_evaluated_images(tmp_path):
 @pytest.mark.asyncio
 async def test_review_profile_budget_ceiling_refusal(tmp_path, setting, value):
     cfg, _ = reviewed_assets(tmp_path)
+    assert (cfg.review.max_ledger_successful_calls, cfg.review.max_ledger_api_errors) == (60, 20)
     resolved = claude_resolved(cfg)
     setattr(resolved.settings.claude.ledger, setting, value)
     with pytest.raises(ValueError, match="profile"):
         await r.review(
             tmp_path, cfg, prompts(), resolved, lambda _: pytest.fail("client"), lambda _: 1
+        )
+
+
+@pytest.mark.parametrize(
+    "setting,key",
+    [
+        ("max_successful_calls", "max_ledger_successful_calls"),
+        ("max_api_errors", "max_ledger_api_errors"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_review_profile_budget_ceiling_follows_the_config(tmp_path, setting, key):
+    """R3-CONFIG-CLEANUP A4: the ledger ceilings are review config values, not 60 and 20."""
+
+    cfg, _ = reviewed_assets(tmp_path)
+    resolved = claude_resolved(cfg)
+    setattr(resolved.settings.claude.ledger, setting, 61)
+    raised = cfg.model_copy(update={"review": cfg.review.model_copy(update={key: 61})})
+    with pytest.raises(pytest.fail.Exception):
+        await r.review(
+            tmp_path, raised, prompts(), resolved, lambda _: pytest.fail("client"), lambda _: 1
         )
 
 
@@ -391,10 +429,14 @@ def test_review_storage_cap_guard(tmp_path):
     "section,field,value",
     [
         ("review", "sample_size", 0),
-        ("review", "sample_size", 301),
         ("review", "sample_seed", -1),
         ("review", "sample_seed", True),
-        ("review", "max_claude_calls", 61),
+        ("review", "max_claude_calls", -1),
+        ("review", "max_claude_calls", True),
+        ("review", "max_ledger_successful_calls", 0),
+        ("review", "max_ledger_successful_calls", True),
+        ("review", "max_ledger_api_errors", -1),
+        ("review", "max_ledger_api_errors", 1.5),
         ("prompt_set", "expected_count", 0),
         ("prompt_set", "expected_count", True),
         ("prompt_set", "sha256", "invalid"),
@@ -402,7 +444,6 @@ def test_review_storage_cap_guard(tmp_path):
         ("hard_cases", "classes", ["count", "count"]),
         ("hard_cases", "minimum_requirements", 0),
         ("hard_cases", "references_per_prompt", 0),
-        ("hard_cases", "references_per_prompt", 301),
     ],
 )
 def test_new_config_boundary_refusals(section, field, value):
@@ -411,6 +452,45 @@ def test_new_config_boundary_refusals(section, field, value):
     raw = config().model_dump()
     raw[section][field] = value
     with pytest.raises(ValueError):
+        EvaluationConfig.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "section,field,value",
+    [
+        ("review", "sample_size", 301),
+        ("review", "max_claude_calls", 61),
+        ("review", "max_ledger_successful_calls", 600),
+        ("review", "max_ledger_api_errors", 200),
+        ("hard_cases", "references_per_prompt", 301),
+        ("collector", "per_concept_limit", 301),
+        ("collector", "max_pages_per_query", 101),
+        ("collector", "retries", 11),
+        ("collector", "requests_per_second", 5.0),
+    ],
+)
+def test_counts_and_budgets_have_no_source_ceiling(section, field, value):
+    """R3-CONFIG-CLEANUP A4 (decision 315): the former 300/60/10/100/1.0 ceilings are gone."""
+
+    from scripts.r3_e2e.tool_config import EvaluationConfig
+
+    raw = config().model_dump()
+    raw[section][field] = value
+    if field == "per_concept_limit":
+        raw[section]["total_limit"] = raw[section]["minimum_total"] = value
+    parsed = getattr(EvaluationConfig.model_validate(raw), section)
+    assert getattr(parsed, field) == value
+
+
+@pytest.mark.parametrize(
+    "key", ["max_ledger_successful_calls", "max_ledger_api_errors", "max_claude_calls"]
+)
+def test_review_budgets_are_required(key):
+    from scripts.r3_e2e.tool_config import EvaluationConfig
+
+    raw = config().model_dump()
+    del raw["review"][key]
+    with pytest.raises(ValueError, match=key):
         EvaluationConfig.model_validate(raw)
 
 

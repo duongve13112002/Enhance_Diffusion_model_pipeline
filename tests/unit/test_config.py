@@ -26,6 +26,7 @@ from image_correction.config import (
     LocalEditorSettings,
     ModelSetupSettings,
     PathSettings,
+    RequirementPlannerSettings,
     RuntimeSettings,
     VisionSettings,
     load_runtime_settings,
@@ -1424,6 +1425,33 @@ def test_cloud_logical_call_counts_are_required_editable_profile_values() -> Non
         payload["correction"]["cloud_budget"][key] = 5_000
         wide = RuntimeSettings.model_validate(payload)
         assert getattr(wide.correction.cloud_budget, key) == 5_000
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "max_concurrent_requests",
+        "max_queue_depth",
+        "request_timeout_seconds",
+        "cleanup_timeout_seconds",
+        "max_response_bytes",
+        "gemini_ledger_busy_timeout_ms",
+    ],
+)
+def test_requirement_planner_operational_values_have_no_source_default(key: str) -> None:
+    """R3-CONFIG-CLEANUP A4: the value comes from the profile; a missing one is refused."""
+
+    assert RequirementPlannerSettings.model_fields[key].is_required()
+    payload = _profile_payload("configs/dev.yaml")
+    declared = payload["requirement_planner"][key]
+    del payload["requirement_planner"][key]
+    with pytest.raises(ValueError, match="planner profile must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"][key] = declared + 1 if key != "max_response_bytes" else 4096
+    changed = RuntimeSettings.model_validate(payload)
+    assert changed.requirement_planner is not None
+    assert getattr(changed.requirement_planner, key) != declared
 
 
 def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> None:

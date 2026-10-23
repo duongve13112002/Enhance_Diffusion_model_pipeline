@@ -456,7 +456,9 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
 class OpenAIImagesEditConfig(BaseModel):
     """Explicit operational settings for one external Images Edit endpoint."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     protocol: Literal["openai_images_edit"]
     protocol_revision: Literal["openai-3.13.0"]

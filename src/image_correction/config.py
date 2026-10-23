@@ -85,9 +85,6 @@ from .generation_registry import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
 )
 from .generation_registry import (
-    GEMINI_FLASH_LITE_MAX_INPUT_IMAGES as GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
-)
-from .generation_registry import (
     LEGACY_GENERATION_MESSAGE,
     GeminiGeneratorSettings,
     GeneratorSettings,
@@ -148,7 +145,7 @@ from .resource_admission import check_warm_binding
 from .resource_envelope import GIB_BYTES
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
 from .rights_classes import RightsClassUse, parse_rights_class_uses
-from .sam3_contracts import SamProvenance
+from .sam3_contracts import SAM_REQUEST_MAX_QUERIES, SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
@@ -603,7 +600,9 @@ class ConfigurationError(ValueError):
 class FrozenConfigModel(BaseModel):
     """Base class for immutable configuration with strict unknown-field handling."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
 
 # Protocol-bound listener vocabulary (R2 WP12-A1). Loopback binds may stay plain HTTP
@@ -1129,6 +1128,7 @@ class VisionStageOverrides(FrozenConfigModel):
     max_output_tokens: StrictInt | None = Field(default=None, ge=1)
     sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
     sampling_top_p: StrictFloat | None = Field(default=None, gt=0.0, le=1.0)
+    # Protocol-bound: ``MAX_TOP_K`` is the llama.cpp ``int32_t`` wire width (vlm_runtime).
     sampling_top_k: StrictInt | None = Field(default=None, ge=0, le=MAX_TOP_K)
     sampling_min_p: StrictFloat | None = Field(default=None, ge=0.0, le=1.0)
     sampling_presence_penalty: StrictFloat | None = Field(default=None, ge=-2.0, le=2.0)
@@ -1406,6 +1406,7 @@ class VisionSettings(FrozenConfigModel):
     max_output_tokens: StrictInt = Field(ge=1)
     sampling_temperature: StrictFloat = Field(ge=0.0, le=2.0)
     sampling_top_p: StrictFloat = Field(gt=0.0, le=1.0)
+    # Protocol-bound: ``MAX_TOP_K`` is the llama.cpp ``int32_t`` wire width (vlm_runtime).
     sampling_top_k: StrictInt | None = Field(ge=0, le=MAX_TOP_K)
     sampling_min_p: StrictFloat | None = Field(ge=0.0, le=1.0)
     sampling_presence_penalty: StrictFloat = Field(ge=-2.0, le=2.0)
@@ -2101,7 +2102,9 @@ class SegmentationSettings(FrozenConfigModel):
     instance_threshold: StrictFloat = Field(ge=0, le=1)
     mask_threshold: StrictFloat = Field(ge=0, le=1)
     reuse_vision_features: StrictBool
-    max_queries_per_request: StrictInt = Field(ge=1, le=128)
+    # Protocol-bound: a SAM request carries at most ``SAM_REQUEST_MAX_QUERIES`` queries, so a
+    # larger service limit could never be reached.
+    max_queries_per_request: StrictInt = Field(ge=1, le=SAM_REQUEST_MAX_QUERIES)
     max_query_bytes: StrictInt = Field(ge=1)
     max_image_bytes: StrictInt = Field(ge=1)
     max_image_pixels: StrictInt = Field(ge=1)
@@ -5029,11 +5032,13 @@ class RequirementPlannerSettings(SqliteSettings):
     # off), so ``enabled: false`` would be a second, contradictory way to say "no planner".
     enabled: Literal[True] = True
     provider: str = Field(min_length=1, max_length=256)
-    max_concurrent_requests: StrictInt = Field(default=2, ge=2)
-    max_queue_depth: StrictInt = Field(default=16, ge=0)
-    request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, allow_inf_nan=False)
-    cleanup_timeout_seconds: StrictFloat = Field(default=25.0, gt=0, allow_inf_nan=False)
-    max_response_bytes: StrictInt = Field(default=1_048_576, ge=1)
+    # No source defaults: ``require_explicit_profile`` refuses any construction that omits a
+    # field, so a default here could never apply and only hid the deployment value.
+    max_concurrent_requests: StrictInt = Field(ge=2)
+    max_queue_depth: StrictInt = Field(ge=0)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_response_bytes: StrictInt = Field(ge=1)
     # Whether requirement extraction also sends SOURCE; extraction reads the prompt only.
     include_source_image: StrictBool
     # Longest excerpt, in script-neutral units, that counts toward segment coverage.
@@ -5043,7 +5048,7 @@ class RequirementPlannerSettings(SqliteSettings):
     # Qwen audit protocol used after a complete ledger.
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
     gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
-    gemini_ledger_busy_timeout_ms: StrictInt = Field(default=5_000, ge=1)
+    gemini_ledger_busy_timeout_ms: StrictInt = Field(ge=1)
     # Paid-call limits (decisions 315, 457): an integer, or an explicit ``null`` for no limit.
     gemini_planner_logical_call_limit: CallLimit
     # Ceiling of the D2 reference-influence evidence role (decision 106 approved 6: the
@@ -8169,8 +8174,11 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     repair_attempts: StrictInt = Field(
         ge=CONCEPT_SELECTION_REPAIR_CALLS, le=CONCEPT_SELECTION_REPAIR_CALLS
     )
-    max_reason_characters: StrictInt = Field(ge=1, le=65_536)
-    # Protocol-bound ceiling: the pool wire carries at most 256 concepts.
+    # A reply-length budget of the chosen model, no source ceiling (decision 315): it becomes the
+    # reply schema's ``maxLength`` and the parser's bound, like the merged-VLM reason budget.
+    max_reason_characters: StrictInt = Field(ge=1)
+    # Protocol-bound ceiling: the pool wire carries at most 256 concepts
+    # (``concept_pool_contracts.MAX_WIRE_POOL_CONCEPTS``, pinned equal by a test).
     max_pool_candidates: StrictInt = Field(ge=1, le=256)
     call_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     pool_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -9358,7 +9366,7 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     ``size_multiple``, is resized down (never cropped, never upscaled) before it is sent,
     and the original and the sent size and SHA-256 are recorded. ``max_pixels`` must not
     exceed the generator listener's own ``source_max_pixels`` (a test checks every committed
-    profile); the range matches the correction cap, ``[size_multiple**2,
+    profile); a FLUX.2 generator also holds it to the correction cap's range, ``[size_multiple**2,
     FLUX_REFERENCE_MAX_PIXELS]``. ``max_decode_pixels`` bounds the decode of one original
     and ``max_aspect_error`` the relative width/height error the rounding may introduce.
     ``size_policy`` is the one-size rule for generators whose pipeline forces every reference
@@ -9368,7 +9376,9 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     size, decision 447) downscales each reference on its own and drops none for its size.
     """
 
-    max_pixels: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
+    # No family constant here (decision 315): the cap is model-dependent, so the pipeline checks it
+    # against each generator that receives references (``reference_send_fits_generators``).
+    max_pixels: StrictInt = Field(ge=1)
     size_multiple: StrictInt = Field(ge=1)
     max_decode_pixels: StrictInt = Field(ge=1, le=_REFERENCE_DECODE_PIXELS_LIMIT)
     max_aspect_error: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
@@ -9504,12 +9514,15 @@ class GenerationCountReseedSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    # The material values live in the profile (R3-DAY-CEILING G2): the round count and the
-    # round size are cost choices bounded by ``deadline_share`` and the job's candidate
-    # limit. Protocol-bound: a round yields at least one candidate and the candidate index
-    # space of one job is ``MAX_CANDIDATES_PER_JOB`` (the bound the request parser uses for
-    # ``n``), so more rounds or a larger round could never run.
-    max_rounds: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
+    # The material values live in the profile (R3-DAY-CEILING G2). The round count is a cost
+    # choice with no source ceiling (decision 315): the loop already ends on the job's candidate
+    # limit, ``deadline_share`` and the job deadline, so a large value only means "until one of
+    # those stops it". A round that produces nothing still counts, which is why the candidate
+    # limit alone is not its bound.
+    max_rounds: StrictInt = Field(ge=1)
+    # Protocol-bound: the candidate index space of one job is ``MAX_CANDIDATES_PER_JOB`` (the
+    # bound the request parser uses for ``n``) and the pipeline clamps a round to what is left of
+    # it, so a larger round could never run.
     candidates_per_round: StrictInt = Field(ge=1, le=MAX_CANDIDATES_PER_JOB)
     # Protocol-bound (mathematical domain): a share of ``job_seconds``; above 1 no round could
     # fit the job deadline, which the start rule already checks.
@@ -9517,8 +9530,10 @@ class GenerationCountReseedSettings(FrozenConfigModel):
     seed_policy: Literal["next_candidate", "new_seed"]
     # Random draws a ``new_seed`` round makes for a start disjoint from the planned seeds
     # before it stops ``seed_range_exhausted``. A draw costs no model call. A retry-style choice
-    # with no source ceiling (decision 315); the integer is finite, so the loop ends, and each
-    # draw is CPU work only (a very large value is the admin's own choice).
+    # with no source ceiling (decision 315); the integer is finite, so the loop ends. Failure
+    # mode: ``_reseed_first_seed`` is a synchronous loop (no await point) that returns on the
+    # first free start, so the full count runs only when every draw collides, and then it blocks
+    # the event loop of the serving process for that many draws; size it for the draws accepted.
     max_seed_draws: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
@@ -9599,6 +9614,31 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
                 raise ValueError(
                     "generation reference_send max_decode_pixels exceeds generator "
                     f"{generator_id!r} reference_generation.max_reference_pixels"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def reference_send_fits_generators(self) -> Self:
+        """The sent-reference cap must fit a FLUX.2 generator that receives references.
+
+        ``reference_send.max_pixels`` has no family constant of its own: a FLUX.2 Klein generator
+        targets the pinned pipeline's reference area (``FLUX_REFERENCE_MAX_PIXELS``, artifact-
+        bound). Every client's own ``reference_generation.max_reference_pixels`` already bounds
+        it, because the cap is at most ``max_decode_pixels`` and that is checked against the
+        client (``reference_send_decode_fits_clients``). A generator that cannot receive
+        references has nothing to bound."""
+
+        cap = self.reference_send.max_pixels
+        for generator_id, generator in self.generators.items():
+            client = generator.client if isinstance(generator, GeneratorSettings) else None
+            block = None if client is None else client.reference_generation
+            if client is None or block is None or not block.enabled:
+                continue
+            is_flux = isinstance(client.request, FluxGenerationSettings)
+            if is_flux and cap > FLUX_REFERENCE_MAX_PIXELS:
+                raise ValueError(
+                    "generation reference_send max_pixels exceeds the FLUX.2 reference area "
+                    f"({FLUX_REFERENCE_MAX_PIXELS}) of generator {generator_id!r}"
                 )
         return self
 
@@ -10566,6 +10606,7 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     def _validate_managed_generation_client(self, client: GenerationClientSettings) -> None:
+        from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
         from .qwen21_editor import (
             QWEN21_MODEL_ID,
             QWEN21_PROVIDER_ID,
@@ -10583,8 +10624,6 @@ class RuntimeSettings(FrozenConfigModel):
         if self.editor.local is not None and not listeners:
             raise ValueError("managed generation requires a managed Qwen or FLUX image listener")
         if not listeners:
-            from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
-
             expected_identity = (
                 {
                     "model": FLUX2_MODEL_ID,
@@ -10610,8 +10649,6 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             # Profiles may name the primary listener again under local_services.
             for listener in matches:
-                from .flux2_editor import FLUX2_MODEL_ID, FLUX2_PROVIDER_ID, FLUX2_RUNTIME_REVISION
-
                 expected_identity = (
                     {
                         "model": FLUX2_MODEL_ID,

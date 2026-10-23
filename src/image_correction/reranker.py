@@ -81,7 +81,9 @@ RerankerAttention = Literal["eager", "sdpa"]
 
 
 class RerankerModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 def _finite(values: Sequence[float], label: str) -> None:

@@ -605,8 +605,8 @@ async def review(
             or settings.response_format_mode != "json_schema"
             or not settings.roles.allows("verification")
             or settings.ledger.max_successful_calls is None
-            or settings.ledger.max_successful_calls > 60
-            or settings.ledger.max_api_errors > 20
+            or settings.ledger.max_successful_calls > config.review.max_ledger_successful_calls
+            or settings.ledger.max_api_errors > config.review.max_ledger_api_errors
         ):
             raise ToolError("review_profile_mismatch")
         # The client retains the shared ledger and its atomic per-call reservations.

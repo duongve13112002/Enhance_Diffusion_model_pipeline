@@ -225,7 +225,8 @@ def test_the_registration_shift_has_no_source_ceiling(shift: float) -> None:
     settings = copy.deepcopy(_data()["correction"]["technical_verification"][REPORT_ROUTE])
     settings["preservation_metric"] = block
     parsed = CorrectionTechnicalVerificationSettings.model_validate(settings)
-    assert parsed.preservation_metric.parameters.max_registration_shift_px == shift  # type: ignore[union-attr]
+    metric = parsed.preservation_metric
+    assert metric.parameters.max_registration_shift_px == shift  # type: ignore[union-attr]
 
 
 def test_unknown_metric_id_is_named_as_unsupported() -> None:

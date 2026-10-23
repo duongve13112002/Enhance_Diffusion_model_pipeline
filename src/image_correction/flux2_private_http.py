@@ -509,7 +509,9 @@ class FluxHttpError(QualificationCheckError):
 
 
 class _Evidence(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class HttpRawCandidate(_Evidence):
@@ -567,6 +569,8 @@ class HttpReferenceCapRefusal(_Evidence):
     retryable: Literal[False]
     reference_width: StrictInt = Field(ge=1)
     reference_height: StrictInt = Field(ge=1)
+    # Artifact-bound: the FLUX.2 Klein pipeline's reference area, the same constant that bounds
+    # the listener's reference cap this record echoes.
     max_pixels_per_reference: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
     admission_unchanged: Literal[True]
 
@@ -601,15 +605,16 @@ class HttpReferenceCase(_Evidence):
     byte_count: StrictInt = Field(ge=1)
     width: StrictInt = Field(ge=1)
     height: StrictInt = Field(ge=1)
-    submitted_monotonic: float
-    completed_monotonic: float
+    submitted_monotonic: StrictFloat
+    completed_monotonic: StrictFloat
     raw_candidate_retained: Literal[True]
     # R2 WP12-B2b decision 54: the projection sent as the request's transport prompt
     # (position-indexed v2 since R3-A1; a v1 report no longer validates).
     prompt_projection: Literal["flux_reference_compact_v2"]
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     prompt_characters: StrictInt = Field(ge=1)
-    # R2 WP12-B2c decision 59: the listener's cap and each reference under it.
+    # R2 WP12-B2c decision 59: the listener's cap and each reference under it. Artifact-bound:
+    # the FLUX.2 Klein pipeline's reference area (``FLUX_REFERENCE_MAX_PIXELS``).
     max_pixels_per_reference: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
     # Decision 447: the listener's reference size policy the case ran under.
     reference_size_policy: Literal["one_size", "per_reference"]

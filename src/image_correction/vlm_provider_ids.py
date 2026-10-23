@@ -142,7 +142,10 @@ def may_attest(provider_id: object, attesting_providers: object) -> bool:
     current = stored_provider_id(provider_id)
     if current is None or type(attesting_providers) not in (tuple, list, frozenset):
         return False
-    return any(is_provider_id(item) and item == current for item in attesting_providers)  # type: ignore[attr-defined]
+    return any(
+        is_provider_id(item) and item == current
+        for item in attesting_providers  # type: ignore[attr-defined]
+    )
 
 
 def resolve_pinned_window_ids(raw: Mapping[str, object]) -> dict[str, object]:

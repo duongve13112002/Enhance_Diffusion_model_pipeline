@@ -183,7 +183,9 @@ CLAUDE_AUDIT_ESCALATION_UNSUPPORTED = (
 
 
 class ClaudeConfigModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     @model_validator(mode="before")
     @classmethod

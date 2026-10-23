@@ -871,11 +871,13 @@ def _request_with_references(count: int) -> EditorRequest:
 
 def test_reference_ceiling_follows_the_documented_input_image_limit(project_root: Path) -> None:
     from image_correction.config import (
-        GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
-        GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
         RuntimeSettings,
         load_runtime_settings,
         resolve_runtime_settings,
+    )
+    from image_correction.generation_registry import (
+        GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
+        GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
     )
 
     assert GEMINI_FLASH_LITE_MAX_INPUT_IMAGES == 14

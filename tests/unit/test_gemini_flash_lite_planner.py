@@ -321,8 +321,17 @@ async def test_configured_max_output_tokens_reaches_generate_content_config() ->
     assert models.calls[0]["config"].max_output_tokens == 3072
 
 
-@pytest.mark.parametrize("bad", [0, -1, 65_537, True, 8192.0, "8192", None])
-def test_max_output_tokens_is_a_bounded_strict_integer(bad: object) -> None:
+def test_max_output_tokens_has_no_source_ceiling() -> None:
+    """Decision 315: the output budget is a profile value; the provider enforces its own limit."""
+
+    settings = make_gemini_planner_settings(
+        response_format_mode="provider_json_schema", max_output_tokens=65_537
+    )
+    assert settings.max_output_tokens == 65_537
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 8192.0, "8192", None])
+def test_max_output_tokens_is_a_positive_strict_integer(bad: object) -> None:
     with pytest.raises(ValueError):
         make_gemini_planner_settings(
             response_format_mode="provider_json_schema",

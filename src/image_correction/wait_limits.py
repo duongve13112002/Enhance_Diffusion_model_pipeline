@@ -39,9 +39,10 @@ def bounded_wait(seconds: float | None) -> float | None:
     """The wait that the platform can honour: ``seconds`` capped at ``WAIT_PLATFORM_MAX_SECONDS``.
 
     ``None`` (wait without a limit) is returned unchanged. A NaN passes through (``min`` keeps its
-    first argument) so the sink reports it; the settings models refuse NaN. A few wait-style
-    fields (DINO and OCR batch windows and timeouts, the OCR GPU lease timeout) still admit
-    infinity on purpose: it means "wait as long as the platform allows" and is capped here.
+    first argument) so the sink reports it. The settings models refuse NaN and infinity on every
+    timeout-like float (R3-CONFIG-CLEANUP A3: an infinite timeout is a hang, not a choice); a
+    finite value above the platform limit is what this cap is for. "Wait without a limit" is
+    ``None`` on the fields that allow it.
     """
 
     if seconds is None:

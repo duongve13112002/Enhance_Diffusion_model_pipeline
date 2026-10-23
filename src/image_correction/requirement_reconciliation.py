@@ -21,7 +21,9 @@ from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, R
 
 
 class ReconciliationModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class ObservationBinding(ReconciliationModel):

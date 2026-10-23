@@ -31,6 +31,8 @@ from uuid import uuid4
 from PIL import Image, ImageOps
 from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, model_validator
 
+from image_correction.wait_limits import bounded_wait
+
 if TYPE_CHECKING or __package__:
     from .tool_config import (
         OPENVERSE_ANONYMOUS_MAX_DEPTH,
@@ -67,6 +69,8 @@ VERSIONS = {"1.0", "2.0", "2.5", "3.0", "4.0"}
 RASTER_TYPES = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
 SCHEMA: Literal["r3-e2e-reference-v1"] = "r3-e2e-reference-v1"
 CHUNK_BYTES = 64 * 1024  # Bounded transfer buffer; safety-bound.
+# Platform-bound: the largest n for which the float 2.0 ** n is finite (retry back-off doubling).
+MAX_BACKOFF_EXPONENT = 1023
 # Safety-bound: no arbitrary Openverse origin fetches, ports, proxies or redirects. Originals
 # are served from upload.wikimedia.org; Commons serves thumbnails from thumb.wikimedia.org (seen
 # in the src of the thumbnail images inside Commons Permission markup in the 2026-10-09 live
@@ -2182,7 +2186,7 @@ class OfficialClient:
             )
             delay = max(0.0, earliest - self.clock())
             if delay:
-                self.sleep(delay)
+                self.sleep(bounded_wait(delay))
             self.last_start = self.clock()
             try:
                 status, headers, data = self.exchange(
@@ -2212,7 +2216,12 @@ class OfficialClient:
                     status,
                     "image" if image else "search",
                 )
-            delay = min(self.config.max_backoff_seconds, self.config.backoff_seconds * 2**attempt)
+            # The retry count has no source ceiling, so the exponent is capped where a float
+            # still holds 2.0**n (platform-bound); the product is capped by max_backoff_seconds.
+            delay = min(
+                self.config.max_backoff_seconds,
+                self.config.backoff_seconds * 2.0 ** min(attempt, MAX_BACKOFF_EXPONENT),
+            )
             if "retry-after" in headers:
                 try:
                     delay = retry_after_delay(

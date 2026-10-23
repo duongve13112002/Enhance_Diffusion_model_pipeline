@@ -230,6 +230,7 @@ def test_contract_0_2_reports_thresholds_and_0_1_stays_byte_identical() -> None:
         image_width=4,
         image_height=4,
         queries=(SamQuery(query_id="q", text="cups"),),
+        timeout_seconds=30.0,
     )
     # An old server answering a 0.2 request with a 0.1 response is refused by the client.
     with pytest.raises(Sam3ClientError, match="contract"):

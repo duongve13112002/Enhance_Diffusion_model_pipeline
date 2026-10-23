@@ -77,6 +77,7 @@ from image_correction.image_generation import GenerationError
 from image_correction.language_tables import configure_language_data_root
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.process_origin import child_origin_environment
+from image_correction.wait_limits import bounded_wait
 
 # Protocol-bound schema names written and read by this script.
 PLAN_SCHEMA: Final = "count-verifier-generation-plan/1"
@@ -173,21 +174,25 @@ class Defaults(_Model):
     ``reseed_stride``, ``max_regenerations`` and ``min_candidate_images`` are plan-only.
     """
 
+    # Run values are plan choices without a source ceiling (decision 315). The last hop that
+    # hands a wait to the operating system caps it (``bounded_wait``); a seed stays inside the
+    # listener's range because the plan check below refuses a stride that would leave it.
     size: StrictStr
-    chunk_size: Annotated[StrictInt, Field(ge=1, le=1000)]
-    image_timeout_seconds: Annotated[float, Field(gt=0, le=86400, allow_inf_nan=False)]
-    image_retries: Annotated[StrictInt, Field(ge=0, le=10)]
-    # null disables the cool-down (no GPU thermal readout, e.g. a remote host).
+    chunk_size: Annotated[StrictInt, Field(ge=1)]
+    image_timeout_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+    image_retries: Annotated[StrictInt, Field(ge=0)]
+    # null disables the cool-down (no GPU thermal readout, e.g. a remote host). Protocol-bound
+    # upper end: 100 C is the top of the Celsius scale nvidia-smi reports for a running GPU.
     cool_below_celsius: Annotated[StrictInt, Field(ge=20, le=100)] | None
-    cool_max_wait_seconds: Annotated[float, Field(gt=0, le=86400, allow_inf_nan=False)]
-    cool_poll_seconds: Annotated[float, Field(gt=0, le=3600, allow_inf_nan=False)]
-    gpu_index: Annotated[StrictInt, Field(ge=0, le=63)]
-    listener_start_timeout_seconds: Annotated[float, Field(gt=0, le=3600, allow_inf_nan=False)]
-    listener_poll_seconds: Annotated[float, Field(gt=0, le=60, allow_inf_nan=False)]
-    listener_stop_seconds: Annotated[float, Field(gt=0, le=600, allow_inf_nan=False)]
+    cool_max_wait_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+    cool_poll_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+    gpu_index: Annotated[StrictInt, Field(ge=0)]
+    listener_start_timeout_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+    listener_poll_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
+    listener_stop_seconds: Annotated[float, Field(gt=0, allow_inf_nan=False)]
     reseed_stride: Annotated[StrictInt, Field(ge=1, le=MAX_SEED)]
-    max_regenerations: Annotated[StrictInt, Field(ge=0, le=8)]
-    min_candidate_images: Annotated[StrictInt, Field(ge=1, le=1000)]
+    max_regenerations: Annotated[StrictInt, Field(ge=0)]
+    min_candidate_images: Annotated[StrictInt, Field(ge=1)]
 
     @field_validator("size")
     @classmethod
@@ -774,7 +779,7 @@ async def generate_one(
     failure = "unknown"
     for _ in range(retries + 1):
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(bounded_wait(timeout)):
                 reply = await generate(job.prompt, seed, size)
         except TimeoutError:
             failure = "timeout"
@@ -964,7 +969,8 @@ class ManagedListener:
         self._health_url = health_url
         self._start_timeout = start_timeout
         self._poll = poll
-        self._stop_timeout = stop_timeout
+        # The wait handed to ``subprocess`` is capped at what the platform accepts.
+        self._stop_timeout = bounded_wait(stop_timeout)
         self._process: subprocess.Popen[bytes] | None = None
         self._handles: list[Any] = []
 

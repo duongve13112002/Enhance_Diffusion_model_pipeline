@@ -68,6 +68,7 @@ def work_item() -> SamWorkItem:
             image_width=1,
             image_height=1,
             queries=(SamQuery(query_id="query", text="cup"),),
+            timeout_seconds=30.0,
         ),
         data,
     )

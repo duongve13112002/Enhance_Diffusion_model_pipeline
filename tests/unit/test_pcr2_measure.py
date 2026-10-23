@@ -556,11 +556,15 @@ def _settings(names: tuple[str, ...]) -> RuntimeSettings:
     return RuntimeSettings.model_validate(stack(names))
 
 
+def _selection(settings: RuntimeSettings) -> Any:
+    return settings.generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+
+
 def test_each_runtime_profile_declares_exactly_one_arm() -> None:
     profile = measure.load_harness_profile(HARNESS_PROFILE.read_bytes())
 
     def arm(names: tuple[str, ...]) -> str:
-        selection = _settings(names).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+        selection = _selection(_settings(names))
         return measure.arm_of(profile, selection).name
 
     assert arm(PC_R1) == "pc_r1" and arm(PC_R2) == "pc_r2" and arm(LOCAL) == "pc_r1"
@@ -570,8 +574,8 @@ def test_a_runtime_profile_that_matches_no_arm_is_refused() -> None:
     profile = measure.load_harness_profile(HARNESS_PROFILE.read_bytes())
     raw = stack(PC_R1)
     raw["generation_pipeline"]["retrieval"]["concept_selection"]["order_policy"] = "score_desc"
-    selection = RuntimeSettings.model_validate(raw).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
-    context = _settings(PC_R2).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    selection = _selection(RuntimeSettings.model_validate(raw))
+    context = _selection(_settings(PC_R2))
 
     assert measure.arm_of(profile, selection).name == "pc_r1"
     odd = copy.deepcopy(profile)
@@ -590,7 +594,7 @@ def test_the_run_439_overlay_keeps_every_value_of_the_run() -> None:
 
 
 def test_the_run_439_overlay_stack_still_loads_in_its_own_window() -> None:
-    selection = _settings(BASE).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    selection = _selection(_settings(BASE))
 
     assert (selection.window_key, selection.reply_excerpt_bytes) == ("439", 512)
     assert selection.provider_id == "claude" and selection.vlm_stage is None
@@ -627,8 +631,8 @@ def test_a_reply_excerpt_of_the_measurement_cap_is_kept_whole_and_the_schema_acc
 
 
 def test_the_measurement_stacks_load_in_window_451_with_the_arm_each_declares() -> None:
-    first = _settings(PC_R1).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
-    second = _settings(PC_R2).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    first = _selection(_settings(PC_R1))
+    second = _selection(_settings(PC_R2))
     claude = _settings(PC_R1).claude
 
     assert (first.window_key, first.reply_excerpt_bytes, first.context_mode) == (
@@ -655,7 +659,7 @@ def test_the_measurement_day_caps_bound_the_plan_at_forty() -> None:
 
 
 def test_the_local_stack_is_a_local_block_without_claude_values() -> None:
-    selection = _settings(LOCAL).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    selection = _selection(_settings(LOCAL))
 
     assert (selection.provider_id, selection.model_id, selection.vlm_stage) == (
         "local",
@@ -1202,7 +1206,7 @@ def test_a_run_stops_at_a_spent_window_and_lists_the_items_it_never_sent(
         }
     )
     controller, _, _ = controller_for(root, *_script(), configured=narrow)
-    selection = resolved.settings.generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    selection = _selection(resolved.settings)
     manifest = ArmJobManifest(
         "451", "0" * 64, frozenset(("generate", i.prompt_sha256) for i in ITEMSET.items)
     )

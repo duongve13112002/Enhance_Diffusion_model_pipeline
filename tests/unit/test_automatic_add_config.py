@@ -157,7 +157,8 @@ def test_the_aspect_bound_has_no_source_ceiling(field: str, large: float) -> Non
     # NaN/inf refusals stay in the table above.
     data = payload()
     automatic_add(data)[field] = large
-    declared = RuntimeSettings.model_validate(data).correction.review.automatic_add  # type: ignore[union-attr]
+    review = RuntimeSettings.model_validate(data).correction.review  # type: ignore[union-attr]
+    declared = review.automatic_add
     assert declared.max_aspect == large
 
 
@@ -167,7 +168,8 @@ def test_the_placement_context_budget_has_no_source_ceiling(size: int) -> None:
     data = payload()
     automatic_add(data)["max_placement_context_bytes"] = size
     automatic_add(data)["count_reading"] = "vlm_reading"
-    declared = RuntimeSettings.model_validate(data).correction.review.automatic_add  # type: ignore[union-attr]
+    review = RuntimeSettings.model_validate(data).correction.review  # type: ignore[union-attr]
+    declared = review.automatic_add
     assert declared.max_placement_context_bytes == size
 
 

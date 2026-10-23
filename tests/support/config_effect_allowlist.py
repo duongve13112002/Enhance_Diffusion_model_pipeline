@@ -1112,20 +1112,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "qwen_prompt_contract.QwenPromptContract.processor_revision",
         ),
     ),
-    *_exempt(
-        SCHEMA_PINNED,
-        (
-            "format identity of the knowledge index: the snapshot digest, the persisted manifest "
-            "and the threshold-set digest bind these names, and a new value needs a new index "
-            "implementation, not a profile edit (artifact-bound, decision 315)"
-        ),
-        "315|knowledge_runtime.py|assemble_knowledge_runtime_settings",
-        (
-            "config.KnowledgeIndexSettings.dense_backend",
-            "config.KnowledgeIndexSettings.fusion_algorithm",
-            "config.KnowledgeIndexSettings.lexical_backend",
-        ),
-    ),
     # Section 10 pixel integrity (safety-bound): false is the only admitted value.
     *_gates(
         "config.PolicySettings",

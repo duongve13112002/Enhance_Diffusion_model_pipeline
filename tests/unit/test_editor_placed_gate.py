@@ -74,6 +74,7 @@ def editor_placed_technical() -> Any:
             max_image_pixels=100,
             outside_support_mode="gate",
             editor_placed=True,
+            pixel_change_threshold=0,
         )
     )
 

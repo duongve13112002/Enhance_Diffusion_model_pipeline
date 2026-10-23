@@ -13,9 +13,12 @@ Three things are pinned here:
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import math
+import pkgutil
 import re
+import sys
 import types
 import typing
 from collections.abc import Iterator
@@ -26,7 +29,7 @@ import pytest
 import yaml
 from hypothesis import given
 from hypothesis import strategies as st
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 
 from image_correction import config
@@ -281,9 +284,9 @@ INT_ROWS = [
     # Dropped ceiling (decision 315): a stage deadline and a seed-draw count are profile values.
     IntRow(GenerationConceptSelectionSettings, "stage_seconds", 1, None),
     IntRow(GenerationCountReseedSettings, "max_seed_draws", 1, None),
+    IntRow(GenerationCountReseedSettings, "max_rounds", 1, None),
     # Retained, with the class in the source comment.
     IntRow(MergedVlmSettings, "local_attempts", 1, 2, nullable=True),
-    IntRow(GenerationCountReseedSettings, "max_rounds", 1, 10_000),
     IntRow(GenerationCountReseedSettings, "candidates_per_round", 1, 10_000),
     IntRow(CorrectionReviewSettings, "placement_editor_seed", 0, EDITOR_SEED_WIRE_MAX, True),
     IntRow(CorrectionStoreSettings, "max_recovery_jobs", 1, 2**62),
@@ -323,10 +326,11 @@ def test_an_integer_row_refuses_bool_float_text_and_non_finite_numbers(row: IntR
             adapter.validate_python(None)
 
 
-def test_the_seed_draw_count_has_no_ceiling_and_the_round_count_keeps_the_index_space() -> None:
+def test_the_draw_and_round_counts_have_no_ceiling_but_the_round_size_keeps_one() -> None:
     fields = GenerationCountReseedSettings.model_fields
     assert "le" not in _bounds(fields["max_seed_draws"])
-    assert _bounds(fields["max_rounds"])["le"] == 10_000
+    assert "le" not in _bounds(fields["max_rounds"])
+    assert _bounds(fields["candidates_per_round"])["le"] == 10_000
 
 
 def test_the_placement_editor_seed_follows_the_editor_wire_not_the_vlm_sampler_seed() -> None:
@@ -440,3 +444,201 @@ def test_a_third_local_attempt_cannot_be_recorded_in_the_planner_ledger() -> Non
 def test_the_float_leaf_helper_sees_through_annotated_and_unions() -> None:
     assert float in _leaves(Annotated[typing.Optional[float], "x"])  # noqa: UP045
     assert _leaves(int | None) == {int, type(None)}
+
+
+# Type-based sweep (A3 review P3): the name regex above cannot see ``lease_ttl``,
+# ``retry_delay_s``, ``cooldown`` or a field of another module. Every float of every pydantic
+# model of the package, scalar or inside a container, must refuse ``inf``, ``nan`` and a bool
+# under the model's own config, or carry a finite upper bound (unit-interval domains).
+PACKAGE = "image_correction"
+# Worker-only module that needs the preloaded ``ocr_worker_wire``; it declares no model.
+NOT_IMPORTABLE_IN_PROCESS = frozenset({"image_correction.ocr_worker_core"})
+NON_FINITE_AND_BOOL: tuple[object, ...] = (math.inf, -math.inf, math.nan, True)
+
+# Qualified field -> why a field-level check cannot see its guard. Each entry names a
+# ``mode="before"`` validator that refuses a bool and a non-finite number; a test below runs it.
+VALIDATED_BY_A_BEFORE_VALIDATOR = {
+    "image_correction.claude_settings.ClaudeUsdTier": (
+        "input",
+        "cache_write_5m",
+        "cache_write_1h",
+        "cache_read",
+        "output",
+    ),
+    "image_correction.claude_settings.ClaudeUsdLongPromptTier": (
+        "input",
+        "cache_write_5m",
+        "cache_write_1h",
+        "cache_read",
+        "output",
+    ),
+    "image_correction.claude_settings.ClaudeUsdModelPrice": ("us_inference_multiplier",),
+    "image_correction.claude_settings.ClaudeUsdBudget": ("monthly_credit_usd",),
+    "image_correction.wp8_grounding.KeptObject": ("box",),
+    "image_correction.wp8_grounding.GroundingAnnotation": (
+        "anchor_host_box",
+        "admissible_regions",
+        "protected_boxes",
+    ),
+    "image_correction.wp8_grounding.PlacementProposal": ("host_box", "instance_boxes"),
+}
+
+
+def _is_float_scalar(annotation: object) -> bool:
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return _is_float_scalar(get_args(annotation)[0])
+    if origin in (Union, types.UnionType):
+        return any(_is_float_scalar(item) for item in get_args(annotation))
+    return annotation is float
+
+
+def _float_elements(info: FieldInfo) -> Iterator[object]:
+    """Annotations whose value is one float: the field itself or an element of a container."""
+
+    def walk(annotation: object) -> Iterator[object]:
+        origin = get_origin(annotation)
+        if origin is Annotated:
+            base = get_args(annotation)[0]
+            if _is_float_scalar(base):
+                yield annotation
+            else:
+                yield from walk(base)
+        elif _is_float_scalar(annotation):
+            yield annotation
+        elif origin is not None:
+            for item in get_args(annotation):
+                if item is not Ellipsis:
+                    yield from walk(item)
+
+    if _is_float_scalar(info.annotation):
+        yield Annotated[info.annotation, *info.metadata] if info.metadata else info.annotation
+    else:
+        yield from walk(info.annotation)
+
+
+def _has_finite_upper_bound(annotation: object) -> bool:
+    for item in FieldInfo.from_annotation(annotation).metadata:
+        for key in ("le", "lt"):
+            value = getattr(item, key, None)
+            if value is not None and math.isfinite(value):
+                return True
+    return False
+
+
+def _accepts_non_finite_or_bool(annotation: object, config: Any) -> bool:
+    adapter: TypeAdapter[Any] = TypeAdapter(annotation, config=config)
+    for value in NON_FINITE_AND_BOOL:
+        try:
+            adapter.validate_python(value)
+        except ValidationError:
+            continue
+        return True
+    return False
+
+
+def _unsafe_float_fields(models: dict[str, type[BaseModel]]) -> set[tuple[str, str]]:
+    found: set[tuple[str, str]] = set()
+    for label, model in models.items():
+        for field, info in model.model_fields.items():
+            for element in _float_elements(info):
+                if _has_finite_upper_bound(element):
+                    continue
+                if _accepts_non_finite_or_bool(element, model.model_config):
+                    found.add((label, field))
+    return found
+
+
+def _package_models() -> dict[str, type[BaseModel]]:
+    package = importlib.import_module(PACKAGE)
+    for module in pkgutil.walk_packages(package.__path__, f"{PACKAGE}."):
+        if module.name.endswith("__main__") or module.name in NOT_IMPORTABLE_IN_PROCESS:
+            continue
+        importlib.import_module(module.name)
+    models: dict[str, type[BaseModel]] = {}
+    for name, module in sorted(sys.modules.items()):
+        if not name.startswith(PACKAGE) or module is None:
+            continue
+        for value in vars(module).values():
+            if inspect.isclass(value) and issubclass(value, BaseModel) and value.__module__ == name:
+                models[f"{name}.{value.__qualname__}"] = value
+    return models
+
+
+PACKAGE_MODELS = _package_models()
+ALLOWED = {
+    (label, field) for label, fields in VALIDATED_BY_A_BEFORE_VALIDATOR.items() for field in fields
+}
+
+
+def test_the_sweep_covers_every_model_of_the_package() -> None:
+    assert len(PACKAGE_MODELS) > 700
+    assert "image_correction.config.GpuLeaseSettings" in PACKAGE_MODELS
+    assert "image_correction.reranker.RerankerServiceSettings" in PACKAGE_MODELS
+
+
+def test_every_float_field_of_the_package_refuses_non_finite_numbers_and_bool() -> None:
+    unsafe = _unsafe_float_fields(PACKAGE_MODELS) - ALLOWED
+    assert not unsafe, (
+        "float field(s) that accept inf, nan or a bool (an infinite timeout is a hang): give the "
+        "field StrictFloat and allow_inf_nan=False, set allow_inf_nan=False on the model config, "
+        f"or bound it with a finite le/lt: {sorted(unsafe)[:8]}"
+    )
+
+
+def test_an_allowlisted_field_is_still_flagged_by_the_field_level_check() -> None:
+    flagged = _unsafe_float_fields(PACKAGE_MODELS)
+    assert flagged >= ALLOWED, f"stale allowlist entries: {sorted(ALLOWED - flagged)}"
+
+
+def test_the_before_validators_behind_the_allowlist_refuse_bool_and_non_finite_numbers() -> None:
+    from image_correction import claude_settings, wp8_grounding
+
+    for value in (True, False, math.inf, -math.inf, math.nan, "1", None):
+        with pytest.raises(ValueError):
+            claude_settings._usd_amount(value)
+        with pytest.raises(ValueError):
+            wp8_grounding._box((value, 0.0, 0.5, 0.5))
+    assert claude_settings._usd_amount(1) == 1.0
+
+
+def test_the_sweep_catches_float_fields_that_the_timeout_name_regex_misses() -> None:
+    class Loose(BaseModel):
+        lease_ttl: float
+        retry_delay_s: float = Field(gt=0)
+        cooldown: float | None = None
+        idle_window: float = Field(ge=0)
+        waits: tuple[float, ...] = ()
+        by_name: dict[str, float] = {}
+
+    class FiniteButLax(BaseModel):
+        # ``allow_inf_nan=False`` alone still lets a bool through as 1.0.
+        model_config = ConfigDict(allow_inf_nan=False)
+        lease_ttl: float
+
+    class Safe(BaseModel):
+        model_config = ConfigDict(allow_inf_nan=False)
+        lease_ttl: StrictFloat
+        waits: tuple[StrictFloat, ...] = ()
+
+    class Strict(BaseModel):
+        retry_delay_s: Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
+        share: float = Field(gt=0, le=1)
+
+    models: dict[str, type[BaseModel]] = {
+        "Loose": Loose,
+        "FiniteButLax": FiniteButLax,
+        "Safe": Safe,
+        "Strict": Strict,
+    }
+    # ``lease_ttl`` and friends have no timeout word: only a type-based sweep reaches them.
+    assert not any(TIME_NAME.search(field) for field in ("lease_ttl", "retry_delay_s", "cooldown"))
+    assert _unsafe_float_fields(models) == {
+        ("Loose", "lease_ttl"),
+        ("Loose", "retry_delay_s"),
+        ("Loose", "cooldown"),
+        ("Loose", "idle_window"),
+        ("Loose", "waits"),
+        ("Loose", "by_name"),
+        ("FiniteButLax", "lease_ttl"),
+    }

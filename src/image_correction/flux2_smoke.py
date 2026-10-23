@@ -98,7 +98,9 @@ class Flux2QualificationError(RuntimeError):
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class Flux2RuntimeIdentity(_Model):
@@ -142,6 +144,8 @@ class Flux2CaseEvidence(_Model):
 
 
 class Flux2CallEvidence(_Model):
+    # Protocol-bound: the live smoke sends at most two cases in one native-list call, and the
+    # batch size is the number of cases it names.
     case_names: tuple[str, ...] = Field(min_length=1, max_length=2)
     batch_size: StrictInt = Field(ge=1, le=2)
     native_list_inputs: Literal[True]

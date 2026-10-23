@@ -56,7 +56,9 @@ class KnowledgeImagePixelBoundError(KnowledgeImportError):
 class KnowledgeImportLimits(BaseModel):
     """Injected bounds for one JSONL and optional ZIP validation operation."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     max_jsonl_bytes: StrictInt = Field(gt=0)
     max_line_bytes: StrictInt = Field(gt=0)

@@ -16,6 +16,7 @@ from pydantic import (
     JsonValue,
     PlainSerializer,
     StrictBool,
+    StrictFloat,
     field_serializer,
     field_validator,
     model_validator,
@@ -35,7 +36,7 @@ FrozenJsonMapping = Annotated[
     PlainSerializer(deep_thaw, return_type=dict[str, JsonValue]),
 ]
 FrozenScoreMapping = Annotated[
-    Mapping[str, float],
+    Mapping[str, StrictFloat],
     AfterValidator(deep_freeze),
     PlainSerializer(deep_thaw, return_type=dict[str, float]),
 ]
@@ -46,6 +47,7 @@ class ReferenceModel(BaseModel):
         extra="forbid",
         frozen=True,
         hide_input_in_errors=True,
+        allow_inf_nan=False,
     )
 
 

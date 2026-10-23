@@ -135,7 +135,7 @@ class TechnicalVerificationRequest(TechnicalModel):
     # run is the legacy zero-tolerance pixel-ratio check (the composite-final invariant);
     # with it, ``gate`` is the calibrated metric and needs the bound manifest digest.
     outside_support_mode: Literal["off", "report", "gate"]
-    pixel_change_threshold: StrictInt = Field(default=0, ge=0, le=255)
+    pixel_change_threshold: StrictInt = Field(ge=0, le=255)
     max_outside_support_change_ratio: UnitRatio = 0.0
     max_protected_change_ratio: UnitRatio = 0.0
     preservation_metric: PreservationMetricBinding | None = None

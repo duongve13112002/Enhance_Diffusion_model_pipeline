@@ -168,7 +168,13 @@ class GenerationError(ValueError):
 
 
 class GenerationModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=False, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        strict=False,
+        hide_input_in_errors=True,
+        allow_inf_nan=False,
+    )
 
 
 class GenerationEncodingSettings(GenerationModel):

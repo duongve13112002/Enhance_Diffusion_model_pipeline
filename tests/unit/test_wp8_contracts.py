@@ -94,6 +94,16 @@ def _block_c2(raw: dict[str, Any]) -> None:
     }
 
 
+def test_phase_caps_have_no_source_ceiling_and_refuse_negative_or_non_integer_values() -> None:
+    """R3-CONFIG-CLEANUP A4 (decision 315): the former 1000 per-phase ceiling is gone."""
+
+    wide = settings_with(_set("budget.phase_caps.sdxl.initial", 5_000))
+    assert wide.budget.phase_caps[EditorFamily.SDXL][GenerationPhase.INITIAL] == 5_000
+    for bad in (-1, True, 1.5, "3"):
+        with pytest.raises(ValueError):
+            settings_with(_set("budget.phase_caps.sdxl.initial", bad))
+
+
 def test_tool_thresholds_are_profile_values() -> None:
     settings = settings_with(
         lambda raw: (
@@ -1057,7 +1067,7 @@ def test_watchdog_evidence_accepts_frozen_triggered_and_calibrating_forms() -> N
         ),
         ({"baseline_sha256": None}, "frozen baseline"),
         ({"baseline_status": "calibrating"}, "frozen baseline"),
-        ({"step_slowdown_factor": float("inf")}, "finite and above 1"),
+        ({"step_slowdown_factor": float("inf")}, "finite"),  # refused by the model config first
         ({"step_slowdown_factor": 1.0}, "finite and above 1"),
         ({"steps_completed": 31}, "exceed"),
         ({"elapsed_seconds": float("nan")}, "finite"),

@@ -46,7 +46,9 @@ class DumpError(Exception):
 
 
 class _Rec(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class DumpModel(_Rec):

@@ -191,7 +191,11 @@ def controller_for(
         DummySecretLoader(),  # type: ignore[arg-type]
         allow_cloud=True,
         client_factory=(
-            capturing_client_factory(factory, configured.model_id) if capture else factory  # type: ignore[arg-type]
+            capturing_client_factory(  # type: ignore[arg-type]
+                factory, configured.model_id
+            )
+            if capture
+            else factory
         ),
     )
     return ClaudeEscalationController(transport, ledger, allow_cloud=True), ledger, factory

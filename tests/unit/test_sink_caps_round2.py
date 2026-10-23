@@ -46,7 +46,9 @@ def test_managed_text_batch_bound_beyond_sys_maxsize_still_admits_a_valid_batch(
         max_batch_inputs=limit, max_input_characters=100, max_total_characters=1_000
     )
     service = SimpleNamespace(_settings=settings)
-    assert ManagedEmbeddingService._validate_inputs(service, ["one", "two"]) == ("one", "two")  # type: ignore[arg-type]
+    validate = ManagedEmbeddingService._validate_inputs
+    checked = validate(service, ["one", "two"])  # type: ignore[arg-type]
+    assert checked == ("one", "two")
 
 
 @pytest.mark.parametrize("limit", _HUGE)

@@ -574,6 +574,12 @@ def test_the_seed_draw_budget_has_no_source_ceiling() -> None:
     assert reseed is not None and reseed.max_seed_draws == above_the_old_cap
 
 
+def test_the_round_count_has_no_source_ceiling_and_the_job_limits_still_stop_it() -> None:
+    above_the_old_cap = MAX_CANDIDATES_PER_JOB + 1
+    reseed = reseed_settings({"max_rounds": above_the_old_cap}).count_reseed
+    assert reseed is not None and reseed.max_rounds == above_the_old_cap
+
+
 @pytest.mark.parametrize("field", list(RESEED))
 def test_a_missing_field_is_refused(field: str) -> None:
     payload = {key: value for key, value in RESEED.items() if key != field}
@@ -587,7 +593,7 @@ def test_a_missing_field_is_refused(field: str) -> None:
         ("enabled", "yes"),
         ("enabled", 1),
         ("max_rounds", 0),
-        ("max_rounds", MAX_CANDIDATES_PER_JOB + 1),
+        ("max_rounds", -1),
         ("max_rounds", True),
         ("max_rounds", 1.0),
         ("candidates_per_round", 0),

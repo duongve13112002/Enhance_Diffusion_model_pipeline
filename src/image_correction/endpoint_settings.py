@@ -40,7 +40,9 @@ MAX_ENDPOINT_URL_CHARS = 2_048
 
 class _EndpointModel(BaseModel):
     # Same strictness as ``config.FrozenConfigModel``, restated because ``config`` embeds this.
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
 
 class EndpointEntry(_EndpointModel):

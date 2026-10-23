@@ -70,7 +70,9 @@ class OpenAIEmbeddingError(RuntimeError):
 class OpenAIEmbeddingConfig(BaseModel):
     """Explicit operational settings for one external Embeddings endpoint."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     protocol: Literal["openai_embeddings"]
     protocol_revision: Literal["openai-3.13.0"]

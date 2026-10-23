@@ -64,11 +64,13 @@ IMAGE_TRANSFER_CODES: Final = frozenset(
 # Protocol-bound names of the value transform a re-encode applies besides the uniform scale.
 TONE_NONE: Final = "none"
 TONE_RESCALE_16_TO_8: Final = "rescale_16_to_8"
-# Safety-bound memory guard on ONE whole-file read from disk. The bytes are held whole, the
-# decoder then builds its own copy and the fit holds an encoded candidate, so about three times
-# this size is resident per image; 128 MiB keeps one image under roughly 0.4 GB of RAM on the
-# 8 GB host. It is a read bound, not a transfer bound (the fit has its own) and not a profile
-# choice: an original above it is refused before any decode.
+# Safety-bound memory guard on ONE whole-file read from disk, independent of the host. The
+# bytes are held whole, the decoder then builds its own copy and the fit holds an encoded
+# candidate, so about three times this size is resident per image; 128 MiB caps that at roughly
+# 0.4 GB for any input, however large a hostile or corrupt file claims to be. It is a read
+# bound, not a transfer bound (the fit has its own) and not a profile choice: an original
+# above it is refused before any decode, and a deployment that needs a different memory budget
+# sets the transfer bound of the profile, which applies to the fitted bytes.
 MAX_SOURCE_READ_BYTES: Final = 134_217_728
 # Protocol-bound: the nominal range of a 16-bit sample and of its 8-bit target.
 _SIXTEEN_BIT_MAX: Final = 65_535

@@ -700,16 +700,25 @@ def test_example_profile_carries_the_user_value_and_both_keys() -> None:
             EvaluationConfig.model_validate(raw)
 
 
-@pytest.mark.parametrize("value", [511, 2049, 0, -1, True, 1536.5, "1536", None, [1536]])
+@pytest.mark.parametrize("value", [511, 0, -1, True, 1536.5, "1536", None, [1536]])
 def test_rendition_long_side_refusals(value: Any) -> None:
     with pytest.raises(ValueError):
         EvaluationConfig.model_validate(raw_config(rendition_long_side=value))
 
 
-@pytest.mark.parametrize("value", [511, 4097, 0, True, 1920.5, "1920", None])
+@pytest.mark.parametrize("value", [511, 0, True, 1920.5, "1920", None])
 def test_rendition_max_long_side_refusals(value: Any) -> None:
     with pytest.raises(ValueError):
         EvaluationConfig.model_validate(raw_config(rendition_max_long_side=value))
+
+
+def test_rendition_sides_have_no_source_ceiling() -> None:
+    """R3-CONFIG-CLEANUP A4 (decision 315): the former 2048 and 4096 ceilings are gone."""
+
+    wide = EvaluationConfig.model_validate(
+        raw_config(rendition_long_side=4096, rendition_max_long_side=8192)
+    ).collector
+    assert (wide.rendition_long_side, wide.rendition_max_long_side) == (4096, 8192)
 
 
 @pytest.mark.parametrize(

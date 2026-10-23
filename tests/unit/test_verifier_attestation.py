@@ -43,10 +43,10 @@ from image_correction.verifier_attestation import (
 from image_correction.visual_verifier import VisualVerifier, VisualVerifierError
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT
-from tests.unit.test_generation_verifier_select import (
+from tests.unit.test_generation_verifier_select import (  # noqa: F401 (no_merged_step fixture)
     composed,
     load,
-    no_merged_step,  # noqa: F401
+    no_merged_step,
     overlay_payload,
     requirement_runtime_of,
     verifier_payload,
@@ -113,7 +113,8 @@ def test_the_table_names_the_two_providers_with_a_verifier_and_cannot_be_edited(
     assert VERIFIER_PROVIDER_RULES["claude"] == VerifierProviderRule(True, "claude_live")
     assert isinstance(VERIFIER_PROVIDER_RULES, MappingProxyType)
     with pytest.raises(TypeError):
-        VERIFIER_PROVIDER_RULES["gemini"] = VerifierProviderRule(True, "claude_live")  # type: ignore[index]
+        rule = VerifierProviderRule(True, "claude_live")
+        VERIFIER_PROVIDER_RULES["gemini"] = rule  # type: ignore[index]
     with pytest.raises(dataclasses.FrozenInstanceError):
         VERIFIER_PROVIDER_RULES["claude"].cloud = False  # type: ignore[misc]
 

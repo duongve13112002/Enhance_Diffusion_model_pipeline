@@ -92,6 +92,10 @@ def render_markdown(document: dict[str, Any]) -> str:
         "| # | File | Scope | Field | Cap | Other bounds | Class | Action | Reason |",
         "|---|---|---|---|---|---|---|---|---|",
     ]
+    # Reasons repeat across hundreds of rows: a row cites the legend id (first appearance order).
+    legend: dict[str, str] = {}
+    for row in rows:
+        legend.setdefault(row["reason"], f"R{len(legend) + 1}")
     for number, row in enumerate(rows, start=1):
         cells = [
             str(number),
@@ -102,8 +106,13 @@ def render_markdown(document: dict[str, Any]) -> str:
             f"`{row['bounds']}`" if row["bounds"] else "-",
             row["class"],
             row["action"],
-            row["reason"],
+            legend[row["reason"]],
         ]
+        lines.append("| " + " | ".join(cell.replace("|", "\\|") for cell in cells) + " |")
+    lines += ["", "## Reasons", "", "| Id | Class | Rows | Reason |", "|---|---|---|---|"]
+    for reason, identifier in legend.items():
+        cited = [row for row in rows if row["reason"] == reason]
+        cells = [identifier, cited[0]["class"], str(len(cited)), reason]
         lines.append("| " + " | ".join(cell.replace("|", "\\|") for cell in cells) + " |")
     lines += [
         "",
@@ -127,4 +136,13 @@ def render_markdown(document: dict[str, Any]) -> str:
             site["reason"],
         ]
         lines.append("| " + " | ".join(cell.replace("|", "\\|") for cell in cells) + " |")
+    lines += [
+        "",
+        "## Sample of `protocol-bound`/`artifact-bound`/`safety-bound` rows opened in full (A4)",
+        "",
+        "Every row was classified from its declaration; these were additionally opened with "
+        "their constants, callers and tests to confirm the reason:",
+        "",
+    ]
+    lines += [f"- {name}" for name in document["sampled_opened"]]
     return "\n".join(lines) + "\n"

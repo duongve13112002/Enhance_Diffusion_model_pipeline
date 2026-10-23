@@ -45,7 +45,9 @@ ResourceReleaseProof = Literal["allocator_zero", "allocator_zero_on_drain", "pro
 class _ResourceModel(BaseModel):
     # Same strictness as ``config.FrozenConfigModel``, restated because this module cannot
     # import ``config`` (config embeds it).
-    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, str_strip_whitespace=True, allow_inf_nan=False
+    )
 
 
 class ResourceLifecycle(_ResourceModel):

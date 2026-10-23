@@ -71,7 +71,9 @@ class ManagedEmbeddingSettings(BaseModel):
     ``assemble_knowledge_runtime_settings`` passes every field explicitly.
     """
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     provider: Literal["managed_local"]
     family: ManagedEmbeddingFamily = QWEN3_EMBEDDING_FAMILY

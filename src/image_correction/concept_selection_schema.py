@@ -219,7 +219,9 @@ AssetList = Annotated[list[AssetId], Field(max_length=MAX_RECORD_ASSETS)]
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 def _sorted_unique(values: list[str], name: str) -> None:

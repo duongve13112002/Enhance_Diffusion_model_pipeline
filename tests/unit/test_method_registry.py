@@ -30,6 +30,13 @@ from image_correction.method_registry import (
     REGISTERED_METHODS,
     require_method,
 )
+from image_correction.reference_retrieval import (
+    IMPLEMENTED_DENSE_BACKEND,
+    IMPLEMENTED_FUSION_ALGORITHM,
+    IMPLEMENTED_LEXICAL_BACKEND,
+    HybridReferenceRetriever,
+    HybridRetrievalError,
+)
 from tests.unit.test_reference_retrieval import retrieval_settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,6 +123,27 @@ def test_the_retrieval_settings_follow_the_same_registry(
     monkeypatch.undo()
     with pytest.raises(ValidationError, match="registered"):
         retrieval_settings(tmp_path, **{field: TEST_ONLY})
+
+
+@pytest.mark.parametrize("axis", sorted(INDEX_FIELD))
+def test_the_retriever_refuses_a_registered_key_that_has_no_implementation(
+    axis: str, tmp_path: Path, test_only_entry: None
+) -> None:
+    """A key in the registry without code in this build must not be ignored (decision 315)."""
+
+    field = INDEX_FIELD[axis]
+    registered = retrieval_settings(tmp_path, **{field: TEST_ONLY})
+    with pytest.raises(HybridRetrievalError, match=rf"{field} '{TEST_ONLY}' .*no implementation"):
+        HybridReferenceRetriever(registered)
+    HybridReferenceRetriever(retrieval_settings(tmp_path))
+
+
+def test_the_implemented_keys_are_the_registered_ones() -> None:
+    assert {axis: TODAY[axis] for axis in INDEX_FIELD} == {
+        LEXICAL_BACKEND: IMPLEMENTED_LEXICAL_BACKEND,
+        DENSE_BACKEND: IMPLEMENTED_DENSE_BACKEND,
+        FUSION_ALGORITHM: IMPLEMENTED_FUSION_ALGORITHM,
+    }
 
 
 def test_the_diagnostic_provider_accepts_a_registered_override_and_refuses_the_rest(

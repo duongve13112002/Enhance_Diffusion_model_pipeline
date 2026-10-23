@@ -20,7 +20,14 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Annotated, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SkipValidation,
+    StrictFloat,
+    model_validator,
+)
 
 from image_correction.audit_plan import AuditPlan, RequirementKind
 from image_correction.audit_service import (
@@ -103,7 +110,9 @@ _MAX_REASON_CODES = 32
 class GateModel(BaseModel):
     """Immutable, redacted records at the pre-editor authority boundary."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 class PreEditorStatus(StrEnum):
@@ -189,7 +198,7 @@ class PreEditorOutcome(GateModel):
         default=None, exclude_if=lambda value: value is None
     )
     # Observation of the timed merged stage; in process only, so no digest or replay sees it.
-    merged_seconds: float | None = Field(default=None, exclude=True, repr=False, ge=0)
+    merged_seconds: StrictFloat | None = Field(default=None, exclude=True, repr=False, ge=0)
     # B4b: the same record the review bundle carries (omitted when no re-plan was tried).
     region_replan: RegionReplanEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None

@@ -899,7 +899,8 @@ def test_the_key_tables_name_every_call_limit_field_of_the_source() -> None:
 
 
 def dev_raw() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))  # type: ignore[no-any-return]
+    text = (ROOT / "configs/dev.yaml").read_text(encoding="utf-8")
+    return yaml.safe_load(text)  # type: ignore[no-any-return]
 
 
 class CapRow:

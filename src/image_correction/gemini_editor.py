@@ -34,10 +34,6 @@ from image_correction.auto_reference_access import (
     release_to_transport_async,
     validate_transport_release,
 )
-from image_correction.config import (
-    GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
-    GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
-)
 from image_correction.contracts import ImageSize, require_supported_cloud_logical_calls
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.editor_contracts import (
@@ -71,6 +67,10 @@ from image_correction.gemini_models import (
     GeminiModelKind,
     require_output_resolution,
     require_reviewed_gemini_model,
+)
+from image_correction.generation_registry import (
+    GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
+    GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
 )
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.reference_prompt_compiler import compile_gemini_instruction

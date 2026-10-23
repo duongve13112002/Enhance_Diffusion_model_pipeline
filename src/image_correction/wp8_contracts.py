@@ -247,7 +247,9 @@ _FAMILY_ROUTE_IDS: Mapping[EditorFamily, str] = {
 class _Strict(BaseModel):
     # Numbers and booleans use Strict* types field by field; enumerations accept their
     # YAML/JSON string values.
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
 
 def _require_segment(value: str, label: str) -> str:
@@ -520,7 +522,9 @@ class GenerationSettings(_Strict):
         return self
 
 
-PhaseCaps = Mapping[GenerationPhase, Annotated[int, Field(strict=True, ge=0, le=1_000)]]
+# Per-phase invocation caps are the evaluation's call budget (decision 315): no source ceiling.
+# The frozen call sheet must fit them and ``max_generation_invocations`` bounds the total.
+PhaseCaps = Mapping[GenerationPhase, Annotated[int, Field(strict=True, ge=0)]]
 
 
 class BudgetSettings(_Strict):

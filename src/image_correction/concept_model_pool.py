@@ -128,7 +128,7 @@ class PoolMembers(BaseModel):
 class ConceptModelPoolSettings(BaseModel):
     """Validated ``concept_model_pool`` block; every key is required (decision 315)."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
     device_id: StrictStr
     members: PoolMembers

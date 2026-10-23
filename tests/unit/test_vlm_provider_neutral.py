@@ -476,7 +476,8 @@ def test_the_retired_claude_api_resolves_only_in_a_pinned_window_and_only_on_two
 
     for window in ("440", "", None, 439, "4390", "439 "):
         outside = copy.deepcopy(base)
-        outside["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] = window  # type: ignore[index]
+        arm = outside["claude"]["escalation"]["primary_vlm_arm"]  # type: ignore[index]
+        arm["authorizing_decision"] = window
         assert resolve_pinned_window_ids(outside) == outside
 
 

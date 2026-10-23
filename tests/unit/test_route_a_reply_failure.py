@@ -985,7 +985,8 @@ def test_property_a_built_excerpt_always_satisfies_the_schema(text: str, cap: in
 
 def wrapped(reply_: Any) -> Any:
     fake = FakeClient(reply_)
-    return fake, capturing_client_factory(FakeFactory(fake), CLAUDE.model_id)  # type: ignore[arg-type]
+    factory = FakeFactory(fake)
+    return fake, capturing_client_factory(factory, CLAUDE.model_id)  # type: ignore[arg-type]
 
 
 async def made(factory: Any) -> Any:
@@ -1046,7 +1047,10 @@ async def test_an_unreadable_http_200_is_named_and_a_status_error_is_not() -> No
     )
     for error, code in ((ClaudeHttp200Error(), "http200_unreadable"), (server_error, None)):
         fake = FakeClient(error=error)
-        client = await made(capturing_client_factory(FakeFactory(fake), CLAUDE.model_id))  # type: ignore[arg-type]
+        factory = FakeFactory(fake)
+        client = await made(
+            capturing_client_factory(factory, CLAUDE.model_id)  # type: ignore[arg-type]
+        )
         with capturing() as seen, pytest.raises(type(error)):
             await client.messages.create()
         assert seen.code == code and seen.text is None

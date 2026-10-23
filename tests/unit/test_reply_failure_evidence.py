@@ -286,7 +286,8 @@ def test_a_text_the_wrapper_did_not_read_verbatim_is_dropped() -> None:
 @pytest.mark.asyncio
 async def test_a_wrapped_claude_reply_feeds_the_same_seam(role: Any) -> None:
     reply = message('{"verdicts": "no"}')
-    factory = capturing_client_factory(FakeFactory(FakeClient(reply)), reply.model)  # type: ignore[arg-type]
+    fake = FakeFactory(FakeClient(reply))
+    factory = capturing_client_factory(fake, reply.model)  # type: ignore[arg-type]
     client = await factory(
         api_key=DUMMY_KEY,
         base_url="https://x.invalid",
@@ -300,7 +301,8 @@ async def test_a_wrapped_claude_reply_feeds_the_same_seam(role: Any) -> None:
     assert (record.code, record.excerpt) == (REPLY_UNCLASSIFIED, '{"verdicts": "no"}')
 
     truncated = message('{"verdicts": ', stop="max_tokens")
-    factory = capturing_client_factory(FakeFactory(FakeClient(truncated)), truncated.model)  # type: ignore[arg-type]
+    fake = FakeFactory(FakeClient(truncated))
+    factory = capturing_client_factory(fake, truncated.model)  # type: ignore[arg-type]
     client = await factory(
         api_key=DUMMY_KEY,
         base_url="https://x.invalid",
@@ -320,7 +322,8 @@ async def test_a_wrapped_claude_reply_holding_the_key_leaves_only_the_credential
     role: Any,
 ) -> None:
     leaked = message(f'{{"reason": "{DUMMY_KEY}"}}')
-    factory = capturing_client_factory(FakeFactory(FakeClient(leaked)), leaked.model)  # type: ignore[arg-type]
+    fake = FakeFactory(FakeClient(leaked))
+    factory = capturing_client_factory(fake, leaked.model)  # type: ignore[arg-type]
     client = await factory(
         api_key=DUMMY_KEY,
         base_url="https://x.invalid",

@@ -83,7 +83,12 @@ def test_the_sentence_of_a_vietnamese_keyword_is_its_planner_segment() -> None:
         ),
         pytest.param("A red lantern. A blue boat; two cats!", "boat", "A blue boat;", id="latin"),
         # Multilingual fixture text, kept verbatim.
-        pytest.param("فانوس أحمر.\nقارب أزرق", "قارب", "قارب أزرق", id="arabic-newline"),  # noqa: RUF001
+        pytest.param(
+            "فانوس أحمر.\nقارب أزرق",  # noqa: RUF001
+            "قارب",
+            "قارب أزرق",
+            id="arabic-newline",
+        ),
     ],
 )
 def test_the_same_cut_serves_other_scripts_with_no_language_rule(

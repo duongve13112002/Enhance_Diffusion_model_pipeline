@@ -66,6 +66,13 @@ from image_correction.sqlite_driver import (
 )
 from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX, bounded_wait
 
+# Artifact-bound: the one implementation of each method axis in this build (SQLite FTS5 bm25,
+# exact cosine, the v1 weighted sum). A profile may name any key registered in ``method_registry``;
+# the retriever refuses a registered key that has no code here, so no profile value is ignored.
+IMPLEMENTED_LEXICAL_BACKEND = "sqlite_fts5"
+IMPLEMENTED_DENSE_BACKEND = "exact_cosine"
+IMPLEMENTED_FUSION_ALGORITHM = "weighted_sum_v1"
+
 _TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 _SQLITE_PROGRESS_OPCODES = 1_000
 _SNAPSHOT_VERIFY_CHUNK_BYTES = 1_048_576
@@ -109,7 +116,9 @@ class HybridRetrievalTimeoutError(HybridRetrievalError):
 class HybridRetrievalSettings(BaseModel):
     """Injected exact-retrieval and snapshot limits."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     sqlite_policy: SqlitePolicy
     project_root: Path
@@ -170,7 +179,9 @@ class HybridRetrievalSettings(BaseModel):
 class RetrievalRecord(BaseModel):
     """One immutable dense/lexical record and its authoritative gate inputs."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
 
     record_id: str = Field(min_length=1, max_length=256)
     # Dense and lexical text; its form is the snapshot's ``text_projection``.
@@ -179,7 +190,7 @@ class RetrievalRecord(BaseModel):
     # (asset, rights, transfer, assertions). It is never embedded or searched; bundle
     # freezing reads it, and ``records_sha256`` binds it to the snapshot.
     evidence_document: str = Field(min_length=1, max_length=1_048_576)
-    vector: tuple[float, ...] = Field(min_length=1, max_length=65_536)
+    vector: tuple[StrictFloat, ...] = Field(min_length=1, max_length=65_536)
     candidate: ReferenceBindingCandidate
     rights_policy: RightsPolicy
 
@@ -395,6 +406,16 @@ class HybridReferenceRetriever:
         settings: HybridRetrievalSettings,
         candidate_evaluator: RequirementCandidateEvaluator | None = None,
     ) -> None:
+        implemented = (
+            ("lexical_backend", settings.lexical_backend, IMPLEMENTED_LEXICAL_BACKEND),
+            ("dense_backend", settings.dense_backend, IMPLEMENTED_DENSE_BACKEND),
+            ("fusion_algorithm", settings.fusion_algorithm, IMPLEMENTED_FUSION_ALGORITHM),
+        )
+        for field_name, key, implementation in implemented:
+            if key != implementation:
+                raise HybridRetrievalError(
+                    f"{field_name} {key!r} is registered but has no implementation in this build"
+                )
         self._sqlite = SqliteDriver(settings.sqlite_policy)
         self._settings = settings
         self._candidate_evaluator = candidate_evaluator

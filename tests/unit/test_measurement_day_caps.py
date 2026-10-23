@@ -128,7 +128,8 @@ def test_a_missing_measurement_day_cap_is_refused(field: str) -> None:
 
 
 def test_route_a_has_no_repair_call_so_a_repair_cannot_outrun_the_plan() -> None:
-    selection = _settings(PC_R1).generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
+    pipeline = _settings(PC_R1).generation_pipeline
+    selection = pipeline.retrieval.concept_selection  # type: ignore[union-attr]
     assert selection.repair_attempts == 0
     provider = SimpleNamespace(provider_id=selection.provider_id, model_id=selection.model_id)
 

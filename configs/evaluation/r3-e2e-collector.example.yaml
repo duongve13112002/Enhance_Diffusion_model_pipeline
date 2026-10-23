@@ -56,6 +56,8 @@ review:
   sample_seed: 205
   selection_file: data/private/r3-e2e/haiku-sample.json
   max_claude_calls: 0  # PM supplies a reviewed nonzero budget in an ignored local config.
+  max_ledger_successful_calls: 60  # Widest Claude-profile ledger this review accepts.
+  max_ledger_api_errors: 20
   model_id: claude-haiku-5-5
   quarantine_directory: data/private/r3-e2e/references/quarantine
   approved_directory: data/private/r3-e2e/references/approved
