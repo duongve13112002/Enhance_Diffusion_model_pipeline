@@ -319,7 +319,12 @@ def test_a_step_that_no_longer_fits_the_rental_is_not_run(mini: Path) -> None:
     assert refused.returncode == 0, refused.stderr
     assert "code=3" in refused.stdout and _marks(mini) == []
     assert not (mini / ".tmp/vast/state/preflight.done").exists()
-    allowed = _real_deadline_snippet(mini, DEADLINE_MINUTES="1000")
+    # Widening the profile deadline from the command line is refused (decision 315: the profile
+    # value is the rental bound); the step runs once enough of the profile deadline is left.
+    widened = _real_deadline_snippet(mini, DEADLINE_MINUTES="1000")
+    assert "code=3" not in widened.stdout and _marks(mini) == []
+    _session_start(mini, 1)
+    allowed = _real_deadline_snippet(mini)
     assert "code=0" in allowed.stdout and _marks(mini) == ["ran"]
 
 

@@ -14,6 +14,7 @@ from image_correction.auto_reference_execution import (
     prepare_auto_reference_support,
 )
 from image_correction.auto_references import PreparedAutoReferences, editor_entries
+from image_correction.call_limits import fits_within
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.correction_jobs import CorrectionArtifactKind
@@ -280,12 +281,16 @@ def _run_reference_passes(
             )
             return refusal(EDIT_BATCH_DEADLINE_EXCEEDED)
     # Bind the job store once, preserving spent extras across candidates and processes.
-    extra_budget = support.policy.extra_vlm_calls()
+    # None is an unlimited allowance (decision 457); it is still bound and counted per call.
+    extra_budget = support.policy.max_extra_vlm_calls
     if auto_mode:
         if material is None:
             return refusal("multipass_vlm_budget_unbound")
-        remaining = material.evidence.execution_extra_vlm_calls_remaining
-        if remaining is None or remaining > extra_budget:
+        planned = material.evidence
+        remaining = planned.execution_extra_vlm_calls_remaining
+        if remaining is None and not planned.execution_extra_vlm_calls_unlimited:
+            return refusal("multipass_vlm_budget_unbound")
+        if not fits_within(remaining, extra_budget):
             return refusal("multipass_vlm_budget_unbound")
         extra_budget = remaining
     registry.store.bind_multipass_vlm_budget(support.job_id, extra_calls=extra_budget)

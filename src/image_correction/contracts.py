@@ -22,6 +22,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.call_limits import remaining
 from image_correction.immutables import deep_freeze, deep_thaw
 
 WIRE_SCHEMA_VERSION: Literal["0.5"] = "0.5"
@@ -130,7 +131,8 @@ class CorrectionPolicy(ContractModel):
     max_reference_images: StrictInt | None = Field(default=None, ge=0)
     # Optional VLM calls (query/resolve/placement/schema repair) this request allows (decision
     # 457). None follows the deployment cap ``execution.max_extra_vlm_calls``; admission
-    # resolves it to that integer, and a larger request value is refused.
+    # resolves it to that cap, where None again means unlimited (calls are still counted), and a
+    # request value above a finite cap is refused.
     max_extra_vlm_calls: StrictInt | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
@@ -139,12 +141,20 @@ class CorrectionPolicy(ContractModel):
             raise ValueError("reference pasting and generated-region reinsertion are never allowed")
         return self
 
-    def extra_vlm_calls(self) -> int:
-        """The admitted optional-VLM-call budget; an unresolved request has none (fail closed)."""
+    def extra_vlm_calls_left(self, spent: int = 0) -> int | None:
+        """Optional VLM calls left after ``spent``; ``None`` when the admitted limit is unlimited.
 
-        if self.max_extra_vlm_calls is None:
-            raise ValueError("max_extra_vlm_calls was not resolved from the deployment cap")
-        return self.max_extra_vlm_calls
+        Admission resolves ``max_extra_vlm_calls`` to the deployment cap, where ``None`` means
+        no limit (decision 457). The calls are still counted: ``spent`` always grows.
+        """
+
+        return remaining(spent, self.max_extra_vlm_calls)
+
+    def cap_extra_vlm_calls(self, configured: int, spent: int = 0) -> int:
+        """A configured per-stage count, narrowed (never raised) by the calls left."""
+
+        left = self.extra_vlm_calls_left(spent)
+        return configured if left is None else min(configured, left)
 
     def reference_budget(self, route_max_reference_images: int) -> int:
         """References an edit may send: the route capability, narrowed by the request."""

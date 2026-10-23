@@ -49,6 +49,7 @@ CALL_LIMIT_KEYS: Final = frozenset(
         "gemini_reference_evidence_logical_call_limit",
         "max_gemini_calls",
         "gemini_call_ceiling",
+        "max_extra_vlm_calls",
     }
 )
 # Keys whose mapping holds only limits: the lifetime role limits and the USD month credits.

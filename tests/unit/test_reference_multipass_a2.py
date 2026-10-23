@@ -385,7 +385,16 @@ def test_future_dependent_obligations_are_absent_from_editor_prompts(
     assert any(item.text == text for item in visual.requests[-1].requirements)
 
 
-@pytest.mark.parametrize("legacy", ["current", "missing_counter", "missing_material"])
+@pytest.mark.parametrize(
+    "legacy",
+    [
+        "current",
+        "missing_counter",
+        "missing_material",
+        "unlimited_evidence_finite_cap",
+        "unlimited_evidence_unlimited_cap",
+    ],
+)
 def test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses(
     monkeypatch: Any, tmp_path: Path, legacy: str
 ) -> None:
@@ -400,6 +409,15 @@ def test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses(
     assert not stage.judge.calls
     if legacy == "missing_counter":
         evidence = evidence.model_copy(update={"execution_extra_vlm_calls_remaining": None})
+    unlimited_cap = legacy == "unlimited_evidence_unlimited_cap"
+    if legacy.startswith("unlimited_evidence"):
+        # Decision 457: planning under an unlimited cap records the marker, not a remainder.
+        evidence = evidence.model_copy(
+            update={
+                "execution_extra_vlm_calls_remaining": None,
+                "execution_extra_vlm_calls_unlimited": True,
+            }
+        )
     real_run = cast(Any, harness).run_reference_passes
 
     def wrapped(**kwargs: Any) -> Any:
@@ -422,12 +440,77 @@ def test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses(
         return real_run(**kwargs)
 
     monkeypatch.setattr(harness, "run_reference_passes", wrapped)
-    result, editor, *_ = execute(monkeypatch, references_override=settings)
-    if legacy != "current":
+    support = support_request()
+    if unlimited_cap:
+        from image_correction.support_assembly import policy_sha256
+
+        policy = support.policy.model_copy(update={"max_extra_vlm_calls": None})
+        support = replace(
+            support,
+            policy=policy,
+            evidence=replace(support.evidence, policy_sha256=policy_sha256(policy)),
+        )
+    result, editor, *_ = execute(
+        monkeypatch, references_override=settings, support_override=support
+    )
+    if legacy in {"missing_counter", "missing_material", "unlimited_evidence_finite_cap"}:
         assert result.reason_codes == ("multipass_vlm_budget_unbound",) and not editor.requests
     else:
         assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
         assert len(editor.requests) == 2
+
+
+def test_an_unlimited_job_budget_counts_every_call_and_never_refuses(project_tmp: Path) -> None:
+    from image_correction.correction_jobs import CorrectionJobConflictError
+    from tests.unit.test_correction_jobs import create_job, store
+
+    job_store = store(project_tmp)
+    create_job(job_store)
+    job_store.bind_multipass_vlm_budget("job-1", extra_calls=None)
+    job_store.bind_multipass_vlm_budget("job-1", extra_calls=None)
+    # The first claim of a call is its normal call; every repeat is an extra call, all counted.
+    for _ in range(25):
+        job_store.claim_multipass_vlm_call("job-1", "identity-pass-cup")
+    with closing(sqlite3.connect(job_store.database_path)) as connection:
+        spent = connection.execute(
+            "SELECT spent_calls FROM correction_multipass_vlm_unlimited WHERE job_id = ?",
+            ("job-1",),
+        ).fetchone()
+        finite = connection.execute("SELECT COUNT(*) FROM correction_multipass_vlm_budgets")
+        assert finite.fetchone()[0] == 0
+    assert spent[0] == 24
+    # A bound allowance never changes kind on a route continuation.
+    with pytest.raises(CorrectionJobConflictError, match="binding differs"):
+        job_store.bind_multipass_vlm_budget("job-1", extra_calls=3)
+    create_job(job_store, "job-2")
+    job_store.bind_multipass_vlm_budget("job-2", extra_calls=3)
+    with pytest.raises(CorrectionJobConflictError, match="binding differs"):
+        job_store.bind_multipass_vlm_budget("job-2", extra_calls=None)
+    with pytest.raises(ValueError, match="non-negative or None"):
+        job_store.bind_multipass_vlm_budget("job-2", extra_calls=-1)
+    create_job(job_store, "job-3")
+    with pytest.raises(CorrectionJobConflictError, match="unbound"):
+        job_store.claim_multipass_vlm_call("job-3", "visual-whole")
+
+
+def test_the_unlimited_marker_is_omitted_unless_set_and_excludes_a_remainder() -> None:
+    from image_correction.auto_reference_evidence import AutoReferenceEvidence
+    from tests.unit.test_auto_references import _evidence
+
+    plain = _evidence((), built=None)
+    assert "execution_extra_vlm_calls_unlimited" not in plain.model_dump(mode="json")
+    marked = AutoReferenceEvidence.model_validate(
+        {**plain.model_dump(mode="json"), "execution_extra_vlm_calls_unlimited": True}
+    )
+    assert marked.model_dump(mode="json")["execution_extra_vlm_calls_unlimited"] is True
+    with pytest.raises(ValueError, match="no remainder"):
+        AutoReferenceEvidence.model_validate(
+            {
+                **plain.model_dump(mode="json"),
+                "execution_extra_vlm_calls_unlimited": True,
+                "execution_extra_vlm_calls_remaining": 1,
+            }
+        )
 
 
 @pytest.mark.parametrize("reverse", [False, True])

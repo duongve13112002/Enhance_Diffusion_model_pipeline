@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **350** in 59 files. Classes: configurable 52, protocol-bound 235, artifact-bound 56, safety-bound 7.
+Total caps: **298** in 59 files. Classes: protocol-bound 235, artifact-bound 56, safety-bound 7.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -296,79 +296,27 @@ Total caps: **350** in 59 files. Classes: configurable 52, protocol-bound 235, a
 | 275 | `technical_verifier.py` | `<module>` | `UnitRatio` | `1.0` | `ge=0.0` | protocol-bound | keep | R7 |
 | 276 | `technical_verifier.py` | `TechnicalVerificationRequest` | `pixel_change_threshold` | `255` | `ge=0` | protocol-bound | keep | R7 |
 | 277 | `vast_host.py` | `_fraction` | `number` | `maximum=1.0` | - | protocol-bound | keep | R33 |
-| 278 | `vast_host.py` | `_parse_architecture` | `-` | `maximum=100000` | - | configurable | drop | R34 |
-| 279 | `vast_host.py` | `_parse_step` | `minutes` | `maximum=1000` | - | configurable | drop | R35 |
-| 280 | `vast_host.py` | `_parse_step` | `timeout` | `maximum=1000` | - | configurable | drop | R35 |
-| 281 | `vast_host.py` | `parse_host_profile` | `gpu_count` | `maximum=64` | - | configurable | drop | R34 |
-| 282 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=10 ** 7` | - | configurable | drop | R36 |
-| 283 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=64` | - | configurable | drop | R34 |
-| 284 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=10 ** 6` | - | configurable | drop | R36 |
-| 285 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=10 ** 6` | - | configurable | drop | R36 |
-| 286 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=10 ** 6` | - | configurable | drop | R36 |
-| 287 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=10 ** 6` | - | configurable | drop | R36 |
-| 288 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=600` | - | configurable | drop | R35 |
-| 289 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=3600` | - | configurable | drop | R35 |
-| 290 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=600` | - | configurable | drop | R35 |
-| 291 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=10 ** 7` | - | configurable | drop | R36 |
-| 292 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=256` | - | configurable | drop | R34 |
-| 293 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=1000` | - | configurable | drop | R34 |
-| 294 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=8` | - | protocol-bound | keep | R37 |
-| 295 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=8` | - | protocol-bound | keep | R37 |
-| 296 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=10 ** 6` | - | configurable | drop | R36 |
-| 297 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=10 ** 6` | - | configurable | drop | R36 |
-| 298 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=600` | - | configurable | drop | R35 |
-| 299 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=600` | - | configurable | drop | R35 |
-| 300 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=2 ** 31` | - | configurable | drop | R36 |
-| 301 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=7200` | - | configurable | drop | R35 |
-| 302 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=7200` | - | configurable | drop | R35 |
-| 303 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=500` | - | configurable | drop | R34 |
-| 304 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=MAX_SESSION_MINUTES` | - | configurable | drop | R38 |
-| 305 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=256` | - | configurable | drop | R34 |
-| 306 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=86400` | - | configurable | drop | R35 |
-| 307 | `vast_host.py` | `_parse_variant` | `steps` | `maximum=200` | - | configurable | drop | R39 |
-| 308 | `vast_host.py` | `_parse_variant` | `-` | `maximum=100` | - | configurable | drop | R39 |
-| 309 | `vast_remote.py` | `_parse_service` | `-` | `maximum=86400` | - | configurable | drop | R35 |
-| 310 | `vast_remote.py` | `_parse_service` | `-` | `maximum=600.0` | - | configurable | drop | R35 |
-| 311 | `vast_remote.py` | `_parse_step` | `count` | `maximum=MAX_PROBE_INPUT_IMAGES` | - | safety-bound | keep | R40 |
-| 312 | `vast_remote.py` | `_parse_step` | `-` | `maximum=MAX_SESSION_MINUTES` | - | configurable | drop | R38 |
-| 313 | `vast_remote.py` | `_parse_residency` | `-` | `maximum=86400` | - | configurable | drop | R35 |
-| 314 | `vast_remote.py` | `_parse_reference_qualification` | `-` | `maximum=3600.0` | - | configurable | drop | R35 |
-| 315 | `vast_remote.py` | `parse_remote_profile` | `session` | `maximum=MAX_SESSION_MINUTES` | - | configurable | drop | R38 |
-| 316 | `vast_remote.py` | `parse_remote_profile` | `session` | `maximum=MAX_SESSION_MINUTES` | - | configurable | drop | R38 |
-| 317 | `vast_remote.py` | `parse_remote_profile` | `session` | `maximum=10000` | - | configurable | drop | R34 |
-| 318 | `vast_remote.py` | `parse_remote_profile` | `session` | `maximum=1 << 32` | - | configurable | drop | R36 |
-| 319 | `vast_remote.py` | `parse_remote_profile` | `session` | `maximum=3600` | - | configurable | drop | R35 |
-| 320 | `vast_remote.py` | `parse_remote_profile` | `session` | `maximum=7200` | - | configurable | drop | R35 |
-| 321 | `vast_remote.py` | `parse_remote_profile` | `ssh` | `maximum=600` | - | configurable | drop | R35 |
-| 322 | `vast_remote.py` | `parse_remote_profile` | `ssh` | `maximum=600` | - | configurable | drop | R35 |
-| 323 | `vast_remote.py` | `parse_remote_profile` | `ssh` | `maximum=3600` | - | configurable | drop | R35 |
-| 324 | `vast_remote.py` | `parse_remote_profile` | `ssh` | `maximum=100` | - | configurable | drop | R34 |
-| 325 | `vast_remote.py` | `parse_remote_profile` | `ssh` | `maximum=600` | - | configurable | drop | R35 |
-| 326 | `vast_remote.py` | `parse_remote_profile` | `ssh` | `maximum=86400` | - | configurable | drop | R35 |
-| 327 | `vast_remote.py` | `parse_remote_profile` | `ssh` | `maximum=20` | - | configurable | drop | R34 |
-| 328 | `vast_remote.py` | `parse_remote_profile` | `ssh` | `maximum=600.0` | - | configurable | drop | R35 |
-| 329 | `vast_remote.py` | `parse_remote_profile` | `ssh` | `maximum=600.0` | - | configurable | drop | R35 |
-| 330 | `vast_remote.py` | `parse_remote_profile` | `local` | `maximum=86400.0` | - | configurable | drop | R35 |
-| 331 | `vast_remote.py` | `parse_remote_profile` | `local` | `maximum=86400.0` | - | configurable | drop | R35 |
-| 332 | `vast_remote.py` | `parse_remote_profile` | `e2e` | `maximum=MAX_SESSION_MINUTES` | - | configurable | drop | R38 |
-| 333 | `visual_verifier.py` | `VerificationRequirementInput` | `count_merged_change` | `-2` | `ge=-COUNT_VALUE_MAX` | protocol-bound | keep | R2 |
-| 334 | `visual_verifier.py` | `VerificationCountSource` | `count` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R1 |
-| 335 | `vlm_selection.py` | `PromptEnhancementSettings` | `calls_per_request` | `ENHANCER_REWRITE_CALLS` | `ge=ENHANCER_REWRITE_CALLS` | protocol-bound | keep | R41 |
-| 336 | `vlm_selection.py` | `PromptEnhancementSettings` | `verification_calls_per_request` | `ENHANCER_LEDGER_CALLS` | `ge=ENHANCER_LEDGER_CALLS` | protocol-bound | keep | R42 |
-| 337 | `wp8_contracts.py` | `GenerationSettings` | `case_seeds` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R3 |
-| 338 | `wp8_contracts.py` | `GenerationSettings` | `supplement_seeds` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R3 |
-| 339 | `wp8_contracts.py` | `DilationSettings` | `defect_min_score` | `4` | `ge=1` | protocol-bound | keep | R7 |
-| 340 | `wp8_contracts.py` | `ScoringSettings` | `pm_sample_seed` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R3 |
-| 341 | `wp8_contracts.py` | `WP8Rubric` | `semantic_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 342 | `wp8_contracts.py` | `WP8Rubric` | `preservation_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 343 | `wp8_contracts.py` | `WP8Rubric` | `naturalness_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 344 | `wp8_contracts.py` | `RowRecord` | `generation_calls` | `1` | `ge=0` | protocol-bound | keep | R2 |
-| 345 | `wp8_contracts.py` | `ScoreRecord` | `semantic` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 346 | `wp8_contracts.py` | `ScoreRecord` | `preservation` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 347 | `wp8_contracts.py` | `ScoreRecord` | `naturalness` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 348 | `wp8_contracts.py` | `ScoreRecord` | `defect_severity` | `4` | `ge=0` | protocol-bound | keep | R7 |
-| 349 | `wp8_grounding.py` | `GroundingAnnotation` | `expected_instances` | `MAX_PROPOSAL_INSTANCES` | `ge=1` | protocol-bound | keep | R15 |
-| 350 | `wp8_grounding.py` | `PlacementProposal` | `schema_repairs` | `16` | `ge=0` | protocol-bound | keep | R2 |
+| 278 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=8` | - | protocol-bound | keep | R34 |
+| 279 | `vast_host.py` | `parse_host_profile` | `profile` | `maximum=8` | - | protocol-bound | keep | R34 |
+| 280 | `vast_remote.py` | `_parse_step` | `count` | `maximum=MAX_PROBE_INPUT_IMAGES` | - | safety-bound | keep | R35 |
+| 281 | `visual_verifier.py` | `VerificationRequirementInput` | `count_merged_change` | `-2` | `ge=-COUNT_VALUE_MAX` | protocol-bound | keep | R2 |
+| 282 | `visual_verifier.py` | `VerificationCountSource` | `count` | `COUNT_VALUE_MAX` | `ge=1` | protocol-bound | keep | R1 |
+| 283 | `vlm_selection.py` | `PromptEnhancementSettings` | `calls_per_request` | `ENHANCER_REWRITE_CALLS` | `ge=ENHANCER_REWRITE_CALLS` | protocol-bound | keep | R36 |
+| 284 | `vlm_selection.py` | `PromptEnhancementSettings` | `verification_calls_per_request` | `ENHANCER_LEDGER_CALLS` | `ge=ENHANCER_LEDGER_CALLS` | protocol-bound | keep | R37 |
+| 285 | `wp8_contracts.py` | `GenerationSettings` | `case_seeds` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R3 |
+| 286 | `wp8_contracts.py` | `GenerationSettings` | `supplement_seeds` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R3 |
+| 287 | `wp8_contracts.py` | `DilationSettings` | `defect_min_score` | `4` | `ge=1` | protocol-bound | keep | R7 |
+| 288 | `wp8_contracts.py` | `ScoringSettings` | `pm_sample_seed` | `2 ** 63 - 1` | `ge=0` | protocol-bound | keep | R3 |
+| 289 | `wp8_contracts.py` | `WP8Rubric` | `semantic_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 290 | `wp8_contracts.py` | `WP8Rubric` | `preservation_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 291 | `wp8_contracts.py` | `WP8Rubric` | `naturalness_threshold` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 292 | `wp8_contracts.py` | `RowRecord` | `generation_calls` | `1` | `ge=0` | protocol-bound | keep | R2 |
+| 293 | `wp8_contracts.py` | `ScoreRecord` | `semantic` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 294 | `wp8_contracts.py` | `ScoreRecord` | `preservation` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 295 | `wp8_contracts.py` | `ScoreRecord` | `naturalness` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 296 | `wp8_contracts.py` | `ScoreRecord` | `defect_severity` | `4` | `ge=0` | protocol-bound | keep | R7 |
+| 297 | `wp8_grounding.py` | `GroundingAnnotation` | `expected_instances` | `MAX_PROPOSAL_INSTANCES` | `ge=1` | protocol-bound | keep | R15 |
+| 298 | `wp8_grounding.py` | `PlacementProposal` | `schema_repairs` | `16` | `ge=0` | protocol-bound | keep | R2 |
 
 ## Reasons
 
@@ -407,15 +355,10 @@ Total caps: **350** in 59 files. Classes: configurable 52, protocol-bound 235, a
 | R31 | safety-bound | 2 | authentication PIN policy bound |
 | R32 | artifact-bound | 1 | reference area of the pinned FLUX.2 Klein pipeline (FLUX_REFERENCE_MAX_PIXELS, decision 55); only the FLUX route downscales, a Qwen-Image reference is never resized |
 | R33 | protocol-bound | 1 | utilization fraction: it cannot exceed 1.0 (mathematical domain of the quantity); the lower bound 0.5 is checked next to it |
-| R34 | configurable | 10 | Vast kit count (GPUs, slots, layers, jobs, attempts, files) that depends on the rented machine and the model; the source ceiling clamps a deployment choice (decision 315); drop awaits PM approval |
-| R35 | configurable | 25 | Vast kit timeout, interval or wait that the operator sets per host or service; the source ceiling clamps a deployment choice (decision 315); drop awaits PM approval (more than 10 rows) |
-| R36 | configurable | 10 | Vast kit size (MiB, GB, bytes, tokens) that depends on the rented machine and the model; the source ceiling clamps a deployment choice (decision 315); drop awaits PM approval |
-| R37 | protocol-bound | 2 | bytes per cache element: the widest floating-point element is 8 bytes (format domain of the quantity) |
-| R38 | configurable | 5 | rental deadline or estimate in minutes: the operator's cost choice; MAX_SESSION_MINUTES (one week) is a source ceiling on that choice (decision 315); drop awaits PM approval |
-| R39 | configurable | 2 | probe inference parameter (steps, guidance) of a Vast kit variant; the source ceiling clamps an inference choice (decision 315); drop awaits PM approval |
-| R40 | safety-bound | 1 | MAX_PROBE_INPUT_IMAGES: a reference-count probe never sends more input images than this safety constant in one request; the command line is tied to it |
-| R41 | protocol-bound | 1 | implementation capability: the enhancer issues exactly one rewrite call and one ledger-extraction call and has no repair loop, so another value would misstate the call and time budget; the bound is the constant the call site uses (contracts.ENHANCER_REWRITE_CALLS, tied by test) |
-| R42 | protocol-bound | 1 | implementation capability: the enhancer issues exactly one rewrite call and one ledger-extraction call and has no repair loop, so another value would misstate the call and time budget; the bound is the constant the call site uses (contracts.ENHANCER_LEDGER_CALLS, tied by test) |
+| R34 | protocol-bound | 2 | bytes per cache element: the widest floating-point element is 8 bytes (format domain of the quantity) |
+| R35 | safety-bound | 1 | MAX_PROBE_INPUT_IMAGES: a reference-count probe never sends more input images than this safety constant in one request; the command line is tied to it |
+| R36 | protocol-bound | 1 | implementation capability: the enhancer issues exactly one rewrite call and one ledger-extraction call and has no repair loop, so another value would misstate the call and time budget; the bound is the constant the call site uses (contracts.ENHANCER_REWRITE_CALLS, tied by test) |
+| R37 | protocol-bound | 1 | implementation capability: the enhancer issues exactly one rewrite call and one ledger-extraction call and has no repair loop, so another value would misstate the call and time budget; the bound is the constant the call site uses (contracts.ENHANCER_LEDGER_CALLS, tied by test) |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

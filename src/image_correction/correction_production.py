@@ -1036,7 +1036,7 @@ def _replan_automatic_placement(
                 proposals=proposals,
                 route_index=index,
                 budget_seconds=budget,
-                extra_call_budget=max(0, request.policy.extra_vlm_calls() - spent),
+                extra_call_budget=request.policy.extra_vlm_calls_left(spent),
             )
         except AuditExecutionError as error:
             raise AutomaticRefusal(

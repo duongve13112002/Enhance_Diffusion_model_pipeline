@@ -58,6 +58,15 @@ def test_multiple_references_need_every_bounded_audit_reply_t2() -> None:
     assert aggregate_reference_audit(run, owners)["K1"] == ("matches", "contradicts")
 
 
+@pytest.mark.parametrize(("limit", "expected_calls"), [(0, 1), (1, 2), (4, 5), (None, 5)])
+def test_none_is_an_unlimited_split_budget_that_still_counts_every_call(
+    limit: int | None, expected_calls: int
+) -> None:
+    judge = ScriptedJudge(default="matches")
+    run = _audit(judge, _items(5), max_references_per_call=1, max_extra_calls=limit)
+    assert len(judge.calls) == run.attempted_calls == expected_calls
+
+
 def test_failed_attempts_still_consume_split_budget() -> None:
     judge = ScriptedJudge(fail=True)
     run = _audit(judge, _items(3), max_references_per_call=1, max_extra_calls=1)

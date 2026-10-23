@@ -233,7 +233,7 @@ class AutoReferenceStage:
                     settings,
                     ledger,
                     failure=EXPLICIT_REFERENCES_PRESENT,
-                    execution_extra_calls=request.policy.extra_vlm_calls(),
+                    execution_extra_calls=request.policy.extra_vlm_calls_left(),
                     negation=self._negation_record(ledger, None),
                 ),
                 plan=plan,
@@ -277,7 +277,7 @@ class AutoReferenceStage:
                     settings,
                     ledger,
                     failure=NEGATION_SCOPE_UNPROVEN,
-                    execution_extra_calls=request.policy.extra_vlm_calls(),
+                    execution_extra_calls=request.policy.extra_vlm_calls_left(),
                     negation=negation,
                 ),
                 plan=plan,
@@ -346,7 +346,7 @@ class AutoReferenceStage:
                         source=anchor,
                         items=items,
                         max_references_per_call=settings.max_audit_reference_images,
-                        max_extra_calls=request.policy.extra_vlm_calls(),
+                        max_extra_calls=request.policy.max_extra_vlm_calls,
                         owner_run_id=f"{request.request_id}.auto-reference-audit"[:256],
                         remaining_seconds=lambda: 0.0 if cancelled() else 1.0,
                     )
@@ -384,7 +384,7 @@ class AutoReferenceStage:
                 source=source,
                 original_prompt=request.original_prompt,
                 owner_run_id=f"{request.request_id}.auto-reference-placement"[:256],
-                max_extra_calls=max(0, request.policy.extra_vlm_calls() - audit_extra_spent),
+                max_extra_calls=request.policy.extra_vlm_calls_left(audit_extra_spent),
             )
         )
         decided = plan_reference_edits(
@@ -405,6 +405,9 @@ class AutoReferenceStage:
             StoredReply(stage="placement", sha256=item.sha256, content=item.content)
             for item in decided.placement_replies
         )
+        extra_left = request.policy.extra_vlm_calls_left(
+            audit_extra_spent + max(0, len(placement_replies) - 1)
+        )
         evidence = AutoReferenceEvidence(
             schema_version=AUTO_REFERENCE_EVIDENCE_VERSION,
             trigger=settings.trigger,
@@ -419,16 +422,8 @@ class AutoReferenceStage:
             retrieval_failure=failure,
             audit_template_sha256=audit_template,
             audit_calls=len(audit_digests),
-            execution_extra_vlm_calls_remaining=(
-                max(
-                    0,
-                    request.policy.extra_vlm_calls()
-                    - audit_extra_spent
-                    - max(0, len(placement_replies) - 1),
-                )
-                if settings.multipass.enabled
-                else None
-            ),
+            execution_extra_vlm_calls_remaining=extra_left if settings.multipass.enabled else None,
+            execution_extra_vlm_calls_unlimited=settings.multipass.enabled and extra_left is None,
             audit_response_sha256s=audit_digests,
             placement_response_sha256s=tuple(item.sha256 for item in placement_replies),
             plan_synthesis=decided.synthesis,
@@ -631,7 +626,7 @@ def _evidence(
     ledger: RequirementLedger,
     *,
     failure: str,
-    execution_extra_calls: int,
+    execution_extra_calls: int | None,
     negation: AutoNegationJudgement | None,
 ) -> AutoReferenceEvidence:
     return AutoReferenceEvidence(
@@ -646,6 +641,8 @@ def _evidence(
         execution_extra_vlm_calls_remaining=execution_extra_calls
         if settings.multipass.enabled
         else None,
+        execution_extra_vlm_calls_unlimited=settings.multipass.enabled
+        and execution_extra_calls is None,
         cap_reasons=cap_reasons_for((), retrieval_failure=failure),
         negation_judgement=negation,
     )

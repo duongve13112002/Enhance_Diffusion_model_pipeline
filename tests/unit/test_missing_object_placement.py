@@ -2267,14 +2267,18 @@ def test_no_repair_budget_routes_a_broken_reply_to_review(
     assert len(execution.raw_response_artifacts) == 3
 
 
-def test_failed_repair_routes_to_review_and_keeps_both_replies(project_tmp: Path) -> None:
+@pytest.mark.parametrize("policy_calls", [1, None])
+def test_failed_repair_routes_to_review_and_keeps_both_replies(
+    project_tmp: Path, policy_calls: int | None
+) -> None:
+    # None is an unlimited policy (decision 457): the configured repair is spent and counted.
     broken = cat_reply()
     del broken["status"]
     transport = ScriptedTransport(
         [*_scripted_cat_calls(), json.dumps(broken), _repair_envelope(broken)]
     )
     execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
-        _invocation(project_tmp, reviewed(max_extra_vlm_calls=1))
+        _invocation(project_tmp, reviewed(max_extra_vlm_calls=policy_calls))
     )
 
     assert len(transport.calls) == 4

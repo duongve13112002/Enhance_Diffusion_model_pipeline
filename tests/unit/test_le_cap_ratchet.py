@@ -21,10 +21,7 @@ from tests.support import le_cap_scan as scan
 from tests.support.source_root import source_root
 
 # Lower these in the change that drops caps (A3/A4); the tests below fail when a ceiling is stale.
-# R3-RESIDUAL-P3 item 4: the extended scan found 52 `maximum=` ceilings on Vast kit deployment
-# values (vast_host.py, vast_remote.py). More than 10 are configurable, so dropping them waits for
-# the PM's decision (task file); until then the ceiling is their count and may only fall.
-CONFIGURABLE_CEILING = 52
+CONFIGURABLE_CEILING = 0
 DEFECT_CEILING = 0
 MIN_MODULES = 300  # coverage guard: a wrong source root must not pass with zero caps
 

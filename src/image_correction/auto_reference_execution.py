@@ -242,7 +242,7 @@ def finalize_auto_reference_result(
         prepared,
         judge=None if judge is None else guarded_judge,
         max_identity_reference_images=references.max_identity_reference_images,
-        max_extra_calls=support.policy.extra_vlm_calls(),
+        max_extra_calls=support.policy.max_extra_vlm_calls,
         owner_run_id=owner_run_id,
         remaining_seconds=lambda: deadline_monotonic - monotonic(),
         record_replies=record_replies,

@@ -24,7 +24,12 @@ from image_correction.audit_plan import (
     EditOperationKind,
     Recommendation,
 )
-from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
+from image_correction.contracts import (
+    CorrectionPolicy,
+    CorrectionRequest,
+    RegistryId,
+    Sha256Digest,
+)
 from image_correction.count_removal import (
     CountRemovalLimits,
     CountRemovalTask,
@@ -224,6 +229,17 @@ class AuditExecution:
     observation: tuple[ObservationVerdict, ...] | None = None
 
 
+def _repair_budget(policy: CorrectionPolicy) -> int:
+    """The ``extra_call_budget`` of a client call: the policy limit, or 1 when it is unlimited.
+
+    The client spends at most one structural repair per call and only asks whether the budget
+    is at least one, so an unlimited limit admits that one repair; the call is still counted.
+    """
+
+    limit = policy.max_extra_vlm_calls
+    return 1 if limit is None else limit
+
+
 # Qwen client failures that judge the reply rather than the endpoint. A placement reply
 # that fails them routes the object to review; transport failures still fail the audit.
 _PLACEMENT_REPLY_FAILURES = frozenset(
@@ -346,7 +362,7 @@ class QwenAuditService:
                         ),
                         repair_renderer=self._renderer,
                         expected_schema=AuditPlan.model_json_schema(),
-                        extra_call_budget=invocation.request.policy.extra_vlm_calls(),
+                        extra_call_budget=_repair_budget(invocation.request.policy),
                     )
                 finally:
                     with self._active_lock:
@@ -452,6 +468,7 @@ class QwenAuditService:
                                 responses=responses,
                                 prompt=prompt,
                                 started=started,
+                                extra_call_budget=request.policy.max_extra_vlm_calls,
                             )
                     else:
                         placements = None
@@ -592,7 +609,7 @@ class QwenAuditService:
         proposals: Mapping[int, EditProposal],
         route_index: int,
         budget_seconds: float,
-        extra_call_budget: int,
+        extra_call_budget: int | None,
     ) -> AuditExecution:
         """Decision 287a: spend fresh placement calls for fallback route ``route_index``.
 
@@ -619,8 +636,10 @@ class QwenAuditService:
             or not violated
             or not math.isfinite(budget_seconds)
             or budget_seconds <= 0
-            or type(extra_call_budget) is not int
-            or extra_call_budget < 0
+            or not (
+                extra_call_budget is None
+                or (type(extra_call_budget) is int and extra_call_budget >= 0)
+            )
         ):
             raise AuditExecutionError("placement-replan-unsupported")
         request = invocation.request
@@ -735,7 +754,7 @@ class QwenAuditService:
             return CountSelectionOutcome(None, "count_removal_deadline_exceeded"), None
         request = invocation.request
         # The request policy may lower, never raise, the configured repair.
-        repairs = min(limits.max_schema_repairs, request.policy.extra_vlm_calls())
+        repairs = request.policy.cap_extra_vlm_calls(limits.max_schema_repairs)
         timeout = min(limits.request_timeout_seconds, deadline_seconds / (1 + repairs))
         prompt, schema = render_selection_prompt(task, invocation.source_image.manifest)
         namespace = f"count-removal-{uuid4().hex}"
@@ -797,8 +816,8 @@ class QwenAuditService:
         responses: list[OwnedRawResponse],
         prompt: RenderedVlmPrompt,
         started: float,
+        extra_call_budget: int | None,
         budget_seconds: float | None = None,
-        extra_call_budget: int | None = None,
     ) -> tuple[PlacementOutcome, RenderedVlmPrompt, PlacementProposalEvidence | None]:
         """Spend the placement calls of the plan, each with at most the configured repair.
 
@@ -808,8 +827,9 @@ class QwenAuditService:
         ``PlacementSession`` (kinds batched by context, D4 chunks), each admitted only while
         its worst case fits the planning budget.
 
-        A re-plan (decision 287a) passes ``budget_seconds`` (planning budget capped by the
-        remaining job deadline) and ``extra_call_budget`` (repairs the first plan left).
+        ``extra_call_budget`` is the optional calls left for repairs (``None``: unlimited, still
+        counted); a re-plan (decision 287a) also passes ``budget_seconds`` (planning budget
+        capped by the remaining job deadline).
         """
 
         request = invocation.request
@@ -837,13 +857,15 @@ class QwenAuditService:
         )
         reply_payloads: list[Mapping[str, Any]] = []
         # Repairs share the request's extra-call budget across every placement call.
-        remaining_extra_calls = (
-            request.policy.extra_vlm_calls() if extra_call_budget is None else extra_call_budget
-        )
+        remaining_extra_calls = extra_call_budget
         budget = limits.planning_budget_seconds if budget_seconds is None else budget_seconds
         while (call := session.next_call()) is not None:
             # The request policy may lower, never raise, the configured repairs.
-            repairs = min(limits.max_schema_repairs, remaining_extra_calls)
+            repairs = (
+                limits.max_schema_repairs
+                if remaining_extra_calls is None
+                else min(limits.max_schema_repairs, remaining_extra_calls)
+            )
             if budget is not None:
                 elapsed = time.monotonic() - started
                 worst = (1 + repairs) * limits.request_timeout_seconds
@@ -891,11 +913,13 @@ class QwenAuditService:
                 if error.code not in _PLACEMENT_REPLY_FAILURES:
                     raise
                 responses.extend(error.raw_responses)
-                remaining_extra_calls -= max(0, len(error.raw_responses) - 1)
+                if remaining_extra_calls is not None:
+                    remaining_extra_calls -= max(0, len(error.raw_responses) - 1)
                 session.refuse(call, PlacementCode.RESPONSE_INVALID)
                 continue
             responses.extend(placed.raw_responses)
-            remaining_extra_calls -= len(placed.raw_responses) - 1
+            if remaining_extra_calls is not None:
+                remaining_extra_calls -= len(placed.raw_responses) - 1
             session.record(call, placed.value)
             assert captured_payload is not None
             reply_payloads.append(captured_payload)

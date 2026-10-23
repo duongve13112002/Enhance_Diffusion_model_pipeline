@@ -30,7 +30,13 @@ from image_correction.candidate_coordinator import (
     candidate_routes_from_runtime,
     candidate_settings_from_runtime,
 )
-from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
+from image_correction.config import (
+    ExecutionSettings,
+    RuntimeSettings,
+    _standalone_execution_placeholder,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
 from image_correction.contracts import (
     CorrectionPolicy,
     CorrectionRequest,
@@ -236,7 +242,7 @@ def composed_runtime(
     auditor: ScriptedAuditor | None = None,
     allow_cloud: bool = False,
     allow_partial_result: bool = False,
-    max_extra_vlm_calls: int = 1,
+    max_extra_vlm_calls: int | None = 1,
 ) -> DurableCorrectionRuntime:
     store = durable_store(project_tmp)
     planner = make_requirement_planner_service(
@@ -1108,6 +1114,7 @@ def test_configuration_factories_consume_non_default_operational_values(
         ({"max_planner_logical_calls": 0}, "positive integer"),
         ({"max_edit_rounds": 0}, "edit-round limit"),
         ({"max_extra_vlm_calls": -1}, "extra-VLM-call limit"),
+        ({"max_extra_vlm_calls": True}, "extra-VLM-call limit"),
         ({"allow_cloud": 1}, "must be a boolean"),
         ({"config_sha256": "wrong"}, "config hash"),
     ],
@@ -1179,15 +1186,25 @@ def test_request_extra_vlm_calls_default_is_unset_and_not_a_source_number() -> N
 
 @pytest.mark.parametrize(
     ("deployment", "requested", "expected"),
-    [(1, None, 1), (3, None, 3), (0, None, 0), (3, 2, 2), (3, 3, 3), (3, 0, 0)],
+    [
+        (1, None, 1),
+        (3, None, 3),
+        (0, None, 0),
+        (3, 2, 2),
+        (3, 3, 3),
+        (3, 0, 0),
+        (None, None, None),
+        (None, 7, 7),
+        (None, 0, 0),
+    ],
 )
 def test_unset_request_vlm_calls_follow_the_deployment_cap(
-    project_tmp: Path, deployment: int, requested: int | None, expected: int
+    project_tmp: Path, deployment: int | None, requested: int | None, expected: int | None
 ) -> None:
     runtime = composed_runtime(project_tmp, max_extra_vlm_calls=deployment)
     planning = _submit_with_extra_calls(runtime, png_bytes(), requested, "extra-calls")
     assert planning.policy.max_extra_vlm_calls == expected
-    assert planning.policy.extra_vlm_calls() == expected
+    assert planning.policy.extra_vlm_calls_left() == expected
     stored = runtime.store.get_job(planning.request_id)
     assert stored is not None
 
@@ -1204,9 +1221,48 @@ def test_request_vlm_calls_refuse_invalid_values(invalid: object) -> None:
         CorrectionPolicy.model_validate({"max_extra_vlm_calls": invalid})
 
 
-def test_an_unresolved_policy_has_no_call_budget() -> None:
-    with pytest.raises(ValueError, match="not resolved"):
-        CorrectionPolicy().extra_vlm_calls()
+def test_an_unlimited_deployment_cap_admits_and_still_counts(project_tmp: Path) -> None:
+    runtime = composed_runtime(project_tmp, max_extra_vlm_calls=None)
+    planning = _submit_with_extra_calls(runtime, png_bytes(), None, "extra-calls-unlimited")
+    policy = planning.policy
+
+    # No limit is stored and none is substituted: the remainder is None however much was spent.
+    assert policy.max_extra_vlm_calls is None
+    assert [policy.extra_vlm_calls_left(spent) for spent in (0, 1, 10**9)] == [None] * 3
+    # A configured per-stage count is neither narrowed nor raised, and the spend is still passed.
+    assert policy.cap_extra_vlm_calls(2, spent=50) == 2
+
+
+def test_a_finite_request_cap_counts_down_and_narrows() -> None:
+    policy = CorrectionPolicy(max_extra_vlm_calls=3)
+
+    assert [policy.extra_vlm_calls_left(spent) for spent in (0, 2, 3, 9)] == [3, 1, 0, 0]
+    assert [policy.cap_extra_vlm_calls(2, spent) for spent in (0, 2, 3)] == [2, 1, 0]
+
+
+def test_a_finite_deployment_cap_refuses_a_request_that_asks_for_unlimited(
+    project_tmp: Path,
+) -> None:
+    runtime = composed_runtime(project_tmp, max_extra_vlm_calls=3)
+    baseline = request(png_bytes())
+    policy = baseline.policy.model_copy(update={"max_extra_vlm_calls": None})
+    # Admission resolves the unset value to the cap, so the unlimited form can only arrive from
+    # an unlimited deployment; the guard itself still refuses it when it is reached directly.
+    with pytest.raises(CorrectionRuntimeError, match="unlimited requested, deployment allows 3"):
+        runtime._validate_request_policy(baseline.model_copy(update={"policy": policy}))
+
+
+def test_the_deployment_cap_is_a_required_profile_value() -> None:
+    values = _standalone_execution_placeholder().model_dump()
+    without = {key: value for key, value in values.items() if key != "max_extra_vlm_calls"}
+    with pytest.raises(ValueError, match="max_extra_vlm_calls"):
+        ExecutionSettings.model_validate(without)
+    for accepted in (0, 5, None):
+        built = ExecutionSettings.model_validate({**values, "max_extra_vlm_calls": accepted})
+        assert built.max_extra_vlm_calls == accepted
+    for refused in (-1, True, 1.5):
+        with pytest.raises(ValueError, match="max_extra_vlm_calls"):
+            ExecutionSettings.model_validate({**values, "max_extra_vlm_calls": refused})
 
 
 def test_queued_submission_recovery_rebinds_exact_persisted_source(project_tmp: Path) -> None:
