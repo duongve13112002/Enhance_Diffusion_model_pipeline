@@ -1758,6 +1758,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "config.VlmDiagnosticSettings.stage_routes",
             "config.VlmDiagnosticSettings.thinking_level",
             "config.VlmDiagnosticSettings.transport_retries",
+            "config.VlmDiagnosticSettings.trust_env",
         ),
     ),
     *_exempt(
