@@ -467,15 +467,36 @@ def posix_process_start(pid: int, proc: Path = Path("/proc")) -> float | None:
         return None
     except OSError as exc:
         raise IdentityUnavailable(str(exc)) from exc
-    btime = None
-    for line in (proc / "stat").read_text(encoding="utf-8", errors="replace").splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[0] == "btime" and parts[1].isdigit():
-            btime = int(parts[1])
+    btime = proc_btime(proc)
     if btime is None:
         raise IdentityUnavailable("no btime in /proc/stat")
     ticks = os.sysconf("SC_CLK_TCK")  # type: ignore[attr-defined, unused-ignore]  # POSIX only
     return parse_stat_start(text, btime, ticks)
+
+
+def proc_btime(proc: Path = Path("/proc")) -> int | None:
+    """System boot time (epoch seconds) from `/proc/stat`, None when unreadable."""
+    try:
+        lines = (proc / "stat").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    found = None
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "btime" and parts[1].isdigit():
+            found = int(parts[1])
+    return found
+
+
+def boot_time() -> float | None:
+    """When the system booted (epoch seconds), None when this platform does not tell."""
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetTickCount64.restype = ctypes.c_ulonglong
+        return time.time() - float(kernel32.GetTickCount64()) / 1000
+    return proc_btime()
 
 
 def windows_process_start(pid: int) -> float | None:
@@ -612,16 +633,22 @@ def stop_worker(proc: subprocess.Popen[Any], created: float | None) -> None:
 class RegistryLock:
     """Exclusive registry lock: a file holding `<pid> <token>` of its owner.
 
-    A lock whose owner PID is alive is never broken (on POSIX `rename` succeeds on an open file, so age alone would
-    steal it from a stalled holder). A lock of a dead owner is broken at once; one without a readable owner (a crash
-    between create and write) is broken by age.
+    A lock whose owner is alive is never broken (on POSIX `rename` succeeds on an open file, so age alone would
+    steal it from a stalled holder). The owner is alive only if its PID runs AND the process has the creation time
+    recorded in the lock (`<pid> <token> <created>`): after a reboot an unrelated process may hold the old PID. A lock
+    of a dead or reused owner is broken at once; one without a readable owner (a crash between create and write) is
+    broken by age. A legacy lock (no creation time) whose PID runs is held only if the file was written after the
+    system booted (a lock older than the boot cannot have a surviving owner); with no boot time known it is held.
     """
 
     token = ""
 
     def __enter__(self) -> RegistryLock:
         LOCK.parent.mkdir(parents=True, exist_ok=True)
-        self.token = f"{os.getpid()} {uuid.uuid4().hex}"
+        created = own_start(os.getpid())
+        self.token = f"{os.getpid()} {uuid.uuid4().hex}" + (
+            "" if created is None else f" {created!r}"
+        )
         for _ in range(600):
             try:
                 self.fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -645,9 +672,9 @@ class RegistryLock:
         seen = lock_identity()
         if seen is None:
             return
-        pid, _token, ino, mtime_ns = seen
+        pid, token, ino, mtime_ns = seen
         if pid is not None:
-            if pid_alive(pid):
+            if lock_owner_holds(pid, token, mtime_ns):
                 return
         elif time.time() - mtime_ns / 1e9 <= STALE_LOCK_SECONDS:
             return
@@ -688,6 +715,23 @@ def lock_identity() -> tuple[int | None, str, int, int] | None:
         info.st_ino,
         info.st_mtime_ns,
     )
+
+
+def lock_owner_holds(pid: int, token: str, mtime_ns: int) -> bool:
+    """Whether the process named in a lock file still holds it: same PID and creation time, or (legacy lock without a
+    time, or a damaged one) a running PID and a file not older than the system boot. Unreadable identity holds."""
+    parts = token.split()
+    recorded = None
+    if len(parts) > 2:
+        try:
+            recorded = as_time(float(parts[2]))
+        except ValueError:
+            recorded = None
+    state = process_state(pid, recorded)
+    if state != UNKNOWN or recorded is not None:
+        return state != GONE
+    booted = boot_time()
+    return booted is None or mtime_ns / 1e9 >= booted - PROCESS_TIME_TOLERANCE_SECONDS
 
 
 def lock_owner() -> str:

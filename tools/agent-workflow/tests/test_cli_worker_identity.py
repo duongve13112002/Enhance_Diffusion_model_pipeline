@@ -424,3 +424,100 @@ def test_an_unreadable_identity_is_unknown_not_gone(monkeypatch: pytest.MonkeyPa
     assert cw.process_state(1, 5.0) == cw.UNKNOWN
     assert cw.kill_tree(1, 5.0) is False
     assert cw.own_start(1) is None
+
+
+def write_lock(reg: Path, text: str, age_seconds: float = 0.0) -> None:
+    cw.LOCK.write_text(text, encoding="ascii")
+    stamp = time.time() - age_seconds
+    os.utime(cw.LOCK, (stamp, stamp))
+
+
+def test_a_lock_records_its_owner_creation_time(reg: Path) -> None:
+    with cw.RegistryLock():
+        pid, token, created = cw.LOCK.read_text(encoding="ascii").split()
+    assert int(pid) == os.getpid() and token
+    assert float(created) == pytest.approx(cw.process_start(os.getpid()))
+    assert not cw.LOCK.exists()
+
+
+def test_a_lock_of_a_reused_pid_is_broken_and_acquired_at_once(reg: Path) -> None:
+    with Sleeper() as stranger:
+        assert stranger.created is not None
+        write_lock(
+            reg, f"{stranger.pid} tok {stranger.created - 86400!r}"
+        )  # written before the reboot
+        with cw.RegistryLock():
+            assert cw.LOCK.read_text(encoding="ascii").startswith(f"{os.getpid()} ")
+        assert stranger.proc.poll() is None
+
+
+def test_a_lock_of_its_real_owner_is_never_broken_however_old(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with Sleeper() as owner:
+        write_lock(
+            reg, f"{owner.pid} tok {owner.created!r}", age_seconds=10 * cw.STALE_LOCK_SECONDS
+        )
+        monkeypatch.setattr(cw.time, "sleep", lambda _s: None)
+        cw.RegistryLock.break_stale()
+        assert cw.LOCK.exists()
+        with pytest.raises(SystemExit, match=f"owner pid {owner.pid}"), cw.RegistryLock():
+            pass
+
+
+def test_a_legacy_lock_with_a_running_pid_is_held_only_if_written_after_the_boot(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cw, "boot_time", lambda: time.time() - 600)
+    with Sleeper() as other:
+        write_lock(
+            reg, f"{other.pid} tok", age_seconds=3600
+        )  # older than the boot: no owner can survive it
+        cw.RegistryLock.break_stale()
+        assert not cw.LOCK.exists()
+        write_lock(reg, f"{other.pid} tok", age_seconds=60)  # written since the boot
+        cw.RegistryLock.break_stale()
+        assert cw.LOCK.exists()
+
+
+def test_a_legacy_lock_is_held_when_the_boot_time_is_unknown_and_a_damaged_time_is_legacy(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with Sleeper() as other:
+        monkeypatch.setattr(cw, "boot_time", lambda: None)
+        write_lock(reg, f"{other.pid} tok", age_seconds=10**6)
+        cw.RegistryLock.break_stale()
+        assert cw.LOCK.exists()
+        monkeypatch.setattr(cw, "boot_time", lambda: time.time() - 600)
+        write_lock(reg, f"{other.pid} tok soon", age_seconds=3600)
+        cw.RegistryLock.break_stale()
+        assert not cw.LOCK.exists()
+
+
+def test_a_lock_whose_owner_identity_is_unreadable_is_held(
+    reg: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(pid: int) -> float:
+        raise cw.IdentityUnavailable("no")
+
+    monkeypatch.setattr(cw, "process_start", refuse)
+    write_lock(reg, f"{os.getpid()} tok 123.5", age_seconds=10**6)
+    cw.RegistryLock.break_stale()
+    assert cw.LOCK.exists()
+
+
+def test_a_lock_of_a_dead_owner_is_still_broken(reg: Path) -> None:
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    write_lock(reg, f"{dead.pid} tok 1.0")
+    cw.RegistryLock.break_stale()
+    assert not cw.LOCK.exists()
+
+
+def test_boot_time_precedes_this_process_and_reads_procfs_btime(tmp_path: Path) -> None:
+    booted = cw.boot_time()
+    started = cw.process_start(os.getpid())
+    assert booted is not None and started is not None and booted <= started + TOL
+    (tmp_path / "stat").write_text("cpu 1\nbtime 1700000000\n", encoding="utf-8")
+    assert cw.proc_btime(tmp_path) == 1_700_000_000
+    assert cw.proc_btime(tmp_path / "missing") is None

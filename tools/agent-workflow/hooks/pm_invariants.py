@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -116,26 +117,26 @@ def load_config(path: Path = DEFAULT_CONFIG) -> dict[str, Any]:
     return cfg
 
 
-def pid_alive(pid: int) -> bool:
-    """Whether a process with this PID exists (as cli_worker.pid_alive). Never `os.kill(pid, 0)` on Windows."""
-    if sys.platform == "win32":
-        import ctypes
+def load_cli_worker() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "cli_worker_identity_src", HERE.parent / "cli_worker.py"
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load cli_worker.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        code = ctypes.c_ulong()
-        kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-        kernel32.CloseHandle(handle)
-        return code.value == 259  # STILL_ACTIVE
+
+def launcher_gone(entry: dict[str, Any]) -> bool:
+    """Whether the launcher recorded in a busy cli_worker entry is provably gone: no process with its PID, or another
+    one (a reused PID) by creation time. The identity logic is cli_worker's (`entry_process_state`), loaded from the
+    sibling file, never duplicated; if it cannot be loaded the launcher counts as not gone (the hook stays quiet)."""
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        module = load_cli_worker()
+        return bool(module.entry_process_state(entry, "launcher")[1] == module.GONE)
+    except Exception:
         return False
-    except OSError:
-        return True  # exists but belongs to another user
-    return True
 
 
 def _run_lines(argv: list[str], timeout: int) -> list[str] | None:
@@ -222,9 +223,8 @@ def busy_cli_workers(state: Path) -> list[str]:
     for name, entry in data.items():
         if not isinstance(entry, dict) or entry.get("status") != "busy":
             continue
-        pid = entry.get("launcher_pid")
         # A busy entry whose launcher is gone is a dead launcher (the supervisor reports it), not running work.
-        if isinstance(pid, int) and not isinstance(pid, bool) and not pid_alive(pid):
+        if launcher_gone(entry):
             continue
         out.append(str(name))
     return out

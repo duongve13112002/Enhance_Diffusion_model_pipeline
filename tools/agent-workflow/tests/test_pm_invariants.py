@@ -685,8 +685,40 @@ def test_process_listing_finds_a_real_child_by_its_command_line() -> None:
         child.wait(timeout=30)
 
 
-def test_pid_alive_distinguishes_live_and_finished_processes() -> None:
-    assert pi.pid_alive(os.getpid())
-    child = subprocess.Popen([sys.executable, "-c", "pass"])
-    child.wait(timeout=30)
-    assert not pi.pid_alive(child.pid)
+def test_launcher_gone_judges_by_creation_time_not_by_pid_alone(world: Path) -> None:
+    cw = pi.load_cli_worker()
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
+    done.wait(timeout=30)
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        created = cw.process_start(sleeper.pid)
+        assert created is not None
+        assert pi.launcher_gone({"launcher_pid": done.pid})  # no such process
+        assert pi.launcher_gone(
+            {"launcher_pid": sleeper.pid, "launcher_created": created - 3600}
+        )  # reused PID
+        assert not pi.launcher_gone({"launcher_pid": sleeper.pid, "launcher_created": created})
+        assert not pi.launcher_gone(
+            {"launcher_pid": sleeper.pid}
+        )  # legacy, no comparable time: not provably gone
+        assert not pi.launcher_gone({})
+        # The rule counts a busy worker whose launcher PID was reused as gone, i.e. not as running work.
+        busy_worker(world, sleeper.pid)
+        registry = state(world) / "cli-workers.json"
+        data = json.loads(registry.read_text(encoding="utf-8"))
+        data["dev-1"]["launcher_created"] = created - 3600
+        registry.write_text(json.dumps(data), encoding="utf-8")
+        assert pi.busy_cli_workers(state(world)) == []
+        data["dev-1"]["launcher_created"] = created
+        registry.write_text(json.dumps(data), encoding="utf-8")
+        assert pi.busy_cli_workers(state(world)) == ["dev-1"]
+    finally:
+        sleeper.kill()
+        sleeper.wait(timeout=30)
+
+
+def test_launcher_gone_fails_quiet_when_cli_worker_cannot_be_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pi, "load_cli_worker", lambda: (_ for _ in ()).throw(OSError("missing")))
+    assert pi.launcher_gone({"launcher_pid": 1}) is False
