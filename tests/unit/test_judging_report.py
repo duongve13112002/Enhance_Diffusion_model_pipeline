@@ -1061,7 +1061,8 @@ def test_the_note_field_is_capped_at_the_loader_limit_and_the_export_refuses_a_l
     first = build_report(run, profile(), hardware="h200", cases_data=cases)
     edge = verdicts_doc(first, "user", [verdict("g2", "pass", note="x" * MAX_NOTE_CHARACTERS)])
     loaded = build_report(run, profile(), hardware="h200", cases_data=cases, user_data=edge)
-    assert len(next(c for c in loaded.cases if c.case_id == "g2").user.note) == 4000  # type: ignore[union-attr]
+    case = next(c for c in loaded.cases if c.case_id == "g2")
+    assert len(case.user.note) == 4000  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize("case_id", ["..", ".", "../x", "a/b", "a\\b", "", ".hidden", "x" * 129])

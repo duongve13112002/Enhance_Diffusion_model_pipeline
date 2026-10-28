@@ -119,7 +119,8 @@ def test_the_cozy_mood_clause_passes_with_the_verifiers_own_not_applicable() -> 
     assert record["checked_requirement_ids"] == ["q0", "q1"]
     # The satisfied path is unchanged: no accepted id, no extra key in the record.
     plain = judge()
-    assert plain.verified and "accepted_not_applicable" not in plain.evidence.record()  # type: ignore[union-attr]
+    record = plain.evidence.record()  # type: ignore[union-attr]
+    assert plain.verified and "accepted_not_applicable" not in record
 
 
 def test_p1_a_mood_typed_attribute_is_refused_while_the_policy_lists_only_global() -> None:

@@ -258,7 +258,10 @@ def test_an_independent_policy_without_a_listed_verifier_cannot_be_built() -> No
     with pytest.raises(ValueError):
         pv.PlacementVerificationPolicy("trusted", ())  # type: ignore[arg-type]
     with pytest.raises(TypeError):
-        pv.PlacementVerificationPolicy("independent", [pv.ListedVerifier(*HAIKU)])  # type: ignore[arg-type]
+        pv.PlacementVerificationPolicy(
+            "independent",
+            [pv.ListedVerifier(*HAIKU)],  # type: ignore[arg-type]
+        )
 
 
 def test_a_judgement_is_either_verified_with_evidence_or_refused_by_a_known_reason() -> None:

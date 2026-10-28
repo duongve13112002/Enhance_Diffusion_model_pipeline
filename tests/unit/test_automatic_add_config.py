@@ -418,7 +418,8 @@ def test_a_padded_model_id_is_stored_as_the_exact_id(padded: str) -> None:
     # the judge's exact list match never sees the padding.
     data = payload()
     post_edit(data)["verifiers"] = [{**HAIKU_ENTRY, "model_id": padded}]
-    declared = RuntimeSettings.model_validate(data).correction.review.automatic_add  # type: ignore[union-attr]
+    loaded = RuntimeSettings.model_validate(data)
+    declared = loaded.correction.review.automatic_add  # type: ignore[union-attr]
     assert [item.model_id for item in declared.post_edit_verification.verifiers] == [
         "claude-haiku-5-5"
     ]
@@ -426,7 +427,8 @@ def test_a_padded_model_id_is_stored_as_the_exact_id(padded: str) -> None:
 
 def test_a_listed_verifier_equal_to_the_planner_model_is_refused_at_load() -> None:
     data = payload()
-    planner = RuntimeSettings.model_validate(data).vlm.descriptor("planner").model_id  # type: ignore[union-attr]
+    loaded = RuntimeSettings.model_validate(data)
+    planner = loaded.vlm.descriptor("planner").model_id  # type: ignore[union-attr]
     post_edit(data)["verifiers"] = [{"provider_id": "local", "model_id": planner}]
     with pytest.raises(ValueError, match="differ from the model that placed"):
         RuntimeSettings.model_validate(data)
@@ -471,7 +473,8 @@ def test_non_default_post_edit_verification_reaches_the_coordinator_policy() -> 
     ]
     off = payload()
     post_edit(off).update(pass_policy="unverified", verifiers=[])
-    declared = RuntimeSettings.model_validate(off).correction.review.automatic_add  # type: ignore[union-attr]
+    loaded_off = RuntimeSettings.model_validate(off)
+    declared = loaded_off.correction.review.automatic_add  # type: ignore[union-attr]
     assert _placement_verification_policy(declared).pass_policy == "unverified"
     assert _placement_verification_policy(declared).verifiers == ()
 

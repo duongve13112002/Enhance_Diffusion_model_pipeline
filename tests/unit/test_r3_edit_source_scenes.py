@@ -32,7 +32,8 @@ _SCENES = "r3-vast-edit-sources-generation-plan.json"
 _TEMPLATE = "r3-vast-edit-plan.json"
 # English edit verbs and the Vietnamese ones the edit prompts use; none may open a scene prompt.
 _EDIT_WORDS = re.compile(
-    r"\b(add|remove|replace|change|make|turn|move|put|give|keep|show|dress|swap|thay|đổi|bớt|thêm|xóa|làm)\b",
+    r"\b(add|remove|replace|change|make|turn|move|put|give|keep|show|dress|swap"
+    r"|thay|đổi|bớt|thêm|xóa|làm)\b",
     re.IGNORECASE,
 )
 
