@@ -6,8 +6,8 @@ Read 2026-10-23. Task: [R3_VAST_PREP_TASK](../../tasks/R3_VAST_PREP_TASK.md). Re
 
 | Part | Host | Gate evidence for R-261? |
 |---|---|---|
-| (a) L40S Vast round | one L40S, 45 GB VLM budget (decisions 217, 221, 271, 400) | No: numbers are reported only (decision 430) |
-| (b) H200 readiness | a separate, later H200 host; no H200 host file is invented here | Yes, once a live H200 run exists |
+| (a) L40S Vast round | one L40S, 45 GB VLM budget (decisions 217, 221, 271, 400) | Yes: the R-261 gate since decisions 505, 508 (replace "H200 only", 430) |
+| (b) H200 readiness | no gate round and no H200 host file (505, 508); the H200 profile stays a deployment profile | No |
 
 The kit renders its runtime profile from `dev.yaml` (`vast_host.py:1500`, `render_vast_profile`), not from `linux-h200.yaml`. The H200 profile therefore has CPU load tests but no live evidence yet.
 
