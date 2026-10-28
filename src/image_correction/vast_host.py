@@ -269,6 +269,17 @@ def _positive_float(value: object, label: str, *, maximum: float = 10**6) -> flo
     return float(value)
 
 
+def _non_negative_float(value: object, label: str, *, maximum: float = 10**6) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not 0 <= value <= maximum
+    ):
+        raise VastHostError(f"{label} must be a non-negative finite number")
+    return float(value)
+
+
 def _fraction(value: object, label: str) -> float:
     number = _positive_float(value, label, maximum=1.0)
     if number < 0.5:
@@ -429,9 +440,15 @@ class RuntimeFlags:
 
 @dataclass(frozen=True, slots=True)
 class SessionPlan:
-    """The rental session budget: wall-clock deadline and the order in which work is cut."""
+    """The rental session budget: wall-clock deadline and the order in which work is cut.
+
+    ``deadline_minutes`` is the whole rental (decision 505: setup, downloads, runs, evidence
+    transfer, teardown); ``finish_reserve_minutes`` of it is kept for the transfer and the
+    teardown, so no step is started that would eat into it.
+    """
 
     deadline_minutes: float
+    finish_reserve_minutes: float
     cut_order: tuple[str, ...]
 
 
@@ -719,7 +736,9 @@ def parse_host_profile(raw: object) -> HostProfile:
             "vlm_probe_image_colour",
         },
     )
-    session = _mapping(top["session"], "session", {"deadline_minutes", "cut_order"})
+    session = _mapping(
+        top["session"], "session", {"deadline_minutes", "finish_reserve_minutes", "cut_order"}
+    )
     artifacts = _mapping(top["artifacts"], "artifacts", set(ARTIFACT_KEYS))
     derived = _mapping(
         top["derived_profile"],
@@ -781,6 +800,16 @@ def parse_host_profile(raw: object) -> HostProfile:
             if dependency not in ids[:position]:
                 raise VastHostError("a step may only depend on an earlier step")
     _check_parallel_groups(steps)
+    deadline_minutes = _positive_float(
+        session["deadline_minutes"], "session.deadline_minutes", maximum=MAX_SESSION_MINUTES
+    )
+    finish_reserve_minutes = _non_negative_float(
+        session["finish_reserve_minutes"],
+        "session.finish_reserve_minutes",
+        maximum=MAX_SESSION_MINUTES,
+    )
+    if finish_reserve_minutes >= deadline_minutes:
+        raise VastHostError("session.finish_reserve_minutes must be below session.deadline_minutes")
     cut_order = _text_list(session["cut_order"], "session.cut_order")
     if len(set(cut_order)) != len(cut_order) or not set(cut_order) <= set(ids):
         raise VastHostError("session.cut_order must list distinct known step ids")
@@ -982,12 +1011,7 @@ def parse_host_profile(raw: object) -> HostProfile:
                 tuple(PROBE_COLOURS),
             ),
         ),
-        session=SessionPlan(
-            _positive_float(
-                session["deadline_minutes"], "session.deadline_minutes", maximum=MAX_SESSION_MINUTES
-            ),
-            cut_order,
-        ),
+        session=SessionPlan(deadline_minutes, finish_reserve_minutes, cut_order),
         artifacts=artifact_paths,
         embedding_dtype=embedding_dtype,
         embedding_gpu_id=embedding_gpu_id,
@@ -2014,11 +2038,16 @@ def total_minutes(steps: Sequence[StepSpec]) -> float:
 
 @dataclass(frozen=True, slots=True)
 class DeadlineGuard:
-    """Wall-clock budget of the rental: a step whose estimate no longer fits is not started."""
+    """Wall-clock budget of the rental: a step whose estimate no longer fits is not started.
+
+    ``reserve_minutes`` of the deadline stay free for the evidence transfer and the teardown
+    (decision 505: the deadline is all-in), so a step must fit before ``deadline - reserve``.
+    """
 
     started_at_epoch: float
     deadline_minutes: float
     clock: Callable[[], float] = time.time
+    reserve_minutes: float = 0.0
 
     def elapsed_minutes(self) -> float:
         return (self.clock() - self.started_at_epoch) / 60.0
@@ -2027,10 +2056,10 @@ class DeadlineGuard:
         """Return the ``not_run`` reason when the step estimate exceeds the remaining time."""
 
         elapsed = self.elapsed_minutes()
-        if elapsed + step.minutes > self.deadline_minutes:
+        limit = self.deadline_minutes - self.reserve_minutes
+        if elapsed + step.minutes > limit:
             return (
-                f"deadline:elapsed={elapsed:.1f}m+estimate={step.minutes:.1f}m"
-                f">limit={self.deadline_minutes:.1f}m"
+                f"deadline:elapsed={elapsed:.1f}m+estimate={step.minutes:.1f}m>limit={limit:.1f}m"
             )
         return None
 
@@ -2350,6 +2379,7 @@ def _cmd_steps(args: argparse.Namespace) -> int:
             {
                 "total_minutes": total,
                 "deadline_minutes": profile.session.deadline_minutes,
+                "finish_reserve_minutes": profile.session.finish_reserve_minutes,
                 "cut_order": list(profile.session.cut_order),
                 "steps": rows,
             }
@@ -2361,7 +2391,10 @@ def _cmd_steps(args: argparse.Namespace) -> int:
             f"t+{row['start_minute']:>6}..{row['end_minute']:>6} min  {row['phase']:9} "
             f"{row['id']:30} {row['title']}{group}  [fallback: {row['fallback']}]"
         )
-    print(f"total estimate: {total:.0f} min (deadline {profile.session.deadline_minutes:.0f} min)")
+    print(
+        f"total estimate: {total:.0f} min (deadline {profile.session.deadline_minutes:.0f} min, "
+        f"{profile.session.finish_reserve_minutes:.0f} min kept for transfer and teardown)"
+    )
     print("cut order (first cut first): " + ", ".join(profile.session.cut_order))
     return 0
 
@@ -2454,6 +2487,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             if args.deadline_minutes is not None
             else profile.session.deadline_minutes
         ),
+        reserve_minutes=profile.session.finish_reserve_minutes,
     )
     cut_ids = select_cut_ids(profile, int(args.cut))
     # --only names the steps to (re)run: dependencies outside the selection ran earlier.
@@ -2479,6 +2513,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         "host_id": profile.host_id,
         "dry_run": bool(args.dry_run),
         "deadline_minutes": deadline.deadline_minutes,
+        "finish_reserve_minutes": deadline.reserve_minutes,
         "elapsed_minutes_at_end": round(deadline.elapsed_minutes(), 1),
         "cut_ids": sorted(cut_ids),
         "ignored_dependencies": {key: list(value) for key, value in sorted(ignored.items())},
@@ -3502,7 +3537,9 @@ def _cmd_deadline_check(args: argparse.Namespace) -> int:
     if not 0 < limit <= MAX_SESSION_MINUTES:
         raise VastHostError("--deadline-minutes must be positive")
     guard = DeadlineGuard(
-        read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()), limit
+        read_session_start(resolve_in_root(root, args.session_start_file), now=time.time()),
+        limit,
+        reserve_minutes=profile.session.finish_reserve_minutes,
     )
     refusal = guard.refusal(step)
     print(
@@ -3512,6 +3549,7 @@ def _cmd_deadline_check(args: argparse.Namespace) -> int:
                 "elapsed_minutes": round(guard.elapsed_minutes(), 1),
                 "estimate_minutes": step.minutes,
                 "deadline_minutes": limit,
+                "finish_reserve_minutes": guard.reserve_minutes,
                 "status": "ok" if refusal is None else "refused",
                 "reason": refusal or "ok",
             },

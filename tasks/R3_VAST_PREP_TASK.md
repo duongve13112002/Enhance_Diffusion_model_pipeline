@@ -522,3 +522,100 @@ Design (implemented below in this order): arm key `reuse_flow_run` (null | flow 
 **Checks (each once, on the final bytes):** `test_slot.py -- python -m pytest -n 2` over `test_vast_flow_profile`, `test_method_comparison`, `test_vast_host`, `test_vast_kit`, `test_vast_host_runtime`, `test_r3_vast_job_sets`: 765 passed, 6 skipped (symlink, Linux-only process-group and requirement-set skips, as before). `ruff format` (2 files reformatted) and `ruff check` clean on the changed files; `mypy src` clean (418 files). Mutants on a scratch copy, all killed by focused tests: m1 (equality check off), m2 (order check off), m3 (reused-arm refusal off). With `PYTHONPATH` exported, `run_flow.sh` prepends `$ROOT/src:` and the colon breaks a Windows path, so the wrapper tests ran with `PYTHONPATH` unset (pyproject sets the path).
 **Not run:** no live run, GPU or network; no full suite and no Actions CI (the push runs it); no Windows plus Ubuntu dispatch.
 **Files changed in F4:** `src/image_correction/method_comparison.py`, `vast_flow_profile.py`, `configs/vast/flow-profiles.json`, `l40s-host.json`, `rtx5090-host.json`, the two new `r3-vast-set-extra-*-plan.json`, the six test files above, `docs/note/R3-vast-round-plan.md` (G1, G12), `docs/note/README.md`, this task file.
+
+## Replan 505 (decisions 505, 507, 508; state: built and self-checked, uncommitted, on top of 7f275333)
+
+User: at most ~8 h all-in on ONE L40S, no H200, everything GGUF; the L40S run is the R-261 gate (508, thresholds unchanged); Qwen-Image and SDXL arms ~10 jobs (507). Requirements R-261, R-255.
+
+Findings so far (read from the repo and the Hub, 2026-10-28):
+- **GGUF audit.** GGUF: VLM `Qwen3.8-27B-UD-Q2_K_XL.gguf` + `mmproj-F16.gguf`; FLUX.2 Klein transformer `flux-2-klein-4b-Q4_K_M.gguf` (unsloth) and text encoder `Qwen3-4B-Q5_K_M.gguf`; Qwen-Image-2.1 transformer `qwen-image-2.1-Q4_K_M.gguf`. NOT GGUF: (1) SDXL inpainting is the diffusers fp16 snapshot `diffusers/stable-diffusion-xl-1.0-inpainting-0.1`; the Hub search finds only `Ahmed3310/SDXL_Inpainting_gguf` and `Danny1402/SDXL_Inpainting_gguf` (UNet-only q4_0 2,598,068,288 B and q8_0 4,107,608,416 B, no model card, no base model, no licence, no VAE or text encoders, identical file sizes, so unverified copies); not substituted (never swap a model), SDXL stays safetensors and is flagged for the user; (2) the Qwen-Image-2.1 text encoder is `text_encoders/qwen3vl_8b_int8_convrot.safetensors` (9,350,798,360 B): the repo `abenzerps/Qwen-Image-2.1-Uncensored-GGUF` has no GGUF text encoder (only bf16 and int8_convrot safetensors); (3) the three VAEs (FLUX components, Qwen f32, SDXL) are safetensors in every build; (4) SAM 3, Qwen3-Embedding, DINO, reranker and restorer are not VLM or diffusion models (bf16/safetensors, out of the 505 scope); (5) the decision 408 FP8 VLM (`Qwen3.8-27B-FP8`), the vLLM-Omni Qwen-Image bf16 and the Diffusers snapshots of the SGLang/vLLM serve probes are not GGUF: cut from the round (they contradict 505).
+- **Latent defect found in F4 arms (fixed here):** `verify_plan_sources` requires the plan's case ids to equal the approved set, so every derived 10-case arm plan (all edit arms, and the new Qwen/SDXL 10-job arms) would be refused with `approval_cases_differ_from_plan` against the 30-entry approval. Fix: an explicit `--approved-subset` option for derived plans (each plan case must still be approved and equal; extra or unapproved cases still refused).
+- `flux-ref-1` (baseline of the FLUX reference group) is NOT profile-equal to the main edit run (main has `reference_hard_limit 0`), so it cannot reuse the main run and runs (10 jobs, 13 min A).
+
+### What was built
+
+- **Deadline is all-in with a kept reserve.** `session.deadline_minutes` 480 (L40S; RTX 5090 file keeps 360) and a new required `session.finish_reserve_minutes` 20 (both files; non-negative, below the deadline, missing key refused). `DeadlineGuard` refuses a step when `elapsed + estimate > deadline - reserve`, so no step starts into the evidence transfer and teardown; `deadline-check`, `run-plan`, `steps` and the list line report the reserve.
+- **Steps 78 -> 51** in `l40s-host.json` and `rtx5090-host.json` (still identical except the GPU, notes and deadline). Removed: the SGLang/vLLM-Omni/FP8 fetches and runtimes (`bootstrap.sh` loses `step_artifacts_sglang`, `step_artifacts_vllm_flux`, `step_artifacts_vlm_fp8`, `serve_install`, `step_runtime_sglang`, `step_runtime_vllm`; the serve scripts, `runtime_flags` and the artifact manifest keys stay for later), the whole serve phase, the 408 FP8 and A+ checks, the 2048 requalification, the 30-job Qwen-Image and SDXL flows, the 340 and extra set steps, five experiment arms with their compares, `plan-vlm-concurrency` and `plan-sam3-smoke`.
+- **New steps** `arm-qwen-image-10`, `arm-sdxl-10` (10 cases of the bound Qwen-Image and SDXL edit plans, own group each, role `standalone`, overlay = the flow's own overlay so the arm profile equals the flow profile) and `compare-qwen-image-edit`, `compare-sdxl-edit`. `vast_flow_profile` accepts role `standalone` for a group of exactly one arm (a lone baseline or variant is still refused).
+- **`--approved-subset`** (`run_generation_e2e.py`, `verify_plan_sources(..., allow_subset=)`): a derived arm plan may name the first N approved cases; each named case still needs its approved path and digest; extra or unapproved cases and an empty plan are refused; the flag without `--source-approval` is refused. All arm steps (also the four FLUX reference arms) pass it.
+- **Order and cut order:** main flows, then Qwen-Image and SDXL arms, then count qualification and smokes, FLUX reference arms last. `cut_order` (first cut first): `arm-flux-ref-4..1`, `compare-flux-reference-count`, `plan-embedding-smoke`, `set-count-verify`, `compare-sdxl-edit`, `arm-sdxl-10`, `compare-qwen-image-edit`, `arm-qwen-image-10`, `plan-sdxl-service`, `plan-flux-service`, `plan-qwen-service`. No main flow is ever cut.
+
+### Minutes table (A = assumption, unmeasured; B = bootstrap, parallel fetch group counted once at its longest member)
+
+| Block (steps) | Min | Cum | Basis |
+|---|---|---|---|
+| Bootstrap B: preflight..editor-deps 32 + fetch group 22 (VLM, the longest; SAM 3, embedding, SDXL, FLUX, Qwen, pool, DINO overlapped) + verify 4 | 58 | 58 | A: unchanged from F4 (the fetch group no longer holds the SGLang/vLLM/FP8 downloads, so it can only be shorter) |
+| place-transfer, plan-doctor, plan-qwen-verify | 4 | 62 | A |
+| FLUX qualification: live 20, service 10, images-edit requal 12 | 42 | 104 | A |
+| Qwen-Image qualification: live 25, service 12, images-edit requal 20 | 57 | 161 | A |
+| SDXL qualification: manifest 1, live 10, service 10, images-edit requal 12 | 33 | 194 | A |
+| flow-profiles, comparison-specs | 2 | 196 | A |
+| (a) generation flow 30 jobs | 30 | 226 | A: 30 x (about 20 s + 10 s cooldown); target 30 s per job |
+| (a) edit flow 30 jobs (FLUX.2 Klein GGUF) | 30 | 256 | A |
+| (a) generate+edit flow 30 jobs | 40 | 296 | A: target 40 s per job |
+| (a) follow-up edits | 20 | 316 | A |
+| (b) arm-qwen-image-10 + compare | 14 | 330 | A: 10 jobs, listener start included |
+| (b) arm-sdxl-10 + compare | 14 | 344 | A |
+| count qualification (60 existing images on the VLM, 502/Q1) | 15 | 359 | A: about 300 claims at concurrency 2 |
+| plan-vlm-smoke 10, SAM 3 / embedding verifies 2, embedding smoke 6 | 18 | 377 | A |
+| (c) FLUX reference arms 4 x 13 + compare 1 | 53 | 430 | A |
+| **Estimates total** | **430** | | |
+| Finish reserve (evidence transfer, teardown), kept by the guard | 20 | 450 | rule, not an estimate |
+| **Slack to the 480 min deadline** | **30** | 480 | 6% of the round |
+
+The test `test_batch_d_minutes_table_is_reported_against_the_480_minute_deadline` pins the cumulative end minutes (58, 195, 226, 256, 296, 316, 329, 343, 359, 369, 390, 430). Nothing is measured: F4's figures were the last estimates and no step ran on a GPU since.
+
+### What was cut and why (minutes from the F4 schedule of 756)
+
+| Cut | Min | Why |
+|---|---|---|
+| Serve phase (`serve-sglang` 24, `serve-vllm-flux` 18, `serve-vllm-qwen` 24) | 66 | Not GGUF (505): SGLang and vLLM-Omni serve Diffusers/FP8 builds |
+| 408 FP8 and A+ checks (`vlm-fp8-sglang` 12, `vlm-fp8-vllm` 12, `vlm-a-plus-sglang` 10) | 34 | The FP8 VLM is not GGUF; A+ needs the SGLang runtime |
+| SGLang / vLLM runtime builds and the three non-GGUF fetches (FP8 VLM, vLLM FLUX snapshot, SGLang set) | 0 on the schedule (36 + 38 solo min, overlapped inside the bootstrap fetch group that the VLM download bounds) | Not GGUF; disk, bandwidth and CPU are saved but the group still ends with the VLM at minute 54 |
+| 30-job Qwen-Image and SDXL flows (30 + 30) | 60 (replaced by two 10-job arms with compares, +28) | 507 asks for about 10 jobs each |
+| 2048 Qwen requalification | 20 | No 10-job arm or main flow uses the capacity-one route |
+| 340 and extra sets (13 + 14 + 26 + 13) | 66 | 505: dropped; plans stay frozen in the spec for later |
+| Six 290-family arms and five compares (placement-replan, add-editor-placed, refverify-off, negation x2, relative-unverified) | 85 | 505: most decision-290 experiments dropped; the FLUX reference group stays (c) |
+| `plan-vlm-concurrency` 8, `plan-sam3-smoke` 15 | 23 | Smokes no main flow depends on (they were first in the old cut order) |
+
+Measured with the profile scheduler by removing the groups in this order from the F4 profile: 756 -> 402, then +28 for the two new arms with their compares = 430.
+
+Count qualification (502/Q1) fits and is kept (15 min). Not cut, kept because the three main flows depend on them: the three same-rental qualifications (FLUX, Qwen-Image for its arm, SDXL for its arm) bind the editor evidence rows of the flow profiles, the VLM start (`verify`), `plan-doctor`, the follow-up edits.
+
+### GGUF check of every kit model entry (flagged, nothing substituted)
+
+| Entry | Format | State |
+|---|---|---|
+| VLM Qwen3.8-27B UD-Q2_K_XL + mmproj-F16 | GGUF | OK (the profile value; unchanged) |
+| FLUX.2 Klein 4B transformer Q4_K_M, text encoder Qwen3-4B Q5_K_M | GGUF | OK |
+| Qwen-Image-2.1 transformer Q4_K_M | GGUF | OK |
+| Qwen-Image-2.1 text encoder `qwen3vl_8b_int8_convrot.safetensors`, VAE | safetensors | **FLAG:** the pinned repo has no GGUF text encoder; kept |
+| SDXL inpainting 0.1 | diffusers fp16 safetensors | **FLAG:** only two unverified UNet-only third-party GGUF copies exist (no card, licence or VAE); not substituted, user decision needed |
+| FLUX / SDXL VAEs | safetensors | **FLAG:** no GGUF build exists in any pinned source |
+| SAM 3, Qwen3-Embedding, DINOv2, reranker, restorer | bf16 / safetensors | Not VLM or diffusion models; out of the GGUF scope |
+| Qwen3.8-27B-FP8, Qwen-Image / FLUX Diffusers snapshots for SGLang and vLLM-Omni | non-GGUF | **Cut from the round.** The 408 FP8 checks were approved in 495: PM decision pending user review (505 supersedes) |
+
+### Risks
+
+- **All 430 minutes are assumptions.** The 30 min slack is 6%; one failed flow rerun or a slow download (the VLM fetch alone is 22 min A) can use it. Cut order protects the main flows; the FLUX reference arms are last and first to go.
+- **The L40S may miss a latency target** (generation or edit 30 s, generate+edit 40 s, 1 min per step). The measurement is kept in every flow; a miss is reported with its evidence and cause, never traded for time and never a reason to cut the measurement.
+- **Q2_K_XL 27B VLM quality** on the gate (intent >= 90%) is unmeasured on this GPU; it is the user's choice (505).
+- **Standalone arms prove one backend each, not a comparison** (no baseline in their group); 10 jobs is below the 20 small-n threshold, so the report marks them small-n.
+- **Approval subset:** the approval file still names all 30 sources; the arm plans prove only their first 10.
+- The user's approvals remain a precondition: without `source-approval.json` the edit flow and every arm are `not_run: source_approval_missing`.
+
+### Configuration audit (new or changed values)
+
+| Value | Class | Where | Override test | Refusal test |
+|---|---|---|---|---|
+| `session.deadline_minutes` 480 | configurable | host profiles | `test_vast_host_runtime` override (200) | zero / above the 10080-minute integrity cap refused |
+| `session.finish_reserve_minutes` 20 | configurable | host profiles | override 15; CLI deadline 140 refused by the reserve | negative, bool, string, `>= deadline`, missing key |
+| `session.cut_order` | configurable | host profiles | existing prefix tests | unknown, duplicate, blocking step refused |
+| 10-case arms (`cases`), arm roles, `standalone` | configurable (spec) | `flow-profiles.json` | `test_a_standalone_arm_is_a_group_of_one_and_nothing_else` | role not in the closed set, group of more than one refused |
+| `--approved-subset` | configurable flag, default off | driver CLI | `test_check_source_approval_accepts_an_arm_subset_only_with_the_flag` | without flag, without approval, extra / unapproved / changed case refused |
+| step minutes (13, 14, 15 ...) | configurable (estimates) | host profiles | `test_batch_d_minutes_table...` | n/a (estimates; unmeasured, marked A) |
+| `MAX_SESSION_MINUTES` 10080 | safety-bound | `vast_host.py` | n/a | zero / above refused |
+
+### Checks run
+
+Affected tests once through `test_slot.py` (`-n 2`): `test_vast_host.py`, `test_vast_kit.py`, `test_vast_kit_lifecycle.py`, `test_vast_host_runtime.py`, `test_vast_vlm_probe.py`, `test_vast_flow_profile.py`, `test_r3_vast_job_sets.py`, `test_r3_e2e_edit_driver.py`: 891 passed, 8 skipped (Linux-only or symlink-only), then `test_r3_vast_job_sets.py` again after one test fix: 90 passed. `ruff format` and `ruff check` on the changed files, `mypy src`: clean. Four mutants on a scratch copy, all killed: guard ignores the reserve (M1), reserve may equal the deadline (M2), subset accepts an unapproved case (M3), FLUX reference arms no longer first in the cut order (M4). `not_run`: bash-only Linux tests (`needs_bash`) on this Windows host, the full suite (CI is canonical), any live run.

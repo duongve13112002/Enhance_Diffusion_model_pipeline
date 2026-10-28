@@ -86,7 +86,9 @@
     "negation-word-list": {"flow": "edit", "group": "negation-judgement", "decisions": "290(4)", "role": "baseline", "overlay": "configs/overlays/vast-arm-negation-word-list.yaml", "cases": 10, "state": "warm", "services": null, "evidence": null, "reuse_flow_run": null},
     "negation-vlm": {"flow": "edit", "group": "negation-judgement", "decisions": "290(4)", "role": "variant", "overlay": "configs/overlays/vast-arm-negation-vlm.yaml", "cases": 10, "state": "warm", "services": null, "evidence": null, "reuse_flow_run": null},
     "relative-cross-check": {"flow": "edit", "group": "relative-count", "decisions": "304, 305", "role": "baseline", "overlay": "configs/overlays/vast-arm-relative-cross-check.yaml", "cases": 10, "state": "warm", "services": null, "evidence": null, "reuse_flow_run": "edit"},
-    "relative-unverified": {"flow": "edit", "group": "relative-count", "decisions": "304, 305", "role": "variant", "overlay": "configs/overlays/vast-arm-relative-unverified.yaml", "cases": 10, "state": "warm", "services": null, "evidence": null, "reuse_flow_run": null}
+    "relative-unverified": {"flow": "edit", "group": "relative-count", "decisions": "304, 305", "role": "variant", "overlay": "configs/overlays/vast-arm-relative-unverified.yaml", "cases": 10, "state": "warm", "services": null, "evidence": null, "reuse_flow_run": null},
+    "qwen-image-10": {"flow": "edit-qwen", "group": "qwen-image-edit", "decisions": "507", "role": "standalone", "overlay": "configs/overlays/vast-edit-qwen.yaml", "cases": 10, "state": "warm", "services": null, "evidence": null, "reuse_flow_run": null},
+    "sdxl-10": {"flow": "edit-sdxl", "group": "sdxl-edit", "decisions": "507", "role": "standalone", "overlay": "configs/overlays/vast-edit-sdxl.yaml", "cases": 10, "state": "warm", "services": null, "evidence": null, "reuse_flow_run": null}
   },
   "comparison": {"target_percentile": 95, "small_n_threshold": 20},
   "stages": [

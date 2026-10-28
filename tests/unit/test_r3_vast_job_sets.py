@@ -455,6 +455,41 @@ def test_verify_plan_sources_refuses_every_difference(
     assert error.value.code == code
 
 
+def test_verify_plan_sources_accepts_a_subset_only_when_asked() -> None:
+    """Decision 505: a derived arm plan names the first N approved cases and nothing else."""
+
+    approval = parse_source_approval(_bytes(_approval_document(_CASES)))
+    verify_plan_sources(approval, _CASES[:1], allow_subset=True)
+    verify_plan_sources(approval, list(reversed(_CASES)), allow_subset=True)
+    with pytest.raises(SourceApprovalError) as error:
+        verify_plan_sources(approval, _CASES[:1])
+    assert error.value.code == "approval_cases_differ_from_plan"
+
+
+@pytest.mark.parametrize(
+    ("cases", "code"),
+    [
+        ([], "approval_cases_differ_from_plan"),
+        ([*_CASES, ("edit-c", "data/s/edit-c.png", "1" * 64)], "approval_cases_differ_from_plan"),
+        ([("edit-c", "data/s/edit-c.png", "1" * 64)], "approval_cases_differ_from_plan"),
+        ([_CASES[0], _CASES[0]], "plan_case_id_duplicate"),
+        ([("edit-b", "data/s/edit-b.png", ZERO_SHA256)], "plan_source_digest_unset"),
+        (
+            [("edit-b", "data/s/other.png", _CASES[1][2])],
+            "approval_source_image_differs_from_plan",
+        ),
+        ([("edit-b", _CASES[1][1], "2" * 64)], "approval_digest_differs_from_plan"),
+    ],
+)
+def test_a_subset_plan_still_refuses_an_unapproved_or_changed_case(
+    cases: list[tuple[str, str, str]], code: str
+) -> None:
+    approval = parse_source_approval(_bytes(_approval_document(_CASES)))
+    with pytest.raises(SourceApprovalError) as error:
+        verify_plan_sources(approval, cases, allow_subset=True)
+    assert error.value.code == code
+
+
 _FIELDS = st.sampled_from(["case_id", "source_image", "source_sha256", "origin"])
 
 
@@ -707,6 +742,95 @@ def test_check_source_approval_accepts_the_bound_plan_and_refuses_a_tampered_one
     with pytest.raises(drv.E2EError) as error:
         drv.check_source_approval(paths, plan, Path("data/other.json"))
     assert error.value.code == "source_approval_digest_differs_from_plan"
+
+
+def _subset_plan(tmp_path: Path, plan_path: Path, count: int) -> Path:
+    """The first ``count`` cases of a bound plan, as a derived experiment-arm plan."""
+
+    raw = json.loads((tmp_path / plan_path).read_text(encoding="utf-8"))
+    raw["cases"] = raw["cases"][:count]
+    target = Path("data/bound/subset-plan.json")
+    (tmp_path / target).write_text(json.dumps(raw), encoding="utf-8")
+    return target
+
+
+def test_check_source_approval_accepts_an_arm_subset_only_with_the_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Decision 505: the 10-case arm plans run on the first approved sources; the flag is the
+    only way to run a plan that names fewer cases than the approval."""
+
+    paths, plan_path, approval = _bound_plan(tmp_path, capsys)
+    subset, _ = drv.read_plan(paths, _subset_plan(tmp_path, plan_path, 10))
+    assert len(subset.cases) == 10
+    with pytest.raises(drv.E2EError) as error:
+        drv.check_source_approval(paths, subset, approval)
+    assert error.value.code == "source_approval_cases_differ_from_plan"
+    digest = hashlib.sha256((tmp_path / approval).read_bytes()).hexdigest()
+    assert drv.check_source_approval(paths, subset, approval, allow_subset=True) == digest
+    # The flag does not loosen the per-case binding: another digest for a named case is refused.
+    other = json.loads((tmp_path / approval).read_text(encoding="utf-8"))
+    other["entries"][0]["source_sha256"] = "9" * 64
+    (tmp_path / "data" / "other.json").write_bytes(_bytes(other))
+    with pytest.raises(drv.E2EError) as error:
+        drv.check_source_approval(paths, subset, Path("data/other.json"), allow_subset=True)
+    assert error.value.code == "source_approval_digest_differs_from_plan"
+    # A case the approval does not name is refused even with the flag.
+    short = json.loads((tmp_path / approval).read_text(encoding="utf-8"))
+    short["entries"] = short["entries"][1:]
+    (tmp_path / "data" / "short.json").write_bytes(_bytes(short))
+    with pytest.raises(drv.E2EError) as error:
+        drv.check_source_approval(paths, subset, Path("data/short.json"), allow_subset=True)
+    assert error.value.code == "source_approval_cases_differ_from_plan"
+
+
+def test_the_subset_flag_needs_an_approval_and_does_not_skip_the_approval_check(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, plan_path, approval = _bound_plan(tmp_path, capsys)
+    subset = _subset_plan(tmp_path, plan_path, 10)
+    parser_arguments = _preflight_arguments(subset, None, tmp_path)
+    parser_arguments.approved_subset = True
+    with pytest.raises(drv.E2EError) as error:
+        drv._preflight_refusal(parser_arguments, "run")
+    assert error.value.code == "source_approval_required"
+    # With the approval the subset passes the source gate (the run then stops at the next gate,
+    # which is the missing preflight profile of this synthetic project).
+    allowed = _preflight_arguments(subset, approval, tmp_path)
+    allowed.approved_subset = True
+    with pytest.raises(drv.E2EError) as error:
+        drv._preflight_refusal(allowed, "run")
+    assert not error.value.code.startswith("source_")
+    refused = _preflight_arguments(subset, approval, tmp_path)
+    assert refused.approved_subset is False
+    with pytest.raises(drv.E2EError) as error:
+        drv._preflight_refusal(refused, "run")
+    assert error.value.code == "source_approval_cases_differ_from_plan"
+    flag_without_approval = drv.build_parser().parse_args(
+        [
+            "--project-root",
+            str(tmp_path),
+            "--config",
+            "configs/x.yaml",
+            "--plan",
+            "configs/p.json",
+            "--approved-subset",
+            "--preflight-profile",
+            "configs/preflight/none.yaml",
+            "--confirm-live",
+        ]
+    )
+    assert flag_without_approval.approved_subset is True
+    assert flag_without_approval.source_approval is None
+
+
+def test_a_generation_run_with_the_subset_flag_and_no_approval_is_refused(tmp_path: Path) -> None:
+    _project(tmp_path, ("r3-vast-generation-plan.json",))
+    arguments = _preflight_arguments(Path("configs/r3-vast-generation-plan.json"), None, tmp_path)
+    arguments.approved_subset = True
+    with pytest.raises(drv.E2EError) as error:
+        drv._preflight_refusal(arguments, "run")
+    assert error.value.code == "approved_subset_needs_source_approval"
 
 
 @pytest.mark.parametrize(

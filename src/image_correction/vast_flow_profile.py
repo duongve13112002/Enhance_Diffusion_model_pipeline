@@ -509,8 +509,8 @@ def _parse_arms(raw: object) -> dict[str, ArmSpec]:
                 "reuse_flow_run",
             },
         )
-        if body["role"] not in {"baseline", "variant"}:
-            raise FlowProfileError(f"{label}.role must be baseline or variant")
+        if body["role"] not in {"baseline", "variant", "standalone"}:
+            raise FlowProfileError(f"{label}.role must be baseline, variant or standalone")
         if body["state"] not in {"warm", "cold"}:
             raise FlowProfileError(f"{label}.state must be warm or cold")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", arm_id):
@@ -821,7 +821,12 @@ def _cross_check(spec: FlowProfileSpec) -> None:
                 )
     for group in {arm.group for arm in spec.arms.values()}:
         members = [arm for arm in spec.arms.values() if arm.group == group]
-        if not any(arm.role == "baseline" for arm in members) or len(members) < 2:
+        # A standalone arm is a group of one: a backend measured against the flow target with no
+        # method to compare it with (decision 507: the Qwen-Image and SDXL arms).
+        if any(arm.role == "standalone" for arm in members):
+            if len(members) != 1:
+                raise FlowProfileError(f"arm group {group} has a standalone arm and other arms")
+        elif not any(arm.role == "baseline" for arm in members) or len(members) < 2:
             raise FlowProfileError(f"arm group {group} needs a baseline and at least one variant")
         if len({(arm.flow, arm.cases) for arm in members}) != 1:
             raise FlowProfileError(f"arm group {group} mixes flows or case counts")

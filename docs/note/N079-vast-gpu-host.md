@@ -130,6 +130,8 @@ Observed on 2026-10-09, unpinned: repository `DogukanUrker/Qwen-Image-2.1-Turbo-
 
 ## Ordered run plan (L40S, serial estimate; times are estimates, not measurements)
 
+Decision 505 (2026-10-28) replaced the schedule in the table below: the live L40S profile now has 51 steps, no serve phase, a 430-minute estimate and `session.deadline_minutes` 480 with `session.finish_reserve_minutes` 20 (the deadline guard keeps the reserve for the evidence transfer and teardown). The table is the earlier serial plan, kept for the SGLang/vLLM-Omni scripts that stay in the repository; the current plan is in [R3-vast-round-plan](R3-vast-round-plan.md) section 10.
+
 Source of truth: `configs/vast/l40s-host.json`; print it with `bash scripts/vast/run_plan.sh --list`. `--list --phase <p>` and `--only <id>` narrow the listing. `run_plan.sh --only <id>` reruns exactly that step in any phase: its `depends_on` entries outside the named steps are not checked (they ran earlier), and the run says so (`NOTE` lines, `ignored_dependencies` in `plan-report.json`); a named dependency that fails still blocks its dependent. Teardown: a step's process group gets SIGTERM, then SIGKILL for every member still alive after the grace period (a leader that exits early does not end the wait); the runner waits `2 x terminate_grace_seconds + watch_interval_seconds + 10 s` so that it never kills a serve script in the middle of its own cleanup.
 
 | Window (min) | Steps | What | If it fails or an input is missing |

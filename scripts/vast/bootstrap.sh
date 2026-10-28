@@ -2,7 +2,9 @@
 # Bootstrap a fresh Vast.ai Linux GPU host (R3-VAST-READY): preflight, OS prerequisites,
 # project-root caches, a sha256-pinned uv and Python 3.12, .venv with the pinned cu130 profile,
 # the Qwen3.8-27B VLM, llama.cpp built for the host GPU, every model artifact of the session
-# plan, the SGLang and vLLM-Omni runtimes in their own venvs, and the derived profile.
+# plan (GGUF where a GGUF build exists, decision 505), and the derived profile. The SGLang and
+# vLLM-Omni runtimes and the FP8 VLM snapshot are not part of the 8 h round (their install and
+# serve scripts stay for later).
 #
 # Idempotent and resumable: a step writes .tmp/vast/state/<step>.done only after it succeeded,
 # and the marker names the checkout commit and the host-profile digest, so a new checkout or
@@ -21,10 +23,10 @@ set -euo pipefail
 # shellcheck source=scripts/vast/common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
-STEPS=(preflight prereqs layout python venv torch deps profile editor-deps artifacts-vlm artifacts-sam3 artifacts-embedding artifacts-sdxl artifacts-flux artifacts-qwen21 artifacts-sglang artifacts-vllm-flux artifacts-vlm-fp8 artifacts-pool artifacts-dino runtime-sglang runtime-vllm verify)
+STEPS=(preflight prereqs layout python venv torch deps profile editor-deps artifacts-vlm artifacts-sam3 artifacts-embedding artifacts-sdxl artifacts-flux artifacts-qwen21 artifacts-pool artifacts-dino verify)
 # The steps before and after the profile's concurrent "fetch" group (tests keep them equal to it).
 PRE_STEPS=(preflight prereqs layout python venv torch deps profile editor-deps)
-FETCH_STEPS=(artifacts-vlm artifacts-sam3 artifacts-embedding artifacts-sdxl artifacts-flux artifacts-qwen21 artifacts-sglang artifacts-vllm-flux artifacts-vlm-fp8 artifacts-pool artifacts-dino runtime-sglang runtime-vllm)
+FETCH_STEPS=(artifacts-vlm artifacts-sam3 artifacts-embedding artifacts-sdxl artifacts-flux artifacts-qwen21 artifacts-pool artifacts-dino)
 POST_STEPS=(verify)
 ONLY=""
 SKIP=""
@@ -324,19 +326,6 @@ step_artifacts_qwen21() {
     --profile configs/qwen21-package.bootstrap.example.json --download
 }
 
-step_artifacts_sglang() {
-  acquire_profile_manifest qwen_snapshot_manifest
-}
-
-step_artifacts_vllm_flux() {
-  acquire_profile_manifest vllm_flux_snapshot_manifest
-}
-
-step_artifacts_vlm_fp8() {
-  # Decision 408(1): the official Qwen3.8-27B-FP8 snapshot, hash-verified against its manifest.
-  acquire_profile_manifest vlm_fp8_snapshot_manifest
-}
-
 step_artifacts_pool() {
   # Concept-retrieval pool members (decisions 399, 455): restorer, reranker, gemma2 embedder.
   acquire_profile_manifest restorer_manifest
@@ -347,20 +336,6 @@ step_artifacts_pool() {
 step_artifacts_dino() {
   # The DINO listener's pinned snapshot (decision 455: DINO is a stage of the full local pipeline).
   acquire_profile_manifest dino_manifest
-}
-
-serve_install() {
-  local -a dry=()
-  if [ "${DRY_RUN}" = "1" ]; then dry=(--dry-run); fi
-  run bash "${VAST_DIR}/$1" install --host-profile "${HOST_PROFILE}" "${dry[@]}"
-}
-
-step_runtime_sglang() {
-  serve_install serve_sglang.sh
-}
-
-step_runtime_vllm() {
-  serve_install serve_vllm.sh
 }
 
 step_verify() {

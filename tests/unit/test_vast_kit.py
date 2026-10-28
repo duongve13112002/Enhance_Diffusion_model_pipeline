@@ -428,7 +428,9 @@ def test_run_plan_dry_run_lists_every_plan_command(tmp_path: Path) -> None:
             assert step["id"] in done.stdout, step["id"]
     assert "dependency_" not in done.stdout
     listed = _run_script(tmp_path, "run_plan.sh", "--list")
-    assert listed.returncode == 0 and "total estimate: 756 min" in listed.stdout
+    assert listed.returncode == 0 and "total estimate: 430 min" in listed.stdout
+    # Decision 505: the deadline is all-in and its last minutes are kept for transfer/teardown.
+    assert "(deadline 480 min, 20 min kept for transfer and teardown)" in listed.stdout
 
 
 @needs_bash

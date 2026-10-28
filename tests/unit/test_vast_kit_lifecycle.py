@@ -414,7 +414,15 @@ def test_bootstrap_arrays_match_the_profile_groups_and_blocking_flags() -> None:
         blocking = {s["id"] for s in bootstrap if s["blocking"]}
         assert {"preflight", "prereqs", "layout", "python", "venv", "torch", "deps"} <= blocking
         assert "artifacts-vlm" in blocking and "verify" in blocking
-        assert not blocking & {"artifacts-sam3", "artifacts-sdxl", "runtime-sglang", "runtime-vllm"}
+        assert not blocking & {"artifacts-sam3", "artifacts-sdxl"}
+        # Decision 505: the 8 h GGUF round fetches and builds no SGLang, vLLM-Omni or FP8 set.
+        assert not {s["id"] for s in bootstrap} & {
+            "runtime-sglang",
+            "runtime-vllm",
+            "artifacts-sglang",
+            "artifacts-vllm-flux",
+            "artifacts-vlm-fp8",
+        }
 
 
 # --------------------------------------------------------------------------------------
@@ -718,9 +726,9 @@ def test_an_overrun_turns_the_serve_exit_code_into_three() -> None:
 
 
 def test_run_plan_sh_dry_run_only_selects_the_named_step_in_any_phase(mini: Path) -> None:
-    done = _script(mini, "run_plan.sh", "--dry-run", "--only", "serve-sglang")
+    done = _script(mini, "run_plan.sh", "--dry-run", "--only", "preflight")
     assert done.returncode == 0, done.stderr
-    assert re.search(r"NOT_RUN\s+serve-sglang: dry_run:", done.stdout)
+    assert re.search(r"NOT_RUN\s+preflight: dry_run:", done.stdout)
     assert done.stdout.count("dry_run:") == 1, done.stdout
     # A step with dependencies outside the selection runs (review F1) and says what it skipped.
     gated = _script(mini, "run_plan.sh", "--dry-run", "--only", "plan-qwen-verify")
@@ -728,9 +736,9 @@ def test_run_plan_sh_dry_run_only_selects_the_named_step_in_any_phase(mini: Path
     assert "dependency_" not in gated.stdout
     assert re.search(r"NOTE\s+plan-qwen-verify: .*not checked: plan-doctor", gated.stdout)
     plain = _script(mini, "run_plan.sh", "--dry-run")
-    assert plain.returncode == 0 and "serve-sglang" not in plain.stdout
+    assert plain.returncode == 0 and not re.search(r"NOT_RUN\s+preflight:", plain.stdout)
     assert "plan-doctor" in plain.stdout
-    wrong = _script(mini, "run_plan.sh", "--dry-run", "--phase", "plan", "--only", "serve-sglang")
+    wrong = _script(mini, "run_plan.sh", "--dry-run", "--phase", "plan", "--only", "preflight")
     assert wrong.returncode != 0 and "not in phase 'plan'" in wrong.stderr
 
 
@@ -741,14 +749,21 @@ def _listed_ids(output: str) -> list[str]:
 
 
 def test_run_plan_sh_list_honours_the_phase_and_the_only_ids(mini: Path) -> None:
+    bootstrap = _script(mini, "run_plan.sh", "--list", "--phase", "bootstrap")
+    assert bootstrap.returncode == 0, bootstrap.stderr
+    profile = json.loads((ROOT / "configs/vast/l40s-host.json").read_text(encoding="utf-8"))
+    assert _listed_ids(bootstrap.stdout) == [
+        s["id"] for s in profile["steps"] if s["phase"] == "bootstrap"
+    ]
+    # Decision 505: the 8 h round has no serve phase; listing it is empty, not an error.
     serve = _script(mini, "run_plan.sh", "--list", "--phase", "serve")
     assert serve.returncode == 0, serve.stderr
-    assert _listed_ids(serve.stdout) == ["serve-sglang", "serve-vllm-flux", "serve-vllm-qwen"]
+    assert not re.findall(r"^t\+", serve.stdout, re.MULTILINE)
     one = _script(mini, "run_plan.sh", "--list", "--only", "plan-doctor")
     assert _listed_ids(one.stdout) == ["plan-doctor"]
     everything = _script(mini, "run_plan.sh", "--list")
     assert len(_listed_ids(everything.stdout)) > 3
-    bad = _script(mini, "run_plan.sh", "--list", "--phase", "plan", "--only", "serve-sglang")
+    bad = _script(mini, "run_plan.sh", "--list", "--phase", "plan", "--only", "preflight")
     assert bad.returncode != 0
 
 

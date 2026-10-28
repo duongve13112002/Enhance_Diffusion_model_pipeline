@@ -600,9 +600,13 @@ def read_plan(paths: ProjectPaths, plan_path: Path) -> tuple[RunPlan, str]:
     return plan, hashlib.sha256(data).hexdigest()
 
 
-def check_source_approval(paths: ProjectPaths, plan: RunPlan, approval_path: Path) -> str:
+def check_source_approval(
+    paths: ProjectPaths, plan: RunPlan, approval_path: Path, *, allow_subset: bool = False
+) -> str:
     """Refuse unless every case of an edit plan is exactly an approved source (decision 485).
 
+    ``allow_subset`` accepts a derived plan of the first N approved cases (an experiment arm,
+    decision 505); each named case must still match its approved path and digest.
     Returns the SHA-256 of the approval file, recorded in the run environment. Every refusal is
     a closed code; no path or digest value is reported."""
 
@@ -627,6 +631,7 @@ def check_source_approval(paths: ProjectPaths, plan: RunPlan, approval_path: Pat
                 for case in plan.cases
                 if isinstance(case, EditCaseSpec)
             ],
+            allow_subset=allow_subset,
         )
     except SourceApprovalError as error:
         raise E2EError(f"source_{error.code}") from None
@@ -2051,13 +2056,15 @@ async def run_live(
     require_venv: bool = True,
     service_client: Path | None = None,
     source_approval: Path | None = None,
+    approved_subset: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Run the plan against the real generation service and always close everything.
 
     Without ``service_client`` the service starts in this process; with it, the driver talks to
     a running ``correction-serve`` over HTTP and never starts a model. ``source_approval`` (the
     user's approval of the edit sources, decision 485) is checked against an edit plan before
-    any service starts; the command line makes it mandatory for an edit plan."""
+    any service starts; the command line makes it mandatory for an edit plan.
+    ``approved_subset`` lets a derived plan name only the first cases of the approved set."""
 
     resolved = load_runtime_settings(config_path, project_root)
     paths = resolved.project_paths
@@ -2066,7 +2073,9 @@ async def run_live(
     plan, plan_sha256 = read_plan(paths, plan_path)
     approval_sha256: str | None = None
     if source_approval is not None:
-        approval_sha256 = check_source_approval(paths, plan, source_approval)
+        approval_sha256 = check_source_approval(
+            paths, plan, source_approval, allow_subset=approved_subset
+        )
     pipeline = resolved.settings.generation_pipeline
     correction: Any = None
     if plan.edit is not None:
@@ -2174,8 +2183,10 @@ def _preflight_refusal(args: argparse.Namespace, run_id: str) -> None:
         raise E2EError("source_approval_required")
     if plan.edit is None and args.source_approval is not None:
         raise E2EError("source_approval_unexpected")
+    if args.approved_subset and args.source_approval is None:
+        raise E2EError("approved_subset_needs_source_approval")
     if args.source_approval is not None:
-        check_source_approval(paths, plan, args.source_approval)
+        check_source_approval(paths, plan, args.source_approval, allow_subset=args.approved_subset)
     try:
         profile = paths.resolve(args.config, approved_directories={"configs"}, require_exists=True)
         run_dir = paths.resolve(plan.output_root, approved_directories={"runs"}) / run_id
@@ -2219,6 +2230,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--approved-subset",
+        action="store_true",
+        help=(
+            "an edit plan may name only the first cases of the approved set (a derived "
+            "experiment-arm plan, decision 505); each named case must still match its approval"
+        ),
+    )
+    parser.add_argument(
         "--confirm-live",
         action="store_true",
         help="required: the run starts real model stages and may call paid services",
@@ -2242,6 +2261,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 run_id=run_id,
                 service_client=args.service_client,
                 source_approval=args.source_approval,
+                approved_subset=args.approved_subset,
             )
         )
     except E2EError as error:

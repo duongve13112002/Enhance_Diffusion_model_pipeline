@@ -142,16 +142,28 @@ def parse_source_approval(data: bytes) -> SourceApproval:
     )
 
 
-def verify_plan_sources(approval: SourceApproval, cases: Sequence[tuple[str, str, str]]) -> None:
+def verify_plan_sources(
+    approval: SourceApproval,
+    cases: Sequence[tuple[str, str, str]],
+    *,
+    allow_subset: bool = False,
+) -> None:
     """Refuse unless ``(case_id, source_image, source_sha256)`` of every plan case is exactly the
     approved source: the same case ids (none missing, none extra), the same path and the same
-    non-zero digest. The file bytes are checked against the digest by the plan reader."""
+    non-zero digest. The file bytes are checked against the digest by the plan reader.
+
+    ``allow_subset`` is for a derived plan that runs the first N cases of an approved plan (a
+    Vast experiment arm, decision 505): the plan may name fewer cases than the approval, never a
+    case the approval does not name, and every named case still matches path and digest."""
 
     approved = approval.by_case()
     plan_ids = [case_id for case_id, _, _ in cases]
     if len(set(plan_ids)) != len(plan_ids):
         raise SourceApprovalError("plan_case_id_duplicate")
-    if set(plan_ids) != set(approved):
+    if allow_subset:
+        if not plan_ids or not set(plan_ids) <= set(approved):
+            raise SourceApprovalError("approval_cases_differ_from_plan")
+    elif set(plan_ids) != set(approved):
         raise SourceApprovalError("approval_cases_differ_from_plan")
     for case_id, source_image, digest in cases:
         source = approved[case_id]

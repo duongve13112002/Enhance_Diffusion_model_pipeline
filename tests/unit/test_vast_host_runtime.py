@@ -45,6 +45,7 @@ from tests.support.bounded_io import bounded_readline
 ROOT = Path(__file__).resolve().parents[2]
 assert Path(image_correction.__file__).resolve().is_relative_to(ROOT / "src")
 L40S_PROFILE = ROOT / "configs/vast/l40s-host.json"
+RTX5090_PROFILE = ROOT / "configs/vast/rtx5090-host.json"
 
 PNG_BYTES = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x05\x00\x00\x00\x03\x08\x02\x00\x00\x00"
@@ -466,6 +467,7 @@ def test_runtime_flag_overrides_are_read_back_by_the_cli(
             "runtime_flags.probe_size": "128x96",
             "llama_build_jobs": 3,
             "session.deadline_minutes": 200,
+            "session.finish_reserve_minutes": 15,
         },
     )
     for key, expected in (
@@ -478,11 +480,13 @@ def test_runtime_flag_overrides_are_read_back_by_the_cli(
         ("runtime_flags.probe_size", "128x96"),
         ("llama_build_jobs", "3"),
         ("session.deadline_minutes", "200"),
+        ("session.finish_reserve_minutes", "15"),
     ):
         assert vast_host.main(["get", "--host-profile", str(profile), key]) == 0
         assert capsys.readouterr().out.strip() == expected, key
     loaded = load_host_profile(profile)
     assert loaded.runtime_flags.sglang_model_id == "Other-Model" and loaded.llama_build_jobs == 3
+    assert (loaded.session.deadline_minutes, loaded.session.finish_reserve_minutes) == (200, 15)
     args = vast_host.build_parser().parse_args(
         ["run-plan", "--host-profile", str(profile), "--config", "c.yaml"]
     )
@@ -535,6 +539,11 @@ HOST_FIELD_REFUSALS = [
     ("runtime_flags.sglang_proxy_port", 8091, "distinct"),
     ("runtime_flags.sglang_port", 1023, "sglang_port"),
     ("session.deadline_minutes", 0, "deadline_minutes"),
+    ("session.finish_reserve_minutes", -1, "finish_reserve_minutes"),
+    ("session.finish_reserve_minutes", True, "finish_reserve_minutes"),
+    ("session.finish_reserve_minutes", "20", "finish_reserve_minutes"),
+    ("session.finish_reserve_minutes", 480, "must be below session.deadline_minutes"),
+    ("session.finish_reserve_minutes", 600, "must be below session.deadline_minutes"),
     ("session.cut_order", ["no-such-step"], "cut_order"),
     ("session.cut_order", ["plan-doctor", "plan-doctor"], "cut_order"),
     ("session.cut_order", ["plan-sdxl-service", "plan-qwen-verify"], "blocking steps"),
@@ -616,6 +625,38 @@ def test_deadline_guard_refuses_exactly_when_the_estimate_no_longer_fits() -> No
     assert _clocked_guard(358.0, 360.0).refusal(step) is None
     reason = _clocked_guard(358.1, 360.0).refusal(step)
     assert reason is not None and reason.startswith("deadline:elapsed=358.1m+estimate=2.0m")
+
+
+def test_deadline_guard_keeps_the_finish_reserve_free_for_transfer_and_teardown() -> None:
+    """Decision 505: the deadline is all-in, so no step may start into the reserve."""
+
+    step = _profile().steps[0]
+    assert step.minutes == 2.0
+
+    def guard(elapsed: float) -> DeadlineGuard:
+        return DeadlineGuard(
+            1_000_000.0,
+            480.0,
+            clock=lambda: 1_000_000.0 + elapsed * 60,
+            reserve_minutes=20.0,
+        )
+
+    assert guard(458.0).refusal(step) is None
+    reason = guard(458.1).refusal(step)
+    assert reason is not None and reason.endswith(">limit=460.0m")
+    # Without a reserve the same clock still fits (the pre-505 behaviour is the default 0).
+    assert _clocked_guard(458.1, 480.0).refusal(step) is None
+
+
+def test_the_tracked_profiles_declare_the_deadline_and_the_reserve() -> None:
+    for path, deadline in ((L40S_PROFILE, 480.0), (RTX5090_PROFILE, 360.0)):
+        profile = load_host_profile(path)
+        assert profile.session.deadline_minutes == deadline
+        assert profile.session.finish_reserve_minutes == 20.0
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["session"].pop("finish_reserve_minutes")
+        with pytest.raises(VastHostError, match="missing"):
+            parse_host_profile(raw)
 
 
 def test_cut_order_prefix_is_selected_and_bounded() -> None:
@@ -825,14 +866,15 @@ def test_cli_only_writes_the_ignored_dependencies_into_the_report(tmp_path: Path
 def test_cli_only_defaults_to_no_phase_while_a_plain_run_uses_the_plan_phase(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Review F2 (M1): ``--only serve-sglang`` once selected nothing (default phase ``plan``)."""
+    """Review F2 (M1): ``--only preflight`` (a bootstrap step) once selected nothing, because the
+    default phase is ``plan``."""
 
-    code, out = _cli_dry_run(tmp_path, capsys, "--only", "serve-sglang")
-    assert code == 0 and re.search(r"NOT_RUN\s+serve-sglang: dry_run:", out)
+    code, out = _cli_dry_run(tmp_path, capsys, "--only", "preflight")
+    assert code == 0 and re.search(r"NOT_RUN\s+preflight: dry_run:", out)
     assert out.count("dry_run:") == 1
     code, plain = _cli_dry_run(tmp_path, capsys)
-    assert code == 0 and "serve-sglang" not in plain and "plan-doctor" in plain
-    code, mismatch = _cli_dry_run(tmp_path, capsys, "--phase", "plan", "--only", "serve-sglang")
+    assert code == 0 and not re.search(r"NOT_RUN\s+preflight:", plain) and "plan-doctor" in plain
+    code, mismatch = _cli_dry_run(tmp_path, capsys, "--phase", "plan", "--only", "preflight")
     assert code == 2 and "dry_run:" not in mismatch
 
 
@@ -868,13 +910,21 @@ def test_deadline_check_cli_exits_three_for_a_refused_step(
         "--host-profile",
         str(L40S_PROFILE),
         "--step",
-        "serve-vllm-qwen",
+        "flow-edit",
     ]
     assert vast_host.main(base) == 0
-    assert json.loads(capsys.readouterr().out)["status"] == "ok"
+    ok = json.loads(capsys.readouterr().out)
+    assert ok["status"] == "ok" and ok["deadline_minutes"] == 480
+    assert ok["finish_reserve_minutes"] == 20
     assert vast_host.main([*base, "--deadline-minutes", "110"]) == 3
     refused = json.loads(capsys.readouterr().out)
     assert refused["status"] == "refused" and refused["reason"].startswith("deadline:")
+    # Decision 505: 100 min elapsed + 30 min estimate = 130 fits a 140 min deadline, but not the
+    # 120 min left once the 20 min reserve for transfer and teardown is kept.
+    assert vast_host.main([*base, "--deadline-minutes", "140"]) == 3
+    assert "limit=120.0m" in json.loads(capsys.readouterr().out)["reason"]
+    assert vast_host.main([*base, "--deadline-minutes", "151"]) == 0
+    capsys.readouterr()
     assert vast_host.main([*base[:-1], "no-such-step"]) == 2
     assert vast_host.main([*base, "--deadline-minutes", "0"]) == 2
 

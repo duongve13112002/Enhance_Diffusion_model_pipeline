@@ -57,6 +57,31 @@ SET_FLOWS = (
 # The registered 8 GB plans and the count set live in gitignored folders; the extra plans are
 # committed (decision 496) and need no stand-in.
 STAND_IN_FLOWS = tuple(flow_id for flow_id in SET_FLOWS if "extra" not in flow_id)
+# Decision 505 (the 8 h one-L40S round) keeps these flows and arms in the committed spec, with
+# their frozen plans, but the kit has no step for them; the set is exact so a new one is a
+# deliberate edit. A group whose arms are all deferred has no compare step either.
+DEFERRED_SET_FLOWS = (
+    "set-340-generation",
+    "set-340-edit",
+    "set-extra-generation",
+    "set-extra-edit",
+)
+DEFERRED_FLOWS = ("edit-qwen", "edit-sdxl", *DEFERRED_SET_FLOWS)
+DEFERRED_ARMS = (
+    "add-editor-placed",
+    "negation-vlm",
+    "negation-word-list",
+    "placement-replan",
+    "refverify-off",
+    "relative-unverified",
+)
+DEFERRED_GROUPS = (
+    "add-placement-mode",
+    "negation-judgement",
+    "placement-fallback",
+    "ref-verify",
+    "relative-count",
+)
 RUNNABLE_ARMS = sorted(
     arm_id for arm_id, body in RAW_SPEC["arms"].items() if body["reuse_flow_run"] is None
 )
@@ -163,7 +188,7 @@ def _spec_with_set_plans(root: Path) -> vfp.FlowProfileSpec:
 def test_committed_spec_names_every_flow_arm_and_stage_state() -> None:
     spec = _spec()
     assert set(spec.flows) == FLOWS
-    assert len(spec.arms) == 14
+    assert len(spec.arms) == 16
     states = {row.state for row in spec.stages}
     assert states == {
         "on",
@@ -559,7 +584,7 @@ def test_comparison_specs_use_the_flow_target_and_put_the_baseline_first(project
         arms = [a for a in spec.arms.values() if a.group == group]
         assert document["schema"] == "method-comparison-spec/1"
         assert document["latency_target_seconds"] == spec.flows[arms[0].flow].latency_target_seconds
-        baseline = next(a for a in arms if a.role == "baseline")
+        baseline = next(a for a in arms if a.role in {"baseline", "standalone"})
         first = document["runs"][0]
         if baseline.reuse_flow_run is None:
             assert first["run_directory"].endswith(f"vast-arm-{baseline.arm_id}")
@@ -628,7 +653,7 @@ def test_a_reused_baseline_has_no_run_profile_listener_or_key(project: Path, arm
     assert not (project / f"configs/evaluation/vast-arm-{arm_id}.local.yaml").exists()
 
 
-def test_the_committed_spec_reuses_four_baselines_and_runs_ten_arms() -> None:
+def test_the_committed_spec_reuses_four_baselines_and_defines_twelve_runnable_arms() -> None:
     spec = _spec()
     assert REUSED_ARMS == [
         "add-boxes",
@@ -636,8 +661,15 @@ def test_the_committed_spec_reuses_four_baselines_and_runs_ten_arms() -> None:
         "refverify-on",
         "relative-cross-check",
     ]
-    assert len(RUNNABLE_ARMS) == 10 and len(spec.arms) == 14
+    assert len(RUNNABLE_ARMS) == 12 and len(spec.arms) == 16
+    # Decision 507: the Qwen-Image and SDXL arms are standalone 10-case groups of their own flow.
+    for arm_id, flow in (("qwen-image-10", "edit-qwen"), ("sdxl-10", "edit-sdxl")):
+        arm = spec.arms[arm_id]
+        assert (arm.flow, arm.role, arm.cases, arm.reuse_flow_run) == (flow, "standalone", 10, None)
+        assert [a.arm_id for a in spec.arms.values() if a.group == arm.group] == [arm_id]
     for arm in spec.arms.values():
+        if arm.role == "standalone":
+            continue
         if arm.reuse_flow_run is not None:
             assert arm.role == "baseline" and arm.reuse_flow_run == arm.flow
             # The group's variant arm runs in the same flow and with the same first cases.
@@ -659,6 +691,29 @@ def test_a_malformed_reuse_flow_run_is_refused(mutate: Any) -> None:
     raw = copy.deepcopy(RAW_SPEC)
     mutate(raw["arms"]["add-boxes"])
     with pytest.raises(FlowProfileError):
+        _spec(raw)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda arms: arms["sdxl-10"].update(group="qwen-image-edit"), "standalone arm and other"),
+        (
+            lambda arms: arms["add-editor-placed"].update(group="sdxl-edit"),
+            "standalone arm and other|needs a baseline",
+        ),
+        (lambda arms: arms["sdxl-10"].update(reuse_flow_run="edit-sdxl"), "not a baseline"),
+        (lambda arms: arms["sdxl-10"].update(role="variant"), "needs a baseline"),
+        (lambda arms: arms["sdxl-10"].update(role="solo"), "baseline, variant or standalone"),
+    ],
+)
+def test_a_standalone_arm_is_a_group_of_one_and_nothing_else(mutate: Any, message: str) -> None:
+    """Decision 507: only a lone arm may be standalone; the role is not a way around the rules."""
+
+    _spec(copy.deepcopy(RAW_SPEC))
+    raw = copy.deepcopy(RAW_SPEC)
+    mutate(raw["arms"])
+    with pytest.raises(FlowProfileError, match=message):
         _spec(raw)
 
 
@@ -1310,6 +1365,9 @@ def test_every_arm_and_set_flow_has_a_kit_step_that_runs_it_through_run_flow() -
             # Decision 495: the baseline is the main run's first cases, so no step runs it.
             assert f"arm-{arm.arm_id}" not in steps
             continue
+        if arm.arm_id in DEFERRED_ARMS:
+            assert f"arm-{arm.arm_id}" not in steps
+            continue
         step = steps[f"arm-{arm.arm_id}"]
         command = step["command"]
         assert command[:2] == ["bash", "scripts/vast/run_flow.sh"]
@@ -1319,7 +1377,15 @@ def test_every_arm_and_set_flow_has_a_kit_step_that_runs_it_through_run_flow() -
         assert f"configs/preflight/vast-arm-{arm.arm_id}.local.yaml" in command
         assert f"{spec.arm_plan_directory}/{arm.arm_id}.json" in command
         assert command[command.index("--run-id") + 1] == f"vast-arm-{arm.arm_id}"
+        # A 10-case arm plan is a subset of the 30 approved sources (decision 505).
+        assert "--approved-subset" in command
+    assert {a.arm_id for a in spec.arms.values() if a.reuse_flow_run is None} - {
+        s.removeprefix("arm-") for s in steps if s.startswith("arm-")
+    } == set(DEFERRED_ARMS)
     for group in {arm.group for arm in spec.arms.values()}:
+        if group in DEFERRED_GROUPS:
+            assert f"compare-{group}" not in steps
+            continue
         step = steps[f"compare-{group}"]
         assert step["depends_on"][0] == "comparison-specs"
         arms = [a for a in spec.arms.values() if a.group == group]
@@ -1328,6 +1394,9 @@ def test_every_arm_and_set_flow_has_a_kit_step_that_runs_it_through_run_flow() -
         assert needed <= set(step["depends_on"])
     for flow_id in SET_FLOWS:
         flow = spec.flows[flow_id]
+        if flow_id in DEFERRED_SET_FLOWS:
+            assert flow_id not in steps
+            continue
         command = steps[flow_id]["command"]
         assert command[command.index("--flow") + 1] == flow_id
         assert spec.documents[flow.config_doc].output in command
@@ -1367,14 +1436,15 @@ def test_main_flow_steps_run_through_run_flow_and_wait_for_the_rendered_profiles
         ("flow-edit", "edit"),
         ("flow-generate-edit", "generate-edit"),
         ("flow-followups", "followups"),
-        ("flow-edit-qwen", "edit-qwen"),
-        ("flow-edit-sdxl", "edit-sdxl"),
     ):
         step = steps[step_id]
         assert step["command"][:2] == ["bash", "scripts/vast/run_flow.sh"]
         assert step["command"][step["command"].index("--flow") + 1] == flow_id
         assert "flow-profiles" in step["depends_on"]
         assert spec.flows[flow_id].run_id in step["command"]
+    # Decision 505: the Qwen-Image and SDXL flows run as 10-case arms, not as 30-job flows.
+    for flow_id in DEFERRED_FLOWS:
+        assert flow_id in spec.flows and f"flow-{flow_id}" not in steps
 
 
 def test_the_same_rental_reports_are_produced_before_the_profiles_are_rendered() -> None:
