@@ -243,7 +243,8 @@ def make_rig(
         write_key(root, key + "\n")
     ledger = GeminiVlmCallLedger(paths, settings, manifest, clock=Clock())
     SpyLoader.reads.clear()
-    rig = Rig(root, None, ledger, behaviour if behaviour is not None else response())  # type: ignore[arg-type]
+    chosen = behaviour if behaviour is not None else response()
+    rig = Rig(root, None, ledger, chosen)  # type: ignore[arg-type]
 
     def factory(*, api_key: str, trust_env: bool, http_options: types.HttpOptions) -> FakeClient:
         rig.builds.append(
