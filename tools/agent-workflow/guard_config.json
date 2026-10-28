@@ -59,6 +59,16 @@
   "read_router": {
     "mode": "warn"
   },
+  "push_guard": {
+    "mode": "block",
+    "marker_dir": ".tmp/pm-state/prepush-ok",
+    "lint_command": "the PM prepush lint; it calls `python -B -I tools/agent-workflow/prepush_mark.py <repo>` once every section is clean"
+  },
+  "question_guard": {
+    "mode": "block",
+    "collection": "questions",
+    "verified_field": "verified"
+  },
   "ps_error": {
     "mode": "warn",
     "patterns": ["\\+ CategoryInfo\\s*:", "\\+ FullyQualifiedErrorId\\s*:", "(?m)^\\s*\\+ ~+\\s*$"]

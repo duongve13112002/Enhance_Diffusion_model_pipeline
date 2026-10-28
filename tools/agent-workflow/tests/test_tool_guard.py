@@ -26,7 +26,9 @@ from hypothesis import given
 from hypothesis import strategies as s
 
 HOOKS = Path(tg.__file__).resolve().parent
-CFG = gc.load()
+_SHIPPED = gc.load()
+# The push marker is tested in test_push_guard.py; here `git push` cases only exercise the force-push rules.
+CFG = {**_SHIPPED, "push_guard": {**_SHIPPED["push_guard"], "mode": "off"}}
 PY = sys.executable
 
 
