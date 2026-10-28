@@ -136,6 +136,7 @@ from image_correction.generation_jobs import (
 from image_correction.generation_output_size import (
     OUTPUT_SIZE_REFERENCE_UNREADABLE,
     SOURCE_AUTO,
+    SOURCE_USER,
     OutputGeometry,
     OutputSizeError,
     OutputSizePlan,
@@ -176,6 +177,20 @@ from image_correction.generation_registry import (
     GeneratorSettings,
     check_deadline_feasible,
     size_exceeds_measured_capacity,
+)
+from image_correction.generation_request_images import (
+    LABEL_PLACE_IDENTITY_UNVERIFIED,
+    LABEL_REFERENCE_USED_AS_CANVAS,
+    EditSource,
+    RequestImageError,
+    canvas_document,
+    is_user_reference,
+    landmark_mentioned,
+    place_label_document,
+    prepare_edit_source,
+    select_canvas,
+    user_reference_document,
+    user_reference_records,
 )
 from image_correction.generation_resume import (
     CANDIDATE_TAMPERED,
@@ -235,12 +250,19 @@ from image_correction.json_depth import (
     loads_bounded,
     validate_json_bounded,
 )
+from image_correction.likeness_block import LIKENESS_REFUSAL_CODE, matching_names
 from image_correction.merged_vlm_generation import RECORD_KEY as MERGED_RECORD_KEY
 from image_correction.merged_vlm_generation import MergedGenerationPlan
 from image_correction.prompts import PromptRole
+from image_correction.reference_downscale import (
+    REFERENCE_TOO_LARGE_FOR_HARDWARE,
+    ReferenceTooLargeError,
+)
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.result_gate import FinalResultStatus
 from image_correction.store_instance import StoreInstanceHold, ensure_store_instance
+from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
+from image_correction.variant_selection import decisions_document
 from image_correction.wait_limits import bounded_offset, bounded_wait
 
 logger = logging.getLogger(__name__)
@@ -417,8 +439,16 @@ OPTIONAL_REQUEST_FIELDS: Final = (
     "input_image",
     "user_references",
 )
-# The optional fields this build consumes (the production capability set).
-SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset({"aspect_ratio", "size"})
+# The optional fields this build consumes (the production capability set). ``text_check`` has no
+# consumer yet (batch E2) and is refused by name; ``input_image`` and ``user_references`` are
+# consumed by the request-image stages of ``_execute`` (batch E1).
+SUPPORTED_REQUEST_FIELDS: Final[frozenset[str]] = frozenset(
+    {"aspect_ratio", "size", "input_image", "user_references"}
+)
+# Protocol-bound: the correction stage's refusal for an editor whose capability takes no
+# references, and the request-level code the job record names it by when the user sent some.
+_EDITOR_REFERENCES_UNSUPPORTED: Final = "references_unsupported"
+USER_REFERENCES_WITH_INPUT_IMAGE_UNSUPPORTED: Final = "user_references_with_input_image_unsupported"
 # Protocol-bound: the text-check modes a request may name (exact lowercase ASCII).
 TEXT_CHECK_MODES: Final = frozenset({"lenient", "strict", "off"})
 # Protocol-bound: media types of a declared request image.
@@ -840,6 +870,9 @@ class CorrectionHandoff:
     allow_cloud: bool
     generator_identity: Mapping[str, str]
     frozen_bundle_withheld: str | None = None
+    # E1c (decision 497): the user's references of an edit-flow job, class ``user_supplied``,
+    # bound to the whole job. The corrector sends them to the editor before any other reference.
+    user_references: tuple[UserSuppliedReference, ...] = ()
 
     @property
     def frozen_service_ids(self) -> tuple[str | None, str | None]:
@@ -875,6 +908,9 @@ class CorrectionOutcome:
     # record it wrote for exactly those bytes), when it delivers one that can be served.
     delivered_sha256: str | None = None
     delivered_label: Mapping[str, Any] | None = None
+    # E1c (decision 497): why the editor was not sent the job's user references (generation flow
+    # only; the edit flow refuses instead). ``None``: sent, or the job has none.
+    user_references_not_sent: str | None = None
 
 
 class GenerationCorrector(Protocol):
@@ -931,6 +967,19 @@ class GenerationStages(Protocol):
 
     def concept_selection_record(self, job_id: str) -> Mapping[str, Any] | None:
         """The job's route-A evidence so far (``record["concept_selection"]``), or ``None``."""
+        ...
+
+    def denied_texts(self, context: StageContext, plan: PlanOutcome) -> tuple[str, ...] | None:
+        """Texts of the requirements the ORIGINAL prompt denies (its NEGATIVE requirements and
+        their scope), or ``None`` when that negative scope cannot be proven."""
+        ...
+
+    def canvas_cloud_withhold_reason(
+        self, context: StageContext, record: GenerationReferenceRecord
+    ) -> str | None:
+        """Why a retrieved asset may not be a ``reference_as_canvas`` edit source of a job that
+        may use the cloud (decision 352), or ``None`` when its frozen grant allows it: the same
+        decision a retrieved reference needs before it leaves for a cloud destination."""
         ...
 
     def retrieve(
@@ -1658,6 +1707,16 @@ class _Stored:
     data: bytes
 
 
+@dataclass(frozen=True, slots=True)
+class _EditFlow:
+    """The edit source that replaces the generation of a job (``kind`` is the record's
+    ``generation.source``): the bytes become candidate 0."""
+
+    kind: str
+    data: bytes
+    sha256: str
+
+
 @dataclass(slots=True)
 class _Run:
     job_id: str
@@ -1896,13 +1955,15 @@ class GenerationPipelineService:
         else:
             reason = ""
         if reason:
-            await self._finalize(
+            # Nothing is listed as ended when a successor already ended or owns the job.
+            if not await self._finalize(
                 job.job_id,
                 GenerationJobState.NEEDS_REVIEW,
                 reason,
                 {**record, "failure": reason, "restored": True},
                 epoch=_resumes_of(record),
-            )
+            ):
+                return None
             return job.job_id, GenerationJobState.NEEDS_REVIEW, reason
         assert since is not None
         wait = _RestoredWait(job.job_id, record, ranking, since)
@@ -1995,6 +2056,12 @@ class GenerationPipelineService:
             mode = pipeline.enhancement.mode
             if mode not in _CALLER_ENHANCED_MODES:
                 raise GenerationPipelineError(f"enhanced_prompt_refused_mode_{mode}")
+        likeness = pipeline.likeness
+        if likeness.block_named_persons and matching_names(
+            likeness.named_person_names, prompt, *(() if enhanced is None else (enhanced,))
+        ):
+            # Decision 342, best effort: a text match on the deployment's list, no job exists.
+            raise GenerationPipelineError(LIKENESS_REFUSAL_CODE)
         if submission.allow_cloud is not None and type(submission.allow_cloud) is not bool:
             raise GenerationPipelineError("allow_cloud_invalid")
         allow_cloud = (
@@ -2031,6 +2098,7 @@ class GenerationPipelineService:
             # A seed range outside the generator's bounds.
             code = getattr(error, "code", "request_invalid")
             raise GenerationPipelineError(str(code), 400) from None
+        self._check_request_images(generator_id, n, input_image, user_references)
         # The prompt contract (length, characters, format) decides what a prompt is.
         try:
             generation_prompt_envelope("admission-check", PromptRole.ORIGINAL, prompt)
@@ -2050,6 +2118,42 @@ class GenerationPipelineService:
             user_references=user_references,
             requested=submission,
         )
+
+    def _check_request_images(
+        self,
+        generator_id: str,
+        n: int,
+        input_image: RequestImage | None,
+        user_references: tuple[RequestImage, ...] | None,
+    ) -> None:
+        """Refuse a request-image combination this build cannot honour, before any job exists.
+
+        ``input_image`` starts the edit flow: the (optionally resized) input is the one candidate
+        the correction stage edits, so ``n`` must be 1, correction must be on and the job must not
+        resume (an adopted candidate has no seed to resume from). ``user_references`` condition a
+        self-hosted generator that takes references; they are never silently left out. Together
+        with an ``input_image`` (E1c, decision 497) they go to the correction's editor instead,
+        within ``correction.max_reference_images``; whether the configured editor takes
+        references is that editor's own capability, answered when the correction runs. A mask is
+        a field of its own and is not part of this request (decision 384)."""
+
+        pipeline = self._settings
+        if input_image is not None:
+            if n != 1:
+                raise GenerationPipelineError("input_image_n_unsupported")
+            correction = pipeline.correction
+            if correction is None or correction.mode != "after_generation":
+                raise GenerationPipelineError("input_image_requires_correction")
+            if self._resume:
+                raise GenerationPipelineError("input_image_unsupported_with_resume")
+            if user_references and len(user_references) > correction.max_reference_images:
+                raise GenerationPipelineError("user_references_over_limit")
+        elif user_references:
+            limits = self._stages.limits(generator_id)
+            if limits.reference_family is None or limits.reference_limit < 1:
+                raise GenerationPipelineError("user_references_unsupported_by_generator")
+            if len(user_references) > limits.reference_limit:
+                raise GenerationPipelineError("user_references_over_limit")
 
     async def _check_cloud_budget(self, resolved: ResolvedSubmission) -> None:
         """Refuse a NEW hosted job the remaining TOTAL call budget cannot cover (read-only).
@@ -2486,6 +2590,8 @@ class GenerationPipelineService:
         except GenerationJobConflictError as error:
             if error.code == "job_superseded":
                 raise _SupersededError from None
+            if error.code == "job_already_terminal":
+                raise StageFailureError("job_already_terminal") from None
             raise
 
     async def _store_stage_document(
@@ -3185,39 +3291,87 @@ class GenerationPipelineService:
             elif settings.retrieval.mode == "off" or plan.keyword_set is None:
                 run.record["retrieval"] = {"status": "off"}
             else:
-                bundle, images = await self._retrieve_with_route_a(run, plan, limits, context)
+                # The user's own references take places of the generator's limit first.
+                taken = len(submission.user_references or ())
+                retrieval_limits = replace(
+                    limits, reference_limit=max(0, limits.reference_limit - taken)
+                )
+                bundle, images = await self._retrieve_with_route_a(
+                    run, plan, retrieval_limits, context
+                )
 
-        references: tuple[GenerationReferenceRecord, ...] = (
+        kb_references: tuple[GenerationReferenceRecord, ...] = (
             () if bundle is None else bundle.references
         )
+        references = kb_references
+        # Batch E1: an input image, or a reference used as the canvas (decision 352), is edited
+        # instead of generating; the generator is not called and nothing is sent to it.
+        edit_source = await self._edit_source(run, limits, kb_references, images, context)
+        # Decision 351: the place label is a record annotation; it never changes a verdict.
+        self._annotate_place_label(run, kb_references, context, plan)
+        user_records: tuple[GenerationReferenceRecord, ...] = ()
+        send_images: Mapping[str, bytes] = images
+        if edit_source is None and submission.user_references:
+            user_records, user_images = self._user_references(run, kb_references)
+            send_images = {**images, **user_images}
+            references = user_records + kb_references
+        elif submission.user_references:
+            # E1c (decision 497): the edit flow hands the user's references to the correction
+            # stage, which sends them to the editor first; the generator never sees them. They
+            # are checked now so a bad one ends the job before any work; the handoff rebuilds
+            # them from the stored request images (`_correction_user_references`).
+            self._user_references(run, kb_references)
         # R3-GEN-REF-DOWNSCALE: a self-hosted generator receives each reference brought to its
         # bound (the correction path's downscale), so the roster below names exactly what is sent.
         reference_plan: ReferenceSendPlan | None = None
-        if references and limits.reference_family is not None:
+        if edit_source is not None:
+            references = ()
+        elif references and limits.reference_family is not None:
             reference_plan = await self._plan_reference_send(
-                run, limits.reference_family, references, images, resume
+                run, limits.reference_family, references, send_images, resume
             )
             references = reference_plan.records
             if reference_plan.dropped:
                 run.caps.add(CAP_REFERENCE_SEND_DROPPED)
+            if user_records:
+                self._require_user_references_sent(reference_plan, user_records)
 
         resumed_prompt = resume is not None and resume.prompt is not None
         prompt: PromptOutcome
-        if resume is not None and resume.prompt is not None:
+        if edit_source is not None:
+            # No generator prompt exists: the original prompt stays the correction's request.
+            prompt = PromptOutcome(
+                generator_prompt=submission.prompt,
+                enhanced_prompt=None,
+                send_references=False,
+                cap_reasons=(),
+                enhancer_saw=(),
+                lineage={"skipped": "edit_flow"},
+            )
+        elif resume is not None and resume.prompt is not None:
             # Resumed past enhancement: the stored, re-verified prompt (no second enhancer call).
             prompt = resume.prompt
         else:
             await self._advance(run, GenerationJobState.ENHANCING)
-            prompt = await self._prepare_prompt(run, plan, trusted, references, images, context)
+            prompt = await self._prepare_prompt(
+                run, plan, trusted, references, send_images, context
+            )
         run.caps.update(prompt.cap_reasons)
         send = prompt.send_references and bool(references)
+        if user_records and not send:
+            # The user's references are the point of the request: never generate without them.
+            raise StageFailureError("user_references_not_sent")
         sent_records = references if send else ()
+        # Batch E1b: the edit flow sends nothing to a generator, but its acceptance judges the
+        # same retrieved references as generation acceptance does, so an IDENTITY requirement is
+        # not capped only because this flow skipped the send plan.
+        accepted_records = kb_references if edit_source is not None else sent_records
         # P4 (decision 355), on every path (retrieval off, fresh or resumed): an in-scope
-        # IDENTITY with no SENT reference never passes on the checker's memory alone.
+        # IDENTITY with no reference to judge against never passes on the checker's memory alone.
         if check_identity_unreferenced(
             plan.ledger,
             original=original_prompt_envelope(run.job_id, run.submission.prompt),
-            sent_requirement_ids={key for item in sent_records for key in item.requirement_ids},
+            sent_requirement_ids={key for item in accepted_records for key in item.requirement_ids},
             settings=settings.acceptance,
         ):
             run.caps.add(IDENTITY_UNREFERENCED)
@@ -3233,7 +3387,12 @@ class GenerationPipelineService:
                 "send_references": send,
                 "lineage": dict(prompt.lineage),
             }
-            licence = licence_duties(references, sent=send, enhancer_saw=prompt.enhancer_saw)
+            # A user's own reference carries no knowledge-base rights policy, so no duty.
+            licence = licence_duties(
+                tuple(item for item in references if not is_user_reference(item)),
+                sent=send,
+                enhancer_saw=prompt.enhancer_saw,
+            )
             if licence:
                 run.record["licence"] = licence
             if self._resume:
@@ -3248,14 +3407,18 @@ class GenerationPipelineService:
             except ReferenceSendBindingError:
                 raise StageFailureError("reference_send_binding_mismatch") from None
         else:
-            sent_images = tuple(images[item.blob_id] for item in sent_records)
+            sent_images = tuple(send_images[item.blob_id] for item in sent_records)
         if reference_plan is not None:
             run.record["reference_send"]["transmitted"] = send
-        await self._decide_output_size(run, sent_records, reference_plan, images, resume)
+        if edit_source is None:
+            await self._decide_output_size(run, sent_records, reference_plan, send_images, resume)
 
         if entry != "verifying":
             await self._advance(run, GenerationJobState.GENERATING)
-            await self._generate(run, limits, prompt.generator_prompt, sent_images, resume)
+            if edit_source is None:
+                await self._generate(run, limits, prompt.generator_prompt, sent_images, resume)
+            else:
+                await self._adopt_edit_source(run, limits, edit_source)
 
         run.record["caps"] = sorted(run.caps)
         await self._advance(run, GenerationJobState.VERIFYING)
@@ -3270,13 +3433,20 @@ class GenerationPipelineService:
             for item in run.candidates
         )
         items: tuple[GenerationReferenceItem, ...] = ()
-        if sent_records:
+        # A user's reference is conditioning, not requirement evidence: acceptance never sees it.
+        judged_records = tuple(item for item in accepted_records if not is_user_reference(item))
+        if edit_source is not None and judged_records:
+            run.record["acceptance_references"] = {
+                "source": "retrieved",
+                "count": len(judged_records),
+            }
+        if judged_records:
             assert bundle is not None
             # Acceptance judges the ORIGINAL bytes of the references that were sent.
             sent_bundle = (
                 bundle
                 if reference_plan is None
-                else bundle.model_copy(update={"references": tuple(sent_records)})
+                else bundle.model_copy(update={"references": judged_records})
             )
             items, unassignable = reference_items(
                 sent_bundle,
@@ -3346,6 +3516,208 @@ class GenerationPipelineService:
             return
         await self._await_selection(pending)
 
+    async def _edit_source(
+        self,
+        run: _Run,
+        limits: GeneratorLimits,
+        kb_references: tuple[GenerationReferenceRecord, ...],
+        images: Mapping[str, bytes],
+        context: StageContext,
+    ) -> _EditFlow | None:
+        """The bytes the correction stage edits instead of a generation, or ``None``.
+
+        The request's ``input_image`` (brought to the profile's edit-source long side, decision
+        346) or, when the request names none and the profile allows it (decision 352), a
+        retrieved reference whose frozen role is a configured canvas role, used as it is and
+        labelled ``reference_used_as_canvas``. A canvas that does not fit is recorded as not
+        eligible and the job generates as usual. The canvas is the candidate and so the editor's
+        and verifier's source: under ``allow_cloud`` (the only way a cloud boundary is reached)
+        it needs the same frozen cloud grant a retrieved reference needs, else it is not
+        eligible (``canvas_cloud_*``)."""
+
+        submission = run.submission
+        settings = self._settings.request_images
+        max_decode = self._settings.reference_send.max_decode_pixels
+        if submission.input_image is not None:
+            try:
+                prepared = await asyncio.to_thread(
+                    prepare_edit_source,
+                    run.request_images[0],
+                    submission.input_image,
+                    settings,
+                    max_decode_pixels=max_decode,
+                    max_pixels=limits.candidate_max_pixels,
+                )
+            except RequestImageError as error:
+                raise StageFailureError(error.code) from None
+            run.record["edit_source"] = prepared.document
+            return _EditFlow("input_image", prepared.data, prepared.sha256)
+        canvas = select_canvas(kb_references, settings)
+        if canvas is None:
+            return None
+        reason: str | None = None
+        data = images.get(canvas.blob_id)
+        if submission.user_references:
+            reason = "user_references_present"
+        elif self._resume:
+            # An adopted candidate has no seed to resume from (the same rule that refuses an
+            # ``input_image`` under ``interruption_policy: resume``).
+            reason = "resume_policy"
+        elif data is None or hashlib.sha256(data).hexdigest() != canvas.blob_id:
+            reason = "canvas_bytes_unavailable"
+        elif submission.allow_cloud:
+            withheld = self._stages.canvas_cloud_withhold_reason(context, canvas)
+            if withheld is not None:
+                reason = f"canvas_cloud_{withheld}"
+        prepared_canvas: EditSource | None = None
+        if reason is None and data is not None:
+            # The canvas takes the same edit-source long side as a supplied input image (346).
+            try:
+                prepared_canvas = await asyncio.to_thread(
+                    prepare_edit_source,
+                    data,
+                    RequestImage(canvas.blob_id, canvas.media_type),
+                    settings,
+                    max_decode_pixels=max_decode,
+                    max_pixels=limits.candidate_max_pixels,
+                )
+            except RequestImageError as error:
+                reason = error.code
+        if prepared_canvas is None or data is None:
+            run.record["canvas"] = {"status": "not_eligible", "reason": reason}
+            return None
+        run.record["canvas"] = {
+            "status": "used",
+            **canvas_document(canvas, data),
+            "edit_source": prepared_canvas.document,
+        }
+        self._add_label(run, LABEL_REFERENCE_USED_AS_CANVAS)
+        return _EditFlow("reference_canvas", prepared_canvas.data, prepared_canvas.sha256)
+
+    @staticmethod
+    def _add_label(run: _Run, label: str) -> None:
+        labels = run.record.setdefault("labels", [])
+        if label not in labels:
+            labels.append(label)
+
+    def _annotate_place_label(
+        self,
+        run: _Run,
+        kb_references: tuple[GenerationReferenceRecord, ...],
+        context: StageContext,
+        plan: PlanOutcome,
+    ) -> None:
+        """Decision 351: a place judged only against a retrieved place reference is labelled.
+
+        A landmark the prompt mentions counts as named only outside the original prompt's denied
+        texts; the stage is asked for them only when the prompt mentions a configured landmark."""
+
+        settings = self._settings.place_identity
+        denied: tuple[str, ...] | None = ()
+        if (
+            settings is not None
+            and settings.mode == "label"
+            and landmark_mentioned(run.submission.prompt, settings.landmark_names)
+        ):
+            denied = self._stages.denied_texts(context, plan)
+        document = place_label_document(run.submission.prompt, kb_references, settings, denied)
+        if document is None:
+            return
+        run.record["place_identity"] = document
+        if document["label"] is not None:
+            self._add_label(run, LABEL_PLACE_IDENTITY_UNVERIFIED)
+
+    def _user_references(
+        self, run: _Run, kb_references: tuple[GenerationReferenceRecord, ...]
+    ) -> tuple[tuple[GenerationReferenceRecord, ...], dict[str, bytes]]:
+        """The synthetic records and bytes of the request's ``user_references`` (they lead the
+        send order); a reference that cannot be used refuses the job."""
+
+        submission = run.submission
+        declared = submission.user_references or ()
+        start = 0 if submission.input_image is None else 1
+        payloads = run.request_images[start : start + len(declared)]
+        # Source indexes follow the retrieved ones, so the send plan's rows stay unique.
+        first = max((item.roster_index for item in kb_references), default=0) + 1
+        try:
+            records = user_reference_records(
+                declared,
+                payloads,
+                first_source_index=first,
+                max_decode_pixels=self._settings.reference_send.max_decode_pixels,
+            )
+        except RequestImageError as error:
+            raise StageFailureError(error.code) from None
+        run.record["user_references"] = user_reference_document(declared, records)
+        return records, {item.blob_id: data for item, data in zip(records, payloads, strict=True)}
+
+    def _correction_user_references(self, run: _Run) -> tuple[UserSuppliedReference, ...]:
+        """The user's references as the correction stage takes them (decision 497: bound to the
+        whole job), rebuilt from the verified request images so a resumed job hands over the same
+        bytes. In the edit flow the editor must take them; in the generation flow, where the
+        generator already used them, an editor that cannot take them gets them left out with a
+        labelled reason (``user_references_not_sent_*`` in the correction's cap reasons)."""
+
+        submission = run.submission
+        declared = submission.user_references or ()
+        if not declared:
+            return ()
+        start = 0 if submission.input_image is None else 1
+        payloads = run.request_images[start : start + len(declared)]
+        try:
+            records = user_reference_records(
+                declared,
+                payloads,
+                first_source_index=1,
+                max_decode_pixels=self._settings.reference_send.max_decode_pixels,
+            )
+            return tuple(
+                UserSuppliedReference(
+                    sha256=item.blob_id,
+                    media_type=item.media_type,
+                    subject=item.subject,
+                    data=data,
+                    required=submission.input_image is not None,
+                )
+                for item, data in zip(records, payloads, strict=True)
+            )
+        except (RequestImageError, UserReferenceError):
+            raise StageFailureError("user_reference_unusable") from None
+
+    @staticmethod
+    def _require_user_references_sent(
+        plan: ReferenceSendPlan, user_records: tuple[GenerationReferenceRecord, ...]
+    ) -> None:
+        """A user's reference the send plan left out refuses the job: it is never skipped."""
+
+        wanted = {item.reference_asset_id for item in user_records}
+        if any(row["reference_asset_id"] in wanted for row in plan.dropped):
+            raise StageFailureError("user_reference_unusable")
+
+    async def _adopt_edit_source(self, run: _Run, limits: GeneratorLimits, flow: _EditFlow) -> None:
+        """The edit source is the job's one candidate (no seed, no generator call)."""
+
+        try:
+            header = read_encoded_image_header(
+                flow.data, max_image_pixels=limits.candidate_max_pixels
+            )
+        except ValueError:
+            raise StageFailureError("edit_source_invalid") from None
+        await self._db(
+            self._store.add_artifact,
+            run.job_id,
+            "candidate",
+            0,
+            flow.data,
+            media_type=header.media_type,
+        )
+        run.candidates.append(_Stored(0, None, flow.sha256, flow.data))
+        run.record["generation"] = {
+            **_generation_document(run, (), None),
+            "seed_kind": "none",
+            "source": flow.kind,
+        }
+
     async def _plan_reference_send(
         self,
         run: _Run,
@@ -3371,6 +3743,16 @@ class GenerationPipelineService:
                 self._settings.reference_send,
                 family=family,
             )
+        except ReferenceTooLargeError as error:
+            # Decision 349: no reference long side is chosen, so an over-bound reference
+            # refuses the job rather than being shrunk on its own.
+            raise StageFailureError(
+                REFERENCE_TOO_LARGE_FOR_HARDWARE,
+                {
+                    "original_pixels": error.original[0] * error.original[1],
+                    "max_pixels": error.max_pixels,
+                },
+            ) from None
         except ReferenceSendBindingError:
             raise StageFailureError("reference_send_binding_mismatch") from None
         stored = run.record.get("reference_send")
@@ -3419,19 +3801,20 @@ class GenerationPipelineService:
                 if reference_plan is None
                 else int(reference_plan.sent[0]["source_roster_index"])
             )
+            dims = ReferenceDims(
+                SOURCE_USER if is_user_reference(lead) else SOURCE_AUTO,
+                lead.roster_index,
+                lead.reference_asset_id,
+                lead.blob_id,
+                header.width,
+                header.height,
+                source_index,
+            )
+            # The user's references lead the send order, so the lead is the first user
+            # reference whenever there is one (decision 467).
             first = select_first_reference(
-                (),
-                (
-                    ReferenceDims(
-                        SOURCE_AUTO,
-                        lead.roster_index,
-                        lead.reference_asset_id,
-                        lead.blob_id,
-                        header.width,
-                        header.height,
-                        source_index,
-                    ),
-                ),
+                (dims,) if dims.kind == SOURCE_USER else (),
+                () if dims.kind == SOURCE_USER else (dims,),
             )
         generator = pipeline.select_generator(run.submission.generator_id)[1]
         try:
@@ -3461,6 +3844,10 @@ class GenerationPipelineService:
         image nobody verified is delivered labelled so, never passed. With no candidate the
         generator's own failure ends the job (``failed``), as it does with a planner."""
 
+        if run.submission.input_image is not None or run.submission.user_references:
+            # Without a ledger the request's images cannot be edited, judged or described: a
+            # plain text generation would silently drop what the user supplied.
+            raise StageFailureError("request_images_need_planner")
         prompt = run.submission.prompt
         run.caps.add(PLANNER_UNAVAILABLE)
         run.record["retrieval"] = {"status": "skipped", "reason": PLANNER_UNAVAILABLE}
@@ -3853,6 +4240,9 @@ class GenerationPipelineService:
             # E12: what was sent, dropped and why, digest-bound to this bundle.
             "reference_trim": reference_trim_of(bundle),
         }
+        if variants := decisions_document(outcome.variants):
+            # Decision 357: which variant of a keyword's references was sent, and why.
+            run.record["retrieval"]["variants"] = variants
         if bundle.expires_at is not None and any(
             item.outcome == "dropped_bundle_ttl_insufficient" for item in bundle.allocations
         ):
@@ -4473,6 +4863,7 @@ class GenerationPipelineService:
             job = await self._db(self._store.get_job, run.job_id)
             if job is None:
                 raise StageFailureError("job_missing")
+            user_references = self._correction_user_references(run)
             header = read_encoded_image_header(
                 stored.data,
                 max_image_pixels=self._stages.limits(
@@ -4500,6 +4891,7 @@ class GenerationPipelineService:
             allow_cloud=run.submission.allow_cloud,
             generator_identity=dict(run.record.get("generator_identity") or {}),
             frozen_bundle_withheld=withheld,
+            user_references=user_references,
         )
         pending.frozen_service_ids = handoff.frozen_service_ids
         bundle_id, bundle_sha256 = handoff.frozen_service_ids
@@ -4700,12 +5092,26 @@ class GenerationPipelineService:
             if outcome.delivered_sha256 is not None and outcome.delivered_label is not None
             else {}
         )
+        reason = outcome.reason_code or unproven
+        if (
+            any(item.required for item in handoff.user_references)
+            and reason == _EDITOR_REFERENCES_UNSUPPORTED
+        ):
+            # E1c: the configured editor takes no references, so the edit job's were not sent;
+            # the record says so in the request's own terms instead of the support stage's.
+            reason = USER_REFERENCES_WITH_INPUT_IMAGE_UNSUPPORTED
+        unsent = (
+            {"user_references_not_sent": outcome.user_references_not_sent}
+            if outcome.user_references_not_sent is not None
+            else {}
+        )
         return {
             **cause,
             **partial,
             **offer,
+            **unsent,
             "status": "corrected" if verified else "not_corrected",
-            "reason": outcome.reason_code or unproven,
+            "reason": reason,
             "correction_job_id": outcome.correction_job_id,
             "state": outcome.state,
             "result_sha256": outcome.result_sha256,
@@ -5129,15 +5535,21 @@ class GenerationPipelineService:
         job_id: str,
         attempts: Sequence[tuple[GenerationJobState, str, Mapping[str, Any], bool]],
         epoch: int,
-    ) -> Literal["written", "superseded", "failed"]:
-        """``written`` when a terminal row exists for the job afterwards (written now or
-        earlier), ``superseded`` when a later resume owns the job (the writer's ``epoch`` is no
-        longer the stored one: nothing is written, whatever the attempt), else ``failed``."""
+    ) -> Literal["written", "already_terminal", "superseded", "failed"]:
+        """``written`` when this call wrote the terminal row, ``already_terminal`` when the job
+        was terminal before (a successor ended it; nothing is written), ``superseded`` when a
+        later resume owns the job (the writer's ``epoch`` is no longer the stored one: nothing
+        is written, whatever the attempt), else ``failed``. An earlier attempt of this call that
+        raised an unknown error may have committed before it raised: a later "already
+        terminal" counts as ``written`` only when the stored row proves it is this writer's
+        (same resume epoch and the state and reason of an attempt that raised); a row of a
+        successor, or of any other writer, stays ``already_terminal``."""
 
+        raised: list[tuple[GenerationJobState, str]] = []
         for state, reason, update, replace_record in attempts:
             assert state in TERMINAL_STATES
             try:
-                await self._db(
+                _, applied = await self._db(
                     self._store.finalize,
                     job_id,
                     expected_version=None,
@@ -5148,14 +5560,42 @@ class GenerationPipelineService:
                     replace_record=replace_record,
                     expected_resumes=epoch,
                 )
-                return "written"
+                if applied or not raised:
+                    return "written" if applied else "already_terminal"
+                return (
+                    "written"
+                    if await self._is_own_row(job_id, epoch, raised)
+                    else ("already_terminal")
+                )
             except GenerationJobConflictError as error:
                 if error.code == "job_superseded":
                     return "superseded"
                 logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
             except Exception as error:
+                raised.append((state, reason))
                 logger.error("generation job %s finalize failed: %s", job_id, type(error).__name__)
         return "failed"
+
+    async def _is_own_row(
+        self, job_id: str, epoch: int, raised: Sequence[tuple[GenerationJobState, str]]
+    ) -> bool:
+        """Whether the stored terminal row is one an attempt of this writer may have written.
+
+        A successor resumed the job (another epoch), or another writer ended it (a cancel or a
+        completion with another state or reason), leaves a row that is not this writer's. An
+        unreadable job proves nothing, so it is not this writer's either (fail closed).
+        """
+
+        try:
+            job = await self._db(self._store.get_job, job_id)
+        except Exception as error:
+            logger.error("generation job %s read failed: %s", job_id, type(error).__name__)
+            return False
+        return (
+            job is not None
+            and _resumes_of(job.record) == epoch
+            and (job.state, job.reason_code) in raised
+        )
 
     async def _reap_stranded(self) -> None:
         """Retry the terminal write of jobs whose every attempt failed (a transient lock)."""
@@ -5180,7 +5620,9 @@ class GenerationPipelineService:
         ``epoch`` is the resume epoch of the writing run or claimant (its claim record's
         ``resumes``): the write is fenced by it like every other record write, so a superseded
         writer ends nothing and changes nothing; the result is then False (the job belongs to
-        the later claimant), else True.
+        the later claimant), and also False when the job was already terminal (a successor
+        ended it; this call wrote nothing), else True: only a caller whose own write landed
+        may announce the outcome.
 
         Order: the full record, a minimal record (replacing the stored one), the smallest
         one. A job none of them could be written for is excluded from the admission count
@@ -5196,7 +5638,7 @@ class GenerationPipelineService:
         self._runs.pop(job_id, None)
         with suppress(Exception):
             await self._db(self._store.sweep_expired, self._clock())
-        return outcome != "superseded"
+        return outcome in ("written", "failed")
 
 
 _RESULT_STATES: Final = frozenset(

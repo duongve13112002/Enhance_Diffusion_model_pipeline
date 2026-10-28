@@ -41,6 +41,7 @@ from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from image_correction.vlm_arm import ARM_DEFAULT_ROUTE, ARM_HAIKU_PRIMARY, vlm_arm_from_settings
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.merged_vlm_service_doubles import (
@@ -729,6 +730,7 @@ def compose(root: Path, raw: dict[str, Any], *, manifest: bytes | None = None) -
     target.mkdir(parents=True, exist_ok=True)
     (target / MANIFEST.name).write_bytes(MANIFEST.read_bytes() if manifest is None else manifest)
     raw["correction"] = None
+    without_partial_results(raw)
     loader, factory = DummySecretLoader(), FakeFactory(FakeClient())
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
     runtime = requirement_audit_runtime_from_settings(

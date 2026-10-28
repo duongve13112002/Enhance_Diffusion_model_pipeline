@@ -273,6 +273,7 @@ def test_reference_cap_and_composite_max_resolution_are_exclusive() -> None:
     payload["editor"]["openai_images"].update(
         max_reference_images=0,
         reference_max_pixels=None,
+        reference_long_side=None,
         max_raw_reference_pixels=None,
         reference_size_policy=None,
         prompt_projection="flux_correction_compact_v1",

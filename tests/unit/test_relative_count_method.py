@@ -86,6 +86,7 @@ from image_correction.visual_verifier import (
     VisualVerificationRequest,
 )
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.test_automatic_mint import automatic_fixture, routes_of
 from tests.unit.test_count_relative import (
     ADD_MORE,
@@ -175,6 +176,7 @@ def test_every_profile_declaring_a_method_is_checked() -> None:
         path.relative_to(ROOT).as_posix()
         for path in tracked_configs(ROOT, "*.yaml")
         if not path.name.endswith(".local.yaml")
+        and not is_partial_overlay(path.relative_to(ROOT).as_posix())
         and "method: cross_check" in path.read_text(encoding="utf-8")
     }
     assert declared == set(TRACKED)

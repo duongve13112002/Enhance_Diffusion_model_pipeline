@@ -1,0 +1,46 @@
+# Concept-retrieval model pool on the Vast L40S (R3-CONCEPT-RETRIEVAL; R-261; user decisions
+# 388(1), 399, 400). Every key is required; validated by
+# image_correction.concept_model_pool.load_concept_model_pool. The three members are the
+# H200 pool's (restorer, reranker, gemma2 embedder); only the host file differs: the L40S
+# host lists the pool's restorer and reranker beside the 27B VLM, so the host lease serialises
+# the pool with the VLM (the 45 GB VLM and the 12 GiB pool budget do not fit the card's
+# 48.3 GB together, so the pool unloads when the VLM waits for the GPU). Members stay resident
+# under one host lease while used, within the budgets of decision 399 (12 GiB VRAM, 24 GiB
+# RAM, 6 CPU threads), and unload after 900 s without a request. A budget too small for a
+# load first unloads idle members, least recently used first.
+concept_model_pool:
+  device_id: cuda:0
+  members:
+    # Footprints equal each member's own profile caps (the loader refuses a smaller figure).
+    # The restorer and reranker profiles state no thread count; 1 thread each is a pool value.
+    restorer:
+      profile: configs/services/diacritics-restorer.example.yaml
+      footprint: {ram_bytes: 4294967296, vram_bytes: 2147483648, cpu_threads: 1}
+    reranker:
+      profile: configs/services/reranker.example.yaml
+      footprint: {ram_bytes: 6442450944, vram_bytes: 3221225472, cpu_threads: 1}
+    embedder:
+      profile: configs/services/embedding-gemma2.example.yaml
+      footprint: {ram_bytes: 8589934592, vram_bytes: 3221225472, cpu_threads: 4}
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: configs/hosts/l40s.example.yaml
+  resource_residency: warm_pool
+  idle_grace_seconds: 900.0
+  allow_warm_pool: true
+  teardown_seconds: 10.0
+  # PM decision pending user review (R3-RESIDUAL-P3): a request blocked by another member's load
+  # waits at most this long; equals the 300 s load timeout of the restorer and reranker profiles.
+  load_wait_seconds: 300.0
+  warm_pool:
+    approval_decision: '399'
+    profile_label: l40s-concept-models
+    max_resident_workers: 3
+    ram_budget_bytes: 25769803776
+    vram_budget_bytes: 12884901888
+    cpu_threads_budget: 6
+    shared_gpu_residency: allow
+    # PM decision pending user review (batch 6 part B Q1): a waiting peer is seen within 5 s.
+    contention_poll_seconds: 5.0

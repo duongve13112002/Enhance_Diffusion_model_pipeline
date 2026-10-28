@@ -374,6 +374,16 @@ def test_scripts_are_wired_to_the_helpers() -> None:
         < ws.index("Resolve-AgyExtraNote")
         < ws.index("New-Item -ItemType Directory")
     )
+    # -Sanitize: the interpreter is checked before anything is created; the notes are rewritten after every copy.
+    assert "[switch]$Sanitize" in ws and "[string]$Python" in ws
+    assert (
+        ws.index("Python for -Sanitize not found")
+        < ws.index("New-Item -ItemType Directory")
+        < ws.index("Copy-Item")
+        < ws.index("& $Python -B -I")
+    )
+    assert "agy_sanitize.py" in ws[ws.index("& $Python -B -I") :]
+    assert (TOOLS / "agy_sanitize.py").is_file()
     invoke = text_of("scripts/agy-runner/invoke-job.ps1")
     assert "Assert-AgyIdle" in invoke and "Get-AgyIncompleteReason" in invoke and "exit 2" in invoke
     assert "[string]$ExpectFile" in invoke

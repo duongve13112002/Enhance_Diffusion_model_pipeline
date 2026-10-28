@@ -66,10 +66,12 @@ class AssetsRuntime:
         allow_cloud: bool = False,
         preservation_mode: str = "semantic",
         references: tuple[str, ...] = (),
+        user_references: tuple[Any, ...] = (),
         allow_pose_change: bool = False,
         allow_layout_change: bool = False,
     ) -> None:
         self.source, self.user_mask = source, user_mask
+        self.user_references = user_references
         self.allow_cloud, self.preservation_mode = allow_cloud, preservation_mode
         self.references = references
         # The request model's defaults (``CorrectionPolicy``): both changes are forbidden.
@@ -92,6 +94,7 @@ class AssetsRuntime:
             references=SimpleNamespace(editor_references=()),
             source_bytes=self.source,
             user_mask=self.user_mask,
+            user_references=self.user_references,
         )
 
 
@@ -171,6 +174,8 @@ def test_the_sent_prompt_asks_to_keep_a_forbidden_pose_or_layout(
     [
         {"allow_cloud": True, "references": ("ref-1",)},
         {"preservation_mode": "pixel_exact"},
+        # E1c: a plan-less call has no reference seam, so user references are refused, not dropped.
+        {"user_references": ("user-reference-stand-in",)},
     ],
 )
 def test_a_request_a_plan_less_edit_must_not_serve_is_refused_before_any_call(

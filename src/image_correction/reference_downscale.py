@@ -76,6 +76,7 @@ REFERENCE_DOWNSCALE_UNSUPPORTED: Final = "reference_downscale_unsupported"
 REFERENCE_GEOMETRY_MISMATCH: Final = "reference_geometry_mismatch"
 REFERENCE_SIZE_NOT_MULTIPLE: Final = "reference_size_not_multiple"
 REFERENCE_ASPECT_DISTORTED: Final = "reference_aspect_distorted"
+REFERENCE_TOO_LARGE_FOR_HARDWARE: Final = "reference_too_large_for_hardware"
 # Suffix of a downscaled reference's image ID, as for a composite-route sent image.
 _SENT_IMAGE_SUFFIX: Final = ".sent"
 # Lossless PNG container setting (protocol-bound): it changes only the compressed bytes,
@@ -87,6 +88,18 @@ class ReferenceDownscaleError(ValueError):
     """A reference cannot be brought under the route's cap without an interpretation."""
 
     code = REFERENCE_DOWNSCALE_UNSUPPORTED
+
+
+class ReferenceTooLargeError(ReferenceDownscaleError):
+    """A reference exceeds the hardware pixel bound while no long side was chosen: the job is
+    refused, never shrunk on its own (decision 349(4))."""
+
+    code = REFERENCE_TOO_LARGE_FOR_HARDWARE
+
+    def __init__(self, message: str, *, original: tuple[int, int], max_pixels: int) -> None:
+        super().__init__(message)
+        self.original = original
+        self.max_pixels = max_pixels
 
 
 class ReferenceGeometryMismatchError(ReferenceDownscaleError):
@@ -152,10 +165,21 @@ class ReferenceCap:
     max_decode_pixels: int
     max_aspect_error: float
     size_policy: ReferenceSizePolicy
+    # Decision 349: the user's long side, and whether the route may shrink at all. ``shrink``
+    # False (no long side chosen) refuses a reference above ``max_pixels`` instead of shrinking
+    # it; the legacy default keeps every other caller's behaviour.
+    long_side: int | None = None
+    shrink: bool = True
 
     def __post_init__(self) -> None:
         if self.size_policy not in ("one_size", "per_reference"):
             raise ValueError("reference size policy is invalid")
+        if type(self.shrink) is not bool or (not self.shrink and self.long_side is not None):
+            raise ValueError("a reference long side needs shrinking to be allowed")
+        if self.long_side is not None and (
+            type(self.long_side) is not int or self.long_side < self.size_multiple
+        ):
+            raise ValueError("reference long side is invalid")
         values = (self.max_pixels, self.size_multiple, self.max_decode_pixels)
         if any(type(value) is not int or value < 1 for value in values):
             raise ValueError("reference cap values must be positive integers")
@@ -184,6 +208,9 @@ class SentReferenceRecord(BaseModel):
     # Artifact-bound: only the FLUX.2 route downscales; its reference area is the pinned
     # pipeline's (``FLUX_REFERENCE_MAX_PIXELS``). A Qwen-Image reference is never resized.
     max_pixels: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
+    # Decision 349: the long side the size was planned with. Absent from the serialized form
+    # while None, so a record made without a long side keeps its digest.
+    long_side: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_record(self) -> SentReferenceRecord:
@@ -204,7 +231,14 @@ class SentReferenceRecord(BaseModel):
 
 
 def planned_reference_size(
-    width: int, height: int, max_pixels: int, size_multiple: int, max_aspect_error: float
+    width: int,
+    height: int,
+    max_pixels: int,
+    size_multiple: int,
+    max_aspect_error: float,
+    *,
+    long_side: int | None = None,
+    shrink: bool = True,
 ) -> tuple[int, int]:
     """Return the sent size of a ``width`` x ``height`` reference under ``max_pixels``.
 
@@ -212,6 +246,11 @@ def planned_reference_size(
     ideal side. Choose the admissible pair with the least relative width/height error,
     favouring more pixels on a tie. A fitting reference never gains pixels on either
     side. Refuse an empty side or an error above ``max_aspect_error``.
+
+    ``long_side`` (decision 349) additionally brings the longest side down to that many
+    pixels, ratio kept, and never up. ``shrink=False`` (decision 349(4), no long side
+    chosen) does not shrink at all: a reference above ``max_pixels`` raises
+    :class:`ReferenceTooLargeError` and one that fits is only rounded to the size multiple.
     """
 
     values = (width, height, max_pixels, size_multiple)
@@ -219,13 +258,30 @@ def planned_reference_size(
         raise ValueError("reference geometry must be positive integers")
     if type(max_aspect_error) is not float or not 0 < max_aspect_error < 1:
         raise ValueError("reference aspect tolerance must be a float in (0, 1)")
+    if long_side is not None and (type(long_side) is not int or long_side < 1):
+        raise ValueError("reference long side must be a positive integer")
+    if type(shrink) is not bool:
+        raise ValueError("reference shrink flag must be a boolean")
+    if not shrink and long_side is not None:
+        raise ValueError("a reference long side needs shrinking to be allowed")
+    if not shrink and width * height > max_pixels:
+        raise ReferenceTooLargeError(
+            "reference exceeds the hardware pixel bound and no long side was chosen",
+            original=(width, height),
+            max_pixels=max_pixels,
+        )
     scale = min(1.0, math.sqrt(max_pixels / (width * height)))
+    if long_side is not None:
+        scale = min(scale, long_side / max(width, height))
     ideal_width, ideal_height = width * scale, height * scale
+    side_bound = max(width, height) if long_side is None else min(long_side, max(width, height))
 
     def adjacent(ideal: float, original: int) -> set[int]:
         floor = int(ideal) // size_multiple * size_multiple
         return {
-            side for side in (floor, floor + size_multiple) if size_multiple <= side <= original
+            side
+            for side in (floor, floor + size_multiple)
+            if size_multiple <= side <= original and side <= side_bound
         }
 
     candidates = [
@@ -333,6 +389,7 @@ def cap_reference(
         sent_height=descriptor.size.height,
         sent_byte_count=descriptor.byte_count,
         max_pixels=cap.max_pixels,
+        long_side=cap.long_side,
     )
     return sent, record
 
@@ -344,7 +401,13 @@ def _planned_bound_reference(
     size = descriptor.size
     try:
         return planned_reference_size(
-            size.width, size.height, cap.max_pixels, cap.size_multiple, cap.max_aspect_error
+            size.width,
+            size.height,
+            cap.max_pixels,
+            cap.size_multiple,
+            cap.max_aspect_error,
+            long_side=cap.long_side,
+            shrink=cap.shrink,
         )
     except ReferenceAspectDistortedError as error:
         error.provenance = ReferenceAspectRefusalRecord(

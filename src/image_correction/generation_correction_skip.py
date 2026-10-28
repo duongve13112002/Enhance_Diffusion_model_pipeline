@@ -53,6 +53,7 @@ CORRECTION_UNLIFTABLE_CAPS: Final = frozenset(
         "enhancement_unavailable",
         "roster_over_budget",
         "identity_unreferenced",
+        "variant_ambiguous",
     }
 )
 

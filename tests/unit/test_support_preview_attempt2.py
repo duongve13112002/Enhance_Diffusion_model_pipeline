@@ -445,6 +445,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
             source_bytes=request.source_bytes,
             references=object(),
             user_mask=None,
+            user_references=(),
         )
     )
     executor._technical_profile = replace(

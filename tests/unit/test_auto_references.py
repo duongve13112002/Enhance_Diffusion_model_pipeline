@@ -407,6 +407,27 @@ def test_cap_keeps_the_best_keywords_and_records_every_drop() -> None:
     assert prepared.overlay.cap == 1 and _outcomes(prepared)["cat-1"] == "dropped_by_cap"
 
 
+def test_user_reference_slots_come_off_the_route_cap_before_any_automatic_one() -> None:
+    # E1c example C2: the user's references take their places first; the bundle gets the rest.
+    plan, evidence = _edited()
+    material = _material(evidence)
+    prepared = _allocate(material, plan, reserved_slots=1)
+    assert prepared.overlay.cap == 3
+    assert _outcomes(prepared) == {"hat-1": "sent", "cat-1": "sent", "hat-2": "sent"}
+    prepared = _allocate(material, plan, reserved_slots=3)
+    assert prepared.overlay.cap == 1
+    assert _outcomes(prepared) == {
+        "hat-1": "sent",
+        "cat-1": "dropped_by_cap",
+        "hat-2": "dropped_by_cap",
+    }
+    # Slots past the cap leave none (never a negative cap) and drop the whole set by name.
+    prepared = _allocate(material, plan, reserved_slots=9)
+    assert prepared.overlay.cap == 0
+    assert set(_outcomes(prepared).values()) == {"dropped_by_route_cap"}
+    assert _allocate(material, plan).overlay.cap == 4
+
+
 def test_per_keyword_limit_drops_extras() -> None:
     plan, evidence = _edited()
     prepared = _allocate(_material(evidence), plan, per_keyword_max_references=1)

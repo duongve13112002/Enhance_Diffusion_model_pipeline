@@ -1669,7 +1669,10 @@ knowledge:
     lexical_form: unicode61_v1
     lexical_column_weights: {exact: 1.0}
     # Uses each user-declared rights class permits; a class absent here permits nothing.
-    rights_class_uses: {}
+    # Decision 498: one permissive class with every use; a record's own RightsPolicy and the
+    # request's allow_cloud still gate each use. A deployment may declare restrictive classes.
+    rights_class_uses:
+      rnd_noncommercial: [text_index, editor_reference, local_vlm, cloud_vlm, cloud_editor_reference, publish, training]
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
@@ -1832,6 +1835,11 @@ generation_pipeline:
     flux2: image_n
     qwen_image: qwen_angle
     gemini: image_n
+  # Decision 342: optional named-person block (best effort, not a safety control). false serves
+  # every prompt; true refuses a prompt that contains a listed name (at least one name needed).
+  likeness:
+    block_named_persons: false
+    named_person_names: []
   # R3-GEN-REF-DOWNSCALE: a reference reaches a self-hosted generator as the correction path sends
   # it (reference_downscale: Lanczos, never cropped or upscaled). max_pixels must not exceed the
   # generator listener's source_max_pixels (a test checks every committed profile).
@@ -1841,6 +1849,9 @@ generation_pipeline:
     max_decode_pixels: 16777216
     max_aspect_error: 0.02
     size_policy: per_reference
+    # Decision 349: the longest side a reference is shrunk to before the hardware bound (never
+    # enlarged). Left out, an over-bound reference refuses the job. 8 GB value.
+    reference_long_side: 1536
   # R3-GEN-SIZE-REF (decisions 467, 470): a job that names no size or aspect ratio takes the
   # ASPECT of the first reference the generator receives, at pixel_budget (a hard ceiling,
   # also bounded by the generator's request.max_pixels and its measured request.size),
@@ -1853,6 +1864,12 @@ generation_pipeline:
     pixel_budget: 1048576
     max_aspect_error: 0.005
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
+  # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off: no edit-source
+  # resize, no reference used as the canvas, no place label, no variant choice. reference_as_canvas
+  # on needs canvas_roles and correction.mode after_generation; tie_rule is inert while mode is off.
+  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  variant_selection: {mode: "off", tie_rule: highest_ranked}
   # GEN-CORRECT (R-008, R-165): optional correction of the selected candidate after
   # generation, with the job's own ledger and frozen reference bundle (no second plan or
   # retrieval). mode off runs generation alone (Q-3: run it alone first); after_generation also
@@ -1871,12 +1888,13 @@ generation_pipeline:
     max_reference_images: 4
     max_extra_vlm_calls: 3
     # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
-    # matching policy.allow_*. The flow starts closed.
+    # matching policy.allow_*. The flow starts closed, except partial_result (decision 499(2)
+    # supersedes 319(6) for this key): a labelled partial result is never a pass.
     permissions:
       pose_change: false
       layout_change: false
       global_edit: false
-      partial_result: false
+      partial_result: true
   generators:
     flux2-klein:
       kind: openai_images
@@ -2147,7 +2165,8 @@ policy:
   allow_pose_change: true
   allow_layout_change: true
   allow_global_edit: true
-  allow_partial_result: false
+  # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.
+  allow_partial_result: true
   placement_approval: review_required
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
   # Missing structural evidence completes unverified; these invariants have no threshold.
@@ -2324,6 +2343,20 @@ correction:
       editor_placed:
         pass_policy: unverified
         timeout_seconds: 120.0
+      # Decision 502 (R-261): a boxes-mode placement passes only when the final image was
+      # verified by a listed model that is not the placement (planner) model; the count
+      # still needs the qualified route (decisions 309, 316). Listing a model attests
+      # nothing by itself: the verifier in use is the verification block. Use unverified
+      # with verifiers: [] to keep every automatic placement completed_unverified.
+      post_edit_verification:
+        pass_policy: independent
+        verifiers:
+          - provider_id: claude
+            model_id: claude-haiku-5-5
+        # Requirement kinds whose placer-marked not_applicable row the independent verifier may
+        # itself judge not_applicable (a non-visual clause such as a mood). Required; [] keeps
+        # every such row required satisfied. negative and count are refused.
+        not_applicable_kinds: [global]
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
     # configs/services/correction.example.yaml.
     automatic_count_removal:

@@ -4,6 +4,7 @@ Launcher, guard hooks and measurement scripts for Claude Code CLI workers (decis
 reimplemented from the evaluation in `.tmp/ecc-research/report.md`; no external code was copied and the external package is not installed.
 How to run Claude CLI sessions as subagents, check prompt caching and usage, and run Gemini jobs: [CLAUDE_CLI_SUBAGENTS.md](CLAUDE_CLI_SUBAGENTS.md).
 Overview for new developers and agents: [docs/agent-workflow.md](../../docs/agent-workflow.md). Codex jobs: [CODEX_JOBS.md](CODEX_JOBS.md). Hook template: [settings.example.json](settings.example.json). Closed reviews and task files: [tasks/archive/agent-workflow/](../../tasks/archive/agent-workflow/).
+Orchestration rules (DELEGATE mode, registry, reuse, limits): [.agents/ORCHESTRATION.md](../../.agents/ORCHESTRATION.md).
 Policy lives in [tasks/PM_POLICY.md](../../tasks/PM_POLICY.md); brief rules in [tasks/AGENT_BRIEF_FOOTER.md](../../tasks/AGENT_BRIEF_FOOTER.md).
 
 All scripts derive the project root from their own location (`tools/agent-workflow/` is two levels below it) and keep runtime state
@@ -41,7 +42,7 @@ under `<root>/.tmp/` (`pm-state/`, `cli-jobs/`, `agy-work/`). Run them from the 
 | `doc_id_unique.py` | Report duplicate `docs/note` N-numbers (`N078a-` is its own id; tracked and untracked) and duplicate decision ids; renames nothing | stdlib, both |
 | `settings_drift.py` | Compare `settings.example.json` with the live hook settings (`--live`, read-only), footer rule 10 with `test_slot.py` and the `cli_worker.py` MCP docstring with its `--mcp` default | stdlib, both |
 | `pm-supervisor.ps1` | One line per agent-job event (Codex, Gemini, Claude) and per CLI-worker event (`dead_launcher`, `stalled`, `finished`); `-Companion` or `$env:CODEX_COMPANION` locates the Codex plugin script | PowerShell |
-| `gemini-ws.ps1`, `gemini-launch.ps1` | Build a Gemini workspace from a committed head (`-ExtraNotes <project .md files>` copies them into `notes/`); validate a one-line prompt (path lint of the prompt and `notes/*.md`, review suffix, `-TimeoutMinutes` 20, `-ExpectFile REVIEW.md` (validated before submit; a notice shows when the default applies), refuse while AgyRunner runs, exit 2 `INCOMPLETE`) before `scripts/agy-runner/invoke-job.ps1`; helpers in `scripts/agy-runner/agy-lib.ps1`; tests `tests/test_agy_lib.py` | Windows PowerShell 5.1 only |
+| `gemini-ws.ps1`, `gemini-launch.ps1` | Build a Gemini workspace from a committed head (`-ExtraNotes <project .md files>` copies them into `notes/`; `-Sanitize [-Python P]` rewrites `notes/*.md` with `agy_sanitize.py` so the path lint passes); validate a one-line prompt (path lint of the prompt and `notes/*.md`, review suffix, `-TimeoutMinutes` 20, `-ExpectFile REVIEW.md` (validated before submit; a notice shows when the default applies), refuse while AgyRunner runs, exit 2 `INCOMPLETE`) before `scripts/agy-runner/invoke-job.ps1`; helpers in `scripts/agy-runner/agy-lib.ps1`; tests `tests/test_agy_lib.py` | Windows PowerShell 5.1 only |
 
 Not moved (still `.tmp/pm-scripts`, session-specific or ad hoc): task scripts, review prompts, scout and checker templates, `verify_any.py`. Every tool that also exists there is older in `.tmp/pm-scripts`; use the tracked one.
 

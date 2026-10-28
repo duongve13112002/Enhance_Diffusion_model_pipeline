@@ -1,0 +1,52 @@
+# Vast knowledge service overlay (R3 batch F; decisions 399, 400, 446, 455, 489): the host's own
+# knowledge curator over loopback (the flow clients and the SSH-tunnelled operator reach it on
+# 127.0.0.1:8092; decision 265: the tunnel is the encrypted channel, the keys stay required). Applied
+# over configs/services/knowledge.example.yaml together with concept-retrieval.h200.example.yaml and
+# concept-pool-route-a.example.yaml; image_correction.vast_flow_profile sets their
+# model_pool_profile to the L40S pool. Not a runtime profile.
+# One principal key needs both concept scopes: concepts:retrieve (the merged-call retrieval route)
+# and concepts:pool (route A, decision 446). The auto-bundle lifetimes equal the flows' (the longest
+# protected deadline of a client plus knowledge.auto_bundle.deadline_margin_seconds).
+# The embedding provider is the host's own embedding service (decision 364(3)): loopback, no TLS.
+knowledge:
+  embedding:
+    endpoints:
+      - url: http://127.0.0.1:8093/v1
+    tls_ca_bundle_file: null
+    allow_remote_endpoint: false
+    service_api_key_file: ./.secrets/embedding-service.api-key
+  api:
+    bind_host: 127.0.0.1
+    port: 8092
+    allow_remote_bind: false
+    allowed_origins: [http://127.0.0.1:5173]
+    trusted_gateway_required: false
+    development_actor_id: local-developer
+    inbound_api_key_file: null
+    gateway_actor_id: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+  auto_bundle:
+    enabled: true
+    max_age_seconds: 13200
+    min_rights_validity_seconds: 13200
+    principals:
+      correction_retrieval:
+        api_key_file: .secrets/knowledge-correction.api-key
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
+          - concepts:retrieve
+          - concepts:pool
+      generation_retrieval:
+        api_key_file: .secrets/knowledge-generation.api-key
+        scopes:
+          - auto_bundles:create
+          - auto_bundles:read
+          - auto_bundles:blobs:read
+          - concepts:retrieve
+          - concepts:pool

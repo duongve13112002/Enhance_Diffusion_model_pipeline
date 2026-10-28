@@ -1,0 +1,53 @@
+# Vast flow overlay (R3 batch F; decisions 446, 455, 489): the generation consumer's concept
+# route A on the local 27B VLM. Not a runtime profile; merged over the rendered Vast profile by
+# image_correction.vast_flow_profile. It replaces the Claude arm of route-a-generation.example.yaml
+# (a labelled, budgeted cloud path, decisions 236 and 412) with the local planner stage, and reaches
+# the knowledge service on the host's own loopback port (no tunnel). concept_selection.model_id must
+# equal the VLM role model of the rendered profile (qwen38-27b, configs/vast/l40s-host.json).
+generation_pipeline:
+  deadlines:
+    job_seconds: 8000
+  retrieval:
+    mode: auto
+    keyword_source: original
+    knowledge:
+      base_url: http://127.0.0.1:8092
+      allow_remote_endpoint: false
+      api_key_file: .secrets/knowledge-generation.api-key
+      tls_ca_bundle_file: null
+      connect_timeout_seconds: 3.0
+      read_timeout_seconds: 60.0
+      total_deadline_seconds: 180.0
+      max_attempts: 1
+      retry_backoff_seconds: 0.0
+      cancel_poll_interval_seconds: 0.05
+      max_bundle_bytes: 1048576
+      max_blob_bytes: 8388608
+      max_total_blob_bytes: 33554432
+      allowed_media_types: [image/png, image/jpeg, image/webp]
+    concept_selection:
+      label: experimental_local_route_a
+      provider_id: local
+      model_id: qwen38-27b
+      arm_role: null
+      window_key: null
+      vlm_stage: planner
+      prompt_id: concept_select_guard_pc_r2
+      prompt_sha256: 8a687c30a86298eae4222545b3a79547c42937217aa992862b4f86d5d1ed0fc2
+      pick_relations: [same]
+      max_calls_per_job: 3
+      repair_attempts: 0
+      max_reason_characters: 200
+      max_pool_candidates: 32
+      call_timeout_seconds: 60.0
+      pool_timeout_seconds: 90.0
+      stage_seconds: 600
+      max_pool_response_bytes: 1048576
+      order_policy: score_desc
+      context_mode: keyword_sentence
+      context_max_characters: 400
+      missing_context: keyword_only
+      pool_concurrency: 1
+      reply_excerpt_bytes: 16384
+    reference_verification:
+      reply_excerpt_bytes: 16384

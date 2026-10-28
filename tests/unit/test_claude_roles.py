@@ -19,6 +19,7 @@ from image_correction.requirement_planner import (
 from image_correction.verification_contracts import VerificationProvenance
 from image_correction.visual_verifier import VisualVerifier, VisualVerifierSettings
 from tests.config_factories import make_requirement_planner_service
+from tests.support.partial_off import without_partial_results
 from tests.unit.claude_fixtures import ROOT, FakeClient, client, image, message, profile, settings
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 from tests.unit.test_visual_verifier import valid_output
@@ -526,6 +527,7 @@ def test_runtime_composes_claude_selected_roles_without_reading_key_or_starting_
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["policy"]["allow_cloud"] = True
     raw["correction"] = None
+    without_partial_results(raw)
     raw["claude"] = profile()
     raw["claude"]["roles"]["audit"]["enabled"] = False
     # The planner is Claude; the verifier stays the Qwen self-check (selection qwen).

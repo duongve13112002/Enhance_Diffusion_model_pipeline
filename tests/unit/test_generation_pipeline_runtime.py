@@ -14,6 +14,7 @@ import inspect
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1087,16 +1088,19 @@ def test_retrieval_passes_the_job_id_the_cancel_flag_and_never_a_cloud_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: dict[str, Any] = {}
+    # Every non-cloud retrieval reads the frozen rights of its records (a canvas asset's cloud
+    # grant, E1), so the outcome needs the two fields that read uses: no records, no service bundle.
+    outcome = SimpleNamespace(service_bundle_bytes=None, bundle=SimpleNamespace(references=()))
 
-    def retrieve(keyword_set: Any, **kwargs: Any) -> str:
+    def retrieve(keyword_set: Any, **kwargs: Any) -> Any:
         seen.update(kwargs, keyword_set=keyword_set)
-        return "outcome"
+        return outcome
 
     monkeypatch.setattr(runtime_module, "retrieve_generation_references", retrieve)
     built, _, _ = stages()
     plan = PlanOutcome(ledger_with_planner(), "keywords", "qwen", "m")  # type: ignore[arg-type]
     result = built.retrieve(context(), plan, now=NOW, horizon=NOW, generator_max_reference_images=4)
-    assert result == "outcome" and seen["job_id"] == JOB
+    assert result is outcome and seen["job_id"] == JOB
     assert seen["cloud_route"] is False and seen["generator_max_reference_images"] == 4
     assert seen["cancelled"]() is False and seen["keyword_set"] == "keywords"
     with pytest.raises(StageFailureError):

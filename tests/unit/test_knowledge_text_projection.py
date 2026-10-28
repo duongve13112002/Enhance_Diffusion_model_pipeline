@@ -1025,9 +1025,15 @@ def test_every_committed_profile_with_a_knowledge_index_names_the_projection() -
         knowledge = raw.get("knowledge") if isinstance(raw, dict) else None
         index = knowledge.get("index") if isinstance(knowledge, dict) else None
         if isinstance(index, dict) and "lexical_backend" in index:
-            # A profile granting a rights class serves imported curator knowledge, whose
-            # description only semantic_text_v3 indexes; every other profile keeps v1.
-            expected = "semantic_text_v3" if index.get("rights_class_uses") else "canonical_json_v1"
+            # Decision 498 makes the permissive default (every use granted to one class) a
+            # declaration only: it does not mark a profile that serves imported curator
+            # knowledge, so it keeps v1. A restrictive grant is the 8 GB experiment profiles,
+            # which serve imported knowledge whose description only semantic_text_v3 indexes.
+            grants = index.get("rights_class_uses") or {}
+            permissive = bool(grants) and all(
+                set(uses) == {member.value for member in RightsClassUse} for uses in grants.values()
+            )
+            expected = "semantic_text_v3" if grants and not permissive else "canonical_json_v1"
             assert index["text_projection"] == expected, path.name
             checked[expected] += 1
     # The standalone embedding profiles (decision 364) carry no knowledge section, so they no

@@ -1,0 +1,127 @@
+{
+  "schema": "r3-e2e-generate-edit-followups/proposal-unfrozen",
+  "note": "PROPOSAL-UNFROZEN (decisions 459, 460, 483; drafted 2026-10-23 for user approval): not registered, not frozen, not user-approved; follow-up edit prompts of the generate+edit set; no runner reads this file",
+  "plan": "r3-e2e-generate-edit-plan.proposal-unfrozen.json",
+  "followups": [
+    {
+      "case_id": "ge-obj-01",
+      "edit_prompt": "Add a small plant next to the lamp."
+    },
+    {
+      "case_id": "ge-obj-02",
+      "edit_prompt": "Đổi xe đạp thành xe máy màu đỏ."
+    },
+    {
+      "case_id": "ge-obj-03",
+      "edit_prompt": "Remove the backpack."
+    },
+    {
+      "case_id": "ge-attr-01",
+      "edit_prompt": "Make the dress blue."
+    },
+    {
+      "case_id": "ge-attr-02",
+      "edit_prompt": "Change the roof to dark grey."
+    },
+    {
+      "case_id": "ge-attr-03",
+      "edit_prompt": "Làm cho lông con chó thành màu trắng."
+    },
+    {
+      "case_id": "ge-cnt-01",
+      "edit_prompt": "Add two more balloons of the same color."
+    },
+    {
+      "case_id": "ge-cnt-02",
+      "edit_prompt": "Bớt đi một chiếc bánh."
+    },
+    {
+      "case_id": "ge-cnt-03",
+      "edit_prompt": "Add one more swan."
+    },
+    {
+      "case_id": "ge-cnt-04",
+      "edit_prompt": "Remove two chairs."
+    },
+    {
+      "case_id": "ge-idn-01",
+      "edit_prompt": "Keep his face and give him a straw hat instead."
+    },
+    {
+      "case_id": "ge-idn-02",
+      "edit_prompt": "Replace the dog with a black labrador."
+    },
+    {
+      "case_id": "ge-idn-03",
+      "edit_prompt": "Make it a cloudy morning and keep the statue."
+    },
+    {
+      "case_id": "ge-rel-01",
+      "edit_prompt": "Move the ball under the table next to the cat."
+    },
+    {
+      "case_id": "ge-rel-02",
+      "edit_prompt": "Make the person on the left stand up."
+    },
+    {
+      "case_id": "ge-rel-03",
+      "edit_prompt": "Move the bird onto the basket."
+    },
+    {
+      "case_id": "ge-evt-01",
+      "edit_prompt": "Show the pancake already landed on the plate."
+    },
+    {
+      "case_id": "ge-evt-02",
+      "edit_prompt": "Add a rainbow in the spray."
+    },
+    {
+      "case_id": "ge-evt-03",
+      "edit_prompt": "Làm cho mọi người xung quanh đang vỗ tay."
+    },
+    {
+      "case_id": "ge-glb-01",
+      "edit_prompt": "Turn it into a night scene with lanterns."
+    },
+    {
+      "case_id": "ge-glb-02",
+      "edit_prompt": "Make it spring."
+    },
+    {
+      "case_id": "ge-glb-03",
+      "edit_prompt": "Make it a sunny day."
+    },
+    {
+      "case_id": "ge-neg-01",
+      "edit_prompt": "Add one hiker but still no animals."
+    },
+    {
+      "case_id": "ge-neg-02",
+      "edit_prompt": "Add a glass of orange juice, still no eggs."
+    },
+    {
+      "case_id": "ge-neg-03",
+      "edit_prompt": "Thêm một cái bàn tròn ở giữa phòng."
+    },
+    {
+      "case_id": "ge-vn-01",
+      "edit_prompt": "Đổi áo thành áo tứ thân."
+    },
+    {
+      "case_id": "ge-vn-02",
+      "edit_prompt": "Thêm một đĩa quẩy bên cạnh."
+    },
+    {
+      "case_id": "ge-vn-03",
+      "edit_prompt": "Change the time to sunset."
+    },
+    {
+      "case_id": "ge-vn-04",
+      "edit_prompt": "them mot cai den long phia sau"
+    },
+    {
+      "case_id": "ge-vn-05",
+      "edit_prompt": "Remove the woman."
+    }
+  ]
+}

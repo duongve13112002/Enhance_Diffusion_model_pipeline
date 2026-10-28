@@ -179,6 +179,9 @@ def test_after_generation_needs_the_correction_service_block() -> None:
         mode="after_generation", provider_profile_id="profile-1"
     )
     assert _validate(raw).generation_pipeline is not None
+    # Without the correction block a partial result is unavailable too (decision 321(3)).
+    raw["policy"]["allow_partial_result"] = False
+    raw["generation_pipeline"]["correction"]["permissions"]["partial_result"] = False
     raw["correction"] = None
     with pytest.raises(ValidationError, match="after_generation needs correction"):
         _validate(raw)
@@ -240,6 +243,8 @@ def _with_permissions(raw: dict[str, Any], **permissions: bool) -> dict[str, Any
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_every_committed_profile_starts_the_generation_flow_closed(profile: str) -> None:
+    # Decision 499(2) supersedes 319(6) for partial_result only: the handoff may ask for a
+    # labelled partial result exactly where the deployment policy permits it.
     settings = load_runtime_settings(profile, ROOT).settings
     pipeline = settings.generation_pipeline
     assert pipeline is not None
@@ -248,7 +253,7 @@ def test_every_committed_profile_starts_the_generation_flow_closed(profile: str)
             "pose_change": False,
             "layout_change": False,
             "global_edit": False,
-            "partial_result": False,
+            "partial_result": settings.policy.allow_partial_result,
         }
 
 
@@ -293,6 +298,7 @@ def test_pose_change_needs_layout_change() -> None:
 
 def test_a_partial_result_permission_stays_inside_the_deployment_policy() -> None:
     wider = _with_permissions(_dev_raw(), partial_result=True)
+    wider["policy"]["allow_partial_result"] = False
     assert not wider["policy"].get("allow_partial_result", False)
     with pytest.raises(ValidationError, match=r"permissions\.partial_result exceeds"):
         _validate(wider)

@@ -36,6 +36,7 @@ from image_correction.config import (
     RuntimeSettings,
     runtime_settings_identity_payload,
 )
+from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
 from image_correction.planner_attribution import planner_provider_label
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID, ExtractionMethod
 from image_correction.requirement_planner import PlannerProviderKind
@@ -596,15 +597,45 @@ POST_R1_DIGESTS = {
 # linux-h200+bare 7409ad32..., arm412 fc8980db....
 # Integration merge 2026-10-23 (decision 488), second round: recomputed with this test's own
 # procedure on the merged tree (all vlmn keys above are removed by the test before it compares).
+# Integration merge 2026-10-29 (R3-PLACE-502 on top of R3-CONFIG-499): all eight below also carry
+# T-CFG's ``knowledge.index.rights_class_uses`` class, ``policy.allow_partial_result`` and
+# ``generation_pipeline.correction.permissions.partial_result`` (true) and T-PLACE's required
+# ``correction.review.automatic_add.post_edit_verification`` block; the test restores the three
+# T-CFG values and deletes the block before the POST_R1 comparison, and all eight still
+# reproduce POST_R1_DIGESTS. T-CFG did not re-pin this table. Digests before: dev+bare
+# bddd5d73..., arm412 e758c004..., base439 2777a758..., pc_r1 4474877a..., pc_r2 41af1c6a...,
+# local 28409984..., linux-h200+bare 0e32c701..., arm412 d12d0d84....
+# Integration merge 2026-10-29 (R3-FEATURES-E1 on top of the above): all eight below also carry
+# the E1 keys, ``generation_pipeline.reference_send.reference_long_side``, the declared-off
+# ``generation_pipeline.request_images``, ``place_identity`` and ``variant_selection`` blocks and,
+# in linux-h200, the ``reference_long_side`` of the Images Edit route; the test deletes them
+# before the POST_R1 comparison and all eight still reproduce POST_R1_DIGESTS. Digests before:
+# dev+bare f5b06d7a..., arm412 e2fdff45..., base439 5d239f93..., pc_r1 eb2ea0d8..., pc_r2
+# 8e8f4702..., local 414b63e1..., linux-h200+bare 6c5598ca..., arm412 deebf320....
+# Integration merge 2026-10-29 (R3-FEATURES-E3): the eight below (every composition declares the
+# generation pipeline) also carry the required ``generation_pipeline.likeness`` block (decision
+# 342); the test deletes it before the POST_R1 comparison and all eight still reproduce
+# POST_R1_DIGESTS. Digests before this merge: dev+bare 69c84d61..., arm412 e299d348...,
+# base439 61d22cea..., pc_r1 a47f5049..., pc_r2 bee41f34..., local ab5a9371...,
+# linux-h200+bare 3ebc254f..., arm412 98f800b1....
+# Integration merge 2026-10-29 (T-PLACE-NA, decision 502): all eight below also carry the
+# required ``post_edit_verification.not_applicable_kinds`` key, which the POST_R1 deletion below
+# removes with the block. Digests before this merge: dev+bare 23268879..., arm412 7c5679e1...,
+# base439 f4650a9a..., pc_r1 73adb790..., pc_r2 82510b9b..., local 39f9df7c...,
+# linux-h200+bare eac80215..., arm412 6f530012...; deleting that one key reproduces each of them.
 MERGED_DIGESTS = {
-    "dev+bare": "bddd5d7323e4f120d1b8aed1d83fbef4b4fef891a4864835db45d2e3f92c66db",
-    "dev+arm412": "e758c004d84e476d05fa396f4c6fc047d073adea6d1652de2a82eaacb300c4c8",
-    "dev+base439": "2777a75886827809913cbd26ec4dd8a132cc1346b2d1ec28b5401dfdb389da92",
-    "dev+pc_r1": "4474877a9e5820f18fd3a692bb5c643db04cdd7de1165d8deeab389b8c8d9f01",
-    "dev+pc_r2": "41af1c6a7119c764d39f03636b360bbb12b65c79e52e1ca4c54322fc596d5e56",
-    "dev+local": "28409984c83da477f32d222e5a4be9ec60b6e4418ec273bbeff6bda5e4b39c70",
-    "linux-h200+bare": "0e32c701f47d39bf0c8d760d5a05b5dc7a3e4a52bd7d66a15af4a452daa38f92",
-    "linux-h200+arm412": "d12d0d84407c63e4437836fcb85a9c6a41f71358c78b026ecad0f8b154f81e34",
+    "dev+bare": "023de00aed87846959aa77c3f0d40237519576c2a1016edb50793f3fea4b4912",
+    "dev+arm412": "75d584b80fcef1d218ad07b0acd9db5ae977a8f859a0de4856c838ab766c298a",
+    "dev+base439": "93dfc4a14d12ed8699c53dcab091a6a71ffcc815c2fd74efe8dd6917a229bed9",
+    "dev+pc_r1": "7d162e62e494da04a8ca00f2f51f27890f003e9dd745d878fc22e1c6695c04cc",
+    "dev+pc_r2": "92041b8f78f0dd627dbff9963ff232aa27deb8c68cbc26f39328d29b3d189800",
+    "dev+local": "7fe376a976da932838945e599006499e61e8190f5a58e90d986f1b0ffe286855",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
+    # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
+    # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
+    # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
+    "linux-h200+bare": "d7b6d9943f3b712156b79bc2a6ec886afc326ef27b055a3d89dd18180088e647",
+    "linux-h200+arm412": "dda29c097bb18f862cbbf8de0c1954ef74100d027bf5a3961539911984e1ae2e",
 }
 
 
@@ -634,6 +665,39 @@ def canonical_sha256(payload: Mapping[str, Any]) -> str:
             payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
         ).encode()
     ).hexdigest()
+
+
+def _revert_h200_27b_selection(payload: dict[str, Any]) -> None:
+    """Put the Qwen3.5-2B selection back into an identity payload of the H200 profile."""
+
+    two_b = APPROVED_VLM_GGUF_IDENTITIES[APPROVED_QWEN_MODEL_ID]
+    payload["verification"]["model_id"] = two_b.model_id
+    payload["verification"]["independence_scope"] = "trust_all"
+    vision = payload["vision"]
+    model_dir = f"./models/{two_b.model_id}"
+    vision.update(
+        model_alias=two_b.model_id,
+        artifact_repository=two_b.repository,
+        artifact_revision=two_b.revision,
+        gguf_filename=two_b.model_filename,
+        gguf_sha256=two_b.model_sha256,
+        mmproj_filename=two_b.projector_filename,
+        mmproj_sha256=two_b.projector_sha256,
+        artifact_manifest_path=f"{model_dir}/.artifact-manifest.json",
+        gguf_model_path=f"{model_dir}/{two_b.model_filename}",
+        mmproj_path=f"{model_dir}/{two_b.projector_filename}",
+    )
+    vision["resources"]["gpu_vram_budget_bytes"] = {0: 3221225472}
+    vision["resources"]["ram_budget_bytes"] = 4294967296
+    for provider in payload["vlm"]["providers"].values():
+        provider.update(
+            family=two_b.family,
+            variant=two_b.variant,
+            model_id=two_b.model_id,
+            artifact_repository=two_b.repository,
+            artifact_revision=two_b.revision,
+            artifact_hashes={"checkpoint": two_b.model_sha256, "projector": two_b.projector_sha256},
+        )
 
 
 @pytest.mark.parametrize("key", sorted(COMPOSITIONS))
@@ -682,6 +746,28 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     ):
         if block is not None:
             assert block.pop("trust_env") is False
+    # R3-CONFIG-499: the permissive rights class and the labelled partial result (true, was
+    # empty/false) are the other keys on top of the R1 digests.
+    assert payload["knowledge"]["index"]["rights_class_uses"]
+    payload["knowledge"]["index"]["rights_class_uses"] = {}
+    assert payload["policy"]["allow_partial_result"] is True
+    payload["policy"]["allow_partial_result"] = False
+    if pipeline is not None:
+        assert pipeline["correction"]["permissions"]["partial_result"] is True
+        pipeline["correction"]["permissions"]["partial_result"] = False
+    # R3-PLACE-502 (decision 502): the required post-edit verification block is the last key.
+    del payload["correction"]["review"]["automatic_add"]["post_edit_verification"]
+    # R3-FEATURES-E1: the reference long sides and the three declared-off request blocks.
+    if pipeline is not None:
+        del pipeline["reference_send"]["reference_long_side"]
+        for name in ("request_images", "place_identity", "variant_selection"):
+            del pipeline[name]
+        # R3-FEATURES-E3 (decision 342): the required likeness block is the last key.
+        del pipeline["likeness"]
+    for route in (payload.get("editor") or {}).get("openai_images_routes", {}).values():
+        route.pop("reference_long_side", None)
+    if key.startswith("linux-h200"):
+        _revert_h200_27b_selection(payload)
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

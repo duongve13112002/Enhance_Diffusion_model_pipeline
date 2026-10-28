@@ -65,6 +65,7 @@ from tests.config_factories import (
     generator_prompt_budget_payload,
 )
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
@@ -857,6 +858,8 @@ def test_no_committed_profile_or_example_still_declares_the_root_block() -> None
                 # none may carry the key at all.
                 assert "enabled" not in loaded["generation_pipeline"], path
                 continue
+            if is_partial_overlay(path.relative_to(ROOT).as_posix()):
+                continue  # the Vast overlays: fragments merged over a full profile
             assert loaded["generation_pipeline"]["enabled"] is False, path
 
 

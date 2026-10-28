@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 from image_correction.auto_reference_execution import (
+    attach_user_references,
     finalize_auto_reference_result,
     prepare_auto_reference_support,
 )
@@ -62,6 +63,11 @@ from image_correction.reviewed_authorizations import (
 )
 from image_correction.sam3_client import Sam3ExternalClient
 from image_correction.secrets import SecretLoader
+from image_correction.user_supplied_references import (
+    UserReferenceError,
+    UserSuppliedReference,
+    sendable_user_references,
+)
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
 from image_correction.wait_limits import bounded_wait
 
@@ -236,8 +242,10 @@ class GeminiCorrectionRouteExecutor:
         *,
         source_sha256: str,
         user_mask_sink: list[bytes] | None = None,
+        user_reference_sink: list[UserSuppliedReference] | None = None,
     ) -> bytes:
-        """Re-verify the stored request; a verified user mask is appended to the sink."""
+        """Re-verify the stored request; a verified user mask and the verified user-supplied
+        references are appended to their sinks."""
 
         correction = self._resolved.settings.correction
         if (
@@ -264,6 +272,8 @@ class GeminiCorrectionRouteExecutor:
         )
         if user_mask_sink is not None and assets.user_mask is not None:
             user_mask_sink.append(assets.user_mask)
+        if user_reference_sink is not None:
+            user_reference_sink.extend(assets.user_references)
         return assets.source_bytes
 
     def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
@@ -296,7 +306,13 @@ class GeminiCorrectionRouteExecutor:
             raise GeminiCorrectionRouteError("Gemini candidate deadline is unavailable")
         source_sha256 = authorization.support_request.reviewed_plan.provenance.source_sha256
         verified_mask: list[bytes] = []
-        self._revalidate(authorization, source_sha256=source_sha256, user_mask_sink=verified_mask)
+        verified_references: list[UserSuppliedReference] = []
+        self._revalidate(
+            authorization,
+            source_sha256=source_sha256,
+            user_mask_sink=verified_mask,
+            user_reference_sink=verified_references,
+        )
         owned = _OwnedGeminiCall(wake_waiters=self._transport_slots.wake)
         with self._lock:
             if context.job_id in self._calls:
@@ -492,6 +508,19 @@ class GeminiCorrectionRouteExecutor:
             )
             if support.sam_timeout_seconds <= 0:
                 raise GeminiCorrectionRouteError("Gemini support deadline expired")
+            try:
+                support = attach_user_references(
+                    support,
+                    sendable_user_references(
+                        self._registry,
+                        authorization.job_id,
+                        verified_references,
+                        self._capabilities,
+                    ),
+                    cloud_route=True,
+                )
+            except UserReferenceError as error:
+                raise GeminiCorrectionRouteError(error.code) from error
             multipass = run_reference_passes(
                 composer=composer,
                 registry=self._registry,

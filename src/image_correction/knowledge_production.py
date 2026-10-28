@@ -64,6 +64,8 @@ from image_correction.knowledge_auto_bundles import (
     SnapshotAuthorization,
     auto_bundle_request_sha256,
     build_auto_reference_bundle,
+    destination_vlm_use,
+    editor_class_permits,
     may_send_to_cloud,
     normalize_auto_bundle_request,
     resolve_keyword,
@@ -148,6 +150,7 @@ from image_correction.references import (
     BindingDecision,
     ReferenceAsset,
     ReferenceBindingCandidate,
+    RightsAction,
 )
 from image_correction.requirement_ledger import LedgerRequirement
 from image_correction.resources import wait_non_abandonable_task
@@ -1360,6 +1363,32 @@ class ConcreteKnowledgeProductionService:
             raise KnowledgeApiError(
                 409, "evidence_not_current", "Reference evidence is not current."
             )
+        # Narrowing the class map revokes at once (decision 498): the frozen bundle was built
+        # under an older map, so the live map is checked again against the live licence id.
+        if not (
+            rights_head is not None
+            and isinstance(rights_head.payload, RightsPolicyPayload)
+            and self._class_still_permits(
+                bundle, entry, rights_head.payload.rights_policy.license_id
+            )
+        ):
+            raise KnowledgeApiError(
+                409,
+                "evidence_not_current",
+                "Reference rights class no longer permits this use.",
+            )
+
+    def _class_still_permits(
+        self, bundle: AutoReferenceBundle, entry: AutoBundleEntry, license_id: str | None
+    ) -> bool:
+        """The build-time class checks (verifier, then editor when required) on the live map."""
+
+        uses = self._runtime.retrieval.rights_class_uses
+        if not license_class_permits(license_id, destination_vlm_use(bundle.destination), uses):
+            return False
+        if RightsAction.USE_AS_EDITOR_INPUT in entry.candidate.required_rights_actions:
+            return editor_class_permits(license_id, bundle.destination, uses)
+        return True
 
     async def _freeze_auto_bundle_active(
         self,

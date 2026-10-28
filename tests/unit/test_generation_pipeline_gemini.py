@@ -544,6 +544,58 @@ def test_rr_rights_are_recovered_only_from_the_bundle_the_outcome_binds(harness_
     assert production._rights["job-r4"] == {}
 
 
+def _canvas_permit(harness: Any, **ref_changes: Any) -> tuple[Any, Any, Any]:
+    """The production stage with the rights of one retrieval remembered, and that retrieval."""
+
+    outcome = retrieve_generation_references(
+        _keyword_set(PAIR),
+        settings=harness.settings.retrieval,
+        client_factory=lambda: _client(harness.service),
+        job_id=JOB,
+        now=NOW,
+        horizon=NOW,
+        generator_max_reference_images=4,
+        cloud_route=False,
+        cancelled=lambda: False,
+    )
+    harness.production._remember_rights(JOB, outcome)
+    record = next(item for item in outcome.bundle.references if item.record_id == "hat-1")
+    return harness.production, cloud_context(), record
+
+
+def test_a_canvas_asset_goes_to_the_cloud_only_under_the_reference_paths_grant(
+    harness_for: Any,
+) -> None:
+    # Decision 352 / Review 1 F1: the canvas is the candidate, so its bytes follow the rule of
+    # a retrieved reference: cloud transfer, model-input use, retention, frozen identity.
+    granted = harness_for(cloud_references="rights_checked", refs=granted_refs)
+    stage, context, record = _canvas_permit(granted)
+    assert stage.canvas_cloud_withhold_reason(context, record) is None
+    denied = harness_for(
+        cloud_references="rights_checked",
+        refs=lambda ks: granted_refs(ks, cloud=RightsDecision.DENIED),
+    )
+    stage, context, record = _canvas_permit(denied)
+    assert stage.canvas_cloud_withhold_reason(context, record) == "cloud_rights_not_granted"
+    for retention in (False, None):
+        harness = harness_for(
+            cloud_references="rights_checked",
+            refs=lambda ks, value=retention: granted_refs(ks, cloud_retention=value),
+        )
+        stage, context, record = _canvas_permit(harness)
+        assert stage.canvas_cloud_withhold_reason(context, record) == "cloud_retention_not_granted"
+
+
+def test_a_canvas_asset_without_a_proven_frozen_grant_is_withheld(harness_for: Any) -> None:
+    harness = harness_for(cloud_references="rights_checked", refs=granted_refs)
+    stage, context, record = _canvas_permit(harness)
+    # Another record's grant, or none remembered at all, proves nothing.
+    forged = record.model_copy(update={"rights_payload_sha256": "0" * 64})
+    assert stage.canvas_cloud_withhold_reason(context, forged) == "cloud_rights_unproven"
+    stage._rights.pop(JOB)
+    assert stage.canvas_cloud_withhold_reason(context, record) == "cloud_rights_unproven"
+
+
 @pytest.mark.asyncio
 async def test_a_record_whose_rights_cannot_be_proven_is_never_sent(
     harness_for: Any, tmp_path: Path

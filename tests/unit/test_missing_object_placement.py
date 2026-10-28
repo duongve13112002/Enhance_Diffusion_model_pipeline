@@ -2215,6 +2215,8 @@ def test_service_spends_one_placement_call_with_its_own_timeout(project_tmp: Pat
     assert (
         execution.qwen_live_receipt.response_sha256 == execution.raw_response_artifacts[-1].sha256
     )
+    # Decision 502: the models that answered every call of the placement, not only the last.
+    assert execution.answerers == (execution.qwen_live_receipt.model_id,)
 
 
 def test_service_spends_no_call_on_an_unbound_target(project_tmp: Path) -> None:
@@ -2246,6 +2248,8 @@ def test_one_bounded_schema_repair_recovers_a_structural_slip(project_tmp: Path)
     assert execution.plan.recommendation is Recommendation.REVIEW
     assert execution.placement_proposal is not None
     assert len(execution.raw_response_artifacts) == 4
+    assert execution.qwen_live_receipt is not None
+    assert execution.answerers == (execution.qwen_live_receipt.model_id,)
 
 
 @pytest.mark.parametrize(

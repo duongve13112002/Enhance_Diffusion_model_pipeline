@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from image_correction import best_effort_edit as effort
 from image_correction.audit_plan import AuditPlan, EditOperationKind, RegionKind
 from image_correction.auto_reference_execution import (
+    attach_user_references,
     finalize_auto_reference_result,
     prepare_auto_reference_support,
 )
@@ -80,6 +81,11 @@ from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
 )
 from image_correction.sam3_client import Sam3ExternalClient
+from image_correction.user_supplied_references import (
+    UserReferenceError,
+    UserSuppliedReference,
+    sendable_user_references,
+)
 from image_correction.verifier_attestation import configured_verifier_rule
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
 from image_correction.wait_limits import bounded_wait
@@ -291,6 +297,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             or config.qwen_prompt_contract != images.qwen_prompt_contract
             or config.reference_max_pixels != images.reference_max_pixels
             or config.reference_size_policy != images.reference_size_policy
+            or config.reference_long_side != images.reference_long_side
             or config.reference_max_aspect_error != images.reference_max_aspect_error
             or config.max_raw_reference_pixels != images.max_raw_reference_pixels
             or config.production_qualification != images.production_qualification
@@ -347,6 +354,9 @@ class OpenAIImagesCorrectionRouteExecutor:
                 max_decode_pixels=config.max_raw_reference_pixels,
                 max_aspect_error=config.reference_max_aspect_error,
                 size_policy=config.reference_size_policy,
+                # Decision 349: no long side chosen refuses an over-bound reference.
+                long_side=config.reference_long_side,
+                shrink=config.reference_long_side is not None,
             )
         )
         if not callable(credential_provider) or not callable(adapter_factory):
@@ -421,8 +431,10 @@ class OpenAIImagesCorrectionRouteExecutor:
         *,
         source_sha256: str,
         user_mask_sink: list[bytes] | None = None,
+        user_reference_sink: list[UserSuppliedReference] | None = None,
     ) -> bytes:
-        """Re-verify the stored request; a verified user mask is appended to the sink."""
+        """Re-verify the stored request; a verified user mask and the verified user-supplied
+        references are appended to their sinks."""
 
         correction = self._resolved.settings.correction
         if (
@@ -456,6 +468,8 @@ class OpenAIImagesCorrectionRouteExecutor:
         )
         if user_mask_sink is not None and assets.user_mask is not None:
             user_mask_sink.append(assets.user_mask)
+        if user_reference_sink is not None:
+            user_reference_sink.extend(assets.user_references)
         return assets.source_bytes
 
     def _check_sent_source(self, request: EditRequest, reviewed_source: bytes) -> None:
@@ -576,7 +590,13 @@ class OpenAIImagesCorrectionRouteExecutor:
             raise OpenAIImagesCorrectionRouteError("Images Edit candidate deadline is unavailable")
         source_sha256 = authorization.support_request.reviewed_plan.provenance.source_sha256
         verified_mask: list[bytes] = []
-        self._revalidate(authorization, source_sha256=source_sha256, user_mask_sink=verified_mask)
+        verified_references: list[UserSuppliedReference] = []
+        self._revalidate(
+            authorization,
+            source_sha256=source_sha256,
+            user_mask_sink=verified_mask,
+            user_reference_sink=verified_references,
+        )
         owned = _OwnedImagesCall(wake_waiters=self._transport_slots.wake)
         with self._lock:
             if context.job_id in self._calls:
@@ -698,6 +718,19 @@ class OpenAIImagesCorrectionRouteExecutor:
             )
             if support.sam_timeout_seconds <= 0:
                 raise OpenAIImagesCorrectionRouteError("Images Edit support deadline expired")
+            try:
+                support = attach_user_references(
+                    support,
+                    sendable_user_references(
+                        self._registry,
+                        authorization.job_id,
+                        verified_references,
+                        self._capabilities,
+                    ),
+                    cloud_route=self._cloud_editor,
+                )
+            except UserReferenceError as error:
+                raise OpenAIImagesCorrectionRouteError(error.code) from error
             multipass = run_reference_passes(
                 composer=composer,
                 registry=self._registry,
@@ -894,6 +927,8 @@ class OpenAIImagesCorrectionRouteExecutor:
             or policy.preservation_mode != "semantic"
             or assets.request.explicit_reference_ids
             or assets.references.editor_references
+            # A plan-less call has no reference seam; user references are refused, never dropped.
+            or assets.user_references
         ):
             raise OpenAIImagesCorrectionRouteError("Images Edit best-effort request is refused")
         return assets

@@ -1,0 +1,26 @@
+# Vast experiment arm (R3 batch F; decision 290(2)): the FLUX.2 Klein editor takes up to 1 reference
+# image (reference_hard_limit bound as configuration; BFL documents up to 4). Applied after
+# vast-edit.yaml; compared with vast-arm-flux-ref-{2,3,4}.yaml (comparison group
+# `flux-reference-count`). Not a runtime profile. A limit above the committed 0 needs a live report
+# of the reference path: no kit step produces it, so identity and bleeding are judged by the user.
+editor:
+  local_services:
+    flux2-klein:
+      worker_max_frame_bytes: 268435456
+      reference_evaluation_enabled: true
+      reference_hard_limit: 1
+      reference_soft_limit: 1
+      max_total_reference_pixels: 1048576
+      max_pixels_per_reference: 1048576
+      reference_size_policy: one_size
+      flux_prompt_projections: [flux_correction_compact_v1, flux_reference_compact_v2]
+  openai_images_routes:
+    flux2-klein-images-edit:
+      prompt_projection: flux_reference_compact_v2
+      max_reference_images: 1
+      reference_max_pixels: 1048576
+      reference_size_policy: one_size
+      max_raw_reference_pixels: 16777216
+  services:
+    flux2-klein:
+      reference_evaluation_enabled: true

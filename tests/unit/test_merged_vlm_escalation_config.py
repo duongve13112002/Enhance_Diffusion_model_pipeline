@@ -22,6 +22,7 @@ from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.merged_vlm_service_doubles import (
@@ -247,6 +248,7 @@ def compose(root: Path, raw: dict[str, Any]) -> Any:
     paths(root)
     shutil.copytree(ROOT / "prompts", root / "prompts")
     raw["correction"] = None
+    without_partial_results(raw)
     loader, factory = DummySecretLoader(), FakeFactory(FakeClient())
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
     runtime = requirement_audit_runtime_from_settings(

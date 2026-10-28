@@ -1070,6 +1070,7 @@ def _replan_automatic_placement(
                 execution.placement_proposal
             ),
             placement_receipt=execution.qwen_live_receipt,
+            placement_answerers=execution.answerers,
             placement_prompt_sha256=hashlib.sha256(
                 (execution.prompt.system_text + "\0" + execution.prompt.user_text).encode()
             ).hexdigest(),

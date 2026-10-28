@@ -1,0 +1,9 @@
+# Vast experiment arm (R3 batch F; decision 289a, 290(1)): an instruction-capable editor places the
+# added object itself (no VLM placement boxes, no support mask); the VLM still reads the request and
+# verifies the result, and preservation outside the edit is checked only visually in this mode.
+# Applied after vast-edit.yaml; compared with vast-arm-add-boxes.yaml (comparison group
+# `add-placement-mode`). Not a runtime profile.
+correction:
+  review:
+    automatic_add:
+      placement_mode: editor_placed

@@ -1,0 +1,15 @@
+# Vast DINO service overlay (R3 batch F; decisions 455, 489; R-078, R-079): the identity-metric
+# service on the host's one GPU, loopback port 8098 (8092 is the knowledge service). Applied over
+# configs/services/dino-h200.example.yaml, whose two-GPU block it replaces by one GPU. The budgets are
+# a deployment choice for the 88 MB dinov2-small model (unmeasured; the watcher peak replaces them):
+# 4 GiB of VRAM and 8 GiB of RAM beside the VLM. The key file equals the flow client's
+# generation_pipeline.acceptance.dino.api_key_file. Not a runtime profile. A merge cannot drop the
+# example's GPU 1 budget key, so image_correction.vast_flow_profile sets
+# dino.resources.gpu_vram_budget_bytes to {0: 4294967296} (flow-profiles.json) after this merge.
+dino:
+  resources:
+    gpu_ids: [0]
+    ram_budget_bytes: 8589934592
+  api:
+    port: 8098
+    inbound_api_key_file: ./.secrets/dino-service.api-key

@@ -65,6 +65,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.conftest import _project_tmp_scope, _remove_project_tmp
+from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import copy_tracked_tree
 
 
@@ -149,6 +150,7 @@ def _resolved(project_root: Path):
     # registration); the committed dev profile is automatic, which refuses reviewed forks.
     review = payload["correction"]["review"]
     review["mode"] = "always_review"
+    without_partial_results(payload)
     review.pop("automatic_protected_evidence", None)
     review.pop("automatic_global_pass", None)
     review.pop("automatic_add", None)
