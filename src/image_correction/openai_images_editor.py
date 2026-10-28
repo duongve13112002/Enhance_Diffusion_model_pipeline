@@ -488,6 +488,12 @@ class OpenAIImagesEditConfig(BaseModel):
     reference_max_pixels: StrictInt | None
     # Decision 447: required, with no default; a value exactly where the cap is set.
     reference_size_policy: ReferenceSizePolicy | None
+    # Decision 349 (batch E1b): the settings' ``reference_long_side``; absent (None) the route
+    # refuses a reference above ``reference_max_pixels`` instead of shrinking it. Omitted from
+    # dumps while None, so a config without it keeps its bytes.
+    reference_long_side: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
     reference_max_aspect_error: StrictFloat
     # Decision 63: the largest raw reference admitted and decoded before that downscale;
     # set exactly where ``reference_max_pixels`` is.
@@ -627,6 +633,11 @@ class OpenAIImagesEditConfig(BaseModel):
             raise ValueError("reference pixel cap does not fit the Images Edit route")
         if (self.reference_size_policy is None) != (self.reference_max_pixels is None):
             raise ValueError("reference size policy does not fit the Images Edit route")
+        if self.reference_long_side is not None and (
+            self.reference_max_pixels is None
+            or self.reference_long_side < self.source_size_multiple
+        ):
+            raise ValueError("reference long side does not fit the Images Edit route")
         if (self.max_raw_reference_pixels is None) != (self.reference_max_pixels is None) or (
             self.max_raw_reference_pixels is not None
             and self.reference_max_pixels is not None

@@ -340,7 +340,13 @@ async def test_a_stage_artifact_write_on_an_ended_job_fails_the_stage_not_the_st
         resumes = 0
 
     with pytest.raises(StageFailureError) as ended:
-        await service._put_artifact(Run(), "candidate", 9, PNG, media_type="image/png")  # type: ignore[arg-type]
+        await service._put_artifact(
+            Run(),  # type: ignore[arg-type]
+            "candidate",
+            9,
+            PNG,
+            media_type="image/png",
+        )
     assert ended.value.code == "job_already_terminal"
     assert crashed.store.artifacts(crashed.job_id) == stored
     assert files_of(crashed.store, crashed.job_id) == files

@@ -73,6 +73,7 @@ from image_correction.generation_references import (
     GenerationRefillCandidate,
     KeywordStatus,
     Resolution,
+    VariantRequest,
     allocate_generation_references,
     build_generation_bundle,
 )
@@ -96,6 +97,7 @@ from image_correction.requirement_planner import (
     RequirementPlannerService,
 )
 from image_correction.route_a_evidence import RouteAPick
+from image_correction.variant_selection import VariantDecision
 
 # Protocol-bound: namespace of an enhanced-prompt requirement id inside one bundle request,
 # so the two ledgers' ids (both start at R1) can never collide in one request.
@@ -215,6 +217,8 @@ class GenerationRetrievalOutcome:
     route_a_refusal: str | None = None
     # Decision 477: the approved extras a verifier drop may be refilled with, in memory only.
     reserve: tuple[GenerationRefillCandidate, ...] = ()
+    # Decision 357: the variant choice per keyword id (empty while variant selection is off).
+    variants: Mapping[str, VariantDecision] = MappingProxyType({})
 
 
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
@@ -671,8 +675,11 @@ def retrieve_generation_references(
     cloud_route: bool,
     cancelled: Callable[[], bool] = lambda: False,
     picks: Sequence[RouteAPick] = (),
+    variants: VariantRequest | None = None,
 ) -> GenerationRetrievalOutcome:
     """Retrieve, allocate and freeze the references of one generation job.
+
+    ``variants`` (decision 357) makes the allocator send one variant per keyword.
 
     ``picks`` are the experimental route-A picks (R3-ROUTE-A-W2). They ride the one freeze
     as ``auto-bundle-request-v3`` keyword bindings. When the service refuses a binding with
@@ -727,6 +734,7 @@ def retrieve_generation_references(
             per_keyword_max_references=settings.per_keyword_max_references,
             cloud_route=cloud_route,
             horizon=horizon,
+            variants=variants,
         )
     except GenerationReferenceError:
         return _text_only(keyword_set, settings, job_id, failure=BUNDLE_INVALID)
@@ -760,6 +768,7 @@ def retrieve_generation_references(
         route_a_picks=tuple(by_keyword[key] for key in sorted(by_keyword)),
         route_a_refusal=route_a_refusal,
         reserve=allocation.reserve,
+        variants=allocation.variants,
     )
 
 

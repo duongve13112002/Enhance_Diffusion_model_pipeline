@@ -37,7 +37,7 @@ from image_correction.knowledge_auto_bundles import (
 )
 from image_correction.knowledge_contracts import FacetState, FacetValue, canonical_json_bytes
 from image_correction.reference_retrieval import RetrievalRecord
-from image_correction.references import ReferenceAsset
+from image_correction.references import ConceptKind, ReferenceAsset
 from tests.unit.test_knowledge_auto_bundles import (
     DENIED,
     NOW,
@@ -452,6 +452,61 @@ def test_a_keyword_without_a_concept_dumps_exactly_the_v2_form() -> None:
     )
     dumped = plain.model_dump(mode="json")
     assert "concept_id" not in dumped and "concept_pool_sha256" not in dumped
+
+
+def test_an_entry_without_a_variant_tag_keeps_its_digest_and_a_tag_moves_it() -> None:
+    record = _record("r1")
+    resolution = resolve_keyword(
+        NormalizedKeyword("req-1", "police", ()),
+        [_scored(record, raw=0.9)],
+        evidence=evidence_of(record),
+        policy=_selection(),
+        evaluated_at=NOW,
+        blob_verdict=_blob_ok,
+    )
+    assert all("variant_tag" not in item for item in resolution.model_dump(mode="json")["entries"])
+    tagged = replace_resolution(
+        resolution,
+        entries=[{**item, "variant_tag": "red"} for item in resolution.model_dump()["entries"]],
+    )
+    assert [item.variant_tag for item in tagged.entries] == ["red"] * len(tagged.entries)
+    assert bundle_of(tagged).bundle_sha256 != bundle_of(resolution).bundle_sha256
+    with pytest.raises(ValidationError):
+        replace_resolution(
+            resolution,
+            entries=[{**item, "variant_tag": ""} for item in resolution.model_dump()["entries"]],
+        )
+
+
+def test_an_entry_without_a_concept_kind_keeps_its_digest_and_a_kind_moves_it() -> None:
+    record = _record("r1")
+    resolution = resolve_keyword(
+        NormalizedKeyword("req-1", "police", ()),
+        [_scored(record, raw=0.9)],
+        evidence=evidence_of(record),
+        policy=_selection(),
+        evaluated_at=NOW,
+        blob_verdict=_blob_ok,
+    )
+    assert all("concept_kind" not in item for item in resolution.model_dump(mode="json")["entries"])
+    kinded = replace_resolution(
+        resolution,
+        entries=[
+            {**item, "concept_kind": "landmark"} for item in resolution.model_dump()["entries"]
+        ],
+    )
+    assert [item.concept_kind for item in kinded.entries] == [ConceptKind.LANDMARK] * len(
+        kinded.entries
+    )
+    assert bundle_of(kinded).bundle_sha256 != bundle_of(resolution).bundle_sha256
+    with pytest.raises(ValidationError):
+        replace_resolution(
+            resolution,
+            entries=[
+                {**item, "concept_kind": "not-a-kind"}
+                for item in resolution.model_dump()["entries"]
+            ],
+        )
 
 
 # The request wire.

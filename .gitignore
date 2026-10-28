@@ -13,11 +13,15 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+# Orchestrator state (decision 500); .agents/ORCHESTRATION.md stays tracked.
+.agents/registry.json
+.agents/log.md
 .coverage*
 htmlcov/
 .cache/
 .tmp/
 configs/evaluation/*.local.yaml
+configs/evaluation/*.local.json
 configs/preflight/*.local.yaml
 configs/hosts/*.local.yaml
 wheelhouse/

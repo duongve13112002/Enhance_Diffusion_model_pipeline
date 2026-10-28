@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -38,6 +39,10 @@ from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_pla
 from image_correction.reference_pass_execution import _sequential_add, run_reference_passes
 from image_correction.references import BindingDecision, BindingStrength
 from image_correction.support_assembly import ReferenceImageEvidence
+from image_correction.user_supplied_references import (
+    USER_REFERENCES_OVER_REFERENCE_LIMIT,
+    UserSuppliedReference,
+)
 from image_correction.verification_contracts import (
     VerificationPayload,
     VerificationProvenance,
@@ -190,6 +195,7 @@ class VisualDouble:
         self.requests: list[Any] = []
         self.errors: list[Any] = []
         self.whole_reference_ids: tuple[str, ...] = ()
+        self.whole_reference_scopes: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {}
         self.unknown, self.fail_whole = unknown, fail_whole
 
     def __call__(
@@ -214,6 +220,10 @@ class VisualDouble:
             self.whole_reference_ids = tuple(
                 item.reference_id for item in verification_reference_inputs
             )
+            self.whole_reference_scopes = {
+                item.reference_id: (item.requirement_ids, item.edit_ids)
+                for item in verification_reference_inputs
+            }
         candidate = final_candidate or result.candidate
         checks: list[Any] = []
         with Image.open(io.BytesIO(candidate.data)) as image:
@@ -556,6 +566,209 @@ def test_sequential_add_runs_one_object_pass_per_kind_and_verifies_the_whole(
     assert len(editor.requests) == len(result.multipass) == 2
     assert all(len(plan.edits) == 2 for plan in admissions)
     assert result.multipass_whole_verified and len(visual.calls) == 3
+
+
+def _with_user_references(count: int = 1, *, route: Any = None, required: bool = True) -> Any:
+    items = []
+    for index in range(count):
+        data = _png((7 + 10 * index, 8, 9))
+        items.append(
+            UserSuppliedReference(
+                sha256=hashlib.sha256(data).hexdigest(),
+                media_type="image/png",
+                subject="red coat",
+                data=data,
+                required=required,
+            )
+        )
+    return replace(route or _two_reference_route(), user_references=tuple(items))
+
+
+def _with_user_reference() -> Any:
+    return _with_user_references(1)
+
+
+def pass_reports(editor: Any) -> list[dict[str, Any]]:
+    return [
+        json.loads(row[3])
+        for row in editor.artifact_store.records
+        if row[1].value == "final_report" and b"multipass-pass-v1" in row[3]
+    ]
+
+
+def test_a_two_pass_edit_sends_the_user_reference_in_both_passes_first(
+    monkeypatch: Any,
+) -> None:
+    # Decision 506 (E1c C10): the job's user reference is bound to the whole job, so every pass
+    # sends it first; the plan references fill what is left of the route's reference cap.
+    support = _with_user_reference()
+    user_id = support.user_references[0].reference_id
+    result, editor, visual, *_ = execute(
+        monkeypatch, support_override=support, automatic_add=_automatic_add("sequential")
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert [[item.reference_id for item in request.references] for request in editor.requests] == [
+        [user_id, "ref1"],
+        [user_id, "ref2"],
+    ]
+    assert editor.requests[0].references[0].role.value == "illustration"
+    # The whole-request check sees the user reference once, then each plan reference.
+    assert visual.whole_reference_ids == (user_id, "ref1", "ref2")
+    assert result.multipass_whole_verified
+    documents = [item for item in pass_reports(editor) if item["phase"] in {"pass", "whole"}]
+    assert {item["phase"] for item in documents} == {"pass", "whole"}
+    assert all(item["user_reference_ids"] == [user_id] for item in documents)
+
+
+def test_the_whole_check_binds_a_shared_user_reference_to_every_pass_it_guided(
+    monkeypatch: Any,
+) -> None:
+    # Review 1 F2: the dedupe by reference id merges the requirement and edit ids of each pass
+    # (stable order) instead of keeping the last pass's; a plan reference keeps its one pass.
+    support = _with_user_reference()
+    user_id = support.user_references[0].reference_id
+    result, editor, visual, *_ = execute(
+        monkeypatch, support_override=support, automatic_add=_automatic_add("sequential")
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    first, second = (request.edits for request in editor.requests)
+    scopes = visual.whole_reference_scopes
+    assert scopes[user_id][0] == ("q1", "q2")
+    assert scopes[user_id][1] == (first[0].edit_id, second[0].edit_id)
+    assert scopes["ref1"][0] == ("q1",) and scopes["ref2"][0] == ("q2",)
+    assert result.multipass_whole_verified
+
+
+def test_merging_references_keeps_first_seen_order_and_a_lone_binding_unchanged() -> None:
+    from image_correction.reference_pass_execution import _merged_references
+
+    class Binding:
+        def __init__(self, reference_id: str, **ids: tuple[str, ...]) -> None:
+            self.reference_id = reference_id
+            self.requirement_ids = ids.get("requirement_ids", ())
+            self.edit_ids = ids.get("edit_ids", ())
+            self.region_ids = ids.get("region_ids", ())
+
+        def model_copy(self, *, update: dict[str, Any]) -> Binding:
+            copy = Binding(self.reference_id)
+            copy.__dict__.update(self.__dict__ | update)
+            return copy
+
+    a = Binding("a", requirement_ids=("q2", "q1"), edit_ids=("e1",), region_ids=("r1",))
+    b = Binding("b", requirement_ids=("q3",), edit_ids=("e2",))
+    again = Binding("a", requirement_ids=("q1", "q4"), edit_ids=("e2",), region_ids=("r1", "r2"))
+    merged = _merged_references(cast(Any, [a, b, again]))
+    assert [item.reference_id for item in merged] == ["a", "b"]
+    assert merged[0].requirement_ids == ("q2", "q1", "q4")
+    assert merged[0].edit_ids == ("e1", "e2") and merged[0].region_ids == ("r1", "r2")
+    assert merged[1] is b
+
+
+def test_the_user_reference_never_binds_to_a_requirement_in_a_pass(monkeypatch: Any) -> None:
+    support = _with_user_reference()
+    user_id = support.user_references[0].reference_id
+    result, editor, *_ = execute(
+        monkeypatch, support_override=support, automatic_add=_automatic_add("sequential")
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    for request in editor.requests:
+        assert user_id not in {value for edit in request.edits for value in edit.requirement_ids}
+        assert all(
+            edit.reference_ids[0] == user_id and edit.reference_ids.count(user_id) == 1
+            for edit in request.edits
+        )
+
+
+def test_user_references_that_fill_the_route_refuse_the_chain_labelled_before_any_call(
+    monkeypatch: Any,
+) -> None:
+    # Two user references on a one-reference route cannot share any pass with a plan reference.
+    route = _two_reference_route()
+    single = route.capabilities.model_copy(
+        update={"max_reference_images": 1, "reference_support": ReferenceSupport.SINGLE}
+    )
+    result, editor, *_ = execute(
+        monkeypatch,
+        support_override=_with_user_references(2, route=replace(route, capabilities=single)),
+        automatic_add=_automatic_add("sequential"),
+    )
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.reason_codes == (USER_REFERENCES_OVER_REFERENCE_LIMIT,)
+    assert not editor.requests
+
+
+def test_user_references_that_leave_no_slot_for_a_plan_reference_refuse_labelled(
+    monkeypatch: Any,
+) -> None:
+    # One user reference on a one-reference route fits, but no pass can add its plan reference.
+    route = _two_reference_route()
+    single = route.capabilities.model_copy(
+        update={"max_reference_images": 1, "reference_support": ReferenceSupport.SINGLE}
+    )
+    result, editor, *_ = execute(
+        monkeypatch,
+        support_override=_with_user_references(1, route=replace(route, capabilities=single)),
+        automatic_add=_automatic_add("sequential"),
+    )
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.reason_codes == ("multipass_route_has_no_reference_capacity",)
+    assert not editor.requests
+
+
+def test_an_editor_that_takes_no_references_refuses_the_chain_and_sends_none(
+    monkeypatch: Any,
+) -> None:
+    route = _two_reference_route()
+    none = route.capabilities.model_copy(
+        update={"max_reference_images": 0, "reference_support": ReferenceSupport.NONE}
+    )
+    result, editor, *_ = execute(
+        monkeypatch,
+        support_override=_with_user_references(1, route=replace(route, capabilities=none)),
+        automatic_add=_automatic_add("sequential"),
+    )
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.reason_codes == ("references_unsupported",)
+    assert not editor.requests
+
+
+def test_the_multi_pass_refusal_of_user_references_is_gone() -> None:
+    import pathlib
+
+    import image_correction
+    import image_correction.user_supplied_references as module
+
+    assert not hasattr(module, "USER_REFERENCES_WITH_PASSES_UNSUPPORTED")
+    root = pathlib.Path(image_correction.__file__).parent
+    assert not [
+        path.name
+        for path in root.glob("*.py")
+        if "user_references_with_reference_passes_unsupported" in path.read_text(encoding="utf-8")
+    ]
+
+
+def test_a_user_reference_that_fits_beside_the_plan_references_keeps_one_request(
+    monkeypatch: Any,
+) -> None:
+    # A three-slot route holds the user reference and both plan references in one request.
+    route = _two_reference_route()
+    three = route.capabilities.model_copy(update={"max_reference_images": 3})
+    result, editor, *_ = execute(
+        monkeypatch,
+        support_override=_with_user_references(1, route=replace(route, capabilities=three)),
+        allow_single=True,
+    )
+    assert result is None and not editor.requests
+
+
+def test_a_user_reference_that_takes_a_slot_the_plan_references_need_forces_passes(
+    monkeypatch: Any,
+) -> None:
+    # On the two-slot route the user reference leaves one slot, so the two plan references no
+    # longer fit one request and the chain runs (the single-pass path would refuse the limit).
+    result, editor, *_ = execute(monkeypatch, support_override=_with_user_reference())
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert len(editor.requests) == 2
 
 
 def test_sequential_add_refuses_a_plan_with_a_non_add_edit(monkeypatch: Any) -> None:

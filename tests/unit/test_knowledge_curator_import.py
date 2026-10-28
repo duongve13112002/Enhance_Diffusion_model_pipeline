@@ -1208,3 +1208,28 @@ def test_property_folder_import_only_produces_pending_drafts(concepts: list[str]
         if isinstance(record.payload, RightsPolicyPayload):
             permissions = record.payload.rights_policy.permissions
             assert permissions[RightsAction.SEND_TO_CLOUD] is RightsDecision.GRANTED
+
+
+def test_the_import_stamps_the_concept_kind_on_an_asset_only_when_the_profile_says_so(
+    project_root: Path, project_tmp: Path
+) -> None:
+    folder = _two_images(project_tmp / "src")
+
+    def asset_kinds(profile: CuratorImportProfile) -> set[Any]:
+        planned = _plan(profile, project_root, folder)
+        return {
+            record.payload.asset.concept_kind
+            for record in planned.records
+            if record.kind is KnowledgeRecordKind.ASSET
+        }
+
+    off = _profile_in(project_root, project_tmp)
+    assert off.stamp_asset_concept_kind is False
+    assert asset_kinds(off) == {None}
+    on = _profile_in(project_root, project_tmp, stamp_asset_concept_kind=True)
+    assert asset_kinds(on) == {on.concept_kind}
+    # Off keeps the stored asset bytes (no new key), so no stored digest moves by default.
+    planned = _plan(off, project_root, folder)
+    for record in planned.records:
+        if record.kind is KnowledgeRecordKind.ASSET:
+            assert "concept_kind" not in record.payload.asset.model_dump(mode="json")

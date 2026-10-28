@@ -104,7 +104,7 @@ powershell -File tools/agent-workflow/gemini-ws.ps1 -Worktree <wt> -Base <sha> -
 powershell -File tools/agent-workflow/gemini-launch.ps1 -Workspace <name> -PromptPath <file under root> -JobId <id> [-TimeoutMinutes 45] [-Conversation <uuid>]
 ```
 
-- `gemini-ws.ps1` builds `.tmp/agy-work/<name>` from a committed head with `git archive` (src, tests, configs, scripts: no ignored files, no `.secrets`) plus `notes/` (task file, `delta.diff`, `stat.txt`); it fails if the workspace exists.
+- `gemini-ws.ps1` builds `.tmp/agy-work/<name>` from a committed head with `git archive` (allowlisted directories `src`, `tests`, `configs`, `scripts`, `tools`, `docs`, `tasks`, `contracts`, `prompts`: no ignored files, no `.secrets`) plus `notes/` (task file, `delta.diff`, `stat.txt`); it fails if the workspace exists. `-Sanitize` rewrites `notes/*.md` so the runner path lint passes.
 - `gemini-launch.ps1` validates the prompt before calling `scripts/agy-runner/invoke-job.ps1`: no double quotes, exactly one line, workspace present, and no earlier result for the JobId. **A JobId is not reusable** (results are `.tmp/agy-work/_results/<id>.{json,done,stderr.txt}`); use a new id per job. `-Conversation` continues an earlier conversation (cache reuse).
 - Prompts name the exact workspace files and say: no web, URL or network tool, no subagents, run no commands, finish in one response. An empty `response` with `denied_actions` means a tool was denied; the status can still read SUCCESS.
 - Gemini changes are diffed by the PM before use. Failures from environment limits (for example Windows handle tests under the restricted account) are reported, never patched around.

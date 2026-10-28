@@ -146,6 +146,12 @@ def test_an_unknown_field_is_refused_inside_the_images_block() -> None:
 # ----------------------------------------------------------------------------- overrides
 # One row per profile value: a non-default value that validates and is read back from the block.
 
+
+def _long_over(s: GeminiVlmSettings) -> object:
+    tier = s.usd.prices_usd_per_mtok[MODEL].long_prompt
+    return tier.over_prompt_tokens  # type: ignore[union-attr]
+
+
 OVERRIDES: list[tuple[str, dict[str, Any], Callable[[GeminiVlmSettings], object], object]] = [
     ("enabled", {"enabled": False}, lambda s: s.enabled, False),
     (
@@ -305,7 +311,7 @@ OVERRIDES: list[tuple[str, dict[str, Any], Callable[[GeminiVlmSettings], object]
     (
         "usd.prices.long_prompt",
         {"usd.prices_usd_per_mtok": {MODEL: OTHER_PRICE}},
-        lambda s: s.usd.prices_usd_per_mtok[MODEL].long_prompt.over_prompt_tokens,  # type: ignore[union-attr]
+        _long_over,
         200_000,
     ),
     (

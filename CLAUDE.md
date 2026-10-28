@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.32. Updated: 2026-10-23.
+Documentation release: 0.33. Updated: 2026-10-29.
 AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to the other); update and validate both together. Apply parent-workspace instructions, reconciling, never overwriting another repository's rules. Keep sections 1-13 numbered. Provenance: [tasks/DECISIONS_INDEX.md](tasks/DECISIONS_INDEX.md); “(decision N)” names a rule's source.
 
 ## Non-negotiable gates
@@ -59,7 +59,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to t
 
 ## 7. Testing
 
-- Test all behaviour. Treat the agent environment as CPU-only unless hardware is detected and authorized (apart from the user's 8 GB GPU and the later H200).
+- Test all behaviour. Treat the agent environment as CPU-only unless hardware is detected and authorized (apart from the user's 8 GB GPU and the rented L40S).
 - Default suite: bounded CPU unit/contract/configuration/geometry/state/failure tests, tiny synthetic fixtures, labelled doubles (never reported as live inference); no large downloads, heavy inference, long training or paid calls.
 - **Targeted mutation testing** (decision 110): the implementer mutates only changed lines and fixed findings (about 3-10), replaying old mutants only if the target changed; the reviewer samples and adds at most 3 on the riskiest code. Each mutant runs focused tests only, at most 2 workers; unused replays are `not_run` with reason. Mutants never replace tracked regression tests.
 - If training is in scope, add a tiny CPU smoke-training test of the real loop; never add training just for this rule.
@@ -85,7 +85,7 @@ AGENTS.md and CLAUDE.md are complete, byte-identical copies (neither points to t
 ## 10. Project-specific correction requirements
 
 - **Scope:** implement [docs/architecture.md](docs/architecture.md) and [tasks/IMPLEMENTATION_PLAN.md](tasks/IMPLEMENTATION_PLAN.md); generation and editing are in scope (decisions 185, 188a, 200b): one image service per model exposing Images Generations and Images Edit; FLUX.2 matches Qwen-Image-2.1 (text-to-image, mask, reference, global edit). Requirements: [tasks/REQUIREMENTS.md](tasks/REQUIREMENTS.md); cite R-IDs in every brief, plan and report. Optional prompt enhancement by the configured VLM (decision 186): generation uses the enhanced prompt if one exists, else the plain one.
-- **Quality target (decision 344, replaces the leading-product bar of 185/186/191; thresholds: [REQUIREMENTS R-261](tasks/REQUIREMENTS.md)):** user intent first, measured on the pre-registered, user-judged requirement-experiment set plus the GPU-round set. The gate is H200 only (decision 430): 8 GB numbers (intent >= 70% etc.) are report-only. Intent met >= 90%, at most one false pass, automatic-judge agreement >= 85%, quality/preservation and cultural accuracy >= 80%, messy-input drop <= 10 points, zero reference text or watermark leaks, latency generation <= 30 s, edit <= 30 s, generate+edit flow <= 40 s in total, per-step hard limit 1 min (decisions 386, 461); generation, edit and generate+edit each meet the targets separately, at least 30 jobs per flow (decisions 459, 460). Nano Banana, GPT Image and Seedream are an optional reference, not a gate. The end state is fully automatic without per-job review; unverifiable results never pass. Prove shortfalls in writing (evidence, model/hardware/pipeline cause); never relax gates or pass to finish.
+- **Quality target (decision 344, replaces the leading-product bar of 185/186/191; thresholds: [REQUIREMENTS R-261](tasks/REQUIREMENTS.md)):** user intent first, measured on the pre-registered, user-judged requirement-experiment set plus the GPU-round set. The gate is the one L40S Vast run, at most 480 min all-in (decisions 505, 508; replace H200-only 430); every model with a verified pinned GGUF runs GGUF, the verified-safetensors exceptions are labelled (511); 8 GB numbers (intent >= 70% etc.) are report-only. Thresholds unchanged: intent met >= 90%, at most one false pass, automatic-judge agreement >= 85%, quality/preservation and cultural accuracy >= 80%, messy-input drop <= 10 points, zero reference text or watermark leaks, latency generation <= 30 s, edit <= 30 s, generate+edit flow <= 40 s in total, per-step hard limit 1 min (decisions 386, 461); generation, edit and generate+edit each meet the targets separately, at least 30 jobs per flow (decisions 459, 460). Nano Banana, GPT Image and Seedream are an optional reference, not a gate. The end state is fully automatic without per-job review; unverifiable results never pass. Prove shortfalls in writing (evidence, model/hardware/pipeline cause; an L40S latency shortfall is measured, never relaxed); never relax gates or pass to finish.
 - **VLM:** selectable by validated configuration (decision 185); Qwen3.5-2B GGUF with projector is the 8 GB default; external microservices need explicit HTTPS and an opaque project-local credential, never assume localhost. The only cloud VLM paths are the labelled, budgeted Claude Haiku 5.5 escalation (decision 236), the selectable, budgeted `claude` count-verification route (decision 316; never attests alone, 309) the Haiku primary arm below (decision 412) and the selectable, budgeted `gemini` route-A provider (decisions 454, 456, 475; off by default, never attests; every Gemini client via `gemini_client_pin`).
 - **Haiku primary VLM arm (decision 412):** the merged VLM call may use Haiku 5.5 only through the labelled example overlay: at most 60 calls (decisions 423, 482: a repair counts, SDK retries do not) in the one ledger window the decision is keyed on, pre-registered jobs, no local fallback, reported as its own arm and never as Qwen 2B evidence ([note](docs/note/R3-haiku-primary-arm.md)). The run-439 window is separate: 500 calls in total for the generation rerun, including the `reference_verify_primary` role (decisions 478, 491); the edit rerun, 446 and pc_r2 each need their own go with a call count.
 - **SAM 3** runs through Hugging Face Transformers `Sam3Model` and `Sam3Processor`, not the original repository API disguised as a Transformers backend.
@@ -127,3 +127,22 @@ Bind every implementer, reviewer and the PM.
 - **Fix-round cap (336):** a capped number of fix rounds, then one user question; definition and count: [PM_WORKFLOW_RULES](tasks/PM_WORKFLOW_RULES.md).
 
 **Implementation starts only after an explicit user command.** Requested discovery, research and documentation may proceed within their stated scope.
+
+<!-- ORCHESTRATION:START -->
+### Agent orchestration (orchestrator only; if you are an assigned agent, skip this block)
+- CURRENT MODE: DELEGATE
+  - DELEGATE (default): delegate to Claude/Codex/Antigravity agents following `.agents/ORCHESTRATION.md`.
+  - SOLO: the orchestrator does everything itself, creates no agent and delegates nothing.
+  - Only the user changes the mode. On a permanent change request, update the "CURRENT MODE" line in both CLAUDE.md and AGENTS.md.
+- In DELEGATE mode: before assigning work, read `.agents/ORCHESTRATION.md` and follow it. After a compaction, or when unsure of a rule, read it again.
+- Agent state: `.agents/registry.json`. Log: `.agents/log.md`.
+<!-- ORCHESTRATION:END -->
+
+<!-- AGENT-WORKER:START -->
+### When you are an assigned agent (dev or QA)
+- You may receive several consecutive tasks in one session. Each message starting with [NEW TASK], [QA FEEDBACK], [EVALUATE] or [RETEST] is a separate piece of work.
+- Work only within the current task's scope. Do not change earlier work unless the message asks (if you must, give the reason in the report).
+- Report in the format the assignment message asks for.
+- Never change your own model, effort or session configuration.
+- Never create sub-agents unless the assignment message asks for it.
+<!-- AGENT-WORKER:END -->

@@ -143,6 +143,36 @@ class GeminiGeneratorError(RuntimeError):
         self.reason, self.status, self.record = reason, status, record
 
 
+def cloud_rights_withhold_reason(
+    rights: AutoBundleRights, *, require_retention: bool, horizon: datetime
+) -> str | None:
+    """Why a knowledge asset with these frozen rights may not leave for a cloud destination, or
+    ``None``. The one decision for every cloud use of an asset's bytes: a retrieved reference
+    and a ``reference_as_canvas`` source (decision 352) alike."""
+
+    # Rebuild the frozen policy from the bundle's grants so the one shared decision
+    # function (``may_send_to_cloud``) judges it; an omitted grant stays denied.
+    policy = RightsPolicy(
+        policy_id=rights.policy_id,
+        version_id=rights.version_id,
+        permissions=dict.fromkeys(rights.granted_actions, RightsDecision.GRANTED),
+        expires_at=rights.expires_at,
+        cloud_retention_allowed=rights.cloud_retention_allowed,
+    )
+    if RightsAction.SEND_TO_CLOUD not in rights.granted_actions:
+        return "cloud_rights_not_granted"
+    # Transfer alone is not model-input use: the same right local generation requires.
+    # ``CREATE_DERIVATIVE`` is not part of the approved set (decision 240a).
+    if RightsAction.USE_AS_EDITOR_INPUT not in rights.granted_actions:
+        return "model_input_rights_not_granted"
+    if not may_send_to_cloud(policy, require_retention=require_retention):
+        return "cloud_retention_not_granted"
+    # ``AutoBundleRights`` only holds timezone-aware expiries (it refuses a naive one).
+    if rights.expires_at is not None and rights.expires_at <= horizon:
+        return "rights_expiring"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class GeminiReference:
     """One retrieved reference offered to the generator, with its frozen rights."""
@@ -343,28 +373,11 @@ class GeminiGenerator:
     def _withhold_reason(self, reference: GeminiReference, horizon: datetime) -> str | None:
         if self._settings.cloud_references != "rights_checked":
             return "cloud_references_forbidden"
-        rights = reference.rights
-        # Rebuild the frozen policy from the bundle's grants so the one shared decision
-        # function (``may_send_to_cloud``) judges it; an omitted grant stays denied.
-        policy = RightsPolicy(
-            policy_id=rights.policy_id,
-            version_id=rights.version_id,
-            permissions=dict.fromkeys(rights.granted_actions, RightsDecision.GRANTED),
-            expires_at=rights.expires_at,
-            cloud_retention_allowed=rights.cloud_retention_allowed,
+        return cloud_rights_withhold_reason(
+            reference.rights,
+            require_retention=self._settings.require_cloud_retention,
+            horizon=horizon,
         )
-        if RightsAction.SEND_TO_CLOUD not in rights.granted_actions:
-            return "cloud_rights_not_granted"
-        # Transfer alone is not model-input use: the same right local generation requires.
-        # ``CREATE_DERIVATIVE`` is not part of the approved set (decision 240a).
-        if RightsAction.USE_AS_EDITOR_INPUT not in rights.granted_actions:
-            return "model_input_rights_not_granted"
-        if not may_send_to_cloud(policy, require_retention=self._settings.require_cloud_retention):
-            return "cloud_retention_not_granted"
-        # ``AutoBundleRights`` only holds timezone-aware expiries (it refuses a naive one).
-        if rights.expires_at is not None and rights.expires_at <= horizon:
-            return "rights_expiring"
-        return None
 
     async def generate(
         self,

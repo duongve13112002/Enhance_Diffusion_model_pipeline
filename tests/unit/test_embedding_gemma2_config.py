@@ -44,6 +44,7 @@ from image_correction.knowledge_runtime import (
 )
 from image_correction.managed_embeddings import ManagedEmbeddingSettings
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.tracked_profiles import is_partial_overlay
 
 GEMMA_EXAMPLE = "configs/services/embedding-gemma2.example.yaml"
 KNOWLEDGE_EXAMPLE = "configs/services/knowledge.example.yaml"
@@ -483,6 +484,8 @@ def test_every_tracked_profile_declares_its_embedding_family(project_root: Path)
     ).splitlines()
     families: dict[str, object] = {}
     for name in profiles:
+        if is_partial_overlay(name):
+            continue
         raw = yaml.safe_load((project_root / name).read_text(encoding="utf-8"))
         knowledge = raw.get("knowledge") if isinstance(raw, dict) else None
         if isinstance(knowledge, dict) and isinstance(knowledge.get("embedding"), dict):

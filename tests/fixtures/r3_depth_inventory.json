@@ -341,6 +341,16 @@
   },
   {
     "file": "candidate_coordinator.py",
+    "function": "_placement_verification",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._store.read_artifact(record.payload_artifact_id), object_pairs_hook=_reject_duplicate_keys, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored placement-evidence artifact read stays behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing and _reject_duplicate_keys rejects duplicate keys before the placement verification is inspected."
+  },
+  {
+    "file": "candidate_coordinator.py",
     "function": "_has_durable_composite_integrity",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -931,6 +941,16 @@
     "reason": "Final-report artifacts of the correction job store, read by the R3-E2E edit driver adapter: bytes re-hashed and size-capped by the store's read_artifact; only the stage_timings list is copied (finite seconds only) and a read or parse error records the report as unreadable, never a pass input."
   },
   {
+    "file": "edit_source_approval.py",
+    "function": "parse_source_approval",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_reject_duplicates, parse_constant=_reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Operator-supplied source-approval file for the R3 end-to-end driver (decision 485): bytes capped by MAX_APPROVAL_BYTES before the parse, then parsed at the stored-artifact ceiling MAX_STORED_JSON_DEPTH with duplicate keys and non-finite constants refused; a too-deep document is approval_not_json."
+  },
+  {
     "file": "editor_client.py",
     "function": "_parse_object",
     "parser": "loads_bounded",
@@ -1261,6 +1281,26 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "followup_edit_plan.py",
+    "function": "parse_followup_plan",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_reject_duplicates, parse_constant=_reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Operator-supplied follow-up edit plan for the R3 end-to-end driver (decision 460): bytes capped by MAX_PLAN_BYTES before the parse, then parsed at the stored-artifact ceiling MAX_STORED_JSON_DEPTH with duplicate keys and non-finite constants refused; a too-deep document is followup_not_json."
+  },
+  {
+    "file": "followup_edit_plan.py",
+    "function": "_bounded_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Generation record written by the R3 end-to-end driver: read with a capped read (MAX_RECORD_BYTES) and parsed at the stored-artifact ceiling MAX_STORED_JSON_DEPTH; a too-deep document is generation_record_not_json."
   },
   {
     "file": "gemini_editor.py",
@@ -1668,6 +1708,26 @@
     "reason": "decode_string_token asserts the token begins with a quote before raw_decode; containers cannot enter."
   },
   {
+    "file": "judging_report.py",
+    "function": "_json",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "judging_report.py",
+    "function": "build_report",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
     "file": "knowledge_api.py",
     "function": "validate",
     "parser": "validate_json_bounded",
@@ -1920,7 +1980,7 @@
   },
   {
     "file": "method_comparison.py",
-    "function": "_read_document",
+    "function": "_parse_document",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)",
@@ -2082,6 +2142,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "placement_verification.py",
+    "function": "stored_placer_identities",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(planning_bytes, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Stored planning artifact read stays behind the store artifact boundary; MAX_STORED_JSON_DEPTH bounds parsing and the unique object-pairs hook rejects duplicate keys before the placer identities are read."
   },
   {
     "file": "preservation_calibration.py",
@@ -2812,6 +2882,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "round_agreement.py",
+    "function": "parse_requirements",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_reject_duplicates, parse_constant=_reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Operator-written requirements file for the R3 round-agreement report (decisions 483, 484): bytes capped by MAX_REQUIREMENTS_BYTES before the parse, then parsed at the stored-artifact ceiling MAX_STORED_JSON_DEPTH with duplicate keys and non-finite constants refused; a too-deep document is requirements_not_json."
+  },
+  {
     "file": "runtime_pins.py",
     "function": "verify_vcs_distribution",
     "parser": "loads_bounded",
@@ -2932,6 +3012,36 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "user_supplied_references.py",
+    "function": "declared_user_references",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(subjects, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Subject list this module wrote into the job metadata: the string length is capped by the digest count times the longest escaped subject (_SUBJECT_JSON_CHARACTERS) before the parse, then parsed at the stored-artifact ceiling MAX_STORED_JSON_DEPTH; any failure refuses the set."
+  },
+  {
+    "file": "user_supplied_references.py",
+    "function": "stored_unsent_reason",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(stored, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Two-key disposition record the service stored for the job: capped by MAX_DISPOSITION_BYTES before the parse, then parsed at the stored-artifact ceiling MAX_STORED_JSON_DEPTH; an unreadable, oversize or too-deep record reads as its own reason, never as sent."
+  },
+  {
+    "file": "vast_flow_profile.py",
+    "function": "_loads_bounded",
+    "parser": "json.loads",
+    "ordinal": 1,
+    "call": "json.loads(text, **kwargs)",
+    "bounded": false,
+    "class": "SCANNER-PARSER",
+    "reason": "Single leaf parser of the Vast flow tool, which the host's python3 runs before the venv exists (json_depth uses 3.12 syntax): it takes the exact text just guarded by the stdlib _nesting_exceeds of vast_host against MAX_JSON_DEPTH (64). load_spec caps bytes by MAX_SPEC_BYTES and passes the duplicate-key hook; _read_json_file caps bytes by MAX_JSON_FILE_BYTES; a refusal is an OSError or ValueError the callers map to a FlowProfileError."
+  },
+  {
     "file": "vast_host.py",
     "function": "_loads_guarded",
     "parser": "json.loads",
@@ -2940,6 +3050,16 @@
     "bounded": false,
     "class": "SCANNER-PARSER",
     "reason": "Leaf parser of the stdlib-only Vast host helper; it takes the exact text just guarded by _nesting_exceeds, because the bare rental host cannot import the project json_depth module."
+  },
+  {
+    "file": "vast_host.py",
+    "function": "parse_json_reply",
+    "parser": "json.JSONDecoder.raw_decode",
+    "ordinal": 1,
+    "call": "json.JSONDecoder().raw_decode(tail)",
+    "bounded": false,
+    "class": "SCANNER-PARSER",
+    "reason": "Tolerant reader of one model reply on the stdlib-only Vast host helper: the tail from the first brace is checked by _nesting_exceeds against MAX_JSON_DEPTH just before raw_decode takes that exact text, and the value is kept only when it is an object."
   },
   {
     "file": "vast_remote_session.py",

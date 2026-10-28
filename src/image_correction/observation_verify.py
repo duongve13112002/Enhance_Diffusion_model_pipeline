@@ -100,8 +100,19 @@ _NEGATIVE_ANSWERS: dict[str, RequirementStatus] = {
 }
 
 
-def _answers_for(kind: RequirementKind) -> Mapping[str, RequirementStatus]:
-    return _NEGATIVE_ANSWERS if kind is RequirementKind.NEGATIVE else _REQUIREMENT_ANSWERS
+# T-PLACE-NA: offered only on a row whose ledger kind the profile lists, flagged or not, so the
+# offer tells the verifier nothing about the placing model's own judgement.
+NOT_APPLICABLE_ANSWER = "not applicable - nothing an image can show"
+
+
+def _answers_for(kind: RequirementKind, offered: bool = False) -> Mapping[str, RequirementStatus]:
+    if kind is RequirementKind.NEGATIVE:
+        if offered:
+            raise ObservationVerifyError("not_applicable is never offered on a negative row")
+        return _NEGATIVE_ANSWERS
+    if offered:
+        return {**_REQUIREMENT_ANSWERS, NOT_APPLICABLE_ANSWER: RequirementStatus.NOT_APPLICABLE}
+    return _REQUIREMENT_ANSWERS
 
 
 _PRESERVATION_ANSWERS: dict[str, PreservationStatus] = {
@@ -163,6 +174,12 @@ SOURCE_COUNT_SYSTEM_TEXT = (
     "Every rN item that has a source_counted field asks for a change against SOURCE. Before "
     "counted, write source_counted (how many of the counted things SOURCE shows, counted one "
     'by one, or "unknown" when you cannot count them).'
+)
+NOT_APPLICABLE_SYSTEM_TEXT = (
+    "An rN item whose answers include "
+    f'"{NOT_APPLICABLE_ANSWER}" may use it only when the requirement describes nothing '
+    "that CANDIDATE could visibly show, such as a feeling or an intention; a requirement "
+    "about how something looks, its color, count or position must be answered from the image."
 )
 GEN_COUNT_SYSTEM_TEXT = (
     "Every rN item that has a counted field is a number requirement. Before answering it, "
@@ -301,6 +318,7 @@ def verification_schema(
     require_global_structure: bool = False,
     generation: bool = False,
     sources: frozenset[int] = frozenset(),
+    offered: frozenset[int] = frozenset(),
 ) -> dict[str, Any]:
     """Return the grammar-ready schema.
 
@@ -308,11 +326,13 @@ def verification_schema(
     inapplicable requirements are not asked and are recorded as not applicable. An
     applicable COUNT item also reads the count (``generation`` drops the SOURCE form). A
     row index in ``sources`` (edit only) is a count item that also reads the SOURCE count.
+    A row index in ``offered`` (edit only) also offers the ``not_applicable`` answer.
     """
 
     if not requirements:
         raise ObservationVerifyError("verification requires at least one requirement")
     _check_sources(requirements, sources, generation=generation)
+    _check_offered(requirements, offered, sources, generation=generation)
     properties: dict[str, Any] = {}
     for index, (text, applicable, kind) in enumerate(requirements):
         if applicable and index in sources:
@@ -320,7 +340,7 @@ def verification_schema(
         elif applicable and kind is RequirementKind.COUNT:
             properties[_requirement_key(index)] = _count_item(text, generation=generation)
         elif applicable:
-            properties[_requirement_key(index)] = _item(text, _answers_for(kind))
+            properties[_requirement_key(index)] = _item(text, _answers_for(kind, index in offered))
     for index, text in enumerate(preservation_goals):
         properties[_preservation_key(index)] = _item(
             _preservation_label(text), _PRESERVATION_ANSWERS
@@ -368,6 +388,29 @@ def _check_sources(
         )
     ):
         raise ObservationVerifyError("a SOURCE count belongs to a non-negative edit row")
+
+
+def _check_offered(
+    requirements: tuple[tuple[str, bool, RequirementKind], ...],
+    offered: frozenset[int],
+    sources: frozenset[int],
+    *,
+    generation: bool,
+) -> None:
+    """A ``not_applicable`` offer is an edit-only offer on an applicable, plain, known row."""
+
+    if offered and (
+        generation
+        or any(
+            type(index) is not int
+            or not 0 <= index < len(requirements)
+            or not requirements[index][1]
+            or requirements[index][2] in (RequirementKind.NEGATIVE, RequirementKind.COUNT)
+            or index in sources
+            for index in offered
+        )
+    ):
+        raise ObservationVerifyError("a not_applicable offer belongs to an applicable plain row")
 
 
 def render_verification_user_text(
@@ -534,6 +577,8 @@ def assemble_verification_payload(
     count_sources: frozenset[str] = frozenset(),
     count_merged_changes: Mapping[str, int] | None = None,
     count_source_references: Mapping[str, int] | None = None,
+    offered_ids: frozenset[str] = frozenset(),
+    placer_not_applicable_ids: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Map one reply to the ``VerificationPayload`` wire shape.
 
@@ -551,11 +596,19 @@ def assemble_verification_payload(
     names, per such relative COUNT item, the independent SAM count M of its entity; the
     item stays satisfied only when the reading already passed M + k and its SOURCE count
     equals that M, at least one (``cross_check_attests``).
+    ``offered_ids`` names the rows whose reply may answer ``not_applicable``; that answer
+    stands only on a row in ``placer_not_applicable_ids`` (the frozen open rows), and on any
+    other offered row it is read as unverifiable, so it can never pass.
     """
 
     sources = frozenset(index for index, row in enumerate(requirements) if row[0] in count_sources)
     if len(sources) != len(count_sources):
         raise ObservationVerifyError("a SOURCE count names an unknown requirement")
+    offered = frozenset(index for index, row in enumerate(requirements) if row[0] in offered_ids)
+    if len(offered) != len(offered_ids) or not placer_not_applicable_ids <= {
+        row[0] for row in requirements
+    }:
+        raise ObservationVerifyError("a not_applicable offer names an unknown requirement")
     merged_changes = dict(count_merged_changes or {})
     if not merged_changes.keys() <= count_sources:
         raise ObservationVerifyError("a merged change names a requirement without SOURCE count")
@@ -572,6 +625,7 @@ def assemble_verification_payload(
         tuple(text for _, text, _ in preservation_goals),
         generation=generation,
         sources=sources,
+        offered=offered,
     )
     count_texts = count_texts or {}
     count_entities = count_entities or {}
@@ -630,16 +684,23 @@ def assemble_verification_payload(
                 payload,
                 _requirement_key(index),
                 text,
-                _answers_for(kind),
+                _answers_for(kind, index in offered),
                 canonical_restatement=canonical_restatement,
             )
+            if (
+                status is RequirementStatus.NOT_APPLICABLE
+                and requirement_id not in placer_not_applicable_ids
+            ):
+                # Not blind to the placer, so an answer on a row the placer did not leave open
+                # is never read as an exemption.
+                status = RequirementStatus.UNVERIFIABLE
         check.update(status=status.value, evidence=evidence)
         checks.append(check)
         if status is not RequirementStatus.SATISFIED:
             complete = False
             if status is RequirementStatus.UNVERIFIABLE:
                 uncertainties.append(unverified_check_uncertainty("requirement", requirement_id))
-            elif mandatory:
+            elif mandatory and status is not RequirementStatus.NOT_APPLICABLE:
                 blocking = True
     preservation_checks: list[dict[str, Any]] = []
     for index, (preservation_id, text, mandatory) in enumerate(preservation_goals):

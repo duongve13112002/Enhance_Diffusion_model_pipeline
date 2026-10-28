@@ -20,6 +20,7 @@ from pydantic import (
     Field,
     PrivateAttr,
     SkipValidation,
+    StrictBool,
     StrictBytes,
     StrictFloat,
     field_validator,
@@ -261,6 +262,12 @@ class CorrectionPipelineInput(PipelineModel):
     auto_reference_assignments: tuple[AutoEditAssignment, ...] = Field(
         default=(), max_length=512, exclude_if=lambda value: not value
     )
+    # E1c (decision 497): the job's user-supplied reference ids, in send order. Each is carried
+    # by every kept edit ahead of its reviewed and automatic ids; omitted from dumps when the
+    # job has none, so a job without them keeps its bytes and digest.
+    user_reference_ids: tuple[RegistryId, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
     # B4a (decisions 375-378, 384): the reviewed edits whose own support lies wholly outside
     # the user mask, and the requirements only they served. The edit request omits both; the
     # requirements stay in ``requirements`` so the result gate cannot pass without them.
@@ -270,6 +277,10 @@ class CorrectionPipelineInput(PipelineModel):
     dropped_requirement_ids: tuple[RegistryId, ...] = Field(
         default=(), max_length=512, exclude_if=lambda value: not value
     )
+    # Decision 502 (T-PLACE-NA): the job is an automatic boxes placement, minted by the
+    # registry (``RegistryResolvedPlacement.automatic``). The only frozen state in which a
+    # placer-not_applicable row may stay open. Off the wire when False.
+    automatic_placement: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("deadline_monotonic")
     @classmethod
@@ -298,11 +309,22 @@ class CorrectionPipelineInput(PipelineModel):
         if set(requirement_ids) != plan_requirement_ids:
             raise ValueError("pipeline requirements must match the complete reviewed plan")
         plan_requirement_by_id = {item.id: item for item in self.reviewed_plan.plan.requirements}
+        # T-PLACE-NA: a plan-not_applicable row may stay open (applicable, flagged) only in an
+        # automatic boxes placement job; any other job freezes applicability exactly as planned.
         if any(
             item.applicable
             != (
                 plan_requirement_by_id[item.requirement_id].status
                 is not RequirementStatus.NOT_APPLICABLE
+                or item.placer_not_applicable
+            )
+            or (
+                item.placer_not_applicable
+                and (
+                    not self.automatic_placement
+                    or plan_requirement_by_id[item.requirement_id].status
+                    is not RequirementStatus.NOT_APPLICABLE
+                )
             )
             for item in self.requirements
         ):
@@ -678,7 +700,7 @@ class CorrectionPipelineResult(PipelineModel):
                         (item.reference_id, item.sha256)
                         for item in checked.multipass_verification_reference_inputs
                     )
-                    != tuple(original_reference_hashes)
+                    != tuple(dict(original_reference_hashes).items())
                     for checked in self.multipass_final_verifications
                 )
             ):
@@ -1003,6 +1025,7 @@ class VisualVerifier(Protocol):
         verification_region_inputs: tuple[RegionBinding, ...] | None = None,
         deadline_monotonic: float | None = None,
         withheld_requirement_ids: tuple[str, ...] = (),
+        placer_not_applicable_ids: frozenset[str] = frozenset(),
     ) -> VerificationReport | None: ...
 
 
@@ -2529,6 +2552,7 @@ def _validate_reason_codes(values: object) -> tuple[RegistryId, ...]:
 
 class _WithheldKwargs(TypedDict, total=False):
     withheld_requirement_ids: tuple[str, ...]
+    placer_not_applicable_ids: frozenset[str]
 
 
 def _withheld_kwargs(work: CorrectionPipelineInput) -> _WithheldKwargs:
@@ -2537,9 +2561,17 @@ def _withheld_kwargs(work: CorrectionPipelineInput) -> _WithheldKwargs:
     Empty when nothing was dropped, so a verifier that predates the scope is called as before.
     """
 
-    if not work.dropped_requirement_ids:
-        return {}
-    return {"withheld_requirement_ids": work.dropped_requirement_ids}
+    values: _WithheldKwargs = {}
+    if work.dropped_requirement_ids:
+        values["withheld_requirement_ids"] = work.dropped_requirement_ids
+    # T-PLACE-NA: the rows the placer left open, so the verifier can offer its own
+    # not_applicable answer; absent (and the verifier called as before) otherwise.
+    open_ids = frozenset(
+        item.requirement_id for item in work.requirements if item.placer_not_applicable
+    )
+    if open_ids:
+        values["placer_not_applicable_ids"] = open_ids
+    return values
 
 
 def _pending_requirement_ids(work: CorrectionPipelineInput) -> frozenset[str]:
@@ -2607,7 +2639,11 @@ def _request_binding_problem(
             or item.reference_ids
             != tuple(
                 value
-                for value in (*planned.reference_ids, *assigned.get(item.edit_id, ()))
+                for value in (
+                    *work.user_reference_ids,
+                    *planned.reference_ids,
+                    *assigned.get(item.edit_id, ()),
+                )
                 if execution is None or value in execution.scope.reference_ids
             )
             or item.change_instruction != planned.change_instruction

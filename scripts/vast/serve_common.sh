@@ -34,7 +34,10 @@
 #   SV_DYNAMIC_PREFIX flag prefix that the help does not list (dynamic flags), may be empty
 #   SV_LABELS        key=value labels for the record (array, may be empty)
 #   SV_EDIT_IMAGE    source image of the edit probe, relative to the project root
-#   SV_PROBE         1 to run the generation and the edit probe
+#   SV_PROBE         1 to run the probes of SV_PROBE_KIND
+#   SV_PROBE_KIND    images (default: generation and edit probe), vlm (decision 408 call-and-parse
+#                    check of a chat endpoint) or vlm-image (the same plus one image request; an
+#                    image the server does not see is recorded as image_seen=false, not a failure)
 # Option (b) hold mode (a rented host driven from a local orchestrator through an SSH tunnel):
 #   SV_HOLD          1 to keep the verified service up after the probes until a stop file
 #                    appears, the server or proxy dies, or the hold deadline passes
@@ -247,7 +250,9 @@ vram_cap_check() {
 serve_lifecycle() {
   local py stamp out_rel out timeout cap peak=0 code=0 released="false" item cap_check
   local health="failed" bind="not_run" auth="not_run" gen="not_run" edit="not_run"
+  local probe_kind="${SV_PROBE_KIND:-images}" image_seen="not_run" gen_name="probe_generation"
   local -a checks=() labels=() packages=() flag_words=() required=()
+  if [ "${probe_kind}" != images ]; then gen_name="probe_call_parse"; fi
   py="$(venv_python)"
   stamp="$(date -u +%Y%m%d-%H%M%S)"
   out_rel="runs/vast/${stamp}-${SV_RUNTIME}"
@@ -351,7 +356,18 @@ serve_lifecycle() {
   else
     log "${SV_RUNTIME} was not healthy within ${timeout}s; see ${out_rel}/server.log"
   fi
-  if [ "${SV_PROBE}" = "1" ] && [ "${auth}" = "ok" ]; then
+  if [ "${SV_PROBE}" = "1" ] && [ "${auth}" = "ok" ] && [ "${probe_kind}" != images ]; then
+    gen="failed"
+    local -a vlm_probe_args=()
+    if [ "${probe_kind}" = vlm-image ]; then vlm_probe_args+=(--image); fi
+    if vast_host_cmd probe-vlm --project-root "${ROOT}" --host-profile "${HOST_PROFILE}"       --base-url "http://127.0.0.1:${SV_PORT}" --model "${SV_MODEL_NAME}"       --api-key-file "${SV_KEY_REL}" --output-dir "${out_rel}/probe" "${vlm_probe_args[@]}"; then
+      gen="ok"
+    fi
+    if [ "${probe_kind}" = vlm-image ]; then
+      image_seen="$(vast_host_capture json-get --project-root "${ROOT}" --file "${out_rel}/probe/probe-vlm.json"         image_probe.image_seen 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+      case "${image_seen}" in true|false) ;; *) image_seen="unknown" ;; esac
+    fi
+  elif [ "${SV_PROBE}" = "1" ] && [ "${auth}" = "ok" ]; then
     gen="failed"
     if vast_host_cmd probe-images --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" \
       --base-url "http://127.0.0.1:${SV_PORT}" --model "${SV_MODEL_NAME}" \
@@ -367,7 +383,7 @@ serve_lifecycle() {
   fi
 
   if [ "${SV_HOLD:-0}" = "1" ] && [ "${auth}" = "ok" ] \
-    && { [ "${SV_PROBE}" != "1" ] || { [ "${gen}" = ok ] && [ "${edit}" = ok ]; }; }; then
+    && { [ "${SV_PROBE}" != "1" ] || { [ "${gen}" = ok ] && { [ "${edit}" = ok ] || [ "${probe_kind}" != images ]; }; }; }; then
     lc_hold ".tmp/vast/hold/${SV_RUNTIME}.stop"
     case "${HOLD_REASON}" in
       stop_file|deadline|dry_run) ;;
@@ -390,8 +406,9 @@ serve_lifecycle() {
   fi
 
   checks=(--check "server_health=${health}" --check "loopback_bind=${bind}" --check "auth_enforced=${auth}"
-    --check "probe_generation=${gen}" --check "probe_edit=${edit}" --check "vram_cap=${cap_check}"
+    --check "${gen_name}=${gen}" --check "probe_edit=${edit}" --check "vram_cap=${cap_check}"
     --check "gpu_released=$([ "${released}" = true ] && printf ok || printf failed)")
+  if [ "${probe_kind}" = vlm-image ]; then labels+=(--label "image_seen=${image_seen}"); fi
   for item in "${SV_LABELS[@]}"; do labels+=(--label "${item}"); done
   for item in ${SV_PACKAGES}; do packages+=(--package "${item}"); done
   flag_words=("${SV_CMD[@]}")
@@ -406,7 +423,7 @@ serve_lifecycle() {
     || [ "${cap_check}" != ok ]; then
     code=3
   fi
-  if [ "${SV_PROBE}" = "1" ] && { [ "${gen}" != ok ] || [ "${edit}" != ok ]; }; then code=3; fi
+  if [ "${SV_PROBE}" = "1" ] && { [ "${gen}" != ok ] || { [ "${edit}" != ok ] && [ "${probe_kind}" = images ]; }; }; then code=3; fi
   case "${HOLD_REASON}" in
     not_held|stop_file|deadline|dry_run) ;;
     *) code=3 ;;

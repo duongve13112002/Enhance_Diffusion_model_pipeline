@@ -45,6 +45,7 @@ from image_correction.editor_contracts import MaskTransport, ReferenceSupport
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.observation_audit import assemble_audit_plan
 from image_correction.support_assembly import ReferenceImageEvidence, effective_reference_ids
+from image_correction.user_supplied_references import USER_REFERENCES_OVER_REFERENCE_LIMIT
 from tests.support.frozen_clock import freeze_monotonic
 from tests.unit.test_count_removal_support import mixed_count_request
 from tests.unit.test_edit_batching import examples
@@ -62,7 +63,9 @@ from tests.unit.test_reference_pass_execution import (
     EditorDouble,
     VisualDouble,
     _two_reference_route,
+    _with_user_references,
     execute,
+    pass_reports,
     support_request,
 )
 from tests.unit.test_support_assembly import PROMPT, SOURCE, SOURCE_SHA, _mask, _png
@@ -653,6 +656,80 @@ def test_a_round_re_edits_only_the_failed_edit_of_its_pass(monkeypatch: Any) -> 
     first = result.multipass[0].final_candidate.descriptor.sha256
     assert editor.requests[1].source.descriptor.sha256 == first
     assert len(result.multipass) == 3 and result.chained_support == "whole"
+
+
+def test_a_batched_chain_sends_the_user_references_first_in_every_pass(monkeypatch: Any) -> None:
+    # Decision 506 (E1c C10): maximum 1 edit per request gives two passes, each holding the
+    # user reference beside its own plan reference within the two-slot route.
+    support = _with_user_references(1, route=independent_request(references=2))
+    user_id = support.user_references[0].reference_id
+    result, editor, visual, *_ = execute(
+        monkeypatch,
+        support_override=support,
+        edit_batching=batching(maximum=1),
+        visual=BoxVisual(),
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert [[item.edit_id for item in request.edits] for request in editor.requests] == [
+        ["ed1"],
+        ["ed2"],
+    ]
+    assert [[item.reference_id for item in request.references] for request in editor.requests] == [
+        [user_id, "ref1"],
+        [user_id, "ref2"],
+    ]
+    assert result.chained_support == "whole" and result.multipass_whole_verified
+    assert visual.whole_reference_ids == (user_id, "ref1", "ref2")
+    documents = [item for item in pass_reports(editor) if item["phase"] in {"pass", "whole"}]
+    assert documents and all(item["user_reference_ids"] == [user_id] for item in documents)
+    # The partition digest is the plan's own: the user set is bound by the job's request digest.
+    digests = {item["edit_batch_partition_sha256"] for item in documents}
+    assert len(digests) == 1
+
+
+def test_a_batched_round_re_edit_keeps_the_user_references(monkeypatch: Any) -> None:
+    support = _with_user_references(1, route=independent_request(objects=3, references=3))
+    user_id = support.user_references[0].reference_id
+    result, editor, *_ = execute(
+        monkeypatch,
+        support_override=support,
+        edit_batching=batching(maximum=2),
+        editor=BoxEditor(skip_first=frozenset({"ed2"})),
+        visual=BoxVisual(),
+        edit_rounds=2,
+    )
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS, result.reason_codes
+    assert [[item.edit_id for item in request.edits] for request in editor.requests] == [
+        ["ed1", "ed2"],
+        ["ed2"],
+        ["ed3"],
+    ]
+    # The narrowed round scope keeps the user reference first, then its own plan reference.
+    assert [[item.reference_id for item in request.references] for request in editor.requests] == [
+        [user_id, "ref1", "ref2"],
+        [user_id, "ref2"],
+        [user_id, "ref3"],
+    ]
+
+
+def test_a_batched_chain_whose_pass_cannot_hold_the_user_references_is_refused_labelled(
+    monkeypatch: Any,
+) -> None:
+    # A one-slot route holds one user reference but no plan reference beside it.
+    support = _with_user_references(1, route=independent_request(references=1))
+    result, editor, *_ = execute(
+        monkeypatch, support_override=support, edit_batching=batching(maximum=1)
+    )
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.reason_codes == ("edit_batch_reference_limit_exceeded",)
+    assert not editor.requests
+    # Two user references exceed the one-slot route outright.
+    two = _with_user_references(2, route=independent_request(references=1))
+    result, editor, *_ = execute(
+        monkeypatch, support_override=two, edit_batching=batching(maximum=1)
+    )
+    assert result.reason_codes == (USER_REFERENCES_OVER_REFERENCE_LIMIT,)
+    assert not editor.requests
 
 
 def test_a_kept_requirement_changed_inside_the_pass_support_stops_the_chain(

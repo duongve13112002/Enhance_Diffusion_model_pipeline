@@ -3,9 +3,12 @@ profile: linux_h200_qwen
 verification:
   provider_id: local
   attesting_providers: [local]
-  model_id: qwen35-2b
+  model_id: qwen38-27b
   protocol: observation_first_v1
   timeout_seconds: 120.0
+  # Decisions 218, 483: one 27B model plans and verifies (relation same_model). The user accepted
+  # trust_all; every report keeps the same_model label. If the judge-vs-user agreement is below
+  # the R-261 target (85%), the next step is a verifier from a different model (not built).
   independence_scope: trust_all
 service_profile: null
 scaling:
@@ -46,22 +49,24 @@ vision:
   tls_ca_bundle_file: null
   allow_remote_endpoint: false
   service_api_key_file: null
-  model_alias: qwen35-2b
+  model_alias: qwen38-27b
   required_weight_format: gguf
   required_quantization_bits: 2
   quantization_variant: UD-Q2_K_XL
   # R2 WP12-A2 decisions 31-33: llama.cpp serves the GGUF identity, so no server
   # weight quantization applies (``fp8`` is valid only for vLLM and SGLang).
   weight_quantization: null
-  artifact_repository: unsloth/Qwen3.5-2B-GGUF
-  artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
-  gguf_filename: Qwen3.5-2B-UD-Q2_K_XL.gguf
-  gguf_sha256: dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb
+  # Decision 218: Qwen3.8-27B UD-Q2_K_XL with its F16 projector; commit, sizes and hashes from the
+  # Hub tree API (docs/note/R3-vast-round-plan.md), registered in model_artifacts.py.
+  artifact_repository: unsloth/Qwen3.8-27B-GGUF
+  artifact_revision: 4ca720788d1e01f1bff70c033e0d0028fd02e502
+  gguf_filename: Qwen3.8-27B-UD-Q2_K_XL.gguf
+  gguf_sha256: fd4730dd8aad070517978752b63d530aeb1740d2283cab9fa24f1e404032ddb0
   mmproj_filename: mmproj-F16.gguf
-  mmproj_sha256: 7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7
-  artifact_manifest_path: ./models/qwen35-2b/.artifact-manifest.json
-  gguf_model_path: ./models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf
-  mmproj_path: ./models/qwen35-2b/mmproj-F16.gguf
+  mmproj_sha256: cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e
+  artifact_manifest_path: ./models/qwen38-27b/.artifact-manifest.json
+  gguf_model_path: ./models/qwen38-27b/Qwen3.8-27B-UD-Q2_K_XL.gguf
+  mmproj_path: ./models/qwen38-27b/mmproj-F16.gguf
   runtime_os: linux
   runtime_architecture: x86_64
   runtime_accelerator: cuda
@@ -123,15 +128,16 @@ vision:
   server_main_gpu: null
   server_failure_cooldown_seconds: 1.0
   mmproj_offload: true
-  # B3: 3 GiB covers the 2,350 MiB measured at context 28,672 on 8 GB (docs/note/R3-phase-a0-measurements.md); RAM and threads unmeasured.
+  # Decision 218: the 45 GB VLM VRAM budget; estimate_vlm_vram gives 15,726,052,960 B for this pair at context 28,672
+  # with 2 slots (an estimate, not an H200 measurement). RAM holds the 10.76 GB mapped pair plus headroom; RAM and threads unmeasured.
   resources:
     device: cuda
     gpu_ids: [0]
     workers_per_gpu: 1
     gpu_vram_budget_bytes:
-      0: 3221225472
+      0: 45000000000
     gpu_reserve_bytes: 1073741824
-    ram_budget_bytes: 4294967296
+    ram_budget_bytes: 17179869184
     cpu_threads: 4
     share: time_shared
     cap: none
@@ -392,6 +398,9 @@ editor:
       reference_max_pixels: 1048576
       # R3-MULTIREF-SIZE (decision 447): one_size until vLLM-Omni's per-reference handling is verified from its source (open item, docs/note/R3-multiref-size.md).
       reference_size_policy: one_size
+      # Decision 349 (batch E1b): the user's reference long side (the generation reference_send
+      # value). null would refuse a reference above reference_max_pixels instead of shrinking it.
+      reference_long_side: 2048
       max_raw_reference_pixels: 16777216
       prompt_tokenizer_path: ./models/editors/flux2-klein/components/tokenizer
       max_concurrent_requests: 2
@@ -1227,6 +1236,13 @@ correction:
       editor_placed:
         pass_policy: unverified
         timeout_seconds: 120.0
+      # Decision 502 (R-261): see configs/dev.yaml.
+      post_edit_verification:
+        pass_policy: independent
+        verifiers:
+          - provider_id: claude
+            model_id: claude-haiku-5-5
+        not_applicable_kinds: [global]
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
     # configs/services/correction.example.yaml.
     automatic_count_removal:
@@ -1366,6 +1382,11 @@ generation_pipeline:
     flux2: image_n
     qwen_image: qwen_angle
     gemini: image_n
+  # Decision 342: optional named-person block (best effort, not a safety control). false serves
+  # every prompt; true refuses a prompt that contains a listed name (at least one name needed).
+  likeness:
+    block_named_persons: false
+    named_person_names: []
   # R3-GEN-REF-DOWNSCALE: a reference reaches a self-hosted generator as the correction path sends
   # it (reference_downscale: Lanczos, never cropped or upscaled). max_pixels must not exceed the
   # generator listener's source_max_pixels (a test checks every committed profile).
@@ -1375,12 +1396,18 @@ generation_pipeline:
     max_decode_pixels: 16777216
     max_aspect_error: 0.02
     size_policy: per_reference
+    # Decision 349: see configs/dev.yaml. Large-GPU value.
+    reference_long_side: 2048
   # R3-GEN-SIZE-REF (decisions 467, 470): see configs/dev.yaml. Off-clamp, 1 MP ceiling.
   output_size:
     policy: first_reference
     pixel_budget: 1048576
     max_aspect_error: 0.005
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
+  # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
+  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  variant_selection: {mode: "off", tie_rule: highest_ranked}
   # GEN-CORRECT (R-008, R-165): declared explicitly (AUDIT-GEN F5); mode off runs generation
   # alone. after_generation also needs provider_profile_id and an artifact_root below runs.
   correction:
@@ -1866,17 +1893,17 @@ vlm:
   providers:
     qwen-requirement-planner:
       provider_id: qwen-requirement-planner
-      family: qwen3.5
-      variant: 2b
+      family: qwen3.8
+      variant: 27b
       task: vision_chat
       format: gguf
       quantization: UD-Q2_K_XL
-      model_id: qwen35-2b
-      artifact_repository: unsloth/Qwen3.5-2B-GGUF
-      artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
+      model_id: qwen38-27b
+      artifact_repository: unsloth/Qwen3.8-27B-GGUF
+      artifact_revision: 4ca720788d1e01f1bff70c033e0d0028fd02e502
       artifact_hashes:
-        checkpoint: dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb
-        projector: 7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7
+        checkpoint: fd4730dd8aad070517978752b63d530aeb1740d2283cab9fa24f1e404032ddb0
+        projector: cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e
       runtime: llama_cpp
       runtime_revision: 91f6a6cf361385700bbe15981f0f39909df77498
       endpoint_mode: managed_local

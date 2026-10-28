@@ -21,6 +21,7 @@ from image_correction.config import (
     validate_knowledge_client_url,
 )
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import is_partial_overlay
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -89,6 +90,8 @@ def _with_references(block: dict[str, Any] | None) -> dict[str, Any]:
 def _correction_profiles() -> list[Path]:
     profiles = []
     for path in sorted(tracked_configs(ROOT, "*.yaml")):
+        if is_partial_overlay(path.relative_to(ROOT).as_posix()):
+            continue
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and isinstance(raw.get("correction"), dict):
             profiles.append(path)

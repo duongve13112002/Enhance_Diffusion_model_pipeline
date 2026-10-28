@@ -515,8 +515,13 @@ def _coverage_problem(
     ):
         return "verification_preservation_coverage_invalid"
     for check in report.payload.checks:
-        applicable = expected_requirements[check.requirement_id].applicable
-        if applicable == (check.status is RequirementStatus.NOT_APPLICABLE):
+        expected = expected_requirements[check.requirement_id]
+        not_applicable = check.status is RequirementStatus.NOT_APPLICABLE
+        # A row the placer left open (decision 502) may read not_applicable; that is only
+        # coverage, never a pass: the placement judge alone accepts such a verdict.
+        if expected.applicable == not_applicable and not (
+            expected.applicable and expected.placer_not_applicable
+        ):
             return "verification_applicability_invalid"
     return None
 

@@ -32,6 +32,10 @@ OWN_LOADERS: dict[str, tuple[str, Callable[[Path, Path], Any]]] = {
         "concept_model_pool",
         load_concept_model_pool,
     ),
+    "configs/services/concept-models.l40s.example.yaml": (
+        "concept_model_pool",
+        load_concept_model_pool,
+    ),
     "configs/services/diacritics-restorer.example.yaml": (
         "diacritics_restorer",
         load_restorer_profile,

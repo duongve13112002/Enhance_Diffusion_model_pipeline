@@ -27,9 +27,23 @@ from image_correction.config import (
     load_runtime_settings,
     served_model_key,
 )
-from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
+from image_correction.generation_acceptance import judge_candidate
+from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VLM_GGUF_IDENTITIES
+from image_correction.verification_contracts import (
+    VerificationEvidenceSource,
+    VerificationProvenance,
+    verification_relation,
+    verification_trust,
+)
 from tests.config_factories import make_execution_settings
 from tests.support.embedding_service_profile import swap_in_managed_knowledge_embedding
+from tests.unit.generation_acceptance_doubles import (
+    INDEX_SEED,
+    JOB_ID,
+    generation_candidate,
+    make_report,
+    tags_ledger,
+)
 
 PROFILE = "configs/linux-h200.yaml"
 KLEIN_ROUTE = "flux2-klein-4b-images-edit"
@@ -819,6 +833,165 @@ def test_vlm_identity_cannot_be_swapped_by_editing_a_hash(project_root: Path) ->
         provider["artifact_hashes"] = {"checkpoint": "f" * 64, "projector": "e" * 64}
     with pytest.raises(ValidationError):
         _validate(payload)
+
+
+def test_profile_commits_the_registered_27b_vlm_pair(project_root: Path) -> None:
+    """Decision 218: the server VLM is the registered Qwen3.8-27B GGUF pair at its Hub commit."""
+
+    settings = load_runtime_settings(PROFILE, project_root).settings
+    vision = settings.vision
+    assert (vision.model_alias, vision.artifact_repository, vision.artifact_revision) == (
+        _QWEN38.model_id,
+        _QWEN38.repository,
+        _QWEN38.revision,
+    )
+    assert (vision.gguf_filename, vision.gguf_sha256) == (
+        _QWEN38.model_filename,
+        _QWEN38.model_sha256,
+    )
+    assert (vision.mmproj_filename, vision.mmproj_sha256) == (
+        _QWEN38.projector_filename,
+        _QWEN38.projector_sha256,
+    )
+    assert vision.quantization_variant == _QWEN38.quantization
+    assert vision.resources is not None
+    assert vision.resources.gpu_vram_budget_bytes == {0: 45_000_000_000}
+    assert settings.verification.model_id == _QWEN38.model_id
+    assert settings.vlm is not None
+    for provider in settings.vlm.providers.values():
+        assert (provider.model_id, provider.artifact_revision) == (
+            _QWEN38.model_id,
+            _QWEN38.revision,
+        )
+        assert provider.artifact_hashes == {
+            "checkpoint": _QWEN38.model_sha256,
+            "projector": _QWEN38.projector_sha256,
+        }
+
+
+def test_one_27b_model_planning_and_verifying_is_same_model_and_trusted_by_decision_483(
+    project_root: Path,
+) -> None:
+    """Decision 483 (supersedes the scope ``model`` of batch A): trust_all, label kept (R-261)."""
+
+    settings = load_runtime_settings(PROFILE, project_root).settings
+    verification = settings.verification
+    assert verification.independence_scope == "trust_all"
+    assert settings.vlm is not None
+    planner_models = {provider.model_id for provider in settings.vlm.providers.values()}
+    assert planner_models == {verification.model_id}
+    relation = verification_relation(
+        "local", next(iter(planner_models)), verification.provider_id, verification.model_id
+    )
+    assert relation == "same_model"
+    assert verification_trust(relation, verification.independence_scope) is True
+
+
+def test_the_same_model_label_reaches_the_edit_and_generation_records(
+    project_root: Path,
+) -> None:
+    """Decision 483: trust_all never relabels planner==verifier as independent evidence."""
+
+    verification = load_runtime_settings(PROFILE, project_root).settings.verification
+    scope = verification.independence_scope
+    model = verification.model_id
+    edit = VerificationProvenance.model_validate(
+        {
+            "independence_scope": scope,
+            "verifier_provider_id": verification.provider_id,
+            "verifier_model_id": model,
+            "planner_provider_id": verification.provider_id,
+            "planner_model_id": model,
+            "evidence_source": VerificationEvidenceSource.LIVE_SERVICE,
+            "prompt_revision": "OBSERVATION_VERIFY_V07",
+            "prompt_sha256": "a" * 64,
+            "source_sha256": "b" * 64,
+            "candidate_sha256": "c" * 64,
+        }
+    )
+    dumped = edit.model_dump(mode="json")
+    assert (dumped["relation"], dumped["independence_scope"]) == ("same_model", "trust_all")
+    assert edit.is_trusted_verifier is True
+    assert edit.is_independent_from_planner is False
+    prompt, ledger = tags_ledger()
+    candidate = generation_candidate(0, "#000000", seed=INDEX_SEED)
+    report = make_report(
+        ledger,
+        candidate,
+        original_prompt=prompt,
+        independence_scope=scope,
+        planner_model=model,
+        verifier_model=model,
+    )
+    verdict = judge_candidate(job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report)
+    assert verdict.passed
+    assert verdict.verification is not None
+    provenance = verdict.verification.provenance.model_dump(mode="json")
+    assert (provenance["relation"], provenance["independence_scope"]) == (
+        "same_model",
+        "trust_all",
+    )
+
+
+def test_the_registered_2b_vlm_stays_selectable_by_configuration_only(project_root: Path) -> None:
+    """Non-default override: the 8 GB identity still loads on the H200 profile (R-169)."""
+
+    two_b = APPROVED_VLM_GGUF_IDENTITIES[APPROVED_QWEN_MODEL_ID]
+    payload = _payload(project_root)
+    payload["vision"].update(
+        model_alias=two_b.model_id,
+        artifact_repository=two_b.repository,
+        artifact_revision=two_b.revision,
+        gguf_filename=two_b.model_filename,
+        gguf_sha256=two_b.model_sha256,
+        mmproj_filename=two_b.projector_filename,
+        mmproj_sha256=two_b.projector_sha256,
+        gguf_model_path=f"./models/{two_b.model_id}/{two_b.model_filename}",
+        mmproj_path=f"./models/{two_b.model_id}/{two_b.projector_filename}",
+        artifact_manifest_path=f"./models/{two_b.model_id}/.artifact-manifest.json",
+    )
+    payload["verification"]["model_id"] = two_b.model_id
+    for provider in payload["vlm"]["providers"].values():
+        provider.update(
+            family=two_b.family,
+            variant=two_b.variant,
+            model_id=two_b.model_id,
+            artifact_repository=two_b.repository,
+            artifact_revision=two_b.revision,
+            artifact_hashes={"checkpoint": two_b.model_sha256, "projector": two_b.projector_sha256},
+        )
+    assert _validate(payload).verification.model_id == two_b.model_id
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("mmproj_sha256", "e" * 64),
+        ("gguf_sha256", "f" * 64),
+        ("artifact_revision", "0" * 40),
+        ("mmproj_filename", "mmproj-BF16.gguf"),
+    ],
+)
+def test_the_27b_vision_pair_refuses_a_value_that_is_not_the_registered_artifact(
+    project_root: Path, field: str, value: str
+) -> None:
+    payload = _payload(project_root)
+    payload["vision"][field] = value
+    with pytest.raises(ValidationError):
+        _validate(payload)
+
+
+def test_the_profile_refuses_a_missing_independence_scope_and_a_split_vlm_identity(
+    project_root: Path,
+) -> None:
+    missing = _payload(project_root)
+    del missing["verification"]["independence_scope"]
+    with pytest.raises(ValidationError, match=r"independence_scope"):
+        _validate(missing)
+    split = _payload(project_root)
+    split["verification"]["model_id"] = APPROVED_QWEN_MODEL_ID
+    with pytest.raises(ValidationError):
+        _validate(split)
 
 
 def test_profile_gpu_topology_defaults_to_one_h200(project_root: Path) -> None:

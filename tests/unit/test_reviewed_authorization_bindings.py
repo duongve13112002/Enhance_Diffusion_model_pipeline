@@ -751,6 +751,10 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # per attempt, and never serialized into authorization bytes (the encode refusal and
         # the real store round trip: tests/unit/test_edit_rewrite_route.py).
         "rewritten_intent",
+        # E1c: route-only like the mask. The user-supplied references are re-read per attempt
+        # from the job's own digest-checked artifacts and never serialized into authorization
+        # bytes (tests/unit/test_user_supplied_references.py).
+        "user_references",
     }
     assert {field.name for field in fields(SupportAssemblyEvidence)} == set(_EVIDENCE_FIELDS) | {
         "evidence_id",

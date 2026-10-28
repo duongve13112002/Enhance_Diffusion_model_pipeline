@@ -1,0 +1,7 @@
+# Vast experiment arm (R3 batch F; decision 290(3)): reference verification (477) on, with the refill
+# of a rejected reference, the cost-and-benefit baseline. Applied after vast-generation.yaml; compared
+# with vast-arm-refverify-off.yaml (comparison group `ref-verify`). Not a runtime profile.
+generation_pipeline:
+  retrieval:
+    reference_verification:
+      mode: "on"

@@ -303,6 +303,7 @@ def test_a_stored_authorization_never_carries_the_rewrite_overlay(field: str) ->
         auto_reference_use=None,
         user_mask=None,
         dropped_edit_ids=None,
+        user_references=None,
         **{field: binding().intent()},
     )
 

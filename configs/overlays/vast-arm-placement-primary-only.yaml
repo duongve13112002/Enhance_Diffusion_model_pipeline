@@ -1,0 +1,8 @@
+# Vast experiment arm (R3 batch F; decision 287a): automatic ADD with no fallback editor for
+# placement, the default (b): when the primary editor fails the job goes to review with a named
+# reason. Applied after vast-edit.yaml; compared with vast-arm-placement-replan.yaml (comparison
+# group `placement-fallback`). Not a runtime profile.
+correction:
+  review:
+    automatic_add:
+      placement_fallback: primary_only

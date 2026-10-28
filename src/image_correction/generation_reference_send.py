@@ -16,6 +16,11 @@ The kept references are renumbered 1..N in send order, so the code-owned roster 
 the images the generator receives. Acceptance and reference verification keep judging the
 ORIGINAL bytes (``judged_against``). A Qwen-Image generator is never resized here: a reference
 above the cap is dropped (``reference_downscale_unsupported``), the others are sent as they are.
+``reference_long_side`` (decision 349) is the user's size for a FLUX reference: ``None`` never
+shrinks and a reference over the hardware bound raises ``ReferenceTooLargeError`` (the job fails
+``reference_too_large_for_hardware``); a value shrinks to that long side and on to the bound,
+never enlarges, and is recorded in the plan document only when set. The user's own references
+(``user_references``) join the plan first, as synthetic records.
 A hosted generator is not handled here (its references are staged under their frozen rights).
 """
 
@@ -34,6 +39,7 @@ from image_correction.reference_downscale import (
     REFERENCE_ASPECT_DISTORTED,
     REFERENCE_DOWNSCALE_UNSUPPORTED,
     ReferenceDownscaleError,
+    ReferenceTooLargeError,
     downscale_reference_png,
     planned_reference_size,
 )
@@ -71,6 +77,7 @@ _SENT_KEYS: Final = frozenset(
 _DROPPED_KEYS: Final = frozenset(
     {"source_roster_index", "reference_asset_id", "original_sha256", "reason"}
 )
+_LONG_SIDE_KEY: Final = "reference_long_side"
 _RECORD_KEYS: Final = frozenset(
     {
         "schema",
@@ -149,12 +156,16 @@ def plan_reference_send(
                     raise ReferenceDownscaleError("a Qwen-Image reference is never resized")
                 target = size
             else:
+                # Decision 349: with a long side chosen the reference shrinks to it (and on to
+                # the hardware bound); with none chosen an over-bound reference is refused.
                 target = planned_reference_size(
                     size[0],
                     size[1],
                     settings.max_pixels,
                     settings.size_multiple,
                     settings.max_aspect_error,
+                    long_side=settings.reference_long_side,
+                    shrink=settings.reference_long_side is not None,
                 )
                 if target != size:
                     data = downscale_reference_png(
@@ -165,6 +176,9 @@ def plan_reference_send(
                     )
                     if (sent_header.width, sent_header.height) != target:
                         raise ReferenceSendBindingError("downscaled reference has the wrong size")
+        except ReferenceTooLargeError:
+            # A refusal of the job, not a silent drop: the profile chose no long side.
+            raise
         except ReferenceDownscaleError as error:
             dropped.append(_dropped(record, error.code))
             continue
@@ -199,6 +213,9 @@ def plan_reference_send(
         "sent": sent,
         "dropped": dropped,
     }
+    if settings.reference_long_side is not None:
+        # Recorded only when chosen, so the digest of a record without it is unchanged.
+        body["reference_long_side"] = settings.reference_long_side
     document = {**body, "sha256": _digest(body)}
     return ReferenceSendPlan(
         records=tuple(renumbered),
@@ -234,7 +251,10 @@ def reference_send_problem(
     and, together, exactly the bundle's assets (``source_asset_ids``). With ``expected`` (the
     loaded profile's block) the record's settings must equal it."""
 
-    if not isinstance(value, Mapping) or set(value) != _RECORD_KEYS:
+    if not isinstance(value, Mapping) or set(value) - {_LONG_SIDE_KEY} != _RECORD_KEYS:
+        return "reference_send_malformed"
+    long_side = value.get(_LONG_SIDE_KEY)
+    if _LONG_SIDE_KEY in value and not _positive_int(long_side):
         return "reference_send_malformed"
     family, policy = value["family"], value["size_policy"]
     if not _member(family, _FAMILIES) or not _member(policy, _SIZE_POLICIES):
@@ -264,6 +284,7 @@ def reference_send_problem(
         or value["max_decode_pixels"] != expected.max_decode_pixels
         or value["max_aspect_error"] != expected.max_aspect_error
         or policy != expected.size_policy
+        or long_side != expected.reference_long_side
     ):
         return "reference_send_profile_mismatch"
     sizes: set[tuple[object, object]] = set()
@@ -276,6 +297,8 @@ def reference_send_problem(
         if width * height > cap or (
             family == _FLUX_FAMILY and (width % multiple or height % multiple)
         ):
+            return "reference_send_over_cap"
+        if long_side is not None and max(width, height) > long_side:
             return "reference_send_over_cap"
         if not _is_sha256(item["sent_sha256"]) or not _is_sha256(item["original_sha256"]):
             return "reference_send_malformed"

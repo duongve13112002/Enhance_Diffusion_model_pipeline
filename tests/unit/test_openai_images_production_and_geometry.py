@@ -676,6 +676,7 @@ async def test_oversized_reference_is_an_advanceable_refusal_before_transport(
             max_decode_pixels=100,
             max_aspect_error=0.02,
             size_policy="one_size",  # the committed vLLM-Omni example (decision 447)
+            long_side=1536,  # the example's reference_long_side (decision 349)
         )
         authorization = registry.for_job_route("reference-job", ROUTE)
         authorization.support_request = _with_reference(
@@ -692,6 +693,33 @@ async def test_oversized_reference_is_an_advanceable_refusal_before_transport(
     assert refused.editor_result is None
     assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
     assert executor._calls == {}
+
+
+@pytest.mark.parametrize(
+    ("unset", "long_side", "shrink"),
+    [(False, 1536, True), (True, None, False)],
+    ids=["set", "null"],
+)
+def test_the_route_cap_follows_the_profiles_reference_long_side(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unset: bool,
+    long_side: int | None,
+    shrink: bool,
+) -> None:
+    # Decision 349: the same value as the generation reference send; null refuses, never shrinks.
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN,
+        served_model=MODEL,
+        expected_api_key=DUMMY_KEY,
+        candidate_factory=echo_candidate,
+    ) as mock:
+        executor, _registry, _, _capabilities = build_executor(
+            project_tmp, mock, monkeypatch, reference_long_side_unset=unset
+        )
+    assert executor._config.reference_long_side == long_side
+    cap = executor._reference_cap
+    assert cap is not None and (cap.long_side, cap.shrink) == (long_side, shrink)
 
 
 @pytest.mark.asyncio

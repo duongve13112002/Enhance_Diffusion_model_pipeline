@@ -642,6 +642,88 @@ def test_a_reordered_or_shorter_prompt_set_is_unequal(project_tmp: Path) -> None
         )
 
 
+# --- a reused baseline: the first cases of a larger run (decision 495) ------------------------
+
+
+def _reuse_pair(root: Path, ids: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A 3-case main run read for ``ids`` and a variant run of exactly those cases."""
+
+    rows = [
+        row("case-0", "completed", 40.0),
+        row("case-1", "completed", 12.0),
+        row("case-2", "failed"),
+    ]
+    main = write_run(root, "main", rows)
+    chosen = [item for item in CASES if item["case_id"] in ids]
+    variant = write_run(
+        root,
+        "variant",
+        [row(item["case_id"], "completed", 8.0) for item in chosen],
+        cases=chosen,
+        runtime=RUNTIME_B,
+        labels=methods(relative_count="unverified"),
+    )
+    return (
+        {"run_directory": main, "case_ids": ids},
+        {"run_directory": variant},
+    )
+
+
+def test_a_larger_run_stands_in_for_a_method_on_the_named_cases_only(project_tmp: Path) -> None:
+    reused, variant = _reuse_pair(project_tmp, ["case-0", "case-1"])
+    report = report_for(project_tmp, reused, variant)
+    assert report["prompt_set"]["cases"] == 2
+    by_method = {group["methods"]["relative_count"]: group for group in report["groups"]}
+    base = by_method["cross_check:sam"]
+    # The failed third case of the main run is outside the selection and never counted.
+    assert base["jobs"] == 2 and base["counts"]["failed"] == 0 and base["counts"]["passed"] == 2
+    assert base["latency"]["all_jobs"]["p95_seconds"] == 40.0
+    assert base["latency"]["all_jobs"]["measured"] == 2
+    (run,) = base["runs"]
+    summary = (project_tmp / "runs/e2e/main/run-summary.json").read_bytes()
+    assert run["selected_case_ids"] == ["case-0", "case-1"]
+    assert run["summary_sha256"] == hashlib.sha256(summary).hexdigest()
+    (other,) = by_method["unverified"]["runs"]
+    assert other["selected_case_ids"] is None and len(other["summary_sha256"]) == 64
+
+
+def test_the_whole_main_run_is_not_the_prompt_set_of_the_shorter_variant(
+    project_tmp: Path,
+) -> None:
+    reused, variant = _reuse_pair(project_tmp, ["case-0", "case-1"])
+    reused.pop("case_ids")
+    assert refusal(project_tmp, reused, variant) == "unequal_prompt_sets"
+
+
+@pytest.mark.parametrize(
+    ("ids", "code"),
+    [
+        (["case-0", "case-9"], "case_ids_unknown"),
+        (["case-0", "case-0"], "case_ids_unknown"),
+        (["case-1", "case-0"], "case_ids_out_of_order"),
+    ],
+)
+def test_a_case_selection_must_be_known_unique_and_in_plan_order(
+    project_tmp: Path, ids: list[str], code: str
+) -> None:
+    reused, variant = _reuse_pair(project_tmp, ["case-0", "case-1"])
+    reused["case_ids"] = ids
+    assert refusal(project_tmp, reused, variant) == code
+
+
+def test_a_selection_of_other_cases_is_a_different_prompt_set(project_tmp: Path) -> None:
+    reused, variant = _reuse_pair(project_tmp, ["case-0", "case-1"])
+    reused["case_ids"] = ["case-1", "case-2"]
+    assert refusal(project_tmp, reused, variant) == "unequal_prompt_sets"
+
+
+@pytest.mark.parametrize("ids", [[], "case-0", [""], [1], [str(index) for index in range(10_001)]])
+def test_an_invalid_case_selection_is_a_refused_spec(project_tmp: Path, ids: Any) -> None:
+    reused, variant = _reuse_pair(project_tmp, ["case-0", "case-1"])
+    reused["case_ids"] = ids
+    assert refusal(project_tmp, reused, variant) == "spec_invalid"
+
+
 # --- edit flow (F4) ---------------------------------------------------------------------------
 
 EDIT_CASES = [

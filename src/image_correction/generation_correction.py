@@ -59,6 +59,11 @@ from image_correction.generation_pipeline import (
 from image_correction.generation_references import frozen_bundle_withheld
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_auto_bundles import GENERATION_PRINCIPAL_ID
+from image_correction.user_supplied_references import (
+    UserReferenceError,
+    declare_user_references,
+    stored_unsent_reason,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +129,11 @@ class InProcessGenerationCorrector:
         envelope, prior = self._build(handoff, job_id)
         try:
             await self._dispatcher.submit_in_process(
-                envelope, handoff.candidate_bytes, handoff.actor_id, prior=prior
+                envelope,
+                handoff.candidate_bytes,
+                handoff.actor_id,
+                prior=prior,
+                user_references=handoff.user_references,
             )
             job = await self._wait(job_id)
         except asyncio.CancelledError:
@@ -205,6 +214,11 @@ class InProcessGenerationCorrector:
         }
         if handoff.frozen_bundle_withheld is not None:
             metadata["frozen_bundle_withheld"] = handoff.frozen_bundle_withheld
+        try:
+            # E1c: the request digest binds the user references' order, digests and subjects.
+            metadata.update(declare_user_references(handoff.user_references))
+        except UserReferenceError as error:
+            raise GenerationCorrectionError(error.code) from None
         # The frozen contract mapping cannot be re-validated with a nested mapping inside.
         for key, value in sorted(handoff.generator_identity.items()):
             metadata[f"generator_{key}"] = value
@@ -381,6 +395,7 @@ class InProcessGenerationCorrector:
             partial_result=None if delivered is not None else read_partial_result(self._store, job),
             delivered_sha256=offered_sha256,
             delivered_label=offered_label,
+            user_references_not_sent=stored_unsent_reason(self._store, job_id),
         )
 
     def _offered_image(

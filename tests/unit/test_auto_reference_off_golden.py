@@ -156,6 +156,19 @@ ROOT = Path(__file__).resolve().parents[2]
 # ``execution.max_extra_vlm_calls`` 1 -> 3 and, in dev and linux-h200,
 # ``generation_pipeline.correction.max_extra_vlm_calls`` 1 -> 3. Proof: setting those values
 # back to 1 reproduces the previous pins for all nine profiles.
+# R3-PLACE-502 (decision 502) on top of R3-CONFIG-499: only the three profiles with automatic
+# review moved (dev, linux-h200, correction.example), by exactly the required
+# ``correction.review.automatic_add.post_edit_verification`` block (pass_policy and verifiers).
+# Proof: deleting that one key from the resolved identity payload reproduces the previous pins
+# (a6497701 dev, 7a399e1c linux-h200, b84af98b correction.example); the other six profiles have
+# no automatic review and keep their pins.
+# Integration merge 2026-10-29 (R3-FEATURES-E1 on top of R3-CONFIG-499 and R3-PLACE-502): five pins
+# moved, by the E1 keys only: ``reference_long_side`` (``generation_pipeline.reference_send`` in
+# dev and linux-h200; the Images Edit binding in linux-h200, klein-9b, klein and r1-private) and,
+# in dev and linux-h200, the declared-off ``generation_pipeline.request_images``, ``place_identity``
+# and ``variant_selection`` blocks. Proof: deleting those keys from each resolved identity payload
+# reproduces the previous pins for all nine profiles (dev f5b06d7a, linux-h200 6c5598ca, klein-9b
+# c6db0151, klein 0fb65342, r1-private 400a5adf); the other four profiles keep their pins.
 EXPECTED_PROFILE_DIGESTS = {
     # Re-pinned for 9eef356c (R3 GPU batch run 2: SDXL evidence paths and hashes rebound in
     # dev.yaml, no other change); the previous digest 15de59d2... is the pre-rebind file.
@@ -326,7 +339,17 @@ EXPECTED_PROFILE_DIGESTS = {
     # with this test's own procedure (merged vs the first-round tree: only the vlmn keys moved).
     # T-CFG (decisions 498, 499): permissive rnd_noncommercial class map and the labelled
     # partial result (bddd5d73... is the previous digest).
-    "configs/dev.yaml": "a6497701c31324d2c27a6d31b594eb2e4ef414749a67280f3649c2f2ccae9f10",
+    # Integration merge 2026-10-29 (R3-FEATURES-E3): the required ``generation_pipeline.likeness``
+    # block (decision 342; block_named_persons false, no names) is the only change; 69c84d61...
+    # is the previous digest. Proof: deleting that key from the resolved identity payload
+    # reproduces it.
+    # T-PLACE-NA (decision 502): the required ``post_edit_verification.not_applicable_kinds`` key
+    # moved the three profiles with an automatic_add block (f5b06d7a... dev, 6c5598ca...
+    # linux-h200, 3b29aad4... correction.example are its pre-change digests on the T-PLACE-NA
+    # branch). Merged with E1, T-F4 and E3 the pin is recomputed with this test's own procedure;
+    # deleting that one key from the resolved identity payload reproduces the pre-merge digest
+    # (23268879... dev, checked).
+    "configs/dev.yaml": "023de00aed87846959aa77c3f0d40237519576c2a1016edb50793f3fea4b4912",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -357,7 +380,15 @@ EXPECTED_PROFILE_DIGESTS = {
     # Merge of root 84d244db: recomputed (see the dev comment above).
     # Integration merge 2026-10-23: recomputed (see the dev comment above).
     # T-CFG (decisions 498, 499): as dev (0e32c701... is the previous digest).
-    "configs/linux-h200.yaml": "7a399e1cae9a6d3b74a90499bd442731a41e426768489ee4a6c90a28dc997ece",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the Qwen3.8-27B VLM selection,
+    # scope trust_all and the 45 GB VLM budget key on top of T-CFG, T-PLACE and E1 (4ce0fe75...
+    # is the r3-merge digest). Proof: reverting that selection in the identity payload
+    # (test_vlm_provider_neutral._revert_h200_27b_selection) reproduces 4ce0fe75... exactly.
+    # Integration merge 2026-10-29 (R3-FEATURES-E3): as dev, the ``generation_pipeline.likeness``
+    # block alone (3ebc254f... is the previous digest; deleting the key reproduces it).
+    # T-PLACE-NA (decision 502): as dev, the ``not_applicable_kinds`` key alone (eac80215... is the
+    # previous digest; deleting the key reproduces it).
+    "configs/linux-h200.yaml": "d7b6d9943f3b712156b79bc2a6ec886afc326ef27b055a3d89dd18180088e647",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -368,7 +399,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (51ca0193... is the previous).
     "configs/services/correction.example.yaml": (
-        "b84af98be1bdf5864135749969df0961dea5b3bca696089920619ed932b48e85"
+        "c369369b332b58fa3a21a916279f1e7053518d527eaf156cec740114def13bc3"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
@@ -380,7 +411,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (bf12d906... is the previous digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (be0746b9... is the previous).
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "c6db0151eb947e06d9320b399a5fd7eb2ec702a59fe6c3faa0402835f5f3d82a"
+        "33212e4f37989a169da2952d1dc43f5dc0d5d381b1df28d68442f2475cc40b52"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (6e976745... is the
@@ -392,7 +423,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (d09bf156... is the previous digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (3d35eb76... is the previous).
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "0fb6534212a2d542cf947ec85b5aaaf4c56fe9ede4e165200155473cbc0c375e"
+        "f9a5d61289e44e7cab8a1c494a51f95074e77a9570c2c4e331afff172af841e8"
     ),
     # R3-FIX-282-A: rounds 3 -> 1 (one edit per recorded route), plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (e3bcf5c6... is the
@@ -429,7 +460,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # R3-BUNDLE-TTL fix round 1: deadline_margin_seconds (bda3fdcd... is the previous digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (6c371438... is the previous).
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "400a5adfa5df10989ff1bad16af62232cc8e0dbfcef2122e2c0b512afce7eea8"
+        "13388a021d084615a7f1c8a596f3b57e50e69b6f27ef246272243abc77e06a53"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (9c16a388... is the pre-change digest).

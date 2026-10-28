@@ -226,10 +226,13 @@ VERIFIER_DROP_OUTCOMES: Final = frozenset(
 )
 
 # Protocol-bound: every non-`sent` allocation outcome of `generation_references.py` (the
-# `AllocationOutcome` literal, lines 74-96) with its class. `loss` always FAILs unless the store
+# `AllocationOutcome` literal) with its class. `loss` always FAILs unless the store
 # proves the asset unusable; `deliberate` is allowed only with its recorded reason
 # (`DELIBERATE_PROOFS`). An outcome that is not here FAILs `drop_outcome_unknown`; a test pins
 # the table to `AllocationOutcome`. Sources are cited in `tasks/R3_RUN_PREFLIGHT_TASK.md`.
+# Decision 357 (variants): `dropped_variant_not_selected` is deliberate (another variant of the
+# keyword was chosen, proven by `record.retrieval.variants`); `dropped_variant_ambiguous` is a
+# loss (no variant could be chosen, so the keyword sent nothing).
 DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
     {
         "dropped_by_cap": DELIBERATE,
@@ -238,6 +241,8 @@ DROP_OUTCOMES: Final[Mapping[str, str]] = MappingProxyType(
         "dropped_reference_conflict": DELIBERATE,
         "dropped_reference_off_concept": DELIBERATE,
         "dropped_concept_excluded": DELIBERATE,
+        "dropped_variant_not_selected": DELIBERATE,
+        "dropped_variant_ambiguous": LOSS,
         "dropped_generator_reference_limit": LOSS,
         "dropped_binding_conflict": LOSS,
         "dropped_unsafe_transfer_text": LOSS,
@@ -574,6 +579,44 @@ def _verdict_proof(verdict: str) -> Proof:
     return proof
 
 
+# Protocol-bound: the `VariantReason` values after which one variant of the keyword is kept
+# (`variant_selection.py`); a test pins this set to that literal minus `no_variants` and
+# `AMBIGUOUS_REASONS`.
+VARIANT_CHOSEN_REASONS: Final = frozenset(
+    {"named", "most_references", "only_remaining", "tie_highest_ranked"}
+)
+
+
+def _proof_variant_chosen(
+    record: Mapping[str, Any], trim: Mapping[str, Any], assets: frozenset[str]
+) -> bool:
+    # Each dropped asset's keyword has a recorded variant decision that kept a variant
+    # (`retrieval.variants`, written only for keywords that had variants).
+    retrieval = record.get("retrieval")
+    rows = retrieval.get("variants") if isinstance(retrieval, Mapping) else None
+    if not isinstance(rows, Mapping):
+        return False
+    keywords = {
+        item.get("keyword_id")
+        for item in trim["dropped"]
+        if isinstance(item, Mapping)
+        and item.get("outcome") == "dropped_variant_not_selected"
+        and item.get("reference_asset_id") in assets
+    }
+    if not keywords:
+        return False
+    for keyword_id in keywords:
+        row = rows.get(keyword_id)
+        if not (
+            isinstance(row, Mapping)
+            and row.get("reason") in VARIANT_CHOSEN_REASONS
+            and type(row.get("kept")) is int
+            and row["kept"] >= 1
+        ):
+            return False
+    return True
+
+
 # Deliberate outcomes and the record field that proves the reason. `None`: the job record holds
 # no per-concept verdict today (`merged_vlm` keeps counts only), so the reason cannot be proven.
 DELIBERATE_PROOFS: Final[Mapping[str, Proof | None]] = MappingProxyType(
@@ -584,6 +627,7 @@ DELIBERATE_PROOFS: Final[Mapping[str, Proof | None]] = MappingProxyType(
         "dropped_reference_conflict": _verdict_proof("drop_conflict"),
         "dropped_reference_off_concept": _verdict_proof("drop_off_concept"),
         "dropped_concept_excluded": None,
+        "dropped_variant_not_selected": _proof_variant_chosen,
     }
 )
 

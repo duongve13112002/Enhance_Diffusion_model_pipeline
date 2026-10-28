@@ -1,0 +1,9 @@
+# Vast experiment arm (R3 batch F; decisions 304, 305): relative counts ("add two more cups") are
+# verified by method B, an independent SAM count of the source entity cross-checks the verifier's
+# source count M (pass only if both agree and the candidate equals M + k). The default. Applied after
+# vast-edit.yaml; compared with vast-arm-relative-unverified.yaml (comparison group `relative-count`).
+# Not a runtime profile.
+count_verification:
+  relative_count:
+    method: cross_check
+    source_counter: sam
