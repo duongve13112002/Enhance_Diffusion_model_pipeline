@@ -2329,6 +2329,16 @@ correction:
       editor_placed:
         pass_policy: unverified
         timeout_seconds: 120.0
+      # Decision 502 (R-261): a boxes-mode placement passes only when the final image was
+      # verified by a listed model that is not the placement (planner) model; the count
+      # still needs the qualified route (decisions 309, 316). Listing a model attests
+      # nothing by itself: the verifier in use is the verification block. Use unverified
+      # with verifiers: [] to keep every automatic placement completed_unverified.
+      post_edit_verification:
+        pass_policy: independent
+        verifiers:
+          - provider_id: claude
+            model_id: claude-haiku-5-5
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
     # configs/services/correction.example.yaml.
     automatic_count_removal:

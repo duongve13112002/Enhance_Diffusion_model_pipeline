@@ -1314,14 +1314,24 @@ STACKS: dict[str, Callable[[], Any]] = {
 # 951a263e claude-escalation, fce80b5b dev, d690e8d2 linux-h200).
 # Integration merge 2026-10-23 (decision 488), second round: the merged tree carries the vlmn keys
 # above on top of the first-round merge; recomputed with this test's own procedure.
+# Integration merge 2026-10-29 (R3-PLACE-502 on top of R3-CONFIG-499): every stack moved by four
+# changes. T-CFG: ``knowledge.index.rights_class_uses`` ({} -> the permissive class with all seven
+# uses), ``policy.allow_partial_result`` and ``generation_pipeline.correction.permissions.
+# partial_result`` (false -> true); T-PLACE: the required ``correction.review.automatic_add.
+# post_edit_verification`` block. T-CFG did not re-pin this table, so it was already stale at its
+# tip (digests there, after undoing T-PLACE only: 412 f46d4a5f, 429 c72c6dde, 439 4a4dbf3b, 451
+# 5c46e2be, claude-escalation 015f75cd, dev fa466eee, linux-h200 6d16623d). Proof: restoring the
+# three T-CFG values and deleting the T-PLACE key from each resolved dump reproduces the previous
+# pins for all seven stacks (2331d347 412, 25ab7942 429, 3e08ea22 439, 721bbb75 451, d038d4cd
+# claude-escalation, 9cf226c6 dev, c45ddead linux-h200).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "2331d347f354e249cac50d4cbf38fe0e28914cdfb62598ae75c8b02973f77312",
-    "429": "25ab79420d7d6ac76ac236d2a06bd54992b1a29159a239d4ca67e6f14c1df1c9",
-    "439": "3e08ea220e91114ec0e7696adfb4184be3d7407aabb82dab6e07b3955a88dacb",
-    "451": "721bbb75652cf48d6ed577f8445c40df42d1af46487b9b234b56de9519220150",
-    "claude-escalation": "d038d4cdc2729e50156dacb75faf9886cffb05610b83a22c94239c4fc17b8d21",
-    "dev": "9cf226c60289b7be0f79e1573c286e3e12936d67ba032bbafb096ee1cbbf91aa",
-    "linux-h200": "c45ddead287432e803df5b13a76ad92e4734e89e25c860a18c54bde33bd2db22",
+    "412": "e5feb2cb3d882ad4031aee111f7dce9238e6bdcf0b6aea39c81ec3cae87f3067",
+    "429": "9d10ccfdd22cf38000bcffb29b12d2b79e9315ea2fbe38b298c0f85287c400e7",
+    "439": "40607408f329d113a467f5ee75045c7cd5a803e323b727264015cb8cc19d8052",
+    "451": "c1178d50f089969c36e3a0554fbc4c744d31944402c648641ea38f1760c74070",
+    "claude-escalation": "98ea5e8869dbaeb3faffb2bd91e7a904ea88dd4d72a1a6770ddde31dd9a171b5",
+    "dev": "e77fd72234fad1fc475050de48b6b9dcb2fb755672d3b96b2ddab3dcec2e73f0",
+    "linux-h200": "ff001844be206f2cc418d566fcc04435b40dc5cedf568d8a5c66202ff870fda7",
 }
 
 

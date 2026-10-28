@@ -596,15 +596,23 @@ POST_R1_DIGESTS = {
 # linux-h200+bare 7409ad32..., arm412 fc8980db....
 # Integration merge 2026-10-23 (decision 488), second round: recomputed with this test's own
 # procedure on the merged tree (all vlmn keys above are removed by the test before it compares).
+# Integration merge 2026-10-29 (R3-PLACE-502 on top of R3-CONFIG-499): all eight below also carry
+# T-CFG's ``knowledge.index.rights_class_uses`` class, ``policy.allow_partial_result`` and
+# ``generation_pipeline.correction.permissions.partial_result`` (true) and T-PLACE's required
+# ``correction.review.automatic_add.post_edit_verification`` block; the test restores the three
+# T-CFG values and deletes the block before the POST_R1 comparison, and all eight still
+# reproduce POST_R1_DIGESTS. T-CFG did not re-pin this table. Digests before: dev+bare
+# bddd5d73..., arm412 e758c004..., base439 2777a758..., pc_r1 4474877a..., pc_r2 41af1c6a...,
+# local 28409984..., linux-h200+bare 0e32c701..., arm412 d12d0d84....
 MERGED_DIGESTS = {
-    "dev+bare": "bddd5d7323e4f120d1b8aed1d83fbef4b4fef891a4864835db45d2e3f92c66db",
-    "dev+arm412": "e758c004d84e476d05fa396f4c6fc047d073adea6d1652de2a82eaacb300c4c8",
-    "dev+base439": "2777a75886827809913cbd26ec4dd8a132cc1346b2d1ec28b5401dfdb389da92",
-    "dev+pc_r1": "4474877a9e5820f18fd3a692bb5c643db04cdd7de1165d8deeab389b8c8d9f01",
-    "dev+pc_r2": "41af1c6a7119c764d39f03636b360bbb12b65c79e52e1ca4c54322fc596d5e56",
-    "dev+local": "28409984c83da477f32d222e5a4be9ec60b6e4418ec273bbeff6bda5e4b39c70",
-    "linux-h200+bare": "0e32c701f47d39bf0c8d760d5a05b5dc7a3e4a52bd7d66a15af4a452daa38f92",
-    "linux-h200+arm412": "d12d0d84407c63e4437836fcb85a9c6a41f71358c78b026ecad0f8b154f81e34",
+    "dev+bare": "f5b06d7a8f6af57835ab0f09a2e2b34217639eba041c63c11df8ac50c6b99751",
+    "dev+arm412": "e2fdff4509404c68a5708996de0ffe2f00e8d79ffe72a3886e120fbb414a9771",
+    "dev+base439": "5d239f93d2981e4d9adb22a57a364fd716de676a4256b7b981d076101956dff6",
+    "dev+pc_r1": "eb2ea0d863ff6a1b7ed278ab763e2d86c95dd87dcb758a7c37b40c6630135071",
+    "dev+pc_r2": "8e8f4702386ab20341cdf908bbd5b582c78f45ebcf96435ff8c93679aa39958f",
+    "dev+local": "414b63e1c9acf2441b3267d5f1636823037412692ce5b24ec6856217c52139e8",
+    "linux-h200+bare": "6c5598ca249dbc36fd77de016831de5adaac1fe37d27c8d82eaca64c75a9a385",
+    "linux-h200+arm412": "deebf320acff63a1fb7be3218e2946016cf9c37872f3bee80d70f1769a91ce59",
 }
 
 
@@ -682,6 +690,17 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     ):
         if block is not None:
             assert block.pop("trust_env") is False
+    # R3-CONFIG-499: the permissive rights class and the labelled partial result (true, was
+    # empty/false) are the other keys on top of the R1 digests.
+    assert payload["knowledge"]["index"]["rights_class_uses"]
+    payload["knowledge"]["index"]["rights_class_uses"] = {}
+    assert payload["policy"]["allow_partial_result"] is True
+    payload["policy"]["allow_partial_result"] = False
+    if pipeline is not None:
+        assert pipeline["correction"]["permissions"]["partial_result"] is True
+        pipeline["correction"]["permissions"]["partial_result"] = False
+    # R3-PLACE-502 (decision 502): the required post-edit verification block is the last key.
+    del payload["correction"]["review"]["automatic_add"]["post_edit_verification"]
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
 
     # Reverse the three R1 edits (and only those) and the R0 digest must come back.

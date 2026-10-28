@@ -134,6 +134,7 @@ from .outbound_tls import (
     validate_ca_bundle_setting,
 )
 from .paths import APPROVED_PROJECT_DIRECTORIES, ProjectPathError, ProjectPaths
+from .placement_verification import normalized_model_id
 from .preservation_calibration import (
     CalibrationError,
     load_manifest,
@@ -159,7 +160,7 @@ from .sam3_contracts import SAM_REQUEST_MAX_QUERIES, SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
-from .verifier_attestation import verifier_provider_rule
+from .verifier_attestation import configured_verifier_rule, verifier_provider_rule
 from .vlm_evidence import (
     EvidenceWriteFailurePolicy,
 )
@@ -7053,6 +7054,53 @@ class EditorPlacedSettings(FrozenConfigModel):
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
 
+class PostEditVerifier(FrozenConfigModel):
+    """Decision 502: one verifier (provider and model) that may attest an automatic placement."""
+
+    provider_id: str
+    # Same identity grammar as ``VerificationSettings.model_id`` (the registry's lowercase form).
+    model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_known_provider(cls, value: object) -> str:
+        provider = profile_provider_id(
+            value, field="automatic_add.post_edit_verification.verifiers.provider_id"
+        )
+        if configured_verifier_rule(provider) is None:
+            raise ValueError(
+                f"post_edit_verification names provider {provider}, which has no verifier "
+                "adapter in this build"
+            )
+        return provider
+
+
+class PostEditVerificationSettings(FrozenConfigModel):
+    """Decision 502 (R-261): when an automatic placement may end as a pass.
+
+    ``unverified`` keeps every automatic placement ``completed_unverified`` (even with an
+    attested count). ``independent`` lets it pass only when the final image was verified by a
+    listed verifier that is not the placement model, bound to the placer's stored identity
+    (``placement_verification``); the count still needs the qualified route (decisions 309,
+    316). ``verifiers`` is the profile's list of who may attest; an empty list means nobody and
+    is only valid under ``unverified``. Declared by every profile (R-255).
+    """
+
+    pass_policy: Literal["unverified", "independent"]
+    verifiers: tuple[PostEditVerifier, ...]
+
+    @model_validator(mode="after")
+    def validate_list(self) -> PostEditVerificationSettings:
+        identities = [(item.provider_id, item.model_id) for item in self.verifiers]
+        if len(identities) != len(set(identities)):
+            raise ValueError("post_edit_verification verifiers must be unique")
+        if (self.pass_policy == "independent") != bool(self.verifiers):
+            raise ValueError(
+                "post_edit_verification lists verifiers exactly when pass_policy is independent"
+            )
+        return self
+
+
 class AutomaticAddSettings(FrozenConfigModel):
     """R-193..R-195: automatic ADD placement without a human attestation.
 
@@ -7115,6 +7163,9 @@ class AutomaticAddSettings(FrozenConfigModel):
     placement_mode_by_route: dict[str, AddPlacementMode]
     # Null exactly when no mode names ``editor_placed``.
     editor_placed: EditorPlacedSettings | None
+    # Decision 502: the independent post-edit verification an automatic ``boxes`` placement
+    # needs to pass. Not read in ``editor_placed`` mode (that mode has its own pass policy).
+    post_edit_verification: PostEditVerificationSettings
 
     @field_validator("placement_mode_by_route")
     @classmethod
@@ -11157,6 +11208,7 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     "automatic ADD editor_placed timeout cannot exceed the candidate timeout"
                 )
+            self._validate_post_edit_verifiers(automatic_add.post_edit_verification)
         editor_placed_mode = self.correction is not None and self.correction.editor_placed_mode
         if automatic_add is not None and editor_placed_mode:
             self._validate_editor_placed(automatic_add)
@@ -11225,6 +11277,29 @@ class RuntimeSettings(FrozenConfigModel):
                     "stage deadline"
                 )
         return self
+
+    def _validate_post_edit_verifiers(self, block: PostEditVerificationSettings) -> None:
+        """Decision 502: a listed verifier is never the placement (planner role) model.
+
+        The planner role makes the placement call, so a list entry equal to its model could
+        never attest; naming it is a profile mistake, refused at load. A profile without a
+        configured planner role cannot place and skips the check.
+        """
+
+        if self.vlm is None or not block.verifiers:
+            return
+        try:
+            planner_model = self.vlm.descriptor("planner").model_id
+        except ValueError:
+            return
+        placing = normalized_model_id(planner_model)
+        for entry in block.verifiers:
+            # NFKC, case and spacing variants of the planner id name the same model.
+            if normalized_model_id(entry.model_id) == placing:
+                raise ValueError(
+                    "automatic ADD post_edit_verification lists the placement (planner) model "
+                    f"{planner_model}: a verifier must differ from the model that placed"
+                )
 
     def _validate_editor_placed(self, automatic_add: AutomaticAddSettings) -> None:
         """Refuse the combinations an editor-placed ADD cannot honour (pre-mortem 7.1-7.3).
