@@ -47,6 +47,7 @@ from image_correction.observation_verify import (
     COUNT_SYSTEM_TEXT,
     GEN_COUNT_SYSTEM_TEXT,
     GEN_VERIFY_SYSTEM_TEXT,
+    NOT_APPLICABLE_SYSTEM_TEXT,
     SOURCE_COUNT_SYSTEM_TEXT,
     VERIFY_SYSTEM_TEXT,
     EditRevision,
@@ -178,6 +179,14 @@ class VerificationRequirementInput(VerificationModel):
     count_merged_change: StrictInt | None = Field(
         default=None, ge=-COUNT_VALUE_MAX, le=-2, exclude_if=lambda value: value is None
     )
+    # T-PLACE-NA: the placing model wrote ``not_applicable`` and the frozen job kept the row
+    # open (``FrozenRequirement.placer_not_applicable``). Application-owned and never shown to
+    # the verifier; off the wire when False.
+    placer_not_applicable: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    # The reply may answer this row ``not_applicable``: set on every applicable row whose
+    # ledger kind the profile lists, flagged or not, so the offer tells nothing about the
+    # placer. Off the wire when False.
+    offer_not_applicable: StrictBool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("text")
     @classmethod
@@ -185,6 +194,17 @@ class VerificationRequirementInput(VerificationModel):
         if not value.strip():
             raise ValueError("requirement text must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def require_open_row_shape(self) -> Self:
+        if (self.placer_not_applicable or self.offer_not_applicable) and not self.applicable:
+            raise ValueError("a not_applicable offer belongs to an applicable requirement")
+        if self.offer_not_applicable and (
+            self.kind in (RequirementKind.NEGATIVE, RequirementKind.COUNT) or self.count_source
+        ):
+            # Safety-bound (F1; decisions 309, 316): never offered on a negative or counted row.
+            raise ValueError("not_applicable is never offered on a negative or count row")
+        return self
 
     @model_validator(mode="after")
     def require_count_text_on_count(self) -> Self:
@@ -357,6 +377,7 @@ class VisualVerificationRequest(VerificationModel):
                     requirement_id=item.requirement_id,
                     mandatory=item.mandatory,
                     applicable=item.applicable,
+                    placer_not_applicable=item.placer_not_applicable,
                 )
                 for item in self.requirements
             ),
@@ -414,6 +435,10 @@ class GenerationVerificationRequest(VerificationModel):
             raise ValueError("generation verification checks only mandatory applicable items")
         if any(item.count_source for item in self.requirements):
             raise ValueError("generation verification has no SOURCE count")
+        if any(
+            item.placer_not_applicable or item.offer_not_applicable for item in self.requirements
+        ):
+            raise ValueError("generation verification has no placer-not_applicable rows")
         requirement_ids = [item.requirement_id for item in self.requirements]
         reference_ids = [item.reference_id for item in self.references]
         if len(requirement_ids) != len(set(requirement_ids)):
@@ -825,7 +850,7 @@ class VisualVerifier:
         )
         verify_blocks, self._verify_sha256 = _load_blocks(
             self._root / "prompts" / "vlm" / "verify.md",
-            expected_header="# VERIFY_V06",
+            expected_header="# VERIFY_V07",
             expected_blocks=2,
         )
         self._verify_system = verify_blocks[0]
@@ -1159,8 +1184,12 @@ class VisualVerifier:
 
         manifest = [_manifest_value(item) for item in images]
         manifest_json = _canonical_json(manifest)
+        # The placer flag is application-owned: the offer is uniform, the flag is never shown.
         requirements_json = _canonical_json(
-            [item.model_dump(mode="json") for item in request.requirements]
+            [
+                item.model_dump(mode="json", exclude={"placer_not_applicable"})
+                for item in request.requirements
+            ]
         )
         preservation_json = _canonical_json(
             [item.model_dump(mode="json") for item in request.preservation_goals]
@@ -1324,6 +1353,12 @@ def _validate_observation_output(
             count_source_references={
                 item.requirement_id: item.count for item in request.count_source_references
             },
+            offered_ids=frozenset(
+                item.requirement_id for item in request.requirements if item.offer_not_applicable
+            ),
+            placer_not_applicable_ids=frozenset(
+                item.requirement_id for item in request.requirements if item.placer_not_applicable
+            ),
         )
         return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:
@@ -1450,11 +1485,15 @@ def observation_prompt(
         index for index, item in enumerate(request.requirements) if item.count_source
     )
     preservation = tuple(item.text for item in request.preservation_goals)
+    offered = frozenset(
+        index for index, item in enumerate(request.requirements) if item.offer_not_applicable
+    )
     response_schema = verification_schema(
         requirements,
         preservation,
         require_global_structure=request.requires_global_structure,
         sources=sources,
+        offered=offered,
     )
     user_text = render_verification_user_text(
         original_prompt=request.original_prompt,
@@ -1473,6 +1512,8 @@ def observation_prompt(
         system_text += "\n\n" + COUNT_SYSTEM_TEXT
     if asks_source(requirements, sources):
         system_text += "\n\n" + SOURCE_COUNT_SYSTEM_TEXT
+    if offered:
+        system_text += "\n\n" + NOT_APPLICABLE_SYSTEM_TEXT
     return ObservationPrompt(
         system_text=system_text,
         user_text=user_text,

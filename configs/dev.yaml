@@ -2353,6 +2353,10 @@ correction:
         verifiers:
           - provider_id: claude
             model_id: claude-haiku-5-5
+        # Requirement kinds whose placer-marked not_applicable row the independent verifier may
+        # itself judge not_applicable (a non-visual clause such as a mood). Required; [] keeps
+        # every such row required satisfied. negative and count are refused.
+        not_applicable_kinds: [global]
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
     # configs/services/correction.example.yaml.
     automatic_count_removal:

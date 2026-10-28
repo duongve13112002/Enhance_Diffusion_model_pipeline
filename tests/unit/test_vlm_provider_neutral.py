@@ -618,19 +618,24 @@ POST_R1_DIGESTS = {
 # POST_R1_DIGESTS. Digests before this merge: dev+bare 69c84d61..., arm412 e299d348...,
 # base439 61d22cea..., pc_r1 a47f5049..., pc_r2 bee41f34..., local ab5a9371...,
 # linux-h200+bare 3ebc254f..., arm412 98f800b1....
+# Integration merge 2026-10-29 (T-PLACE-NA, decision 502): all eight below also carry the
+# required ``post_edit_verification.not_applicable_kinds`` key, which the POST_R1 deletion below
+# removes with the block. Digests before this merge: dev+bare 23268879..., arm412 7c5679e1...,
+# base439 f4650a9a..., pc_r1 73adb790..., pc_r2 82510b9b..., local 39f9df7c...,
+# linux-h200+bare eac80215..., arm412 6f530012...; deleting that one key reproduces each of them.
 MERGED_DIGESTS = {
-    "dev+bare": "23268879c08d679257e0650d4104400dbfd5ffa715e1edadc22c81636859b969",
-    "dev+arm412": "7c5679e1c80f3ac34d6b66fcf742ac9eefcb1407816cc9d6632ac183796bba4e",
-    "dev+base439": "f4650a9a10350d83d94d3bfb6c2c41b53af76ffd6e4222fac97b8fe9f745d981",
-    "dev+pc_r1": "73adb790084f63be6502032f3fe01e852f6abbcd5ca775282c2cbbb5ea2e6730",
-    "dev+pc_r2": "82510b9b8cd47add82dae6f98db80d9e9efbc9b39c90198f3b49d50a20016aa1",
-    "dev+local": "39f9df7ce6d2f2c07909c80267ea0c59b270edf1c0fc01c3fab8d78fe376ee0a",
+    "dev+bare": "023de00aed87846959aa77c3f0d40237519576c2a1016edb50793f3fea4b4912",
+    "dev+arm412": "75d584b80fcef1d218ad07b0acd9db5ae977a8f859a0de4856c838ab766c298a",
+    "dev+base439": "93dfc4a14d12ed8699c53dcab091a6a71ffcc815c2fd74efe8dd6917a229bed9",
+    "dev+pc_r1": "7d162e62e494da04a8ca00f2f51f27890f003e9dd745d878fc22e1c6695c04cc",
+    "dev+pc_r2": "92041b8f78f0dd627dbff9963ff232aa27deb8c68cbc26f39328d29b3d189800",
+    "dev+local": "7fe376a976da932838945e599006499e61e8190f5a58e90d986f1b0ffe286855",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "eac8021534d1e2b901ce99c3bcf3e9e94341e34aec52fc84b70c633968b9522f",
-    "linux-h200+arm412": "6f530012ccc0d708453a83a6e2a3dd0300e524dfb44603a48f44abd3f1b67c97",
+    "linux-h200+bare": "d7b6d9943f3b712156b79bc2a6ec886afc326ef27b055a3d89dd18180088e647",
+    "linux-h200+arm412": "dda29c097bb18f862cbbf8de0c1954ef74100d027bf5a3961539911984e1ae2e",
 }
 
 

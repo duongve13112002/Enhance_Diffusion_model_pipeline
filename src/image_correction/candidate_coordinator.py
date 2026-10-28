@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
 from image_correction import best_effort_edit as effort
-from image_correction.audit_plan import RegionKind
+from image_correction.audit_plan import RegionKind, RequirementStatus
 from image_correction.automatic_review import (
     GLOBAL_STRUCTURE_CHECK_UNQUALIFIED,
     record_automatic_pass,
@@ -1339,6 +1339,12 @@ class CandidateCoordinator:
                     and not (
                         automatic_exits
                         and self._holds_automatic_placement(job_id)
+                        and (placement_judgement is None or not placement_judgement.verified)
+                    )
+                    # T-PLACE-NA: the gate only covers an open row's not_applicable verdict; a
+                    # pass that holds one needs the placement judge's acceptance, in either mode.
+                    and not (
+                        _answered_open_not_applicable(result)
                         and (placement_judgement is None or not placement_judgement.verified)
                     )
                 ):
@@ -2723,6 +2729,17 @@ class CandidateCoordinator:
                     stored_requirements=requirements,
                     stored_edits=edits,
                     ledger_kinds=stored.ledger_kinds,
+                    # The trusted frozen state of the attempt, never a field of the reply.
+                    frozen_open=tuple(
+                        item.requirement_id
+                        for item in (
+                            ()
+                            if result.frozen_registries is None
+                            else result.frozen_registries.requirements
+                        )
+                        if item.placer_not_applicable
+                    ),
+                    automatic_boxes=self._holds_automatic_placement(job_id),
                 )
         except (CorrectionJobStoreError, ValueError, TypeError, KeyError, OSError, AttributeError):
             checks = None
@@ -3802,6 +3819,7 @@ def _placement_verification_policy(
             ListedVerifier(provider_id=item.provider_id, model_id=item.model_id)
             for item in block.verifiers
         ),
+        not_applicable_kinds=frozenset(block.not_applicable_kinds),
     )
 
 
@@ -3916,6 +3934,23 @@ class _FinalCountPlan:
     references: Mapping[str, int | None]
     removals: frozenset[str]
     removal_texts: Mapping[str, str]
+
+
+def _answered_open_not_applicable(result: CorrectionPipelineResult) -> bool:
+    """Whether the final report gave ``not_applicable`` to a row the placer left open.
+
+    Such a verdict is coverage for the result gate, never an acceptance: only the placement
+    judge (decision 502) may count it, so a pass holding one needs a verified judgement.
+    """
+
+    frozen, visual = result.frozen_registries, result.visual_report
+    if frozen is None or visual is None:
+        return False
+    open_ids = {item.requirement_id for item in frozen.requirements if item.placer_not_applicable}
+    return any(
+        check.requirement_id in open_ids and check.status is RequirementStatus.NOT_APPLICABLE
+        for check in visual.payload.checks
+    )
 
 
 def _whole_verified_chain(result: CorrectionPipelineResult) -> bool:

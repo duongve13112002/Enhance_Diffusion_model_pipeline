@@ -175,6 +175,7 @@ _RECORD_CLASSES = (
     "verification_contracts.VerificationValidationContext",
     "visual_composition.ReviewedVisualContext",
     "visual_verifier.GenerationVerificationProvenance",
+    "visual_verifier.VerificationRequirementInput",
     "wp8_contracts.ArtifactRef",
     "wp8_contracts.RowRecord",
     "wp8_contracts.ScoreRecord",

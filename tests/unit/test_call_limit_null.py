@@ -1338,19 +1338,24 @@ STACKS: dict[str, Callable[[], Any]] = {
 # ``generation_pipeline.likeness`` added to the ``exclude`` below reproduces the previous pins for
 # all seven stacks (db385e8c 412, d75340df 429, 1995edde 439, 2ae615fd 451, 6a177b6d
 # claude-escalation, 8708f2d4 dev; linux-h200 is in the entry below).
+# Integration merge 2026-10-29 (T-PLACE-NA, decision 502): every stack moved by exactly the
+# required ``correction.review.automatic_add.post_edit_verification.not_applicable_kinds``
+# (["global"]). Proof: excluding that one key from each resolved dump (pydantic ``exclude``, with
+# the ``granted_roles`` exclusion above) reproduces the pre-merge pins (52e5d9f0 412, 44103be0
+# 429, 0584bf6e 439, ff11626a 451, c4e5e558 claude-escalation, faf285ec dev, 40a670ee linux-h200).
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "52e5d9f088b5d54c6bfb15c68a343b366e3ccb07c67dc74ecb86965a42e2779c",
-    "429": "44103be0ca3b9c73f4c3a3c219ad5afa62b68ded16ff25d4a659c3866db71ae5",
-    "439": "0584bf6e95f1c2a2ad242418012e90add530a0324f46ce4b7f787ca6182f030f",
-    "451": "ff11626a3fe84bc0393551bc2ab5fb0a6d670fec44597798b420d746ca2bca8c",
-    "claude-escalation": "c4e5e558d115cb4178801f9dee9ceb02506333aba63da6f40465eecc3c25d5cc",
-    "dev": "faf285ec5aa3576eb7548eb906600cb12e416843266fe315d72c93997be83012",
+    "412": "f52be5847ba5da353e0781fff277f61e2491b250236ced8941ab1021925677f0",
+    "429": "a752f7a82742afb62a1ddb636c7a9267286e5435509ba148a7ae1b79b061d3ea",
+    "439": "19bbf4d5a457b4108cfbb149206750e84b5c62195a9766c7d9590ee280991ba9",
+    "451": "708cf444083afae7e7c39b221c333605d2313364d0ab3ed18f0fc966fc800ca7",
+    "claude-escalation": "9763c6a6e765d5d610b20722fb2b59700469956df919e77e37296e8431935c4d",
+    "dev": "067bc08834b784f55d8f993d49f6b62923e6f326094ad0e5b524ec9d90e0b9f5",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
-    "linux-h200": "40a670ee7a21dffe0d4bc160d0d98760b3939fbf5291dfc61358d74d27f7d62e",
+    "linux-h200": "50d04d21243983f1d2429fdb00cda622d2984f2c0a96da3a8884784b2c0dcad7",
 }
 
 

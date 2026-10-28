@@ -29,6 +29,7 @@ from hypothesis import strategies as st
 
 from image_correction import vast_flow_profile as vfp
 from image_correction.vast_flow_profile import FlowProfileError
+from tests.support.tracked_configs import copy_tracked_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW_SPEC: dict[str, Any] = json.loads((ROOT / "configs/vast/flow-profiles.json").read_text("utf-8"))
@@ -121,8 +122,8 @@ def project(tmp_path: Path) -> Path:
 
     root = tmp_path / "project"
     for name in ("configs", "prompts", "contracts"):
-        # Rendered *.local.yaml files of an earlier run are not part of the committed inputs.
-        shutil.copytree(ROOT / name, root / name, ignore=shutil.ignore_patterns("*.local.yaml"))
+        # Tracked files only: rendered *.local.yaml files of an earlier run are not inputs.
+        copy_tracked_tree(ROOT, root, name)
     host = load_host_profile(HOST_JSON)
     rendered = render_vast_profile((ROOT / "configs/dev.yaml").read_text("utf-8"), host)
     (root / BASE_CONFIG).write_text(rendered, encoding="utf-8")
@@ -1395,8 +1396,7 @@ def test_an_l40s_pool_with_a_smaller_ram_budget_than_its_members_is_refused(tmp_
     from image_correction.concept_model_pool import load_concept_model_pool
 
     root = tmp_path / "p"
-    for name in ("configs",):
-        shutil.copytree(ROOT / name, root / name)
+    copy_tracked_tree(ROOT, root)
     path = root / "configs/services/concept-models.l40s.example.yaml"
     document = yaml.safe_load(path.read_text("utf-8"))
     document["concept_model_pool"]["warm_pool"]["ram_budget_bytes"] = 1024**3
@@ -1610,7 +1610,7 @@ needs_bash = pytest.mark.skipif(BASH is None, reason="no usable bash on this mac
 def mini(tmp_path: Path) -> Path:
     root = tmp_path / "mini"
     shutil.copytree(ROOT / "scripts/vast", root / "scripts/vast")
-    shutil.copytree(ROOT / "configs/vast", root / "configs/vast")
+    copy_tracked_tree(ROOT, root, "configs/vast")
     package = root / "src/image_correction"
     package.mkdir(parents=True)
     for name in ("__init__.py", "json_depth.py", "vast_host.py", "vast_flow_profile.py"):

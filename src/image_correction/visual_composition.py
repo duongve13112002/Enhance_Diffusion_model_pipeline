@@ -457,6 +457,7 @@ class PipelineVisualVerifier:
         escalation: ClaudeVisualEscalation | None = None,
         escalation_job_id: str | None = None,
         count_source_references: Mapping[str, int] | None = None,
+        not_applicable_kinds: frozenset[str] = frozenset(),
     ) -> None:
         if (escalation is None) != (escalation_job_id is None):
             raise ValueError("Claude verification escalation needs exactly one job id")
@@ -466,6 +467,8 @@ class PipelineVisualVerifier:
             VerificationCountSource(requirement_id=requirement_id, count=count)
             for requirement_id, count in sorted((count_source_references or {}).items())
         )
+        # T-PLACE-NA: the profile's ledger kinds on which the reply may answer not_applicable.
+        self._not_applicable_kinds = frozenset(not_applicable_kinds)
         self._context = context
         self._reviewed_plan = reviewed_plan
         self._authority = authority
@@ -492,6 +495,7 @@ class PipelineVisualVerifier:
         verification_region_inputs: tuple[RegionBinding, ...] | None = None,
         deadline_monotonic: float | None = None,
         withheld_requirement_ids: tuple[str, ...] = (),
+        placer_not_applicable_ids: frozenset[str] = frozenset(),
     ) -> VerificationReport:
         verification_request = build_visual_verification_request(
             self._context,
@@ -511,6 +515,12 @@ class PipelineVisualVerifier:
                 if item.requirement_id in pending_requirement_ids
                 else item
                 for item in verification_request.requirements
+            )
+        if placer_not_applicable_ids:
+            updates["requirements"] = self._open_rows(
+                updates.get("requirements", verification_request.requirements),
+                placer_not_applicable_ids,
+                pending_requirement_ids,
             )
         if verification_suffix:
             updates["request_id"] = f"{verification_request.request_id}.{verification_suffix}"
@@ -551,6 +561,47 @@ class PipelineVisualVerifier:
             "visual_sync_event_loop_active",
             "Synchronous visual verification must run in the pipeline worker thread.",
         )
+
+    def _open_rows(
+        self,
+        rows: tuple[VerificationRequirementInput, ...],
+        open_ids: frozenset[str],
+        pending: frozenset[str],
+    ) -> tuple[VerificationRequirementInput, ...]:
+        """Apply the frozen open rows and the uniform ``not_applicable`` offer to the rows.
+
+        A flagged row is asked like any other (applicable) and may be answered
+        ``not_applicable``; the offer goes to every applicable plain row whose ledger kind the
+        profile lists, flagged or not, so the reply cannot tell which rows the placer left
+        open. A row pending a reference (not asked yet) is never opened.
+        """
+
+        if not open_ids <= {item.requirement_id for item in rows}:
+            raise VisualCompositionError(
+                "visual_input_binding_mismatch",
+                "Placer-not_applicable rows name an unknown requirement.",
+            )
+        result = []
+        for item in rows:
+            flag = item.requirement_id in open_ids and item.requirement_id not in pending
+            applicable = item.applicable or flag
+            offer = (
+                applicable
+                and item.kind.value in self._not_applicable_kinds
+                and item.kind not in (RequirementKind.NEGATIVE, RequirementKind.COUNT)
+                and not item.count_source
+            )
+            result.append(
+                VerificationRequirementInput.model_validate(
+                    item.model_dump()
+                    | {
+                        "applicable": applicable,
+                        "placer_not_applicable": flag,
+                        "offer_not_applicable": offer,
+                    }
+                )
+            )
+        return tuple(result)
 
     async def _verify(
         self, request: VisualVerificationRequest, deadline_monotonic: float | None
@@ -907,6 +958,16 @@ def qwen_visual_verifier_from_settings(
     return VisualVerifier(resolved.project_paths.root, qwen_settings, transport), transport
 
 
+def _not_applicable_kinds(resolved: ResolvedRuntimeSettings) -> frozenset[str]:
+    """The profile's ``post_edit_verification.not_applicable_kinds``; empty without the block."""
+
+    correction = resolved.settings.correction
+    automatic_add = None if correction is None else correction.review.automatic_add
+    if automatic_add is None:
+        return frozenset()
+    return frozenset(automatic_add.post_edit_verification.not_applicable_kinds)
+
+
 def visual_pipeline_verifier_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
@@ -949,6 +1010,7 @@ def visual_pipeline_verifier_from_settings(
             transport=cloud_transport,
             allow_cloud=allow_cloud,
             count_source_references=count_source_references,
+            not_applicable_kinds=_not_applicable_kinds(resolved),
         )
     if provider_id != PROVIDER_LOCAL:
         raise ValueError("verification provider is not allowlisted")
@@ -969,6 +1031,7 @@ def visual_pipeline_verifier_from_settings(
         escalation=escalation,
         escalation_job_id=None if escalation is None else escalation_job_id,
         count_source_references=count_source_references,
+        not_applicable_kinds=_not_applicable_kinds(resolved),
     )
 
 

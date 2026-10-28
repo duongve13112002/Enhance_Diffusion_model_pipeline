@@ -343,7 +343,13 @@ EXPECTED_PROFILE_DIGESTS = {
     # block (decision 342; block_named_persons false, no names) is the only change; 69c84d61...
     # is the previous digest. Proof: deleting that key from the resolved identity payload
     # reproduces it.
-    "configs/dev.yaml": "23268879c08d679257e0650d4104400dbfd5ffa715e1edadc22c81636859b969",
+    # T-PLACE-NA (decision 502): the required ``post_edit_verification.not_applicable_kinds`` key
+    # moved the three profiles with an automatic_add block (f5b06d7a... dev, 6c5598ca...
+    # linux-h200, 3b29aad4... correction.example are its pre-change digests on the T-PLACE-NA
+    # branch). Merged with E1, T-F4 and E3 the pin is recomputed with this test's own procedure;
+    # deleting that one key from the resolved identity payload reproduces the pre-merge digest
+    # (23268879... dev, checked).
+    "configs/dev.yaml": "023de00aed87846959aa77c3f0d40237519576c2a1016edb50793f3fea4b4912",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -380,7 +386,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # (test_vlm_provider_neutral._revert_h200_27b_selection) reproduces 4ce0fe75... exactly.
     # Integration merge 2026-10-29 (R3-FEATURES-E3): as dev, the ``generation_pipeline.likeness``
     # block alone (3ebc254f... is the previous digest; deleting the key reproduces it).
-    "configs/linux-h200.yaml": "eac8021534d1e2b901ce99c3bcf3e9e94341e34aec52fc84b70c633968b9522f",
+    # T-PLACE-NA (decision 502): as dev, the ``not_applicable_kinds`` key alone (eac80215... is the
+    # previous digest; deleting the key reproduces it).
+    "configs/linux-h200.yaml": "d7b6d9943f3b712156b79bc2a6ec886afc326ef27b055a3d89dd18180088e647",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the
@@ -391,7 +399,7 @@ EXPECTED_PROFILE_DIGESTS = {
     # pre-change digest).
     # Batch 4 merge: reference_size_policy / reference_send keys (51ca0193... is the previous).
     "configs/services/correction.example.yaml": (
-        "3b29aad4248a451fc84f3626099a3adb7794e0b4948f8cb06d7c27202a84ed3c"
+        "c369369b332b58fa3a21a916279f1e7053518d527eaf156cec740114def13bc3"
     ),
     # R3-FIX-282-A (D5): plural cap 128.
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (d303feca... is the
