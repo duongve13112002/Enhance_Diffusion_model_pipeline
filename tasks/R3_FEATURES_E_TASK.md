@@ -528,3 +528,97 @@ Mutants: A `if withheld is not None:` -> `if False:` (canvas guard) KILLED by th
 - Conflicts: `implementation-notes.md` (both entry sets kept, order by date: E1, E1b, Batch B, VLMN-R3, then E1c, CONFIG-499, T-PLACE); `test_knowledge_curator_import.py` (T-CFG's `cloud_use="granted"` opt-in and `GRANTED` assertion kept, E1's concept-kind test kept).
 - Re-pinned with each test's own procedure (new values in the tables; each comment names the cause and the old prefixes): `test_auto_reference_off_golden` and `test_object_fit_config` (dev, linux-h200, klein-9b, klein, r1-private; the other four unchanged), `test_vlm_provider_neutral` (all eight; the test now also deletes the E1 keys before the POST_R1 comparison), `test_call_limit_null` (all seven stacks). Reduction: deleting the E1 keys (`reference_long_side` on `reference_send` and on the Images Edit bindings, and the declared-off `request_images`, `place_identity`, `variant_selection` blocks) from each resolved payload or dump reproduces the r3-merge pins for every profile and stack (scratch script, 100 percent). No non-digest change.
 - Focused run: 2073 passed, 1 skipped (`-n 2`, through `test_slot.py`); ruff clean, 5 files already formatted.
+
+## E2 Step 0 (decision 336; read-only; no code changed), 2026-10-29
+
+Scope: row 30 (E2). Requirements cited: R-262 case 6 (shared with T-AUTO-GAPS C2), R-261 (intent gate), R-266 (cloud OCR, owned by VLMN S6). Base: this branch after the E1 merge into r3-merge (913f1c95). VLMN S6 is not merged (only VLMN-R3 A1-A4 are), so E2 builds the three local readers and reads the reader id from the OCR profile; `gemini` and `claude` readers arrive with S6 without a change to `text_check`.
+
+### 1. Decision words (verbatim from `tasks/archive/DECISIONS_INDEX-pending-full-20261016.md` lines 9-11; 458 from `tasks/DECISIONS_INDEX.md` line 68)
+
+- **346** (part): "6b nha nhưng default ko strict nha còn optional khác là strict" = Vietnamese-text edit cases count in T1 and also get their own report column; text checking defaults to lenient with an optional strict mode; "definitions pending". Remainder in the index: "strict-text definitions missing".
+- **347** (parts): "1 ok" = a specific-entity keyword with no approved knowledge record caps the case `completed_unverified` by default; optional profile mode: "pass by model memory only when two independent models confirm, labelled 'verified by model memory, no reference'". "2 ok nhưng cho config chọn model nha vlm, ocr surya hay paddleocr vl 1.6 nha và có config ko check nha" = lenient text mode ignores diacritics, case, spacing and punctuation but not letter errors; strict needs an exact match; the text reader is selectable (VLM, Surya OCR or PaddleOCR-VL 1.6, version to verify); a profile switch can turn text checking off. Remainder: "model-memory pass mode and text-check off switch missing".
+- **348**: "1A 2 ok" = with text checking switched off, text requirements are reported "not checked" and the case may still pass on its other requirements, labelled "text not checked", with the user judging text in the HTML report; a profile value `min_agreeing_readers` (default 2, may be set to 1) sets how many selected text readers must agree. Remainder: "min_agreeing_readers and text-not-checked label absent from src".
+- **458**: "Về ocr thì cũng cho trong config nha chọn giữa paddle ocr, ocr model gì đó tui quên, gemini, claude, local vlm nha", then "Đúng rùi nha model ocr tui quên tên là surya đó support giùm nha" = the OCR reader is a config choice among `paddleocr_vl`, `surya`, `gemini`, `claude`, local VLM. Consumed from VLMN S6; only `surya`, `paddleocr_vl` and `vlm` exist today.
+- Strict definition (PM answer to Q4): strict = Unicode NFC, then exact. Lenient = the user's 347 words (ignore diacritics, case, spacing, punctuation; letter errors fail), implemented as one generic Unicode fold, no per-language table.
+
+### 2. Trace of what exists (file:line; read, not run)
+
+| Area | Finding |
+|---|---|
+| Request field | `generation_pipeline.py:437` lists `text_check` as an optional field; `:452` `TEXT_CHECK_MODES = {lenient, strict, off}`; `:2069-2073` refuses any other value (`text_check_invalid`); `:488/500/523/546/569/2109` carry it in the submission and digest; wire/resume carry it (`generation_jobs_api.py:98/115`, `generation_http_client.py:938`, `generation_resume.py:160`). |
+| Admission | `generation_pipeline.py:441-445` `SUPPORTED_REQUEST_FIELDS = {aspect_ratio, size, input_image, user_references}`: a request with `text_check` is refused today, because nothing consumes it. |
+| OCR service | `ocr_contracts.py:75` `OcrRequest(model, images)`, `:143` `OcrImageResult(index, image_size, text, plain_text, lines, complete, truncated, malformed_rows)`, `:166` `OcrResponse(schema "ocr-v1", model, reader, identity_sha256, results)`; `ocr_server.py:288` `/v1/service-info`, `:321` `POST /v1/ocr`; `ocr_service.py:199`; `ocr_text.py:59` `plain_text`; `ocr_vlm_reader.py`. |
+| OCR profile | `config.py:5943` `OcrApiSettings` (listener, TLS, receiver key); `:6074` `OcrSettings`, `:6083` `reader: Literal["surya","paddleocr_vl","vlm"]`; `RuntimeSettings.ocr` at `:10415`; examples `configs/services/ocr-*.example.yaml`. |
+| OCR client | None. `grep` finds no caller of `POST /v1/ocr` outside the server and its tests. The independent-deployment rule means a caller needs an HTTPS endpoint and a key file per reader. |
+| Requirement kinds | `audit_plan.py:47` `RequirementKind` has no TEXT kind; `prompts/vlm/requirement-planner.md` and `merged-vlm.md` have no quoted-text field (grep for quoted/literal text found none). The expected string has no carrier today. |
+| No-record keyword | `auto_reference_evidence.py:43/118/217` `no_match_above_threshold`; `auto_reference_synthesis.py:396` makes it a `no_reference` intent; `generation_references.py:996-1014, 1210` `query_unsupported`; `generation_correction_skip.py:29` `CORRECTION_UNLIFTABLE_CAPS` includes `query_unsupported`; `completed_unverified` settles at `candidate_coordinator.py:2905` and `automatic_review.py:954/977`. The cap on a no-record specific entity is therefore partly present; I did not trace that every no-record path ends at `completed_unverified` (not verified). |
+| Verification config | `config.py:9298` `VerificationSettings` (one visual verifier: provider_id, model_id, protocol, timeout, independence_scope, attesting_providers); `:7103` `PostEditVerificationSettings`; `:7427` `CountVerificationSettings`; `:8227` `GenerationReferenceVerificationSettings`. No `text_check` or `model_memory` block. |
+| Coordinator hook shape | `candidate_coordinator.py:2661` `_placement_verification` (decision 502) is the model for a post-edit judge: policy from the profile, pure judge function, any unreadable input is a refusal. `:3788` `_placement_verification_policy` reads `automatic_add.post_edit_verification`. A text stage follows the same shape. |
+| `generation_keyword_gate.py` | A lexical denial/cue gate with per-language word lists (`KeywordGate :607`, `skeleton_text :889`, `denial_cues`); used by `concept_mentions.py:63` and `auto_reference_safety.py:25`. It checks keyword queries, not rendered text. Row 30 names it for the model-memory pass (the no-record keyword). See Q3. |
+
+### 3. Gap table
+
+| # | Gap | Decision | Where it lands |
+|---|---|---|---|
+| G1 | No OCR HTTP client (reader list, endpoint, key file, timeout, `ocr-v1` response check) | 347, 348, 458 | new `ocr_client.py` + `config.py` |
+| G2 | No `text_check` module (normalisation, lenient/strict compare, quorum over readers, reasons) | 346, 347, 348 | new `text_check.py` |
+| G3 | No carrier for the expected text (no TEXT requirement kind, no planner field) | 346 | `audit_plan.py`, planner/merged prompt (high-risk, see Q1) |
+| G4 | `text_check` is validated but refused at admission; no profile block, no off switch in config | 347 | `generation_pipeline.py:441`, `config.py` |
+| G5 | `min_agreeing_readers` absent | 348 | `config.py`, `text_check.py` |
+| G6 | Label "text not checked" and "not checked" report row absent | 348 | `text_check.py`, report/disposition code |
+| G7 | Model-memory pass absent | 347 | new `model_memory_pass.py`, `config.py` |
+| G8 | No coordinator stage that runs the text check on the final candidate | 346-348 | `candidate_coordinator.py` |
+| G9 | Vietnamese text edit cases in T1 with their own column (346) | 346 | report generator; out of E2 code scope, listed so it is not lost (Q5) |
+| G10 | Cloud readers `gemini`, `claude` | 458 | VLMN S6, not built here |
+
+### 4. Questions (ranked; the PM answers, or the recommendation stands as a reversible choice)
+
+1. **Where does the expected text come from?** Recommendation: add a structured `quoted_text` attribute on an existing requirement (a `RequirementKind` value TEXT, exact span copied from the prompt by the planner, no spelling or language rules), plus an explicit request field `expected_text` (tuple of strings) for the C2 edit path and API users. When neither exists, there is no text requirement and the mode is irrelevant. Example: prompt "a sign that says PHỞ BÒ" -> TEXT requirement `expected="PHỞ BÒ"`; prompt "a red sign" -> no TEXT requirement, `text_check` ignored.
+2. **What does `text_check=lenient` do when OCR returns nothing or the readers disagree?** Recommendation: fail closed. Fewer successful readers than `min_agreeing_readers` -> `text_unverified` (never passes, caps `completed_unverified`); readers that answer but disagree with the expected text -> `text_mismatch` (does not pass). Example: `min_agreeing_readers=2`, surya reads "PHO BO", paddleocr_vl times out -> `text_unverified`; both read "PHO B0" vs expected "PHỞ BÒ" lenient -> `text_mismatch` (0 vs O is a letter error).
+3. **Does `generation_keyword_gate.py` change?** Recommendation: no change to its word lists (they are existing safety tables, not new per-language rules). The model-memory pass is a separate module that asks two distinct models and never consults the gate for its verdict; the gate only keeps refusing denial cues before the pass runs. Example: keyword "Bún chả Hà Nội" with no record, pass on, two distinct models confirm -> label "verified by model memory, no reference"; one model confirms -> stays `completed_unverified`.
+4. **Strict and lenient exact definitions.** Recommendation (matches the PM's answer): strict = `unicodedata.normalize("NFC", s)` on both sides, then `==`. Lenient = NFKD, drop combining marks, `casefold`, remove all Unicode categories Z* (spacing) and P* (punctuation), then `==`; special letters that NFKD does not decompose (for example đ) stay distinct, which is the "letter errors fail" side. Example: expected "PHỞ BÒ", read "pho, bo" -> lenient `match`, strict `mismatch`; read "PHÓ BÒ" -> lenient `match` (diacritic only), read "PHO BÓ" with "B0" -> `mismatch`. Note đ/d: lenient treats "đ" and "d" as different letters; confirm this is wanted.
+5. **Report column and T1 counting (346) in E2?** Recommendation: E2 emits the per-case `text_check` result (mode, readers, quorum, label) in the disposition; the HTML report column is a separate small task after E2, so this plan does not touch the report generator. Example: case with `text_check=off` -> disposition `text_check: {"mode": "off", "label": "text not checked"}`, other requirements decide the pass.
+
+### 5. Plan
+
+Shared interface for C2 (`text_check.verify_text`, pure, no I/O; the OCR client and readers are passed in so C2 and the coordinator use the same function):
+
+- Inputs: `expected: tuple[str, ...]` (exact strings), `image_bytes: bytes` (the editor output, never an image drawn by code), `mode: "lenient" | "strict" | "off"`, `min_agreeing_readers: int`, `readers: tuple[OcrReader, ...]` (profile-selected `OcrClient` handles).
+- Output `TextCheckResult`: `status` in `matched | mismatch | unverified | not_checked`; `label` (`"text not checked"` only for `not_checked`, else `None`); per-reader `ReaderReading(reader_id, model, identity_sha256, plain_text, complete, truncated, malformed_rows)`; `agreeing_readers: int`; `reason_codes`.
+- Reason codes (stable): `text_off` (mode off), `text_matched`, `text_mismatch`, `text_missing` (expected string not found in any complete reading), `text_reader_unavailable`, `text_reader_incomplete` (`complete` false, `truncated`, or `malformed_rows > 0`), `text_quorum_not_met` (successful readers < `min_agreeing_readers`), `text_readers_disagree`, `text_expected_empty`, `text_invalid_expected`.
+- Pass rule (fail-closed allowlist): `matched` only if at least `min_agreeing_readers` distinct readers returned a complete reading that matches every expected string under the mode. Everything else is not a pass. `not_checked` passes only through the 348 route (the case may pass on its other requirements, labelled "text not checked"); C2 treats `not_checked` as a failure of its own case, because R-262 case 6 requires the text to be verified.
+- C2 call: after the editor returns, `verify_text(expected=<requested string>, image_bytes=<editor output>, ...)`; on anything but `matched` the edit does not pass. C2 owns no OCR or comparison code.
+
+Sub-tasks (sizes: S under 150 lines, M 150-400, L over 400, with tests):
+
+| Id | Content | Size | Files | High-risk (130) |
+|---|---|---|---|---|
+| E2a | `text_check`: NFC/lenient normalisation, quorum, reason codes, `TextCheckResult`; Hypothesis properties | M | new `text_check.py`, `tests/unit/test_text_check.py` | yes: Unicode/confusables, negation of quantity, quorum counting (fail-closed invariant: a pass needs a complete, distinct, matching reader count >= `min_agreeing_readers`) |
+| E2b | `ocr_client`: HTTPS + key file, `ocr-v1` strict parse, deadline, bounded retry, one lifecycle per call | M | new `ocr_client.py`, `config.py` (`text_verification.readers`), tests with a loopback test server | yes: protocol/platform, secrets, lifecycle |
+| E2c | Config blocks and admission: `verification.text` (mode default, readers, `min_agreeing_readers`, timeouts) and `verification.model_memory`; lift the `text_check` refusal; profile examples | M | `config.py`, `configs/*.yaml`, `generation_pipeline.py:441`, golden-digest tables | no (but re-pins digests) |
+| E2d | Expected-text carrier (Q1): TEXT requirement kind, planner/merged prompt field, `expected_text` request field | M-L | `audit_plan.py`, prompts, `requirement_planner.py`, `generation_pipeline.py` | yes: prompt contract and multilingual |
+| E2e | Coordinator stage: run `verify_text` on the final candidate, write the disposition, cap on `text_unverified`/`text_mismatch`, label "text not checked" | M | `candidate_coordinator.py`, disposition/report code | yes: evidence binding, authorisation of the pass |
+| E2f | `model_memory_pass`: two distinct provider/model ids, label, off by default, cloud confirmers need `allow_cloud` and the existing ledger | M | new `model_memory_pass.py`, `config.py` | yes: cloud policy, independence of the confirmers |
+| E2g | Docs: implementation-notes, `docs/` OCR client and text check, prompt contract, profile examples | S | docs only, at acceptance | no |
+
+Order: E2a, E2b in parallel; then E2c; E2d; E2e; E2f. A pre-mortem by a fresh other-family agent before E2a, E2b, E2d, E2e and E2f (decision 130), with a catalogue of: NFC/NFKD edge cases (combining sequences, đ, fullwidth forms, zero-width characters, RTL marks), empty or whitespace-only expected text, partial match (substring vs whole line), duplicated reader ids, the same underlying model under two reader ids, stale or mismatched `identity_sha256`, truncated reads, a reader returning the expected text as part of a longer text, timeouts and cancellation.
+
+Tests (CPU, tiny fixtures, labelled doubles for OCR responses; no heavy inference): the module tests above; `test_text_check_properties.py` (Hypothesis: lenient is idempotent and symmetric, strict implies lenient, a pass is monotone in the reader set); config tests (override, refusal, golden digests re-pinned by key); admission test that `text_check` is accepted and bound into the digest; coordinator tests for each reason code; a loopback `ocr-v1` client test with a generated dummy key. A GPU/live OCR run is `not_run` until a server exists.
+
+Configuration impact (Configuration audit rows to fill at handoff; every value is a profile key, none has a source default):
+
+| Setting | Key (proposed) | Class | Override test | Refusal test |
+|---|---|---|---|---|
+| Default mode `lenient/strict/off` | `verification.text.mode` | configurable | each mode changes the identity | invalid or absent refused |
+| Readers (id, endpoint, key file, timeout) | `verification.text.readers[]` | configurable | two readers vs one | unknown id, missing key file, non-HTTPS non-loopback, outside-root path refused |
+| `min_agreeing_readers` | `verification.text.min_agreeing_readers` | configurable (348: default 2 in committed profiles, may be 1) | 1 vs 2 | 0, negative, above reader count refused |
+| Model-memory pass on/off, confirmer list, `allow_cloud` | `verification.model_memory.*` | configurable | on with two ids | fewer than two distinct ids, cloud id without `allow_cloud` refused |
+| OCR call deadline and retry count | `verification.text.readers[].timeout_seconds`, `retries` | configurable | changed value used | zero or negative refused |
+| Wire schema `ocr-v1`, max response bytes | constants | protocol-bound | n/a | oversize refused |
+| Unicode categories folded in lenient mode (Z*, P*, Mn) | constants in `text_check.py` | protocol-bound (definition in 347, no language table) | property tests | n/a |
+| Label strings and reason codes | constants | protocol-bound | n/a | n/a |
+| Reader `Literal` ids (`surya`, `paddleocr_vl`, `vlm`) | `OcrSettings.reader` | artifact-bound until S6 | S6 adds ids | unknown id refused |
+
+Finish line (checkable): (1) `verify_text` returns the documented status and reasons for every table row of the reason-code list, proven by tests; (2) a request with `text_check` set is accepted and the result is bound into the job disposition; (3) with `mode=off` the case may pass on its other requirements with the label "text not checked" and the row reads "not checked"; (4) with `min_agreeing_readers=2` and one reader answering the case is `text_unverified` and never passes; (5) the model-memory pass is off in every committed profile and passes only with two distinct confirmers and the label; (6) no new per-language word list (grep proof); (7) C2 imports `text_check.verify_text` and has no OCR or comparison code of its own; (8) golden digests re-pinned key by key; (9) ruff and mypy clean; (10) `not_run` list names live OCR and cloud readers (S6).
+
+Risks: the planner prompt change (E2d) can move planner behaviour on the pre-registered set and needs its own measurement; the `đ`/`d` treatment in lenient mode is a product choice (Q4); cloud readers depend on S6 timing; the report column (346) is outside E2 (Q5). STOP here: no implementation until the PM approves this plan.
