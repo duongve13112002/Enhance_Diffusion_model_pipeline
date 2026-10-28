@@ -378,15 +378,21 @@ async def test_a_placement_record_without_planning_evidence_is_unbound(project_t
 
 
 @pytest.mark.asyncio
-async def test_a_stored_plan_that_marks_the_count_not_applicable_does_not_pass(
-    project_tmp: Path,
+@pytest.mark.parametrize("index", [0, 1], ids=["entity", "count"])
+async def test_a_requirement_the_placer_calls_not_applicable_passes_once_the_verifier_confirms_it(
+    project_tmp: Path, index: int
 ) -> None:
-    def evade(plan: dict[str, Any]) -> None:
-        plan["requirements"][1]["status"] = "not_applicable"
+    # F4: the stored plan says ``not_applicable`` (a "cozy mood" clause), the frozen registry keeps
+    # the id applicable and the independent report says ``satisfied``: still every id checked.
+    def mark(plan: dict[str, Any]) -> None:
+        plan["requirements"][index]["status"] = "not_applicable"
 
-    store, final = await run(project_tmp, "p502-na", plan_changes=evade)
-    assert final.state is CorrectionJobState.COMPLETED_UNVERIFIED
-    assert disposition(store, final.job_id)["passed_automated_checks"] is False
+    store, final = await run(project_tmp, f"p502-na-{index}", plan_changes=mark)
+    assert final.state is CorrectionJobState.COMPLETED
+    record = disposition(store, final.job_id)
+    assert record["passed_automated_checks"] is True
+    assert pv.PLACEMENT_INDEPENDENTLY_VERIFIED in record["reason_codes"]
+    assert len(record["placement_verification"]["checked_requirement_ids"]) == 2
 
 
 @pytest.mark.asyncio
@@ -455,7 +461,7 @@ async def test_a_requirement_the_placer_dismissed_is_refused_from_gate_to_settle
         mutate_result=dismiss,
         plan_changes=mark_entity_not_applicable,
     )
-    assert_refused(store, final, pv.REASON_VERIFICATION_INCOMPLETE)
+    assert_refused(store, final, pv.REASON_UNCONFIRMED_NOT_APPLICABLE)
 
 
 @pytest.mark.asyncio

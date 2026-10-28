@@ -146,6 +146,25 @@ REFUSALS: dict[str, tuple[dict[str, Any], str]] = {
         pv.REASON_VERIFIER_NOT_LISTED,
     ),
     # P5: the result gate and the report.
+    # F4: an id the placer called not applicable that the independent report does not confirm.
+    "placer_not_applicable_unconfirmed": (
+        {
+            "checks": check_facts(
+                requirements=(("q0", "satisfied"), ("q1", "not_applicable")),
+                placer_not_applicable=("q1",),
+            )
+        },
+        pv.REASON_UNCONFIRMED_NOT_APPLICABLE,
+    ),
+    "placer_not_applicable_violated": (
+        {
+            "checks": check_facts(
+                requirements=(("q0", "satisfied"), ("q1", "violated")),
+                placer_not_applicable=("q1",),
+            )
+        },
+        pv.REASON_UNCONFIRMED_NOT_APPLICABLE,
+    ),
     "advisory_pass": ({"checks": check_facts(full_pass=False)}, pv.REASON_VERIFICATION_INCOMPLETE),
     "untrusted_evidence": (
         {"checks": check_facts(trusted=False)},
@@ -417,6 +436,9 @@ def drawn_inputs(draw: Any) -> dict[str, Any]:
             ),
             required_ids=tuple(draw(st.lists(st.sampled_from(["q0", "q1", "q2"]), max_size=3))),
             plan_bound=draw(st.booleans()),
+            placer_not_applicable=tuple(
+                draw(st.lists(st.sampled_from(["q0", "q1", "q2"]), max_size=2))
+            ),
         )
     return {"policy": policy, "placers": placers, "verifier": verifier, "checks": checks}
 
@@ -557,20 +579,26 @@ def test_a_vietnamese_location_clause_is_demanded_from_the_ledger_not_the_prompt
     evaded = _facts(
         stored_requirements=hidden, visual=_visual({"e": "satisfied", "c": "satisfied"})
     )
-    assert evaded is not None and not evaded.plan_bound
+    assert evaded is not None and evaded.plan_bound and evaded.required_ids == ("e", "c", "r")
     assert judge(checks=evaded).reasons == (pv.REASON_VERIFICATION_INCOMPLETE,)
 
 
 @pytest.mark.parametrize("kind", ["count", "relation"])
-def test_a_ledger_count_or_relation_clause_cannot_be_marked_not_applicable(kind: str) -> None:
+def test_a_ledger_count_or_relation_clause_marked_not_applicable_stays_required(
+    kind: str,
+) -> None:
     plan = [dict(item) for item in REQUIREMENTS]
+    marked = [item["id"] for item in plan if item["kind"] == kind]
     for item in plan:
         if item["kind"] == kind:
             item["status"] = "not_applicable"
     facts = _facts(
         stored_requirements=plan, stored_edits=[{"operation": "add", "requirement_ids": ["c"]}]
     )
-    assert facts is not None and not facts.plan_bound
+    assert facts is not None and facts.plan_bound
+    assert facts.required_ids == ("e", "c", "r")
+    assert facts.placer_not_applicable == tuple(marked)
+    assert judge(checks=facts).verified
 
 
 @pytest.mark.parametrize(
@@ -645,30 +673,61 @@ KINDS_OF_REQUIREMENT = (
 def test_a_requirement_of_any_kind_the_placer_marks_not_applicable_is_never_exempt(
     kind: str,
 ) -> None:
-    # F1 (QA round 1): the status is the placing model's own answer, so it cannot remove a
-    # requirement ("no plant", a second object kind, "red", ...) from the independent check.
+    # F1/F4: the status is the placing model's own answer, so it cannot remove a requirement
+    # ("no plant", a second object kind, "red", ...) from the independent check; it neither
+    # unbinds the plan, and the independent report has to confirm it ``satisfied``.
     plan = [{"id": "lamp", "status": "violated"}, {"id": "extra", "status": "not_applicable"}]
     kinds = {"lamp": "entity", "extra": kind}
     edits = [{"operation": "add", "requirement_ids": ["lamp"]}]
-    facts = _facts(
-        visual=_visual({"lamp": "satisfied", "extra": "not_applicable"}),
-        stored_requirements=plan,
-        stored_edits=edits,
-        ledger_kinds=kinds,
-    )
-    assert facts is not None and not facts.plan_bound
-    assert facts.required_ids == ("lamp", "extra")
-    assert judge(checks=facts).reasons == (pv.REASON_VERIFICATION_INCOMPLETE,)
-    # Dropped from the report as well: still refused.
-    dropped = _facts(
-        visual=_visual({"lamp": "satisfied"}),
-        stored_requirements=plan,
-        stored_edits=edits,
-        ledger_kinds=kinds,
-    )
-    assert dropped is not None and judge(checks=dropped).reasons == (
-        pv.REASON_VERIFICATION_INCOMPLETE,
-    )
+
+    def facts_for(reported: Any) -> pv.CheckFacts:
+        built = _facts(
+            visual=_visual(reported),
+            stored_requirements=plan,
+            stored_edits=edits,
+            ledger_kinds=kinds,
+        )
+        assert built is not None and built.plan_bound
+        assert built.required_ids == ("lamp", "extra")
+        assert built.placer_not_applicable == ("extra",)
+        return built
+
+    assert judge(checks=facts_for({"lamp": "satisfied", "extra": "satisfied"})).verified
+    for status in ("not_applicable", "violated", "unverifiable"):
+        refused = judge(checks=facts_for({"lamp": "satisfied", "extra": status}))
+        assert refused.reasons == (pv.REASON_UNCONFIRMED_NOT_APPLICABLE,)
+    # Dropped or duplicated in the report: a missing entry, not an unconfirmed one.
+    for reported in (
+        {"lamp": "satisfied"},
+        [("lamp", "satisfied"), ("extra", "satisfied"), ("extra", "satisfied")],
+    ):
+        assert judge(checks=facts_for(reported)).reasons == (pv.REASON_VERIFICATION_INCOMPLETE,)
+    # A failed ordinary requirement is a failed check even when the other id is unconfirmed.
+    failed = judge(checks=facts_for({"lamp": "violated", "extra": "not_applicable"}))
+    assert failed.reasons == (pv.REASON_VERIFICATION_INCOMPLETE,)
+
+
+def test_add_a_lamp_cozy_mood_passes_only_when_the_verifier_confirms_the_mood() -> None:
+    # F4: "cozy mood" is not applicable to an image for the placer; it stays in the required set.
+    plan = [{"id": "lamp", "status": "violated"}, {"id": "mood", "status": "not_applicable"}]
+    kinds = {"lamp": "entity", "mood": "global"}
+    edits = [{"operation": "add", "requirement_ids": ["lamp"]}]
+
+    def judged(mood: str) -> pv.PlacementJudgement:
+        facts = _facts(
+            visual=_visual({"lamp": "satisfied", "mood": mood}),
+            stored_requirements=plan,
+            stored_edits=edits,
+            ledger_kinds=kinds,
+        )
+        assert facts is not None
+        return judge(checks=facts)
+
+    passed = judged("satisfied")
+    assert passed.verified and passed.evidence is not None
+    assert passed.evidence.record()["checked_requirement_ids"] == ["lamp", "mood"]
+    for other in ("not_applicable", "violated", "unverifiable"):
+        assert judged(other).reasons == (pv.REASON_UNCONFIRMED_NOT_APPLICABLE,)
 
 
 @pytest.mark.parametrize(
@@ -686,11 +745,13 @@ def test_a_stored_plan_status_outside_the_allowlist_is_unbound(status: Any) -> N
     assert judge(checks=facts).reasons == (pv.REASON_VERIFICATION_INCOMPLETE,)
 
 
-def test_the_real_result_gate_passes_a_dismissed_requirement_but_the_placement_gate_does_not() -> (
+def test_the_real_result_gate_passes_a_dismissed_requirement_but_the_placement_gate_names_it() -> (
     None
 ):
     # Reachability of F1 through the real gate: with the negative marked inapplicable in the
     # frozen registry, ``apply_result_gate`` gives the full pass although nobody checked it.
+    # The pipeline then reports the id ``not_applicable`` (verification_contracts.py: an
+    # inapplicable requirement must), so the placement gate names it as unconfirmed (F4).
     from test_result_gate import PRESERVATIONS, gate, visual_report
 
     from image_correction.result_gate import apply_result_gate
@@ -742,7 +803,8 @@ def test_the_real_result_gate_passes_a_dismissed_requirement_but_the_placement_g
         stored_edits=[{"operation": "add", "requirement_ids": ["optional-1"]}],
         ledger_kinds={"mandatory-1": "negative", "optional-1": "entity"},
     )
-    assert facts is not None and facts.full_pass and not facts.plan_bound
+    assert facts is not None and facts.full_pass and facts.plan_bound
+    assert facts.placer_not_applicable == ("mandatory-1",)
     verifier = pv.verifier_facts(report.provenance)
     assert verifier is not None
     judgement = pv.judge_placement_verification(
@@ -753,7 +815,7 @@ def test_the_real_result_gate_passes_a_dismissed_requirement_but_the_placement_g
         verifier=verifier,
         checks=facts,
     )
-    assert judgement.reasons == (pv.REASON_VERIFICATION_INCOMPLETE,)
+    assert judgement.reasons == (pv.REASON_UNCONFIRMED_NOT_APPLICABLE,)
 
 
 PLAN_STATUS_DRAWS = (
@@ -788,8 +850,9 @@ def ledgers_with_placer_statuses(draw: Any) -> dict[str, Any]:
 def test_property_verified_means_every_ledger_id_is_satisfied_in_the_independent_report(
     drawn: dict[str, Any],
 ) -> None:
-    # F1 invariant: whatever statuses the placer wrote into the plan, a verified placement has
-    # every ledger id reported exactly once and satisfied by the independent report.
+    # F1/F4 invariant: whatever statuses the placer wrote into the plan (``not_applicable``
+    # included), a verified placement has every ledger id reported exactly once and satisfied
+    # by the independent report, and no status outside the allowlist.
     facts = _facts(
         visual=_visual(drawn["reported"]),
         stored_requirements=drawn["plan"],
@@ -800,6 +863,7 @@ def test_property_verified_means_every_ledger_id_is_satisfied_in_the_independent
         return
     reported = [key for key, _ in drawn["reported"]]
     statuses = dict(drawn["reported"])
+    assert all(item["status"] in PLAN_STATUS_DRAWS[:4] for item in drawn["plan"])
     for key in drawn["kinds"]:
         assert reported.count(key) == 1
         assert statuses[key] == "satisfied"

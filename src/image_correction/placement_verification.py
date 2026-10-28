@@ -35,6 +35,7 @@ REASON_NOT_INDEPENDENT: Final = "placement_verifier_not_independent"
 REASON_IDENTITY_UNBOUND: Final = "placement_identity_unbound"
 REASON_VERIFICATION_MISSING: Final = "placement_verification_missing"
 REASON_VERIFICATION_INCOMPLETE: Final = "placement_verification_incomplete"
+REASON_UNCONFIRMED_NOT_APPLICABLE: Final = "placement_verification_unconfirmed_not_applicable"
 PLACEMENT_VERIFICATION_REASONS: Final = frozenset(
     {
         REASON_POLICY_UNVERIFIED,
@@ -43,6 +44,7 @@ PLACEMENT_VERIFICATION_REASONS: Final = frozenset(
         REASON_IDENTITY_UNBOUND,
         REASON_VERIFICATION_MISSING,
         REASON_VERIFICATION_INCOMPLETE,
+        REASON_UNCONFIRMED_NOT_APPLICABLE,
     }
 )
 
@@ -109,11 +111,14 @@ class CheckFacts:
     # (requirement id, status value) for every check of the report, in report order.
     requirements: tuple[tuple[str, str], ...]
     preservation: tuple[str, ...]
-    # Ids of the stored plan's requirements that apply (status is not ``not_applicable``).
+    # Every id of the stored plan: the independent report must give each one ``satisfied``.
     required_ids: tuple[str, ...]
-    # The stored plan covers exactly the ledger's requirements, never marks a ledger count or
-    # relation clause not applicable, and every ADD edit names applicable requirements only.
+    # The stored plan covers exactly the ledger's requirements with allowlisted statuses, and
+    # every ADD edit names plan requirements only.
     plan_bound: bool = False
+    # Ids the placer wrote as ``not_applicable``: still required, but a refusal on them names
+    # ``REASON_UNCONFIRMED_NOT_APPLICABLE`` so an operator can tell it from a failed check.
+    placer_not_applicable: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,11 +282,18 @@ def judge_placement_verification(
         or not checks.plan_bound
         or not checks.required_ids
         or len(set(checks.required_ids)) != len(checks.required_ids)
-        or any(by_id.get(key) != "satisfied" for key in checks.required_ids)
+        or any(key not in by_id for key in checks.required_ids)
+        or any(
+            by_id[key] != "satisfied"
+            for key in checks.required_ids
+            if key not in checks.placer_not_applicable
+        )
         or not checks.preservation
         or any(status != "passed" for status in checks.preservation)
     ):
         return _refused(REASON_VERIFICATION_INCOMPLETE)
+    if any(by_id[key] != "satisfied" for key in checks.required_ids):
+        return _refused(REASON_UNCONFIRMED_NOT_APPLICABLE)
     return PlacementJudgement(
         (),
         PlacementVerificationEvidence(
@@ -297,10 +309,11 @@ def judge_placement_verification(
     )
 
 
-# The statuses a stored plan requirement may carry under the gate (``audit_plan.RequirementStatus``
-# without ``not_applicable``). The status is the placing model's own answer, so it can never
-# remove a requirement from the independent check: anything else makes the plan unbound.
-_PLAN_STATUSES: Final = frozenset({"satisfied", "violated", "unverifiable"})
+# The statuses a stored plan requirement may carry (``audit_plan.RequirementStatus``).
+# The status is the placing model's own answer, so it can never remove a requirement from the
+# independent check (``not_applicable`` stays required and must be confirmed ``satisfied``);
+# anything else makes the plan unbound.
+_PLAN_STATUSES: Final = frozenset({"satisfied", "violated", "unverifiable", "not_applicable"})
 
 
 def check_facts(
@@ -314,11 +327,11 @@ def check_facts(
     """The gate decision and report statuses as plain facts, or ``None`` on any malformed input.
 
     ``stored_requirements`` and ``stored_edits`` are the dicts of the stored, hash-bound plan;
-    a requirement the placer marked ``not_applicable`` is not exempt: the plan is then unbound
-    (fail closed, no source other than the placer can show a requirement inapplicable). The
-    required set is every id of the plan, which must equal the ids of ``ledger_kinds`` (ledger
-    id -> kind): it comes from stored evidence, every object kind, and never from the prompt or
-    from a status the placer wrote.
+    a requirement the placer marked ``not_applicable`` is not exempt (no source other than the
+    placer can show a requirement inapplicable): it stays required and the independent report
+    must give it ``satisfied``. The required set is every id of the plan, which must equal the
+    ids of ``ledger_kinds`` (ledger id -> kind): it comes from stored evidence, every object
+    kind, and never from the prompt or from a status the placer wrote.
     """
 
     from image_correction.result_gate import FULL_PASS_REASONS, FinalResultStatus
@@ -352,6 +365,11 @@ def check_facts(
             ),
             preservation=tuple(check.status.value for check in visual.payload.preservation_checks),
             required_ids=plan_ids,
+            placer_not_applicable=tuple(
+                key
+                for key, status in zip(plan_ids, statuses, strict=True)
+                if status == "not_applicable"
+            ),
             plan_bound=plan_bound,
         )
     except (AttributeError, KeyError, TypeError):
@@ -486,6 +504,7 @@ __all__ = [
     "REASON_IDENTITY_UNBOUND",
     "REASON_NOT_INDEPENDENT",
     "REASON_POLICY_UNVERIFIED",
+    "REASON_UNCONFIRMED_NOT_APPLICABLE",
     "REASON_VERIFICATION_INCOMPLETE",
     "REASON_VERIFICATION_MISSING",
     "REASON_VERIFIER_NOT_LISTED",
