@@ -42,6 +42,18 @@ None open. Next: the user's go for the L40S rental (417), asked in plain chat wh
 
 - **Local profiles patched (386(3)):** 3 OCR profiles (drain deadline >= 1500 s, user value) and 1 superseded gemma2 profile were moved to `.tmp/local-profile-backup-20261017/unloadable/`.
 - **Standing provisional (273):** PRES-REPORT metric N066 rank 1 report-only, `gate` needs a hash-bound manifest (Clopper-Pearson <= 0.05), profiles `off`/`report`; AUTO-ADD un-hosted area 0.002-0.25, aspect 0.25-4.0, static offline review page (stale list in `R3_AUTO_ADD_TASK.md`); advisor (266) off by default; Vast kit (262, 265, 271, 274, 275): never calls the Vast API, per-session keys over SSH stdin, host key pinned, one diffusion service under 45 GB, idle 10 min, session length now 480 min (489; was 6 h / 8 h).
+- **Provenance R-238 (T-PROV):** a licence entry is recorded only for attribution or ShareAlike duties; CC0 and `rights-class:*` assets add nothing. An `enhancer_only` reference counts as used (the safe legal error). "Used" in an edit means sent in the delivered chain, deduplicated by `rights_version_id` and merged with the generation list. An edit-only job gets a top-level `licence` list. There is no schema bump.
+- **R-259 change kinds (T-R259), PM decision pending user review.**
+  - The ceiling is required and has no default.
+  - Committed profiles translate today's 3 flags into kinds. Identity, age or gender, expression, viewpoint and text stay off until a measured round.
+  - The kind is a closed enum in the existing planner schema, bound to a verbatim prompt excerpt, with no keyword table. `EditOperation.change_kind` is required and must equal its ledger kind.
+  - The flags stay as derived views. Planner digests are regenerated once; `policy_sha256` is unchanged.
+  - Ceiling entries are `{kind, scope}`.
+- **Auto gaps (T-AUTO-GAPS), PM decision pending user review.**
+  - **R-262 source marks:** the VLM lists the source's marks. An uncovered mark is a mandatory preservation goal. Loss outside the permitted change blocks the pass; loss inside the edit, in a background change or in a global edit is advisory; "keep" in the prompt makes it binding.
+  - **R-028 structural metrics:** built dark. Thresholds are required profile values, calibrated on the laptop 504 edits and proposed to the user before the L40S.
+  - **R-074:** "terminal with a reason" counts as a defined automatic outcome.
+  - **R-260:** automatic mode never stops to clarify. It returns the question next to the labelled image.
 - **Warm pool (399):** H200 24 GiB RAM, 6 CPU, 12 GiB VRAM; a committed warm pool needs an approving decision and explicit budgets.
 - **Budgets and policy:** Claude `max_output_tokens` 8192 on 8 GB profiles, `MAX_PLANNER_ATTEMPTS` 4, a month without a credit row refuses escalation (from 2026-11-01), USD credit 8 GB = 100, H200 = 0 until split. 287/288a: automatic ADD has no fallback, human mode reaches `NEEDS_REVIEW`. 283-285: H200 fallback FLUX.2, Qwen-Image-2.1, SDXL; R3-REF-VERIFY on by default. 289-291a: pass policy `unverified` default, `visual` optional.
 - Earlier Step 0 choices (ALWAYS-IMAGE, MERGED-VLM, CONCEPT-WIRING/BUDGET/SRC-FIX, HAIKU-ARM, SKIP-CAPPED, GATE-*, NAME-IDENTITY, SERVICE-RESOURCES, REQUEST-V2): approved in decisions 413, 416, 418, 419 or merged; full text in [archive/STATUS_R3_2026-10-23.md](archive/STATUS_R3_2026-10-23.md).
