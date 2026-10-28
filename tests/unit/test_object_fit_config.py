@@ -56,11 +56,15 @@ PROFILES = sorted(
 # declared-off ``request_images``, ``place_identity`` and ``variant_selection`` blocks). Proof:
 # deleting those keys from each resolved identity payload reproduces the previous pins (dev
 # f5b06d7a, linux-h200 6c5598ca, klein-9b c6db0151, klein 0fb65342, r1-private 400a5adf).
+# Integration merge 2026-10-29 (R3-FEATURES-E3): dev and linux-h200 equal the current golden pins
+# again; the required ``generation_pipeline.likeness`` block (decision 342) moved them alone
+# (dev 69c84d61, linux-h200 3ebc254f before; deleting that key from each resolved identity payload
+# reproduces them). The other seven profiles have no such block and keep their pins.
 PRE_BLOCK_DIGESTS = {
-    "configs/dev.yaml": "69c84d61fcd3947fb5b6db994bae0deae540f419749fed219c286e70483bafd4",
+    "configs/dev.yaml": "23268879c08d679257e0650d4104400dbfd5ffa715e1edadc22c81636859b969",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "3ebc254fbd24dc0f2ec50ff6f457ecbb3d6680a25a7c02447b2678dcd420d4db",
+    "configs/linux-h200.yaml": "eac8021534d1e2b901ce99c3bcf3e9e94341e34aec52fc84b70c633968b9522f",
     "configs/services/correction.example.yaml": (
         "3b29aad4248a451fc84f3626099a3adb7794e0b4948f8cb06d7c27202a84ed3c"
     ),

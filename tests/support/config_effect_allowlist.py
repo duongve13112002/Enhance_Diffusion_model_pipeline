@@ -191,6 +191,16 @@ _RECORD = (
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     (
+        "judging_report.JudgingProfile",
+        "the R-261 report script's own profile (thresholds and latency limits of one offline "
+        "report), not a runtime or served profile; every key is required",
+    ),
+    (
+        "judging_report._CasesDocument",
+        "the report script's cases file (evidence data naming flow, labels and images), not "
+        "profile settings",
+    ),
+    (
         "concept_selection_schema.ConceptSelectionRecord",
         "the route-A job record (evidence data) written to job.json and parsed by the preflight; "
         "its operational values arrive through the scanned GenerationConceptSelectionSettings",
@@ -355,6 +365,14 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "only by scripts/retrieval_eval (rerank_pool, entailment_fit); no served path",
     ),
     ("generation_http_client", "HTTP generation client, imported only by scripts/r3_e2e drivers"),
+    (
+        "judging_report",
+        "R-261 judging report data side, imported only by scripts/r3_e2e/judging_report.py",
+    ),
+    (
+        "judging_report_html",
+        "R-261 judging report page renderer, imported only by scripts/r3_e2e/judging_report.py",
+    ),
     ("preservation_label_kit", "driven by scripts/preservation_label_round.py (labelling kit)"),
     ("sam_count_dump", _SWEEP),
     ("sam_count_dump_records", _SWEEP),

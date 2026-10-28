@@ -125,6 +125,8 @@ from .language_tables import (
     language_data_root_configured,
 )
 from .language_tag import LanguageTag
+from .likeness_block import fold_text as likeness_fold_text
+from .likeness_block import name_problem as likeness_name_problem
 from .method_registry import DenseBackend, DiagnosticProvider, FusionAlgorithm, LexicalBackend
 from .model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from .ocr_worker_wire import MAX_FRAME_BYTES as WORKER_MAX_FRAME_BYTES
@@ -9533,6 +9535,49 @@ class GenerationRosterStyleSettings(FrozenConfigModel):
         return value
 
 
+class GenerationLikenessSettings(FrozenConfigModel):
+    """The optional named-person block (decision 342; ``likeness_block``).
+
+    ``block_named_persons`` switches the block (committed ``false``: the pipeline serves every
+    prompt). With it on, a prompt or caller-supplied enhanced prompt that contains one of
+    ``named_person_names`` is refused at admission. Best effort by construction (a text match on
+    a deployment-owned list), not a safety control. Both fields are required; a block that is
+    on needs at least one name, so it can never silently block nothing.
+    """
+
+    block_named_persons: StrictBool
+    named_person_names: tuple[StrictStr, ...]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation likeness must declare every field explicitly")
+        return value
+
+    @field_validator("named_person_names")
+    @classmethod
+    def names_are_usable(cls, names: tuple[str, ...]) -> tuple[str, ...]:
+        seen: set[str] = set()
+        for name in names:
+            problem = likeness_name_problem(name)
+            if problem is not None:
+                raise ValueError(f"generation likeness named_person_names entry {problem}")
+            folded = likeness_fold_text(name)
+            if folded in seen:
+                raise ValueError("generation likeness named_person_names must be distinct")
+            seen.add(folded)
+        return names
+
+    @model_validator(mode="after")
+    def block_has_names(self) -> Self:
+        if self.block_named_persons and not self.named_person_names:
+            raise ValueError(
+                "generation likeness block needs at least one named_person_names entry"
+            )
+        return self
+
+
 # Safety-bound (PM ruling): decompression-bomb limit on a reference decoded once before downscaling.
 _REFERENCE_DECODE_PIXELS_LIMIT = 67_108_864
 
@@ -9924,6 +9969,8 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     store: GenerationStoreSettings
     admission: GenerationAdmissionSettings
     roster_style: GenerationRosterStyleSettings
+    # Decision 342: the optional named-person block (required; committed false).
+    likeness: GenerationLikenessSettings
     # R3-GEN-REF-DOWNSCALE: how a reference reaches a self-hosted generator (required).
     reference_send: GenerationReferenceSendSettings
     # R3-GEN-SIZE-REF (decisions 467, 470): the output size of a job that names none (required).

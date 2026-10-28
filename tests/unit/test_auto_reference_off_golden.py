@@ -339,7 +339,11 @@ EXPECTED_PROFILE_DIGESTS = {
     # with this test's own procedure (merged vs the first-round tree: only the vlmn keys moved).
     # T-CFG (decisions 498, 499): permissive rnd_noncommercial class map and the labelled
     # partial result (bddd5d73... is the previous digest).
-    "configs/dev.yaml": "69c84d61fcd3947fb5b6db994bae0deae540f419749fed219c286e70483bafd4",
+    # Integration merge 2026-10-29 (R3-FEATURES-E3): the required ``generation_pipeline.likeness``
+    # block (decision 342; block_named_persons false, no names) is the only change; 69c84d61...
+    # is the previous digest. Proof: deleting that key from the resolved identity payload
+    # reproduces it.
+    "configs/dev.yaml": "23268879c08d679257e0650d4104400dbfd5ffa715e1edadc22c81636859b969",
     # Re-pinned for R3-H200-PROFILE a2 and its decision-271 follow-up: unqualified Klein and
     # Qwen Images Edit routes, Qwen generation and edit on one SGLang service, reference cap 2
     # (676c0444... is the pre-profile file); R3-FIX-282-A adds count_reading keys, rounds 2,
@@ -374,7 +378,9 @@ EXPECTED_PROFILE_DIGESTS = {
     # scope trust_all and the 45 GB VLM budget key on top of T-CFG, T-PLACE and E1 (4ce0fe75...
     # is the r3-merge digest). Proof: reverting that selection in the identity payload
     # (test_vlm_provider_neutral._revert_h200_27b_selection) reproduces 4ce0fe75... exactly.
-    "configs/linux-h200.yaml": "3ebc254fbd24dc0f2ec50ff6f457ecbb3d6680a25a7c02447b2678dcd420d4db",
+    # Integration merge 2026-10-29 (R3-FEATURES-E3): as dev, the ``generation_pipeline.likeness``
+    # block alone (3ebc254f... is the previous digest; deleting the key reproduces it).
+    "configs/linux-h200.yaml": "eac8021534d1e2b901ce99c3bcf3e9e94341e34aec52fc84b70c633968b9522f",
     # R3-FIX-282-A: count_reading keys, candidate window 1400 s for two rounds, plural cap 128.
     # R3-COUNT-REMOVE: review.automatic_count_removal (69dab9a9... is the pre-change digest).
     # R3-EDIT-BATCHING (decision 301d): correction.edit_batching (b289d6c6... is the

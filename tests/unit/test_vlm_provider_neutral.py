@@ -612,19 +612,25 @@ POST_R1_DIGESTS = {
 # before the POST_R1 comparison and all eight still reproduce POST_R1_DIGESTS. Digests before:
 # dev+bare f5b06d7a..., arm412 e2fdff45..., base439 5d239f93..., pc_r1 eb2ea0d8..., pc_r2
 # 8e8f4702..., local 414b63e1..., linux-h200+bare 6c5598ca..., arm412 deebf320....
+# Integration merge 2026-10-29 (R3-FEATURES-E3): the eight below (every composition declares the
+# generation pipeline) also carry the required ``generation_pipeline.likeness`` block (decision
+# 342); the test deletes it before the POST_R1 comparison and all eight still reproduce
+# POST_R1_DIGESTS. Digests before this merge: dev+bare 69c84d61..., arm412 e299d348...,
+# base439 61d22cea..., pc_r1 a47f5049..., pc_r2 bee41f34..., local ab5a9371...,
+# linux-h200+bare 3ebc254f..., arm412 98f800b1....
 MERGED_DIGESTS = {
-    "dev+bare": "69c84d61fcd3947fb5b6db994bae0deae540f419749fed219c286e70483bafd4",
-    "dev+arm412": "e299d348775278e6f6733f9f53b0e2252523204145f7af346acf4c8eadaebcf0",
-    "dev+base439": "61d22cead7366f63c8d02c36e9be9cc2c24724d7ba191ff6f339b29d2b6d95da",
-    "dev+pc_r1": "a47f504906600b35c80421e2bb6e8feec62357edf9a57747002f21f2a9eac275",
-    "dev+pc_r2": "bee41f34ca99fd27836ceb06ccdb1338207ab4895e0cea08695ec309bf183103",
-    "dev+local": "ab5a93712860ab06a27a03117900ef533919ee1497ff6b7ed153bde56d8ca925",
+    "dev+bare": "23268879c08d679257e0650d4104400dbfd5ffa715e1edadc22c81636859b969",
+    "dev+arm412": "7c5679e1c80f3ac34d6b66fcf742ac9eefcb1407816cc9d6632ac183796bba4e",
+    "dev+base439": "f4650a9a10350d83d94d3bfb6c2c41b53af76ffd6e4222fac97b8fe9f745d981",
+    "dev+pc_r1": "73adb790084f63be6502032f3fe01e852f6abbcd5ca775282c2cbbb5ea2e6730",
+    "dev+pc_r2": "82510b9b8cd47add82dae6f98db80d9e9efbc9b39c90198f3b49d50a20016aa1",
+    "dev+local": "39f9df7ce6d2f2c07909c80267ea0c59b270edf1c0fc01c3fab8d78fe376ee0a",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "3ebc254fbd24dc0f2ec50ff6f457ecbb3d6680a25a7c02447b2678dcd420d4db",
-    "linux-h200+arm412": "98f800b18cd82e10f91adad99df1e0ecac2db9e7cab0244b5faaf3c2a39155e3",
+    "linux-h200+bare": "eac8021534d1e2b901ce99c3bcf3e9e94341e34aec52fc84b70c633968b9522f",
+    "linux-h200+arm412": "6f530012ccc0d708453a83a6e2a3dd0300e524dfb44603a48f44abd3f1b67c97",
 }
 
 
@@ -751,6 +757,8 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         del pipeline["reference_send"]["reference_long_side"]
         for name in ("request_images", "place_identity", "variant_selection"):
             del pipeline[name]
+        # R3-FEATURES-E3 (decision 342): the required likeness block is the last key.
+        del pipeline["likeness"]
     for route in (payload.get("editor") or {}).get("openai_images_routes", {}).values():
         route.pop("reference_long_side", None)
     if key.startswith("linux-h200"):
