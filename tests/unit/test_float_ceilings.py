@@ -303,8 +303,8 @@ def test_sqlite_honours_the_capped_busy_timeout(tmp_path: Path) -> None:
 )
 def test_sdk_millisecond_timeout_is_an_integer_the_platform_can_honour(module_name: str) -> None:
     http_options = importlib.import_module(module_name)._http_options
-    assert http_options(2.5).timeout == 2_500
-    capped = http_options(1e300).timeout
+    assert http_options(2.5, trust_env=False).timeout == 2_500
+    capped = http_options(1e300, trust_env=False).timeout
     assert capped == int(WAIT_PLATFORM_MAX_SECONDS * 1000)
     assert capped < 2**63
 

@@ -1,0 +1,72 @@
+# R3-VLMN-R3 local overlay example: the metered Gemini VLM provider (decisions 450, 456, 457, 475).
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. Apply these
+# keys to an untracked copy of configs/dev.yaml or configs/linux-h200.yaml. No committed profile
+# declares `gemini_vlm`, so Gemini is off wherever you do not add it.
+#
+# This is paid, third-party cloud work. It needs policy.allow_cloud: true, its own durable ledger
+# (not the planner, diagnostic, generator or Claude ledger), a project-local key under .secrets/
+# that no other credential role shares, the pre-registered job list below and a USD price row.
+# Prompts (and images, only when send_images is true) leave the host (data_boundary: third_party).
+# There is no fallback to another family and no call outside the listed jobs.
+#
+# Every cap is an integer or an explicit `null` (no limit: every call is still counted and the
+# limit in force is stored with it). An empty value or `~` is refused. The numbers below are
+# EXAMPLES; write the ones your administrator authorized.
+#
+# The prices are PLACEHOLDERS: copy the per-million-token prices you were quoted from Google's
+# pricing page. Nothing in the code fetches or assumes a price; a model without a row is refused.
+policy:
+  allow_cloud: true
+gemini:
+  approved_models: [gemini-3.1-flash-lite]  # keep any model other blocks already list
+gemini_vlm:
+  enabled: true
+  model: gemini-3.1-flash-lite  # approved + reviewed as a text model + priced (checked at load)
+  api_key_file: ./.secrets/gemini-vlm.api-key  # a direct child of .secrets, used by this block only
+  data_boundary: third_party
+  stages: [concept_select]  # stages allowed to call; each adopting step extends the vocabulary
+  send_images: false  # true needs the `images` block below; false needs `images: null`
+  images: null
+  # images:
+  #   image_transfer: {max_transfer_bytes: 4194304, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
+  #   max_images_per_call: 4  # at most the reviewed capacity of the model
+  #   image_tokens_upper: 2240  # per-image input-token bound the USD worst case charges
+  timeout_seconds: 60.0  # one call's wait; the stage's deadline can shorten it
+  max_response_bytes: 65536  # a larger reply is refused whole
+  max_output_tokens: 2048
+  thinking_level: minimal  # minimal | low | medium | high; null sends no thinking config
+  thinking_tokens_upper: 1024  # the USD guard prices this many thinking tokens as output per call
+  sampling_temperature: 0.0  # 0 to 2; null keeps the API default
+  max_calls_per_job: 4
+  max_calls_per_day: 200
+  max_calls_per_key_per_day: 200
+  stage_limits:
+    concept_select: 200  # at most the per-day cap; null is unlimited only beside a null day cap
+  max_api_errors: 5  # stop after this many API errors held in the day window
+  day_window_seconds: 86400
+  transport:
+    # false: HTTPS_PROXY, SSL_CERT_FILE and similar are ignored and the certifi CA bundle is used.
+    # true: they apply (a proxy or custom CA can see the traffic; use only one you trust).
+    trust_env: false
+  window:
+    authorizing_decision: "475"  # the user decision that granted the calls (the window key)
+    arm_id: gemini-vlm-475
+    max_window_calls: 100
+    job_manifest_path: configs/evaluation/gemini-vlm-jobs.json  # PM-registered, pinned below
+    job_manifest_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  usd:
+    time_zone: UTC
+    pacing: even_daily  # `off` keeps only the monthly hard cap
+    monthly_credit_usd:
+      "2026-11": 10.0  # a month that is absent refuses every call; null is no USD cap
+    prices_usd_per_mtok:
+      gemini-3.1-flash-lite:
+        standard: {input: 1.0, cached_input: 0.1, output: 1.0}  # PLACEHOLDER prices
+        long_prompt: null
+  ledger:
+    sqlite_driver: pysqlite3  # as the other ledgers of configs/dev.yaml
+    sqlite_minimum_version: 3.51.3
+    sqlite_accepted_risk: null
+    path: .tmp/gemini-vlm-call-ledger.sqlite3  # under runs/ or .tmp/
+    busy_timeout_ms: 5000

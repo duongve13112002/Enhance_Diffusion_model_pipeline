@@ -8,8 +8,10 @@ Every VLM stage can run on one of three provider families, chosen by configurati
 * ``claude`` (``ClaudeVlmProvider``): the metered cloud arm. Wraps ``ClaudeEscalationController``
   without behaviour change: the arm window, the pre-registered job manifest, the per-job role cap,
   the USD guard and the raw-reply capture wrapper stay the controller's.
-* ``gemini``: in the vocabulary and in the registry, but no adapter yet (R3); asking for it is
-  refused with ``vlm_provider_unavailable``, never served by another family.
+* ``gemini`` (``gemini_vlm_provider.GeminiVlmProvider``): the metered third-party cloud family.
+  Its own ledger, window, pre-registered job list and USD guard (``gemini_vlm`` profile block);
+  the SDK is imported lazily, so a missing ``google-genai`` is a setup refusal. A family a build
+  has no adapter for is refused with ``vlm_provider_unavailable``, never served by another one.
 
 A stage keeps its own prompt, parser, binder and evidence; only the call moves behind the
 registry (``provider_from_registry``). An adapter reports a failed call as a
@@ -27,7 +29,7 @@ import contextvars
 import hashlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar
 
@@ -88,14 +90,27 @@ class ProviderSetupError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderImage:
+    """One encoded image of a call; only a provider whose profile sets ``send_images`` accepts any,
+    and it fits each to its own ``image_transfer`` bound before anything leaves the host. The
+    bytes never appear in a repr."""
+
+    label: str
+    mime_type: str
+    data: bytes = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderRequest:
-    """One text call, provider-neutral (images join with the first image stage, S3)."""
+    """One call, provider-neutral. ``images`` is empty for a text stage; a provider that sends no
+    images refuses a request that carries some, and the field never appears in a repr."""
 
     call_id: str
     prompt_revision: str
     system_text: str
     user_text: str
     schema: Mapping[str, Any]
+    images: tuple[ProviderImage, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +264,9 @@ class ClaudeVlmProvider:
         role_cap: int | None,
         seen: ReplyCapture,
     ) -> ProviderReply:
+        if request.images:
+            # This adapter sends text only; the refusal precedes any ledger count.
+            raise ProviderSetupError("the claude provider sends no images in this build")
         stage_request = ClaudeStageRequest(
             role=self._role,
             call_id=request.call_id,
@@ -354,6 +372,9 @@ class LocalVlmProvider:
     ) -> ProviderReply:
         from image_correction.qwen_client import QwenClientError
 
+        if request.images:
+            # This adapter sends text only; the refusal precedes any count.
+            raise ProviderSetupError("the local provider sends no images in this build")
         client = _CLIENT.get()
         if client is None:
             raise ProviderSetupError("the VLM role has no open session")
@@ -441,6 +462,9 @@ class ProviderBuild:
     vlm_stage: str | None = None
     managed_clients: Any = None
     ledger: ClaudeCallLedger | None = None
+    # The Gemini stage the call belongs to (a code constant of the stage; the profile's
+    # ``gemini_vlm.stages`` must list it).
+    gemini_stage: str | None = None
 
 
 ProviderFactory = Callable[[Any, ProviderBuild], VlmProvider]
@@ -502,8 +526,27 @@ def _local_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
     )
 
 
+def _gemini_factory(resolved: Any, build: ProviderBuild) -> VlmProvider:
+    # Lazy: the module imports ``google-genai``; a missing SDK is a setup refusal, not an
+    # ImportError at registry import.
+    try:
+        from image_correction.gemini_vlm_provider import gemini_provider_from_settings
+    except ModuleNotFoundError as error:
+        if (error.name or "").split(".")[0] not in {"google", "httpx"}:
+            raise
+        raise ProviderSetupError(
+            "vlm_gemini_sdk_unavailable: the google-genai SDK cannot be imported"
+        ) from None
+    return gemini_provider_from_settings(
+        resolved,
+        stage=build.gemini_stage,
+        model_id=build.model_id,
+        call_prefix=build.call_prefix,
+    )
+
+
 # Protocol-bound registry of the three families. The keys are the current ids of
-# ``vlm_provider_ids``; ``gemini`` has no adapter until R3 and is refused, never substituted.
+# ``vlm_provider_ids``; a row without a factory is refused, never substituted.
 VLM_PROVIDERS: Final[Mapping[str, ProviderEntry]] = MappingProxyType(
     {
         PROVIDER_LOCAL: ProviderEntry(
@@ -512,7 +555,9 @@ VLM_PROVIDERS: Final[Mapping[str, ProviderEntry]] = MappingProxyType(
         PROVIDER_CLAUDE: ProviderEntry(
             PROVIDER_CLAUDE, cloud=True, metered=True, factory=_claude_factory
         ),
-        PROVIDER_GEMINI: ProviderEntry(PROVIDER_GEMINI, cloud=True, metered=True, factory=None),
+        PROVIDER_GEMINI: ProviderEntry(
+            PROVIDER_GEMINI, cloud=True, metered=True, factory=_gemini_factory
+        ),
     }
 )
 
@@ -614,6 +659,7 @@ __all__ = [
     "LocalVlmProvider",
     "ProviderBuild",
     "ProviderEntry",
+    "ProviderImage",
     "ProviderReply",
     "ProviderRequest",
     "ProviderSetupError",

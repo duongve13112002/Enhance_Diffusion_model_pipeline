@@ -238,6 +238,7 @@ editor:
   openai_images_routes: {}
   gemini:
     enabled: true
+    trust_env: false
     model: gemini-3.1-flash-lite-image
     api_key_file: ./.secrets/gemini.api-key
     output_resolution: 1024
@@ -410,6 +411,7 @@ requirement_planner:
     - member: gemini
   gemini_fallback:
     enabled: true
+    trust_env: false
     model: gemini-3.1-flash-lite
     repair_attempts: 0
     transport_retries: 0
@@ -549,7 +551,10 @@ knowledge:
     lexical_form: unicode61_v1
     lexical_column_weights: {exact: 1.0}
     # Uses each user-declared rights class permits; a class absent here permits nothing.
-    rights_class_uses: {}
+    # Decision 498: one permissive class with every use; a record's own RightsPolicy and the
+    # request's allow_cloud still gate each use. A deployment may declare restrictive classes.
+    rights_class_uses:
+      rnd_noncommercial: [text_index, editor_reference, local_vlm, cloud_vlm, cloud_editor_reference, publish, training]
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
@@ -645,7 +650,8 @@ policy:
   allow_pose_change: false
   allow_layout_change: false
   allow_global_edit: true
-  allow_partial_result: false
+  # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.
+  allow_partial_result: true
   placement_approval: review_required
   preservation_mode: semantic
   require_same_size: true
@@ -656,7 +662,7 @@ execution:
   max_gpu_workers: 1
   max_concurrent_requests: 2
   max_edit_rounds: 1
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
@@ -691,6 +697,14 @@ correction:
   # Decision 378, example E6: how many times the planning gate asks for a plan inside the
   # user's mask when every edit lies outside it; 0 turns the re-plan off.
   region_replan_max_attempts: 1
+  # R3-OBJECT-FIT (decisions 473, 474): off is today's behaviour. On, a replaced object's
+  # support gets a centred margin (bbox scaled by factor), clipped to the frame, user mask,
+  # protected masks and other regions; the margin is recorded as editable region.
+  object_fit:
+    enabled: false
+    factor: null
+    per_side_cap_px: null
+    keep_aspect: null
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4

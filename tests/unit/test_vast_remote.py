@@ -90,7 +90,7 @@ def test_shipped_remote_profile_parses_and_binds_to_the_host_profile() -> None:
 def test_profile_config_values_are_overridable_without_source_edits() -> None:
     raw = _raw()
     raw["session"]["stage_timeout_seconds"] = 77
-    raw["session"]["max_deadline_minutes"] = 90
+    raw["session"]["max_deadline_minutes"] = 20_000  # no source ceiling (decision 315)
     raw["session"]["target_minutes"] = 60
     raw["residency"]["idle_timeout_seconds"] = 120
     raw["reference_qualification"]["counts"] = [2, 4, 10]
@@ -101,7 +101,7 @@ def test_profile_config_values_are_overridable_without_source_edits() -> None:
     raw["e2e"]["run_timeout_minutes"] = 15
     profile = vr.parse_remote_profile(raw)
     assert profile.session.stage_timeout_seconds == 77
-    assert profile.session.max_deadline_minutes == 90
+    assert profile.session.max_deadline_minutes == 20_000
     assert profile.session.target_minutes == 60
     assert profile.residency.idle_timeout_seconds == 120
     assert (profile.services["vlm"].local_port, profile.services["sglang"].local_port) == (
@@ -119,7 +119,10 @@ def test_profile_config_values_are_overridable_without_source_edits() -> None:
         (lambda r: r.update(schema_version="vast-remote-v0"), "schema_version"),
         (lambda r: r.update(unexpected=1), "unexpected"),
         (lambda r: r["session"].update(stage_timeout_seconds=0), "stage_timeout"),
-        (lambda r: r["session"].update(stage_timeout_seconds=99999), "stage_timeout"),
+        (lambda r: r["session"].pop("target_minutes"), "target_minutes"),
+        (lambda r: r["e2e"].update(run_timeout_minutes=481), "run_timeout_minutes exceeds"),
+        (lambda r: r["e2e"]["steps"][0].update(estimate_minutes=481), "estimate_minutes exceeds"),
+        (lambda r: r["e2e"].update(run_timeout_minutes=True), "run_timeout_minutes"),
         (lambda r: r["session"].pop("max_deadline_minutes"), "max_deadline_minutes"),
         (lambda r: r["session"].update(evidence_dir="/abs/dir"), "evidence_dir"),
         (lambda r: r["session"].update(known_hosts_dir="../out"), "known_hosts_dir"),

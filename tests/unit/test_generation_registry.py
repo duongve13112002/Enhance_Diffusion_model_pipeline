@@ -64,6 +64,7 @@ from tests.config_factories import (
     generator_output_geometry_payload,
     generator_prompt_budget_payload,
 )
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
@@ -843,7 +844,7 @@ def test_a_null_root_generation_key_is_still_the_legacy_block(project_tmp: Path)
 
 
 def test_no_committed_profile_or_example_still_declares_the_root_block() -> None:
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if "evaluation" in path.parts:
             continue  # WP8 evaluation settings own a different, unrelated ``generation`` section.
         text = path.read_text(encoding="utf-8")

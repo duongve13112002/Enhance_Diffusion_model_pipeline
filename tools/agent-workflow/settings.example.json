@@ -31,6 +31,13 @@
           {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
            "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/tool_guard.py", "--git-mode", "pm"]}
         ]
+      },
+      {
+        "matcher": "ArtifactData",
+        "hooks": [
+          {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
+           "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/question_guard.py"]}
+        ]
       }
     ],
     "PostToolUse": [
@@ -41,7 +48,9 @@
            "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/ctx_nudge.py",
                     "--role", "pm", "--thresholds", "300000,350000", "--loop-window", "4"]},
           {"type": "command", "timeout": 30, "command": "<VENV_PYTHON>",
-           "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/tool_monitor.py"]}
+           "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/tool_monitor.py"]},
+          {"type": "command", "timeout": 60, "command": "<VENV_PYTHON>",
+           "args": ["-B", "-I", "<PROJECT_ROOT>/tools/agent-workflow/hooks/pm_invariants.py"]}
         ]
       }
     ],

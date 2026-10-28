@@ -730,6 +730,9 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "deadline_monotonic",
         "frozen_support_preview",
         "support_preview_settings",
+        # R3-OBJECT-FIT: serialized only when enabled; off keeps today's authorization bytes
+        # (tests/unit/test_object_fit.py).
+        "object_fit_settings",
         # A3 route overlays are ephemeral: nonempty values cannot be persisted,
         # and empty values are omitted from the v2/v3 authorization bytes.
         "auto_references",
@@ -748,6 +751,10 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # per attempt, and never serialized into authorization bytes (the encode refusal and
         # the real store round trip: tests/unit/test_edit_rewrite_route.py).
         "rewritten_intent",
+        # E1c: route-only like the mask. The user-supplied references are re-read per attempt
+        # from the job's own digest-checked artifacts and never serialized into authorization
+        # bytes (tests/unit/test_user_supplied_references.py).
+        "user_references",
     }
     assert {field.name for field in fields(SupportAssemblyEvidence)} == set(_EVIDENCE_FIELDS) | {
         "evidence_id",

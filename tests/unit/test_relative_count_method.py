@@ -85,6 +85,7 @@ from image_correction.visual_verifier import (
     VerificationRequirementInput,
     VisualVerificationRequest,
 )
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_automatic_mint import automatic_fixture, routes_of
 from tests.unit.test_count_relative import (
     ADD_MORE,
@@ -172,7 +173,7 @@ def test_every_profile_declaring_a_method_is_checked() -> None:
     # Git-ignored ``*.local.yaml`` measurement variants may choose method A (decision 304).
     declared = {
         path.relative_to(ROOT).as_posix()
-        for path in (ROOT / "configs").rglob("*.yaml")
+        for path in tracked_configs(ROOT, "*.yaml")
         if not path.name.endswith(".local.yaml")
         and "method: cross_check" in path.read_text(encoding="utf-8")
     }

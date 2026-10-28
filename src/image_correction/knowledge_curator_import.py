@@ -118,8 +118,12 @@ _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
 _ZIP_REGULAR_FILE_MODE = 0o100600 << 16
 # Protocol-bound: file suffix per structurally validated raster media type.
 _MEDIA_SUFFIX = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
-# Safety-bound: grants a licence row may never carry (cloud transfer needs its own decision).
+# Safety-bound: grants a licence or rights-class row may never carry itself. Cloud transfer is
+# one deployment-wide choice, the profile's ``cloud_use`` (decisions 315, 498), never a row.
 _REFUSED_LICENSE_GRANTS = frozenset({RightsAction.SEND_TO_CLOUD})
+# Protocol-bound: the two values of the profile's ``cloud_use`` key.
+CLOUD_USE_VALUES = ("denied", "granted")
+CloudUse = Literal["denied", "granted"]
 # Safety-bound (R-230): the only licence families a profile may allowlist. CC0-1.0, and CC BY or
 # CC BY-SA 2.0, 2.5, 3.0 and 4.0; jurisdiction ports (two-letter country suffix) exist only for
 # the 2.x and 3.0 versions. Public-domain marks, NC and ND ids match nothing here.
@@ -174,7 +178,7 @@ def _check_grants(value: tuple[RightsAction, ...]) -> tuple[RightsAction, ...]:
     if len(value) != len(set(value)):
         raise ValueError("licence grants must be unique")
     if _REFUSED_LICENSE_GRANTS.intersection(value):
-        raise ValueError("a licence row may never grant send_to_cloud")
+        raise ValueError("a row may never grant send_to_cloud; set the profile cloud_use")
     return value
 
 
@@ -250,11 +254,23 @@ class InforImportRule(_ProfileModel):
     max_description_characters: StrictInt = Field(gt=0)
     max_folders: StrictInt = Field(gt=0)
     max_images_per_folder: StrictInt = Field(gt=0)
+    # Decision 357: the optional per-folder sidecar that names a variant tag per image
+    # (``<image file name><TAB><tag>``). Absent (and outside the dump) when not set, so a profile
+    # that does not use it keeps its digest and a folder file of that name stays an unknown file.
+    variants_filename: str | None = Field(
+        default=None, min_length=1, max_length=255, exclude_if=lambda value: value is None
+    )
 
-    @field_validator("infor_filename")
+    @field_validator("infor_filename", "variants_filename")
     @classmethod
-    def validate_infor_name(cls, value: str) -> str:
-        return _check_plain_filename(value)
+    def validate_infor_name(cls, value: str | None) -> str | None:
+        return None if value is None else _check_plain_filename(value)
+
+    @model_validator(mode="after")
+    def validate_distinct_names(self) -> InforImportRule:
+        if self.variants_filename == self.infor_filename:
+            raise ValueError("variants_filename must differ from infor_filename")
+        return self
 
     @field_validator("max_description_characters")
     @classmethod
@@ -331,6 +347,9 @@ class CuratorImportProfile(_ProfileModel):
     refused_identity_patterns: tuple[str, ...] = Field(max_length=64)
     domain: KnowledgeDomain
     concept_kind: ConceptKind
+    # Batch E1b: stamp the kind on every imported asset (so retrieval can tell a place from a
+    # landmark). Off keeps each asset payload, and so its digest, as before.
+    stamp_asset_concept_kind: StrictBool = False
     asset_roles: tuple[ReferenceRole, ...] = Field(min_length=1)
     selector: str = Field(min_length=1, max_length=4_096)
     source_title_template: str = Field(min_length=1, max_length=512)
@@ -345,6 +364,11 @@ class CuratorImportProfile(_ProfileModel):
     pin_file: str
     pin_max_attempts: StrictInt = Field(ge=1, le=PIN_ATTEMPTS_CEILING)
     pin_min_length: StrictInt = Field(ge=PIN_MIN_LENGTH_FLOOR, le=PIN_MAX_CHARS)
+    # Required, no default (decision 498): ``granted`` writes send_to_cloud GRANTED and
+    # cloud_retention_allowed true on every imported rights policy; ``denied`` keeps today's
+    # records (send_to_cloud DENIED, retention unstated). It is only a record-level grant: the
+    # request still needs ``allow_cloud`` and the deployment its own cloud gates.
+    cloud_use: CloudUse
     licenses: dict[str, LicenseRule] = Field(min_length=1)
     publishers: dict[str, PublisherRule]
     default_publisher: PublisherRule | None = None
@@ -794,12 +818,25 @@ def draft_record(
     )
 
 
-def rights_permissions(rule: LicenseRule | RightsClassRule) -> dict[RightsAction, RightsDecision]:
-    """Permissions for a licence or rights-class row; send_to_cloud is always an explicit denial."""
+def rights_permissions(
+    rule: LicenseRule | RightsClassRule, cloud_use: CloudUse
+) -> dict[RightsAction, RightsDecision]:
+    """Permissions for a licence or rights-class row; send_to_cloud follows the profile only.
+
+    Fail closed: any value other than ``granted`` is an explicit denial.
+    """
 
     permissions = dict.fromkeys(rule.granted_actions, RightsDecision.GRANTED)
-    permissions[RightsAction.SEND_TO_CLOUD] = RightsDecision.DENIED
+    permissions[RightsAction.SEND_TO_CLOUD] = (
+        RightsDecision.GRANTED if cloud_use == "granted" else RightsDecision.DENIED
+    )
     return permissions
+
+
+def cloud_retention_for(cloud_use: CloudUse) -> bool | None:
+    """The retention statement an import writes: true when granted, else unstated."""
+
+    return True if cloud_use == "granted" else None
 
 
 def _concept_id(label: str) -> str:
@@ -1017,11 +1054,12 @@ def _asset_payloads(
             (_concept_id(row.concept), concept_labels[_concept_id(row.concept)][0]) for row in group
         ],
         rights=RightsGrant(
-            permissions=rights_permissions(rule),
+            permissions=rights_permissions(rule, profile.cloud_use),
             license_id=first.license_id,
             rights_holder=first.author,
             attribution_duties=tuple(duties),
             commercial_use_allowed=rule.commercial_use_allowed,
+            cloud_retention_allowed=cloud_retention_for(profile.cloud_use),
         ),
         publisher=publisher,
         profile=profile,
@@ -1043,6 +1081,7 @@ class RightsGrant:
     rights_holder: str | None
     attribution_duties: tuple[str, ...]
     commercial_use_allowed: bool | None
+    cloud_retention_allowed: bool | None
 
 
 def linked_asset_payloads(
@@ -1056,9 +1095,11 @@ def linked_asset_payloads(
     source_title: str,
     source_locator: str,
     method: str,
+    variant_tag: str | None = None,
 ) -> list[KnowledgePayload]:
     """The linked records of one image: rights, applicability, transfer, provenance, source,
-    one ``depicts`` assertion per ``(concept_id, label)`` and the asset itself."""
+    one ``depicts`` assertion per ``(concept_id, label)`` and the asset itself (carrying the
+    curator-confirmed ``variant_tag`` of decision 357 when there is one)."""
 
     key = sha[:_ID_DIGEST_CHARS]
     asset_id = f"asset-{key}"
@@ -1081,6 +1122,7 @@ def linked_asset_payloads(
                 rights_holder=rights.rights_holder,
                 attribution_duties=rights.attribution_duties,
                 commercial_use_allowed=rights.commercial_use_allowed,
+                cloud_retention_allowed=rights.cloud_retention_allowed,
             )
         ),
         ApplicabilityPayload(
@@ -1141,6 +1183,8 @@ def linked_asset_payloads(
                 roles=profile.asset_roles,
                 assertion_ids=tuple(assertion_ids),
                 rights_policy_id=rights_id,
+                variant_tag=variant_tag,
+                concept_kind=profile.concept_kind if profile.stamp_asset_concept_kind else None,
             ),
             bundle_path=f"assets/{sha}.{suffix}",
             applicability_id=applicability_id,
@@ -1307,7 +1351,7 @@ def _neutral_payload(
                 )
             )
             return None
-        permissions = rights_permissions(rule)
+        permissions = rights_permissions(rule, profile.cloud_use)
         if dict(policy.permissions) != permissions:
             notes.append(
                 ImportNote(
@@ -1321,7 +1365,7 @@ def _neutral_payload(
                 policy,
                 permissions=permissions,
                 commercial_use_allowed=rule.commercial_use_allowed,
-                cloud_retention_allowed=None,
+                cloud_retention_allowed=cloud_retention_for(profile.cloud_use),
             )
         )
     if isinstance(payload, TransferPolicyPayload):

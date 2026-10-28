@@ -76,6 +76,7 @@ from image_correction.sam_count_route import (
     sam_reading,
 )
 from scripts import count_verifier_qualification as script
+from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 PROFILE = "configs/evaluation/r3-gen-8gb.example.yaml"
@@ -806,7 +807,7 @@ def test_a_run_of_another_route_is_refused(project_tmp: Path) -> None:
 
 
 def _script_project(root: Path, document: dict[str, Any], count_set: CountVerifierSet) -> None:
-    shutil.copytree(ROOT / "configs", root / "configs")
+    copy_tracked_tree(ROOT, root)
     shutil.copytree(ROOT / "prompts", root / "prompts")
     (root / "configs/sam-qual.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
     (root / "data/set.json").write_text(count_set.model_dump_json(), encoding="utf-8")

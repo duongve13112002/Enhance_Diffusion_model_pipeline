@@ -887,6 +887,53 @@ class TorchExecutionPrecision(EditorContractModel):
         return self
 
 
+def flow_match_start_step(strength: float, inference_steps: int) -> int:
+    """First denoising step a flow-match img2img/inpaint pipeline runs for ``strength``.
+
+    Mirrors ``get_timesteps`` of the pinned Diffusers FLUX.2 Klein pipelines
+    (``init_timestep = min(steps * strength, steps)``, ``t_start = int(steps - init_timestep)``).
+    The step count is an integer, so at 4 steps every strength in (0.75, 1.0) starts at
+    step 0 and runs the whole schedule from pure noise.
+    """
+
+    init_timestep = min(inference_steps * strength, inference_steps)
+    return int(max(inference_steps - init_timestep, 0))
+
+
+class DenoiseSchedule(EditorContractModel):
+    """Requested strength next to the denoising steps the pipeline actually runs."""
+
+    requested_strength: StrictFloat = Field(gt=0, lt=1)
+    inference_steps: StrictInt = Field(ge=1)
+    start_step: StrictInt = Field(ge=0)
+    executed_steps: StrictInt = Field(ge=1)
+    # Fraction of the schedule that runs (``executed_steps / inference_steps``); 1.0 means
+    # the output starts from pure noise whatever the requested strength was.
+    effective_strength: StrictFloat = Field(gt=0, le=1)
+
+    @classmethod
+    def for_request(cls, strength: float, inference_steps: int) -> DenoiseSchedule:
+        start = flow_match_start_step(strength, inference_steps)
+        executed = inference_steps - start
+        return cls(
+            requested_strength=strength,
+            inference_steps=inference_steps,
+            start_step=start,
+            executed_steps=executed,
+            effective_strength=executed / inference_steps,
+        )
+
+    @model_validator(mode="after")
+    def validate_schedule(self) -> Self:
+        if self.start_step != flow_match_start_step(self.requested_strength, self.inference_steps):
+            raise ValueError("denoise start step differs from the requested strength")
+        if self.executed_steps != self.inference_steps - self.start_step:
+            raise ValueError("denoise executed steps differ from the start step")
+        if self.effective_strength != self.executed_steps / self.inference_steps:
+            raise ValueError("denoise effective strength differs from the executed steps")
+        return self
+
+
 class RawCandidateProvenance(EditorContractModel):
     """Evidence that the retained bytes are the unmodified backend candidate."""
 
@@ -902,12 +949,15 @@ class RawCandidateProvenance(EditorContractModel):
     qwen_geometry: QwenGeometryObservation | None = None
     source_sha256: Sha256Digest | None = None
     execution_precision: TorchExecutionPrecision | None = None
+    denoise_schedule: DenoiseSchedule | None = None
 
     @model_serializer(mode="wrap")
     def compatibility_dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         payload: dict[str, Any] = handler(self)
         if self.execution_precision is None:
             payload.pop("execution_precision", None)
+        if self.denoise_schedule is None:
+            payload.pop("denoise_schedule", None)
         if self.qwen_geometry is None:
             payload.pop("qwen_geometry", None)
         if self.source_sha256 is None:

@@ -507,7 +507,6 @@ HOST_FIELD_REFUSALS = [
     ("vram.headroom_mib", True, "headroom_mib"),
     ("vram.idle_used_limit_mib", -1, "idle_used_limit_mib"),
     ("vram.watch_interval_seconds", 0, "watch_interval_seconds"),
-    ("vram.watch_interval_seconds", 601, "watch_interval_seconds"),
     ("vram.release_wait_seconds", "5", "release_wait_seconds"),
     ("vram.terminate_grace_seconds", 0, "terminate_grace_seconds"),
     ("vlm.kv_bytes_per_element", 0, "kv_bytes_per_element"),
@@ -515,7 +514,7 @@ HOST_FIELD_REFUSALS = [
     ("vlm.state_bytes_per_element", 0, "state_bytes_per_element"),
     ("vlm.compute_buffer_mib", 0, "compute_buffer_mib"),
     ("vlm.cuda_context_mib", False, "cuda_context_mib"),
-    ("vlm.gpu_layers", 1001, "gpu_layers"),
+    ("vlm.gpu_layers", 0, "gpu_layers"),
     ("host.min_free_disk_gb", 0, "min_free_disk_gb"),
     ("host.min_ram_gb", 0, "min_ram_gb"),
     ("host.apt_packages", ["Bad Package"], "apt_packages"),
@@ -530,7 +529,6 @@ HOST_FIELD_REFUSALS = [
     ("runtime_flags.vllm_qwen_vae_tiling", "on", "boolean"),
     ("runtime_flags.vllm_qwen_text_encoder_fp8", None, "boolean"),
     ("runtime_flags.health_timeout_seconds", 0, "health_timeout_seconds"),
-    ("runtime_flags.health_timeout_seconds", 7201, "health_timeout_seconds"),
     ("runtime_flags.probe_timeout_seconds", -1, "probe_timeout_seconds"),
     ("runtime_flags.probe_size", "big", "probe_size"),
     ("runtime_flags.probe_prompt", "", "probe_prompt"),
@@ -549,7 +547,6 @@ HOST_FIELD_REFUSALS = [
     ("session.cut_order", ["plan-sdxl-service", "plan-qwen-verify"], "blocking steps"),
     ("session.cut_order", ["verify"], "blocking steps"),
     ("llama_build_jobs", 0, "llama_build_jobs"),
-    ("llama_build_jobs", 257, "llama_build_jobs"),
     ("derived_profile.embedding_dtype", "int8", "embedding_dtype"),
     ("derived_profile.embedding_gpu_id", 1, "embedding_gpu_id"),
     ("derived_profile.embedding_gpu_id", -1, "embedding_gpu_id"),
@@ -927,6 +924,30 @@ def test_deadline_check_cli_exits_three_for_a_refused_step(
     capsys.readouterr()
     assert vast_host.main([*base[:-1], "no-such-step"]) == 2
     assert vast_host.main([*base, "--deadline-minutes", "0"]) == 2
+
+
+def test_the_command_line_may_narrow_but_never_widen_the_profile_deadline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Decision 315: no source constant bounds the rental; the profile's own deadline does, so a
+    # larger override is a refusal (exit 2) and cannot extend the paid session.
+    marker = tmp_path / ".tmp/vast/session-start"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(str(int(time.time())), encoding="ascii")
+    profile_deadline = vast_host.load_host_profile(L40S_PROFILE).session.deadline_minutes
+    base = [
+        "deadline-check",
+        "--project-root",
+        str(tmp_path),
+        "--host-profile",
+        str(L40S_PROFILE),
+        "--step",
+        "flow-edit",
+    ]
+    assert vast_host.main([*base, "--deadline-minutes", str(int(profile_deadline))]) == 0
+    capsys.readouterr()
+    assert vast_host.main([*base, "--deadline-minutes", str(int(profile_deadline) + 1)]) == 2
+    assert "within session.deadline_minutes" in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------------------

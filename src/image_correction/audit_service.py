@@ -24,7 +24,14 @@ from image_correction.audit_plan import (
     EditOperationKind,
     Recommendation,
 )
-from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
+from image_correction.contracts import (
+    EXTRA_VLM_CALLS_UNRESOLVED,
+    CorrectionPolicy,
+    CorrectionRequest,
+    ExtraVlmCallsUnresolvedError,
+    RegistryId,
+    Sha256Digest,
+)
 from image_correction.count_removal import (
     CountRemovalLimits,
     CountRemovalTask,
@@ -222,6 +229,29 @@ class AuditExecution:
     # B4b: the observation verdicts of an observation-first audit, kept so a region re-plan can
     # re-run only the edit call on the same readings. None for any other protocol.
     observation: tuple[ObservationVerdict, ...] | None = None
+    # Decision 502: the model identity that answered each call of this audit (audit, placement
+    # and repair calls), in first-seen order without repeats. The receipt names only the last.
+    answerers: tuple[str, ...] = ()
+
+
+def _policy_limit(policy: CorrectionPolicy) -> int | None:
+    """The admitted call limit; an unresolved policy refuses instead of passing as unlimited."""
+
+    try:
+        return policy.extra_vlm_calls_limit()
+    except ExtraVlmCallsUnresolvedError:
+        raise AuditExecutionError(EXTRA_VLM_CALLS_UNRESOLVED) from None
+
+
+def _repair_budget(policy: CorrectionPolicy) -> int:
+    """The ``extra_call_budget`` of a client call: the policy limit, or 1 when it is unlimited.
+
+    The client spends at most one structural repair per call and only asks whether the budget
+    is at least one, so an unlimited limit admits that one repair; the call is still counted.
+    """
+
+    limit = _policy_limit(policy)
+    return 1 if limit is None else limit
 
 
 # Qwen client failures that judge the reply rather than the endpoint. A placement reply
@@ -346,7 +376,7 @@ class QwenAuditService:
                         ),
                         repair_renderer=self._renderer,
                         expected_schema=AuditPlan.model_json_schema(),
-                        extra_call_budget=invocation.request.policy.max_extra_vlm_calls,
+                        extra_call_budget=_repair_budget(invocation.request.policy),
                     )
                 finally:
                     with self._active_lock:
@@ -377,6 +407,8 @@ class QwenAuditService:
         ):
             raise AuditExecutionError("observation-audit-requires-ledger")
         request = invocation.request
+        # An unresolved call limit refuses here, before the first Qwen call.
+        _policy_limit(request.policy)
         context = invocation.validation_context()
         if self._editor_placed:
             # The configured mode is the only grant of ``editor_placed`` regions.
@@ -452,6 +484,7 @@ class QwenAuditService:
                                 responses=responses,
                                 prompt=prompt,
                                 started=started,
+                                extra_call_budget=_policy_limit(request.policy),
                             )
                     else:
                         placements = None
@@ -592,7 +625,7 @@ class QwenAuditService:
         proposals: Mapping[int, EditProposal],
         route_index: int,
         budget_seconds: float,
-        extra_call_budget: int,
+        extra_call_budget: int | None,
     ) -> AuditExecution:
         """Decision 287a: spend fresh placement calls for fallback route ``route_index``.
 
@@ -619,8 +652,10 @@ class QwenAuditService:
             or not violated
             or not math.isfinite(budget_seconds)
             or budget_seconds <= 0
-            or type(extra_call_budget) is not int
-            or extra_call_budget < 0
+            or not (
+                extra_call_budget is None
+                or (type(extra_call_budget) is int and extra_call_budget >= 0)
+            )
         ):
             raise AuditExecutionError("placement-replan-unsupported")
         request = invocation.request
@@ -735,7 +770,10 @@ class QwenAuditService:
             return CountSelectionOutcome(None, "count_removal_deadline_exceeded"), None
         request = invocation.request
         # The request policy may lower, never raise, the configured repair.
-        repairs = min(limits.max_schema_repairs, request.policy.max_extra_vlm_calls)
+        limit = _policy_limit(request.policy)
+        repairs = (
+            limits.max_schema_repairs if limit is None else min(limits.max_schema_repairs, limit)
+        )
         timeout = min(limits.request_timeout_seconds, deadline_seconds / (1 + repairs))
         prompt, schema = render_selection_prompt(task, invocation.source_image.manifest)
         namespace = f"count-removal-{uuid4().hex}"
@@ -797,8 +835,8 @@ class QwenAuditService:
         responses: list[OwnedRawResponse],
         prompt: RenderedVlmPrompt,
         started: float,
+        extra_call_budget: int | None,
         budget_seconds: float | None = None,
-        extra_call_budget: int | None = None,
     ) -> tuple[PlacementOutcome, RenderedVlmPrompt, PlacementProposalEvidence | None]:
         """Spend the placement calls of the plan, each with at most the configured repair.
 
@@ -808,8 +846,9 @@ class QwenAuditService:
         ``PlacementSession`` (kinds batched by context, D4 chunks), each admitted only while
         its worst case fits the planning budget.
 
-        A re-plan (decision 287a) passes ``budget_seconds`` (planning budget capped by the
-        remaining job deadline) and ``extra_call_budget`` (repairs the first plan left).
+        ``extra_call_budget`` is the optional calls left for repairs (``None``: unlimited, still
+        counted); a re-plan (decision 287a) also passes ``budget_seconds`` (planning budget
+        capped by the remaining job deadline).
         """
 
         request = invocation.request
@@ -837,13 +876,15 @@ class QwenAuditService:
         )
         reply_payloads: list[Mapping[str, Any]] = []
         # Repairs share the request's extra-call budget across every placement call.
-        remaining_extra_calls = (
-            request.policy.max_extra_vlm_calls if extra_call_budget is None else extra_call_budget
-        )
+        remaining_extra_calls = extra_call_budget
         budget = limits.planning_budget_seconds if budget_seconds is None else budget_seconds
         while (call := session.next_call()) is not None:
             # The request policy may lower, never raise, the configured repairs.
-            repairs = min(limits.max_schema_repairs, remaining_extra_calls)
+            repairs = (
+                limits.max_schema_repairs
+                if remaining_extra_calls is None
+                else min(limits.max_schema_repairs, remaining_extra_calls)
+            )
             if budget is not None:
                 elapsed = time.monotonic() - started
                 worst = (1 + repairs) * limits.request_timeout_seconds
@@ -891,11 +932,13 @@ class QwenAuditService:
                 if error.code not in _PLACEMENT_REPLY_FAILURES:
                     raise
                 responses.extend(error.raw_responses)
-                remaining_extra_calls -= max(0, len(error.raw_responses) - 1)
+                if remaining_extra_calls is not None:
+                    remaining_extra_calls -= max(0, len(error.raw_responses) - 1)
                 session.refuse(call, PlacementCode.RESPONSE_INVALID)
                 continue
             responses.extend(placed.raw_responses)
-            remaining_extra_calls -= len(placed.raw_responses) - 1
+            if remaining_extra_calls is not None:
+                remaining_extra_calls -= len(placed.raw_responses) - 1
             session.record(call, placed.value)
             assert captured_payload is not None
             reply_payloads.append(captured_payload)
@@ -1000,6 +1043,9 @@ class QwenAuditService:
             review_reason_codes=review_reason_codes,
             placement_proposal=placement_proposal,
             observation=observation,
+            answerers=tuple(
+                dict.fromkeys(item.model_identity or item.model for item in raw_responses)
+            ),
         )
 
     def cancel(self, request_id: str) -> None:

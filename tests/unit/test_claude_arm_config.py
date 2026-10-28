@@ -14,16 +14,19 @@ non-integer is refused, and no source table caps it.
 
 from __future__ import annotations
 
+import ast
 import copy
 import hashlib
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
+from image_correction import vlm_arm as vlm_arm_module
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_call_ledger import (
     ClaudeArmAdmission,
@@ -38,6 +41,8 @@ from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from image_correction.vlm_arm import ARM_DEFAULT_ROUTE, ARM_HAIKU_PRIMARY, vlm_arm_from_settings
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.partial_off import without_partial_results
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.merged_vlm_service_doubles import (
     TARGET,
@@ -221,6 +226,30 @@ def _settings(
             enabled=diagnostic, provider="gemini_developer_api", model="gemini-x"
         ),
         placement_planning=SimpleNamespace(enabled=placement),
+        generation_pipeline=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "extra"),
+    [("gemini", [("concept_select", "gemini", "gemini-x")]), ("claude", []), ("local", [])],
+)
+def test_only_a_gemini_route_a_adds_a_role_row(provider_id: str, extra: list[Any]) -> None:
+    from types import SimpleNamespace
+
+    settings = _settings()
+    selection = SimpleNamespace(provider_id=provider_id, model_id="gemini-x")
+    settings.generation_pipeline = SimpleNamespace(
+        retrieval=SimpleNamespace(concept_selection=selection)
+    )
+
+    roles = vlm_arm_from_settings(settings).roles
+
+    assert [row for row in roles if row[0] == "concept_select"] == extra
+    # The merged-call arm label and the other rows do not move.
+    assert vlm_arm_from_settings(_settings()).arm == vlm_arm_from_settings(settings).arm
+    assert [row for row in roles if row[0] != "concept_select"] == list(
+        vlm_arm_from_settings(_settings()).roles
     )
 
 
@@ -229,7 +258,7 @@ def _settings(
 
 def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> None:
     seen = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         block = raw.get("claude") if isinstance(raw, dict) else None
         if not isinstance(block, dict) or "escalation" not in block:
@@ -266,12 +295,7 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
 
 def test_no_tracked_non_example_profile_enables_the_arm() -> None:
     # Any YAML anywhere in the repository that sets the arm role on must be a labelled example.
-    for path in sorted(ROOT.rglob("*.yaml")):
-        if any(
-            part in {".venv", ".tmp", "runs", "models", ".git", "node_modules"}
-            for part in path.parts
-        ):
-            continue
+    for path in tracked_configs(ROOT, "*.yaml", subdir="."):
         text = path.read_text(encoding="utf-8")
         if ARM_ROLE not in text:
             continue
@@ -706,6 +730,7 @@ def compose(root: Path, raw: dict[str, Any], *, manifest: bytes | None = None) -
     target.mkdir(parents=True, exist_ok=True)
     (target / MANIFEST.name).write_bytes(MANIFEST.read_bytes() if manifest is None else manifest)
     raw["correction"] = None
+    without_partial_results(raw)
     loader, factory = DummySecretLoader(), FakeFactory(FakeClient())
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
     runtime = requirement_audit_runtime_from_settings(
@@ -766,3 +791,40 @@ def test_the_loader_reads_only_below_configs(project_tmp: Path) -> None:
     outside["escalation"]["primary_vlm_arm"]["job_manifest_path"] = "./runs/jobs.json"
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(outside)
+
+
+def settings_attributes_read_by_the_arm_table() -> set[str]:
+    source = Path(vlm_arm_module.__file__).read_text(encoding="utf-8")
+    function = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef) and node.name == "vlm_arm_from_settings"
+    )
+    return {
+        node.attr
+        for node in ast.walk(function)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "settings"
+    }
+
+
+def test_the_arm_table_reads_only_declared_settings_fields() -> None:
+    """A3 regression class (the wp13 runner double lacked ``generation_pipeline``): production may
+    read any ``RuntimeSettings`` field, because a loaded profile always carries it (``None`` when
+    the block is off); a test double standing in for the settings must then carry every one."""
+
+    read = settings_attributes_read_by_the_arm_table()
+
+    assert "generation_pipeline" in read
+    assert read <= set(RuntimeSettings.model_fields)
+
+
+def test_a_namespace_with_every_attribute_the_table_reads_gives_the_same_arm() -> None:
+    real = RuntimeSettings.model_validate(overlaid())
+    double = SimpleNamespace(
+        **{name: getattr(real, name) for name in settings_attributes_read_by_the_arm_table()}
+    )
+
+    expected = vlm_arm_from_settings(real).as_record()
+    assert vlm_arm_from_settings(double).as_record() == expected  # type: ignore[arg-type]

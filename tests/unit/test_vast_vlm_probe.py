@@ -495,6 +495,14 @@ def test_new_flag_overrides_reach_the_parsed_profile() -> None:
     assert flags.vlm_probe_image_colour == "green"
 
 
+def test_the_probe_counts_have_no_source_ceiling() -> None:
+    # Decision 315: the request count and the token budget are profile values, not capped here.
+    raw = _raw()
+    raw["runtime_flags"].update(vlm_probe_requests=65, vlm_probe_max_tokens=4097)
+    flags = parse_host_profile(raw).runtime_flags
+    assert (flags.vlm_probe_requests, flags.vlm_probe_max_tokens) == (65, 4097)
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [
@@ -502,11 +510,9 @@ def test_new_flag_overrides_reach_the_parsed_profile() -> None:
         ("vlm_fp8_served_name", ""),
         ("vlm_gguf_served_name", "a/b"),
         ("vlm_probe_requests", 0),
-        ("vlm_probe_requests", 65),
         ("vlm_probe_requests", True),
         ("vlm_probe_requests", 2.5),
         ("vlm_probe_max_tokens", 0),
-        ("vlm_probe_max_tokens", 4097),
         ("vlm_probe_prompt", ""),
         ("vlm_probe_image_prompt", ""),
         ("vlm_probe_image_colour", "purple"),

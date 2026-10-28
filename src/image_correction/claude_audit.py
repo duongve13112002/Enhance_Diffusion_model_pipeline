@@ -28,6 +28,8 @@ from image_correction.claude_client import (
 )
 from image_correction.image_transfer import MAX_SOURCE_READ_BYTES
 from image_correction.observation_audit import (
+    OBSERVATION_AUDIT_OBSERVE_REVISION,
+    OBSERVATION_AUDIT_REVISION,
     assemble_audit_plan,
     parse_edit_proposals,
     parse_observations,
@@ -215,7 +217,11 @@ class ClaudeAuditService:
         return ClaudeStageRequest(
             "audit",
             f"claude-audit:{identity}:{stage}",
-            "V06" if self.protocol == "full_audit_plan_v06" else "OBSERVATION_AUDIT_V01",
+            "V06"
+            if self.protocol == "full_audit_plan_v06"
+            else OBSERVATION_AUDIT_OBSERVE_REVISION
+            if stage == "observations"
+            else OBSERVATION_AUDIT_REVISION,
             prompt.system_text,
             prompt.user_text,
             schema,

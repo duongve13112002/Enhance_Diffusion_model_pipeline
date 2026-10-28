@@ -32,7 +32,7 @@ from .audit_plan import (
 from .auto_reference_access import AutomaticReferenceEvidence
 from .auto_reference_evidence import AutoReferenceOverlay
 from .automatic_review import AUTOMATIC_REVIEWER_ID
-from .config import SupportPreviewSettings
+from .config import ObjectFitSettings, SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
@@ -76,6 +76,14 @@ from .masking import (
     select_candidate_masks,
     validate_mask_png,
 )
+from .object_fit import (
+    OBJECT_FIT_DILATION_FORBIDDEN,
+    OBJECT_FIT_MASK_UNSUPPORTED,
+    OBJECT_FIT_MIXED_OPERATIONS,
+    OBJECT_FIT_SCOPE_UNSUPPORTED,
+    ObjectFitEvidence,
+    fit_object,
+)
 from .observation_audit import MIN_HOST_SUPPORT_FRACTION
 from .reference_multipass import ReferencePass
 from .reference_prompt_compiler import reference_subject
@@ -114,6 +122,11 @@ from .user_mask import (
     USER_MASK_EDITOR_UNSUPPORTED,
     USER_MASK_EXCLUDES_PLAN,
     UserMaskError,
+)
+from .user_supplied_references import (
+    USER_REFERENCE_ROLE,
+    USER_REFERENCE_ROLE_DESCRIPTION,
+    UserSuppliedReference,
 )
 from .verification_contracts import FrozenPreservationGoal, FrozenRequirement
 
@@ -354,14 +367,25 @@ class SupportAssemblyRequest:
     # declaration that assembly checks against the geometry (a difference is refused, never
     # trusted). Set only on a route attempt, in plan order, and never stored in an authorization.
     dropped_edit_ids: tuple[str, ...] | None = None
+    # E1c (decision 497): the job's user-supplied references, re-read and re-hashed per route
+    # attempt from the job's own artifacts and never stored in an authorization. Each is sent
+    # first to every kept edit as a plain payload, before any reviewed or automatic reference.
+    user_references: tuple[UserSuppliedReference, ...] | None = None
     # R3-MERGED-VLM M3b: the bound edit rewrite of the first full-plan pass, read by the route
     # from the hash-bound durable bundle. Set only on a route attempt, never stored in an
     # authorization; it is added to the editor request and changes no support or mask.
     rewritten_intent: RewrittenIntent | None = None
+    # R3-OBJECT-FIT (decisions 473, 474): the profile's ``correction.object_fit``, set by the
+    # review operator. ``None`` and a disabled block both leave every support untouched.
+    object_fit_settings: ObjectFitSettings | None = None
 
     def __post_init__(self) -> None:
         if not self.job_id or not self.source_image_id:
             raise ValueError("support assembly identities must not be empty")
+        # A disabled block is the same request as none, so an authorization that omits it
+        # (off keeps today's stored bytes) reloads equal to the request that was stored.
+        if self.object_fit_settings is not None and not self.object_fit_settings.enabled:
+            object.__setattr__(self, "object_fit_settings", None)
         if self.rewritten_intent is not None and not isinstance(
             self.rewritten_intent, RewrittenIntent
         ):
@@ -378,6 +402,21 @@ class SupportAssemblyRequest:
                 raise ValueError("support assembly drops an edit only for a masked job")
         if self.user_mask is not None and (type(self.user_mask) is not bytes or not self.user_mask):
             raise ValueError("support assembly user mask must contain immutable bytes")
+        if self.user_references is not None and (
+            type(self.user_references) is not tuple
+            or not self.user_references
+            or any(type(item) is not UserSuppliedReference for item in self.user_references)
+            or len({item.sha256 for item in self.user_references}) != len(self.user_references)
+        ):
+            raise ValueError("support assembly user references are invalid")
+        if self.user_references is not None and isinstance(self.reviewed_plan, ReviewedPlanReplay):
+            # A user id is derived from its digest; an id a reviewed edit already names would
+            # make two references one.
+            named = {
+                value for edit in self.reviewed_plan.plan.edits for value in edit.reference_ids
+            }
+            if named & {item.reference_id for item in self.user_references}:
+                raise ValueError("support assembly user references are invalid")
         if self.auto_reference_use is not None and not isinstance(
             self.auto_reference_use, AutoReferenceUse
         ):
@@ -632,6 +671,20 @@ def _assemble_support(
             None,
         )
     dropped = scope
+    fitted = _apply_object_fit(
+        request, strategy, source, region_masks, relation_masks, narrowed_plan(plan, dropped)
+    )
+    if isinstance(fitted, _SupportFailure):
+        return _pipeline_input(
+            request,
+            strategy,
+            requirements,
+            frozen_preservation,
+            fitted.status,
+            fitted.reason,
+            None,
+        )
+    region_masks, object_fit = fitted
     dropped_requirements = withheld_requirement_ids(plan, dropped)
     if dropped:
         # Narrow after full-plan admission (evidence, approvals and SAM bind the full plan):
@@ -743,6 +796,7 @@ def _assemble_support(
         diagnostic_support_mask_png=diagnostic_support_mask_png,
         dropped_edit_ids=dropped,
         dropped_requirement_ids=dropped_requirements,
+        object_fit=object_fit,
         relation_envelopes=tuple(evidence for evidence, _ in relation),
         support_envelopes=tuple(
             EnvelopeSupportEvidence(
@@ -1696,7 +1750,8 @@ def _validate_sam_response(work_item: SamWorkItem, response: SamResponse) -> _Su
 
 
 def effective_reference_ids(request: SupportAssemblyRequest) -> dict[str, tuple[str, ...]]:
-    """Each edit's reviewed reference ids, then its automatic ones (R3-A3)."""
+    """Each edit's reference ids: the job's user-supplied ones first (E1c), then its reviewed
+    ones, then its automatic ones (R3-A3)."""
 
     assigned = (
         {}
@@ -1705,8 +1760,9 @@ def effective_reference_ids(request: SupportAssemblyRequest) -> dict[str, tuple[
             item.edit_id: item.reference_asset_ids for item in request.auto_references.assignments
         }
     )
+    user_ids = tuple(item.reference_id for item in request.user_references or ())
     return {
-        edit.id: (*edit.reference_ids, *assigned.get(edit.id, ()))
+        edit.id: (*user_ids, *edit.reference_ids, *assigned.get(edit.id, ()))
         for edit in request.reviewed_plan.plan.edits
     }
 
@@ -1742,30 +1798,46 @@ def _reference_bindings(
         ):
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "unreferenced_reference_evidence")
         return ()
-    assert request.capabilities is not None and request.evidence is not None
+    assert request.capabilities is not None
     capabilities = request.capabilities
     if capabilities.reference_support is ReferenceSupport.NONE:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "references_unsupported")
     if len(ordered_assets) > request.policy.reference_budget(capabilities.max_reference_images):
         return _SupportFailure(SupportStatus.UNSUPPORTED, "reference_limit_exceeded")
+    # E1c: the user-supplied class has no rights binding or evidence row; every other asset is
+    # checked against the reviewed evidence exactly as before.
+    user_references = {item.reference_id: item for item in request.user_references or ()}
+    external_assets = tuple(value for value in ordered_assets if value not in user_references)
+    evidence = request.evidence
     bindings_by_asset: dict[str, list[ReferenceBinding]] = {}
-    for binding in request.evidence.reference_bindings:
-        bindings_by_asset.setdefault(binding.reference_asset_id, []).append(binding)
-    if (
-        (
-            reference_pass is None
-            and not dropped
-            and (
-                set(bindings_by_asset) != set(ordered_assets)
-                or set(request.evidence.reference_images) != set(ordered_assets)
+    if external_assets or evidence is not None:
+        if evidence is None:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_evidence_scope_mismatch")
+        for binding in evidence.reference_bindings:
+            bindings_by_asset.setdefault(binding.reference_asset_id, []).append(binding)
+        if (
+            (
+                reference_pass is None
+                and not dropped
+                and (
+                    set(bindings_by_asset) != set(external_assets)
+                    or set(evidence.reference_images) != set(external_assets)
+                )
             )
-        )
-        or not set(ordered_assets).issubset(bindings_by_asset)
-        or not set(ordered_assets).issubset(request.evidence.reference_images)
-    ):
-        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_evidence_scope_mismatch")
+            or not set(external_assets).issubset(bindings_by_asset)
+            or not set(external_assets).issubset(evidence.reference_images)
+        ):
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_evidence_scope_mismatch")
     result: list[EditorReferenceBinding] = []
     for asset_id in ordered_assets:
+        user = user_references.get(asset_id)
+        if user is not None:
+            bound = _user_reference_binding(user, request, plan, effective, withheld)
+            if isinstance(bound, _SupportFailure):
+                return bound
+            result.append(bound)
+            continue
+        assert evidence is not None
         candidates = bindings_by_asset.get(asset_id, [])
         if not candidates or len({item.requirement_id for item in candidates}) != len(candidates):
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_binding_ambiguous")
@@ -1789,7 +1861,7 @@ def _reference_bindings(
         }
         if len(shared_identity) != 1:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_binding_conflict")
-        image_evidence = request.evidence.reference_images.get(asset_id)
+        image_evidence = evidence.reference_images.get(asset_id)
         if image_evidence is None:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_bytes_missing")
         image_digest = (
@@ -1857,6 +1929,49 @@ def _reference_bindings(
             )
         )
     return tuple(result)
+
+
+def _user_reference_binding(
+    user: UserSuppliedReference,
+    request: SupportAssemblyRequest,
+    plan: AuditPlan,
+    effective: Mapping[str, tuple[str, ...]],
+    withheld: set[str],
+) -> EditorReferenceBinding | _SupportFailure:
+    """The editor binding of one user-supplied reference (E1c, decision 497).
+
+    The class is bound to the whole job: it rides on every kept edit that carries it and names
+    the requirements of those edits, with no rights record, no transfer allowance and the
+    default-deny transfer scope. It is a plain payload, never an automatic-reference carrier."""
+
+    carrying = [edit for edit in plan.edits if user.reference_id in effective[edit.id]]
+    carried = {value for edit in carrying for value in edit.requirement_ids}
+    requirement_ids = tuple(
+        item.id for item in plan.requirements if item.id in carried and item.id not in withheld
+    )
+    if not carrying or not requirement_ids:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_assignment_mismatch")
+    region_ids = tuple(
+        dict.fromkeys(region_id for edit in carrying for region_id in edit.region_ids)
+    )
+    try:
+        payload = _image_payload(
+            user.image_id, ImageRole.REFERENCE, user.data, request.max_image_pixels
+        )
+    except ValueError:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_image_invalid")
+    return EditorReferenceBinding(
+        reference_id=user.reference_id,
+        image=payload,
+        role=USER_REFERENCE_ROLE,
+        role_description=USER_REFERENCE_ROLE_DESCRIPTION,
+        requirement_ids=requirement_ids,
+        edit_ids=tuple(edit.id for edit in carrying),
+        region_ids=region_ids,
+        allowed_transfers=(),
+        do_not_transfer=(_DEFAULT_DENY_TRANSFER,),
+        subject=user.subject,
+    )
 
 
 def _edit_request(
@@ -2012,6 +2127,91 @@ def _edit_request(
         seed=request.editor_seed,
         rewritten_intent=request.rewritten_intent,
     )
+
+
+def _apply_object_fit(
+    request: SupportAssemblyRequest,
+    strategy: PreservationStrategy,
+    source: ImagePayload,
+    region_masks: dict[str, ValidatedMask],
+    relation_masks: tuple[bytes, ...],
+    plan: AuditPlan,
+) -> tuple[dict[str, ValidatedMask], tuple[ObjectFitEvidence, ...]] | _SupportFailure:
+    """Give each replaced object's support its configured margin (R3-OBJECT-FIT).
+
+    Off (no settings or ``enabled: false``) returns the masks unchanged, the same mapping
+    object. On, only a region whose every edit is a replacement of a singular visible or
+    host-bound object is widened; any other shape that a replacement touches is refused by
+    name, never skipped. The margin stays inside the frame and the user mask and outside every
+    protected mask and the supports of all other regions.
+    """
+
+    settings = request.object_fit_settings
+    if settings is None or not settings.enabled:
+        return region_masks, ()
+    replaced = {
+        region_id
+        for edit in plan.edits
+        if edit.operation is EditOperationKind.REPLACE
+        for region_id in edit.region_ids
+    }
+    # A hosted sub-region's parent is only its host, never an edit target of its own.
+    targets = tuple(region_id for region_id in _effective_region_ids(plan) if region_id in replaced)
+    if not targets:
+        return region_masks, ()
+    capabilities = request.capabilities
+    assert capabilities is not None
+    if capabilities.mask_transport is not MaskTransport.NATIVE_MASK:
+        # A hint or mask-free route cannot hold the margin as a hard edit boundary.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, OBJECT_FIT_MASK_UNSUPPORTED)
+    if strategy.mask_dilation_px:
+        # A second downstream dilation would widen the margin past what is recorded.
+        return _SupportFailure(SupportStatus.UNSUPPORTED, OBJECT_FIT_DILATION_FORBIDDEN)
+    region_by_id = {region.id: region for region in plan.regions}
+    for region_id in targets:
+        region = region_by_id[region_id]
+        if (
+            region.kind not in {RegionKind.EXISTING, RegionKind.HOST_SUBREGION}
+            or region.selection in PLURAL_SELECTIONS
+            or region.selection is RegionSelection.COUNT
+            or relation_masks
+        ):
+            return _SupportFailure(SupportStatus.UNSUPPORTED, OBJECT_FIT_SCOPE_UNSUPPORTED)
+        if any(
+            edit.operation is not EditOperationKind.REPLACE
+            for edit in plan.edits
+            if region_id in edit.region_ids
+        ):
+            return _SupportFailure(SupportStatus.UNSUPPORTED, OBJECT_FIT_MIXED_OPERATIONS)
+    assert request.evidence is not None
+    size = source.descriptor.size
+    protected = _protected_mask(request.evidence.protected_masks, size)
+    fitted = dict(region_masks)
+    records: list[ObjectFitEvidence] = []
+    for region_id in targets:
+        parent_id = region_by_id[region_id].parent_region_id
+        # Per target: only this target and its own host are free to the margin; every other
+        # region, another target and another target's host included, keeps its pixels.
+        others = tuple(
+            mask.png
+            for other_id, mask in region_masks.items()
+            if other_id not in {region_id, parent_id}
+        )
+        others_png = (
+            None if not others else combine_masks(others, width=size.width, height=size.height).png
+        )
+        result = fit_object(
+            region_masks[region_id],
+            region_id=region_id,
+            settings=settings,
+            allowed_png=request.user_mask,
+            host_png=None if parent_id is None else region_masks[parent_id].png,
+            protected_png=None if protected is None else protected.png,
+            others_png=others_png,
+        )
+        fitted[region_id] = result.mask
+        records.append(result.evidence)
+    return fitted, tuple(records)
 
 
 def _clip_to_user_mask(request: SupportAssemblyRequest, support: ValidatedMask) -> ValidatedMask:
@@ -2244,6 +2444,7 @@ def _pipeline_input(
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = (),
     dropped_edit_ids: tuple[str, ...] = (),
     dropped_requirement_ids: tuple[str, ...] = (),
+    object_fit: tuple[ObjectFitEvidence, ...] = (),
 ) -> CorrectionPipelineInput:
     work = CorrectionPipelineInput(
         job_id=request.job_id,
@@ -2267,8 +2468,10 @@ def _pipeline_input(
         auto_reference_assignments=(
             () if request.auto_references is None else request.auto_references.assignments
         ),
+        user_reference_ids=tuple(item.reference_id for item in request.user_references or ()),
         dropped_edit_ids=dropped_edit_ids,
         dropped_requirement_ids=dropped_requirement_ids,
+        object_fit=object_fit,
     )
     work._auto_reference_use = request.auto_reference_use
     return work

@@ -42,7 +42,7 @@ class ComposerDouble:
 
 
 class ArtifactStoreDouble:
-    def bind_multipass_vlm_budget(self, job_id: str, *, extra_calls: int) -> None:
+    def bind_multipass_vlm_budget(self, job_id: str, *, extra_calls: int | None) -> None:
         return None
 
 

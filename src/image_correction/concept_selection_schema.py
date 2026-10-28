@@ -48,7 +48,7 @@ from pydantic import (
 
 from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND
 from image_correction.route_a_credential_shape import credential_shaped
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
 
 # Protocol-bound: the evidence class written to the job record; the arm is never Qwen evidence.
 EVIDENCE_CLASS: Final = "experimental_claude_route_a"
@@ -60,9 +60,19 @@ ROUTE_PRIMARY_CLOUD: Final = "primary_cloud"
 # no arm, window or arm role. Neither class is ever R-261 Qwen 2B primary evidence.
 EVIDENCE_CLASS_LOCAL: Final = "experimental_local_route_a"
 ROUTE_LOCAL: Final = "local"
+# Decisions 454/456: ``gemini`` is the metered Gemini family (its own window, ledger and USD guard,
+# pre-registered jobs). Its record names its window like the Claude arm does, under a route and an
+# evidence class of its own, so a Gemini record is never read as a Claude arm or Qwen 2B evidence.
+EVIDENCE_CLASS_GEMINI: Final = "experimental_gemini_route_a"
+ROUTE_GEMINI_CLOUD: Final = "gemini_cloud"
+# Protocol-bound: the Gemini stage name route A runs under (``gemini_vlm_settings.
+# GEMINI_VLM_STAGES``, pinned equal by a test); it is the record's ``arm_role``.
+GEMINI_CONCEPT_STAGE: Final = "concept_select"
 # Decisions 456/457: the ids are the registry's (``vlm_provider_ids``); ``claude`` was
-# ``claude-api`` and ``local`` was ``vlm-role``. Gemini joins this tuple with its adapter (R3, S2).
-PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL)
+# ``claude-api`` and ``local`` was ``vlm-role``.
+PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL, PROVIDER_GEMINI)
+# Protocol-bound: the providers a version 3 record can name (it predates the Gemini adapter).
+_RECORD_V3_PROVIDERS: Final = (PROVIDER_CLAUDE, PROVIDER_LOCAL)
 # Protocol-bound: the VLM stage roles a ``local`` provider implements (their client
 # configuration is used as the role defines it; ``verification`` has no call identity and
 # ``prompt_enhancer`` overrides the request budget, so neither is a selection stage).
@@ -155,12 +165,50 @@ MISSING_KEYWORD_ONLY: Final = "keyword_only"
 MISSING_CONTEXT_POLICIES: Final = (MISSING_SKIP, MISSING_KEYWORD_ONLY)
 # Record versions: 1 is the record before decision 446 (no ordering or context fields), 2 carries
 # them; 3 (decision 456) carries the same fields with the registry's provider ids (``claude``,
-# ``local``). All three parse, so old jobs stay verifiable: versions 1 and 2 name the retired
-# ``claude-api`` / ``vlm-role`` and version 3 only the current ids; writers emit version 3.
+# ``local``). 4 (decisions 454/456) adds ``gemini`` to the vocabulary. All four parse, so old jobs
+# stay verifiable: versions 1 and 2 name the retired ``claude-api`` / ``vlm-role``, version 3 the
+# current ids of ``claude`` and ``local``, and only version 4 may name ``gemini``. A writer emits
+# the lowest version that can name its provider (``record_version_of``), so a ``claude`` or
+# ``local`` record is byte-identical to the one written before the Gemini adapter.
 RECORD_VERSION_1: Final = "1"
 RECORD_VERSION_2: Final = "2"
 RECORD_VERSION_3: Final = "3"
+RECORD_VERSION_4: Final = "4"
 CURRENT_RECORD_VERSION: Final = RECORD_VERSION_3
+
+
+def record_version_of(provider_id: str) -> str:
+    """The record version a provider's record is written under (``gemini``: 4, the rest: 3)."""
+
+    return RECORD_VERSION_4 if provider_id == PROVIDER_GEMINI else CURRENT_RECORD_VERSION
+
+
+def evidence_class_of(provider_id: str) -> str:
+    """The evidence class of a provider's record; an unknown provider is refused."""
+
+    classes = {
+        PROVIDER_CLAUDE: EVIDENCE_CLASS,
+        PROVIDER_LOCAL: EVIDENCE_CLASS_LOCAL,
+        PROVIDER_GEMINI: EVIDENCE_CLASS_GEMINI,
+    }
+    if provider_id not in classes:
+        raise ValueError("unknown route-A provider")
+    return classes[provider_id]
+
+
+def route_of(provider_id: str) -> str:
+    """The route a provider's record names; an unknown provider is refused."""
+
+    routes = {
+        PROVIDER_CLAUDE: ROUTE_PRIMARY_CLOUD,
+        PROVIDER_LOCAL: ROUTE_LOCAL,
+        PROVIDER_GEMINI: ROUTE_GEMINI_CLOUD,
+    }
+    if provider_id not in routes:
+        raise ValueError("unknown route-A provider")
+    return routes[provider_id]
+
+
 # Protocol-bound: the only provider spellings a version 1 or 2 record can carry.
 _RECORD_V1_V2_PROVIDERS: Final = {"claude-api": PROVIDER_CLAUDE, "vlm-role": PROVIDER_LOCAL}
 # Protocol-bound statuses of a keyword's ``context`` block.
@@ -372,9 +420,13 @@ class ConceptSelectionRecord(_Model):
     """The full ``record["concept_selection"]`` block of a job whose stage ran."""
 
     label: StrictStr
-    evidence_class: Literal["experimental_claude_route_a", "experimental_local_route_a"]
+    evidence_class: Literal[
+        "experimental_claude_route_a",
+        "experimental_local_route_a",
+        "experimental_gemini_route_a",
+    ]
     qwen_2b_evidence: Literal[False]
-    route: Literal["primary_cloud", "local"]
+    route: Literal["primary_cloud", "local", "gemini_cloud"]
     provider_id: StrictStr
     model_id: StrictStr
     # The arm, window and arm role exist only on the metered Claude provider (``None`` on a local
@@ -399,7 +451,7 @@ class ConceptSelectionRecord(_Model):
     stage_outcome: Literal["stage_timeout", "stage_error"] | None = None
     # Decision 446. Version 1 (the default, every record written before) has none of the fields
     # below; version 2 has all of them, copied from the profile that ran.
-    record_version: Literal["1", "2", "3"] = RECORD_VERSION_1
+    record_version: Literal["1", "2", "3", "4"] = RECORD_VERSION_1
     order_policy: StrictStr | None = None
     context_mode: StrictStr | None = None
     context_max_characters: Annotated[StrictInt, Field(ge=1)] | None = None
@@ -425,13 +477,15 @@ class ConceptSelectionRecord(_Model):
         """The provider decides the whole metered/unmetered shape: no mixed record parses."""
 
         arm = (self.arm_id, self.window_decision, self.arm_role)
-        # Version 3 names the current ids only; versions 1 and 2 were written before the rename
-        # and name the retired ones, so no record parses under a spelling of another version.
-        current = (
-            self.provider_id
-            if self.record_version == RECORD_VERSION_3
-            else _RECORD_V1_V2_PROVIDERS.get(self.provider_id)
-        )
+        # Versions 3 and 4 name the current ids only; versions 1 and 2 were written before the
+        # rename and name the retired ones, so no record parses under a spelling of another
+        # version. Only version 4 may name ``gemini`` (a version 3 record predates its adapter).
+        if self.record_version == RECORD_VERSION_4:
+            current = self.provider_id if self.provider_id in PROVIDERS else None
+        elif self.record_version == RECORD_VERSION_3:
+            current = self.provider_id if self.provider_id in _RECORD_V3_PROVIDERS else None
+        else:
+            current = _RECORD_V1_V2_PROVIDERS.get(self.provider_id)
         if current not in PROVIDERS:
             raise ValueError("unknown route-A provider")
         if current == PROVIDER_CLAUDE:
@@ -450,6 +504,17 @@ class ConceptSelectionRecord(_Model):
                 or not self.vlm_stage
             ):
                 raise ValueError("a local route-A record names its VLM role and no arm")
+        elif current == PROVIDER_GEMINI:
+            if (
+                self.evidence_class != EVIDENCE_CLASS_GEMINI
+                or self.route != ROUTE_GEMINI_CLOUD
+                or any(item is None for item in arm)
+                or self.arm_role != GEMINI_CONCEPT_STAGE
+                or self.vlm_stage is not None
+            ):
+                raise ValueError(
+                    "a Gemini route-A record names its window and stage and no VLM role"
+                )
         else:
             raise ValueError("unknown route-A provider")
 
@@ -496,7 +561,11 @@ class StageFailureRecord(_Model):
     """The block of a job whose stage failed or overran before it left a record."""
 
     label: StrictStr
-    evidence_class: Literal["experimental_claude_route_a", "experimental_local_route_a"]
+    evidence_class: Literal[
+        "experimental_claude_route_a",
+        "experimental_local_route_a",
+        "experimental_gemini_route_a",
+    ]
     qwen_2b_evidence: StrictBool
     arm_role: StrictStr | None
     window_decision: StrictStr | None
@@ -508,8 +577,13 @@ class StageFailureRecord(_Model):
             raise ValueError("a route-A record is never Qwen 2B evidence")
         has_arm = self.arm_role is not None and self.window_decision is not None
         has_none = self.arm_role is None and self.window_decision is None
-        if (self.evidence_class == EVIDENCE_CLASS and not has_arm) or (
-            self.evidence_class == EVIDENCE_CLASS_LOCAL and not has_none
+        if (
+            (self.evidence_class in (EVIDENCE_CLASS, EVIDENCE_CLASS_GEMINI) and not has_arm)
+            or (self.evidence_class == EVIDENCE_CLASS_LOCAL and not has_none)
+            or (
+                self.evidence_class == EVIDENCE_CLASS_GEMINI
+                and self.arm_role != GEMINI_CONCEPT_STAGE
+            )
         ):
             raise ValueError("a failure block names an arm exactly when its provider is metered")
         return self
@@ -566,7 +640,9 @@ __all__ = [
     "CONTEXT_UNAVAILABLE_KEYWORD_ONLY",
     "CURRENT_RECORD_VERSION",
     "EVIDENCE_CLASS",
+    "EVIDENCE_CLASS_GEMINI",
     "EVIDENCE_CLASS_LOCAL",
+    "GEMINI_CONCEPT_STAGE",
     "JOB_CAP",
     "JOB_NOT_REGISTERED",
     "KEYWORD_KEYS",
@@ -595,12 +671,14 @@ __all__ = [
     "PROVIDERS",
     "PROVIDER_CLAUDE",
     "PROVIDER_ERROR",
+    "PROVIDER_GEMINI",
     "PROVIDER_LOCAL",
     "PROVIDER_TIMEOUT",
     "RECORD_KEYS",
     "RECORD_VERSION_1",
     "RECORD_VERSION_2",
     "RECORD_VERSION_3",
+    "RECORD_VERSION_4",
     "REPLY_FAILURE_CODES",
     "REPLY_INVALID",
     "REPLY_PARSER_CODES",
@@ -608,6 +686,7 @@ __all__ = [
     "REPLY_SCHEMA_FIELDS",
     "REPLY_UNCLASSIFIED",
     "RESUMED_JOB",
+    "ROUTE_GEMINI_CLOUD",
     "ROUTE_LOCAL",
     "ROUTE_PRIMARY_CLOUD",
     "SETUP_REFUSED",
@@ -624,5 +703,8 @@ __all__ = [
     "ReplyFailureRecord",
     "StageFailureRecord",
     "assets_outside_pick",
+    "evidence_class_of",
     "parse_record",
+    "record_version_of",
+    "route_of",
 ]

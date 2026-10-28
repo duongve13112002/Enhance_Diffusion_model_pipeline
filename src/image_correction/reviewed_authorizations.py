@@ -130,6 +130,7 @@ from image_correction.support_preview import (
     load_stored_preview,
 )
 from image_correction.user_mask import USER_MASK_FORK_UNSUPPORTED
+from image_correction.user_supplied_references import is_user_supplied_binding
 from image_correction.visual_composition import ReviewedVisualContext, _ParsedVisualContext
 
 _BYTES_MARKER = "$correction_bytes_v1"
@@ -288,6 +289,9 @@ _SupportWire = _dataclass_wire(
     user_mask=None,
     # B4a: the drop scope is derived per route attempt from the mask, never stored.
     dropped_edit_ids=None,
+    # E1c: the user-supplied references are re-read from the job's artifacts per route attempt,
+    # never stored in an authorization.
+    user_references=None,
     # R3-MERGED-VLM M3b: the edit rewrite is read from the hash-bound bundle per route attempt,
     # never stored in an authorization.
     rewritten_intent=None,
@@ -1454,17 +1458,29 @@ class ReviewedExecutionRegistry:
         self._auto_reference_grant(use).images.add(transformed)
 
     def validate_auto_reference_request(self, use: AutoReferenceUse, request: object) -> None:
-        from image_correction.editor_contracts import EditRequest
+        from image_correction.editor_contracts import EditRequest, ImagePayload
 
         grant = self._auto_reference_grant(use)
         if not isinstance(request, EditRequest) or not grant.allocation:
             raise AutoReferenceRevokedError("automatic reference request allocation is missing")
         prepared = grant.allocation[0]
+        # E1c: a user-supplied reference is a plain payload whose id and role derive from its
+        # own digest; it never carries automatic authority and is checked by its attach seam.
+        automatic = tuple(
+            item
+            for item in request.references
+            if not (
+                type(item.image) is ImagePayload
+                and is_user_supplied_binding(
+                    item.reference_id, item.role, item.image.descriptor.sha256
+                )
+            )
+        )
         if request.capabilities.capability_id != grant.authorization.capability_id or set(
             prepared.images
-        ) != {item.reference_id for item in request.references}:
+        ) != {item.reference_id for item in automatic}:
             raise AutoReferenceRevokedError("automatic reference request scope differs")
-        for item in request.references:
+        for item in automatic:
             if (
                 type(item.image) is not AutomaticReferenceImage
                 or item.image.blob != prepared.images[item.reference_id].image.blob
@@ -2700,6 +2716,10 @@ def runtime_config_sha256(resolved: object) -> str:
     return hashlib.sha256(_canonical_json(runtime_settings_identity_payload(settings))).hexdigest()
 
 
+def _object_fit_enabled(support: SupportAssemblyRequest) -> bool:
+    return support.object_fit_settings is not None and support.object_fit_settings.enabled
+
+
 def _encode_authorization(
     authorization: ReviewedExecutionAuthorization, *, placement_authority: object = None
 ) -> bytes:
@@ -2708,6 +2728,7 @@ def _encode_authorization(
         or authorization.support_request.auto_reference_use is not None
         or authorization.support_request.user_mask is not None
         or authorization.support_request.dropped_edit_ids is not None
+        or authorization.support_request.user_references is not None
         or authorization.support_request.rewritten_intent is not None
     ):
         raise ReviewedAuthorizationError("an authorization cannot carry a route overlay")
@@ -2730,7 +2751,11 @@ def _encode_authorization(
     support.pop("auto_reference_use", None)
     support.pop("user_mask", None)
     support.pop("dropped_edit_ids", None)
+    support.pop("user_references", None)
     support.pop("rewritten_intent", None)
+    if not _object_fit_enabled(authorization.support_request):
+        # R3-OBJECT-FIT: an off profile leaves the stored bytes unchanged.
+        support.pop("object_fit_settings", None)
     payload = {
         "schema_version": (
             "reviewed-execution-authorization-v3"

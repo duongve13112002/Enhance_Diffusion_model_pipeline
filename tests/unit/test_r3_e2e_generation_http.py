@@ -70,6 +70,8 @@ def _pipeline(mode: str = "after_generation") -> Any:
     return SimpleNamespace(
         enabled=True,
         acceptance=SimpleNamespace(selection="automatic"),
+        # The VLM arm table reads the route-A selection (A3); none is configured here.
+        retrieval=SimpleNamespace(concept_selection=None),
         correction=SimpleNamespace(mode=mode, provider_profile_id="profile-1"),
     )
 

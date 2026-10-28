@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.tracked_configs import copy_tracked_tree
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = ROOT / "scripts/vast"
 
@@ -59,7 +61,7 @@ def mini(tmp_path: Path) -> Path:
 
     root = tmp_path / "mini"
     shutil.copytree(SCRIPT_DIR, root / "scripts/vast")
-    shutil.copytree(ROOT / "configs/vast", root / "configs/vast")
+    copy_tracked_tree(ROOT, root, "configs/vast")
     package = root / "src/image_correction"
     package.mkdir(parents=True)
     shutil.copy2(ROOT / "src/image_correction/__init__.py", package / "__init__.py")
@@ -319,7 +321,12 @@ def test_a_step_that_no_longer_fits_the_rental_is_not_run(mini: Path) -> None:
     assert refused.returncode == 0, refused.stderr
     assert "code=3" in refused.stdout and _marks(mini) == []
     assert not (mini / ".tmp/vast/state/preflight.done").exists()
-    allowed = _real_deadline_snippet(mini, DEADLINE_MINUTES="1000")
+    # Widening the profile deadline from the command line is refused (decision 315: the profile
+    # value is the rental bound); the step runs once enough of the profile deadline is left.
+    widened = _real_deadline_snippet(mini, DEADLINE_MINUTES="1000")
+    assert "code=3" not in widened.stdout and _marks(mini) == []
+    _session_start(mini, 1)
+    allowed = _real_deadline_snippet(mini)
     assert "code=0" in allowed.stdout and _marks(mini) == ["ran"]
 
 

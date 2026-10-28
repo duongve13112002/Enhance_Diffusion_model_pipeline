@@ -71,6 +71,7 @@ from image_correction.references import (
 )
 from image_correction.rights_classes import RightsClassUse
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_knowledge_index import (
     NOW,
     ExplicitEmbedding,
@@ -1019,7 +1020,7 @@ def test_every_committed_profile_with_a_knowledge_index_names_the_projection() -
     import yaml
 
     checked: dict[str, int] = {"canonical_json_v1": 0, "semantic_text_v3": 0}
-    for path in sorted((root / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(root, "*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         knowledge = raw.get("knowledge") if isinstance(raw, dict) else None
         index = knowledge.get("index") if isinstance(knowledge, dict) else None

@@ -65,6 +65,7 @@ from image_correction.vlm_selection import (
     UnsupportedVlmSetupError,
     VlmProviderDescriptor,
 )
+from tests.support.tracked_configs import copy_tracked_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 _ORIGIN = Path(image_correction.__file__).resolve()
@@ -297,7 +298,12 @@ def test_both_tracked_host_profiles_load_and_differ_only_in_the_gpu() -> None:
         (lambda raw: raw["vram"].update(budget_bytes=0), "budget_bytes"),
         (lambda raw: raw["vram"].update(budget_bytes=True), "budget_bytes"),
         (lambda raw: raw["vlm"].update(model_id="Not A Model"), "model_id"),
-        (lambda raw: raw["vlm"].update(startup_timeout_seconds=601), "startup_timeout"),
+        (lambda raw: raw["vlm"].update(startup_timeout_seconds=0), "startup_timeout"),
+        (lambda raw: raw["vlm"].update(startup_timeout_seconds=float("inf")), "startup_timeout"),
+        (lambda raw: raw["vlm"].update(kv_bytes_per_element=9), "kv_bytes_per_element"),
+        (lambda raw: raw["session"].pop("deadline_minutes"), "missing"),
+        (lambda raw: raw["session"].update(deadline_minutes=0), "deadline_minutes"),
+        (lambda raw: raw["session"].update(deadline_minutes=True), "deadline_minutes"),
         (lambda raw: raw["runtime_flags"].update(sglang_port=80), "sglang_port"),
         (lambda raw: raw["runtime_flags"].update(sglang_performance_mode="turbo"), "documented"),
         (lambda raw: raw["runtime_flags"].update(vllm_pass_memory_utilization="yes"), "boolean"),
@@ -350,6 +356,35 @@ def test_host_profile_override_changes_the_derived_numbers() -> None:
     assert changed["kv_cache"] == 2 * base["kv_cache"]
     assert changed["recurrent_state"] == 2 * base["recurrent_state"]
     assert effective_cap_bytes(profile.vram.budget_bytes, 46068, 1024) == 30_000_000_000
+
+
+def test_host_values_have_no_source_ceiling_the_profile_value_is_the_limit() -> None:
+    # Decision 315: values that used to be capped in source (a week of rental, 64 GPUs, a
+    # 600 s request timeout, 500 probe steps, ...) are profile choices; the profile deadline
+    # stays the enforced rental bound (``DeadlineGuard``).
+    raw = _raw()
+    raw["session"]["deadline_minutes"] = 20_000
+    raw["gpu"]["gpu_count"] = 128
+    raw["gpu"]["physical_vram_mib"] = 10**8
+    raw["host"]["min_free_disk_gb"] = 10**7
+    raw["host"]["min_ram_gb"] = 10**7
+    raw["vlm"]["request_timeout_seconds"] = 601
+    raw["vlm"]["startup_timeout_seconds"] = 601
+    raw["vlm"]["context_size"] = 10**8
+    raw["runtime_flags"]["health_timeout_seconds"] = 7201
+    raw["runtime_flags"]["probe_inference_steps"] = 501
+    raw["llama_build_jobs"] = 257
+    profile = parse_host_profile(raw)
+    assert profile.session.deadline_minutes == 20_000
+    assert profile.gpu.gpu_count == 128
+    assert profile.vlm.request_timeout_seconds == 601
+    assert profile.runtime_flags.probe_inference_steps == 501
+    # The profile deadline is what bounds the rental: a step that no longer fits is refused.
+    step = profile.steps[0]
+    assert step.minutes > 1
+    late = vast_host.DeadlineGuard(0.0, 20_000.0, clock=lambda: 19_999 * 60.0)
+    assert late.refusal(step) is not None
+    assert vast_host.DeadlineGuard(0.0, 20_000.0, clock=lambda: 0.0).refusal(step) is None
 
 
 # --------------------------------------------------------------------------------------
@@ -538,7 +573,7 @@ def _project_with_profile(tmp_path: Path, text: str) -> Path:
     root = tmp_path / "project"
     (root / "configs/evaluation").mkdir(parents=True)
     shutil.copy2(ROOT / "configs/dev.yaml", root / "configs/dev.yaml")
-    shutil.copytree(ROOT / "configs/artifacts", root / "configs/artifacts")
+    copy_tracked_tree(ROOT, root, "configs/artifacts")
     (root / "configs/evaluation/vast.local.yaml").write_bytes(text.encode("utf-8"))
     return root
 
@@ -799,8 +834,8 @@ def _embedding_text() -> str:
 def _load_embedding_text(tmp_path: Path, text: str) -> Any:
     root = tmp_path / "project"
     (root / "configs/evaluation").mkdir(parents=True)
-    shutil.copytree(ROOT / "configs/hosts", root / "configs/hosts")
-    shutil.copytree(ROOT / "configs/artifacts", root / "configs/artifacts")
+    copy_tracked_tree(ROOT, root, "configs/hosts")
+    copy_tracked_tree(ROOT, root, "configs/artifacts")
     target = root / "configs/evaluation/vast-embedding.local.yaml"
     target.write_bytes(text.encode("utf-8"))
     return load_runtime_settings(target, root).settings
@@ -1933,7 +1968,7 @@ def test_cli_vram_plan_fails_when_the_vlm_cannot_fit(
     root = tmp_path / "root"
     (root / "configs").mkdir(parents=True)
     (root / "configs/dev.yaml").write_text(_base_text(), encoding="utf-8")
-    shutil.copytree(ROOT / "configs/artifacts", root / "configs/artifacts")
+    copy_tracked_tree(ROOT, root, "configs/artifacts")
     code = vast_host.main(
         [
             "profile",
@@ -1956,7 +1991,7 @@ def test_cli_profile_writes_only_below_configs_evaluation_local_yaml(
 ) -> None:
     root = tmp_path / "root"
     (root / "configs/artifacts").parent.mkdir(parents=True)
-    shutil.copytree(ROOT / "configs/artifacts", root / "configs/artifacts")
+    copy_tracked_tree(ROOT, root, "configs/artifacts")
     shutil.copy2(ROOT / "configs/dev.yaml", root / "configs/dev.yaml")
     (root / "configs/services").mkdir()
     shutil.copy2(EMBEDDING_EXAMPLE, root / "configs/services/embedding.example.yaml")

@@ -97,7 +97,7 @@ def test_parsed_map_is_sorted_read_only_and_canonical() -> None:
         ("rights-class:", INDEX, False),
         ("rights-class:Rnd_noncommercial", INDEX, False),
         ("rights-class:rnd_noncommercial ", INDEX, False),
-        ("Rights-Class:rnd_noncommercial", INDEX, True),  # not the marker: ordinary licence
+        ("Rights-Class:rnd_noncommercial", INDEX, False),  # look-alike marker (CF-1): nothing
     ],
 )
 def test_class_check_is_fail_closed_for_every_class_marker(

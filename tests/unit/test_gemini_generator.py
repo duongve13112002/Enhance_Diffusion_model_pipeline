@@ -159,6 +159,7 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "max_transport_attempts": (7, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, True)),
     "max_concurrent_requests": (3, (0, True)),
     "request_timeout_seconds": (90.0, (0.0, float("nan"), float("inf"), "90", True)),
+    "trust_env": (True, ("false", "true", 0, 1, None)),
     "max_candidate_bytes": (1024, (0, True)),
     "max_output_pixels": (1000, (0, True)),
     "cloud_references": ("rights_checked", ("allowed", "Forbidden", True, None)),
@@ -588,6 +589,16 @@ def reference(
 # Behaviour -----------------------------------------------------------------------------
 
 
+async def test_the_profile_trust_env_reaches_both_transport_argument_dictionaries(
+    ledger_path: Path,
+) -> None:
+    generator, factory, _, _ = build(ledger_path=ledger_path, trust_env=True)
+    await generator.generate("a red cube on a table", job_id="job-1")
+    options = factory.http_options[0]
+    assert options.client_args == {"follow_redirects": False, "trust_env": True}
+    assert options.async_client_args == {"follow_redirects": False, "trust_env": True}
+
+
 async def test_text_only_call_uses_the_verified_interactions_shape(ledger_path: Path) -> None:
     generator, factory, loader, ledger = build(ledger_path=ledger_path)
     result = await generator.generate("a red cube on a table", job_id="job-1")
@@ -605,7 +616,8 @@ async def test_text_only_call_uses_the_verified_interactions_shape(ledger_path: 
     assert factory.keys == [DUMMY_KEY] and loader.calls == 1
     options = factory.http_options[0]
     assert options.retry_options is not None and options.retry_options.attempts == -1
-    assert options.client_args == {"follow_redirects": False}
+    assert options.client_args == {"follow_redirects": False, "trust_env": False}
+    assert options.async_client_args == {"follow_redirects": False, "trust_env": False}
     assert all(client.closed and client.aio.closed for client in factory.clients)
     (image,) = result["images"]
     assert result["image_sha256s"] == (hashlib.sha256(image).hexdigest(),)

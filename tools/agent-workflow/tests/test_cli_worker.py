@@ -322,7 +322,7 @@ PROFILE_TABLE = {
     "dev-large": (400000, "300000,360000", "1h"),
     "dev-medium": (300000, "220000,270000", "1h"),
     "dev-small": (200000, "150000,180000", "1h"),
-    "review": (250000, "180000", "1h"),
+    "review": (250000, "180000", "5m"),  # QA TTL 5 min (decision 500)
     "spike": (300000, "220000", "1h"),
     "scout": (150000, "120000", "5m"),
     "helper": (150000, "120000", "5m"),
@@ -498,3 +498,48 @@ def test_start_without_a_profile_is_unchanged_and_status_shows_the_profile(
     )
     assert cw.status_rows(False)[0]["profile"] == "scout"
     assert "profile=scout" in cw.format_row(cw.status_rows(False)[0])
+
+
+SID = "90242319-0ed5-47a6-bc3c-5b01859c96dd"
+
+
+def test_purge_transcript_deletes_only_the_exact_session_file(tmp_path: Path) -> None:
+    projects = tmp_path / "projects"
+    target = projects / "D--wt-a" / f"{SID}.jsonl"
+    keep = [
+        projects / "D--wt-a" / f"{SID}.jsonl.bak",
+        projects / "D--wt-a" / f"x{SID}.jsonl",
+        projects / "D--wt-a" / SID / "tool.jsonl",
+        projects / "D--wt-b" / "11111111-2222-3333-4444-555555555555.jsonl",
+        tmp_path / f"{SID}.jsonl",
+    ]
+    for path in [target, *keep]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+    assert cw.purge_transcript(SID, projects) == [target.resolve()]
+    assert not target.exists() and all(path.exists() for path in keep)
+    assert cw.purge_transcript(SID, projects) == []  # idempotent: nothing left to delete
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "*",
+        "sid-1",
+        SID.upper(),
+        f"{{{SID}}}",
+        SID.replace("-", ""),
+        f"{SID}/..",
+        f"../{SID}",
+        " " + SID,
+    ],
+)
+def test_purge_transcript_refuses_a_non_canonical_id(tmp_path: Path, bad: str) -> None:
+    projects = tmp_path / "projects"
+    (projects / "D--wt-a").mkdir(parents=True)
+    victim = projects / "D--wt-a" / f"{SID}.jsonl"
+    victim.write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit, match="not a canonical UUID"):
+        cw.purge_transcript(bad, projects)
+    assert victim.exists()

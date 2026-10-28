@@ -9,7 +9,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -33,6 +33,7 @@ from image_correction.automatic_review import (
     GateOutcome,
     settle_automatic_exit,
 )
+from image_correction.call_limits import fits_within, limit_label
 from image_correction.candidate_coordinator import (
     PLACEMENT_REPLAN_REQUIRED,
     CandidateCoordinator,
@@ -40,8 +41,10 @@ from image_correction.candidate_coordinator import (
     RelationCandidateAttestation,
 )
 from image_correction.contracts import (
+    EXTRA_VLM_CALLS_UNRESOLVED,
     CorrectionRequest,
     CorrectionRequestV06,
+    ExtraVlmCallsUnresolvedError,
     require_supported_cloud_logical_calls,
 )
 from image_correction.correction_gate import (
@@ -61,7 +64,7 @@ from image_correction.correction_jobs import (
     DurableCorrectionJob,
     correction_request_digest,
 )
-from image_correction.image_headers import validate_encoded_image_header
+from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     JsonDepthError,
@@ -94,6 +97,10 @@ from image_correction.user_mask import (
     USER_MASK_INTEGRITY,
     USER_MASK_MEDIA_TYPE,
     validate_user_mask,
+)
+from image_correction.user_supplied_references import (
+    UserSuppliedReference,
+    read_user_references,
 )
 from image_correction.wait_limits import bounded_offset
 
@@ -151,7 +158,7 @@ class CorrectionRuntimeSettings:
     max_source_image_pixels: int
     max_planner_logical_calls: int
     max_edit_rounds: int
-    max_extra_vlm_calls: int
+    max_extra_vlm_calls: int | None
     allow_cloud: bool
     allow_pose_change: bool
     allow_layout_change: bool
@@ -198,7 +205,9 @@ class CorrectionRuntimeSettings:
         require_supported_cloud_logical_calls("fallback planner", self.max_planner_logical_calls)
         if type(self.max_edit_rounds) is not int or self.max_edit_rounds < 1:
             raise ValueError("correction edit-round limit is invalid")
-        if type(self.max_extra_vlm_calls) is not int or self.max_extra_vlm_calls < 0:
+        if self.max_extra_vlm_calls is not None and (
+            type(self.max_extra_vlm_calls) is not int or self.max_extra_vlm_calls < 0
+        ):
             raise ValueError("correction extra-VLM-call limit is invalid")
         for label, value in (
             ("allow_cloud", self.allow_cloud),
@@ -243,6 +252,9 @@ class CorrectionRequestAssets:
     # none. Re-verified against the request digest on every load, so a dropped, added or
     # altered mask never reaches an editor.
     user_mask: bytes | None = None
+    # E1c: the job's user-supplied references, in declared order, each re-hashed against the
+    # request's own declaration (the request bytes are digest-bound). Empty when none declared.
+    user_references: tuple[UserSuppliedReference, ...] = ()
 
 
 class DurableCorrectionRuntime:
@@ -421,6 +433,12 @@ class DurableCorrectionRuntime:
                 cloud_editor=cloud_editor,
                 evaluated_at=evaluated_at,
             )
+            user_references = read_user_references(
+                self._store,
+                job_id,
+                request.upstream_metadata,
+                max_image_pixels=self._settings.max_source_image_pixels,
+            )
         except JsonDepthError:
             raise CorrectionJobStoreError(
                 "correction recovery artifact nesting is invalid"
@@ -440,6 +458,7 @@ class DurableCorrectionRuntime:
             source_record=source_record,
             source_bytes=source_bytes,
             user_mask=user_mask,
+            user_references=user_references,
         )
 
     def submit(
@@ -474,13 +493,28 @@ class DurableCorrectionRuntime:
             if "preservation_mode" in request.policy.model_fields_set
             else "deployment_default"
         )
+        # Unset request values follow the deployment (decision 457): the resolved value (an
+        # integer, or None when the deployment cap is unlimited) is what the job stores and every
+        # downstream budget reads.
+        policy_defaults: dict[str, object] = {}
         if mode_source == "deployment_default":
+            policy_defaults["preservation_mode"] = self._settings.preservation_mode
+        cap = self._settings.max_extra_vlm_calls
+        if request.policy.extra_vlm_calls_unlimited and cap is not None:
+            # The flag is set only here, from an explicit unlimited deployment cap.
+            raise CorrectionRuntimeError(
+                "request VLM calls exceed deployment policy: "
+                f"{limit_label(None)} requested, deployment allows {limit_label(cap)}"
+            )
+        unset = request.policy.max_extra_vlm_calls is None
+        if unset and not request.policy.extra_vlm_calls_unlimited:
+            if cap is None:
+                policy_defaults["extra_vlm_calls_unlimited"] = True
+            else:
+                policy_defaults["max_extra_vlm_calls"] = cap
+        if policy_defaults:
             request = request.model_copy(
-                update={
-                    "policy": request.policy.model_copy(
-                        update={"preservation_mode": self._settings.preservation_mode}
-                    )
-                }
+                update={"policy": request.policy.model_copy(update=policy_defaults)}
             )
         self._validate_request_policy(request)
         request_bytes = request.model_dump_json().encode("utf-8")
@@ -570,6 +604,32 @@ class DurableCorrectionRuntime:
             planning_request=_planning_request(request),
             created=created,
         )
+
+    def store_user_references(
+        self, job_id: str, references: Sequence[UserSuppliedReference]
+    ) -> None:
+        """Store the user-supplied references of a queued in-process job (E1c, decision 497).
+
+        Each is a content-addressed artifact in its own role; their order and digests are bound
+        by the request metadata the digest covers, so a repeated call is idempotent. The total
+        stays inside the configured request byte bound and every image keeps its declared type."""
+
+        self._require_open()
+        if sum(len(item.data) for item in references) > self._settings.max_request_bytes:
+            raise ValueError("user reference images exceed the configured request byte bound")
+        for item in references:
+            header = read_encoded_image_header(
+                item.data, max_image_pixels=self._settings.max_source_image_pixels
+            )
+            if header.media_type != item.media_type:
+                raise ValueError("user reference media type does not match its bytes")
+        for item in references:
+            self._store.add_artifact(
+                job_id,
+                CorrectionArtifactKind.USER_REFERENCE_IMAGE,
+                item.media_type,
+                item.data,
+            )
 
     def submit_reviewed_fork(
         self,
@@ -2054,10 +2114,19 @@ class DurableCorrectionRuntime:
                 f"request edit rounds exceed deployment policy: {policy.max_edit_rounds} "
                 f"requested, deployment allows {self._settings.max_edit_rounds}"
             )
-        if policy.max_extra_vlm_calls > self._settings.max_extra_vlm_calls:
+        # Admission resolved an unset value to the deployment cap, or to the explicit unlimited
+        # flag; an unresolved policy is refused here and is never read as unlimited.
+        try:
+            requested = policy.extra_vlm_calls_limit()
+        except ExtraVlmCallsUnresolvedError:
             raise CorrectionRuntimeError(
-                f"request VLM calls exceed deployment policy: {policy.max_extra_vlm_calls} "
-                f"requested, deployment allows {self._settings.max_extra_vlm_calls}"
+                f"request VLM call limit was not resolved ({EXTRA_VLM_CALLS_UNRESOLVED})"
+            ) from None
+        if not fits_within(requested, self._settings.max_extra_vlm_calls):
+            raise CorrectionRuntimeError(
+                "request VLM calls exceed deployment policy: "
+                f"{limit_label(requested)} requested, "
+                f"deployment allows {limit_label(self._settings.max_extra_vlm_calls)}"
             )
         permission_pairs = (
             (policy.allow_cloud, self._settings.allow_cloud, "cloud"),

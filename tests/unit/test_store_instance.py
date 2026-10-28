@@ -61,6 +61,7 @@ from image_correction.store_interfaces import (
     KnowledgeStore,
 )
 from tests.support.bounded_io import bounded_readline
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.auto_reference_doubles import NOW
 from tests.unit.generation_pipeline_doubles import (
     ScriptedStages,
@@ -946,7 +947,7 @@ def _with_scaling(relative: str, scaling: object) -> RuntimeSettings:
 
 def test_every_tracked_runtime_profile_declares_one_replica() -> None:
     swept = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict) or "service_profile" not in raw:
             continue

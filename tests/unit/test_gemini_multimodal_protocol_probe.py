@@ -166,6 +166,7 @@ def _factory(
     status: int = 200,
     response_text: str | None = "A lake and distant mountains.",
     expected_timeout_ms: int = 180_000,
+    expected_trust_env: bool = False,
 ) -> Any:
     async def transport(request: httpx.Request) -> httpx.Response:
         requests.append(request)
@@ -190,6 +191,10 @@ def _factory(
         assert http_options.timeout == expected_timeout_ms
         assert http_options.retry_options is not None
         assert http_options.retry_options.attempts == 1
+        # Decision 479: the fallback block's profile value, in both transport argument dictionaries.
+        assert http_options.client_args is not None and http_options.async_client_args is not None
+        assert http_options.client_args["trust_env"] is expected_trust_env
+        assert http_options.async_client_args["trust_env"] is expected_trust_env
         return genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(
@@ -260,6 +265,39 @@ async def test_multimodal_probe_sends_only_text_then_inline_image_and_uses_slot_
         assert len(requests) == 1
         assert len(loader.paths) == 1
         assert await ledger.used(GeminiCallRole.PLANNER) == 10
+    finally:
+        _cleanup_image(image_path)
+
+
+@pytest.mark.asyncio
+async def test_multimodal_probe_uses_the_fallback_blocks_trust_env(
+    project_root: Path,
+    project_tmp: Path,
+    make_probe_image: ProbeImageFactory,
+) -> None:
+    resolved, ledger, loader = _fixture(project_root, project_tmp)
+    planner = resolved.settings.requirement_planner
+    assert planner is not None and planner.gemini_fallback.trust_env is False
+    fallback = planner.gemini_fallback.model_copy(update={"trust_env": True})
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(
+            update={"requirement_planner": planner.model_copy(update={"gemini_fallback": fallback})}
+        ),
+    )
+    await _seed_history(ledger)
+    image_path, _, digest = make_probe_image()
+    try:
+        result = await run_probe(
+            resolved,
+            "trust-env-probe",
+            image_path,
+            digest,
+            secret_loader=loader,  # type: ignore[arg-type]
+            client_factory=_factory([], expected_trust_env=True),
+            call_ledger=ledger,
+        )
+        assert result.status == "generated"
     finally:
         _cleanup_image(image_path)
 

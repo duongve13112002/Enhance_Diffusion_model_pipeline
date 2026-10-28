@@ -14,7 +14,6 @@ import importlib.util
 import io
 import json
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -32,6 +31,7 @@ import image_correction.language_tables as language_tables
 from image_correction.count_qualification import load_set, read_claim, set_digest
 from image_correction.image_generation import GenerationError
 from image_correction.paths import ProjectPaths
+from tests.support.tracked_configs import copy_tracked_tree
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
@@ -97,7 +97,7 @@ def project(tmp_path: Path) -> Path:
     target.parent.mkdir(parents=True)
     target.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
     # A project root holds its language tables; the scripts read them from there.
-    shutil.copytree(_SCRIPTS.parent / "configs" / "languages", tmp_path / "configs" / "languages")
+    copy_tracked_tree(_SCRIPTS.parent, tmp_path, "configs/languages")
     return tmp_path
 
 

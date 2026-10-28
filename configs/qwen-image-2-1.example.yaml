@@ -258,6 +258,7 @@ requirement_planner:
       attempts: 2
   gemini_fallback:
     enabled: false
+    trust_env: false
     model: gemini-3.1-flash-lite
     repair_attempts: 0
     transport_retries: 0
@@ -657,6 +658,10 @@ generation_pipeline:
     pixel_budget: 1048576
     max_aspect_error: 0.005
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
+  # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
+  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  variant_selection: {mode: "off", tie_rule: highest_ranked}
   generators:
     qwen-image-2.1:
       kind: openai_images
@@ -850,7 +855,7 @@ execution:
   max_gpu_workers: 1
   max_concurrent_requests: 1
   max_edit_rounds: 1
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false

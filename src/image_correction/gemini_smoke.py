@@ -41,6 +41,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallLedger,
     GeminiCallRole,
 )
+from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_editor import (
     GEMINI_BACKEND_ID,
     GEMINI_FLASH_LITE_IMAGE_MODEL,
@@ -374,7 +375,7 @@ async def run_gemini_live_diagnostic(
     case: GeminiQualificationCase,
     output_directory: str | Path,
     *,
-    client_factory: Any = genai.Client,
+    client_factory: Any = pinned_gemini_client_from_options,
     secret_loader: SecretLoader | None = None,
     call_ledger: GeminiCallLedger,
 ) -> Any:
@@ -474,7 +475,7 @@ async def run_gemini_live_qualification(
     cases: Sequence[GeminiQualificationCase],
     output_directory: str | Path,
     *,
-    client_factory: Any = genai.Client,
+    client_factory: Any = pinned_gemini_client_from_options,
     secret_loader: SecretLoader | None = None,
     call_ledger: GeminiCallLedger,
 ) -> Any:
@@ -851,6 +852,7 @@ def _implementation_sha256() -> str:
         "sqlite_driver.py",
         "config.py",
         "gemini_call_ledger.py",
+        "gemini_client_pin.py",
         "gemini_models.py",
         "generation_registry.py",
         "json_depth.py",

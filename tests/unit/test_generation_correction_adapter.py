@@ -52,6 +52,13 @@ from image_correction.requirement_planner import (
     PlannerImage,
     RequirementPlanningInvocation,
 )
+from image_correction.user_supplied_references import (
+    USER_REFERENCE_DIGESTS_KEY,
+    USER_REFERENCE_MODE_KEY,
+    USER_REFERENCE_SUBJECTS_KEY,
+    UserSuppliedReference,
+    declared_user_references,
+)
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import generation_correction_payload, make_requirement_planner_service
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle
@@ -159,13 +166,21 @@ class FakeDispatcher:
         # True: a valid automatic-pass record; a dict: overrides; None/False: no record.
         self.disposition = disposition
         self.submitted: list[tuple[Any, bytes, str, Any]] = []
+        self.user_references: tuple[Any, ...] = ()
         self.cancels: list[str] = []
         self.idle_waits: list[str] = []
 
     async def submit_in_process(
-        self, envelope: Any, source: bytes, actor: str, *, prior: Any
+        self,
+        envelope: Any,
+        source: bytes,
+        actor: str,
+        *,
+        prior: Any,
+        user_references: tuple[Any, ...] = (),
     ) -> Any:
         self.submitted.append((envelope, source, actor, prior))
+        self.user_references = user_references
         job_id = envelope.request.request_id
         self.store.jobs[job_id] = Job(CorrectionJobState.QUEUED)
         self.store.add(job_id, CorrectionArtifactKind.SOURCE_IMAGE, source)
@@ -289,6 +304,44 @@ async def test_the_request_binds_the_candidate_the_policy_and_the_reserved_job_i
 
 
 @pytest.mark.asyncio
+async def test_user_references_are_declared_in_the_request_and_handed_to_the_dispatcher() -> None:
+    # E1c (decision 497): the request digest binds the references' order, digests and subjects.
+    first = UserSuppliedReference(
+        sha256=hashlib.sha256(b"ref-one").hexdigest(),
+        media_type="image/png",
+        subject="red coat",
+        data=b"ref-one",
+    )
+    second = UserSuppliedReference(
+        sha256=hashlib.sha256(b"ref-two").hexdigest(),
+        media_type="image/jpeg",
+        subject="reference provided with the request",
+        data=b"ref-two",
+    )
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    await adapter(dispatcher, store).correct(handoff(user_references=(first, second)))
+    metadata = dispatcher.submitted[0][0].request.upstream_metadata
+    assert declared_user_references(metadata) == (
+        (first.sha256, "red coat"),
+        (second.sha256, "reference provided with the request"),
+    )
+    assert dispatcher.user_references == (first, second)
+    assert dispatcher.submitted[0][0].request.explicit_reference_ids == ()
+
+
+@pytest.mark.asyncio
+async def test_a_job_without_user_references_declares_none_and_hands_none_over() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    await adapter(dispatcher, store).correct(handoff())
+    metadata = dispatcher.submitted[0][0].request.upstream_metadata
+    assert USER_REFERENCE_DIGESTS_KEY not in metadata
+    assert USER_REFERENCE_SUBJECTS_KEY not in metadata
+    assert dispatcher.user_references == ()
+
+
+@pytest.mark.asyncio
 async def test_the_request_asks_only_for_the_permissions_the_profile_states() -> None:
     store = FakeStore()
     dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
@@ -325,6 +378,23 @@ async def test_the_request_asks_for_a_partial_result_only_when_the_profile_state
     await corrector.correct(handoff())
     policy = dispatcher.submitted[0][0].request.policy
     assert policy.allow_partial_result is True and policy.allow_global_edit is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("configured", "count", "unlimited"), [(3, 3, False), (0, 0, False), (None, None, True)]
+)
+async def test_the_request_carries_the_profile_extra_call_limit_and_an_explicit_null_is_unlimited(
+    configured: int | None, count: int | None, unlimited: bool
+) -> None:
+    # Decision 476: a count is sent as is; an explicit null is the explicit unlimited flag, never
+    # the unset value that would follow the deployment cap.
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    await adapter(dispatcher, store, max_extra_vlm_calls=configured).correct(handoff())
+    policy = dispatcher.submitted[0][0].request.policy
+    assert (policy.max_extra_vlm_calls, policy.extra_vlm_calls_unlimited) == (count, unlimited)
+    assert policy.extra_vlm_calls_limit() == count
 
 
 @pytest.mark.asyncio
@@ -554,8 +624,8 @@ async def test_an_automatic_pass_that_carries_a_cap_is_not_a_pass() -> None:
     dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
     submit = dispatcher.submit_in_process
 
-    async def with_cap(envelope: Any, source: bytes, actor: str, *, prior: Any) -> Any:
-        result = await submit(envelope, source, actor, prior=prior)
+    async def with_cap(envelope: Any, source: bytes, actor: str, *, prior: Any, **rest: Any) -> Any:
+        result = await submit(envelope, source, actor, prior=prior, **rest)
         evidence = {"auto_references": {"cap_reasons": ["bundle_expired"]}}
         store.add(
             envelope.request.request_id,
@@ -567,6 +637,49 @@ async def test_an_automatic_pass_that_carries_a_cap_is_not_a_pass() -> None:
     dispatcher.submit_in_process = with_cap  # type: ignore[method-assign]
     outcome = await adapter(dispatcher, store).correct(handoff())
     assert outcome.cap_reasons == ("bundle_expired",) and outcome.passed is False
+
+
+@pytest.mark.asyncio
+async def test_a_generated_candidates_set_is_optional_and_a_route_record_reaches_the_outcome() -> (
+    None
+):
+    # Decision 497 for a generated candidate: the references are declared optional (the mode is
+    # part of the digest-bound request), and the reason a route left them out is reported beside
+    # the verdict, which it does not change.
+    reference = UserSuppliedReference(
+        sha256=hashlib.sha256(b"ref-one").hexdigest(),
+        media_type="image/png",
+        subject="red coat",
+        data=b"ref-one",
+        required=False,
+    )
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    submit = dispatcher.submit_in_process
+
+    async def with_record(
+        envelope: Any, source: bytes, actor: str, *, prior: Any, **rest: Any
+    ) -> Any:
+        result = await submit(envelope, source, actor, prior=prior, **rest)
+        body = json.dumps({"sent": False, "reason": "editor_takes_no_references"}).encode()
+        store.add(
+            envelope.request.request_id, CorrectionArtifactKind.USER_REFERENCE_DISPOSITION, body
+        )
+        return result
+
+    dispatcher.submit_in_process = with_record  # type: ignore[method-assign]
+    outcome = await adapter(dispatcher, store).correct(handoff(user_references=(reference,)))
+    metadata = dispatcher.submitted[0][0].request.upstream_metadata
+    assert metadata[USER_REFERENCE_MODE_KEY] == "optional"
+    assert outcome.user_references_not_sent == "editor_takes_no_references"
+
+
+@pytest.mark.asyncio
+async def test_a_job_whose_references_were_sent_reports_none_left_out() -> None:
+    store = FakeStore()
+    dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
+    outcome = await adapter(dispatcher, store).correct(handoff())
+    assert outcome.user_references_not_sent is None
 
 
 # --- lifecycle -------------------------------------------------------------------------------
@@ -885,8 +998,10 @@ async def test_an_unreadable_cap_record_counts_as_capped() -> None:
     dispatcher = FakeDispatcher(store, final=CorrectionJobState.COMPLETED)
     submit = dispatcher.submit_in_process
 
-    async def with_garbage(envelope: Any, source: bytes, actor: str, *, prior: Any) -> Any:
-        result = await submit(envelope, source, actor, prior=prior)
+    async def with_garbage(
+        envelope: Any, source: bytes, actor: str, *, prior: Any, **rest: Any
+    ) -> Any:
+        result = await submit(envelope, source, actor, prior=prior, **rest)
         store.add(
             envelope.request.request_id, CorrectionArtifactKind.PLANNING_EVIDENCE, b"{not json"
         )

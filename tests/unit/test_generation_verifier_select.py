@@ -62,6 +62,7 @@ from image_correction.generation_verifier_route import (
 from image_correction.verification_contracts import verification_trust
 from image_correction.visual_verifier import VisualVerifierError
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, USD_CALL
 from tests.unit.generation_acceptance_doubles import (
     PROMPT_TAGS,
@@ -1155,7 +1156,7 @@ def test_the_tracked_overlay_pins_a_manifest_of_its_own_decision() -> None:
     import yaml
 
     checked = 0
-    for path in sorted((ROOT / "configs/overlays").glob("*.yaml")):
+    for path in tracked_configs(ROOT, "*.yaml", subdir="configs/overlays", recursive=False):
         overlay = yaml.safe_load(path.read_text(encoding="utf-8"))
         arm = ((overlay.get("claude") or {}).get("escalation") or {}).get("primary_vlm_arm") or {}
         if arm.get("authorizing_decision") is None:

@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from typing import Any, get_args
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from image_correction.claude_settings import ClaudePrimaryVlmArm
@@ -512,6 +512,62 @@ def test_a_concept_excluded_drop_has_no_recorded_reason_today(tmp_path: Path) ->
     job, terminal = trimmed([ASSET_A], [(ASSET_B, "dropped_concept_excluded")])
     verdict = run(make_tree(tmp_path, job, terminal), lookup=usable())
     assert ("references", "drop_reason_unrecorded") in codes(verdict)
+
+
+@pytest.mark.parametrize(
+    ("row", "proven"),
+    [
+        ({"reason": "named", "chosen": "leaf", "tags": ["leaf", "bare"], "kept": 1}, True),
+        ({"reason": "most_references", "chosen": "bare", "tags": ["bare"], "kept": 2}, True),
+        ({"reason": "tie_highest_ranked", "chosen": "leaf", "tags": [], "kept": 1}, True),
+        ({"reason": "tie_dropped", "chosen": None, "tags": [], "kept": 0}, False),
+        ({"reason": "all_negated", "chosen": None, "tags": [], "kept": 0}, False),
+        ({"reason": "named", "chosen": "leaf", "tags": [], "kept": 0}, False),
+        ({"reason": "named", "chosen": "leaf", "tags": [], "kept": True}, False),
+        ({"reason": "unknown_reason", "chosen": "leaf", "tags": [], "kept": 1}, False),
+        (None, False),
+    ],
+)
+def test_a_not_selected_variant_passes_only_when_the_record_shows_a_kept_variant(
+    tmp_path: Path, row: dict[str, Any] | None, proven: bool
+) -> None:
+    # Decision 357 (E1b): `dropped_variant_not_selected` is deliberate, proven by the keyword's
+    # recorded variant decision (keyword `G2` in the `trimmed` fixture).
+    job, terminal = trimmed([ASSET_A], [(ASSET_B, "dropped_variant_not_selected")])
+    if row is not None:
+        job["record"]["retrieval"]["variants"] = {"G2": row}
+    verdict = run(make_tree(tmp_path, job, terminal), lookup=usable(ASSET_B))
+    if proven:
+        assert verdict["checks"]["references"]["status"] == "pass"
+    else:
+        assert ("references", "drop_reason_unproven") in codes(verdict)
+
+
+def test_a_variant_row_of_another_keyword_proves_nothing(tmp_path: Path) -> None:
+    job, terminal = trimmed([ASSET_A], [(ASSET_B, "dropped_variant_not_selected")])
+    job["record"]["retrieval"]["variants"] = {
+        "OTHER": {"reason": "named", "chosen": "leaf", "tags": [], "kept": 1}
+    }
+    verdict = run(make_tree(tmp_path, job, terminal), lookup=usable(ASSET_B))
+    assert ("references", "drop_reason_unproven") in codes(verdict)
+
+
+def test_an_ambiguous_variant_drop_is_a_loss_even_beside_a_variants_row(tmp_path: Path) -> None:
+    job, terminal = trimmed([], [(ASSET_B, "dropped_variant_ambiguous")])
+    job["record"]["retrieval"]["variants"] = {
+        "G2": {"reason": "tie_dropped", "chosen": None, "tags": [], "kept": 0}
+    }
+    verdict = run(make_tree(tmp_path, job, terminal), lookup=usable(ASSET_B))
+    assert ("references", "references_missing") in codes(verdict)
+
+
+def test_the_chosen_variant_reasons_are_the_selectors_non_ambiguous_ones() -> None:
+    from typing import get_args
+
+    from image_correction.variant_selection import AMBIGUOUS_REASONS, VariantReason
+
+    chosen = set(get_args(VariantReason)) - AMBIGUOUS_REASONS - {"no_variants"}
+    assert set(pf.VARIANT_CHOSEN_REASONS) == chosen
 
 
 def test_concept_count_alone_never_proves_that_no_asset_was_found(tmp_path: Path) -> None:
@@ -1767,21 +1823,23 @@ def is_int(value: Any) -> bool:
     return type(value) is int
 
 
+# The pre-rename provider ids a job record keeps on disk, read as the current ids (decision 456).
+CURRENT_PROVIDER = {"qwen": "local", "claude-api": "claude"}
+
+
 def block_is_valid(block: dict[str, Any], profile: pf.ProfileView, produced: int) -> bool:
     """Independent oracle: when a verifier block proves its calls for the given profile."""
 
     cloud = block["route"] == "primary_cloud"
     if block["route"] not in ("local", "primary_cloud"):
         return False
-    if (block["provider_id"], block["model_id"]) != (
-        profile.verifier_provider,
-        profile.verifier_model,
-    ):
+    provider = CURRENT_PROVIDER.get(block["provider_id"], block["provider_id"])
+    if (provider, block["model_id"]) != (profile.verifier_provider, profile.verifier_model):
         return False
     dispatched, ok = block["calls_dispatched"], block["calls_ok"]
     if not (is_int(dispatched) and is_int(ok) and 0 <= ok <= dispatched):
         return False
-    if cloud != (block["provider_id"] == "claude-api"):
+    if cloud != (provider == "claude"):
         return False
     if not cloud:
         return block["arm_id"] is None and block["window_decision"] is None
@@ -1798,6 +1856,18 @@ def block_is_valid(block: dict[str, Any], profile: pf.ProfileView, produced: int
 
 
 @given(block=block_cases(), cloud_profile=st.booleans())
+@example(  # the explore-profile falsifier: a pre-rename local id the oracle must read as `local`
+    block={
+        "provider_id": "qwen",
+        "model_id": "qwen35-2b",
+        "route": "local",
+        "calls_dispatched": 0,
+        "calls_ok": 0,
+        "arm_id": None,
+        "window_decision": None,
+    },
+    cloud_profile=False,
+)
 @settings(
     max_examples=400,
     deadline=None,

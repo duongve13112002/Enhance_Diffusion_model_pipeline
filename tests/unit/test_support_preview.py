@@ -35,6 +35,7 @@ from image_correction.support_preview import (
     interaction_envelope,
     validate_frozen_preview,
 )
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_support_assembly import SamExecutor, _mask, _request
 
 
@@ -494,8 +495,10 @@ def test_every_tracked_correction_profile_declares_preview_settings(project_root
     import yaml
 
     profiles = [project_root / "configs" / "dev.yaml", project_root / "configs" / "linux-h200.yaml"]
-    profiles += list((project_root / "configs").glob("*.example.yaml"))
-    profiles += list((project_root / "configs" / "services").glob("*.example.yaml"))
+    profiles += list(tracked_configs(project_root, "*.example.yaml", recursive=False))
+    profiles += tracked_configs(
+        project_root, "*.example.yaml", subdir="configs/services", recursive=False
+    )
     found = 0
     for profile in profiles:
         raw = yaml.safe_load(profile.read_text(encoding="utf-8"))

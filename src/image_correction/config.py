@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import ipaddress
 import math
+import os
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
@@ -28,11 +29,13 @@ from pydantic import (
     StrictStr,
     StringConstraints,
     ValidationInfo,
+    field_serializer,
     field_validator,
     model_serializer,
     model_validator,
 )
 
+from image_correction.references import ConceptKind, ReferenceRole
 from image_correction.wait_limits import SQLITE_COUNT_LIMIT_MAX
 
 from .call_limits import (
@@ -40,6 +43,7 @@ from .call_limits import (
     CALL_LIMIT_MAPPING_KEYS,
     UNLIMITED_WORDS,
     CallLimit,
+    CallLimitOrZero,
     admits,
     fits_within,
 )
@@ -82,6 +86,8 @@ from .gemini_models import (
     require_output_resolution,
     require_reviewed_gemini_model,
 )
+from .gemini_vlm_manifest import load_gemini_job_manifest
+from .gemini_vlm_settings import GeminiVlmSettings
 from .generation_registry import (
     GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES as GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
 )
@@ -129,6 +135,7 @@ from .outbound_tls import (
     validate_ca_bundle_setting,
 )
 from .paths import APPROVED_PROJECT_DIRECTORIES, ProjectPathError, ProjectPaths
+from .placement_verification import normalized_model_id
 from .preservation_calibration import (
     CalibrationError,
     load_manifest,
@@ -145,12 +152,16 @@ from .reference_generation import REFERENCE_WIRE_MAX_IMAGES
 from .resource_admission import check_warm_binding
 from .resource_envelope import GIB_BYTES
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
-from .rights_classes import RightsClassUse, parse_rights_class_uses
+from .rights_classes import (
+    RightsClassUse,
+    canonical_rights_class_uses,
+    parse_rights_class_uses,
+)
 from .sam3_contracts import SAM_REQUEST_MAX_QUERIES, SamProvenance
 from .secrets import LoadedSecret, SecretLoader
 from .service_signals import Replication, StoreInterface, check_replicas
 from .sqlite_driver import SqlitePolicy, sqlite_version_tuple, wal_reset_fixed
-from .verifier_attestation import verifier_provider_rule
+from .verifier_attestation import configured_verifier_rule, verifier_provider_rule
 from .vlm_evidence import (
     EvidenceWriteFailurePolicy,
 )
@@ -164,6 +175,7 @@ from .vlm_identity import (
 from .vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 from .vlm_provider_ids import (
     PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
     PROVIDER_LOCAL,
     UNKNOWN_ATTESTER_CODE,
     UNKNOWN_ID_CODE,
@@ -407,7 +419,8 @@ FLUX2_KLEIN_MAX_REFERENCE_IMAGES = 4
 # ``QWEN21_MAX_CONDITION_IMAGES`` (ten, no SOURCE) and the wire bounds of the reference
 # list are defined in ``reference_generation`` and imported above (``config`` imports that
 # module's clients, so the constants cannot live here without a cycle). The FLUX.2 Klein
-# reference limit has no source constant: it is the listener setting (decision 229).
+# operating limit is the listener setting (decision 229); the constant above is only the
+# documented ceiling that setting may not exceed.
 # Artifact-bound WeeLLM Git commit: upstream main HEAD committed 2026-10-01, selected by
 # R3 user decision 158 (N031 decision-158 addendum); it replaces the R2 pin de0fa799329d.
 WEELLM_REVISION = "f9330d1edf9c93424ba156b278245f153abd6cf7"
@@ -2461,6 +2474,11 @@ class GeminiEditorSettings(FrozenConfigModel):
     # SDK-internal retries stay off (they are not countable before dispatch). Artifact-bound: the
     # SQLite INTEGER storage limit of the ledger count, not a deployment ceiling.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
+    # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar. False
+    # ignores them and pins the certifi CA bundle; true applies them (a proxy or custom CA can see
+    # the traffic). Required, no default; the Google origin pin and the redirect refusal hold for
+    # both (configs/README.md, "How to use a proxy").
+    trust_env: StrictBool
 
     @model_validator(mode="before")
     @classmethod
@@ -3804,7 +3822,13 @@ ImagesEditPromptProjection = Literal[
 # ``reference_max_pixels`` (WP12-B2b) is required on every binding since WP12-B2c (QA
 # P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
 _OPENAI_IMAGES_OPTIONAL_KEYS = frozenset(
-    {"prompt_projection", "flux_prompt_contract", "qwen_prompt_contract", "reference_tag_style"}
+    {
+        "prompt_projection",
+        "flux_prompt_contract",
+        "qwen_prompt_contract",
+        "reference_tag_style",
+        "reference_long_side",
+    }
 )
 # Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
 FLUX_IMAGES_MODEL_VARIANTS = frozenset({"flux2-klein-4b", "flux2-klein-9b"})
@@ -3980,6 +4004,14 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     # Decision 447: whether the references this route sends may differ in size. Required
     # key with no default: a value exactly where ``reference_max_pixels`` is set, else null.
     reference_size_policy: ReferenceSizePolicy | None
+    # Decision 349 (batch E1b), the same value as ``generation_pipeline.reference_send``'s: the
+    # long side in pixels a reference is brought down to before transport (ratio kept, never
+    # enlarged), and on to ``reference_max_pixels`` when it still exceeds that. Absent (null) the
+    # job is refused for a reference above ``reference_max_pixels``
+    # (``reference_too_large_for_hardware``) instead of shrinking it on its own. Valid only where
+    # ``reference_max_pixels`` is set; omitted from dumps while absent, so a profile without it
+    # keeps its settings hash.
+    reference_long_side: StrictInt | None = Field(default=None, ge=1)
     # Required on each binding; used when a reference cap is active.
     reference_max_aspect_error: StrictFloat = Field(gt=0, lt=1)
     # R2 WP12-B2c decision 63: the largest raw reference the correction pipeline admits and
@@ -4055,6 +4087,8 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         data = handler(self)
         if isinstance(data, dict) and data.get("reference_tag_style", "") is None:
             del data["reference_tag_style"]
+        if isinstance(data, dict) and data.get("reference_long_side", "") is None:
+            del data["reference_long_side"]
         return data
 
     @field_validator("model", mode="before")
@@ -4174,6 +4208,14 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         if (self.reference_size_policy is None) != (self.reference_max_pixels is None):
             raise ValueError(
                 "reference_size_policy is required by, and only valid with, reference_max_pixels"
+            )
+        if self.reference_long_side is not None and (
+            self.reference_max_pixels is None
+            or self.reference_long_side < self.source_size_multiple
+        ):
+            raise ValueError(
+                "reference_long_side is valid only with reference_max_pixels and not below "
+                "source_size_multiple"
             )
         if (self.max_raw_reference_pixels is None) != (self.reference_max_pixels is None):
             raise ValueError(
@@ -4904,6 +4946,9 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
     # Sent as ``max_output_tokens`` (thinking included); a cut reply is a response failure.
     max_output_tokens: StrictInt = Field(ge=1)
+    # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar (see
+    # ``GeminiEditorSettings.trust_env``). Required, no default.
+    trust_env: StrictBool
 
     @model_validator(mode="before")
     @classmethod
@@ -5120,8 +5165,9 @@ class RequirementPlannerSettings(SqliteSettings):
         return self
 
 
-# Protocol-bound: the Gemini Developer API limit for one request with inline data.
-GEMINI_INLINE_REQUEST_BYTE_LIMIT = 20 * 1024 * 1024
+# Protocol-bound: the Gemini Developer API limit for one request with inline data. Google writes
+# "20MB" without saying MB or MiB, so the stricter reading (decimal, 20,000,000 bytes) fails closed.
+GEMINI_INLINE_REQUEST_BYTE_LIMIT = 20_000_000
 VlmDiagnosticStageProvider = Literal["configured_vision", "gemini_diagnostic"]
 # Protocol-bound: the VLM stages a diagnostic arm can serve, in pipeline order.
 VLM_DIAGNOSTIC_STAGES: tuple[VlmStageRole, ...] = ("planner", "audit", "verification")
@@ -5190,6 +5236,9 @@ class VlmDiagnosticSettings(SqliteSettings):
     max_total_image_bytes: StrictInt = Field(ge=1, le=GEMINI_INLINE_REQUEST_BYTE_LIMIT)
     sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
     response_format_mode: Literal["provider_json_schema", "prompt_only"]
+    # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar (see
+    # ``GeminiEditorSettings.trust_env``). Required, no default.
+    trust_env: StrictBool
     evidence_directory: str = Field(min_length=1, max_length=512)
     stage_routes: VlmDiagnosticStageProviders
 
@@ -5568,6 +5617,13 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     @classmethod
     def parse_class_uses(cls, value: object) -> object:
         return dict(parse_rights_class_uses(value))
+
+    @field_serializer("rights_class_uses")
+    def serialize_class_uses(self, value: dict[str, frozenset[RightsClassUse]]) -> object:
+        """Sorted lists: a frozenset dumps in hash-seed order, which would make the runtime
+        config digest differ between processes and a profile round trip unrepresentable."""
+
+        return canonical_rights_class_uses(value)
 
     @model_validator(mode="after")
     def validate_limits(self) -> KnowledgeIndexSettings:
@@ -6777,7 +6833,9 @@ class ExecutionSettings(FrozenConfigModel):
     # Decision 282c: the maximum number of same-editor edit rounds per candidate route
     # (edit, verify, re-edit only the failed part); editor fallback is a separate list.
     max_edit_rounds: StrictInt = Field(ge=1)
-    max_extra_vlm_calls: StrictInt = Field(ge=0)
+    # Optional VLM calls one request may spend (decision 457): a count, 0 for none, or an
+    # explicit ``None`` for unlimited; the calls are still counted. A missing key is refused.
+    max_extra_vlm_calls: CallLimitOrZero
     # R3 POLICY (320): the ``ResourceManager`` keeps a drained resource loaded for
     # ``idle_grace_seconds`` only under an approved ``warm_pool`` block. Every committed
     # profile declares the safe unload-when-idle state; a missing key is refused (315).
@@ -7021,6 +7079,53 @@ class EditorPlacedSettings(FrozenConfigModel):
     timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
 
 
+class PostEditVerifier(FrozenConfigModel):
+    """Decision 502: one verifier (provider and model) that may attest an automatic placement."""
+
+    provider_id: str
+    # Same identity grammar as ``VerificationSettings.model_id`` (the registry's lowercase form).
+    model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_known_provider(cls, value: object) -> str:
+        provider = profile_provider_id(
+            value, field="automatic_add.post_edit_verification.verifiers.provider_id"
+        )
+        if configured_verifier_rule(provider) is None:
+            raise ValueError(
+                f"post_edit_verification names provider {provider}, which has no verifier "
+                "adapter in this build"
+            )
+        return provider
+
+
+class PostEditVerificationSettings(FrozenConfigModel):
+    """Decision 502 (R-261): when an automatic placement may end as a pass.
+
+    ``unverified`` keeps every automatic placement ``completed_unverified`` (even with an
+    attested count). ``independent`` lets it pass only when the final image was verified by a
+    listed verifier that is not the placement model, bound to the placer's stored identity
+    (``placement_verification``); the count still needs the qualified route (decisions 309,
+    316). ``verifiers`` is the profile's list of who may attest; an empty list means nobody and
+    is only valid under ``unverified``. Declared by every profile (R-255).
+    """
+
+    pass_policy: Literal["unverified", "independent"]
+    verifiers: tuple[PostEditVerifier, ...]
+
+    @model_validator(mode="after")
+    def validate_list(self) -> PostEditVerificationSettings:
+        identities = [(item.provider_id, item.model_id) for item in self.verifiers]
+        if len(identities) != len(set(identities)):
+            raise ValueError("post_edit_verification verifiers must be unique")
+        if (self.pass_policy == "independent") != bool(self.verifiers):
+            raise ValueError(
+                "post_edit_verification lists verifiers exactly when pass_policy is independent"
+            )
+        return self
+
+
 class AutomaticAddSettings(FrozenConfigModel):
     """R-193..R-195: automatic ADD placement without a human attestation.
 
@@ -7083,6 +7188,9 @@ class AutomaticAddSettings(FrozenConfigModel):
     placement_mode_by_route: dict[str, AddPlacementMode]
     # Null exactly when no mode names ``editor_placed``.
     editor_placed: EditorPlacedSettings | None
+    # Decision 502: the independent post-edit verification an automatic ``boxes`` placement
+    # needs to pass. Not read in ``editor_placed`` mode (that mode has its own pass policy).
+    post_edit_verification: PostEditVerificationSettings
 
     @field_validator("placement_mode_by_route")
     @classmethod
@@ -7733,6 +7841,39 @@ class SupportPreviewSettings(FrozenConfigModel):
         return self
 
 
+class ObjectFitSettings(FrozenConfigModel):
+    """Object-fit margin for object-replacement edits (R3-OBJECT-FIT, decisions 473, 474).
+
+    Required in every profile, no source default. ``enabled: false`` is today's behaviour and
+    carries null values; ``enabled: true`` is the administrator's labelled permission to give a
+    replaced object's support a centred margin (its bounding box scaled by ``factor``), clipped
+    to the frame, the user mask, every protected mask and every other region's support. The
+    margin is extra editable support and is reported as such. ``per_side_cap_px`` (null = no
+    cap) bounds how far one side may grow; ``keep_aspect`` shrinks the scale uniformly instead
+    of clipping a side alone. No source ceiling: ``factor`` is a deployment choice (decision 315).
+    """
+
+    enabled: StrictBool
+    factor: StrictFloat | None = Field(gt=1.0, allow_inf_nan=False)
+    per_side_cap_px: StrictInt | None = Field(ge=1)
+    keep_aspect: StrictBool | None
+
+    @model_validator(mode="after")
+    def validate_enabled_shape(self) -> ObjectFitSettings:
+        if self.enabled:
+            if self.factor is None or self.keep_aspect is None:
+                raise ValueError("object_fit enabled requires factor and keep_aspect")
+        elif (
+            self.factor is not None
+            or self.per_side_cap_px is not None
+            or self.keep_aspect is not None
+        ):
+            raise ValueError(
+                "object_fit disabled must set factor, per_side_cap_px and keep_aspect to null"
+            )
+        return self
+
+
 def validate_knowledge_client_url(
     base_url: str, *, allow_remote_endpoint: bool, label: str = "knowledge client"
 ) -> str:
@@ -8154,11 +8295,13 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
 
     ``label`` names the evidence class written to the job record and the report and must equal the
     class of ``provider_id`` (``experimental_claude_route_a`` for ``claude``,
-    ``experimental_local_route_a`` for ``local``); the arm is a labelled arm and is never Qwen
-    2B evidence. ``provider_id``, ``model_id``, ``arm_role``
-    and ``window_key`` must equal the Claude profile's escalation model, the arm role of the
-    stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
-    (``RuntimeSettings.validate_claude_boundary``). ``max_calls_per_job`` bounds the route-A calls
+    ``experimental_local_route_a`` for ``local``, ``experimental_gemini_route_a`` for ``gemini``);
+    the arm is a labelled arm and is never Qwen 2B evidence. For ``claude``, ``provider_id``,
+    ``model_id``, ``arm_role`` and ``window_key`` must equal the Claude profile's escalation model,
+    the arm role of the stage and the authorizing decision of ``claude.escalation.primary_vlm_arm``
+    (``RuntimeSettings.validate_claude_boundary``); for ``gemini`` they must equal the profile's
+    ``gemini_vlm`` model, the stage ``concept_select`` and its ``window.authorizing_decision``
+    (``RuntimeSettings._validate_gemini_selection``). ``max_calls_per_job`` bounds the route-A calls
     of one job (the ledger enforces it again as a role cap). ``max_pool_candidates`` is the
     largest pool the stage accepts; ``stage_seconds`` bounds the whole stage per job, and
     ``call_timeout_seconds`` / ``pool_timeout_seconds`` one Claude call / one pool request.
@@ -8248,21 +8391,19 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
         from image_correction.concept_selection_schema import (
             CONTEXT_MODES,
             CONTEXT_NONE,
-            EVIDENCE_CLASS,
-            EVIDENCE_CLASS_LOCAL,
+            GEMINI_CONCEPT_STAGE,
             LOCAL_VLM_STAGES,
             MISSING_CONTEXT_POLICIES,
             ORDER_POLICIES,
             PROVIDERS,
+            evidence_class_of,
         )
 
         if self.provider_id not in PROVIDERS:
             raise ValueError(f"generation concept_selection.provider_id must be one of {PROVIDERS}")
         # The label is the evidence class of the provider, so a local block can never carry the
         # metered arm's label (or the reverse) into a job record or a report.
-        evidence_class = (
-            EVIDENCE_CLASS if self.provider_id == PROVIDER_CLAUDE else EVIDENCE_CLASS_LOCAL
-        )
+        evidence_class = evidence_class_of(self.provider_id)
         if self.label != evidence_class:
             raise ValueError(
                 f"generation concept_selection.label must be {evidence_class} for provider "
@@ -8288,6 +8429,17 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
             raise ValueError(
                 "generation concept_selection with provider local needs vlm_stage "
                 f"(one of {LOCAL_VLM_STAGES}) and arm_role and window_key null"
+            )
+        elif self.provider_id == PROVIDER_GEMINI and (
+            self.arm_role != GEMINI_CONCEPT_STAGE
+            or self.window_key is None
+            or self.vlm_stage is not None
+        ):
+            # Decisions 454/456: the window is the profile's ``gemini_vlm.window`` (checked against
+            # it in ``RuntimeSettings``); the stage the call books under is the fixed route-A one.
+            raise ValueError(
+                "generation concept_selection with provider gemini needs arm_role "
+                f"{GEMINI_CONCEPT_STAGE}, a window_key and vlm_stage null"
             )
         try:
             prompt, _ = resolve_prompt(self.prompt_id, self.prompt_sha256, self.pick_relations)
@@ -8585,6 +8737,9 @@ class CorrectionSettings(FrozenConfigModel):
     preservation: dict[str, CorrectionPreservationSettings]
     cloud_budget: CorrectionCloudBudgetSettings
     support_preview: SupportPreviewSettings
+    # R3-OBJECT-FIT (decisions 473, 474): required, never defaulted; every tracked profile
+    # states ``enabled: false`` (today's behaviour). A missing block is refused.
+    object_fit: ObjectFitSettings
     # R3-ALWAYS-IMAGE (decision 315): required, never defaulted; a missing block is refused.
     best_effort_edit: CorrectionBestEffortEditSettings
     # R3-ALWAYS-IMAGE B4b (decisions 315, 378; example E6): how many times the planning gate asks
@@ -9398,6 +9553,14 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     sent size equals the first sent one and drops the others (``reference_size_mismatch``);
     ``per_reference`` (the regular FLUX generation pipeline encodes each reference at its own
     size, decision 447) downscales each reference on its own and drops none for its size.
+
+    ``reference_long_side`` (decision 349, one value for knowledge-base and user-uploaded
+    references) is the user's chosen long side in pixels: a FLUX.2 reference is brought down
+    to it (ratio kept, never enlarged) and, when it still exceeds ``max_pixels``, on to that
+    hardware bound. Absent (``None``) the job is refused for a reference above ``max_pixels``
+    (``reference_too_large_for_hardware``) instead of shrinking it on its own; a reference
+    that fits is only rounded to ``size_multiple``. The field is omitted from dumps while
+    absent, so the settings hash of a profile that does not declare it stays put.
     """
 
     # No family constant here (decision 315): the cap is model-dependent, so the pipeline checks it
@@ -9407,11 +9570,16 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
     max_decode_pixels: StrictInt = Field(ge=1, le=_REFERENCE_DECODE_PIXELS_LIMIT)
     max_aspect_error: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
     size_policy: Literal["keep_first_size", "per_reference"]
+    reference_long_side: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        if isinstance(value, Mapping) and (
+            set(cls.model_fields).difference(value) - {"reference_long_side"}
+        ):
             raise ValueError("generation reference_send must declare every setting explicitly")
         return value
 
@@ -9422,6 +9590,8 @@ class GenerationReferenceSendSettings(FrozenConfigModel):
                 "generation reference_send needs size_multiple**2 <= max_pixels <= "
                 "max_decode_pixels"
             )
+        if self.reference_long_side is not None and self.reference_long_side < self.size_multiple:
+            raise ValueError("generation reference_send reference_long_side is below size_multiple")
         return self
 
 
@@ -9550,7 +9720,9 @@ class GenerationCorrectionSettings(FrozenConfigModel):
     # Same-editor edit rounds the correction request asks for (decision 282c, at least 1).
     max_edit_rounds: StrictInt = Field(ge=1)
     max_reference_images: StrictInt = Field(ge=0)
-    max_extra_vlm_calls: StrictInt = Field(ge=0)
+    # Optional VLM calls the handoff asks of the correction job (decision 476: 3); an explicit
+    # ``null`` asks for unlimited (still counted), which the correction deployment must allow.
+    max_extra_vlm_calls: CallLimitOrZero
     permissions: GenerationCorrectionPermissions
 
     @model_validator(mode="before")
@@ -9637,6 +9809,108 @@ class GenerationCountReseedSettings(FrozenConfigModel):
         return value
 
 
+class GenerationRequestImagesSettings(FrozenConfigModel):
+    """How a request's ``input_image`` and a reference used as the canvas are brought to the
+    edit flow (decisions 346, 352; R3 batch E1).
+
+    ``edit_source_long_side`` is the user's edit-source size: ``None`` keeps the source bytes
+    untouched, a value resizes the long side to that many pixels with the ratio kept (down or
+    up; a transform that is recorded with both hashes). ``reference_as_canvas`` ``on`` lets a
+    retrieved reference whose frozen role is in ``canvas_roles`` stand in as the edit source
+    when the request names no image (labelled ``reference_used_as_canvas``); ``off`` never
+    does. The block is optional; absent it reads ``edit_source_long_side: None``,
+    ``reference_as_canvas: off``, and it is omitted from dumps so the settings hash of a
+    profile that does not declare it stays put.
+    """
+
+    edit_source_long_side: StrictInt | None = Field(ge=1)
+    reference_as_canvas: Literal["off", "on"]
+    canvas_roles: tuple[ReferenceRole, ...]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation request_images must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_canvas(self) -> Self:
+        if len(set(self.canvas_roles)) != len(self.canvas_roles):
+            raise ValueError("generation request_images canvas_roles must be unique")
+        if self.reference_as_canvas == "on" and not self.canvas_roles:
+            raise ValueError("generation request_images reference_as_canvas on needs canvas_roles")
+        return self
+
+
+class GenerationPlaceIdentitySettings(FrozenConfigModel):
+    """The place label of decision 351.
+
+    ``label``: a sent reference whose frozen role is in ``reference_roles`` (or whose
+    knowledge concept kind is in ``place_kinds``) is a place reference; unless the original
+    prompt names one of ``landmark_names`` (a distinctive landmark, matched on NFC case-folded
+    whole words, and not inside a text the prompt denies) or the place reference's concept kind
+    is in ``landmark_kinds`` (the reference itself names a distinctive place) the place is
+    verified only as ``consistent_with`` the reference and the record carries the label
+    ``place_identity_unverified``. A label never promotes a verdict. ``off`` records nothing.
+    The block is optional (absent reads ``off``) and omitted from dumps while absent;
+    ``place_kinds`` and ``landmark_kinds`` are optional and omitted while empty.
+    """
+
+    mode: Literal["off", "label"]
+    reference_roles: tuple[ReferenceRole, ...]
+    landmark_names: tuple[Annotated[str, StringConstraints(min_length=1, max_length=256)], ...]
+    place_kinds: tuple[ConceptKind, ...] = Field(default=(), exclude_if=lambda value: not value)
+    landmark_kinds: tuple[ConceptKind, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and (
+            set(cls.model_fields).difference(value) - {"place_kinds", "landmark_kinds"}
+        ):
+            raise ValueError("generation place_identity must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_lists(self) -> Self:
+        if len(set(self.reference_roles)) != len(self.reference_roles):
+            raise ValueError("generation place_identity reference_roles must be unique")
+        if self.mode == "label" and not (self.reference_roles or self.place_kinds):
+            raise ValueError("generation place_identity label needs reference_roles or place_kinds")
+        for kinds in (self.place_kinds, self.landmark_kinds):
+            if len(set(kinds)) != len(kinds):
+                raise ValueError("generation place_identity kinds must be unique")
+        folded = [unicodedata.normalize("NFC", name).casefold() for name in self.landmark_names]
+        if len(set(folded)) != len(folded) or any(
+            unicodedata.normalize("NFC", name) != name for name in self.landmark_names
+        ):
+            raise ValueError("generation place_identity landmark_names must be unique NFC text")
+        return self
+
+
+class GenerationVariantSelectionSettings(FrozenConfigModel):
+    """Which variant of a keyword's references is sent (decision 357).
+
+    ``on``: among a keyword's approved references that carry a variant tag, the variant the
+    prompt names wins, else the variant with the most approved references; a variant the
+    prompt negates is excluded. ``tie_rule`` decides equal counts: ``highest_ranked`` takes
+    the variant of the best-ranked reference, ``drop_keyword`` sends none for the keyword and
+    caps the job (``variant_ambiguous``). ``off`` keeps the allocator's rank order. The block
+    is optional (absent reads ``off``) and omitted from dumps while absent.
+    """
+
+    mode: Literal["off", "on"]
+    tie_rule: Literal["highest_ranked", "drop_keyword"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("generation variant_selection must declare every setting explicitly")
+        return value
+
+
 class GenerationPipelineSettings(GeneratorRegistrySettings):
     """The ``generation_pipeline`` block: GEN-CONFIG owns the generator registry and
     product ``n``; GEN-RETRIEVAL owns ``retrieval``; ENHANCE-WIRING owns ``enhancement``;
@@ -9664,15 +9938,46 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     count_reseed: GenerationCountReseedSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # R3 batch E1 (decisions 346, 351, 352, 357): optional blocks, absent reads "off"/"no
+    # transform"; omitted from dumps while absent so an undeclared profile's hash stays put.
+    request_images: GenerationRequestImagesSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    place_identity: GenerationPlaceIdentitySettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    variant_selection: GenerationVariantSelectionSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - set(value) - {"correction", "count_reseed"}:
+        optional = {
+            "correction",
+            "count_reseed",
+            "request_images",
+            "place_identity",
+            "variant_selection",
+        }
+        if set(cls.model_fields) - set(value) - optional:
             raise ValueError("generation pipeline must declare every section explicitly")
         return value
+
+    @model_validator(mode="after")
+    def validate_canvas_needs_correction(self) -> Self:
+        images = self.request_images
+        if images is None or images.reference_as_canvas != "on":
+            return self
+        if self.correction is None or self.correction.mode != "after_generation":
+            # The canvas is edited by the correction stage; without it nothing would change it.
+            raise ValueError(
+                "generation request_images reference_as_canvas on needs correction.mode "
+                "after_generation"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_count_reseed(self) -> Self:
@@ -10083,6 +10388,12 @@ class RuntimeSettings(FrozenConfigModel):
     # Required whenever the profile declares any Gemini model (editor, planner fallback,
     # diagnostic or generator); absent otherwise, so the dump of such profiles is unchanged.
     gemini: GeminiSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    # R3-VLMN-R3 (decisions 456, 475): the metered Gemini VLM provider. Absent means off (no
+    # committed profile declares it) and the field is omitted from dumps while absent, so every
+    # profile hash stays put.
+    gemini_vlm: GeminiVlmSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # C2: absent means disabled, so an added object routes to review with
     # ``placement_not_configured``. Omitted from dumps while absent, which keeps the
     # settings hash of every profile that does not declare it unchanged.
@@ -10407,6 +10718,49 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
+    def validate_gemini_vlm_boundary(self) -> RuntimeSettings:
+        """The Gemini VLM provider is cloud work: the model is approved, reviewed as a text model
+        and priced, images fit the reviewed capacity, the cloud policy is on, and the ledger is its
+        own (decisions 456, 475)."""
+
+        block = self.gemini_vlm
+        if block is None:
+            return self
+        if self.gemini is None:
+            raise ValueError("gemini.approved_models is required when gemini_vlm is declared")
+        reviewed = require_reviewed_gemini_model(
+            block.model,
+            approved=self.gemini.approved_models,
+            kind=GeminiModelKind.TEXT,
+            what="gemini_vlm.model",
+        )
+        images = block.images
+        if images is not None and images.max_images_per_call > reviewed.max_input_images:
+            raise ValueError(
+                "gemini_vlm.images.max_images_per_call exceeds the reviewed image capacity of "
+                "the model"
+            )
+        if not block.enabled:
+            return self
+        if not self.policy.allow_cloud:
+            raise ValueError("an enabled gemini_vlm requires policy.allow_cloud")
+        if self.loopback_test_security is not None:
+            raise ValueError("gemini_vlm excludes loopback test security")
+        own = _normalized_project_path(block.ledger.path)
+        others: list[str] = [
+            generator.call_ledger_path for generator in self.enabled_gemini_generators().values()
+        ]
+        if self.requirement_planner is not None:
+            others.append(self.requirement_planner.gemini_call_ledger_path)
+        if self.vlm_diagnostic is not None:
+            others.append(self.vlm_diagnostic.call_ledger_path)
+        if self.claude is not None:
+            others.append(self.claude.ledger.path)
+        if own in {_normalized_project_path(path) for path in others}:
+            raise ValueError("gemini_vlm needs its own durable call ledger")
+        return self
+
+    @model_validator(mode="after")
     def validate_concept_selection(self) -> RuntimeSettings:
         """R3-ROUTE-A-W2: the experimental route-A stage rides the primary Haiku arm's window.
 
@@ -10419,6 +10773,8 @@ class RuntimeSettings(FrozenConfigModel):
         selection = None if pipeline is None else pipeline.retrieval.concept_selection
         if selection is None:
             return self
+        if selection.provider_id == PROVIDER_GEMINI:
+            return self._validate_gemini_selection(selection)
         if selection.provider_id != CLAUDE_PROVIDER_ID:
             return self._validate_vlm_role_selection(selection)
         claude = self.claude
@@ -10508,6 +10864,46 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "reference_verification.provider_id claude books calls in the arm window, which "
                 "counts calls and not SDK attempts: claude.sdk_max_retries must be 0"
+            )
+        return self
+
+    def _validate_gemini_selection(
+        self, selection: GenerationConceptSelectionSettings
+    ) -> RuntimeSettings:
+        """Decisions 454/456: a ``gemini`` route A is served by the profile's own ``gemini_vlm``.
+
+        Its calls book into that block's window and ledger, so the block must be enabled for this
+        stage and every identity value of the route-A block must equal the block's (no value is
+        read from two places); the per-job cap cannot exceed the block's.
+        """
+
+        from image_correction.concept_selection_schema import GEMINI_CONCEPT_STAGE
+
+        block = self.gemini_vlm
+        if block is None or not block.enabled or GEMINI_CONCEPT_STAGE not in block.stages:
+            raise ValueError(
+                "generation concept_selection with provider gemini needs an enabled gemini_vlm "
+                f"that lists the stage {GEMINI_CONCEPT_STAGE}"
+            )
+        if self.policy.allow_cloud is not True:
+            raise ValueError("generation concept_selection requires policy.allow_cloud")
+        if self.merged_vlm is None or self.merged_vlm.mode != "on":
+            raise ValueError(
+                "generation concept_selection requires merged_vlm.mode on (its excluded verdict "
+                "vetoes a pick)"
+            )
+        if (
+            selection.model_id != block.model
+            or selection.window_key != block.window.authorizing_decision
+        ):
+            raise ValueError(
+                "generation concept_selection model_id and window_key must equal gemini_vlm.model "
+                "and gemini_vlm.window.authorizing_decision"
+            )
+        if not fits_within(selection.max_calls_per_job, block.max_calls_per_job):
+            raise ValueError(
+                "gemini_vlm.max_calls_per_job cannot hold generation "
+                "concept_selection.max_calls_per_job"
             )
         return self
 
@@ -10628,8 +11024,9 @@ class RuntimeSettings(FrozenConfigModel):
         """Decision 457: the profile may list only providers this build can verify with.
 
         The vocabulary check already ran in the field (current ids only, no duplicates); a listed
-        provider without a verifier adapter (``gemini`` until R3) could never verify, so naming it
-        is refused instead of being silently inert.
+        provider without a verifier adapter (``gemini`` today: R3 added its route-A concept
+        selection only, a verifier waits for S4) could never verify, so naming it is refused
+        instead of being silently inert.
         """
 
         for provider in selection.attesting_providers:
@@ -10984,6 +11381,7 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     "automatic ADD editor_placed timeout cannot exceed the candidate timeout"
                 )
+            self._validate_post_edit_verifiers(automatic_add.post_edit_verification)
         editor_placed_mode = self.correction is not None and self.correction.editor_placed_mode
         if automatic_add is not None and editor_placed_mode:
             self._validate_editor_placed(automatic_add)
@@ -11052,6 +11450,29 @@ class RuntimeSettings(FrozenConfigModel):
                     "stage deadline"
                 )
         return self
+
+    def _validate_post_edit_verifiers(self, block: PostEditVerificationSettings) -> None:
+        """Decision 502: a listed verifier is never the placement (planner role) model.
+
+        The planner role makes the placement call, so a list entry equal to its model could
+        never attest; naming it is a profile mistake, refused at load. A profile without a
+        configured planner role cannot place and skips the check.
+        """
+
+        if self.vlm is None or not block.verifiers:
+            return
+        try:
+            planner_model = self.vlm.descriptor("planner").model_id
+        except ValueError:
+            return
+        placing = normalized_model_id(planner_model)
+        for entry in block.verifiers:
+            # NFKC, case and spacing variants of the planner id name the same model.
+            if normalized_model_id(entry.model_id) == placing:
+                raise ValueError(
+                    "automatic ADD post_edit_verification lists the placement (planner) model "
+                    f"{planner_model}: a verifier must differ from the model that placed"
+                )
 
     def _validate_editor_placed(self, automatic_add: AutomaticAddSettings) -> None:
         """Refuse the combinations an editor-placed ADD cannot honour (pre-mortem 7.1-7.3).
@@ -11864,8 +12285,25 @@ class RuntimeSettings(FrozenConfigModel):
         same check, so no key is both a listener's inbound key and a client or provider
         key (QA round 3). Key paths are compared after separator and case
         normalization, which fails closed on case-insensitive hosts. PM decision
-        pending user review.
+        pending user review. The text comparison cannot see a link, junction or hard link, so
+        ``resolve_runtime_settings`` repeats it on real paths and file identity
+        (``refuse_aliased_key_files``).
         """
+
+        owners: dict[str, tuple[object, ...]] = {}
+        for key_file, owner in self.key_file_bindings():
+            if key_file is None:
+                continue
+            key = PurePosixPath(key_file.replace("\\", "/").removeprefix("./")).as_posix()
+            if owners.setdefault(key.casefold(), owner) != owner:
+                raise ValueError(
+                    "a key file must not be shared by bindings to different service "
+                    "listeners or credential roles"
+                )
+        return self
+
+    def key_file_bindings(self) -> list[tuple[str | None, tuple[object, ...]]]:
+        """Every key file the profile names, with the credential role that owns it."""
 
         bindings: list[tuple[str | None, str | None]] = []
         if self.vision is not None:
@@ -11990,17 +12428,10 @@ class RuntimeSettings(FrozenConfigModel):
             owned.append((self.vlm_diagnostic.api_key_file, ("provider", "gemini")))
         if self.claude is not None:
             owned.append((self.claude.api_key_file, ("provider", "claude")))
-        owners: dict[str, tuple[object, ...]] = {}
-        for key_file, owner in owned:
-            if key_file is None:
-                continue
-            key = PurePosixPath(key_file.replace("\\", "/").removeprefix("./")).as_posix()
-            if owners.setdefault(key.casefold(), owner) != owner:
-                raise ValueError(
-                    "a key file must not be shared by bindings to different service "
-                    "listeners or credential roles"
-                )
-        return self
+        if self.gemini_vlm is not None:
+            # Its own credential role: never the legacy Gemini key (decision 456).
+            owned.append((self.gemini_vlm.api_key_file, ("provider", "gemini_vlm")))
+        return owned
 
     def _knowledge_client_role(self, base_url: str, principal_id: str) -> tuple[object, ...]:
         """Credential role of the key a knowledge client sends for ``principal_id``."""
@@ -12636,6 +13067,9 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
             block = payload["correction"].get("references")
             if block is not None:
                 block.pop("multipass", None)
+        # A disabled object-fit block is inert (nulls only): omit it so OFF digests stay put.
+        if not settings.correction.object_fit.enabled:
+            payload["correction"].pop("object_fit", None)
     return payload
 
 
@@ -12864,6 +13298,36 @@ def _verify_count_qualification(settings: RuntimeSettings, project_paths: Projec
         raise ConfigurationError(f"{label}: {error}") from error
 
 
+def refuse_aliased_key_files(settings: RuntimeSettings, project_root: Path) -> None:
+    """Refuse one key file reached through two credential roles by any path or link.
+
+    The text comparison of ``validate_outbound_service_key_files`` misses a symlink, a junction
+    or a hard link to the same credential. This compares the resolved real path (case folded where
+    the platform is case-insensitive) and, when both files exist, the file identity
+    (``os.path.samefile``: device and index). It only calls ``stat``; no credential is read.
+    """
+
+    entries: list[tuple[str, tuple[object, ...], str]] = []
+    for key_file, owner in settings.key_file_bindings():
+        if key_file is None:
+            continue
+        joined = os.path.join(project_root, key_file.replace("\\", "/"))
+        entries.append((joined, owner, os.path.normcase(os.path.realpath(joined))))
+    for index, (first, first_owner, first_real) in enumerate(entries):
+        for second, second_owner, second_real in entries[index + 1 :]:
+            if first_owner == second_owner:
+                continue
+            try:
+                same_file = first_real == second_real or os.path.samefile(first, second)
+            except OSError:
+                same_file = False  # a missing file has no identity; its real path already differs
+            if same_file:
+                raise ConfigurationError(
+                    "a key file must not be reached by two credential roles through a link, "
+                    "junction, hard link or alternate path"
+                )
+
+
 def resolve_runtime_settings(
     settings: RuntimeSettings,
     project_root: str | Path,
@@ -12871,6 +13335,7 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    refuse_aliased_key_files(settings, project_paths.root)
     _verify_preservation_metrics(settings, project_paths)
     _verify_count_qualification(settings, project_paths)
     _require_enhancement_generation_support(settings, project_paths)
@@ -13037,6 +13502,22 @@ def resolve_runtime_settings(
         components.update(resolve_claude_storage(project_paths, settings.claude))
         if settings.claude.enabled:
             load_capabilities(project_paths, settings.claude)
+    if settings.gemini_vlm is not None:
+        # Resolved (never read) even while disabled, so a bad path fails at load.
+        credentials["gemini_vlm"] = _resolve_direct_secret(
+            project_paths, settings.gemini_vlm.api_key_file
+        )
+        components["gemini_vlm_ledger"] = project_paths.resolve(
+            settings.gemini_vlm.ledger.path, approved_directories={".tmp", "runs"}
+        )
+        components["gemini_vlm_job_manifest"] = project_paths.resolve(
+            settings.gemini_vlm.window.job_manifest_path,
+            approved_directories={"configs"},
+            require_exists=settings.gemini_vlm.enabled,
+        )
+        if settings.gemini_vlm.enabled:
+            # The pinned digest, decision and call-limit table are checked at load.
+            load_gemini_job_manifest(project_paths, settings.gemini_vlm)
     if settings.requirement_planner is not None:
         components["gemini_call_ledger"] = project_paths.resolve(
             settings.requirement_planner.gemini_call_ledger_path,

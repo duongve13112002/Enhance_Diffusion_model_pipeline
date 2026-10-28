@@ -1,49 +1,31 @@
 # Implementation Roadmap and Planning Contract
 
-Live plan (updated 2026-10-09 from the register, gap G-02). The approved Sprint 1-6 specifications, the R1 production-reachability remediation and every R2 work-package plan are archived verbatim in [archive/IMPLEMENTATION_PLAN_THROUGH_R2.md](archive/IMPLEMENTATION_PLAN_THROUGH_R2.md); read it for the original sprint contracts and R2 task plans (anchors of old links resolve there). Per-task plans live in the task files under `tasks/`. Status: [STATUS.md](STATUS.md); snapshot: [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md). Rules for this file: CLAUDE.md section 3 (modules, interfaces, configuration, failure handling, tests, docs, risks, steps).
+Live plan (updated 2026-10-23). The approved Sprint 1-6 specifications, the R1 and R2 plans are archived verbatim in [archive/IMPLEMENTATION_PLAN_THROUGH_R2.md](archive/IMPLEMENTATION_PLAN_THROUGH_R2.md); the plan as it stood on 2026-10-09 (open-items table, delivery order) is in [archive/IMPLEMENTATION_PLAN-to-20261023.md](archive/IMPLEMENTATION_PLAN-to-20261023.md). Per-task plans live in the task files under `tasks/`. Status: [STATUS.md](STATUS.md); decisions: [DECISIONS_INDEX.md](DECISIONS_INDEX.md); requirements: [REQUIREMENTS.md](REQUIREMENTS.md). Rules for this file: CLAUDE.md section 3.
 
 ## Delivered (summary)
 
-- **Sprints 1-6:** foundation and contracts; local Qwen vision audit service; SAM 3 segmentation and edit-support service; dual editors, verification and executable correction slice; trusted requirement ledger and editor quality recovery; production knowledge and retrieval.
-- **R1:** production-reachability remediation, Gemini planner budgeted live work, private FLUX reference evidence, cross-platform CI closure.
-- **R2:** editor runtime pins, FLUX.2 Klein and Qwen-Image-2.1 routes, external Images Edit routes, `deterministic_composite`, independent service deployment, reviewed-ledger admission, missing-object placement and reviewed placement execution, WP8 evaluation, B3 cluster smoke, CI hardening. R2 closed 2026-10-08 (STATUS "R2 close-out"); `.gitignore` F5 lands with the R3 batch push.
+- **Sprints 1-6, R1, R2:** foundation, Qwen vision audit, SAM 3, dual editors, trusted ledger, knowledge and retrieval, production reachability, FLUX.2 Klein and Qwen-Image-2.1 routes, independent services, CI hardening (R2 closed 2026-10-08).
+- **R3 merged:** the 2026-10-09 line (bounded drift, prompt compiler, auto-retrieval, orchestration, DINO, precision), always-image (375-378), merged VLM (406-408), concept retrieval and route A (359-362, 435-446), service resources and scaling S1-S6 (364-373, 416-419), config cleanup (315, 457, 462), generation output size (467-470), reference verification (477), Gemini VLM provider (454-456, 479), object-fit option (474), residual P3s (476), quality fixes batch B (475).
 
-## R3 plan (active)
+## Main flow (decisions 488, 475; user: "nhớ đừng quên nữa"). Order is binding; no step is backlog.
 
-Requirements: [REQUIREMENTS.md](REQUIREMENTS.md) (R-IDs; decisions through 277). Every item runs on its own worktree branch and merges into the batch branch `r3-batch-20261011` after its required review (high-risk: two reviewers); R3 code reaches `main` once, at the batch merge pre-approved by decision 260 (branch CI green and GPU batch done; R-152, R-173).
-
-### Merged into the R3 batch branch (formerly `r3-integration`)
-
-R3-P bounded drift, A1 prompt compiler, A2 auto-retrieval route, A3 orchestration, E1-E3 EmbeddingGemma 2, R3-STORE-1, WeeLLM bump, R3-PREC precision (R-117), R3-DINO service (R-078, R-079). Their acceptance records are in the `tasks/R3_*` task files.
-
-### Open items
-
-| Item | Requirements | Scope | Acceptance essentials |
+| # | Step | Decisions, R-IDs | State and exit |
 |---|---|---|---|
-| R3-INTEGRATION residuals | R-095, R-170 | Claude ledger through the SQLite driver chokepoint; R2 authorization re-pin and stale `qwen-local` refusal; A3 cancellation label F1 and parent-lease test N1; closed YAML parser inventory; conftest guard refusing `faulthandler_timeout` | Sol + Claude review; 16 native-root nodes run by the PM at code freeze |
-| R3-SEMANTIC-DEFAULT | R-058, 153b | `policy.preservation_mode: semantic` default, `pixel_exact` selectable | Sol + Claude review |
-| R3-A3-MULTIPASS | R-031..R-035 | Optional multi-pass reference editing; unverified pass halts; semantic default, composite rule only with `deterministic_composite`; shared extra-VLM budget | Sol + Claude review |
-| R3-FLUX2-GEN | R-002, R-003, R-005, R-022, R-164 | FLUX.2 Klein Images Generations beside Images Edit in one service; generation backend selectable (FLUX.2, Qwen-Image-2.1) | Review, then 8 GB GPU qualification in small batches (R-175) before any capability is advertised (R-004) |
-| R3-NATIVE-ONLY | R-024, R-025, R-172 | Qwen-Image-2.1 and FLUX.2 Klein routes `native_only`; drift in report mode until calibration; composite selectable; SDXL composite; mixed strategies in one ordered chain | Pre-mortem (Gemini) running; after R3-SEMANTIC-DEFAULT |
-| R3-FLUX-REFS | R-029 | FLUX.2 Klein references (2-3 at 1024) qualified on dev | GPU, after R3-FLUX2-GEN |
-| R3-E2E collector | R-009, R-114, R-115, R-161, R-174, R-176 | 60 prompts; FLUX.2 Klein generation profile; up to 300 open-licence references (<=600 MB, official APIs, quarantined); Haiku validates about 50; hard cases chosen for pipeline tests | Review before download; the user reviews the rest |
-| R3-AUTO-MODE | R-070..R-075, R-160, R-163 | Automatic mode ON by default; every blocking human gate mapped (note N075); unverifiable or ADD results end `completed_unverified` | High-risk review; false-pass target R-075 measured in R3-E2E |
-| R3-ADD-REVIEW-PAGE | R-163 | Simple HTML page for the user to verify ADD results | After R3-AUTO-MODE |
-| R3-VERIFIER-SELECT | R-076, R-077, R-162 | Verifier selection and independence; Qwen production verifier; 198a bound reported honestly | Pre-mortem done; high-risk review |
-| R3-GEN-CORRECT | R-006, R-008, R-165 | One request: optional VLM prompt enhancement, generation, then automatic correction against the original prompt (note N077) | After R3-FLUX2-GEN and R3-AUTO-MODE |
-| R3-VLM-SELECT | R-090 | VLM family, model and artifacts selectable by validated configuration | Planned |
-| R3-PRES-REPORT | R-059, R-060 | Per-route preservation `off`/`report`/`gate`; perception-oriented metric, pre-registered; small bad-case label round | Gate only after calibration |
-| R3-H200-PROFILE | R-030, R-111, R-132, R-134, R-167, R-169 | H200 profile: Qwen-Image-2.1 and FLUX.2 4B/9B routes for generation and editing, selectable VLMs, reference limit about 10, multi-GPU dispatch (notes N076, N078) | CPU part now; live qualification on the H200 |
-| A4/A5 calibration | R-057 | Threshold calibration, live qualification, ADD synthesis on/off, `on_vlm_mismatch` versus `always` | After the batch merge (GPU) |
-| R3-ADD-OPTIONS (code, before Vast) | R-193..R-195, R-235, R-050, R-248 | Optional modes, defaults unchanged: placement re-plan on the fallback editor (287a); editor-placed ADD for instruction-capable editors, VLM reads and verifies, no mask (289a); FLUX editor reference bound as a validated config value (documented 4; N086 proposal 2); VLM judgement as an alternative to the correction-side negation word list (N086 proposal 4) | High-risk review (false-pass exposure); every option has a non-default override test |
-| R3-COUNT-FIX (decision 295, after R3-ADD-OPTIONS) | R-050, R-073, R-195, R-246, R-218 | F1 count observation (integer, exact/at-least/at-most, direction, delta); F2 automatic REMOVE-k of surplus with bounded automatic plural approval; F4 final-count attestation after ADD via F1; F3 count-only reseed or next candidate, config option default off ([N087](../docs/note/N087-count-surplus-deficit-support.md)) | High-risk (authorization of automatic removal, false-pass exposure): Gemini pre-mortem, Opus implementer, Opus + Gemini review; F5 in R3-VAST-EXPERIMENTS |
-| R3-VAST-EXPERIMENTS (decision 290) | R-075, R-218, R-249, R-250 | Pre-registered A/B on Vast (thresholds fixed before the run, as N082): 287a default vs re-plan; 289a VLM placement vs editor-placed; FLUX references N=1..4 and Qwen N=2,4,10; REF-VERIFY on vs off (cost, good-reference drop, added seconds); negation word list vs VLM on a multilingual slice. Metrics: user-judged usable rate, false passes with the one-sided 95 % Clopper-Pearson bound, exact count n=1..5, exterior change (report only), p50/p95 vs 40 s ([N086](../docs/note/N086-model-capability-vs-guardrails.md)) | A default changes only with the user's approval after the report; N086 proposal 5 (Gemini 2-3 references) not approved |
-| R3-E2E run and report | R-075, R-096, R-111..R-113, R-258..R-261 | 8 GB first, user-judged intent-first target R-261 (decision 344) on the requirement-experiment set plus the GPU-round set, Qwen versus Gemini planner (<=40 calls); H200 separately | Shortfalls proven in writing; gates never relaxed |
+| 1 | **Merge** the READY branches into `r3-merge-20261023`: object-fit, residual-p3, quality-fixes, vlmn-r3; this docs commit; the CI race fence fix (high-risk review first) | 437, 488 | Merges done (`5a5c14ba`); docs commit and the fence fix pending; then fast-forward the root |
+| 2 | **CI**: push, one batched Actions run, loop to green; repo public only during a run | 259, 270, 277 | Exit: green on the merged head |
+| 3 | **One FLUX requalification**, then quality-fixes GPU plan G1-G4 (fix the G4 bar and P3-2 before G4 runs) | 472, 488; R-261 | Exit: reports bound to the final code |
+| 4 | **Run 439**: 13 generation jobs one at a time with the PM per-image verdict; Haiku 500 for the generation rerun incl. `reference_verify_primary`. Then, each with its own go and call count: edit rerun, 446 route-A context rerun, pc_r2; also 444 blind labels, 448 requalification reports, 480 Gemini live check (<= 10 calls), 463/464 laptop generate+edit two-call measurement, 485 edit sources (30 FLUX.2 images, user approves each), 474 smart-fit spike | 439, 443-448, 478, 480, 485, 491; R-258, R-261 | 3/13 jobs touched; exit: 13 verdicts and the report |
+| 5 | **Features E1-E3** (task file `tasks/R3_FEATURES_E_TASK.md` on branch `r3-features-e1-20261023`), merged E1, E2, E3 in order (all touch `config.py`): E1 request consumers (`input_image`, `user_references`), 352 `reference_as_canvas` (separate labelled arm outside the main T4, 493), 349/346 long side, 351, 357; E2 text check (`min_agreeing_readers`, strict NFC+exact, 347 model-memory mode default off) and 458 OCR readers `gemini`/`claude`; E3 R-261 three-verdict HTML report, 342 likeness, R-259 plan and 401 bf16 plan for the user. Then re-check the 2026-10-09 table in the archive row by row against the code; any unbuilt row becomes a feature batch | 298d, 342-352, 357, 458, 475, 493; R-258, R-259, R-261 | E1 running |
+| 6 | **Full-pipeline Vast kit** on `r3-vast-prep` (batches A-D committed, F building): flow profiles with every committed stage on and all local, `run_flow.sh`, warm-pool files (399, 400), VLM order B (FP8 call-and-parse), A+ (SGLang + GGUF, one-image check), A (llama.cpp); experiments of 290 (287a re-plan vs default; 289a VLM vs editor-placed; FLUX references N=1..4, Qwen N=2,4,10; REF-VERIFY on vs off; negation word list vs VLM) and 304/305 per-method speed vs certainty; sets of 490 (120 prompts, 340 set, keyword and cultural cases, 310 count images); three editors (492: FLUX.2 Klein main, Qwen-Image-2.1 and SDXL required extra arms, reported separately); `n` = 1, 480 min, cooldown 10 s (486) | 287a, 289a, 290, 304, 305, 408, 455, 484, 486, 489, 490, 492; R-075, R-218, R-249, R-250, R-253 | Schedule 534 min vs 480 to resolve before the go |
+| 7 | **The user's go** for the rental; no Vast spend before it | 417, 365 | PM asks in plain chat when steps 1-6 are done |
+| 8 | **L40S rental**: one rental, three flows (generation, edit, generate+edit), at least 30 jobs each; report-only against 30/30/40 s | 459-461, 489; R-261 | Exit: report, shortfalls proven in writing |
+| 9 | **H200 gate round** with its own kit later: the R-261 gate T1-T9 per flow, `trust_all` count verifier with `same_model` label, agreement reported separately (below 85%: verifier of a different model) | 430, 483; R-261 | Kit not started |
 
-## Delivery order
+## Other open plan items
 
-1. Review and merge the running lines into the batch branch.
-2. 8 GB FLUX.2 GPU qualification (small batches, one model, cool-down); collector delta, reviewed download, Haiku about 50.
-3. R3-NATIVE-ONLY, R3-AUTO-MODE, R3-ADD-REVIEW-PAGE, R3-VERIFIER-SELECT, R3-GEN-CORRECT, R3-H200-PROFILE CPU part, R3-VLM-SELECT, R3-PRES-REPORT.
-4. Code freeze: local full suite once, native-root nodes, push the batch branch, CI loop to green (259, 260, 269, 277), then the pre-approved merge into `main` (260); fix or revert on the batch branch before the merge.
-5. GPU requalification batch (one heavy model at a time), A4/A5, then R3-E2E on 8 GB and the user's labels; H200 qualification separately.
+| Item | R-IDs | Note |
+|---|---|---|
+| R3-PRES-REPORT | R-059, R-060 | Preservation `off`/`report`/`gate`; gate only after calibration (273) |
+| A4/A5 calibration | R-057 | Threshold calibration and `on_vlm_mismatch` versus `always`, on the GPU round data |
+| R3-H200-PROFILE live part | R-030, R-111, R-132, R-134, R-167, R-169 | Step 9 |
+| Old branches `r3-a2-digest-v2`, `r3-concept-d-exp`, `r3-gpu-quality` | | After run 439: copy the needed evidence into `tasks/`, tag, delete |

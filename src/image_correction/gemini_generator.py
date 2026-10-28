@@ -41,7 +41,6 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum
 from typing import Any, Literal, cast
 
-from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
@@ -56,6 +55,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallReservation,
     GeminiCallRole,
 )
+from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_editor import (
     _NEXTGEN_ZERO_RETRY_ATTEMPTS,
     GEMINI_RUNTIME_REVISION,
@@ -141,6 +141,36 @@ class GeminiGeneratorError(RuntimeError):
     ) -> None:
         super().__init__(reason)
         self.reason, self.status, self.record = reason, status, record
+
+
+def cloud_rights_withhold_reason(
+    rights: AutoBundleRights, *, require_retention: bool, horizon: datetime
+) -> str | None:
+    """Why a knowledge asset with these frozen rights may not leave for a cloud destination, or
+    ``None``. The one decision for every cloud use of an asset's bytes: a retrieved reference
+    and a ``reference_as_canvas`` source (decision 352) alike."""
+
+    # Rebuild the frozen policy from the bundle's grants so the one shared decision
+    # function (``may_send_to_cloud``) judges it; an omitted grant stays denied.
+    policy = RightsPolicy(
+        policy_id=rights.policy_id,
+        version_id=rights.version_id,
+        permissions=dict.fromkeys(rights.granted_actions, RightsDecision.GRANTED),
+        expires_at=rights.expires_at,
+        cloud_retention_allowed=rights.cloud_retention_allowed,
+    )
+    if RightsAction.SEND_TO_CLOUD not in rights.granted_actions:
+        return "cloud_rights_not_granted"
+    # Transfer alone is not model-input use: the same right local generation requires.
+    # ``CREATE_DERIVATIVE`` is not part of the approved set (decision 240a).
+    if RightsAction.USE_AS_EDITOR_INPUT not in rights.granted_actions:
+        return "model_input_rights_not_granted"
+    if not may_send_to_cloud(policy, require_retention=require_retention):
+        return "cloud_retention_not_granted"
+    # ``AutoBundleRights`` only holds timezone-aware expiries (it refuses a naive one).
+    if rights.expires_at is not None and rights.expires_at <= horizon:
+        return "rights_expiring"
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,7 +273,9 @@ class GeminiGenerator:
         self._settings = settings
         self._secret_loader = secret_loader
         self._ledger = call_ledger
-        self._client_factory = client_factory or cast(GeminiClientFactory, genai.Client)
+        self._client_factory = client_factory or cast(
+            GeminiClientFactory, pinned_gemini_client_from_options
+        )
         self._clock = clock or (lambda: datetime.now(UTC))
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_requests)
 
@@ -341,28 +373,11 @@ class GeminiGenerator:
     def _withhold_reason(self, reference: GeminiReference, horizon: datetime) -> str | None:
         if self._settings.cloud_references != "rights_checked":
             return "cloud_references_forbidden"
-        rights = reference.rights
-        # Rebuild the frozen policy from the bundle's grants so the one shared decision
-        # function (``may_send_to_cloud``) judges it; an omitted grant stays denied.
-        policy = RightsPolicy(
-            policy_id=rights.policy_id,
-            version_id=rights.version_id,
-            permissions=dict.fromkeys(rights.granted_actions, RightsDecision.GRANTED),
-            expires_at=rights.expires_at,
-            cloud_retention_allowed=rights.cloud_retention_allowed,
+        return cloud_rights_withhold_reason(
+            reference.rights,
+            require_retention=self._settings.require_cloud_retention,
+            horizon=horizon,
         )
-        if RightsAction.SEND_TO_CLOUD not in rights.granted_actions:
-            return "cloud_rights_not_granted"
-        # Transfer alone is not model-input use: the same right local generation requires.
-        # ``CREATE_DERIVATIVE`` is not part of the approved set (decision 240a).
-        if RightsAction.USE_AS_EDITOR_INPUT not in rights.granted_actions:
-            return "model_input_rights_not_granted"
-        if not may_send_to_cloud(policy, require_retention=self._settings.require_cloud_retention):
-            return "cloud_retention_not_granted"
-        # ``AutoBundleRights`` only holds timezone-aware expiries (it refuses a naive one).
-        if rights.expires_at is not None and rights.expires_at <= horizon:
-            return "rights_expiring"
-        return None
 
     async def generate(
         self,
@@ -583,8 +598,14 @@ class GeminiGenerator:
                                 retry_options=types.HttpRetryOptions(
                                     attempts=_NEXTGEN_ZERO_RETRY_ATTEMPTS
                                 ),
-                                client_args={"follow_redirects": False},
-                                async_client_args={"follow_redirects": False},
+                                client_args={
+                                    "follow_redirects": False,
+                                    "trust_env": settings.trust_env,
+                                },
+                                async_client_args={
+                                    "follow_redirects": False,
+                                    "trust_env": settings.trust_env,
+                                },
                             ),
                         )
                         response = await client.aio.interactions.create(

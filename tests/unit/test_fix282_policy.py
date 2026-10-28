@@ -13,11 +13,12 @@ from pydantic import ValidationError
 from image_correction.config import SupportPreviewSettings
 from image_correction.contracts import CorrectionPolicy
 from image_correction.sam3_contracts import SamQuery
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 PLURAL_PROFILES = sorted(
     path.relative_to(ROOT).as_posix()
-    for path in (ROOT / "configs").rglob("*.yaml")
+    for path in tracked_configs(ROOT, "*.yaml")
     # Ignored operator profiles (*.local.yaml) are not committed and pin their own values.
     if not path.name.endswith(".local.yaml")
     and "max_plural_candidates" in path.read_text(encoding="utf-8")

@@ -1,0 +1,51 @@
+{
+ "_label": "Pre-registered pass/fail bar of GPU check G4 (tasks/R3_QUALITY_FIXES_TASK.md, section 'P3 batch 2026-10-23'). Written before G4 runs. A word fragment is a planner row whose excerpt names no visible thing, quality, number or action; a numeric fragment is a lone number word (not a user requirement; the verdict sentence excludes numbers from not-applicable); every other row of a job is a real row. Rows are identified by ledger index AND excerpt; a ledger that does not match this table makes the job unregistered, never silently reclassified.",
+ "bar": {
+  "max_not_applicable_on_real_rows_per_job": 1,
+  "fragment_row_passing_verdicts": ["not_applicable"],
+  "fragment_row_reported_not_passing_verdicts": ["unverifiable"],
+  "numeric_fragment_row_passing_verdicts": ["unverifiable"],
+  "numeric_fragment_not_applicable_is": "reported sentence violation, never a gate failure, never counted toward the real-row bar",
+  "p33_count_is_a_gate": false
+ },
+ "jobs": {
+  "req-edit-a1": {"prompt": "Cô gái mặc áo dài đang đứng ngoài trời", "fragment_rows": []},
+  "req-edit-a2": {"prompt": "A woman is wearing a ao tu than standing on the cau vang", "fragment_rows": []},
+  "req-edit-a3": {"prompt": "A woman is the main character wearing ao dai in the hau dong festival", "fragment_rows": []},
+  "req-edit-a4": {"prompt": "A woman is holding banh bot loc", "fragment_rows": []},
+  "req-edit-a5": {
+   "prompt": "A woman, indoors",
+   "fragment_rows": [],
+   "expected_recommendation": "edit",
+   "expected_edit_count": 1
+  },
+  "req-edit-b1": {"prompt": "Một cậu bé anime đang mặc áo shirt và đeo giầu đỏ", "fragment_rows": []},
+  "req-edit-b2": {"prompt": "Câu bé đang mặc áo dã chiến của quân đội nhân dân việt nam", "fragment_rows": []},
+  "req-edit-b3": {"prompt": "Một cậu bé đang mặc áo shirt trên vai áo có phù hiệu quân đội nhân dân việt nam", "fragment_rows": []},
+  "req-edit-b4": {"prompt": "cậu bé đang đội mũ mặc áo shirt đang xem hòn trống mái ở Vịnh Hạ long", "fragment_rows": []},
+  "req-edit-b5": {"prompt": "cậu bé đang đội mũ mặc áo shirt đang xem hòn trống mái ở Vịnh Hạ long từ một con tàu", "fragment_rows": []},
+  "req-edit-c1": {
+   "prompt": "Hình ảnh bề 3 cố gái và một cậu bé ở giữa",
+   "fragment_rows": [
+    {"index": 0, "excerpt": "Hình ảnh"},
+    {"index": 3, "excerpt": "và"}
+   ],
+   "numeric_fragment_rows": [
+    {"index": 1, "excerpt": "bề 3"},
+    {"index": 4, "excerpt": "một"}
+   ],
+   "expected_recommendation": "review",
+   "expected_edit_count": 0
+  },
+  "req-edit-c2": {"prompt": "Hình ảnh của 3 cô gái đang mặc ao luc quân dã chiến với 1 cậu bé đang mặc áo ngũ thân kèm đeo khăn đóng", "fragment_rows": []},
+  "req-edit-c3": {
+   "prompt": "Hình ảnh về 2 cô gái anime",
+   "fragment_rows": [
+    {"index": 0, "excerpt": "Hình ảnh về"}
+   ],
+   "expected_recommendation": "review",
+   "expected_edit_count": 0
+  },
+  "req-edit-c4": {"prompt": "Hình ảnh 3 người đàn ông và 1 ông lão", "fragment_rows": []}
+ }
+}

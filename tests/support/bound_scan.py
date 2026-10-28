@@ -3,8 +3,10 @@
 ``le_cap_scan`` covers ``le=`` in ``src/image_correction``. The A4 scope adds three more places
 where a source constant can pin a user or deployment choice:
 
-* ``src-lt``: ``lt=`` in ``src/image_correction`` (an exclusive ceiling);
-* ``scripts-cap``: ``le=`` and ``lt=`` in ``scripts/`` (operator tools);
+* ``src-lt``: ``lt=`` or the positional ``annotated_types.Lt(x)`` in ``src/image_correction``
+  (an exclusive ceiling);
+* ``scripts-cap``: ``le=``, ``lt=``, ``maximum=`` and the positional ``Le(x)``/``Lt(x)`` in
+  ``scripts/`` (operator tools);
 * ``default-number``: a numeric literal passed as ``default=`` to ``Field`` (a hidden default
   of a validated model; a missing profile value would be filled silently).
 
@@ -20,6 +22,8 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+from tests.support.le_cap_scan import MAXIMUM_KEYWORD, callee_name
 
 KINDS = ("src-lt", "scripts-cap", "default-number")
 ANNOTATION_LIMIT = 60
@@ -88,24 +92,35 @@ class _Collector(ast.NodeVisitor):
         self.generic_visit(node)
         self.targets.pop()
 
-    def _wanted(self, node: ast.Call) -> list[ast.keyword]:
+    def _wanted(self, node: ast.Call) -> list[tuple[str, str]]:
+        """``(keyword, expression)`` pairs of this kind that the call passes."""
+
+        callee = callee_name(node)
         if self.kind == "default-number":
-            callee = ast.unparse(node.func)
-            if callee.rsplit(".", 1)[-1] != "Field":
+            if callee != "Field":
                 return []
-            return [kw for kw in node.keywords if kw.arg == "default" and _is_number(kw.value)]
-        names = {"lt"} if self.kind == "src-lt" else {"le", "lt"}
-        return [kw for kw in node.keywords if kw.arg in names]
+            return [
+                ("default", ast.unparse(kw.value))
+                for kw in node.keywords
+                if kw.arg == "default" and _is_number(kw.value)
+            ]
+        names = {"lt"} if self.kind == "src-lt" else {"le", "lt", MAXIMUM_KEYWORD}
+        wanted = [(str(kw.arg), ast.unparse(kw.value)) for kw in node.keywords if kw.arg in names]
+        # annotated_types.Le(5) / Lt(5): the bound is positional (R3-RESIDUAL-P3).
+        positional = {"Lt"} if self.kind == "src-lt" else {"Le", "Lt"}
+        if callee in positional and node.args:
+            wanted.append((callee, ast.unparse(node.args[0])))
+        return wanted
 
     def visit_Call(self, node: ast.Call) -> None:
-        for kw in self._wanted(node):
+        for keyword, value in self._wanted(node):
             field, annotation = self.targets[-1] if self.targets else ("-", "")
             self.rows.append(
                 (
                     ".".join(self.scopes) or "<module>",
                     field,
-                    str(kw.arg),
-                    ast.unparse(kw.value),
+                    keyword,
+                    value,
                     annotation[:ANNOTATION_LIMIT],
                 )
             )

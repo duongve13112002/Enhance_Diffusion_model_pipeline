@@ -19,11 +19,12 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILES = sorted(
     path
-    for path in (ROOT / "configs").rglob("*.yaml")
+    for path in tracked_configs(ROOT, "*.yaml")
     if isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict)
     and isinstance(yaml.safe_load(path.read_text(encoding="utf-8")).get("correction"), dict)
 )

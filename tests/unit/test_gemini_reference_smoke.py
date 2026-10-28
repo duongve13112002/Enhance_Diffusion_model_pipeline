@@ -69,6 +69,7 @@ from image_correction.gemini_reference_smoke import (
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from tests.config_factories import make_gemini_editor_settings
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.tracked_configs import copy_tracked_tree
 
 C06 = "configs/r1-c06-three-route-evaluation.example.yaml"
 TEST_NONCE = "0123456789abcdef0123456789abcdef"
@@ -85,7 +86,7 @@ def project_root(project_root: Path, tmp_path: Path) -> Path:
     """Isolated project copy: never open the worktree or canonical ledger."""
 
     root = tmp_path / "project"
-    shutil.copytree(project_root / "configs", root / "configs")
+    copy_tracked_tree(project_root, root)
     return root
 
 

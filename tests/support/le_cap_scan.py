@@ -1,7 +1,8 @@
 """AST inventory of the numeric ``le=`` caps in the runtime source (R3-CONFIG-CLEANUP, A0).
 
 A cap is any call of ``src/image_correction/**/*.py`` that passes the keyword ``le`` (``Field``,
-``conint``, a local helper). The scan is purely syntactic and stable under line shifts: a row is
+``conint``, a local helper), the keyword ``maximum`` (a validation helper) or the positional
+``annotated_types.Le(x)``. The scan is purely syntactic and stable under line shifts: a row is
 identified by file, enclosing scope, field name, cap expression and its ordinal among identical
 rows, never by a line number. ``tests/unit/test_le_cap_ratchet.py`` compares the scan with the
 reviewed classification in ``tests/support/le_cap_inventory.json``.
@@ -16,7 +17,37 @@ from dataclasses import dataclass
 from pathlib import Path
 
 CAP_KEYWORD = "le"
+# Other spellings of an inclusive upper bound (R3-RESIDUAL-P3): the ``maximum=`` keyword of a
+# local validation helper, and the positional ``annotated_types.Le(5)``. ``Le(le=5)`` and
+# ``Interval(le=5)`` are keyword ``le`` calls and need no special case. ``pydantic.Field`` takes
+# only ``default`` positionally (pydantic 2.13 signature), so no positional ``Field`` bound exists.
+MAXIMUM_KEYWORD = "maximum"
+POSITIONAL_CAP_CALLEES = frozenset({"Le"})
 ANNOTATION_LIMIT = 60
+
+
+def callee_name(node: ast.Call) -> str:
+    """Last dotted segment of the called name (``annotated_types.Le`` -> ``Le``)."""
+
+    return ast.unparse(node.func).rsplit(".", 1)[-1]
+
+
+def cap_values(node: ast.Call) -> list[str]:
+    """The inclusive upper bounds a call passes, as keyed text.
+
+    A plain ``le=`` keeps its expression (the committed keys stay valid); the other spellings
+    carry their form (``maximum=1000``, ``Le(5)``) so that a key never collides with an ``le``.
+    """
+
+    values = [ast.unparse(kw.value) for kw in node.keywords if kw.arg == CAP_KEYWORD]
+    values += [
+        f"{MAXIMUM_KEYWORD}={ast.unparse(kw.value)}"
+        for kw in node.keywords
+        if kw.arg == MAXIMUM_KEYWORD
+    ]
+    if callee_name(node) in POSITIONAL_CAP_CALLEES and node.args:
+        values.append(f"{callee_name(node)}({ast.unparse(node.args[0])})")
+    return values
 
 
 @dataclass(frozen=True)
@@ -79,8 +110,7 @@ class _Collector(ast.NodeVisitor):
         self.targets.pop()
 
     def visit_Call(self, node: ast.Call) -> None:
-        cap = next((kw for kw in node.keywords if kw.arg == CAP_KEYWORD), None)
-        if cap is not None:
+        for value in cap_values(node):
             field, annotation = self.targets[-1] if self.targets else ("-", "")
             bounds = ",".join(
                 f"{kw.arg}={ast.unparse(kw.value)}"
@@ -92,7 +122,7 @@ class _Collector(ast.NodeVisitor):
                     ".".join(self.scopes) or "<module>",
                     field,
                     ast.unparse(node.func),
-                    ast.unparse(cap.value),
+                    value,
                     bounds,
                     annotation[:ANNOTATION_LIMIT],
                 )

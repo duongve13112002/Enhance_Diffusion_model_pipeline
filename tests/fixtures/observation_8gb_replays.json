@@ -1,0 +1,230 @@
+{
+ "_label": "Stored 8 GB Haiku-arm replies (runs/r3-gpu4/20261017-w4/arms/haiku-edit3, jobs a5/c1/c3) used as labelled test doubles. Rows listed in fragment_rows are the planner's non-picture fragments; the not-applicable answer on them is a SIMULATED model answer (the stored 2B/Haiku replies never gave it).",
+ "a5": {
+  "prompt": "A woman, indoors",
+  "requirements": [
+   {
+    "kind": "entity",
+    "excerpt": "A woman",
+    "depends_on": []
+   },
+   {
+    "kind": "global",
+    "excerpt": "indoors",
+    "depends_on": []
+   }
+  ],
+  "fragment_rows": [],
+  "observations": {
+   "r0": {
+    "requirement": "A woman",
+    "evidence": "A woman is clearly shown in the image, wearing a light pink traditional dress and holding a bouquet of small white flowers.",
+    "answer": "yes - clearly shown"
+   },
+   "r1": {
+    "requirement": "indoors",
+    "evidence": "The woman is standing outdoors on a paved surface, with trees and a building visible in the background, indicating an outdoor setting.",
+    "answer": "no - shown but different"
+   }
+  },
+  "edits": {
+   "r1": {
+    "requirement": "indoors",
+    "instruction": "Change the lighting to warm indoor lighting with a soft, warm glow.",
+    "scope": "whole_image",
+    "target": "lighting",
+    "operation": "replace"
+   }
+  }
+ },
+ "c1": {
+  "prompt": "Hình ảnh bề 3 cố gái và một cậu bé ở giữa",
+  "requirements": [
+   {
+    "kind": "global",
+    "excerpt": "Hình ảnh",
+    "depends_on": []
+   },
+   {
+    "kind": "count",
+    "excerpt": "bề 3",
+    "depends_on": [
+     2
+    ]
+   },
+   {
+    "kind": "entity",
+    "excerpt": "cố gái",
+    "depends_on": []
+   },
+   {
+    "kind": "relation",
+    "excerpt": "và",
+    "depends_on": [
+     2,
+     5
+    ]
+   },
+   {
+    "kind": "count",
+    "excerpt": "một",
+    "depends_on": [
+     5
+    ]
+   },
+   {
+    "kind": "entity",
+    "excerpt": "cậu bé",
+    "depends_on": []
+   },
+   {
+    "kind": "relation",
+    "excerpt": "ở giữa",
+    "depends_on": [
+     2,
+     5
+    ]
+   }
+  ],
+  "fragment_rows": [
+   0,
+   3
+  ],
+  "observations": {
+   "r0": {
+    "requirement": "Hình ảnh",
+    "evidence": "Hình ảnh hiển thị 4 người phụ nữ đứng cạnh nhau, tất cả đều là phụ nữ, không có người bé trai nào.",
+    "answer": "no - shown but different"
+   },
+   "r1": {
+    "requirement": "bề 3",
+    "evidence": "Không có hình ảnh nào thể hiện bề mặt 3 (3D surface).",
+    "answer": "cannot tell - hidden"
+   },
+   "r2": {
+    "requirement": "cố gái",
+    "evidence": "Tất cả 4 người trong ảnh đều là phụ nữ, không có người bé gái nào.",
+    "answer": "no - shown but different"
+   },
+   "r3": {
+    "requirement": "và",
+    "evidence": "Không có từ 'và' nào trong ảnh.",
+    "answer": "cannot tell - hidden"
+   },
+   "r4": {
+    "requirement": "một",
+    "evidence": "Không có từ 'một' nào trong ảnh.",
+    "answer": "cannot tell - hidden"
+   },
+   "r5": {
+    "requirement": "cậu bé",
+    "evidence": "Không có hình ảnh nào thể hiện một cậu bé.",
+    "answer": "cannot tell - hidden"
+   },
+   "r6": {
+    "requirement": "ở giữa",
+    "evidence": "Không có hình ảnh nào thể hiện ai đang ở giữa.",
+    "answer": "cannot tell - hidden"
+   }
+  },
+  "edits": {
+   "r0": {
+    "requirement": "Hình ảnh",
+    "instruction": "Change the image to show a girl.",
+    "scope": "whole_image",
+    "target": "girl",
+    "operation": "replace"
+   },
+   "r2": {
+    "requirement": "cố gái",
+    "instruction": "Change the girl's hair color to brown.",
+    "scope": "existing_object",
+    "target": "hair",
+    "operation": "replace"
+   }
+  }
+ },
+ "c3": {
+  "prompt": "Hình ảnh về 2 cô gái anime",
+  "requirements": [
+   {
+    "kind": "global",
+    "excerpt": "Hình ảnh về",
+    "depends_on": []
+   },
+   {
+    "kind": "count",
+    "excerpt": "2",
+    "depends_on": [
+     2
+    ]
+   },
+   {
+    "kind": "entity",
+    "excerpt": "cô gái",
+    "depends_on": []
+   },
+   {
+    "kind": "global",
+    "excerpt": "anime",
+    "depends_on": []
+   }
+  ],
+  "fragment_rows": [
+   0
+  ],
+  "observations": {
+   "r0": {
+    "requirement": "Hình ảnh về",
+    "evidence": "Đoạn văn yêu cầu một hình ảnh về chủ đề 'Hình ảnh về' (Hình ảnh về 2 cô gái anime).",
+    "answer": "no - shown but different"
+   },
+   "r1": {
+    "requirement": "2",
+    "evidence": "Đoạn văn yêu cầu 2 cô gái anime. Trong ảnh có 4 cô gái, không phải 2. Có 4 cô gái, không phải anime.",
+    "answer": "no - shown but different"
+   },
+   "r2": {
+    "requirement": "cô gái",
+    "evidence": "Đoạn văn yêu cầu cô gái anime. Trong ảnh có 4 cô gái, không phải anime.",
+    "answer": "no - shown but different"
+   },
+   "r3": {
+    "requirement": "anime",
+    "evidence": "Đoạn văn yêu cầu anime. Trong ảnh là 4 cô gái thật, không phải anime.",
+    "answer": "no - shown but different"
+   }
+  },
+  "edits": {
+   "r0": {
+    "requirement": "Hình ảnh về",
+    "instruction": "Change the subject to a picture about '2 girls anime'.",
+    "scope": "whole_image",
+    "target": "anime",
+    "operation": "replace"
+   },
+   "r1": {
+    "requirement": "2",
+    "instruction": "Change the count of girls to 2.",
+    "scope": "existing_object",
+    "target": "anime",
+    "operation": "remove",
+    "remove_count": 2
+   },
+   "r2": {
+    "requirement": "cô gái",
+    "instruction": "Change the subject to 'girl anime'.",
+    "scope": "existing_object",
+    "target": "anime",
+    "operation": "replace"
+   },
+   "r3": {
+    "requirement": "anime",
+    "instruction": "Change the subject to 'anime'.",
+    "scope": "existing_object",
+    "target": "anime",
+    "operation": "replace"
+   }
+  }
+ }
+}

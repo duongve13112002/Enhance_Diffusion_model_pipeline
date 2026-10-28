@@ -49,6 +49,7 @@ from image_correction.resource_envelope import (
 from image_correction.resources import weellm_budget_gb
 from image_correction.sam3_adapter import sam3_adapter_config_from_settings
 from image_correction.sam_count_dump import DumpRunError, adapter_configs
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 GIB = 1 << 30
@@ -97,11 +98,10 @@ def _listener(profile: str, route: str) -> Any:
 
 
 def _committed_profiles() -> list[str]:
-    configs = ROOT / "configs"
     return sorted(
         path.relative_to(ROOT).as_posix()
-        for path in configs.rglob("*.yaml")
-        if not path.name.endswith(".local.yaml") and path.parent.name not in {"artifacts", "hosts"}
+        for path in tracked_configs(ROOT, "*.yaml")
+        if path.parent.name not in {"artifacts", "hosts"}
     )
 
 

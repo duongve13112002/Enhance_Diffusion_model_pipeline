@@ -30,6 +30,7 @@ from image_correction.generation_acceptance import (
 )
 from image_correction.generation_concept_selection import ConceptSelection
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
+from image_correction.generation_keywords import original_denied_texts
 from image_correction.generation_pipeline import (
     GeneratedChunk,
     GenerationPipelineService,
@@ -49,12 +50,14 @@ from image_correction.generation_references import (
     GenerationReferenceBundle,
     GenerationReferenceRecord,
     GenerationRefillCandidate,
+    VariantRequest,
 )
 from image_correction.generation_registry import GenerationCall, plan_generation_calls
 from image_correction.generation_retrieval import (
     EnhancedKeywordPlan,
     GenerationRetrievalOutcome,
     build_generation_keyword_set,
+    original_prompt_envelope,
     retrieve_generation_references,
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
@@ -150,6 +153,12 @@ class ScriptedStages:
         self.prompt_override: PromptOutcome | None = None
         self.chunk_override: Callable[[GenerationCall], GeneratedChunk] | None = None
         self.plan_override: PlanOutcome | None = None
+        # The ORIGINAL prompt's denied texts: "ledger" derives them from the plan's ledger like the
+        # runtime; a tuple or None (the negative scope is unproven) is scripted.
+        self.denied: tuple[str, ...] | str | None = "ledger"
+        # Decision 352: why a canvas asset may not go to a cloud correction. Labelled double that
+        # fails closed like the production stage (no frozen grant); a test sets None to grant.
+        self.canvas_cloud_reason: str | None = "cloud_rights_unproven"
         self.accept_override: Callable[..., GenerationAcceptanceResult] | None = None
         # Composes a labelled escalation double behind the runtime's gate (``may_escalate``).
         self.escalation_factory: Callable[[], Any] | None = None
@@ -230,6 +239,22 @@ class ScriptedStages:
     def concept_selection_record(self, job_id: str) -> Mapping[str, Any] | None:
         return self.concept_records.get(job_id) or self.concept_records.get("*")
 
+    def canvas_cloud_withhold_reason(self, context: Any, record: Any) -> str | None:
+        self._log("canvas_cloud_withhold_reason", context)
+        return self.canvas_cloud_reason
+
+    def denied_texts(self, context: Any, plan: Any) -> tuple[str, ...] | None:
+        if self.denied == "ledger":
+            from tests.unit.test_generation_retrieval import PLANNER
+
+            return original_denied_texts(
+                plan.ledger,
+                original=original_prompt_envelope(context.job_id, context.submission.prompt),
+                planner_settings=PLANNER,
+            )
+        assert not isinstance(self.denied, str)
+        return self.denied
+
     def retrieve(
         self,
         context: StageContext,
@@ -243,6 +268,16 @@ class ScriptedStages:
         if self.on_retrieve is not None:
             self.on_retrieve(context)
         assert plan.keyword_set is not None and self.retrieval_client_factory is not None
+        variants = None
+        chosen = self.settings.variant_selection
+        if chosen is not None and chosen.mode == "on":
+            # Mirrors the runtime's request: the denied texts come from the original ledger
+            # (or the scripted ``denied``, ``None`` being an unproven negative scope).
+            variants = VariantRequest(
+                prompt=context.submission.prompt,
+                denied=self.denied_texts(context, plan),
+                tie_rule=chosen.tie_rule,
+            )
         return retrieve_generation_references(
             plan.keyword_set,
             settings=self.settings.retrieval,
@@ -254,6 +289,7 @@ class ScriptedStages:
             cloud_route=False,
             cancelled=context.cancelled,
             picks=() if plan.concept_selection is None else plan.concept_selection.route_a_picks(),
+            variants=variants,
         )
 
     def verify_references(

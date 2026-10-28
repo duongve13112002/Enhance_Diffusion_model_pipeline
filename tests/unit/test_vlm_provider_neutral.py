@@ -9,8 +9,8 @@ Fail-closed invariants under test:
 * A stored record keeps its spelling; the read-side alias table maps it for comparison only.
 * ``verification.attesting_providers`` is a required validated profile field; an unknown provider
   never attests, whatever a profile lists.
-* The registry composes ``local`` and ``claude``, refuses ``gemini`` (no adapter yet) by name and
-  never falls back from one family to another.
+* The registry composes ``local``, ``claude`` and ``gemini``, refuses a family without a factory by
+  name and never falls back from one family to another.
 
 CPU only, labelled doubles, no socket (``no_network``); nothing here is live evidence.
 """
@@ -21,7 +21,7 @@ import copy
 import hashlib
 import json
 from collections.abc import Mapping
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,6 +30,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction import vlm_providers
 from image_correction.config import (
     GenerationConceptSelectionSettings,
     RuntimeSettings,
@@ -65,6 +66,7 @@ from image_correction.vlm_providers import (
     UNAVAILABLE_CODE,
     VLM_PROVIDERS,
     ProviderBuild,
+    ProviderEntry,
     ProviderSetupError,
     provider_entry,
     provider_from_registry,
@@ -372,14 +374,19 @@ def test_the_route_a_block_takes_the_two_current_ids_and_refuses_the_retired_one
             GenerationConceptSelectionSettings.model_validate(
                 {**route_a_block(), "provider_id": retired}
             )
-    # ``gemini`` is in the registry vocabulary but route A has no Gemini provider yet (S2): the
-    # refusal must name the route-A vocabulary, not fail for an unrelated reason.
-    with pytest.raises(
-        ValidationError,
-        match=r"concept_selection\.provider_id must be one of \('claude', 'local'\)",
-    ):
+    # ``gemini`` is a route-A provider since R3-VLMN-R3 A3: the Claude block's label does not fit
+    # it, so it is refused for the label (the cross-field rules: test_gemini_route_a_config).
+    with pytest.raises(ValidationError, match="label must be experimental_gemini_route_a"):
         GenerationConceptSelectionSettings.model_validate(
             {**route_a_block(), "provider_id": "gemini"}
+        )
+    # A provider outside the route-A vocabulary names that vocabulary.
+    with pytest.raises(
+        ValidationError,
+        match=r"concept_selection\.provider_id must be one of \('local', 'claude', 'gemini'\)",
+    ):
+        GenerationConceptSelectionSettings.model_validate(
+            {**route_a_block(), "provider_id": "openai"}
         )
 
 
@@ -562,23 +569,62 @@ POST_R1_DIGESTS = {
 # the required ``generation_pipeline.output_size`` block; the test removes it too before it
 # compares with POST_R1_DIGESTS (all eight reproduce, so the block is the only other key). The
 # digests before the merge were dev+bare 69fbea98..., linux-h200+bare b8cd5776....
-# R3-REFVERIFY-B: the digests below also carry reference_verification.provider_id and
+# R3-REFVERIFY-B: the digests also carry reference_verification.provider_id and
 # max_refills_per_concept (pre-change dev+bare 549d0ec7..., linux-h200+bare 62710127...); the
 # test removes both leaves too and all eight reproduce POST_R1_DIGESTS.
+# Decision 476 (R3-RESIDUAL-P3 attempt 3): the digests below carry ``execution.max_extra_vlm_calls``
+# 3 (it was 1) in both profiles and nothing else; the test sets it back to 1 before it compares
+# with POST_R1_DIGESTS (all eight reproduce, so that key is the only cause). The digests before
+# the change were dev+bare 52a50006..., linux-h200+bare 7409ad32....
+# Decision 476 (PM ruling): the digests below also carry
+# ``generation_pipeline.correction.max_extra_vlm_calls`` 3 (it was 1) in all eight
+# compositions; the test sets it back to 1 as well, and all eight still reproduce
+# POST_R1_DIGESTS. The digests before were dev+bare 284a8a97...,
+# linux-h200+bare 5c8baa69....
+# Integration merge 2026-10-23 (decision 488): both sets of keys are in the merged tree; the
+# digests below are recomputed with this test's own procedure and reproduce POST_R1_DIGESTS
+# after the leaves above are removed and the two caps are set back to 1 (a disabled
+# correction.object_fit block is omitted from the identity payload, so it is not a cause).
+# R3-VLMN-R3 A4 (decision 479): the six dev digests below also carry dev.yaml's diagnostic bound
+# 20000000 (was 20971520); the test restores the old value before the POST_R1 comparison. The
+# digests before were dev+bare 52a50006..., arm412 cbb1e367..., base439 3ed6a6cb..., pc_r1
+# c15e68a6..., pc_r2 455c2d0d..., local 55862eb0....
+# R3-VLMN-R3 A4 follow-up (decision 479): all eight below also carry the required
+# ``trust_env: false`` of the editor.gemini, requirement_planner.gemini_fallback and
+# vlm_diagnostic blocks (the test pops it before the POST_R1 comparison). The digests before were
+# dev+bare c60b4041..., arm412
+# 3dc654cf..., base439 2b141b29..., pc_r1 228e05c7..., pc_r2 3fed084c..., local bb623b64...,
+# linux-h200+bare 7409ad32..., arm412 fc8980db....
+# Integration merge 2026-10-23 (decision 488), second round: recomputed with this test's own
+# procedure on the merged tree (all vlmn keys above are removed by the test before it compares).
+# Integration merge 2026-10-29 (R3-PLACE-502 on top of R3-CONFIG-499): all eight below also carry
+# T-CFG's ``knowledge.index.rights_class_uses`` class, ``policy.allow_partial_result`` and
+# ``generation_pipeline.correction.permissions.partial_result`` (true) and T-PLACE's required
+# ``correction.review.automatic_add.post_edit_verification`` block; the test restores the three
+# T-CFG values and deletes the block before the POST_R1 comparison, and all eight still
+# reproduce POST_R1_DIGESTS. T-CFG did not re-pin this table. Digests before: dev+bare
+# bddd5d73..., arm412 e758c004..., base439 2777a758..., pc_r1 4474877a..., pc_r2 41af1c6a...,
+# local 28409984..., linux-h200+bare 0e32c701..., arm412 d12d0d84....
+# Integration merge 2026-10-29 (R3-FEATURES-E1 on top of the above): all eight below also carry
+# the E1 keys, ``generation_pipeline.reference_send.reference_long_side``, the declared-off
+# ``generation_pipeline.request_images``, ``place_identity`` and ``variant_selection`` blocks and,
+# in linux-h200, the ``reference_long_side`` of the Images Edit route; the test deletes them
+# before the POST_R1 comparison and all eight still reproduce POST_R1_DIGESTS. Digests before:
+# dev+bare f5b06d7a..., arm412 e2fdff45..., base439 5d239f93..., pc_r1 eb2ea0d8..., pc_r2
+# 8e8f4702..., local 414b63e1..., linux-h200+bare 6c5598ca..., arm412 deebf320....
 MERGED_DIGESTS = {
-    "dev+bare": "e59e140daf51f3effb4f04f78fe712d54936e8a850f2a34eacc450062736b849",
-    "dev+arm412": "06451c43236a9646442f321b550161962c5e99f97d1b60108ee408072c205387",
-    "dev+base439": "8bc1ebe55f58bf3cbf97289004cc73094542258b29e70b7c7096c10a3e86e5d6",
-    "dev+pc_r1": "b58827ad840f69d5583caa9b3ecd00e9e85a7e0a93ac93d224796501b8f48789",
-    "dev+pc_r2": "8618db306b43d009633b845a3a13aaa92af1e368e1250a32df14a0975d38a84d",
-    "dev+local": "64083ca2d56019edc6be80ac89372ab1b695f8e42a22445ac2ecd12798fc57c3",
-    # R3-VAST-PREP (decisions 218, 430): the H200 VLM is Qwen3.8-27B; the pins before were
-    # linux-h200+bare ac61d337... and linux-h200+arm412 6d5c7ea2... The test reverts
-    # the 27B selection (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    # Batch C (decision 483): scope trust_all replaces model; the two pins below were 5285d1a2...
-    # (bare) and 0cdfeb4d... (arm412) with scope model.
-    "linux-h200+bare": "f9f6944709aa0c0fc568e7cbba8b0dbf21e3702424042e8077872497d92a9cfa",
-    "linux-h200+arm412": "693311da8326d05aa7217bc552b237698371587a6b3aaf3f651cdecba5f3dba1",
+    "dev+bare": "69c84d61fcd3947fb5b6db994bae0deae540f419749fed219c286e70483bafd4",
+    "dev+arm412": "e299d348775278e6f6733f9f53b0e2252523204145f7af346acf4c8eadaebcf0",
+    "dev+base439": "61d22cead7366f63c8d02c36e9be9cc2c24724d7ba191ff6f339b29d2b6d95da",
+    "dev+pc_r1": "a47f504906600b35c80421e2bb6e8feec62357edf9a57747002f21f2a9eac275",
+    "dev+pc_r2": "bee41f34ca99fd27836ceb06ccdb1338207ab4895e0cea08695ec309bf183103",
+    "dev+local": "ab5a93712860ab06a27a03117900ef533919ee1497ff6b7ed153bde56d8ca925",
+    # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
+    # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
+    # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
+    # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
+    "linux-h200+bare": "3ebc254fbd24dc0f2ec50ff6f457ecbb3d6680a25a7c02447b2678dcd420d4db",
+    "linux-h200+arm412": "98f800b18cd82e10f91adad99df1e0ecac2db9e7cab0244b5faaf3c2a39155e3",
 }
 
 
@@ -668,6 +714,45 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
         # are the only other keys; dropping both reproduces the pre-change pin exactly.
         del pipeline["retrieval"]["reference_verification"]["provider_id"]
         del pipeline["retrieval"]["reference_verification"]["max_refills_per_concept"]
+    # Decision 476: the deployment cap 3 (was 1) is the only other key.
+    assert payload["execution"]["max_extra_vlm_calls"] == 3
+    payload["execution"]["max_extra_vlm_calls"] = 1
+    if pipeline is not None:
+        assert pipeline["correction"]["max_extra_vlm_calls"] == 3
+        pipeline["correction"]["max_extra_vlm_calls"] = 1
+    # R3-VLMN-R3 A4 (decision 479): dev.yaml's diagnostic inline bound moved 20971520 -> 20000000
+    # (the API's "20MB" read as decimal); it is the only other key on top of the R1 digests.
+    diagnostic = payload.get("vlm_diagnostic")
+    if diagnostic is not None:
+        assert diagnostic["max_total_image_bytes"] == 20_000_000
+        diagnostic["max_total_image_bytes"] = 20_971_520
+    # Decision 479 (follow-up): the required ``trust_env`` of the Gemini editor, planner fallback
+    # and diagnostic blocks is the other key on top of the R1 digests (value false everywhere).
+    for block in (
+        (payload.get("editor") or {}).get("gemini"),
+        (payload.get("requirement_planner") or {}).get("gemini_fallback"),
+        diagnostic,
+    ):
+        if block is not None:
+            assert block.pop("trust_env") is False
+    # R3-CONFIG-499: the permissive rights class and the labelled partial result (true, was
+    # empty/false) are the other keys on top of the R1 digests.
+    assert payload["knowledge"]["index"]["rights_class_uses"]
+    payload["knowledge"]["index"]["rights_class_uses"] = {}
+    assert payload["policy"]["allow_partial_result"] is True
+    payload["policy"]["allow_partial_result"] = False
+    if pipeline is not None:
+        assert pipeline["correction"]["permissions"]["partial_result"] is True
+        pipeline["correction"]["permissions"]["partial_result"] = False
+    # R3-PLACE-502 (decision 502): the required post-edit verification block is the last key.
+    del payload["correction"]["review"]["automatic_add"]["post_edit_verification"]
+    # R3-FEATURES-E1: the reference long sides and the three declared-off request blocks.
+    if pipeline is not None:
+        del pipeline["reference_send"]["reference_long_side"]
+        for name in ("request_images", "place_identity", "variant_selection"):
+            del pipeline[name]
+    for route in (payload.get("editor") or {}).get("openai_images_routes", {}).values():
+        route.pop("reference_long_side", None)
     if key.startswith("linux-h200"):
         _revert_h200_27b_selection(payload)
     assert canonical_sha256(payload) == POST_R1_DIGESTS[key]
@@ -704,19 +789,24 @@ def test_the_439_and_451_stacks_resolve_to_the_primary_claude_arm_and_attest_not
 # --- the registry ------------------------------------------------------------------------------
 
 
-def test_the_registry_has_one_row_per_current_id_and_gemini_has_no_adapter_yet() -> None:
+def test_the_registry_has_one_row_per_current_id_and_each_has_a_factory() -> None:
     assert tuple(VLM_PROVIDERS) == PROVIDER_IDS
     assert [row.provider_id for row in VLM_PROVIDERS.values()] == list(PROVIDER_IDS)
     assert VLM_PROVIDERS["local"].cloud is False and VLM_PROVIDERS["local"].metered is False
     assert VLM_PROVIDERS["claude"].cloud is True and VLM_PROVIDERS["claude"].metered is True
     assert VLM_PROVIDERS["local"].factory is not None
     assert VLM_PROVIDERS["claude"].factory is not None
-    assert VLM_PROVIDERS["gemini"].factory is None
+    assert VLM_PROVIDERS["gemini"].factory is not None
     with pytest.raises(TypeError):
         VLM_PROVIDERS["x"] = VLM_PROVIDERS["local"]  # type: ignore[index]
 
 
-def test_the_registry_refuses_gemini_by_name_and_never_falls_back_to_another_family() -> None:
+def test_the_registry_refuses_a_family_without_a_factory_and_never_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = dict(VLM_PROVIDERS)
+    rows["gemini"] = ProviderEntry("gemini", cloud=True, metered=True, factory=None)
+    monkeypatch.setattr(vlm_providers, "VLM_PROVIDERS", MappingProxyType(rows))
     build = ProviderBuild(model_id="m", call_prefix="p")
     with pytest.raises(ProviderSetupError, match=UNAVAILABLE_CODE):
         provider_from_registry("gemini", SimpleNamespace(), build)

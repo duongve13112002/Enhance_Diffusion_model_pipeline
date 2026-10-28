@@ -54,10 +54,15 @@ from image_correction.generation_resume import (
     request_document,
 )
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
-from tests.unit.generation_pipeline_doubles import GENERATOR, make_service, pipeline_settings
+from tests.unit.generation_pipeline_doubles import (
+    GENERATOR,
+    ScriptedStages,
+    make_service,
+    pipeline_settings,
+)
+from tests.unit.test_generation_correction_stage import StubCorrector, corrected
 from tests.unit.test_generation_jobs_api import CONTRACT, build_app, client_for, post
 from tests.unit.test_generation_request_images import (
-    IMAGE_A,
     IMAGE_B,
     IMAGE_C,
     IMAGE_D,
@@ -84,11 +89,36 @@ def fullwidth(digits: str) -> str:
     return "".join(chr(0xFF10 + int(digit)) for digit in digits)
 
 
+def edit_settings() -> Any:
+    """The dev block with correction after generation and one image per job: the profile an
+    ``input_image`` request needs (batch E1; correction edits the supplied image)."""
+
+    base = corrected()
+    return base.model_copy(update={"n": base.n.model_copy(update={"default": 1})})
+
+
+def reference_stages(settings: Any) -> ScriptedStages:
+    """Stage double of a self-hosted generator that takes references and never resizes them
+    (the tiny test images must reach the roster unchanged)."""
+
+    stages = ScriptedStages(settings)
+    stages.reference_family = "qwen_image"
+    return stages
+
+
 def full_service(root: Path, **kwargs: Any) -> GenerationPipelineService:
     """A service whose admission consumes every optional field (labelled: the production
     capability set is ``SUPPORTED_REQUEST_FIELDS``)."""
 
-    return make_service(root, request_capabilities=ALL, **kwargs)[0]
+    settings_ = edit_settings()
+    return make_service(
+        root,
+        reference_stages(settings_),
+        settings=settings_,
+        corrector=StubCorrector(),
+        request_capabilities=ALL,
+        **kwargs,
+    )[0]
 
 
 def refusal(
@@ -379,16 +409,21 @@ def test_an_admitted_request_keeps_every_value_and_the_default_geometry_when_non
             PROMPT_TAGS,
             size="768x1024",
             text_check="off",
-            input_image=image(DIGEST_A, "image/jpeg"),
             user_references=references,
         )
     )
     assert (resolved.size, resolved.aspect_ratio, resolved.text_check) == ("768x1024", None, "off")
-    assert resolved.input_image == image(DIGEST_A, "image/jpeg")
-    assert resolved.user_references == references
+    assert resolved.input_image is None and resolved.user_references == references
     record = resolved.record_document()
-    assert record["contract"] == REQUEST_CONTRACT and record["input_image_sha256"] == DIGEST_A
     assert record["user_reference_count"] == 2 and "garment" not in json.dumps(record)
+    # The edit source is a request of its own: it cannot travel with user references.
+    edited = service._resolve(
+        GenerationSubmission(PROMPT_TAGS, input_image=image(DIGEST_A, "image/jpeg"))
+    )
+    assert edited.input_image == image(DIGEST_A, "image/jpeg")
+    record = edited.record_document()
+    assert record["contract"] == REQUEST_CONTRACT and record["input_image_sha256"] == DIGEST_A
+    assert record["user_reference_count"] is None
     default = service._resolve(GenerationSubmission(PROMPT_TAGS))
     generator = pipeline_settings().select_generator(None)[1]
     geometry = generator.output_geometry  # type: ignore[union-attr]
@@ -473,7 +508,7 @@ def test_ac06_ac07_ac08_ac09_every_caller_value_and_image_byte_digest_changes_th
     tmp_path: Path,
 ) -> None:
     service = full_service(tmp_path)
-    settings_ = pipeline_settings()
+    settings_ = edit_settings()
     generator = settings_.select_generator(None)[1]
     profile_size = generator.client.request.size  # type: ignore[union-attr]
     default_aspect = generator.output_geometry.default_aspect_ratio  # type: ignore[union-attr]
@@ -543,19 +578,25 @@ geometries = st.one_of(
     st.tuples(st.none(), st.sampled_from(["512x512", "768x1024", "1024x768", "1024x1024"])),
 )
 submissions = st.builds(
-    lambda geometry, **fields: GenerationSubmission(
-        aspect_ratio=geometry[0], size=geometry[1], **fields
+    lambda geometry, images, **fields: GenerationSubmission(
+        aspect_ratio=geometry[0], size=geometry[1], **images, **fields
     ),
     geometry=geometries,
     prompt=st.sampled_from([PROMPT_TAGS, f"{PROMPT_TAGS} {NFC}", f"{PROMPT_TAGS} {NFD}"])
     | st.text(min_size=1, max_size=40).map(lambda text: f"{PROMPT_TAGS} {text}"),
-    n=st.none() | st.integers(1, 2),
+    n=st.none() | st.just(1),
     seed=st.none() | st.integers(0, 1000),
     allow_cloud=st.none() | st.booleans(),
     text_check=st.none() | st.sampled_from(["lenient", "strict", "off"]),
-    input_image=st.none() | st.builds(RequestImage, digests, media),
-    user_references=st.none()
-    | st.lists(st.builds(RequestImage, digests, media, labels), max_size=4).map(tuple),
+    # An input image and user references are separate requests (batch E1 admission).
+    images=st.one_of(
+        st.just({}),
+        st.builds(lambda value: {"input_image": value}, st.builds(RequestImage, digests, media)),
+        st.builds(
+            lambda value: {"user_references": value},
+            st.lists(st.builds(RequestImage, digests, media, labels), max_size=4).map(tuple),
+        ),
+    ),
 )
 
 
@@ -621,7 +662,14 @@ async def test_ac28_a_changed_v2_field_under_the_same_key_is_409(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_ac29_concurrent_identical_v2_submits_create_exactly_one_job(tmp_path: Path) -> None:
-    service, stages, _ = make_service(tmp_path, request_capabilities=ALL)
+    settings_ = edit_settings()
+    service, stages, _ = make_service(
+        tmp_path,
+        reference_stages(settings_),
+        settings=settings_,
+        corrector=StubCorrector(),
+        request_capabilities=ALL,
+    )
     fields = {"size": "768x1024", "user_references": [declare(IMAGE_B, label="hat")]}
     parts = [metadata(fields), ("user_reference-0", "image/png", IMAGE_B)]
     async with client_for(build_app(service)) as client:
@@ -636,24 +684,28 @@ async def test_ac29_concurrent_identical_v2_submits_create_exactly_one_job(tmp_p
 # --- durable request and resume (AC-05 stored round trip; Q2 retired schema) --------------
 
 
+# Resumable jobs carry user references only: an input image starts the edit flow, which a
+# resumable profile refuses at admission (an adopted candidate has no seed to resume from).
 V2_SUBMISSION = GenerationSubmission(
     PROMPT_TAGS,
     n=2,
     size="768x1024",
     text_check="strict",
-    input_image=image(sha(IMAGE_A)),
     user_references=(image(sha(IMAGE_B), label=NFD), image(sha(IMAGE_C), "image/webp")),
 )
-V2_IMAGES = (IMAGE_A, IMAGE_B, IMAGE_C)
+V2_IMAGES = (IMAGE_B, IMAGE_C)
 
 
 @pytest.mark.asyncio
 async def test_ac05_a_v2_job_stores_its_request_and_resumes_under_the_same_digest(
     tmp_path: Path,
 ) -> None:
+    settings_ = pipeline_settings()
     crashed = await crash(
         tmp_path,
         at="plan",
+        settings=settings_,
+        stages=reference_stages(settings_),
         submission=V2_SUBMISSION,
         images=V2_IMAGES,
         service_kwargs={"request_capabilities": ALL},
@@ -663,7 +715,9 @@ async def test_ac05_a_v2_job_stores_its_request_and_resumes_under_the_same_diges
     fields = parse_request(decode_request(data, job_id=crashed.job_id))
     assert fields["requested"]["size"] == "768x1024" and fields["requested"]["n"] == 2
     assert [item["label"] for item in fields["user_references"]] == [NFD, None]
-    service, second, _ = await restart(crashed, tmp_path, request_capabilities=ALL)
+    service, second, _ = await restart(
+        crashed, tmp_path, stages=reference_stages(settings_), request_capabilities=ALL
+    )
     assert second.names()[:2] == ["resume", "plan"]
     final = job_of(crashed)
     assert final.state is GenerationJobState.COMPLETED
@@ -676,9 +730,12 @@ async def test_ac05_a_v2_job_stores_its_request_and_resumes_under_the_same_diges
 async def test_a_restart_that_no_longer_consumes_a_stored_field_fails_the_job_closed(
     tmp_path: Path,
 ) -> None:
+    settings_ = pipeline_settings()
     crashed = await crash(
         tmp_path,
         at="plan",
+        settings=settings_,
+        stages=reference_stages(settings_),
         submission=V2_SUBMISSION,
         images=V2_IMAGES,
         service_kwargs={"request_capabilities": ALL},
@@ -762,7 +819,14 @@ def test_a_stored_document_of_another_contract_never_re_verifies(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_a_v2_route_round_trip_sends_every_field_to_admission(tmp_path: Path) -> None:
-    service, _, _ = make_service(tmp_path, request_capabilities=ALL)
+    settings_ = edit_settings()
+    service, _, _ = make_service(
+        tmp_path,
+        reference_stages(settings_),
+        settings=settings_,
+        corrector=StubCorrector(),
+        request_capabilities=ALL,
+    )
     seen: list[GenerationSubmission] = []
     original = service._resolve
 
@@ -771,30 +835,41 @@ async def test_a_v2_route_round_trip_sends_every_field_to_admission(tmp_path: Pa
         return original(submission)
 
     service._resolve = spy  # type: ignore[method-assign]
-    fields = {
+    edit = {
         "size": "768x1024",
         "text_check": "lenient",
         "input_image": declare(IMAGE_D, "image/jpeg"),
+    }
+    references = {
+        "size": "768x1024",
+        "text_check": "lenient",
         "user_references": [declare(IMAGE_B, label="hat"), declare(IMAGE_C, "image/webp")],
     }
-    parts = [
-        metadata(fields),
-        ("input_image", "image/jpeg", IMAGE_D),
+    edit_parts = [metadata(edit), ("input_image", "image/jpeg", IMAGE_D)]
+    reference_parts = [
+        metadata(references),
         ("user_reference-0", "image/png", IMAGE_B),
         ("user_reference-1", "image/webp", IMAGE_C),
     ]
     async with client_for(build_app(service)) as client:
-        created = await send(client, parts)
-    assert created.status_code == 202
-    expected = GenerationSubmission(
+        edited = await send(client, edit_parts, key="k-edit")
+        referenced = await send(client, reference_parts, key="k-references")
+    assert edited.status_code == referenced.status_code == 202
+    expected_edit = GenerationSubmission(
         PROMPT_TAGS,
         size="768x1024",
         text_check="lenient",
         input_image=image(sha(IMAGE_D), "image/jpeg"),
+    )
+    expected_references = GenerationSubmission(
+        PROMPT_TAGS,
+        size="768x1024",
+        text_check="lenient",
         user_references=(image(sha(IMAGE_B), label="hat"), image(sha(IMAGE_C), "image/webp")),
     )
     # The route screens the request once before reading parts; ``submit`` resolves it again.
-    assert seen == [expected, expected]
-    assert created.json()["request_sha256"] == original(seen[0]).sha256()
+    assert seen == [expected_edit, expected_edit, expected_references, expected_references]
+    assert edited.json()["request_sha256"] == original(expected_edit).sha256()
+    assert referenced.json()["request_sha256"] == original(expected_references).sha256()
     await service.wait_idle()
     await service.aclose()

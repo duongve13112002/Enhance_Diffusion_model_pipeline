@@ -20,6 +20,7 @@ from image_correction.claude_settings import ClaudeSettings
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from tests.config_factories import declared_vlm_identity, verification_settings
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import (
     ROOT,
     client,
@@ -433,7 +434,7 @@ def test_verification_scope_has_no_source_default() -> None:
 
 
 def test_every_committed_runtime_profile_declares_verifier_trust() -> None:
-    for path in (ROOT / "configs").rglob("*.yaml"):
+    for path in tracked_configs(ROOT, "*.yaml"):
         # Local copies (``*.local.yaml``) are untracked, per-machine files that are ignored only
         # through ``.git/info/exclude``; the test covers the tracked profiles.
         if path.name.endswith(".local.yaml"):

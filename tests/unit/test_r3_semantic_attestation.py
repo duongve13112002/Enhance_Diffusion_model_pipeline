@@ -848,6 +848,7 @@ def test_r3_autonomous_policy_spends_no_call_even_for_a_bindable_singular() -> N
         responses=[],
         prompt=cast(Any, None),
         started=time.monotonic(),
+        extra_call_budget=1,
     )
     assert evidence is None
     assert not outcome.accepted()
@@ -1326,6 +1327,7 @@ def test_r3_heldout_autonomous_stop_regression(record_property: Any) -> None:
                         responses=[],
                         prompt=cast(Any, None),
                         started=time.monotonic(),
+                        extra_call_budget=1,
                     )
                     assert evidence is None
                     assert not outcome.accepted()
@@ -2074,6 +2076,7 @@ def test_r3_absent_guard_spends_no_placement_call(project_tmp: Path) -> None:
         responses=[],
         prompt=cast(Any, None),
         started=time.monotonic(),
+        extra_call_budget=1,
     )
     assert evidence is None and not outcome.accepted()
     assert set(outcome.failures.values()) == {PlacementCode.NOT_CONFIGURED}

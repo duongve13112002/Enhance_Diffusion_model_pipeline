@@ -17,6 +17,7 @@ import yaml
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT
 from image_correction.requirement_ledger import MAX_PLANNER_ATTEMPTS
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN_LIMIT = 8_192
@@ -33,7 +34,7 @@ def _payload(path: str) -> dict[str, Any]:
 
 
 def _committed_profiles() -> Iterator[tuple[str, dict[str, Any]]]:
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
             yield path.relative_to(ROOT).as_posix(), raw

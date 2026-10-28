@@ -53,6 +53,7 @@ generation_pipeline:
       max_transport_attempts: 1  # 1 = no retry; 2-3 retry only an explicit HTTP 429.
       max_concurrent_requests: 2
       request_timeout_seconds: 180.0
+      trust_env: false  # Decision 479: true lets HTTP(S)_PROXY and SSL_CERT_FILE apply (configs/README.md).
       max_candidate_bytes: 16777216
       max_output_pixels: 4194304
       cloud_references: forbidden

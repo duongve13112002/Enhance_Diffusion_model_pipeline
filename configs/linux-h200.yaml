@@ -398,6 +398,9 @@ editor:
       reference_max_pixels: 1048576
       # R3-MULTIREF-SIZE (decision 447): one_size until vLLM-Omni's per-reference handling is verified from its source (open item, docs/note/R3-multiref-size.md).
       reference_size_policy: one_size
+      # Decision 349 (batch E1b): the user's reference long side (the generation reference_send
+      # value). null would refuse a reference above reference_max_pixels instead of shrinking it.
+      reference_long_side: 2048
       max_raw_reference_pixels: 16777216
       prompt_tokenizer_path: ./models/editors/flux2-klein/components/tokenizer
       max_concurrent_requests: 2
@@ -415,6 +418,7 @@ editor:
       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
   gemini:
     enabled: true
+    trust_env: false
     model: gemini-3.1-flash-lite-image
     api_key_file: ./.secrets/gemini.api-key
     output_resolution: 1024
@@ -668,6 +672,8 @@ editor:
       reference_max_aspect_error: 0.02
       inference_steps: 4
       guidance_scale: 8.0
+      # At 4 steps every strength in (0.75, 1.0] runs all 4 steps from pure noise (the
+      # pipeline starts at step int(4 - 4 * strength)); the job record shows `denoise_schedule`.
       strength: 0.8
       enable_model_cpu_offload: false
       enable_vae_tiling: true
@@ -833,6 +839,7 @@ requirement_planner:
       attempts: 2
   gemini_fallback:
     enabled: false
+    trust_env: false
     model: gemini-3.1-flash-lite
     repair_attempts: 0
     transport_retries: 0
@@ -965,7 +972,10 @@ knowledge:
     lexical_form: unicode61_v1
     lexical_column_weights: {exact: 1.0}
     # Uses each user-declared rights class permits; a class absent here permits nothing.
-    rights_class_uses: {}
+    # Decision 498: one permissive class with every use; a record's own RightsPolicy and the
+    # request's allow_cloud still gate each use. A deployment may declare restrictive classes.
+    rights_class_uses:
+      rnd_noncommercial: [text_index, editor_reference, local_vlm, cloud_vlm, cloud_editor_reference, publish, training]
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
     lexical_weight: 0.45
@@ -1071,7 +1081,7 @@ execution:
   max_concurrent_requests: 16
   # Decision 282c: same-editor edit rounds maximum (edit, verify, re-edit the missing part).
   max_edit_rounds: 2
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
@@ -1106,6 +1116,14 @@ correction:
   # Decision 378, example E6: how many times the planning gate asks for a plan inside the
   # user's mask when every edit lies outside it; 0 turns the re-plan off.
   region_replan_max_attempts: 1
+  # R3-OBJECT-FIT (decisions 473, 474): off is today's behaviour. On, a replaced object's
+  # support gets a centred margin (bbox scaled by factor), clipped to the frame, user mask,
+  # protected masks and other regions; the margin is recorded as editable region.
+  object_fit:
+    enabled: false
+    factor: null
+    per_side_cap_px: null
+    keep_aspect: null
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
@@ -1218,6 +1236,12 @@ correction:
       editor_placed:
         pass_policy: unverified
         timeout_seconds: 120.0
+      # Decision 502 (R-261): see configs/dev.yaml.
+      post_edit_verification:
+        pass_policy: independent
+        verifiers:
+          - provider_id: claude
+            model_id: claude-haiku-5-5
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
     # configs/services/correction.example.yaml.
     automatic_count_removal:
@@ -1366,12 +1390,18 @@ generation_pipeline:
     max_decode_pixels: 16777216
     max_aspect_error: 0.02
     size_policy: per_reference
+    # Decision 349: see configs/dev.yaml. Large-GPU value.
+    reference_long_side: 2048
   # R3-GEN-SIZE-REF (decisions 467, 470): see configs/dev.yaml. Off-clamp, 1 MP ceiling.
   output_size:
     policy: first_reference
     pixel_budget: 1048576
     max_aspect_error: 0.005
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
+  # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
+  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  variant_selection: {mode: "off", tie_rule: highest_ranked}
   # GEN-CORRECT (R-008, R-165): declared explicitly (AUDIT-GEN F5); mode off runs generation
   # alone. after_generation also needs provider_profile_id and an artifact_root below runs.
   correction:
@@ -1382,14 +1412,15 @@ generation_pipeline:
     preservation_mode: semantic
     max_edit_rounds: 1
     max_reference_images: 4
-    max_extra_vlm_calls: 1
+    max_extra_vlm_calls: 3
     # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
-    # matching policy.allow_*. The flow starts closed.
+    # matching policy.allow_*. The flow starts closed, except partial_result (decision 499(2)
+    # supersedes 319(6) for this key): a labelled partial result is never a pass.
     permissions:
       pose_change: false
       layout_change: false
       global_edit: false
-      partial_result: false
+      partial_result: true
   generators:
     qwen-image-2.1:
       kind: openai_images
@@ -1662,7 +1693,8 @@ policy:
   # Missing structural evidence completes unverified; these invariants have no threshold.
   preservation_mode: semantic
   allow_global_edit: true
-  allow_partial_result: false
+  # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.
+  allow_partial_result: true
   allow_pose_change: true
   allow_layout_change: true
   placement_approval: review_required

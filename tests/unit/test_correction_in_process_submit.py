@@ -9,6 +9,7 @@ ATK-COR-SPY-02 (no planning factory call is needed for the prior), and the resta
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +24,11 @@ from image_correction.correction_jobs_api import (
     DurableCorrectionDispatcher,
 )
 from image_correction.correction_runtime import CorrectionRuntimeError
+from image_correction.user_supplied_references import (
+    USER_REFERENCE_DIGESTS_KEY,
+    UserSuppliedReference,
+    declare_user_references,
+)
 from tests.unit.test_correction_gate import _gate_invocation, _request
 from tests.unit.test_correction_gate_prior import NO_BUNDLE, generation_ledger
 
@@ -37,6 +43,10 @@ class StubRuntime:
         self.submitted: list[str] = []
         self.planned: list[CorrectionGateInvocation] = []
         self.failures: list[str] = []
+        self.stored_references: list[tuple[str, tuple[Any, ...]]] = []
+
+    def store_user_references(self, job_id: str, references: tuple[Any, ...]) -> None:
+        self.stored_references.append((job_id, references))
 
     def submit(self, request: Any, **_kwargs: Any) -> Any:
         self.submitted.append(request.request_id)
@@ -164,6 +174,102 @@ async def test_an_inadmissible_in_process_submission_is_refused(tmp_path: Path, 
     with pytest.raises(expected):
         await dispatcher.submit_in_process(item, b"12345678", "actor-1", prior=material)
     assert runtime.submitted == [] and runtime.planned == []
+
+
+def user_reference(data: bytes = b"ref-bytes", subject: str = "red coat") -> UserSuppliedReference:
+    return UserSuppliedReference(
+        sha256=hashlib.sha256(data).hexdigest(),
+        media_type="image/png",
+        subject=subject,
+        data=data,
+    )
+
+
+def with_declaration(*references: UserSuppliedReference) -> CorrectionJobSubmissionEnvelope:
+    base = envelope()
+    request = base.request.model_copy(
+        update={
+            "upstream_metadata": {
+                **base.request.upstream_metadata,
+                **declare_user_references(references),
+            }
+        }
+    )
+    return envelope(request=request)
+
+
+@pytest.mark.asyncio
+async def test_declared_user_references_are_stored_before_planning_starts(tmp_path: Path) -> None:
+    dispatcher, runtime, _ = make(tmp_path)
+    items = (user_reference(b"one"), user_reference(b"two", "blue hat"))
+    await dispatcher.submit_in_process(
+        with_declaration(*items), b"12345678", "actor-1", prior=prior(), user_references=items
+    )
+    await settle(dispatcher)
+    assert runtime.stored_references == [(JOB_ID, items)]
+    assert len(runtime.planned) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_job_without_user_references_stores_none(tmp_path: Path) -> None:
+    dispatcher, runtime, _ = make(tmp_path)
+    await dispatcher.submit_in_process(envelope(), b"12345678", "actor-1", prior=prior())
+    await settle(dispatcher)
+    assert runtime.stored_references == [] and len(runtime.planned) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["bytes_without_declaration", "declaration_without_bytes", "order", "subject"]
+)
+async def test_references_that_differ_from_the_digest_bound_declaration_are_refused(
+    tmp_path: Path, case: str
+) -> None:
+    # Example C11: the dispatcher never stores bytes the request digest does not name.
+    dispatcher, runtime, _ = make(tmp_path)
+    one, two = user_reference(b"one"), user_reference(b"two", "blue hat")
+    item, given = {
+        "bytes_without_declaration": (envelope(), (one,)),
+        "declaration_without_bytes": (with_declaration(one), ()),
+        "order": (with_declaration(one, two), (two, one)),
+        "subject": (with_declaration(one), (user_reference(b"one", "green hat"),)),
+    }[case]
+    with pytest.raises(ValueError, match="not admissible"):
+        await dispatcher.submit_in_process(
+            item, b"12345678", "actor-1", prior=prior(), user_references=given
+        )
+    assert runtime.submitted == [] and runtime.stored_references == []
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_declaration_is_refused_before_any_write(tmp_path: Path) -> None:
+    dispatcher, runtime, _ = make(tmp_path)
+    base = envelope()
+    broken = envelope(
+        request=base.request.model_copy(
+            update={"upstream_metadata": {USER_REFERENCE_DIGESTS_KEY: "a" * 64}}
+        )
+    )
+    with pytest.raises(ValueError, match="not admissible"):
+        await dispatcher.submit_in_process(broken, b"12345678", "actor-1", prior=prior())
+    assert runtime.submitted == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reference_store_ends_the_job_and_never_plans(tmp_path: Path) -> None:
+    dispatcher, runtime, factory_calls = make(tmp_path)
+
+    def failing(_job_id: str, _references: tuple[Any, ...]) -> None:
+        raise ValueError("test-owned store failure")
+
+    runtime.store_user_references = failing  # type: ignore[method-assign]
+    item = user_reference()
+    with pytest.raises(ValueError, match="store failure"):
+        await dispatcher.submit_in_process(
+            with_declaration(item), b"12345678", "actor-1", prior=prior(), user_references=(item,)
+        )
+    assert runtime.failures == [JOB_ID] and runtime.planned == [] and factory_calls == []
+    assert dispatcher._priors == {}
 
 
 @pytest.mark.asyncio

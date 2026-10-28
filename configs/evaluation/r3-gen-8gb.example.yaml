@@ -592,6 +592,7 @@ editor:
       capability_evidence_sha256: "2d3a3cbcdd2f4cd90d39f11999d7d60c460cf162c0073b7c105343a4d9bcc837"
   gemini:
     enabled: true
+    trust_env: false
     model: gemini-3.1-flash-lite-image
     api_key_file: ./.secrets/gemini.api-key
     output_resolution: 1024
@@ -838,6 +839,8 @@ editor:
       reference_max_aspect_error: 0.02
       inference_steps: 4
       guidance_scale: 8.0
+      # At 4 steps every strength in (0.75, 1.0] runs all 4 steps from pure noise (the
+      # pipeline starts at step int(4 - 4 * strength)); the job record shows `denoise_schedule`.
       strength: 0.8
       enable_model_cpu_offload: false
       enable_vae_tiling: true
@@ -1457,6 +1460,7 @@ requirement_planner:
     - member: claude_escalation
   gemini_fallback:
     enabled: false
+    trust_env: false
     model: gemini-3.1-flash-lite
     repair_attempts: 0
     transport_retries: 0
@@ -1820,12 +1824,18 @@ generation_pipeline:
     max_decode_pixels: 16777216
     max_aspect_error: 0.02
     size_policy: per_reference
+    # Decision 349: see configs/dev.yaml. 8 GB value.
+    reference_long_side: 1536
   # R3-GEN-SIZE-REF (decisions 467, 470): see configs/dev.yaml. Off-clamp, 1 MP ceiling.
   output_size:
     policy: first_reference
     pixel_budget: 1048576
     max_aspect_error: 0.005
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
+  # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
+  request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
+  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  variant_selection: {mode: "off", tie_rule: highest_ranked}
   # GEN-CORRECT (R-008, R-165): optional correction of the selected candidate after
   # generation, with the job's own ledger and frozen reference bundle (no second plan or
   # retrieval). mode off runs generation alone (Q-3: run it alone first); after_generation also
@@ -1842,7 +1852,7 @@ generation_pipeline:
     # Decision 282c: rounds asked of the correction service (its execution.max_edit_rounds caps it).
     max_edit_rounds: 2
     max_reference_images: 4
-    max_extra_vlm_calls: 1
+    max_extra_vlm_calls: 3
     # Decision 319(6): what the generation-to-editing handoff may ask for; each needs the
     # matching policy.allow_*. The flow starts closed.
     permissions:
@@ -2136,7 +2146,7 @@ execution:
   max_concurrent_requests: 2
   # Decision 282c: same-editor edit rounds maximum.
   max_edit_rounds: 2
-  max_extra_vlm_calls: 1
+  max_extra_vlm_calls: 3
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
@@ -2171,6 +2181,14 @@ correction:
   # Decision 378, example E6: how many times the planning gate asks for a plan inside the
   # user's mask when every edit lies outside it; 0 turns the re-plan off.
   region_replan_max_attempts: 1
+  # R3-OBJECT-FIT (decisions 473, 474): off is today's behaviour. On, a replaced object's
+  # support gets a centred margin (bbox scaled by factor), clipped to the frame, user mask,
+  # protected masks and other regions; the margin is recorded as editable region.
+  object_fit:
+    enabled: false
+    factor: null
+    per_side_cap_px: null
+    keep_aspect: null
   support_preview:
     envelope_dilation_px: 8
     max_envelope_fraction: 0.4
@@ -2282,6 +2300,12 @@ correction:
       editor_placed:
         pass_policy: unverified
         timeout_seconds: 120.0
+      # Decision 502 (R-261): see configs/dev.yaml.
+      post_edit_verification:
+        pass_policy: independent
+        verifiers:
+          - provider_id: claude
+            model_id: claude-haiku-5-5
     # Decision 295 F2: automatic REMOVE-k of a typed exact counted surplus; see
     # configs/services/correction.example.yaml.
     automatic_count_removal:

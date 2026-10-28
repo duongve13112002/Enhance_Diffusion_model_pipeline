@@ -608,13 +608,13 @@ Count qualification (502/Q1) fits and is kept (15 min). Not cut, kept because th
 
 | Value | Class | Where | Override test | Refusal test |
 |---|---|---|---|---|
-| `session.deadline_minutes` 480 | configurable | host profiles | `test_vast_host_runtime` override (200) | zero / above the 10080-minute integrity cap refused |
+| `session.deadline_minutes` 480 | configurable | host profiles | `test_vast_host_runtime` override (200) | zero or negative refused; no source ceiling (decision 315, T-F4 integration) |
 | `session.finish_reserve_minutes` 20 | configurable | host profiles | override 15; CLI deadline 140 refused by the reserve | negative, bool, string, `>= deadline`, missing key |
 | `session.cut_order` | configurable | host profiles | existing prefix tests | unknown, duplicate, blocking step refused |
 | 10-case arms (`cases`), arm roles, `standalone` | configurable (spec) | `flow-profiles.json` | `test_a_standalone_arm_is_a_group_of_one_and_nothing_else` | role not in the closed set, group of more than one refused |
 | `--approved-subset` | configurable flag, default off | driver CLI | `test_check_source_approval_accepts_an_arm_subset_only_with_the_flag` | without flag, without approval, extra / unapproved / changed case refused |
 | step minutes (13, 14, 15 ...) | configurable (estimates) | host profiles | `test_batch_d_minutes_table...` | n/a (estimates; unmeasured, marked A) |
-| `MAX_SESSION_MINUTES` 10080 | safety-bound | `vast_host.py` | n/a | zero / above refused |
+| `MAX_SESSION_MINUTES` (10080) | removed at the T-F4 integration (decision 315: r3-merge dropped the Vast `maximum=` ceilings) | `vast_host.py` | n/a | n/a |
 
 ### Checks run
 

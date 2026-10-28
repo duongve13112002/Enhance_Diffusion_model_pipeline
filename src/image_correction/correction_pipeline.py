@@ -85,6 +85,7 @@ from image_correction.editor_placed_exterior import (
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay
 from image_correction.masking import combine_masks
+from image_correction.object_fit import ObjectFitEvidence
 from image_correction.reference_downscale import (
     REFERENCE_ASPECT_DISTORTED,
     ReferenceAspectDistortedError,
@@ -246,6 +247,11 @@ class CorrectionPipelineInput(PipelineModel):
     deadline_monotonic: StrictFloat | None = None
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
     support_preview_sha256: Sha256Digest | None = None
+    # R3-OBJECT-FIT: one record per fitted replacement region (requested box, applied box, clip
+    # reasons); omitted from dumps when empty, so an off profile keeps its bytes and digest.
+    object_fit: tuple[ObjectFitEvidence, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
     # N055: versioned reviewed relation envelopes; omitted from dumps when empty.
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = Field(
         default=(), max_length=1, exclude_if=lambda value: not value
@@ -253,6 +259,12 @@ class CorrectionPipelineInput(PipelineModel):
     # R3-A3: this route attempt's automatic references per reviewed edit, appended
     # after the edit's reviewed reference ids. Empty (and omitted) when off.
     auto_reference_assignments: tuple[AutoEditAssignment, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
+    # E1c (decision 497): the job's user-supplied reference ids, in send order. Each is carried
+    # by every kept edit ahead of its reviewed and automatic ids; omitted from dumps when the
+    # job has none, so a job without them keeps its bytes and digest.
+    user_reference_ids: tuple[RegistryId, ...] = Field(
         default=(), max_length=512, exclude_if=lambda value: not value
     )
     # B4a (decisions 375-378, 384): the reviewed edits whose own support lies wholly outside
@@ -417,6 +429,9 @@ class CorrectionPipelineResult(PipelineModel):
         default=None, exclude_if=lambda value: value is None
     )
     support_envelopes: tuple[EnvelopeSupportEvidence, ...] = ()
+    object_fit: tuple[ObjectFitEvidence, ...] = Field(
+        default=(), max_length=512, exclude_if=lambda value: not value
+    )
     relation_envelopes: tuple[RelationEnvelopeEvidence, ...] = Field(
         default=(), max_length=1, exclude_if=lambda value: not value
     )
@@ -669,7 +684,7 @@ class CorrectionPipelineResult(PipelineModel):
                         (item.reference_id, item.sha256)
                         for item in checked.multipass_verification_reference_inputs
                     )
-                    != tuple(original_reference_hashes)
+                    != tuple(dict(original_reference_hashes).items())
                     for checked in self.multipass_final_verifications
                 )
             ):
@@ -2598,7 +2613,11 @@ def _request_binding_problem(
             or item.reference_ids
             != tuple(
                 value
-                for value in (*planned.reference_ids, *assigned.get(item.edit_id, ()))
+                for value in (
+                    *work.user_reference_ids,
+                    *planned.reference_ids,
+                    *assigned.get(item.edit_id, ()),
+                )
                 if execution is None or value in execution.scope.reference_ids
             )
             or item.change_instruction != planned.change_instruction
@@ -2761,6 +2780,9 @@ def _support_identity_sha256(work: CorrectionPipelineInput) -> str:
         "canvas": None if request is None else request.canvas.model_dump(mode="json"),
         "preservation_mode": None if request is None else request.preservation_mode.value,
     }
+    if work.object_fit:
+        # Only a fitted job carries the key, so every off identity stays unchanged.
+        document["object_fit"] = [item.model_dump(mode="json") for item in work.object_fit]
     if work.user_mask_png is not None:
         # Only a masked job carries the key, so every mask-free identity stays unchanged.
         document["user_mask_sha256"] = digest(work.user_mask_png)
@@ -2829,6 +2851,7 @@ def _result(
             requirements=work.requirements, preservation_goals=work.preservation_goals
         ),
         support_envelopes=work.support_envelopes,
+        object_fit=work.object_fit,
         relation_envelopes=work.relation_envelopes,
         compiled_instruction=compiled,
         editor_result=editor_result,

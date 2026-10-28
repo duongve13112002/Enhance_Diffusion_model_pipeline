@@ -397,8 +397,12 @@ def allocate_references(
     horizon: datetime,
     selected_edit_ids: frozenset[str] | None = None,
     selected_reference_ids: frozenset[str] | None = None,
+    reserved_slots: int = 0,
 ) -> PreparedAutoReferences:
-    """Allocate the frozen bundle to one route attempt (decision D14)."""
+    """Allocate the frozen bundle to one route attempt (decision D14).
+
+    ``reserved_slots`` are the route's reference slots already taken by the job's user-supplied
+    references (E1c): they go first, so the automatic allocation gets what is left."""
 
     evidence = material.evidence
     bundle = material.bundle
@@ -407,7 +411,7 @@ def allocate_references(
         if capabilities.reference_support is ReferenceSupport.NONE
         else capabilities.max_reference_images
     )
-    cap = min(policy.reference_budget(route_max), total_reference_limit)
+    cap = max(0, min(policy.reference_budget(route_max), total_reference_limit) - reserved_slots)
     edited = [
         item
         for item in evidence.keywords
@@ -638,7 +642,7 @@ def finalize_result(
     *,
     judge: JudgeCallable | None,
     max_identity_reference_images: int,
-    max_extra_calls: int,
+    max_extra_calls: int | None,
     owner_run_id: str,
     remaining_seconds: Callable[[], float],
     record_replies: Callable[[tuple[JudgeReply, ...]], None],

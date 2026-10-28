@@ -20,7 +20,7 @@ from typing import Any, cast
 
 import pytest
 import yaml
-from hypothesis import assume, event, given, settings
+from hypothesis import assume, event, example, given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -64,10 +64,13 @@ from image_correction.evaluation_replay import (
 )
 from image_correction.masking import validate_mask_png
 from image_correction.observation_audit import (
+    COUNT_GRAMMAR_MAX,
     MAX_ADDED_INSTANCES,
+    MAX_EXISTING_INSTANCES,
     MAX_PLACEMENT_GROUPS,
     MAX_SCENE_OBJECTS,
     MIN_HOST_SUPPORT_FRACTION,
+    PLACEMENT_COORDINATE_SCALE,
     PLACEMENT_REVISION,
     EditProposal,
     ObservationVerdict,
@@ -120,6 +123,7 @@ from image_correction.support_preview import (
 )
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime
 from tests.unit import test_correction_gate as gate_tests
 from tests.unit.test_observation_audit import ScriptedTransport
@@ -227,14 +231,13 @@ def verdicts(*pairs: tuple[RequirementStatus, ObservationType]) -> tuple[Observa
 
 
 def approved(**changes: Any) -> CorrectionPolicy:
-    return CorrectionPolicy.model_validate(
-        {
-            "allow_global_edit": True,
-            "placement_approval": "approved_scope",
-            "preservation_mode": "semantic",
-            **changes,
-        }
-    )
+    values: dict[str, Any] = {
+        "allow_global_edit": True,
+        "placement_approval": "approved_scope",
+        "preservation_mode": "semantic",
+        "max_extra_vlm_calls": None if changes.get("extra_vlm_calls_unlimited") else 1,
+    }
+    return CorrectionPolicy.model_validate({**values, **changes})
 
 
 def add(target: str, instruction: str = "Add the missing object.") -> EditProposal:
@@ -2212,6 +2215,8 @@ def test_service_spends_one_placement_call_with_its_own_timeout(project_tmp: Pat
     assert (
         execution.qwen_live_receipt.response_sha256 == execution.raw_response_artifacts[-1].sha256
     )
+    # Decision 502: the models that answered every call of the placement, not only the last.
+    assert execution.answerers == (execution.qwen_live_receipt.model_id,)
 
 
 def test_service_spends_no_call_on_an_unbound_target(project_tmp: Path) -> None:
@@ -2243,6 +2248,8 @@ def test_one_bounded_schema_repair_recovers_a_structural_slip(project_tmp: Path)
     assert execution.plan.recommendation is Recommendation.REVIEW
     assert execution.placement_proposal is not None
     assert len(execution.raw_response_artifacts) == 4
+    assert execution.qwen_live_receipt is not None
+    assert execution.answerers == (execution.qwen_live_receipt.model_id,)
 
 
 @pytest.mark.parametrize(
@@ -2265,19 +2272,41 @@ def test_no_repair_budget_routes_a_broken_reply_to_review(
     assert len(execution.raw_response_artifacts) == 3
 
 
-def test_failed_repair_routes_to_review_and_keeps_both_replies(project_tmp: Path) -> None:
+@pytest.mark.parametrize(
+    "policy_calls",
+    [{"max_extra_vlm_calls": 1}, {"extra_vlm_calls_unlimited": True}],
+    ids=["one", "unlimited"],
+)
+def test_failed_repair_routes_to_review_and_keeps_both_replies(
+    project_tmp: Path, policy_calls: dict[str, Any]
+) -> None:
+    # None is an unlimited policy (decision 457): the configured repair is spent and counted.
     broken = cat_reply()
     del broken["status"]
     transport = ScriptedTransport(
         [*_scripted_cat_calls(), json.dumps(broken), _repair_envelope(broken)]
     )
     execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
-        _invocation(project_tmp, reviewed(max_extra_vlm_calls=1))
+        _invocation(project_tmp, reviewed(**policy_calls))
     )
 
     assert len(transport.calls) == 4
     assert execution.review_reason_codes == (PlacementCode.RESPONSE_INVALID.value,)
     assert len(execution.raw_response_artifacts) == 4
+
+
+def test_an_unresolved_call_limit_refuses_the_audit_before_any_call(
+    project_tmp: Path,
+) -> None:
+    # Decision 457: a policy admission never resolved is not "unlimited"; no Qwen call is made.
+    transport = ScriptedTransport(_scripted_cat_calls())
+    with pytest.raises(AuditExecutionError) as caught:
+        _service(project_tmp, transport, LIMITS).audit(
+            _invocation(project_tmp, reviewed(max_extra_vlm_calls=None))
+        )
+
+    assert caught.value.code == "extra_vlm_calls_unresolved"
+    assert not transport.calls
 
 
 def _bench_and_cat_calls() -> tuple[list[str], dict[str, Any]]:
@@ -2874,7 +2903,7 @@ TOOL_SCHEMAS = frozenset({"gpu-preflight-profile/1"})
 def test_every_correction_profile_declares_the_placement_key() -> None:
     profiles = [
         path
-        for path in sorted((ROOT / "configs").rglob("*.yaml"))
+        for path in sorted(tracked_configs(ROOT, "*.yaml"))
         # configs/overlays/ holds key fragments to apply to a profile, not profiles.
         if path.parent.name not in {"evaluation", "hosts", "overlays"}
         and not path.name.endswith(".local.yaml")
@@ -2962,7 +2991,7 @@ def test_c2r4_h2_placement_capacity_is_pinned_to_one_object(profile: str, value:
 
 def test_c2r4_h2_every_tracked_profile_declares_one_placement_object() -> None:
     checked = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         if path.name.endswith(".local.yaml"):
             continue
         block = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("placement_planning")
@@ -3053,7 +3082,7 @@ def test_null_placement_block_keeps_older_profile_dumps_unchanged() -> None:
 
 def _round_trip_profiles() -> list[str]:
     profiles = []
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         # configs/overlays/ holds key fragments to apply to a profile, not profiles.
         if (
             path.parent.name in {"evaluation", "hosts", "overlays"}
@@ -5943,6 +5972,28 @@ _N1_MEMBERS = {"integrity": ["coherent", "intact"], "location": ["lakeside"]}
 _N1_ALLOWED = frozenset(word for words in _N1_MEMBERS.values() for word in words)
 
 
+def _n1_new_boxes(total: int) -> list[list[int]]:
+    """``total`` disjoint wire boxes, every coordinate inside 0..PLACEMENT_COORDINATE_SCALE.
+
+    Up to four boxes keep the original strip (x = 100 + 250 * i, the last ends at 950). Up to
+    MAX_ADDED_INSTANCES boxes tile an 8 x 8 grid of 105 x 80 boxes above the keep strip (each is
+    large enough for the area bound of ``LIMITS``); a larger total, which the reply bounds refuse
+    anyway, tiles a 25-column grid of 30 x 15 boxes, enough for the 999 boxes the wire carries.
+    """
+
+    if 200 + 250 * (total - 1) <= PLACEMENT_COORDINATE_SCALE:
+        return [[100 + 250 * i, 500, 200 + 250 * i, 600] for i in range(total)]
+    if total <= MAX_ADDED_INSTANCES:
+        return [
+            [col * 125 + 5, row * 100 + 5, col * 125 + 110, row * 100 + 85]
+            for row, col in (divmod(i, 8) for i in range(total))
+        ]
+    return [
+        [col * 40 + 5, row * 25 + 5, col * 40 + 35, row * 25 + 20]
+        for row, col in (divmod(i, 25) for i in range(total))
+    ]
+
+
 def _n1_run(
     items: list[tuple[str, str]],
     targets: dict[int, str],
@@ -6021,8 +6072,7 @@ def _n1_run(
     )
     decisions = []
     for group in groups:
-        boxes = [[100 + 250 * i, 500, 200 + 250 * i, 600] for i in range(group.required_total)]
-        raw = _pair_reply(ledger, group, boxes)
+        raw = _pair_reply(ledger, group, _n1_new_boxes(group.required_total))
         if group.forbidden_indices:
             raw["forbidden_conflict"] = "none"
         if group.relation:
@@ -6165,6 +6215,7 @@ _N1_WORDS = st.one_of(
 )
 
 
+@example(word="hundred", slot="nominal", head="cup", upper=False)  # CI run 39941493894
 @settings(max_examples=300, database=None, deadline=None, derandomize=True)
 @given(
     word=_N1_WORDS,
@@ -6180,6 +6231,91 @@ def test_c2n1_property_independent_modifier(word: str, slot: str, head: str, upp
     result = _n1_run(items, targets)
     event("certified" if word in _N1_ALLOWED else "uncertified")
     assert not result["authorized"] or word in _N1_ALLOWED, result
+
+
+@pytest.mark.parametrize("total", [1, 3, 4, 5, 63, 64, 65, 100, 128, 129, 998, COUNT_GRAMMAR_MAX])
+def test_c2n1_double_boxes_stay_on_the_wire(total: int) -> None:
+    """CI run 39941493894: the old strip left the 0..1000 wire from the fifth box on."""
+    boxes = _n1_new_boxes(total)
+    assert len(boxes) == total
+    assert all(
+        0 <= x0 < x1 <= PLACEMENT_COORDINATE_SCALE and 0 <= y0 < y1 <= PLACEMENT_COORDINATE_SCALE
+        for x0, y0, x1, y1 in boxes
+    )
+    assert len({tuple(box) for box in boxes}) == total
+
+
+def _n1_count_outcome(count: int) -> tuple[bool, bool, str | None]:
+    """Expected (authorized, planned, code) of a stated count of missing objects, no visible one.
+
+    One reply carries at most MAX_ADDED_INSTANCES new boxes, so up to that many are placed. A
+    larger count that still fits MAX_EXISTING_INSTANCES + MAX_ADDED_INSTANCES is planned and
+    refused by validate_placement as REPLY_BOUNDS (nothing is clamped); a count above that is
+    refused when planning, as REPLY_BOUNDS up to COUNT_GRAMMAR_MAX and beyond the grammar after it.
+    """
+    if count <= MAX_ADDED_INSTANCES:
+        return True, True, None
+    if count <= MAX_EXISTING_INSTANCES + MAX_ADDED_INSTANCES:
+        return False, True, PlacementCode.REPLY_BOUNDS.value
+    if count <= COUNT_GRAMMAR_MAX:
+        return False, False, PlacementCode.REPLY_BOUNDS.value
+    return False, False, PlacementCode.COUNT_BEYOND_GRAMMAR.value
+
+
+@pytest.mark.parametrize("upper", [False, True])
+@pytest.mark.parametrize(
+    "phrase,count",
+    [
+        ("3", 3),
+        ("4", 4),
+        ("5", 5),
+        ("63", 63),
+        ("64", 64),
+        ("65", 65),
+        ("99", 99),
+        ("100", 100),
+        ("a hundred", 100),
+        ("one hundred", 100),
+        ("one hundred and one", 101),
+        ("127", 127),
+        ("128", 128),
+        ("129", 129),
+        ("nine hundred ninety nine", 999),
+        ("999", 999),
+        ("1000", 1000),
+        ("a thousand", 1000),
+        ("1001", 1001),
+    ],
+)
+@pytest.mark.parametrize("form", ["plural", "bare_singular"])
+def test_c2n1_large_counts_are_placed_or_refused_by_name(
+    phrase: str, count: int, form: str, upper: bool
+) -> None:
+    """Sibling forms of the CI failure: the count word never reaches a malformed reply."""
+    kind, text = ("count", f"{phrase} cups") if form == "plural" else ("entity", f"{phrase} cup")
+    if upper:
+        text = text.upper()
+    authorized, planned, code = _n1_count_outcome(count)
+    result = _n1_run([(kind, text)], {0: "CUP" if upper else "cup"})
+    assert result["authorized"] is authorized, result
+    assert result["planned"] is planned, result
+    assert result["decision_codes"] == [code], result
+    if authorized:
+        assert result["total"] == count, result
+
+
+def test_c2n1_count_of_one_hundred_is_refused_as_reply_bounds() -> None:
+    """The falsifying example of CI run 39941493894, "a hundred cup", with its limit.
+
+    A hundred objects to add exceed MAX_ADDED_INSTANCES (64 new boxes in one reply) while fitting
+    the planning room of 128, so the group is planned and the reply is refused as REPLY_BOUNDS.
+    """
+    assert MAX_ADDED_INSTANCES == 64 and MAX_EXISTING_INSTANCES == 64
+    result = _n1_run(*_n1_slot("hundred", "nominal", "cup"))
+    assert _n1_count_outcome(100) == (False, True, PlacementCode.REPLY_BOUNDS.value)
+    assert not result["authorized"] and result["planned"], result
+    assert result["decision_codes"] == [PlacementCode.REPLY_BOUNDS.value], result
+    assert result["codes"] == [PlacementCode.REPLY_BOUNDS.value], result
 
 
 @settings(max_examples=300, database=None, deadline=None, derandomize=True)

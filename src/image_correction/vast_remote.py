@@ -38,7 +38,6 @@ from image_correction.vast_host import (
     MAX_PROBE_IMAGE_SIDE,
     MAX_PROBE_INPUT_IMAGES,
     MAX_PROFILE_BYTES,
-    MAX_SESSION_MINUTES,
     MAX_TOOL_JSON_BYTES,
     HostProfile,
     VastHostError,
@@ -305,10 +304,10 @@ def _parse_service(name: str, raw: object) -> ServiceSpec:
         key_file=_key_file(item["key_file"], f"{label}.key_file"),
         ready_name=_text(item["ready_name"], f"{label}.ready_name", _NAME_PATTERN),
         start_timeout_seconds=_positive_int(
-            item["start_timeout_seconds"], f"{label}.start_timeout_seconds", maximum=86400
+            item["start_timeout_seconds"], f"{label}.start_timeout_seconds"
         ),
         request_timeout_seconds=_positive_float(
-            item["request_timeout_seconds"], f"{label}.request_timeout_seconds", maximum=600.0
+            item["request_timeout_seconds"], f"{label}.request_timeout_seconds"
         ),
     )
 
@@ -350,9 +349,7 @@ def _parse_step(raw: object, index: int) -> E2eStep:
         service=service,
         remote_steps=remote_steps,
         requires_services=_text_list(item["requires_services"], f"{label}.requires_services"),
-        estimate_minutes=_positive_int(
-            item["estimate_minutes"], f"{label}.estimate_minutes", maximum=MAX_SESSION_MINUTES
-        ),
+        estimate_minutes=_positive_int(item["estimate_minutes"], f"{label}.estimate_minutes"),
     )
 
 
@@ -373,7 +370,7 @@ def _parse_residency(raw: object) -> ResidencySettings:
         )
     return ResidencySettings(
         idle_timeout_seconds=_positive_int(
-            item["idle_timeout_seconds"], "residency.idle_timeout_seconds", maximum=86400
+            item["idle_timeout_seconds"], "residency.idle_timeout_seconds"
         ),
         unsupported=tuple(unsupported),
     )
@@ -407,9 +404,7 @@ def _parse_reference_qualification(raw: object) -> ReferenceQualification:
         counts=tuple(counts),
         field_names=names,
         image_size=size,
-        timeout_seconds=_positive_float(
-            item["timeout_seconds"], f"{label}.timeout_seconds", maximum=3600.0
-        ),
+        timeout_seconds=_positive_float(item["timeout_seconds"], f"{label}.timeout_seconds"),
     )
 
 
@@ -452,28 +447,24 @@ def parse_remote_profile(raw: object) -> RemoteProfile:
         },
     )
     session = SessionSettings(
-        target_minutes=_positive_int(
-            session_raw["target_minutes"], "session.target_minutes", maximum=MAX_SESSION_MINUTES
-        ),
+        # ``max_deadline_minutes`` is the required hard maximum of the rental (no source ceiling);
+        # ``_check_consistency`` bounds the target, the e2e run and every step estimate by it.
+        target_minutes=_positive_int(session_raw["target_minutes"], "session.target_minutes"),
         max_deadline_minutes=_positive_int(
-            session_raw["max_deadline_minutes"],
-            "session.max_deadline_minutes",
-            maximum=MAX_SESSION_MINUTES,
+            session_raw["max_deadline_minutes"], "session.max_deadline_minutes"
         ),
         evidence_dir=_relative(session_raw["evidence_dir"], "session.evidence_dir"),
         known_hosts_dir=_relative(session_raw["known_hosts_dir"], "session.known_hosts_dir"),
         profile_out=_relative(session_raw["profile_out"], "session.profile_out"),
-        max_pull_files=_positive_int(
-            session_raw["max_pull_files"], "session.max_pull_files", maximum=10000
-        ),
+        max_pull_files=_positive_int(session_raw["max_pull_files"], "session.max_pull_files"),
         max_pull_file_bytes=_positive_int(
-            session_raw["max_pull_file_bytes"], "session.max_pull_file_bytes", maximum=1 << 32
+            session_raw["max_pull_file_bytes"], "session.max_pull_file_bytes"
         ),
         stop_wait_seconds=_positive_int(
-            session_raw["stop_wait_seconds"], "session.stop_wait_seconds", maximum=3600
+            session_raw["stop_wait_seconds"], "session.stop_wait_seconds"
         ),
         stage_timeout_seconds=_positive_int(
-            session_raw["stage_timeout_seconds"], "session.stage_timeout_seconds", maximum=7200
+            session_raw["stage_timeout_seconds"], "session.stage_timeout_seconds"
         ),
     )
     ssh_raw = _mapping(
@@ -518,37 +509,33 @@ def parse_remote_profile(raw: object) -> RemoteProfile:
         endpoint_order=endpoint_order,
         host_key_type_preference=key_types,
         connect_timeout_seconds=_positive_int(
-            ssh_raw["connect_timeout_seconds"], "ssh.connect_timeout_seconds", maximum=600
+            ssh_raw["connect_timeout_seconds"], "ssh.connect_timeout_seconds"
         ),
         keyscan_timeout_seconds=_positive_int(
-            ssh_raw["keyscan_timeout_seconds"], "ssh.keyscan_timeout_seconds", maximum=600
+            ssh_raw["keyscan_timeout_seconds"], "ssh.keyscan_timeout_seconds"
         ),
         server_alive_interval_seconds=_positive_int(
-            ssh_raw["server_alive_interval_seconds"],
-            "ssh.server_alive_interval_seconds",
-            maximum=3600,
+            ssh_raw["server_alive_interval_seconds"], "ssh.server_alive_interval_seconds"
         ),
         server_alive_count_max=_positive_int(
-            ssh_raw["server_alive_count_max"], "ssh.server_alive_count_max", maximum=100
+            ssh_raw["server_alive_count_max"], "ssh.server_alive_count_max"
         ),
         tunnel_ready_seconds=_positive_int(
-            ssh_raw["tunnel_ready_seconds"], "ssh.tunnel_ready_seconds", maximum=600
+            ssh_raw["tunnel_ready_seconds"], "ssh.tunnel_ready_seconds"
         ),
         remote_command_timeout_seconds=_positive_int(
-            ssh_raw["remote_command_timeout_seconds"],
-            "ssh.remote_command_timeout_seconds",
-            maximum=86400,
+            ssh_raw["remote_command_timeout_seconds"], "ssh.remote_command_timeout_seconds"
         ),
         remote_project_root=root,
         remote_python=_relative(ssh_raw["remote_python"], "ssh.remote_python"),
         reconnect_max_attempts=_positive_int(
-            ssh_raw["reconnect_max_attempts"], "ssh.reconnect_max_attempts", maximum=20
+            ssh_raw["reconnect_max_attempts"], "ssh.reconnect_max_attempts"
         ),
         reconnect_backoff_seconds=_positive_float(
-            ssh_raw["reconnect_backoff_seconds"], "ssh.reconnect_backoff_seconds", maximum=600.0
+            ssh_raw["reconnect_backoff_seconds"], "ssh.reconnect_backoff_seconds"
         ),
         watchdog_poll_seconds=_positive_float(
-            ssh_raw["watchdog_poll_seconds"], "ssh.watchdog_poll_seconds", maximum=600.0
+            ssh_raw["watchdog_poll_seconds"], "ssh.watchdog_poll_seconds"
         ),
     )
     services_raw = top["services"]
@@ -581,12 +568,10 @@ def parse_remote_profile(raw: object) -> RemoteProfile:
         generation_request_timeout_seconds=_positive_float(
             local_raw["generation_request_timeout_seconds"],
             "local_profile.generation_request_timeout_seconds",
-            maximum=86400.0,
         ),
         vision_request_timeout_seconds=_positive_float(
             local_raw["vision_request_timeout_seconds"],
             "local_profile.vision_request_timeout_seconds",
-            maximum=86400.0,
         ),
     )
     e2e_raw = _mapping(top["e2e"], "e2e", {"plan_file", "script", "run_timeout_minutes", "steps"})
@@ -597,7 +582,7 @@ def parse_remote_profile(raw: object) -> RemoteProfile:
         plan_file=_relative(e2e_raw["plan_file"], "e2e.plan_file"),
         script=_relative(e2e_raw["script"], "e2e.script"),
         run_timeout_minutes=_positive_int(
-            e2e_raw["run_timeout_minutes"], "e2e.run_timeout_minutes", maximum=MAX_SESSION_MINUTES
+            e2e_raw["run_timeout_minutes"], "e2e.run_timeout_minutes"
         ),
         steps=tuple(_parse_step(item, index) for index, item in enumerate(steps_raw)),
     )
@@ -632,6 +617,15 @@ def _check_consistency(profile: RemoteProfile) -> None:
         raise VastRemoteError("residency.unsupported names must be unique")
     if profile.session.target_minutes > profile.session.max_deadline_minutes:
         raise VastRemoteError("session.target_minutes exceeds session.max_deadline_minutes")
+    # The rental's wall-clock spend is bounded by the profile's own hard maximum, not by a source
+    # constant: the e2e run and every step estimate must fit inside it.
+    if profile.e2e.run_timeout_minutes > profile.session.max_deadline_minutes:
+        raise VastRemoteError("e2e.run_timeout_minutes exceeds session.max_deadline_minutes")
+    for step in profile.e2e.steps:
+        if step.estimate_minutes > profile.session.max_deadline_minutes:
+            raise VastRemoteError(
+                f"e2e step {step.step_id}: estimate_minutes exceeds session.max_deadline_minutes"
+            )
     for field in (
         "local_port",
         "remote_proxy_port",

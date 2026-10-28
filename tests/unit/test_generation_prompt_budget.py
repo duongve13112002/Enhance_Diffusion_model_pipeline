@@ -59,6 +59,7 @@ from image_correction.generation_registry import (
     prompt_budget_route_refusal,
 )
 from image_correction.paths import ProjectPathError, ProjectPaths
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.generation_budget_doubles import word_budget
 
 FLUX_TOKENIZER = "models/editors/flux2-klein-native-mask/components/tokenizer"
@@ -642,7 +643,7 @@ def test_every_shipped_profile_generator_carries_its_budget_or_is_a_disabled_res
     project_root: Path,
 ) -> None:
     checked = 0
-    for profile in sorted((project_root / "configs").rglob("*.yaml")):
+    for profile in sorted(tracked_configs(project_root, "*.yaml")):
         raw = yaml.safe_load(profile.read_text(encoding="utf-8")) or {}
         if not isinstance(raw, dict):
             continue

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -14,7 +14,9 @@ from image_correction.auto_reference_execution import (
     prepare_auto_reference_support,
 )
 from image_correction.auto_references import PreparedAutoReferences, editor_entries
+from image_correction.call_limits import fits_within
 from image_correction.config import ResolvedRuntimeSettings
+from image_correction.contracts import EXTRA_VLM_CALLS_UNRESOLVED, ExtraVlmCallsUnresolvedError
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.correction_pipeline import (
@@ -29,7 +31,7 @@ from image_correction.edit_batching import (
     partition_digest,
     partition_passes,
 )
-from image_correction.editor_contracts import ReferenceSupport
+from image_correction.editor_contracts import EditorReferenceBinding, ReferenceSupport
 from image_correction.reference_multipass import (
     ReferencePass,
     ReferencePassExecution,
@@ -44,6 +46,7 @@ from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
 )
 from image_correction.support_assembly import SupportAssemblyRequest, _source_payload
+from image_correction.user_supplied_references import USER_REFERENCES_OVER_REFERENCE_LIMIT
 from image_correction.visual_composition import PipelineVisualVerifier
 
 if TYPE_CHECKING:
@@ -170,9 +173,11 @@ def _run_reference_passes(
         if capabilities.reference_support is ReferenceSupport.NONE
         else capabilities.max_reference_images
     )
-    cap = support.policy.reference_budget(route_cap)
+    budget = support.policy.reference_budget(route_cap)
+    cap = budget
     if settings is not None and settings.mode == "auto":
         cap = min(cap, settings.total_reference_limit)
+    user_ids = tuple(item.reference_id for item in support.user_references or ())
     # Decision 301d: a configured batching block owns the sequential mode (one pass per
     # coupled group); the legacy per-kind split runs only without it.
     sequential = batching is None and _sequential_add(resolved, plan)
@@ -205,6 +210,16 @@ def _run_reference_passes(
             update={"status": PipelineStatus.UNSUPPORTED, "reason_codes": (code,)}
         )
 
+    if user_ids:
+        # Decision 506: every pass sends the job's user references first, so each pass plans
+        # its plan references into what is left of the budget. A set the editor cannot take, or
+        # that does not fit beside a pass, refuses the chain under a label before any editor
+        # call; the references are never dropped from one pass silently.
+        if route_cap == 0:
+            return refusal("references_unsupported")
+        if len(user_ids) > budget:
+            return refusal(USER_REFERENCES_OVER_REFERENCE_LIMIT)
+        cap = max(0, cap - len(user_ids))
     editor_placed = any(region.kind is RegionKind.EDITOR_PLACED for region in plan.regions)
     groups: tuple[EditGroup, ...] = ()
     partition: str | None = None
@@ -279,13 +294,22 @@ def _run_reference_passes(
                 available=available,
             )
             return refusal(EDIT_BATCH_DEADLINE_EXCEEDED)
+    if user_ids:
+        passes = tuple(_with_user_references(item, user_ids) for item in passes)
     # Bind the job store once, preserving spent extras across candidates and processes.
-    extra_budget = support.policy.max_extra_vlm_calls
+    # None is an unlimited allowance (decision 457); it is still bound and counted per call.
+    try:
+        extra_budget = support.policy.extra_vlm_calls_limit()
+    except ExtraVlmCallsUnresolvedError:
+        return refusal(EXTRA_VLM_CALLS_UNRESOLVED)
     if auto_mode:
         if material is None:
             return refusal("multipass_vlm_budget_unbound")
-        remaining = material.evidence.execution_extra_vlm_calls_remaining
-        if remaining is None or remaining > extra_budget:
+        planned = material.evidence
+        remaining = planned.execution_extra_vlm_calls_remaining
+        if remaining is None and not planned.execution_extra_vlm_calls_unlimited:
+            return refusal("multipass_vlm_budget_unbound")
+        if not fits_within(remaining, extra_budget):
             return refusal("multipass_vlm_budget_unbound")
         extra_budget = remaining
     registry.store.bind_multipass_vlm_budget(support.job_id, extra_calls=extra_budget)
@@ -439,7 +463,9 @@ def _run_reference_passes(
             )
             work = binding.work.model_copy(update={"deadline_monotonic": pass_deadline})
             raw_result = binding.runner(work)
-            _persist_pass(registry, raw_result, ordinal, partition=partition)
+            _persist_pass(
+                registry, raw_result, ordinal, partition=partition, user_reference_ids=user_ids
+            )
             identity_call_id = f"identity-pass-{object_tag}"
             result = finalize_auto_reference_result(
                 raw_result,
@@ -453,7 +479,9 @@ def _run_reference_passes(
                 deadline_monotonic=pass_deadline,
             )
             results.append(result)
-            _persist_pass(registry, result, ordinal, partition=partition)
+            _persist_pass(
+                registry, result, ordinal, partition=partition, user_reference_ids=user_ids
+            )
             bindings.append(binding)
             prepared_sets.append(prepared)
             supports.append(scoped_support)
@@ -492,7 +520,7 @@ def _run_reference_passes(
             previous = result.final_candidate
             if own_support:
                 try:
-                    run_scope = narrow_pass(scope, groups, owners)
+                    run_scope = _with_user_references(narrow_pass(scope, groups, owners), user_ids)
                 except ReferencePassRefusalError as error:
                     return _chain(_with_reason(result, error.code), results, ())
             pass_round += 1
@@ -511,7 +539,9 @@ def _run_reference_passes(
         )
     final_verifications: list[CorrectionPipelineResult] = []
     terminal_binding = bindings[-1]
-    whole_references = tuple(
+    # The user references travel in every pass; the whole check sees each reference once, bound
+    # to the requirements, edits and regions of every pass that sent it.
+    whole_references = _merged_references(
         reference
         for binding in bindings
         if binding.work.edit_request is not None
@@ -570,7 +600,14 @@ def _run_reference_passes(
     if terminal_binding.whole_verifier is None:
         raise ValueError("multipass route has no whole-request verifier")
     whole = terminal_binding.whole_verifier(whole_work, final, whole_references)
-    _persist_pass(registry, whole, len(passes), phase="whole", partition=partition)
+    _persist_pass(
+        registry,
+        whole,
+        len(passes),
+        phase="whole",
+        partition=partition,
+        user_reference_ids=user_ids,
+    )
     if whole.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS:
         terminal = whole
         if rounds > 1 and retry_shaped(whole):
@@ -628,6 +665,34 @@ def _retry_owners(
     return owners.edit_ids
 
 
+def _merged_references(
+    references: Iterable[EditorReferenceBinding],
+) -> tuple[EditorReferenceBinding, ...]:
+    """One binding per reference id, in first-seen order, with the union (stable order) of the
+    requirement, edit and region ids of every binding that sent it."""
+
+    merged: dict[str, EditorReferenceBinding] = {}
+    for reference in references:
+        first = merged.get(reference.reference_id)
+        if first is None:
+            merged[reference.reference_id] = reference
+            continue
+        merged[reference.reference_id] = first.model_copy(
+            update={
+                name: tuple(dict.fromkeys((*getattr(first, name), *getattr(reference, name))))
+                for name in ("requirement_ids", "edit_ids", "region_ids")
+            }
+        )
+    return tuple(merged.values())
+
+
+def _with_user_references(scope: ReferencePass, user_ids: tuple[str, ...]) -> ReferencePass:
+    """The pass scope with the job's user references first (decision 506), each once."""
+
+    plan_ids = (value for value in scope.reference_ids if value not in user_ids)
+    return replace(scope, reference_ids=(*user_ids, *plan_ids))
+
+
 def _with_reason(result: CorrectionPipelineResult, code: str) -> CorrectionPipelineResult:
     return result.model_copy(
         update={"reason_codes": tuple(dict.fromkeys((*result.reason_codes, code)))}
@@ -661,10 +726,12 @@ def _persist_pass(
     *,
     phase: str = "pass",
     partition: str | None = None,
+    user_reference_ids: tuple[str, ...] = (),
 ) -> None:
     """Retain before the next dispatch; the store's revocation/purge gate still applies.
 
-    A batched chain (decision 301d) binds its partition digest into every report.
+    A batched chain (decision 301d) binds its partition digest into every report, and a report
+    names the user references its pass sent (decision 506).
     """
     from image_correction.candidate_coordinator import _result_summary
 
@@ -704,6 +771,8 @@ def _persist_pass(
     }
     if partition is not None:
         document["edit_batch_partition_sha256"] = partition
+    if user_reference_ids:
+        document["user_reference_ids"] = list(user_reference_ids)
     report = json.dumps(
         document,
         sort_keys=True,
