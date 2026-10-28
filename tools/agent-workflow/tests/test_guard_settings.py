@@ -31,8 +31,17 @@ def scripts(settings: dict[str, Any], event: str) -> list[str]:
 
 
 def test_example_registers_every_guard_hook() -> None:
-    assert scripts(EXAMPLE, "PreToolUse") == ["process_guard.py", "tool_guard.py"]
-    assert scripts(EXAMPLE, "PostToolUse") == ["ctx_nudge.py", "tool_monitor.py"]
+    assert scripts(EXAMPLE, "PreToolUse") == [
+        "process_guard.py",
+        "tool_guard.py",
+        "question_guard.py",
+    ]
+    assert commands(EXAMPLE, "PreToolUse")[2][0] == "ArtifactData"
+    assert scripts(EXAMPLE, "PostToolUse") == [
+        "ctx_nudge.py",
+        "tool_monitor.py",
+        "pm_invariants.py",
+    ]
     assert scripts(EXAMPLE, "PostToolUseFailure") == ["tool_monitor.py"]
     assert scripts(EXAMPLE, "SessionStart") == ["session_context.py", "tool_health.py"]
     matcher, args = commands(EXAMPLE, "PreToolUse")[1]

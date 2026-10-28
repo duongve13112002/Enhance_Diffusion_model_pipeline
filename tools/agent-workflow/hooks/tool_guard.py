@@ -5,6 +5,9 @@ Checks (each with a mode in guard_config.json: block, warn or off):
 - write_guard: shell writes only under the configured allowlist (today `.tmp/`, `runs/`) of the innermost work tree.
 - git_guard: `--git-mode pm` blocks force pushes and pushing aliases; `worker` allows read-only git only;
   `worker-merge --worktree D` also allows `merge` and `add` inside that worktree.
+- push_guard (`--git-mode pm`): `git push` is blocked unless `<marker_dir>/<full HEAD id of the pushing repository>`
+  exists (written by prepush_mark.py after the lint is clean); `--dry-run`, an undeterminable repository and the
+  check's own errors pass.
 - inline_interp: no multi-line or long `python -c`/`node -e`, no interpreter reading its program from stdin.
 - pytest_slot: pytest runs only through a configured launcher (test_slot.py).
 - read_router (warn): file reads, Select-String and recursive listings that the Read/Grep/Glob tools do better.
@@ -53,6 +56,23 @@ LOG = pg.STATE_DIR / "tool-guard.log"
 CRASH_LOG = pg.STATE_DIR / "guard-crash.log"
 
 GIT_TRIGGER = re.compile(r"(?i)git")
+HEAD_MOVERS = {
+    *("commit", "merge", "pull", "rebase", "reset", "cherry-pick"),
+    *("am", "revert", "checkout", "switch"),
+}  # git subcommands that can move HEAD (detection coverage, safety-bound)
+HEAD_MOVING_FLAGS = {
+    *("-b", "-B", "--orphan", "-d", "--detach", "--hard", "--soft"),
+    *("--mixed", "--keep", "--merge"),
+}  # options that make `checkout`/`reset` move HEAD even beside `--`
+PUSH_VALUE_OPTIONS = (
+    "--push-option",
+    "--receive-pack",
+    "--exec",
+    "--repo",
+)  # git-push(1) options taking a value
+COMMIT_ID = re.compile(
+    r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+)  # protocol-bound: SHA-1 or SHA-256 object id
 PYTEST_TRIGGER = re.compile(r"(?i)py\.?test")
 PYTEST_HEADS = {"pytest", "py.test"}
 # Programs that run another command named by their arguments (`uv run pytest`): detection coverage, safety-bound.
@@ -680,6 +700,152 @@ def check_git(ctx: Context) -> list[str]:
     return list(dict.fromkeys(reasons))
 
 
+def _git_call(cmd: st.Cmd) -> tuple[list[str], str, list[str], bool] | None:
+    """(`-C` directories, subcommand, its arguments, repository redirected) of a git call; None without a subcommand."""
+    args = [str(a) for a in cmd.args]
+    c_dirs: list[str] = []
+    redirected = False
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if a == "-c":
+            k += 2
+        elif a.startswith("-c") and not a.startswith("--") and len(a) > 2:
+            k += 1
+        elif a == "-C":
+            if k + 1 >= len(args):
+                return None
+            c_dirs.append(args[k + 1])
+            k += 2
+        elif a.startswith("-"):
+            name = a.split("=", 1)[0]
+            redirected = redirected or any(_long_prefix(name, full, 5) for full in GIT_REDIRECTING)
+            k += 2 if name in GIT_VALUE_GLOBALS and "=" not in a else 1
+        else:
+            return c_dirs, a, args[k + 1 :], redirected
+    return None
+
+
+def _push_dry_run(args: list[str]) -> bool:
+    skip = False  # the previous option takes this word as its value
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a == "--":
+            break
+        if a.startswith("--"):
+            if _long_prefix(a, "--dry-run", 4):
+                return True
+            skip = "=" not in a and any(_long_prefix(a, full, 4) for full in PUSH_VALUE_OPTIONS)
+        elif a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch == "n":
+                    return True
+                if ch == "o":
+                    skip = (
+                        k == len(a) - 1
+                    )  # `-o <option>`: the value is the next word, or the rest of the cluster
+                    break
+    return False
+
+
+def _moves_head(sub: str, rest: list[str]) -> bool:
+    """Whether this git call can move HEAD. Path-only `checkout`/`reset` (`-- <paths>`) restore files only."""
+    if sub not in HEAD_MOVERS:
+        return False
+    if sub in ("checkout", "reset") and "--" in rest:
+        return any(a in HEAD_MOVING_FLAGS for a in rest[: rest.index("--")])
+    return True
+
+
+def _head_sha(repo: Path, timeout: int) -> str | None:
+    """Full HEAD commit id of the repository at `repo`, or None when git cannot tell."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    sha = proc.stdout.decode("ascii", "replace").strip().lower()
+    return sha if proc.returncode == 0 and COMMIT_ID.fullmatch(sha) else None
+
+
+def _push_reasons(ctx: Context) -> list[str]:
+    """Why each `git push` of the command is refused: the marker of its repository's HEAD is provably missing."""
+    cfg = ctx.cfg["push_guard"]
+    bases = ctx.bases()
+    if bases is None:
+        return []
+    markers = ctx.root / cfg["marker_dir"]
+    walked = ctx.walk()
+    reasons: list[str] = []
+    moved: str | None = None  # the first earlier call that moves HEAD
+    for cmd in walked.cmds:
+        if cmd.head is None:
+            continue
+        gits = (
+            [cmd]
+            if cmd.name == "git"
+            else [c for c in st.resolved_cmds(cmd, walked) or [] if c.name == "git"]
+        )
+        for call in gits:
+            parsed = _git_call(call)
+            if parsed is None:
+                continue
+            c_dirs, sub, rest, redirected = parsed
+            if _moves_head(sub, rest):
+                moved = moved or f"git {sub}"
+                continue
+            if sub != "push" or redirected or _push_dry_run(rest):
+                continue
+            if moved:
+                # The lint cannot have marked a commit that does not exist yet.
+                reasons.append(
+                    f"`{moved}` moves HEAD in the same command, so no pre-push marker can exist for the pushed commit"
+                )
+                continue
+            dirs: list[Path] | None = bases
+            for c_dir in c_dirs:
+                dirs = _resolve_all(c_dir, dirs) if dirs is not None else None
+            if dirs is None:
+                continue  # a run-time directory: the repository is not provable
+            heads = [h for h in (_head_sha(d, ctx.cfg["git_timeout_seconds"]) for d in dirs) if h]
+            # The parser does not keep `cd` scoping (`cd X && ...`, `(cd X; ...)`, `Set-Location X`, `pushd X`): the
+            # start directory stays a candidate next to every target. Any of them may be the pushing repository, so
+            # each one with a HEAD needs its marker; a marked start directory must not vouch for a `cd` target.
+            unmarked = list(dict.fromkeys(h for h in heads if not (markers / h).is_file()))
+            for sha in unmarked:
+                hint = (
+                    " (after a directory change, push with `git -C <dir> push`)"
+                    if ctx.writes().cwd_changes
+                    else ""
+                )
+                reasons.append(
+                    f"the pre-push marker {markers / sha} for HEAD {sha} is missing{hint}"
+                )
+    return list(dict.fromkeys(reasons))
+
+
+def check_push(ctx: Context) -> list[str]:
+    """PM mode: `git push` needs the marker the prepush lint writes for the pushed HEAD. Fails open on its own errors."""
+    if ctx.args.git_mode != "pm" or not re.search(r"(?i)\bpush\b", ctx.trigger_text):
+        return []
+    try:
+        reasons = _push_reasons(ctx)
+    except Exception:
+        _crash_log("push_guard", ctx)
+        return []
+    if reasons:
+        reasons.append(
+            f"Run {ctx.cfg['push_guard']['lint_command']} on the commit to push, then push"
+        )
+    return reasons
+
+
 def _code_letters(flags: list[str]) -> str:
     return "".join(f[1] for f in flags if len(f) == 2 and f[0] == "-" and f[1] != "-")
 
@@ -889,6 +1055,11 @@ def checks(ctx: Context) -> list[tuple[str, Check, re.Pattern[str] | None]]:
         ("tool_broken", check_tool_broken, None),
         ("write_guard", check_write, st.WRITE_TRIGGER),
         ("git_guard", check_git, GIT_TRIGGER),
+        (
+            "push_guard",
+            check_push,
+            None,
+        ),  # no trigger: a crash inside it must never block (it catches its own)
         ("inline_interp", check_inline, _interp_trigger(ctx)),
         ("pytest_slot", check_pytest, PYTEST_TRIGGER),
         ("read_router", check_read, None),
