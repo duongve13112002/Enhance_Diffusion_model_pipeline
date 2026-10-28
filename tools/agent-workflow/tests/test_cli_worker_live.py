@@ -58,12 +58,17 @@ def test_pid_alive_distinguishes_a_running_and_an_exited_process() -> None:
     assert not cw.pid_alive(child.pid)
 
 
+def ours(pid: int, role: str) -> dict[str, object]:
+    """Registry fields of a recorded process, as the launcher writes them: the PID and its creation time."""
+    return {f"{role}_pid": pid, f"{role}_created": cw.process_start(pid)}
+
+
 def test_kill_tree_ends_only_the_given_process() -> None:
     kwargs = {"start_new_session": True} if os.name != "nt" else {}
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
     try:
         assert cw.pid_alive(child.pid)
-        cw.kill_tree(child.pid)
+        assert cw.kill_tree(child.pid, cw.process_start(child.pid))
         child.wait(timeout=20)
         assert not cw.pid_alive(child.pid)
         assert cw.pid_alive(os.getpid())
@@ -169,7 +174,7 @@ def test_status_shows_live_context_log_activity_and_launcher_for_a_busy_worker(
     (reg / "jobs" / "b" / "004.jsonl").write_text(assistant(1234) + "\n", encoding="utf-8")
     cw.save(
         {
-            "b": worker(status="busy", launcher_pid=os.getpid(), current_log="004.jsonl"),
+            "b": worker(status="busy", **ours(os.getpid(), "launcher"), current_log="004.jsonl"),
             "gone": worker(status="busy", launcher_pid=2**22 + 12345, current_log="x.jsonl"),
             "old": worker(status="retired"),
         }
@@ -226,7 +231,7 @@ def test_a_launcher_that_cannot_start_the_worker_leaves_it_in_error_not_busy(
 def test_an_interrupted_launcher_kills_the_worker_and_records_the_error(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    killed: list[int] = []
+    killed: list[tuple[int, float | None]] = []
 
     class FakeProc:
         pid = 4242
@@ -237,10 +242,11 @@ def test_an_interrupted_launcher_kills_the_worker_and_records_the_error(
     cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
     monkeypatch.setattr(cw, "build_command", lambda w, m, r: ["x"])
     monkeypatch.setattr(cw.subprocess, "Popen", lambda *a, **k: FakeProc())
-    monkeypatch.setattr(cw, "kill_tree", killed.append)
+    monkeypatch.setattr(cw, "own_start", lambda pid: 1234.5)
+    monkeypatch.setattr(cw, "kill_tree", lambda pid, created: killed.append((pid, created)) or True)
     with pytest.raises(KeyboardInterrupt):
         cw.run_turn("w", cw.load()["w"], "hi", False, 5, log_number=1)
-    assert killed == [4242]
+    assert killed == [(4242, 1234.5)]  # the PID together with the creation time recorded for it
     assert cw.load()["w"]["status"] == "error KeyboardInterrupt"
 
 
@@ -269,7 +275,7 @@ def test_send_refuses_a_busy_worker_whose_launcher_is_alive(
     reg: Path, send_env: tuple[Path, list], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, runs = send_env
-    cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
+    cw.save({"w": worker(status="busy", **ours(os.getpid(), "launcher"))})
     with pytest.raises(SystemExit, match="not available"):
         send(monkeypatch, msg)
     cw.save({"w": worker(status="busy")})  # legacy entry without a PID: cannot be judged dead
@@ -484,7 +490,8 @@ def test_the_error_path_does_not_touch_an_entry_of_another_session(
     cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
     monkeypatch.setattr(cw, "build_command", lambda w, m, r: ["x"])
     monkeypatch.setattr(cw.subprocess, "Popen", lambda *a, **k: FakeProc())
-    monkeypatch.setattr(cw, "kill_tree", lambda pid: None)
+    monkeypatch.setattr(cw, "own_start", lambda pid: 1234.5)
+    monkeypatch.setattr(cw, "kill_tree", lambda pid, created: True)
     with pytest.raises(KeyboardInterrupt):
         cw.run_turn("w", cw.load()["w"], "hi", False, 5, log_number=1)
     assert cw.load()["w"]["status"] == "busy" and cw.load()["w"]["launcher_pid"] == 1
@@ -493,7 +500,7 @@ def test_the_error_path_does_not_touch_an_entry_of_another_session(
 def test_retire_refuses_a_worker_whose_launcher_or_child_still_runs(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cw.save({"w": worker(status="busy", launcher_pid=os.getpid())})
+    cw.save({"w": worker(status="busy", **ours(os.getpid(), "launcher"))})
     with pytest.raises(SystemExit, match="still runs"):
         argv(monkeypatch, "retire", "--name", "w")
     with pytest.raises(SystemExit, match="still runs"):
@@ -501,7 +508,7 @@ def test_retire_refuses_a_worker_whose_launcher_or_child_still_runs(
             monkeypatch, "retire", "--name", "w", "--force"
         )  # force never overrides a live process
     with Sleeper() as child:
-        cw.save({"w": worker(status="busy", launcher_pid=dead_pid(), worker_pid=child)})
+        cw.save({"w": worker(status="busy", launcher_pid=dead_pid(), **ours(child, "worker"))})
         with pytest.raises(SystemExit, match=f"worker_pid {child}"):
             argv(monkeypatch, "retire", "--name", "w")
         assert cw.load()["w"]["status"] == "busy"
@@ -557,7 +564,7 @@ def test_a_retired_name_cannot_be_started_again_while_its_process_lives(
     ]  # fmt: skip
     with Sleeper() as child:
         cw.save(
-            {"w": worker(status="retired", worker_pid=child)}
+            {"w": worker(status="retired", **ours(child, "worker"))}
         )  # e.g. retired by an older version
         with pytest.raises(SystemExit, match="cannot be reused"):
             argv(monkeypatch, *start)
@@ -571,11 +578,11 @@ def test_send_refuses_while_the_worker_process_lives_even_if_the_launcher_died(
 ) -> None:
     msg, runs = send_env
     with Sleeper() as child:
-        cw.save({"w": worker(status="busy", launcher_pid=dead_pid(), worker_pid=child)})
+        cw.save({"w": worker(status="busy", launcher_pid=dead_pid(), **ours(child, "worker"))})
         with pytest.raises(SystemExit, match=f"worker_pid {child} still runs"):
             send(monkeypatch, msg)
         cw.save(
-            {"w": worker(status="idle", worker_pid=child)}
+            {"w": worker(status="idle", **ours(child, "worker"))}
         )  # damaged idle entry with a live child
         with pytest.raises(SystemExit, match="still runs"):
             send(monkeypatch, msg)
@@ -597,7 +604,7 @@ def test_status_shows_whether_the_worker_process_is_alive(
     with Sleeper() as child:
         cw.save(
             {
-                "orphan": worker(status="busy", launcher_pid=dead_pid(), worker_pid=child),
+                "orphan": worker(status="busy", launcher_pid=dead_pid(), **ours(child, "worker")),
                 "ended": worker(status="busy", launcher_pid=dead_pid(), worker_pid=dead_pid()),
             }
         )

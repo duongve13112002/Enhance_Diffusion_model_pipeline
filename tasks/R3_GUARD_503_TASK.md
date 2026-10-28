@@ -80,9 +80,88 @@ Guard 2 needs no wiring: `tool_guard.py --git-mode pm` is already registered. Be
 
 ## Residual risks / decisions for QA
 
-- A `cd` inside the pushing command adds candidate directories (parser limitation, `shell_targets.cwd_candidates`): the push is blocked only when no candidate repository has a marker, so `cd marked && ...` plus a push in another repository can pass.
+- (Fixed in Part A, Review 1 finding 1.) A `cd` before the push used to let the start directory's marker satisfy the check; every candidate repository now needs its own marker.
 - Rule (c) uses a 240 min lookback to avoid nagging forever about results the PM read through another channel; a result older than that is never reported.
 - `pm_invariants` prints the "config invalid" line on every tool call while the config stays broken (by design: it is loud).
 - `question_guard` also covers `batch` writes and `update` calls that set `options` (the brief named only `set`); the PM creates most questions through `batch`.
 - Marker files are never pruned (a few bytes each).
 - Scratch left behind: `.tmp/guard503/tmp2` and `tmp3` (pytest basetemp of the `guard_repo` fixture). Each holds a test junction `popen-gw*/guard-repo0/.tmp/junction_to_root` pointing at its own fixture repository; the write guard refused `rmdir` on it (it resolves the junction), so I did not retry. The PM can remove them with `purge_tmp.py` or `cmd /c rmdir` on the four junctions, then the directory. All other scratch (mutant tree, basetemp, runner) is removed.
+
+## Review 1
+
+Reviewer: Sonnet 5.5, single pass (decision 112), diff `e744c6c8..6945fd5a`. Verdict: **changes requested (1 blocking P2)**.
+Checks: `test_push_guard.py test_question_guard.py test_pm_invariants.py test_tool_guard.py` through `test_slot.py`, `-n 2`: **680 passed**. `test_guard_config.py`, `test_guard_settings.py`, `test_clean_checkout.py` not rerun (implementer reports green). Mutants `not_run`: finding 1 is already pinned by an existing test, so a mutant adds nothing. Probes: 58 push spellings against a marked project repo and an unmarked second repo, plus 14 stdin cases through the real `question_guard.py` and `pm_invariants.py` processes. Scratch removed.
+
+### Findings
+
+| # | Sev | Where | Probe | Observed vs expected | Impact / minimal fix | Evidence |
+|---|---|---|---|---|---|---|
+| 1 | **P2** | `tool_guard.py:791` (candidates from `shell_targets.cwd_candidates:1996`) | cwd = marked project root; `cd <unmarked repo> && git push`, `cd X; git push origin main`, `(cd X && git push)`, PowerShell `Set-Location X; git push`, `Push-Location X; git push`, `cd X; git push` | Observed allowed for all six. Expected blocked: the pushing repo is X and its HEAD has no marker. The cwd stays a candidate, so the root's marker satisfies `any(...)`. | The usual PM cwd is the project root, whose HEAD was just marked. So `cd .tmp/worktrees/<x> && git push` (the worktree push the brief asked about) pushes an unlinted HEAD silently. `git -C X push` is blocked correctly, so only the `cd` spelling leaks. The residual-risk note calls this a parser limitation, but a normal command reaches it. Fix: when `ctx.writes().cwd_changes` is non-empty, require a marker for every candidate that is a git work tree (`all` instead of `any`) and name `git -C <dir> push` in the message. It false-blocks only a `cd` command while the cwd repo is itself unmarked, and the message says what to do. Update `test_c_dir_selects_the_pushing_repository` (it asserts the leak: `cd other && git push` == "A"). | reproduced |
+| 2 | P3 | `tool_guard.py:719-732` `_push_dry_run` | `git push -o -n origin` | Observed allowed; expected blocked. `-o` takes the next word as its value, here `-n`, which is not dry-run. Same for `--push-option -n`. | Contrived. Fix: skip the value after `-o`/`--push-option`/`--receive-pack`/`--repo`. | reproduced |
+| 3 | P3 | `tool_guard.py:703-713` | `git --namespace=x push`; `GIT_DIR=<other>/.git git push`; `python -c "subprocess.run(['git','push'])"` | Allowed. Redirected repository (documented fail-open), `GIT_*` environment and interpreter-run git are not covered. | The guard stops forgetting, not a deliberate bypass; add one README sentence. | reproduced |
+| 4 | P3 | `_push_reasons` | `git push origin HEAD~3:main`, or a branch other than HEAD pushed from the root | The marker of HEAD is checked, not of the pushed ref. A marked HEAD lets another ref through; an unmarked root HEAD blocks the push of a worktree branch from the root. | Edge; state in README that the marker binds the repository's HEAD, not the refspec. | reasoned |
+| 5 | P3 | `tool_guard.py` `HEAD_MOVERS` | `git checkout -- f && git push`, `git reset -- f && git push` | Blocked with "moves HEAD" though HEAD does not move. | Rare false block; the message tells the PM to split the command. | reasoned |
+| 6 | P3 | `pm_invariants.py:185` `marker_running` | any process whose command line holds `pm-supervisor.ps1` as a word (editor, `grep`, a worker prompt) | Counts as "supervisor running", so rule (a) stays silent. | Fails silent, never a false alarm. Accept. | reasoned |
+| 7 | P3 | `question_guard.py:70`; docs | `verified: ["x"]` for 3 options; field name `verified` | Decision 503 says "per-option" evidence; one non-empty string for the whole question passes and the text is not judged. The field name `verified` is in no tracked file and Step 0 does not list it as an assumption. `settings.example.json` does not list the two new hooks (the wiring snippet lives only in this task file). | Intended leniency; record `verified` as an assumption; add the hooks to the example settings at integration. | reasoned |
+| 8 | P3 | marker dir | the PM can write `.tmp/pm-state/prepush-ok/<sha>` itself (allowed by `write_guard`) | The marker proves a file, not a lint run. | By design for a reminder guard; say so in README. | reasoned |
+
+### Residual risks judged
+
+1. `cd` candidates: **not acceptable as written** (finding 1).
+2. 240 min lookback for rule (c): accepted; results read through Bash or Grep are not recorded and re-nag for up to 240 min.
+3. Config-invalid line on every tool call: accepted (loud by design, only when the file is broken).
+4. `question_guard` covers `batch` and `update` with `options`: accepted; a `batch` write with a missing or unknown `op` passes (fail-open).
+5. Markers never pruned: accepted.
+6. Leftover scratch `.tmp/guard503/tmp2`, `tmp3` (junctions): not touched by this review; the PM removes them.
+
+### Coverage
+
+| Dimension | Result |
+|---|---|
+| Push bypass: `git -C`, nested `-C`, wrappers (`env`, `command`, `time`, `nohup`, `xargs`), `bash -c`/`sh -c`/`eval`, `powershell -c`/`pwsh -c`/`cmd /c`, `&`, `iex`, `Start-Process`, quoted or split `push`, `.exe` and full paths, `$g='git'; & $g push` | clean (all blocked) |
+| Alias | clean: aliases that run a push are refused by the existing `git_guard` in PM mode; a failed alias lookup also blocks |
+| Marker for another HEAD / stale after a new commit / prefix or other name / other repository | clean (keyed by the full id; `test_marker_is_per_head`, `..._prefix_or_other_name...`, `test_c_dir_selects...`) |
+| `cd x && git push` | **finding 1** |
+| False blocks: `--dry-run`/`-n`/`--dry`, `stash push`, `log --grep push`, `commit -m 'push fix'`, `echo git push`, status/log, worker mode | clean (all allowed); commit+push in one command blocks by design (finding 5 for path-only checkout/reset) |
+| Hook robustness: empty, `{`, `[]`, `null`, non-dict `tool_input`, bad `cwd`/`file_path` types | clean: exit 0, no output, for both new hooks; `tool_guard` keeps its existing behaviour (invalid config exits 2, a crash in its own check fails open and is logged to `guard-crash.log`) |
+| Silent when nothing is wrong | clean (fake root: empty output; push guard silent when allowed) |
+| Windows | clean: PowerShell/`cmd` spellings, drive-letter and `.exe` paths, CIM process listing, `CREATE_NO_WINDOW`, `ctypes` `pid_alive`; Linux `/proc` branch `not_run` here (Ubuntu CI) |
+| Timeouts | clean: git 10 s and process list 20 s inside a 60 s hook budget; state stamped before the check |
+| Configuration audit (section 5) | clean: every row has a profile value, an override test and a refusal test; the two timeouts have refusal tests only (stated) |
+| Tests | clean: 680 passed; the test asserting the finding 1 leak must change with the fix |
+| Docs `tools/agent-workflow/README.md` | three rows present and accurate; add the caveats of findings 3, 4, 8; `settings.example.json` (finding 7) |
+
+## Part A (Review 1 fixes)
+
+| Finding | Result |
+|---|---|
+| 1 P2 | Fixed. `_push_reasons` (`tool_guard.py`) requires a marker for every distinct candidate HEAD: the start directory's marker no longer covers a repository entered by `cd`, `Set-Location`, `sl`, `chdir`, `pushd`/`Push-Location` or a subshell. The block message hints `git -C <dir> push` after a directory change. Tests: `test_push_guard.py` (cd forms in bash and PowerShell, all-marked pass, start-repo-unmarked block, same-repo subdirectory, absolute `-C` after `cd`); the old leak assertion is gone. Known over-block: `cd sub; cd ..; git push` in one repository still needs the marker of every directory it passed through. |
+| 2 P3 | Fixed: `-o`/`--push-option`/`--receive-pack`/`--repo` values are skipped, so `git push -o -n origin` is not a dry run (`PUSH_VALUE_OPTIONS`). |
+| 5 P3 | Fixed: `_moves_head` ignores path-only `checkout -- f` and `reset -- f`; head-moving forms still block. |
+| 7 P3 | `settings.example.json` now lists `question_guard.py` (PreToolUse, `ArtifactData`) and `pm_invariants.py` (PostToolUse, timeout 60); `test_guard_settings.py` pins both. The field name `verified` is **an assumption** (no tracked file names it): it is the `question_guard.verified_field` profile value, so the PM changes it without code. |
+| 3, 4, 6, 8 P3 | Residual, by design (README states 3, 4, 8): 3 redirected repository (`--namespace`, `GIT_DIR`) and interpreter-run git are not covered; 4 the marker binds the repository's HEAD, not the pushed refspec; 6 a process whose command line merely mentions `pm-supervisor.ps1` counts as the supervisor, so rule (a) stays silent (fails silent, never a false alarm); 8 the marker is a file, not proof that a lint ran (a reminder guard, not a gate). Finding 7's leniency (one string per question is enough) is intended. |
+
+## Part B (PID reuse in `cli_worker.py`)
+
+**Problem.** After a reboot Windows reuses PIDs: a recorded `launcher_pid`/`worker_pid` pointed at an unrelated `cmd.exe`, so `status` showed a live worker and `send`/`start`/`retire` refused. Acting on such a PID (the only action ever taken on one is `kill_tree`) would end another program.
+
+**Invariant.** Nothing acts on a PID unless it is provably ours: a process with that PID exists AND its creation time equals the one recorded beside the PID (within `PROCESS_TIME_TOLERANCE_SECONDS`). Any doubt is `unknown`, which refuses and never kills.
+
+- Recording: `launcher_pid` + `launcher_created` (written with the registry update that starts a turn), `worker_pid` + `worker_created` (written right after `Popen`). All four are dropped together wherever the PIDs were dropped (`PROCESS_KEYS`), and a new turn drops stale ones.
+- Creation time: Windows `GetProcessTimes` on a `PROCESS_QUERY_LIMITED_INFORMATION` handle (`windows_process_start`; a process that cannot be opened or has exited is `None`); Linux `/proc/<pid>/stat` field 22 counted after the last `)` plus `btime` from `/proc/stat`, ticks from `SC_CLK_TCK` (`posix_process_start`, `parse_stat_start`; a zombie is `None`); other platforms: existence only, so `unknown`. No psutil.
+- States (`process_state`): `alive` (matching time), `gone` (no process, or another creation time = reused PID), `unknown` (identity unreadable, damaged recorded time).
+- Legacy entries (PID without `*_created`, written before this change) are judged against `last_used`, which the launcher writes after it starts and before it starts the worker: launcher created after `last_used + tolerance` is `gone`, created before is `alive` (it was alive at that instant and PIDs are unique among live processes; this only makes `send`/`retire` refuse); worker created before `last_used - tolerance` is `gone`, a later one cannot be told from a reused PID and is `unknown`; no readable `last_used` is `unknown`.
+- Behaviour: `status` shows `launcher=alive|DEAD|unknown`, `worker=...`, and `--json` adds `launcher_state`/`worker_state` (`alive|gone|unknown|none`); `launcher_alive`/`worker_alive` stay `true|false|null` (null = none or unknown), so `pm-supervisor.ps1` is unchanged. `send` and `start` (reused retired name) refuse an `unknown` PID with one line naming the PID, the check (`Get-Process -Id` / `ps -p`) and the remedy `send --pid-checked` or `retire --name <w> --force`; `retire` refuses it without `--force`. `--force` never overrides an `alive` process.
+- Kill: `kill_tree(pid, created)` acts only when `process_state(...) == alive` and returns whether it killed; `run_turn` stops its child through `stop_worker`, which falls back to `Popen.kill()` (the handle keeps that PID ours) when no creation time could be read. The check and the kill are not atomic (microseconds).
+
+| Value | Class | Where | Override test | Refusal test |
+|---|---|---|---|---|
+| `PROCESS_TIME_TOLERANCE_SECONDS` = 2.0 | safety-bound: an identity-integrity limit, not a deployment choice (it absorbs the 1 s granularity of Linux `btime` and tick rounding; a larger value only weakens the reuse check), so no profile value | `cli_worker.py` | `test_the_same_pid_and_creation_time_is_ours_within_the_tolerance`, `test_property_alive_exactly_when_...` (both sides of the bound) | n/a (constant) |
+| `WINDOWS_EPOCH_OFFSET_100NS`, `STILL_ACTIVE`, `0x1000` access mask, `/proc` layout | protocol-bound | `cli_worker.py` | `test_filetime_conversion_...`, `test_linux_stat_parsing_...` | `test_linux_stat_parsing_treats_a_zombie_as_exited_and_refuses_damage` |
+| `launcher_created`/`worker_created`, `--pid-checked` | registry names, operator override | registry, CLI | `test_send_refuses_an_unverifiable_pid_...` | same test (refusal without the flag) |
+
+Tests (`test_cli_worker_identity.py`, 27, plus 9 changed fixtures in `test_cli_worker_live.py` that now record creation times): reused PID with another creation time is not alive and survives `kill_tree` (a real sleeping child is checked afterwards), same PID and time alive, boundary property (hypothesis), damaged time `unknown`, legacy launcher/worker fallback, `status` text and JSON, `send`/`retire`/`start` refusals and `--pid-checked`/`--force`, reused PID resumes without touching the stranger, Linux `stat` fixture (comm with spaces and parentheses, zombie, damage), procfs tree fixture, no-procfs fallback, FILETIME conversion, `run_turn` records `worker_created` and kills only that identity.
+
+Checks: `test_cli_worker.py test_cli_worker_live.py test_cli_worker_identity.py test_guard_settings.py test_push_guard.py` through `test_slot.py`: **256 passed**. Mutants (copied tree, identity file only, `-x`): ignore recorded time, tolerance x5000, kill on `unknown`, legacy launcher inverted, legacy worker inverted, wrong `stat` field, `partition` instead of `rpartition`, `send` skips the unknown refusal: **8 of 8 killed** (unmutated copy: 27 passed). ruff format/check: clean on the changed files; mypy: clean on `cli_worker.py` and `test_cli_worker_identity.py` (the older `test_cli_worker_live.py` and `test_guard_settings.py` keep their pre-existing strict-mode findings). The live Linux `/proc` read is `not_run` on this Windows host (fixtures only; Ubuntu CI).
+
+Residual risks: (1) `RegistryLock` still judges its owner by PID alone (`pid_alive`), so a stale lock file whose owner PID was reused would not be broken after a reboot (it blocks the registry and kills nothing; remove the lock file by hand); the lock token has no creation time. (2) `hooks/pm_invariants.py` rule (b) uses its own PID-only `pid_alive` for `launcher_pid`, so a reused PID there hides a dead launcher (fails silent). (3) A legacy launcher entry across a DST fall-back hour can be judged `gone` (naive local `last_used`); new entries use epoch times. (4) A reused PID created within 2 s of the original's creation would match (the original would have to die that fast). (5) On macOS identity is unavailable, so every recorded PID is `unknown`.

@@ -60,6 +60,16 @@ HEAD_MOVERS = {
     *("commit", "merge", "pull", "rebase", "reset", "cherry-pick"),
     *("am", "revert", "checkout", "switch"),
 }  # git subcommands that can move HEAD (detection coverage, safety-bound)
+HEAD_MOVING_FLAGS = {
+    *("-b", "-B", "--orphan", "-d", "--detach", "--hard", "--soft"),
+    *("--mixed", "--keep", "--merge"),
+}  # options that make `checkout`/`reset` move HEAD even beside `--`
+PUSH_VALUE_OPTIONS = (
+    "--push-option",
+    "--receive-pack",
+    "--exec",
+    "--repo",
+)  # git-push(1) options taking a value
 COMMIT_ID = re.compile(
     r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
 )  # protocol-bound: SHA-1 or SHA-256 object id
@@ -717,19 +727,36 @@ def _git_call(cmd: st.Cmd) -> tuple[list[str], str, list[str], bool] | None:
 
 
 def _push_dry_run(args: list[str]) -> bool:
+    skip = False  # the previous option takes this word as its value
     for a in args:
+        if skip:
+            skip = False
+            continue
         if a == "--":
             break
         if a.startswith("--"):
             if _long_prefix(a, "--dry-run", 4):
                 return True
+            skip = "=" not in a and any(_long_prefix(a, full, 4) for full in PUSH_VALUE_OPTIONS)
         elif a.startswith("-") and len(a) > 1:
-            for ch in a[1:]:
+            for k, ch in enumerate(a[1:], 1):
                 if ch == "n":
                     return True
                 if ch == "o":
-                    break  # `-o <option>` takes the rest of the cluster
+                    skip = (
+                        k == len(a) - 1
+                    )  # `-o <option>`: the value is the next word, or the rest of the cluster
+                    break
     return False
+
+
+def _moves_head(sub: str, rest: list[str]) -> bool:
+    """Whether this git call can move HEAD. Path-only `checkout`/`reset` (`-- <paths>`) restore files only."""
+    if sub not in HEAD_MOVERS:
+        return False
+    if sub in ("checkout", "reset") and "--" in rest:
+        return any(a in HEAD_MOVING_FLAGS for a in rest[: rest.index("--")])
+    return True
 
 
 def _head_sha(repo: Path, timeout: int) -> str | None:
@@ -770,7 +797,7 @@ def _push_reasons(ctx: Context) -> list[str]:
             if parsed is None:
                 continue
             c_dirs, sub, rest, redirected = parsed
-            if sub in HEAD_MOVERS:
+            if _moves_head(sub, rest):
                 moved = moved or f"git {sub}"
                 continue
             if sub != "push" or redirected or _push_dry_run(rest):
@@ -787,10 +814,18 @@ def _push_reasons(ctx: Context) -> list[str]:
             if dirs is None:
                 continue  # a run-time directory: the repository is not provable
             heads = [h for h in (_head_sha(d, ctx.cfg["git_timeout_seconds"]) for d in dirs) if h]
-            # The parser keeps every `cd` as an extra candidate directory: block only when none has a marker.
-            if heads and not any((markers / h).is_file() for h in heads):
+            # The parser does not keep `cd` scoping (`cd X && ...`, `(cd X; ...)`, `Set-Location X`, `pushd X`): the
+            # start directory stays a candidate next to every target. Any of them may be the pushing repository, so
+            # each one with a HEAD needs its marker; a marked start directory must not vouch for a `cd` target.
+            unmarked = list(dict.fromkeys(h for h in heads if not (markers / h).is_file()))
+            for sha in unmarked:
+                hint = (
+                    " (after a directory change, push with `git -C <dir> push`)"
+                    if ctx.writes().cwd_changes
+                    else ""
+                )
                 reasons.append(
-                    f"the pre-push marker {markers / heads[-1]} for HEAD {heads[-1]} is missing"
+                    f"the pre-push marker {markers / sha} for HEAD {sha} is missing{hint}"
                 )
     return list(dict.fromkeys(reasons))
 

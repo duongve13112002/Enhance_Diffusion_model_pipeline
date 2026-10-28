@@ -20,6 +20,7 @@ import contextlib
 import datetime as dt
 import importlib.util
 import json
+import math
 import os
 import re
 import signal
@@ -27,7 +28,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -417,13 +418,195 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def kill_tree(pid: int) -> None:
-    """Kill the process tree of a worker process this launcher started (by PID, never by name)."""
+# Process identity. A PID alone is not an identity: after a reboot or a long run the OS hands the number of a dead
+# worker to an unrelated program, and acting on it (refusing `send` forever, or worse, killing it) is wrong. A
+# recorded process counts as ours only if a process with that PID exists AND its creation time equals the one
+# recorded beside the PID (`launcher_created`, `worker_created`). The tolerance absorbs the one-second granularity of
+# Linux `btime` and clock-tick rounding; it is a safety-bound identity limit (a reused PID must also have been created
+# within it of the original, i.e. the original must have died that fast), not a deployment choice.
+PROCESS_TIME_TOLERANCE_SECONDS = 2.0
+ALIVE, GONE, UNKNOWN, NO_PID = "alive", "gone", "unknown", "none"
+WINDOWS_EPOCH_OFFSET_100NS = 116_444_736_000_000_000  # 1601-01-01 to 1970-01-01 in FILETIME ticks
+STILL_ACTIVE = 259
+PROCESS_KEYS = ("launcher_pid", "launcher_created", "worker_pid", "worker_created")
+
+
+class IdentityUnavailable(Exception):  # noqa: N818 (a condition the caller maps to UNKNOWN, not an error)
+    """The process exists but its creation time cannot be read (or this platform offers none)."""
+
+
+def filetime_to_epoch(ticks: int) -> float:
+    return (ticks - WINDOWS_EPOCH_OFFSET_100NS) / 1e7
+
+
+def parse_stat_start(stat_text: str, btime: int, ticks_per_second: int) -> float | None:
+    """Creation time (epoch seconds) from the text of `/proc/<pid>/stat`; None for a zombie (it has exited).
+
+    `comm` (field 2) may contain spaces and parentheses, so fields are counted after the LAST `)`. Field 22
+    (`starttime`, clock ticks since boot) is then index 19 of the remainder, whose first item is field 3 (`state`).
+    """
+    rest = stat_text.rpartition(")")[2].split()
+    if len(rest) < 20 or ticks_per_second <= 0:
+        raise IdentityUnavailable("unparsable /proc stat text")
+    if rest[0] in ("Z", "X"):
+        return None
+    try:
+        return btime + int(rest[19]) / ticks_per_second
+    except ValueError:
+        raise IdentityUnavailable("unparsable /proc starttime") from None
+
+
+def posix_process_start(pid: int, proc: Path = Path("/proc")) -> float | None:
+    if not (proc / "stat").is_file():  # no procfs (macOS): existence is knowable, identity is not
+        if pid_alive(pid):
+            raise IdentityUnavailable("no /proc on this platform")
+        return None
+    try:
+        text = (proc / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
+    except (FileNotFoundError, ProcessLookupError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise IdentityUnavailable(str(exc)) from exc
+    btime = None
+    for line in (proc / "stat").read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "btime" and parts[1].isdigit():
+            btime = int(parts[1])
+    if btime is None:
+        raise IdentityUnavailable("no btime in /proc/stat")
+    ticks = os.sysconf("SC_CLK_TCK")  # type: ignore[attr-defined, unused-ignore]  # POSIX only
+    return parse_stat_start(text, btime, ticks)
+
+
+def windows_process_start(pid: int) -> float | None:
+    import ctypes
+    from ctypes import wintypes
+
+    if pid >= 2**32:
+        return None
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None  # absent, or not ours to open (a process of this user always opens): never ours
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            raise IdentityUnavailable("GetExitCodeProcess failed")
+        if code.value != STILL_ACTIVE:
+            return None
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            raise IdentityUnavailable("GetProcessTimes failed")
+    finally:
+        kernel32.CloseHandle(handle)
+    return filetime_to_epoch((created.dwHighDateTime << 32) | created.dwLowDateTime)
+
+
+def process_start(pid: int) -> float | None:
+    """Creation time (epoch seconds) of the RUNNING process with this PID; None when none runs. Raises
+    IdentityUnavailable when it runs but its creation time cannot be read."""
+    return windows_process_start(pid) if sys.platform == "win32" else posix_process_start(pid)
+
+
+def own_start(pid: int) -> float | None:
+    """Creation time to record beside a PID this program just obtained; None when unreadable (the entry is then
+    judged as a legacy one)."""
+    try:
+        return process_start(pid)
+    except IdentityUnavailable:
+        return None
+
+
+def as_time(value: object) -> float | None:
+    """A recorded epoch time, or None when damaged (bool, text, NaN, non-positive)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value > 0 else None
+
+
+def process_state(
+    pid: int, recorded: float | None, legacy: Callable[[float], str] | None = None
+) -> str:
+    """ALIVE only for a running process whose creation time equals `recorded` (within the tolerance); GONE for no
+    process or another one (a reused PID); UNKNOWN when identity cannot be established. Without a recorded time
+    (entries written before this check) `legacy` judges the creation time against the entry's own turn start."""
+    try:
+        started = process_start(pid)
+    except IdentityUnavailable:
+        return UNKNOWN
+    if started is None:
+        return GONE
+    if recorded is not None:
+        return ALIVE if abs(started - recorded) <= PROCESS_TIME_TOLERANCE_SECONDS else GONE
+    return legacy(started) if legacy is not None else UNKNOWN
+
+
+def turn_start_epoch(entry: dict[str, Any]) -> float | None:
+    """When the current turn began: `last_used`, written in the same registry update that records `launcher_pid`."""
+    try:
+        return dt.datetime.fromisoformat(str(entry["last_used"])).timestamp()
+    except (KeyError, ValueError, OverflowError, OSError):
+        return None
+
+
+def entry_process_state(entry: dict[str, Any], role: str) -> tuple[int | None, str]:
+    """(pid, state) of the `launcher` or `worker` process recorded in a registry entry.
+
+    Legacy entries (a PID with no `<role>_created`) are judged against the turn start, `last_used`:
+    - launcher: it wrote `last_used` after it started, so a live process created later than that cannot be it (GONE);
+      one created earlier must have been alive at that moment, and PIDs are unique among live processes, so it is it
+      (ALIVE; this only makes `send`/`retire` refuse, nothing ever kills it).
+    - worker: it was started after `last_used`, so a process created before that cannot be it (GONE); a later one
+      cannot be told apart from a reused PID (UNKNOWN).
+    No readable `last_used` leaves a legacy entry UNKNOWN, as does a recorded time that is damaged.
+    """
+    pid = as_pid(entry.get(f"{role}_pid"))
+    if pid is None:
+        return None, NO_PID
+    recorded = entry.get(f"{role}_created")
+    if recorded is not None and as_time(recorded) is None:
+        return pid, UNKNOWN
+    turn = turn_start_epoch(entry)
+    legacy: Callable[[float], str] | None = None
+    if turn is not None:
+        slack = PROCESS_TIME_TOLERANCE_SECONDS
+        if role == "launcher":
+            legacy = lambda started: ALIVE if started <= turn + slack else GONE  # noqa: E731
+        else:
+            legacy = lambda started: GONE if started < turn - slack else UNKNOWN  # noqa: E731
+    return pid, process_state(pid, as_time(recorded), legacy)
+
+
+def kill_tree(pid: int, created: float | None) -> bool:
+    """Kill the process tree of a worker process this launcher started (by PID, never by name), but only while the
+    process with that PID still has the creation time recorded for it. Anything else is not ours and is left alone.
+    Returns whether a kill was issued. The check and the kill are not atomic; the window is microseconds."""
+    if created is None or process_state(pid, created) != ALIVE:
+        return False
     if sys.platform == "win32":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
     else:
         with contextlib.suppress(OSError):
             os.killpg(pid, signal.SIGKILL)
+    return True
+
+
+def stop_worker(proc: subprocess.Popen[Any], created: float | None) -> None:
+    """Stop the `claude` child of this turn: its whole tree when its identity was recorded, else only the child
+    itself through the Popen handle (which keeps the PID ours), never a bare PID."""
+    if not kill_tree(proc.pid, created) and proc.poll() is None:
+        proc.kill()
 
 
 class RegistryLock:
@@ -685,12 +868,25 @@ def purge_transcript(session_id: str, projects: Path | None = None) -> list[Path
 def live_processes(entry: dict[str, Any]) -> list[str]:
     """Recorded processes of a worker entry that still run: its launcher and its `claude` child (which outlives a
     launcher that was killed without its process tree)."""
-    alive = []
-    for key in ("launcher_pid", "worker_pid"):
-        pid = as_pid(entry.get(key))
-        if pid is not None and pid_alive(pid):
-            alive.append(f"{key} {pid}")
-    return alive
+    return recorded_processes(entry, ALIVE)
+
+
+def recorded_processes(entry: dict[str, Any], state: str) -> list[str]:
+    found = []
+    for role in ("launcher", "worker"):
+        pid, got = entry_process_state(entry, role)
+        if pid is not None and got == state:
+            found.append(f"{role}_pid {pid}")
+    return found
+
+
+def unverifiable_message(name: str, found: list[str]) -> str:
+    """The refusal for recorded PIDs that cannot be matched to a process (legacy entry, PID possibly reused)."""
+    return (
+        f"worker {name}: {', '.join(found)} was recorded without a creation time, so it cannot be told from a reused "
+        f"PID; check that it is not the worker (Get-Process -Id <pid> / ps -p <pid>), then rerun `send` with "
+        f"--pid-checked or run `retire --name {name} --force`"
+    )
 
 
 def next_log_number(job_dir: Path, turns: int) -> int:
@@ -746,7 +942,7 @@ def update_entry(
 
 
 def mark_error(name: str, status: str, session_id: str) -> None:
-    update_entry(name, session_id, {"status": status}, drop=("launcher_pid", "worker_pid"))
+    update_entry(name, session_id, {"status": status}, drop=PROCESS_KEYS)
 
 
 def status_rows(include_retired: bool) -> list[dict[str, Any]]:
@@ -770,12 +966,13 @@ def status_rows(include_retired: bool) -> list[dict[str, Any]]:
             "last_used": w.get("last_used"),
         }
         if w.get("status") == "busy":
-            pid = as_pid(w.get("launcher_pid"))
-            row["launcher_pid"] = pid
-            row["launcher_alive"] = pid_alive(pid) if pid else None
-            child = as_pid(w.get("worker_pid"))
-            row["worker_pid"] = child
-            row["worker_alive"] = pid_alive(child) if child else None
+            # `*_alive` is True/False only when the identity is proven either way; None is "no PID" or "unknown"
+            # (see `*_state`, which tells them apart).
+            for role in ("launcher", "worker"):
+                pid, state = entry_process_state(w, role)
+                row[f"{role}_pid"] = pid
+                row[f"{role}_state"] = state
+                row[f"{role}_alive"] = {ALIVE: True, GONE: False}.get(state)
             row["current_log"] = w.get("current_log")
             if w.get("current_log"):
                 row.update(live_log(JOBS / name / w["current_log"]))
@@ -794,10 +991,10 @@ def format_row(row: dict[str, Any]) -> str:
     if row["status"] == "busy":
         if row.get("live_context_tokens") is not None:
             context = f"{row['live_context_tokens']}(live)"
-        alive = {True: "alive", False: "DEAD", None: "unknown"}[row.get("launcher_alive")]
-        live = f" launcher={alive}"
-        if row.get("worker_alive") is not None:
-            live += f" worker={'alive' if row['worker_alive'] else 'DEAD'}"
+        names = {ALIVE: "alive", GONE: "DEAD", UNKNOWN: "unknown", NO_PID: "unknown"}
+        live = f" launcher={names[row.get('launcher_state', NO_PID)]}"
+        if row.get("worker_state", NO_PID) != NO_PID:
+            live += f" worker={names[row['worker_state']]}"
         if "log" in row:
             live = (
                 f" log={row['log']} {row['log_bytes'] // 1024}KB "
@@ -838,17 +1035,21 @@ def run_turn(
                 start_new_session=os.name != "nt",
             )
             # `send` must refuse while this child runs even if this launcher is killed without its tree.
-            update_entry(name, worker["session_id"], {"worker_pid": proc.pid})
+            created = own_start(proc.pid)
+            recorded: dict[str, Any] = {"worker_pid": proc.pid}
+            if created is not None:
+                recorded["worker_created"] = created
+            update_entry(name, worker["session_id"], recorded)
             try:
                 rc = proc.wait(timeout=timeout_minutes * 60)
             except subprocess.TimeoutExpired:
-                kill_tree(
-                    proc.pid
-                )  # only this worker's own process tree, by the PID this launcher started
+                stop_worker(
+                    proc, created
+                )  # only this worker's own process, verified by creation time
                 rc = -9
             except BaseException:
-                kill_tree(
-                    proc.pid
+                stop_worker(
+                    proc, created
                 )  # interrupted launcher: never leave the worker running unsupervised
                 raise
     except BaseException as exc:
@@ -887,8 +1088,8 @@ def run_turn(
             # Resume cache check: the first call should read about the previous context.
             w["last_resume_cache"] = f"read {first_read} of {w['context_tokens']}"
             print(f"resume cache: first call read {first_read} of previous {w['context_tokens']}")
-        w.pop("launcher_pid", None)
-        w.pop("worker_pid", None)
+        for key in PROCESS_KEYS:
+            w.pop(key, None)
         w.pop("current_log", None)
         w.update(
             turns=turn,
@@ -1028,6 +1229,11 @@ def main() -> int:
     m.add_argument("--effort", choices=EFFORTS)
     m.add_argument("--label", default="")
     m.add_argument("--timeout-minutes", type=int, default=300)
+    m.add_argument(
+        "--pid-checked",
+        action="store_true",
+        help="resume although a recorded PID has no creation time: you verified it is not the worker",
+    )
     n = sub.add_parser(
         "notify",
         help="queue a PM message for a busy worker; its PostToolUse hook delivers it at the next tool call",
@@ -1046,7 +1252,8 @@ def main() -> int:
     r.add_argument(
         "--force",
         action="store_true",
-        help="retire a busy entry that recorded no PID (cannot be judged); never overrides a running process",
+        help="retire a busy entry that recorded no PID or only a PID that cannot be matched to a process "
+        "(cannot be judged); never overrides a process proven to be the worker's",
     )
     r.add_argument(
         "--purge-transcript",
@@ -1088,8 +1295,11 @@ def main() -> int:
                     f"worker {a.name} is busy and recorded no PID, so it cannot be judged; use --force once you "
                     "verified that nothing runs"
                 )
+            unverified = recorded_processes(entry, UNKNOWN)
+            if unverified and not a.force:
+                raise SystemExit(unverifiable_message(a.name, unverified))
             entry["status"] = "retired"
-            for key in ("launcher_pid", "worker_pid", "current_log"):
+            for key in (*PROCESS_KEYS, "current_log"):
                 entry.pop(key, None)
             save(data)
             if a.purge_transcript:
@@ -1114,6 +1324,9 @@ def main() -> int:
                         f"a process of the retired worker {a.name} still runs ({', '.join(running)}): "
                         "the name cannot be reused until it ends"
                     )
+                unverified = recorded_processes(old, UNKNOWN)
+                if unverified:
+                    raise SystemExit(unverifiable_message(a.name, unverified))
             cwd = Path(a.cwd).resolve()
             if not cwd.is_relative_to(ROOT):
                 raise SystemExit("cwd must be inside the project root")
@@ -1162,6 +1375,9 @@ def main() -> int:
                 raise SystemExit(
                     f"worker {a.name} is not available: {', '.join(running)} still runs"
                 )
+            unverified = recorded_processes(w, UNKNOWN)
+            if unverified and not a.pid_checked:
+                raise SystemExit(unverifiable_message(a.name, unverified))
             if w["status"] == "busy":
                 pid = as_pid(w.get("launcher_pid"))
                 if not pid:
@@ -1184,6 +1400,10 @@ def main() -> int:
                     )
         w = data[a.name]
         log_number = next_log_number(JOBS / a.name, w.get("turns", 0))
+        for key in (
+            PROCESS_KEYS
+        ):  # none of the previous turn's processes runs (checked above): drop stale identities
+            w.pop(key, None)
         w.update(
             status="busy",
             label=a.label or w.get("label", ""),
@@ -1191,6 +1411,9 @@ def main() -> int:
             launcher_pid=os.getpid(),
             current_log=f"{log_number:03d}.jsonl",
         )
+        launcher_created = own_start(os.getpid())
+        if launcher_created is not None:
+            w["launcher_created"] = launcher_created
         save(data)
     return run_turn(
         a.name,

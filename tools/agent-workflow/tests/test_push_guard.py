@@ -120,13 +120,7 @@ def test_powershell_spellings(proj: Path) -> None:
     assert verdict(proj, "& git.exe push origin main", tool="PowerShell")[0] == "A"
 
 
-def test_c_dir_selects_the_pushing_repository(proj: Path, tmp_path: Path) -> None:
-    other = tmp_path / "other"
-    other.mkdir()
-    git(other, "init", "-q", "-b", "main")
-    (other / "o.txt").write_text("o\n", encoding="utf-8")
-    git(other, "add", "o.txt")
-    git(other, "commit", "-q", "-m", "o")
+def test_c_dir_selects_the_pushing_repository(proj: Path, other: Path, tmp_path: Path) -> None:
     mark(proj, head(proj))  # the project's HEAD is marked, the other repository's is not
     here = tmp_path
     assert verdict(proj, f"git -C {other.as_posix()} push", cwd=here)[0] == "B"
@@ -134,24 +128,173 @@ def test_c_dir_selects_the_pushing_repository(proj: Path, tmp_path: Path) -> Non
     assert verdict(proj, "git -C ../proj push", cwd=other)[0] == "A"
     assert verdict(proj, "git -C ../other push", cwd=proj)[0] == "B"
     assert verdict(proj, "git -C .. -C proj push", cwd=other)[0] == "A"
-    assert (
-        verdict(proj, f"cd {other.as_posix()} && git push", cwd=proj)[0] == "A"
-    )  # a `cd` adds candidates
 
 
-def test_cd_to_unmarked_repo_alone_is_blocked(proj: Path, tmp_path: Path) -> None:
-    other = tmp_path / "other"
-    other.mkdir()
-    git(other, "init", "-q", "-b", "main")
-    (other / "o.txt").write_text("o\n", encoding="utf-8")
-    git(other, "add", "o.txt")
-    git(other, "commit", "-q", "-m", "o")
+@pytest.fixture
+def other(tmp_path: Path) -> Path:
+    """A second repository next to `proj` whose HEAD is never marked unless a test marks it."""
+    repo = tmp_path / "other"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "o.txt").write_text("o\n", encoding="utf-8")
+    git(repo, "add", "o.txt")
+    git(repo, "commit", "-q", "-m", "o")
+    return repo
+
+
+def test_git_c_into_the_unmarked_repo_from_its_own_directory_is_blocked(
+    proj: Path, other: Path
+) -> None:
     assert verdict(proj, f"git -C {other.as_posix()} push", cwd=other)[0] == "B"
+
+
+# Directory-changing forms. The start directory is the marked project; the target is an unmarked repository.
+CD_BASH = [
+    "cd {d} && git push",
+    "cd {d}; git push origin main",
+    "(cd {d} && git push)",
+    "{{ cd {d} && git push; }}",
+    "cd {d}\ngit push",
+    "chdir {d} && git push",
+    "pushd {d} && git push",
+    "true && cd {d} && git status && git push",
+    "cd '{d}' && git push",
+]
+CD_PS = [
+    "Set-Location {d}; git push",
+    "Set-Location -Path {d}; git push",
+    "sl {d}; git push",
+    "cd {d}; git push",
+    "Push-Location {d}; git push",
+    "pushd {d}; git push",
+    "Set-Location {d} && git push",
+    "& {{ Set-Location {d}; git push }}",
+]
+
+
+@pytest.mark.parametrize("form", CD_BASH)
+def test_cd_into_an_unmarked_repo_is_blocked_although_the_start_repo_is_marked(
+    proj: Path, other: Path, form: str
+) -> None:
+    mark(proj, head(proj))
+    got, messages = verdict(proj, form.format(d=other.as_posix()), cwd=proj)
+    assert got == "B", messages
+    assert head(other) in "\n".join(messages)
+    assert "git -C <dir> push" in "\n".join(messages)
+
+
+@pytest.mark.parametrize("form", CD_PS)
+def test_powershell_directory_change_into_an_unmarked_repo_is_blocked(
+    proj: Path, other: Path, form: str
+) -> None:
+    mark(proj, head(proj))
+    got, messages = verdict(proj, form.format(d=str(other)), tool="PowerShell", cwd=proj)
+    assert got == "B", messages
+    assert head(other) in "\n".join(messages)
+
+
+@pytest.mark.parametrize("form", ["cd {d} && git push", "Set-Location {d}; git push"])
+def test_cd_with_every_candidate_marked_passes(proj: Path, other: Path, form: str) -> None:
+    mark(proj, head(proj))
+    mark(proj, head(other))
+    tool = "PowerShell" if form.startswith("Set-") else "Bash"
+    assert verdict(proj, form.format(d=other.as_posix()), tool=tool, cwd=proj)[0] == "A"
+
+
+def test_cd_from_an_unmarked_start_repo_into_a_marked_one_is_blocked(
+    proj: Path, other: Path
+) -> None:
+    mark(
+        proj, head(other)
+    )  # only the cd target is marked; the start repository is the one that lacks it
+    got, messages = verdict(proj, f"cd {other.as_posix()} && git push", cwd=proj)
+    assert got == "B"
+    assert head(proj) in "\n".join(messages)
+
+
+def test_cd_inside_the_same_repository_needs_one_marker(proj: Path) -> None:
+    (proj / "sub").mkdir()
+    assert verdict(proj, "cd sub && git push")[0] == "B"
+    mark(proj, head(proj))
+    assert verdict(proj, "cd sub && git push")[0] == "A"
+
+
+def test_absolute_git_c_after_a_cd_ignores_the_start_directory(proj: Path, other: Path) -> None:
+    mark(proj, head(other))
+    assert (
+        verdict(proj, f"cd {proj.as_posix()} && git -C {other.as_posix()} push", cwd=proj)[0] == "A"
+    )
+
+
+def test_message_without_a_directory_change_has_no_cd_hint(proj: Path) -> None:
+    _got, messages = verdict(proj, "git push")
+    assert "git -C <dir> push" not in "\n".join(messages)
 
 
 def test_dry_run_passes(proj: Path) -> None:
     for command in ("git push --dry-run", "git push -n origin main", "git push --dry origin"):
         assert verdict(proj, command)[0] == "A", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push -o -n origin",
+        "git push --push-option -n origin",
+        "git push --push-option=-n origin",
+        "git push -uo -n origin",
+        "git push -o--dry-run origin",
+        "git push --receive-pack --dry-run origin",
+        "git push --repo --dry-run",
+        "git push --exec -n origin",
+    ],
+)
+def test_a_dry_run_look_alike_option_value_is_not_a_dry_run(proj: Path, command: str) -> None:
+    assert verdict(proj, command)[0] == "B", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push -o ci.skip -n origin",
+        "git push --push-option x --dry-run",
+        "git push -uo x -n origin",
+    ],
+)
+def test_a_real_dry_run_after_an_option_value_passes(proj: Path, command: str) -> None:
+    assert verdict(proj, command)[0] == "A", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git checkout -- a.txt && git push",
+        "git checkout HEAD -- a.txt && git push",
+        "git reset -- a.txt && git push",
+        "git reset HEAD -- a.txt; git push",
+    ],
+)
+def test_path_only_checkout_and_reset_do_not_move_head(proj: Path, command: str) -> None:
+    mark(proj, head(proj))
+    assert verdict(proj, command)[0] == "A", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git checkout main && git push",
+        "git checkout -b x -- && git push",
+        "git reset --hard HEAD~1 && git push",
+        "git reset --soft HEAD~1 -- && git push",
+        "git checkout --detach -- && git push",
+        "git switch main && git push",
+    ],
+)
+def test_head_moving_checkout_and_reset_still_block(proj: Path, command: str) -> None:
+    mark(proj, head(proj))
+    got, messages = verdict(proj, command)
+    assert got == "B", command
+    assert "moves HEAD" in "\n".join(messages)
 
 
 def test_commit_and_push_in_one_command_is_blocked_even_with_the_old_marker(proj: Path) -> None:
