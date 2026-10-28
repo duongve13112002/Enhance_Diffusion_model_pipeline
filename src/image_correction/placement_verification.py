@@ -297,9 +297,10 @@ def judge_placement_verification(
     )
 
 
-# Ledger kinds that carry the requested number and the requested place or relation of an ADD
-# (``audit_plan.RequirementKind``); the stored plan may never mark one not applicable.
-_CLAUSE_KINDS: Final = frozenset({"count", "relation"})
+# The statuses a stored plan requirement may carry under the gate (``audit_plan.RequirementStatus``
+# without ``not_applicable``). The status is the placing model's own answer, so it can never
+# remove a requirement from the independent check: anything else makes the plan unbound.
+_PLAN_STATUSES: Final = frozenset({"satisfied", "violated", "unverifiable"})
 
 
 def check_facts(
@@ -313,18 +314,18 @@ def check_facts(
     """The gate decision and report statuses as plain facts, or ``None`` on any malformed input.
 
     ``stored_requirements`` and ``stored_edits`` are the dicts of the stored, hash-bound plan;
-    a requirement whose status is ``not_applicable`` there needs no check. ``ledger_kinds`` maps
-    each ledger requirement id to its kind, so the required set comes from stored evidence (the
-    ledger and the placement plan, every object kind) and never from the prompt text.
+    a requirement the placer marked ``not_applicable`` is not exempt: the plan is then unbound
+    (fail closed, no source other than the placer can show a requirement inapplicable). The
+    required set is every id of the plan, which must equal the ids of ``ledger_kinds`` (ledger
+    id -> kind): it comes from stored evidence, every object kind, and never from the prompt or
+    from a status the placer wrote.
     """
 
     from image_correction.result_gate import FULL_PASS_REASONS, FinalResultStatus
 
     try:
         plan_ids = tuple(item["id"] for item in stored_requirements)
-        required = tuple(
-            item["id"] for item in stored_requirements if item["status"] != "not_applicable"
-        )
+        statuses = tuple(item["status"] for item in stored_requirements)
         if not all(type(key) is str for key in plan_ids):
             return None
         add_ids = {
@@ -336,9 +337,9 @@ def check_facts(
         plan_bound = (
             len(set(plan_ids)) == len(plan_ids)
             and set(plan_ids) == set(ledger_kinds)
-            and all(key in required for key, kind in ledger_kinds.items() if kind in _CLAUSE_KINDS)
+            and all(type(status) is str and status in _PLAN_STATUSES for status in statuses)
             and bool(add_ids)
-            and add_ids <= set(required)
+            and add_ids <= set(plan_ids)
         )
         return CheckFacts(
             full_pass=decision.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
@@ -350,7 +351,7 @@ def check_facts(
                 (check.requirement_id, check.status.value) for check in visual.payload.checks
             ),
             preservation=tuple(check.status.value for check in visual.payload.preservation_checks),
-            required_ids=required,
+            required_ids=plan_ids,
             plan_bound=plan_bound,
         )
     except (AttributeError, KeyError, TypeError):

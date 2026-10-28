@@ -629,6 +629,182 @@ def test_an_add_edit_of_each_kind_is_checked_when_the_plan_has_two_kinds() -> No
     )
 
 
+KINDS_OF_REQUIREMENT = (
+    "entity",
+    "attribute",
+    "count",
+    "identity",
+    "relation",
+    "event",
+    "global",
+    "negative",
+)
+
+
+@pytest.mark.parametrize("kind", KINDS_OF_REQUIREMENT)
+def test_a_requirement_of_any_kind_the_placer_marks_not_applicable_is_never_exempt(
+    kind: str,
+) -> None:
+    # F1 (QA round 1): the status is the placing model's own answer, so it cannot remove a
+    # requirement ("no plant", a second object kind, "red", ...) from the independent check.
+    plan = [{"id": "lamp", "status": "violated"}, {"id": "extra", "status": "not_applicable"}]
+    kinds = {"lamp": "entity", "extra": kind}
+    edits = [{"operation": "add", "requirement_ids": ["lamp"]}]
+    facts = _facts(
+        visual=_visual({"lamp": "satisfied", "extra": "not_applicable"}),
+        stored_requirements=plan,
+        stored_edits=edits,
+        ledger_kinds=kinds,
+    )
+    assert facts is not None and not facts.plan_bound
+    assert facts.required_ids == ("lamp", "extra")
+    assert judge(checks=facts).reasons == (pv.REASON_VERIFICATION_INCOMPLETE,)
+    # Dropped from the report as well: still refused.
+    dropped = _facts(
+        visual=_visual({"lamp": "satisfied"}),
+        stored_requirements=plan,
+        stored_edits=edits,
+        ledger_kinds=kinds,
+    )
+    assert dropped is not None and judge(checks=dropped).reasons == (
+        pv.REASON_VERIFICATION_INCOMPLETE,
+    )
+
+
+@pytest.mark.parametrize(
+    "status", ["waived", "skipped", "unsupported", "", "NOT_APPLICABLE", 3, None]
+)
+def test_a_stored_plan_status_outside_the_allowlist_is_unbound(status: Any) -> None:
+    plan = [{"id": "lamp", "status": "violated"}, {"id": "extra", "status": status}]
+    facts = _facts(
+        visual=_visual({"lamp": "satisfied", "extra": "satisfied"}),
+        stored_requirements=plan,
+        stored_edits=[{"operation": "add", "requirement_ids": ["lamp"]}],
+        ledger_kinds={"lamp": "entity", "extra": "negative"},
+    )
+    assert facts is not None and not facts.plan_bound
+    assert judge(checks=facts).reasons == (pv.REASON_VERIFICATION_INCOMPLETE,)
+
+
+def test_the_real_result_gate_passes_a_dismissed_requirement_but_the_placement_gate_does_not() -> (
+    None
+):
+    # Reachability of F1 through the real gate: with the negative marked inapplicable in the
+    # frozen registry, ``apply_result_gate`` gives the full pass although nobody checked it.
+    from test_result_gate import PRESERVATIONS, gate, visual_report
+
+    from image_correction.result_gate import apply_result_gate
+    from image_correction.verification_contracts import (
+        FrozenRequirement,
+        VerificationPayload,
+        VerificationReport,
+        VerificationValidationContext,
+    )
+
+    requirements = (
+        FrozenRequirement(requirement_id="mandatory-1", mandatory=True, applicable=False),
+        FrozenRequirement(requirement_id="optional-1", mandatory=False),
+    )
+    payload = VerificationPayload.validate_payload(
+        {
+            "schema_version": "0.5",
+            "stage": "verify",
+            "checks": [
+                {
+                    "requirement_id": "mandatory-1",
+                    "status": "not_applicable",
+                    "evidence": "Not applicable to an image.",
+                },
+                {"requirement_id": "optional-1", "status": "satisfied", "evidence": "Shown."},
+            ],
+            "preservation_checks": [
+                {"preservation_id": "preserve-1", "status": "passed", "evidence": "Kept."}
+            ],
+            "new_issues": [],
+            "uncertainties": [],
+            "recommendation": "accept",
+        },
+        context=VerificationValidationContext(
+            requirements=requirements, preservation_goals=PRESERVATIONS
+        ),
+    )
+    report = VerificationReport(payload=payload, provenance=visual_report().provenance)
+    decision = apply_result_gate(gate(report, requirements=requirements))
+    assert decision.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    plan = [
+        {"id": "mandatory-1", "status": "not_applicable"},
+        {"id": "optional-1", "status": "violated"},
+    ]
+    facts = pv.check_facts(
+        decision=decision,
+        visual=report,
+        stored_requirements=plan,
+        stored_edits=[{"operation": "add", "requirement_ids": ["optional-1"]}],
+        ledger_kinds={"mandatory-1": "negative", "optional-1": "entity"},
+    )
+    assert facts is not None and facts.full_pass and not facts.plan_bound
+    verifier = pv.verifier_facts(report.provenance)
+    assert verifier is not None
+    judgement = pv.judge_placement_verification(
+        policy=pv.PlacementVerificationPolicy(
+            "independent", (pv.ListedVerifier("gemini", "judge-model"),)
+        ),
+        placers=frozenset({("local", "planner-model")}),
+        verifier=verifier,
+        checks=facts,
+    )
+    assert judgement.reasons == (pv.REASON_VERIFICATION_INCOMPLETE,)
+
+
+PLAN_STATUS_DRAWS = (
+    "satisfied",
+    "violated",
+    "unverifiable",
+    "not_applicable",
+    "waived",
+    "skipped",
+    "unsupported",
+)
+
+
+@st.composite
+def ledgers_with_placer_statuses(draw: Any) -> dict[str, Any]:
+    size = draw(st.integers(min_value=1, max_value=6))
+    ids = [f"q{index}" for index in range(size)]
+    kinds = {key: draw(st.sampled_from(KINDS_OF_REQUIREMENT)) for key in ids}
+    plan = [{"id": key, "status": draw(st.sampled_from(PLAN_STATUS_DRAWS))} for key in ids]
+    reported = [
+        (key, draw(st.sampled_from(("satisfied", "violated", "unverifiable", "not_applicable"))))
+        for key in ids
+        if draw(st.booleans())
+    ]
+    if draw(st.booleans()) and reported:
+        reported.append(reported[0])
+    added = draw(st.lists(st.sampled_from([*ids, "zz"]), min_size=1, max_size=3, unique=True))
+    return {"kinds": kinds, "plan": plan, "reported": reported, "added": added}
+
+
+@given(ledgers_with_placer_statuses())
+def test_property_verified_means_every_ledger_id_is_satisfied_in_the_independent_report(
+    drawn: dict[str, Any],
+) -> None:
+    # F1 invariant: whatever statuses the placer wrote into the plan, a verified placement has
+    # every ledger id reported exactly once and satisfied by the independent report.
+    facts = _facts(
+        visual=_visual(drawn["reported"]),
+        stored_requirements=drawn["plan"],
+        stored_edits=[{"operation": "add", "requirement_ids": drawn["added"]}],
+        ledger_kinds=drawn["kinds"],
+    )
+    if facts is None or not judge(checks=facts).verified:
+        return
+    reported = [key for key, _ in drawn["reported"]]
+    statuses = dict(drawn["reported"])
+    for key in drawn["kinds"]:
+        assert reported.count(key) == 1
+        assert statuses[key] == "satisfied"
+
+
 def test_an_advisory_pass_is_not_the_full_pass() -> None:
     advisory = _facts(decision=_decision(reason_codes=("advisory_checks_only",)))
     assert advisory is not None and not advisory.full_pass

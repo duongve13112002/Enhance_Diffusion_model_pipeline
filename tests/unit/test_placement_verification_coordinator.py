@@ -147,14 +147,22 @@ def planning_bytes(
     return json.dumps(document).encode()
 
 
-def seed(store: Any, job: Any, led: Any, evidence: bytes, *, stopped: str = "9" * 64) -> None:
+def seed(
+    store: Any,
+    job: Any,
+    led: Any,
+    evidence: bytes,
+    *,
+    stopped: str = "9" * 64,
+    planning_digest: str | None = None,
+) -> None:
     record = AutomaticPlacementRecord(
         schema_version=AUTOMATIC_PLACEMENT_SCHEMA,
         actor_id="automatic-mode",
         job_id=job.job_id,
         job_actor_id=job.actor_id,
         request_sha256=job.request_sha256,
-        planning_evidence_sha256=hashlib.sha256(evidence).hexdigest(),
+        planning_evidence_sha256=planning_digest or hashlib.sha256(evidence).hexdigest(),
         stopped_plan_sha256=stopped,
         plan_sha256="4" * 64,
         reply_sha256="5" * 64,
@@ -382,6 +390,75 @@ async def test_a_stored_plan_that_marks_the_count_not_applicable_does_not_pass(
 
 
 @pytest.mark.asyncio
+async def test_a_requirement_the_placer_dismissed_is_refused_from_gate_to_settlement(
+    project_tmp: Path,
+) -> None:
+    # F1 end to end: the placer marks the entity not applicable in its plan; the frozen registry
+    # and the report follow, and the REAL result gate still gives the full pass. The job must end
+    # G17 completed_unverified, because nobody independent checked that requirement.
+    from test_result_gate import BLOCK_OPTIONAL_CHECKS
+
+    from image_correction.result_gate import (
+        CandidateExecutionStatus,
+        FinalResultStatus,
+        ResultGateInput,
+        apply_result_gate,
+    )
+
+    def dismiss(result: Any) -> Any:
+        visual = result.visual_report
+        status = type(visual.payload.checks[0].status).NOT_APPLICABLE
+        checks = tuple(
+            item.model_copy(update={"status": status}) if item.requirement_id == "q0" else item
+            for item in visual.payload.checks
+        )
+        report = visual.model_copy(
+            update={"payload": visual.payload.model_copy(update={"checks": checks})}
+        )
+        registries = result.frozen_registries
+        registries = registries.model_copy(
+            update={
+                "requirements": tuple(
+                    item.model_copy(update={"applicable": False})
+                    if item.requirement_id == "q0"
+                    else item
+                    for item in registries.requirements
+                )
+            }
+        )
+        decision = apply_result_gate(
+            ResultGateInput(
+                execution_status=CandidateExecutionStatus.READY,
+                requirements=registries.requirements,
+                preservation_goals=registries.preservation_goals,
+                preservation_mode="semantic",
+                optional_policy=BLOCK_OPTIONAL_CHECKS,
+                technical_report=result.technical_report,
+                visual_report=report,
+            )
+        )
+        assert decision.status is FinalResultStatus.PASSED_AUTOMATED_CHECKS
+        return result.model_copy(
+            update={
+                "visual_report": report,
+                "frozen_registries": registries,
+                "final_decision": decision,
+            }
+        )
+
+    def mark_entity_not_applicable(plan: dict[str, Any]) -> None:
+        plan["requirements"][0]["status"] = "not_applicable"
+
+    store, final = await run(
+        project_tmp,
+        "p502-dismissed",
+        mutate_result=dismiss,
+        plan_changes=mark_entity_not_applicable,
+    )
+    assert_refused(store, final, pv.REASON_VERIFICATION_INCOMPLETE)
+
+
+@pytest.mark.asyncio
 async def test_a_report_that_omits_a_requirement_does_not_pass(project_tmp: Path) -> None:
     def drop_entity(result: Any) -> Any:
         visual = result.visual_report
@@ -516,6 +593,18 @@ def test_a_missing_duplicated_or_inconsistent_answerer_set_is_unbound(
     led = ledger()
     store, job, _ = stored(project_tmp, "p502-bad-set", planning_bytes(led, answerers=answerers))
     assert read(store, job) is None
+
+
+def test_a_record_naming_another_planning_evidence_digest_is_unbound(project_tmp: Path) -> None:
+    # F2: the artifact digests are intact, but the stored record binds other planning bytes.
+    led = ledger()
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "p502-digest", SERVICE, candidate_review_mode="automatic")
+    seed(store, job, led, planning_bytes(led), planning_digest="a" * 64)
+    assert read(store, job) is None
+    good = queue_candidate(store, "p502-digest-ok", SERVICE, candidate_review_mode="automatic")
+    seed(store, good, led, planning_bytes(led))
+    assert read(store, good) is not None
 
 
 def test_planning_evidence_not_bound_to_the_record_is_unbound(project_tmp: Path) -> None:

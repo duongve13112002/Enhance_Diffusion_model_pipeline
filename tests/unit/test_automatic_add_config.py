@@ -476,3 +476,48 @@ def test_every_committed_profile_with_automatic_add_lists_its_post_edit_verifier
         assert declared["pass_policy"] in ("unverified", "independent"), path
         assert bool(declared["verifiers"]) == (declared["pass_policy"] == "independent"), path
     assert len(swept) >= len(PROFILES)
+
+
+@pytest.mark.parametrize("path", PROFILES)
+def test_a_verification_block_outside_the_verifier_list_fails_closed_with_a_named_reason(
+    path: str,
+) -> None:
+    # F3 (QA round 1, PL-6/PL-18 refusal kept): no load-time relation between ``verification``
+    # and the list; the mismatch ends G17 at run time with one closed reason, never a pass.
+    from image_correction import placement_verification as pv
+    from image_correction.candidate_coordinator import _placement_verification_policy
+
+    loaded = RuntimeSettings.model_validate(payload(path))
+    declared = loaded.correction.review.automatic_add  # type: ignore[union-attr]
+    verification = loaded.verification
+    if declared is None or verification is None or loaded.vlm is None:
+        pytest.skip("profile has no automatic ADD block, verification block or planner role")
+    policy = _placement_verification_policy(declared)
+    planner = ("local", loaded.vlm.descriptor("planner").model_id)
+    verifier = (verification.provider_id, verification.model_id)
+    assert verifier not in {(item.provider_id, item.model_id) for item in policy.verifiers}
+    same = pv.normalized_model_id(verifier[1]) == pv.normalized_model_id(planner[1])
+    facts = pv.VerifierFacts(
+        planner=planner,
+        verifier=verifier,
+        members=(verifier,),
+        relation="same_model" if same else "same_provider_different_model",
+        independent=not same,
+        live=True,
+        candidate_sha256="c" * 64,
+    )
+    checks = pv.CheckFacts(
+        full_pass=True,
+        trusted=True,
+        decision_candidate_sha256="c" * 64,
+        requirements=(("q0", "satisfied"),),
+        preservation=("passed",),
+        required_ids=("q0",),
+        plan_bound=True,
+    )
+    judgement = pv.judge_placement_verification(
+        policy=policy, placers=frozenset({planner}), verifier=facts, checks=checks
+    )
+    assert judgement.reasons == (
+        pv.REASON_NOT_INDEPENDENT if same else pv.REASON_VERIFIER_NOT_LISTED,
+    )
